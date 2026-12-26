@@ -1,4 +1,4 @@
-import { actsAsScope, type Destination } from "../types.ts";
+import { actsAsScope, parseScopeId, type Destination, type ScopeId } from "../types.ts";
 import type { Cron, CronSchedule } from "./types.ts";
 import { principalDestination } from "../reach/reach.ts";
 import { personKeys } from "../directory/person.ts";
@@ -90,6 +90,7 @@ export interface CronEditNoticeSink {
   cronAdminUrl(cron: Cron): string | undefined;
   channelName?(channelId: string): Promise<string | undefined>;
   summarizeCronEdit?(change: string, signal?: AbortSignal): Promise<string | undefined>;
+  personas?: { get(id: string): Promise<{ name: string } | null> };
 }
 
 function cronDefinition(cron: Cron) {
@@ -112,15 +113,20 @@ async function describeCronEdit(sink: CronEditNoticeSink, before: Cron, after: C
 
 export async function notifyOwnerOfCronEdit(
   sink: CronEditNoticeSink,
-  args: { cron: Cron; editorId: string; changeSummary: string[]; detail?: CronEditDetail },
+  args: { cron: Cron; editorId: string; personaScope?: ScopeId; changeSummary: string[]; detail?: CronEditDetail },
   onError?: (message: string) => void,
 ): Promise<void> {
   const { cron } = args;
   if (actsAsScope(cron.owner, cron.ownerScopeId)) return;
   try {
-    const [editor, owner] = await Promise.all([
+    const [editor, owner, persona] = await Promise.all([
       sink.directoryMember(args.editorId).catch(reportFailureAs("cron edit notice: editor lookup", null)),
       sink.directoryMember(cron.owner).catch(reportFailureAs("cron edit notice: owner lookup", null)),
+      args.personaScope && sink.personas
+        ? sink.personas
+            .get(parseScopeId(args.personaScope).ref)
+            .catch(reportFailureAs("cron edit notice: persona lookup", null))
+        : null,
     ]);
     const ownerKeys = personKeys(owner, cron.owner);
     if ([...personKeys(editor, args.editorId)].some((k) => ownerKeys.has(k))) return;
@@ -142,7 +148,9 @@ export async function notifyOwnerOfCronEdit(
     await sink.enqueueDelivery({
       destination: principalDestination(cron.owner, args.editorId),
       text: composeCronEditNotice({
-        editorName: editor?.displayName ?? args.editorId,
+        editorName: persona
+          ? `${persona.name}, acting for ${editor?.displayName ?? args.editorId},`
+          : (editor?.displayName ?? args.editorId),
         ref,
         ...(place ? { place } : {}),
         changes: args.changeSummary,

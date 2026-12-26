@@ -426,6 +426,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     notifyOwnerOfCronEdit(app, {
       cron,
       editorId: cap.actorId,
+      ...(cap.personaScope ? { personaScope: cap.personaScope } : {}),
       changeSummary,
       ...(detail ? { detail } : {}),
     });

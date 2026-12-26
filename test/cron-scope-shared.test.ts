@@ -477,6 +477,18 @@ describe("notifyOwnerOfCronEdit: the one chokepoint both edit paths share", () =
     assert.match(enqueued[0]!.text, /<https:\/\/x\/admin\/\?cron=cron_x\|Digest>/, "links the cron in admin");
   });
 
+  it("names the persona and the person it acts for when a persona makes the edit", async () => {
+    const { sink, enqueued } = fakeSink({ "U-mate": { displayName: "Casey" } });
+    sink.personas = { get: async (id) => (id === "doc" ? { name: "Cron Doctor" } : null) };
+    await notifyOwnerOfCronEdit(sink, {
+      cron: cron(),
+      editorId: "U-mate",
+      personaScope: "persona:doc",
+      changeSummary: ["title"],
+    });
+    assert.match(enqueued[0]!.text, /^Heads up: Cron Doctor, acting for Casey, renamed your /);
+  });
+
   it("describes a task edit from the before and after definitions, and falls back when the summary fails", async () => {
     const { sink, enqueued } = fakeSink({ "U-mate": { displayName: "Casey" } });
     const seen: string[] = [];
