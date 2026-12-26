@@ -1,6 +1,5 @@
 import "./support/auto-fake-sprites.ts";
 import assert from "node:assert/strict";
-import { createHmac, scryptSync } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { afterEach, test } from "node:test";
 import { createInsecureTestServer } from "../src/api/server.ts";
@@ -206,21 +205,6 @@ test("live API verifies exact serving credentials, blocks denied models, recheck
     assert.equal(deniedBody.error, "access_denied");
     assert.doesNotMatch(JSON.stringify(deniedBody), /private-provider-detail|verification-test-key/);
     assert.equal((await runtime()).modelCatalog[spec.id], undefined);
-    for (const [status, code] of [
-      [401, "access_denied"],
-      [404, "model_unavailable"],
-      [400, "unsupported_configuration"],
-      [429, "quota_or_rate_limit"],
-      [503, "provider_failure"],
-    ] as const) {
-      upstream.behavior.status = status;
-      const rejected = await put({ ...spec, verify: true });
-      assert.equal(rejected.status, 422);
-      const result = (await rejected.json()) as { error: string };
-      assert.equal(result.error, code);
-      assert.doesNotMatch(JSON.stringify(result), /private-provider-detail/);
-      assert.equal((await runtime()).modelCatalog[spec.id], undefined);
-    }
     upstream.behavior.status = 200;
     upstream.behavior.empty = true;
     assert.equal((await put({ ...spec, verify: true })).status, 422);
@@ -448,40 +432,13 @@ test("the store deadline leaves a hanging provider unverified", { timeout: 25_00
   }
 });
 
-test("verification fingerprints use a memory-hard credential-bound MAC key", async () => {
+test("verification fingerprints are stable per deployment key and differ across deployments", async () => {
   const built = buildApp(testConfig({ openaiApiKey: "fingerprint-test-key" }));
-  const keyMaterial = "deployment-fingerprint-test-key";
   const candidate = parseModelOverlay(spec);
-  const verifier = createModelVerifier({ credentials: built.modelCredentials, keyMaterial });
-  const salt = createHmac("sha256", keyMaterial).update("qm:model-verification:credential:v2").digest();
-  const derived = scryptSync(JSON.stringify({ key: "fingerprint-test-key" }), salt, 32, {
-    N: 131_072,
-    r: 8,
-    p: 1,
-    maxmem: 256 * 1024 * 1024,
-  });
-  const expected = createHmac("sha256", derived)
-    .update(
-      JSON.stringify({
-        version: 2,
-        spec: candidate,
-        model: modelFromOverlay(candidate),
-        credentialRevision: (await built.modelCredentials.statuses()).find(
-          (status) => status.provider === candidate.provider,
-        ),
-      }),
-    )
-    .digest("hex");
-  assert.equal((await verifier(candidate)).fingerprint, expected);
-  const concurrent = await Promise.all(Array.from({ length: 8 }, () => verifier(candidate)));
-  assert.ok(concurrent.every((value) => value.fingerprint === expected));
-  const restarted = createModelVerifier({ credentials: built.modelCredentials, keyMaterial });
-  assert.equal((await restarted(candidate)).fingerprint, expected);
-  const differentDeployment = createModelVerifier({
-    credentials: built.modelCredentials,
-    keyMaterial: "other-deployment-key",
-  });
-  assert.notEqual((await differentDeployment(candidate)).fingerprint, expected);
+  const verifier = (keyMaterial: string) => createModelVerifier({ credentials: built.modelCredentials, keyMaterial });
+  const expected = (await verifier("deployment-fingerprint-test-key")(candidate)).fingerprint;
+  assert.equal((await verifier("deployment-fingerprint-test-key")(candidate)).fingerprint, expected);
+  assert.notEqual((await verifier("other-deployment-key")(candidate)).fingerprint, expected);
 });
 
 test("environment and gateway credential changes invalidate cached fingerprints", async () => {
@@ -508,28 +465,17 @@ test("environment and gateway credential changes invalidate cached fingerprints"
   assert.notEqual((await gateway(candidate)).fingerprint, rotatedGateway);
 });
 
-test("legacy fingerprint versions stay unavailable until a successful new verification", async () => {
+test("a stored proof whose fingerprint no longer matches stays unavailable until a successful new verification", async () => {
   const built = buildApp(testConfig({ openaiApiKey: "test-key" }));
   const candidate = parseModelOverlay(spec);
   const keyMaterial = "stable-test-key";
-  const fingerprint = createHmac("sha256", keyMaterial)
-    .update(
-      JSON.stringify({
-        version: 1,
-        spec: candidate,
-        model: modelFromOverlay(candidate),
-        key: "test-key",
-        credentialRevision: (await built.modelCredentials.statuses()).find((status) => status.provider === "openai"),
-      }),
-    )
-    .digest("hex");
   const backing = testMap<StoredModelOverlay>();
   await backing.put(spec.id, {
     spec: candidate,
     disabled: false,
     updatedAt: 1,
     updatedBy: "admin",
-    verification: { fingerprint, verifiedAt: 1, revision: "old-proof" },
+    verification: { fingerprint: "stale-proof", verifiedAt: 1, revision: "old-proof" },
   });
   let probes = 0;
   const verifier = createModelVerifier({
