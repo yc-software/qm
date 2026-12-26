@@ -8,7 +8,7 @@ import type { AuthConfig } from "./config.ts";
 import { passwordConfigured, validEmail } from "./config.ts";
 import { verifyPassword } from "./password.ts";
 import { claimOnce, withinRateLimit, ClaimStoreUnavailableError, type ClaimStore } from "../../chassis/src/claims.ts";
-import { coreEmailAllowed } from "../../chassis/src/external-members.ts";
+import { coreEmailAdmission } from "../../chassis/src/external-members.ts";
 import { safeEqual } from "../../chassis/src/sealed.ts";
 import { mintIdToken, pkceMatches, subjectFor, TokenSigner, type AuthRequest } from "./tokens.ts";
 import { ID_TOKEN_ALG, type SigningKey } from "./keys.ts";
@@ -120,7 +120,8 @@ export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: S
   const brandName = deps.brandName ?? ((): string => cfg.brandName);
   const invited =
     deps.emailAllowed ??
-    ((email: string): Promise<boolean> => coreEmailAllowed(cfg.coreApiUrl, cfg.coreSigningSecret, email, "auth"));
+    (async (email: string): Promise<boolean> =>
+      (await coreEmailAdmission(cfg.coreApiUrl, cfg.coreSigningSecret, email, "auth")).allowed);
   const emailAllowed = async (email: string): Promise<boolean> =>
     cfg.allowedEmails.includes(email) ||
     (Boolean(cfg.allowedEmailDomain) && email.endsWith(`@${cfg.allowedEmailDomain}`)) ||

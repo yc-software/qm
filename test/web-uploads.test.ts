@@ -152,7 +152,7 @@ test("signed callers keep staging through /v1/blobs and registering by blobId, a
     const nonced = withSourceAuthNonce(path, SIGNING);
     return fetch(`${base}${nonced}`, {
       method: "POST",
-      headers: { ...signedHeaders(SIGNING, "POST", nonced, "", tail), ...extra },
+      headers: { ...signedHeaders(SIGNING, "POST", nonced, tail), ...extra },
       body,
     });
   };
