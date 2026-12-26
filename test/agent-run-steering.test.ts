@@ -80,7 +80,7 @@ for (const early of [true, false]) {
           pickPages: async () => {
             selections++;
             await selector.promise;
-            return { modelId: "selector", reply: '{"selected_memories":["orientation"]}' };
+            return { modelId: "selector", reply: { selected_memories: ["orientation"] } };
           },
         },
       });

@@ -38,7 +38,7 @@ function recall(
     agent: {
       pickPages: async (_system, prompt) => {
         prompts.push(prompt);
-        return { modelId: "selector", reply: await reply() };
+        return { modelId: "selector", reply: JSON.parse(await reply()) };
       },
     },
     scope: bot,

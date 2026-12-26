@@ -38,6 +38,7 @@ import {
   type ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import { CONFIG_DEFAULTS, type Config } from "../config.ts";
+import { completeStructured } from "../model/chat-completion.ts";
 import { currentModelRequestContext } from "../model/request-context.ts";
 import type { ConversationTurn, StopScope } from "../types.ts";
 import type { Item } from "../sessions/items.ts";
@@ -1201,16 +1202,17 @@ export function createAgent(opts?: AgentOptions): Agent {
       });
     },
 
-    async pickPages(systemPrompt: string, prompt: string, signal?: AbortSignal) {
+    async structured(systemPrompt, prompt, schema, purpose, signal) {
+      const route = await utilityRoute();
+      const request = { system: systemPrompt, prompt, schema, reasoning: "medium" as const };
+      return route && completeStructured(route, request, purpose, signal);
+    },
+
+    async pickPages(systemPrompt, prompt, schema, signal) {
       const route = await pageSelectorRoute(routes, currentModelRequestContext().personalKeys);
       if (!route) return undefined;
-      const reply = await oneShot("pi-memory-pages", route.model, route.keys, systemPrompt, prompt, {
-        modelGateway: route.gateway,
-        purpose: "memory_recall",
-        signal,
-        thinkingLevel: "low",
-      });
-      return { modelId: route.modelId, ...(reply !== undefined ? { reply } : {}) };
+      const request = { system: systemPrompt, prompt, schema, reasoning: "low" as const };
+      return { modelId: route.modelId, reply: await completeStructured(route, request, "memory_recall", signal) };
     },
 
     async screenSecurity({ payload, signal, recordModelCall, recordLlmRequest }) {

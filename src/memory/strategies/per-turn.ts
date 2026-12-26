@@ -4,7 +4,7 @@ import type { MemoryChannelMessage, MemoryStrategy } from "../strategy.ts";
 import { isSharedScope, type ScopeId } from "../../types.ts";
 import { parseSensitivity, SENSITIVITY_PROMPT } from "../classification.ts";
 import type { MemoryCaptureMetadata, MemorySensitivity } from "../facts.ts";
-import { fencedCodeBlocks } from "../../../plugins/chassis/src/markdown.ts";
+import { fencedCodeBlocks } from "../../util/markdown.ts";
 import { swallow } from "../../util/errors.ts";
 import { flatText, untrustedText } from "../../util/text.ts";
 

@@ -7,9 +7,9 @@ import type { Item } from "../sessions/items.ts";
 import type { ScopeId } from "../types.ts";
 import { errMessage, swallow } from "../util/errors.ts";
 import { isObj } from "../util/objects.ts";
-import { flatText, outermostJsonObject, quotedData, untrustedText } from "../util/text.ts";
+import { flatText, quotedData, untrustedText } from "../util/text.ts";
 
-const BOT_PAGE_SELECTOR_PROMPT = `You choose which of a Bot's memory pages it should read before answering. You see each page's slug and one-line description, not its contents, then the conversation ending with the current message. Return ONLY {"selected_memories":["<slug>", ...]} with the useful slugs, most useful first. Select a page only when its description makes it clearly useful for what the current message is about; match the subject, not a shared keyword or who is speaking. Be conservative with broad overview pages and leave out pages you are unsure about. If none clearly helps, return {"selected_memories":[]}.`;
+const BOT_PAGE_SELECTOR_PROMPT = `You choose which of a Bot's memory pages it should read before answering. You see each page's slug and one-line description, not its contents, then the conversation ending with the current message. Return {"selected_memories":["<slug>", ...]} with the useful slugs, most useful first. Select a page only when its description makes it clearly useful for what the current message is about; match the subject, not a shared keyword or who is speaking. Be conservative with broad overview pages and leave out pages you are unsure about. If none clearly helps, return {"selected_memories":[]}.`;
 
 interface BotPageRecallRecord {
   indexed: number;
@@ -38,15 +38,14 @@ function seenPages(scope: ScopeId, history: readonly Item[]): Set<string> {
   return seen;
 }
 
-function parseSelection(reply: string | undefined, candidates: ReadonlyMap<string, PageHeading>): PageHeading[] {
-  const json = outermostJsonObject(reply ?? "");
-  let parsed: unknown;
-  try {
-    parsed = json ? JSON.parse(json) : undefined;
-  } catch (error) {
-    throw new Error(`the selector's reply was not valid JSON: ${JSON.stringify(reply)}`, { cause: error });
-  }
-  const picked = isObj(parsed) ? parsed.selected_memories : undefined;
+const SELECTION = {
+  type: "object",
+  properties: { selected_memories: { type: "array", items: { type: "string" } } },
+  required: ["selected_memories"],
+};
+
+function selectedPages(reply: unknown, candidates: ReadonlyMap<string, PageHeading>): PageHeading[] {
+  const picked = isObj(reply) ? reply.selected_memories : undefined;
   if (!Array.isArray(picked))
     throw new Error(`the selector did not return selected_memories: ${JSON.stringify(reply)}`);
   const slugs = picked.map((name) => String(name).trim());
@@ -103,10 +102,11 @@ export function startBotPageRecall(opts: {
     const answer = await opts.agent.pickPages(
       BOT_PAGE_SELECTOR_PROMPT,
       `Memory pages:\n${untrustedText(list)}\n\nConversation:\n${untrustedText(query)}`,
+      SELECTION,
       opts.signal,
     );
     if (!answer) return skip("no_model");
-    const picked = parseSelection(answer.reply, candidates);
+    const picked = selectedPages(answer.reply, candidates);
     Object.assign(record, {
       outcome: "selected",
       model: answer.modelId,

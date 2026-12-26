@@ -228,11 +228,19 @@ export interface ModelUtilities {
     signal?: AbortSignal,
     purpose?: ModelRequestPurpose,
   ): Promise<string | undefined>;
+  structured?(
+    systemPrompt: string,
+    prompt: string,
+    schema: Record<string, unknown>,
+    purpose: ModelRequestPurpose,
+    signal?: AbortSignal,
+  ): Promise<unknown>;
   pickPages?(
     systemPrompt: string,
     prompt: string,
+    schema: Record<string, unknown>,
     signal?: AbortSignal,
-  ): Promise<{ modelId: string; reply?: string } | undefined>;
+  ): Promise<{ modelId: string; reply: unknown } | undefined>;
   screenSecurity?(input: ScreenSecurityInput): Promise<SecurityScreenVerdict | undefined>;
   pickAckEmoji?(text: string, candidates: readonly string[]): Promise<string | undefined>;
   generateTitle?(transcript: string): Promise<string | undefined>;

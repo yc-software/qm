@@ -14,11 +14,11 @@ import {
 import { HISTORY_BUDGET_DEFAULT_TOKENS } from "../model/pi-models.ts";
 import { countTokensUntilOverBudget } from "../util/tokens.ts";
 import { renderExchanges, type Exchange } from "./bot-exchanges.ts";
-import { fencedCodeBlocks } from "../../plugins/chassis/src/markdown.ts";
-import { outermostJsonObject, untrustedText } from "../util/text.ts";
+import { isObj } from "../util/objects.ts";
+import { untrustedText } from "../util/text.ts";
 
 export interface PageModelDeps {
-  agent: Pick<ModelUtilities, "oneShot" | "contextTokenBudget">;
+  agent: Pick<ModelUtilities, "structured" | "contextTokenBudget">;
   pages: PageStore;
 }
 
@@ -28,16 +28,33 @@ export const bump = (counts: Counts, key: string, by = 1) => {
   counts[key] = (counts[key] ?? 0) + by;
 };
 
-function modelJson(out: string | undefined): Record<string, unknown> {
-  const trimmed = out?.trim() ?? "";
-  if (!trimmed) throw new Error("the model returned nothing");
-  const body = fencedCodeBlocks(trimmed)[0]?.body ?? trimmed;
-  const parsed: unknown = JSON.parse(outermostJsonObject(body) ?? body);
-  const changes = parsed && typeof parsed === "object" ? (parsed as { changes?: unknown }).changes : undefined;
-  if (!Array.isArray(changes))
-    throw new Error(`expected {"changes": [...]} from the model, got ${trimmed.length} characters without it`);
-  return parsed as Record<string, unknown>;
-}
+const TEXT = { type: "string" };
+
+export const changesSchema = (ops: readonly string[], envelope: Record<string, unknown> = {}) => ({
+  type: "object",
+  properties: {
+    ...envelope,
+    changes: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          op: { type: "string", enum: ops },
+          slug: TEXT,
+          name: TEXT,
+          description: TEXT,
+          type: { type: "string", enum: PAGE_TYPES },
+          body: TEXT,
+          text: TEXT,
+          into: TEXT,
+          from: { type: "array", items: TEXT },
+        },
+        required: ["op"],
+      },
+    },
+  },
+  required: [...Object.keys(envelope), "changes"],
+});
 
 export const changesOf = (json: Record<string, unknown>): Record<string, unknown>[] =>
   (json.changes as unknown[]).filter((c): c is Record<string, unknown> => !!c && typeof c === "object");
@@ -101,7 +118,7 @@ class NotebookContextExceeded extends Error {}
 
 export async function reviewNotebook(
   deps: PageModelDeps,
-  system: string,
+  { system, schema }: { system: string; schema: Record<string, unknown> },
   pages: readonly MemoryPage[],
   first: ReadonlySet<string>,
   edits: readonly StandingEdit[],
@@ -148,7 +165,7 @@ export async function reviewNotebook(
   }
   const exchanges = selected.flat();
   bump(counts, extracting ? "exchanges" : "evidenceExchanges", exchanges.length);
-  const json = await askModel(deps, system, [
+  const json = await askModel(deps, { system, schema }, [
     ...notebookInput(pages, shown, edits),
     changed,
     exchanges.length ? `${heading}\n${untrustedText(renderExchanges(exchanges))}` : "",
@@ -232,9 +249,14 @@ export async function editsMoved(
 
 export async function askModel(
   deps: PageModelDeps,
-  system: string,
+  { system, schema }: { system: string; schema: Record<string, unknown> },
   input: readonly string[],
 ): Promise<Record<string, unknown>> {
-  if (!deps.agent.oneShot) throw new Error("bot memory: no model is configured");
-  return modelJson(await deps.agent.oneShot(system, input.filter(Boolean).join("\n\n"), "memory_capture"));
+  const reply = await deps.agent.structured?.(system, input.filter(Boolean).join("\n\n"), schema, "memory_capture");
+  if (reply === undefined) throw new Error("bot memory: no model is configured");
+  if (!isObj(reply) || !Array.isArray(reply.changes))
+    throw new Error(
+      `expected {"changes": [...]} from the model, got ${JSON.stringify(reply).length} characters without it`,
+    );
+  return reply;
 }

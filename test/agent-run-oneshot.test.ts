@@ -13,7 +13,7 @@ import type { DetectInput, TurnLlmRequestRecord } from "../src/agent/agent.ts";
 import { testConfig } from "./support/test-config.ts";
 import { ProviderTurnError } from "../src/core/turn-error.ts";
 import { transportFromModel } from "../src/agent/provider-payload.ts";
-import { anthropicStream } from "./support/gateway-stream.ts";
+import { anthropicStream, sseBody, toolUseEvents } from "./support/gateway-stream.ts";
 import { countTempDirs } from "./support/temp-dirs.ts";
 
 test("toPiMessage gives assistant seeds a usage block so Pi's pre-prompt compaction check can't crash", () => {
@@ -102,15 +102,31 @@ function gatewayAgent(url: string, target: string) {
 }
 
 test("page selection uses the newest available stable Sonnet or the gateway utility model", async (t) => {
-  const url = await fakeAnthropic(t, (_body, _request, response) => streamSse(response, anthropicStream("{}")));
+  const picked = sseBody(toolUseEvents("pick", "structured_result", { selected_memories: ["orientation"] }));
+  const asked: Array<{ tool_choice: { type: string }; thinking?: unknown }> = [];
+  const url = await fakeAnthropic(t, (body, _request, response) => {
+    asked.push(JSON.parse(body));
+    streamSse(response, picked);
+  });
   const models: Record<string, string> = { "claude-haiku-5-5": "haiku" };
   const routes = createModelRoutes({ modelGateway: { url, apiKey: "gateway-key", apiKeyHeader: "api-key", models } });
   const agent = createAgent({ routes, titleModelId: "claude-opus-4-8" });
-  assert.equal((await agent.pickPages!("select", "query"))?.modelId, "claude-haiku-5-5");
+  const pick = () => agent.pickPages!("select", "query", { type: "object" });
+  assert.deepEqual(await pick(), { modelId: "claude-haiku-5-5", reply: { selected_memories: ["orientation"] } });
+  const captured = await agent.structured!("capture", "turns", { type: "object" }, "memory_capture");
+  assert.deepEqual(captured, { selected_memories: ["orientation"] }, "capture uses the same structured call");
+  assert.deepEqual(
+    asked.map((body) => [body.tool_choice.type, !!body.thinking]),
+    [
+      ["auto", true],
+      ["auto", true],
+    ],
+    "the model may think before it answers",
+  );
   models["claude-sonnet-5"] = "sonnet";
-  assert.equal((await agent.pickPages!("select", "query"))?.modelId, "claude-sonnet-5");
+  assert.equal((await pick())?.modelId, "claude-sonnet-5");
   models["claude-sonnet-5-5"] = "newer-sonnet";
-  assert.equal((await agent.pickPages!("select", "query"))?.modelId, "claude-sonnet-5-5");
+  assert.equal((await pick())?.modelId, "claude-sonnet-5-5");
 });
 
 test("Pi title generation surfaces provider failures to its caller", async (t) => {

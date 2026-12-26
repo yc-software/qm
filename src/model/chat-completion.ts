@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
-import type { Context, ImageContent, TextContent, ToolCall } from "@earendil-works/pi-ai";
+import type { Context, ImageContent, TextContent, ThinkingLevel, ToolCall } from "@earendil-works/pi-ai";
 import { errMessage } from "../util/errors.ts";
 import { buildModelRuntime, zeroUsage } from "./model-runtime.ts";
 import { routeLabel, type ModelRoute } from "./model-route.ts";
 import { modelSupportsForcedToolChoice } from "./pi-models.ts";
+import type { ModelRequestPurpose } from "./provider-endpoints.ts";
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
@@ -43,8 +44,9 @@ function toolOptions(api: string, choice: unknown, parallel: unknown): Record<st
 export async function completeChatRequest(
   route: ModelRoute,
   body: Record<string, unknown>,
-  signal: AbortSignal,
-  purpose: "browser" | "sandbox",
+  signal: AbortSignal | undefined,
+  purpose: ModelRequestPurpose,
+  reasoning?: ThinkingLevel,
 ) {
   const { model } = route;
   const tools = body.tools ?? [];
@@ -146,7 +148,8 @@ export async function completeChatRequest(
   const named = object(object(choice)?.function)?.name;
   const wanted = typeof named === "string" ? `the ${named} tool` : "one of the tools";
   const forced = choice === "required" || typeof named === "string";
-  const unforced = forced && !modelSupportsForcedToolChoice(model);
+  const thinks = reasoning !== undefined && model.reasoning;
+  const unforced = forced && (thinks || !modelSupportsForcedToolChoice(model));
   if (unforced && choice !== structuredChoice) systems.push(`Answer by calling ${wanted}.`);
   context.systemPrompt = systems.join("\n\n");
   const limit = body.max_completion_tokens ?? body.max_tokens ?? model.maxTokens;
@@ -158,6 +161,7 @@ export async function completeChatRequest(
     signal,
     maxTokens: Math.min(limit, model.maxTokens),
     maxRetries: 0,
+    reasoning,
     onPayload:
       choice === undefined && body.parallel_tool_calls === undefined
         ? undefined
@@ -214,4 +218,19 @@ export async function completeChatRequest(
     ],
     usage,
   };
+}
+
+export async function completeStructured(
+  route: ModelRoute,
+  request: { system: string; prompt: string; schema: Record<string, unknown>; reasoning: ThinkingLevel },
+  purpose: ModelRequestPurpose,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const messages = [
+    { role: "system", content: request.system },
+    { role: "user", content: request.prompt },
+  ];
+  const response_format = { type: "json_schema", json_schema: { schema: request.schema } };
+  const reply = await completeChatRequest(route, { messages, response_format }, signal, purpose, request.reasoning);
+  return JSON.parse(reply.choices[0]!.message.content);
 }

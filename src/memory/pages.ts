@@ -1,6 +1,7 @@
+import { Marked, type Token } from "marked";
 import { flatText } from "../util/text.ts";
 import { dateStr } from "./facts.ts";
-import { wikiLinks } from "../../plugins/chassis/src/markdown.ts";
+import { wikiLinkExtension, type WikiLink } from "../../plugins/chassis/src/wiki-link.ts";
 import type { ScopeId } from "../types.ts";
 
 export const PAGE_TYPES = ["user", "feedback", "project", "reference"] as const;
@@ -70,8 +71,38 @@ export function isPageSlug(slug: string): boolean {
   );
 }
 
+type PageLink = Token & WikiLink;
+
+const pageSyntax = new Marked({
+  extensions: [wikiLinkExtension((link) => (isPageSlug(link.target) ? { type: "pageLink", ...link } : undefined))],
+});
+
+const isPageLink = (token: Token): token is PageLink => token.type === "pageLink";
+
+const LITERAL_TOKENS = new Set(["code", "codespan", "html", "escape"]);
+
 export function pageLinks(markdown: string): string[] {
-  return [...new Set(wikiLinks(markdown).map((link) => link.target))].filter(isPageSlug);
+  const targets = new Set<string>();
+  if (markdown.includes("[["))
+    pageSyntax.walkTokens(pageSyntax.lexer(markdown), (token) => {
+      if (isPageLink(token)) targets.add(token.target);
+    });
+  return [...targets];
+}
+
+export function replacePageLinks(markdown: string, replacement: (link: WikiLink) => string | undefined): string {
+  if (!markdown.includes("[[")) return markdown;
+  let out = "";
+  let copied = 0;
+  pageSyntax.walkTokens(pageSyntax.lexer(markdown), (token) => {
+    const link = isPageLink(token);
+    if (!link && !LITERAL_TOKENS.has(token.type)) return;
+    const start = markdown.indexOf(token.raw, copied);
+    if (start === -1) return;
+    out += markdown.slice(copied, start) + ((link ? replacement(token) : undefined) ?? token.raw);
+    copied = start + token.raw.length;
+  });
+  return out + markdown.slice(copied);
 }
 
 export function checkedDraft(draft: Partial<PageDraft>): PageDraft {

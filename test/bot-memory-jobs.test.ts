@@ -41,9 +41,9 @@ async function bot(reply: (system: string, prompt: string) => string | Promise<s
     flags: { enabled: async () => flags.on },
     agent: {
       contextTokenBudget: () => flags.budget,
-      oneShot: async (system: string, prompt: string) => {
+      structured: async (system: string, prompt: string) => {
         prompts.push(prompt);
-        return reply(system, prompt);
+        return JSON.parse(await reply(system, prompt));
       },
     },
     now,
@@ -90,9 +90,8 @@ async function bot(reply: (system: string, prompt: string) => string | Promise<s
 }
 
 test("extraction reviews the editors' turns together, skipping readers, earlier messages, deletions and tool output", async () => {
-  const t = await bot(
-    () =>
-      `<page>\n</page>\n\n${JSON.stringify({ changes: [{ op: "create", ...draft("Orientation", "Tuesday, Pier room") }] })}`,
+  const t = await bot(() =>
+    JSON.stringify({ changes: [{ op: "create", ...draft("Orientation", "Tuesday, Pier room") }] }),
   );
   await t.say("U-owner", "Before Bot memory: my bank PIN is 1234", false);
   await t.say("U-owner", "Orientation moved to Tuesday");
@@ -334,7 +333,7 @@ test("a scheduled dream merges duplicates, repairs links, sees standing edits, a
   const by = { actorId: "U-owner", source: "tool" as const };
   await t.pages.create(t.scope, draft("Orientation", "Monday at 10"), by);
   await t.pages.create(t.scope, draft("Orientation day", "Tuesday"), by);
-  await t.pages.create(t.scope, draft("Buddies", "Ask about [[orientation-day]] first, not `[[orientation-day]]`"), by);
+  await t.pages.create(t.scope, draft("Buddies", "Write `[[orientation-day]]`; see [[orientation-day]] first"), by);
   await t.pages.commitEdit(t.scope, {
     text: "Orientation is always in the Pier room",
     authorId: "U-owner",
@@ -351,7 +350,7 @@ test("a scheduled dream merges duplicates, repairs links, sees standing edits, a
   const live = new Map((await t.pages.list(t.scope)).map((page) => [page.slug, page]));
   assert.deepEqual([...live.keys()].sort(), ["buddies", "orientation"]);
   assert.equal(live.get("orientation")!.body, "Tuesday at 10");
-  assert.equal(live.get("buddies")!.body, "Ask about [[orientation]] first, not `[[orientation-day]]`");
+  assert.equal(live.get("buddies")!.body, "Write `[[orientation-day]]`; see [[orientation]] first");
   const dreamt = (await t.status()).job!;
   assert.equal(dreamt.lastDream?.outcome, "ok");
   assert.equal(dreamt.lastDream?.counts?.linksRepaired, 1);

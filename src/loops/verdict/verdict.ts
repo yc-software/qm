@@ -1,6 +1,6 @@
 import type { LoopVerdictState } from "../types.ts";
 import { outermostJsonObject, quotedData } from "../../util/text.ts";
-import { fencedCodeBlocks } from "../../../plugins/chassis/src/markdown.ts";
+import { fencedCodeBlocks } from "../../util/markdown.ts";
 import { clipMarked, renderTranscript, transcriptWindow, type VerdictTranscript } from "./transcript.ts";
 
 export interface VerdictModel {

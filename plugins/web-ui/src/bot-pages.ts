@@ -3,7 +3,6 @@ import { live } from "lit/directives/live.js";
 import { ArrowLeft, ArrowUp, X } from "lucide";
 import "./bot-pages.css";
 import { errMessage } from "../../chassis/src/errors";
-import { wikiLinks } from "../../chassis/src/markdown";
 import { stopWatchingBots } from "./bot-watch";
 import { api } from "./core-fetch";
 import { isPlainLeftClick } from "./deep-link";
@@ -12,6 +11,7 @@ import { listBackLink, listPageHeadTpl, listRowsTpl } from "./list-page";
 import { markdown } from "./message-markdown";
 import { loadScopeLabels, personalScopeOf, scopePersonLabel } from "./scope-labels";
 import { appState } from "./shell-state";
+import type { PageLinks } from "./stable-markdown";
 import { relTime, workingWave } from "./ui";
 
 const INDEX = "MEMORY.md";
@@ -120,6 +120,7 @@ export function showBotPages(
 ): BotPagesView {
   const { href } = opts;
   let listing: Listing | null = null;
+  let links: PageLinks = new Map();
   let loaded = false;
   let problem = "";
   let reading: Reading | null = null;
@@ -146,6 +147,7 @@ export function showBotPages(
       const found = await api<Listing>(pagesPath(bot.id));
       if (turn !== refreshes) return;
       listing = found;
+      links = new Map(found.pages.map((page) => [page.slug, { href: href(page.slug), name: page.name }]));
       problem = "";
       learnNames(found.edits.map((edit) => edit.authorId));
     } catch (e) {
@@ -249,18 +251,6 @@ export function showBotPages(
     draw();
   };
 
-  const linked = (body: string): string => {
-    let out = "";
-    let from = 0;
-    for (const link of wikiLinks(body)) {
-      const page = named(link.target);
-      if (!page) continue;
-      out += `${body.slice(from, link.start)}[${literal(link.label || page.name)}](<${href(page.slug)}>)`;
-      from = link.end;
-    }
-    return out + body.slice(from);
-  };
-
   const pageLinks = (slugs: string[]): TemplateResult[] =>
     slugs.flatMap((slug) => {
       const page = named(slug);
@@ -337,8 +327,10 @@ export function showBotPages(
       </div>
     </article>`;
 
-  const sheet = (body: string): TemplateResult =>
-    html`<div class="skill-sheet assistant-body">${markdown(body, false, "", { media: false })}</div>`;
+  const sheet = (body: string): TemplateResult => {
+    const rendered = markdown(body, false, "", { media: false, pageLinks: links });
+    return html`<div class="skill-sheet assistant-body">${rendered}</div>`;
+  };
 
   const doc = (r: Reading): TemplateResult => {
     const shown = r.past ?? r.page;
@@ -346,7 +338,7 @@ export function showBotPages(
     let main: TemplateResult = html`<div class="skill-sheet skill-skeleton" role="status" aria-label="Loading page">
       ${[38, 92, 97, 84, 0, 95, 89, 61].map((width) => html`<span class="bone" style=${`width:${width}%`}></span>`)}
     </div>`;
-    if (shown) main = sheet(linked(shown.body));
+    if (shown) main = sheet(shown.body);
     else if (r.problem) main = html`<div class="skill-sheet skill-sheet-note" role="alert">${r.problem}</div>`;
     return docTpl({
       title: known?.name ?? r.slug,
@@ -367,7 +359,7 @@ export function showBotPages(
       main: sheet(
         found.pages
           .slice(0, found.pages.length - found.omitted)
-          .map((page) => `- [${literal(page.name)}](<${href(page.slug)}>) — ${literal(page.description)}`)
+          .map((page) => `- [[${page.slug}]] — ${literal(page.description)}`)
           .join("\n"),
       ),
       facts: html`${fact("Lists", `${indexed(found)} pages`)}

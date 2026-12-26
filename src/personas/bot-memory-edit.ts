@@ -10,13 +10,14 @@ import {
   str,
   askModel,
   changesOf,
+  changesSchema,
   notebookInput,
   type AppliedChange,
   type PageModelDeps,
 } from "./bot-page-changes.ts";
 
 const EDIT_PROMPT = `An editor of a Bot's memory notebook typed an instruction about what the notebook should say. Apply it to the pages now. You see the index, the pages in full, the standing edits already in force, and the new instruction.
-Output ONLY JSON: {"forget": true|false, "changes": [...]} with entries:
+Return {"forget": true|false, "changes": [...]} with entries:
 - {"op": "create", "name": "...", "description": "one line saying when the page is useful", "type": "user|feedback|project|reference", "body": "Markdown"} when the instruction states something no page covers.
 - {"op": "update", "slug": "...", "name": "...", "description": "...", "type": "...", "body": "the complete new body"} for a page shown in full.
 - {"op": "delete", "slug": "..."} for a page that holds nothing once the instruction is applied.
@@ -27,7 +28,12 @@ Rules:
 - When stating something new, record it with "(editor instruction, YYYY-MM-DD)" as its source, using today's date.
 - Link related pages with [[slug]], only to pages that exist.
 - The notebook may arrive in batches. Only update or delete pages shown in full. Only create pages in the first batch.
-If no page in this batch needs changing, output {"forget": false, "changes": []}.`;
+If no page in this batch needs changing, return {"forget": false, "changes": []}.`;
+
+const EDIT = {
+  system: EDIT_PROMPT,
+  schema: changesSchema(["create", "update", "delete"], { forget: { type: "boolean" } }),
+};
 
 export class EditInvalid extends Error {}
 
@@ -63,7 +69,7 @@ export async function applyMemoryEdit(
   const proposed = [];
   let forget: boolean | undefined;
   for (const batch of batches) {
-    const json = await askModel(deps, EDIT_PROMPT, batch.input);
+    const json = await askModel(deps, EDIT, batch.input);
     const changes = changesOf(json);
     if (
       typeof json.forget !== "boolean" ||

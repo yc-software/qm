@@ -34,7 +34,7 @@ export interface PageNotebook {
   actorId: string;
   sessionId?: string;
   seen: Map<string, number>;
-  agent: Pick<ModelUtilities, "oneShot">;
+  agent: Pick<ModelUtilities, "structured">;
 }
 
 interface PageChange extends PageRevision {

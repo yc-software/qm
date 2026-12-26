@@ -83,7 +83,7 @@ test("a forget edit rewrites pages now, scrubs their history, and stays in force
   });
   const prompts: string[] = [];
   const agent = (reply: object) => ({
-    oneShot: async (_system: string, prompt: string) => (prompts.push(prompt), JSON.stringify(reply)),
+    structured: async (_system: string, prompt: string) => (prompts.push(prompt), reply),
   });
   const forget = await applyMemoryEdit(
     {
@@ -148,7 +148,7 @@ test("a forget edit rewrites pages now, scrubs their history, and stays in force
   );
 
   await assert.rejects(
-    applyMemoryEdit({ pages: store, agent: { oneShot: async () => "not json" } }, bot, "Forget Jo", "U-owner"),
+    applyMemoryEdit({ pages: store, agent: { structured: async () => "not json" } }, bot, "Forget Jo", "U-owner"),
   );
   assert.equal((await store.edits(bot)).length, 1, "an edit the model couldn't apply isn't stored");
 });
@@ -158,9 +158,9 @@ test("forget commits nothing on a bad target, concurrent addition, or incomplete
   const bot = scopeId("persona", randomUUID());
   const first = await pages.create(bot, draft("Team", "Sam is on leave"), by);
   const remove = { op: "delete", slug: first.slug };
-  const forget = (oneShot: () => Promise<string>) =>
+  const forget = (reply: () => Promise<string>) =>
     applyMemoryEdit(
-      { pages, agent: { oneShot, contextTokenBudget: () => 4000 } },
+      { pages, agent: { structured: async () => JSON.parse(await reply()), contextTokenBudget: () => 4000 } },
       bot,
       "Forget Sam's leave",
       "U-owner",
@@ -196,13 +196,13 @@ test("a large notebook applies one forget across batches or none if a later batc
     await pages.create(bot, draft(name, `${name} records` + " text".repeat(2100)), by);
   const forget = (fail: boolean) => {
     let calls = 0;
-    const oneShot = async (_system: string, prompt: string) => {
+    const structured = async (_system: string, prompt: string) => {
       if (++calls === 3 && fail) throw new Error("model offline");
       const slug = ["Team", "Roster"].find((name) => prompt.includes(`${name} records`))?.toLowerCase();
-      return JSON.stringify({ forget: !!slug, changes: slug ? [{ op: "delete", slug }] : [] });
+      return { forget: !!slug, changes: slug ? [{ op: "delete", slug }] : [] };
     };
     return applyMemoryEdit(
-      { pages, agent: { oneShot, contextTokenBudget: () => 4000 } },
+      { pages, agent: { structured, contextTokenBudget: () => 4000 } },
       bot,
       "Forget team and roster",
       "U1",
