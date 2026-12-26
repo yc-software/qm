@@ -1846,6 +1846,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
               : { role: "user" }),
             content: queued.text,
             timestamp: Date.now(),
+            spoken: queued.spoken,
           } as unknown as AgentMessage);
         }
       } else if (outcome.reason === "queued_started" || outcome.reason === "not_found") {

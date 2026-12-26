@@ -19,6 +19,7 @@ import type {
   TextContent,
 } from "@earendil-works/pi-ai";
 import type { Agent, AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
+import { readMessageSource } from "../../chassis/src/client-surface.ts";
 import { errChain, errMessage, swallow } from "../../chassis/src/errors.ts";
 import { userFacingFailureText } from "../../chassis/src/failure-copy.ts";
 import { groupDmText } from "./group-dm-label.ts";
@@ -121,6 +122,12 @@ export async function uploadAttachments(attachments: readonly PiAttachment[]): P
     }
   }
   return { uploaded, skipped };
+}
+
+declare module "@earendil-works/pi-ai" {
+  interface UserMessage {
+    spoken?: boolean;
+  }
 }
 
 type WebUserMessage = AgentMessage & {
@@ -611,6 +618,7 @@ export interface RunPoll {
     runId: string;
     seq: number | null;
     text: string;
+    spoken?: boolean;
     createdAt: number;
     speakerId?: string;
     speaker?: string;
@@ -668,6 +676,7 @@ export interface ActiveRun {
 export interface QueuedRun {
   runId: string;
   text: string;
+  spoken?: boolean;
   hasAttachments?: boolean;
 }
 
@@ -713,6 +722,7 @@ export function continuableMessages(
       runId: input.runId,
       content: input.text,
       timestamp: input.createdAt,
+      ...(input.spoken ? { spoken: true } : {}),
       ...(input.speakerId ? { speakerId: input.speakerId } : {}),
       ...(input.speaker ? { speaker: input.speaker } : {}),
       ...(input.attachments?.length ? { attachments: historyAttachments(input.attachments, input.runId) } : {}),
@@ -2020,6 +2030,7 @@ interface HistoryUserMessage {
   speaker?: string;
   speakerId?: string;
   overheard?: boolean;
+  spoken?: boolean;
   ts?: string;
   edited?: boolean;
   deleted?: boolean;
@@ -2242,6 +2253,7 @@ export function userItemMessage(item: Item): HistoryUserMessage | null {
     ...(item.kind === "SteeringMessage" ? { steered: true } : {}),
     ...(typeof speakerId === "string" && speakerId ? { speakerId } : {}),
     ...(item.body.overheard === true ? { overheard: true } : {}),
+    ...(readMessageSource(item.body.source)?.spoken ? { spoken: true } : {}),
     ...(typeof name === "string" && name.trim() ? { speaker: name.trim() } : {}),
     ...(ts ? { ts } : {}),
     ...(attachments.length ? { attachments: historyAttachments(attachments, String(item.seq)) } : {}),

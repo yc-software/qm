@@ -11934,6 +11934,23 @@ body.app-edit-embed .main {
   margin-top: 8px;
 }
 
+.message-stack .inline-steer > .user-row:has(+ .continued-row) {
+  margin-bottom: 0;
+  margin-left: auto;
+}
+
+.message-stack .inline-steer > .others-row:has(+ .continued-row) {
+  margin-left: 0;
+}
+
+.message-stack .inline-steer > .continued-row {
+  margin-top: 0;
+}
+
+.message-stack .inline-steer > .continued-row.latest-prompt {
+  margin-top: -8px;
+}
+
 .inline-steer .user-row .message-meta {
   justify-content: flex-end;
 }

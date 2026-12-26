@@ -50,7 +50,7 @@ export type ExpiredApprovalWake = (
 export function createExpiredApprovalWake(deps: Pick<TriggerDeps, "run">): ExpiredApprovalWake {
   return async (requestId, { request, personAuthority }, note, queue) => {
     if (!request || !personAuthority || request.origin?.kind === "automation") return false;
-    const { attachments: _attachments, clientSurface, ...turn } = replayableTurn(request);
+    const { attachments: _attachments, spoken: _spoken, clientSurface, ...turn } = replayableTurn(request);
     const woken = await deps.run(
       {
         ...turn,

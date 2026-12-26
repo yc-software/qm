@@ -74,17 +74,41 @@ test("wire numbers parsed from JSON are accepted", () => {
   );
 });
 
-test("a request carries every word since the last hand-off and nothing the voice said", () => {
+test("a request carries every word since the last hand-off, one paragraph for each thing said", () => {
   const bridge = new VoiceBridge(P);
   bridge.receive(said("Hey! What would you like to work on today?", 0), 0);
   bridge.receive(heard("Draft an email", 2000, 2800), 2);
   bridge.receive(said("Who should it go to?", 3000), 3);
   bridge.receive(heard(" To the team", 5000, 5600), 5);
-  assert.deepEqual(bridge.receive(delegated("d1", 5600), 6), [submit("Draft an email To the team", "d1")]);
+  assert.deepEqual(bridge.receive(delegated("d1", 5600), 6), [submit("Draft an email\n\nTo the team", "d1")]);
   bridge.finish({ run: null, delegation: "d1", status: "ok", reply: "Sent.", reason: null });
   bridge.receive(heard("Thanks", 9000, 9300), 9);
-  bridge.receive(heard(". Now send it", 9800, 10400), 10);
-  assert.deepEqual(bridge.receive(delegated("d2", 10400), 11), [submit("Thanks. Now send it", "d2")]);
+  bridge.receive(heard(". Now send it", 11800, 12400), 12);
+  assert.deepEqual(bridge.receive(delegated("d2", 12400), 13), [submit("Thanks. Now send it", "d2")]);
+});
+
+test("a word the voice answers before the person's speech catches up stays in the person's sentence", () => {
+  const bridge = new VoiceBridge(P);
+  const hear = (...call: Array<[boolean, string, number, number]>) => {
+    for (const [person, delta, start_ms, end_ms] of call)
+      bridge.receive({ type: `session.${person ? "in" : "out"}put_transcript.delta`, delta, start_ms, end_ms }, 0);
+  };
+  hear(
+    [true, "While we wait, how do you spell", 113000, 115200],
+    [false, " W", 115400, 115600],
+    [true, " Wednesday", 115600, 115800],
+    [false, " E D N E S D A Y.", 115600, 118000],
+    [true, " Quick one: what's two plus", 225000, 226800],
+    [false, " Four.", 226800, 227000],
+    [true, " two", 227000, 227200],
+    [true, " Great. Now ask QM for a haiku", 235000, 239600],
+  );
+  const utterances = [
+    "While we wait, how do you spell Wednesday",
+    "Quick one: what's two plus two",
+    "Great. Now ask QM for a haiku",
+  ];
+  assert.deepEqual(bridge.receive(delegated("d1", 239600), 1), [submit(utterances.join("\n\n"), "d1")]);
 });
 
 test("a working run is steered with every hand-off", () => {
