@@ -245,6 +245,12 @@ export function slackErrorCode(err: unknown): string | undefined {
   return str(rec(rec(err)?.data)?.error);
 }
 
+export function slackRetryAfterMs(err: unknown): number | undefined {
+  if (rec(err)?.code !== "slack_webapi_rate_limited_error") return undefined;
+  const ms = Number(rec(err)?.retryAfter) * 1000;
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 const LOG_LEVELS: readonly LogLevel[] = [
   bolt.LogLevel.ERROR,
   bolt.LogLevel.WARN,
