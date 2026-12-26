@@ -185,9 +185,11 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     return try JSONDecoder().decode(UploadedBlob.self, from: responseData)
   }
 
-  func download(_ path: String) async throws -> (url: URL, suggestedFilename: String?) {
+  func download(_ path: String, query: [URLQueryItem] = []) async throws -> (
+    url: URL, suggestedFilename: String?
+  ) {
     let current = generation
-    var request = try request(path)
+    var request = try request(path, query: query)
     request.setValue("*/*", forHTTPHeaderField: "Accept")
     let (file, response) = try await session.download(for: request, delegate: redirects)
     do {

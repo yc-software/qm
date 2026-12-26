@@ -580,6 +580,7 @@ struct DirectoryPerson: Decodable, Identifiable {
   let principalId: String
   let displayName: String
   let type: String
+  var avatarUrl: String? = nil
   var id: String { principalId }
 }
 struct DirectoryMatches: Decodable { let matches: [DirectoryPerson] }
