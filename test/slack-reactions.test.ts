@@ -226,9 +226,9 @@ test("extractReactions leaves a directive inside code literal (self-referential 
   const inline = extractReactions("Use `[[react: eyes]]` to react.");
   assert.deepEqual(inline.reactions, []);
   assert.equal(inline.text, "Use `[[react: eyes]]` to react.");
-  const fenced = extractReactions("Example:\n```\n[[react: eyes white_check_mark]]\n```");
-  assert.deepEqual(fenced.reactions, []);
-  assert.equal(fenced.text, "Example:\n```\n[[react: eyes white_check_mark]]\n```");
+  const fenced = extractReactions("Example: [[react: tada]]\n```\n[[react: eyes]]\n \n\n\nx\n```");
+  assert.deepEqual(fenced.reactions, [{ names: ["tada"] }]);
+  assert.equal(fenced.text, "Example:\n```\n[[react: eyes]]\n \n\n\nx\n```");
   const mixed = extractReactions("done [[react: tada]] see `[[react: eyes]]`");
   assert.deepEqual(mixed.reactions, [{ names: ["tada"] }]);
   assert.equal(mixed.text, "done  see `[[react: eyes]]`");
