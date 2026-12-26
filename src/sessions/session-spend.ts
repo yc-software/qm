@@ -79,6 +79,7 @@ export function createSessionSpend(deps: {
         "DELETE FROM session_spend_dirty WHERE session_id IS NOT NULL RETURNING session_id",
       );
       if (!changed.rowCount) return;
+      await client.query("SET LOCAL statement_timeout = 0");
       await client.query(
         `WITH RECURSIVE affected(id) AS (
              SELECT unnest($1::text[])
@@ -106,6 +107,7 @@ export function createSessionSpend(deps: {
         await withPgTransaction(await pool(), async (client) => {
           const pending = await client.query("DELETE FROM session_spend_dirty WHERE day = $1 RETURNING day", [day]);
           if (!pending.rowCount) return;
+          await client.query("SET LOCAL statement_timeout = 0");
           const updatedAt = now();
           const rows = await client.query(spendSql, [Number(day) * 86_400_000, (Number(day) + 1) * 86_400_000]);
           await client.query(
