@@ -419,7 +419,10 @@ export function mountMeetingNote(
                     class="btn meeting-stop"
                     type="button"
                     ?disabled=${stopping}
-                    @click=${() => void desktopMeetings()?.stop().then(load)}
+                    @click=${() =>
+                      void desktopMeetings()
+                        ?.stop()
+                        .then(load, (error: unknown) => reportHandledError("web:meeting_stop", error))}
                   >
                     ${stopping ? "Stopping…" : "Stop recording"}
                   </button>
@@ -427,7 +430,10 @@ export function mountMeetingNote(
                     class="btn meeting-discard"
                     type="button"
                     ?disabled=${stopping}
-                    @click=${() => void desktopMeetings()?.stop(true).then(onDiscard)}
+                    @click=${() =>
+                      void desktopMeetings()
+                        ?.stop(true)
+                        .then(onDiscard, (error: unknown) => reportHandledError("web:meeting_stop", error))}
                   >
                     Discard
                   </button>`
