@@ -10332,10 +10332,6 @@ h3.ambient-field-label {
 
   :where(html:not(.desktop-embed)) .composer-wrap {
     --composer-font-size: 16px;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 6px;
     width: calc(100% - 16px);
     margin: 0 auto calc(8px + env(safe-area-inset-bottom));
     --composer-pad-block: 8px;
@@ -10344,12 +10340,7 @@ h3.ambient-field-label {
     padding: var(--composer-pad-block) var(--composer-pad-end) var(--composer-pad-block) var(--composer-pad-inline);
     border-radius: 20px;
   }
-  :where(html:not(.desktop-embed)) .composer-wrap > * {
-    grid-column: 1 / -1;
-  }
   :where(html:not(.desktop-embed)) .composer-input {
-    grid-column: 1;
-    min-width: 0;
     line-height: 1.4;
     min-height: 40px;
     max-height: 32vh;
@@ -10359,15 +10350,10 @@ h3.ambient-field-label {
     white-space: nowrap;
   }
   :where(html:not(.desktop-embed)) .composer-wrap .composer-toolbar {
-    grid-column: 2;
     gap: 6px;
   }
   :where(html:not(.desktop-embed)) .composer-wrap .composer-right {
     margin-left: auto;
-  }
-  :where(html:not(.desktop-embed)) .inbox-chat-composer .composer-wrap .composer-input,
-  :where(html:not(.desktop-embed)) .inbox-chat-composer .composer-wrap .composer-toolbar {
-    grid-column: 1 / -1;
   }
   :where(html:not(.desktop-embed)) .composer-toolbar .stop-btn {
     width: 44px;
