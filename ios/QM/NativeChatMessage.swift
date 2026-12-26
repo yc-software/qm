@@ -74,8 +74,10 @@ struct NativeChatMessageView: View {
 
   @ViewBuilder private var content: some View {
     if !message.text.isEmpty {
-      MessageMarkdown(text: message.text, client: client, files: message.referencedFiles)
-        .lineSpacing(3)
+      MessageMarkdown(
+        text: message.text, client: client, files: message.referencedFiles, streaming: streaming
+      )
+      .lineSpacing(3)
     }
     if message.deleted || message.edited {
       Label(

@@ -7,6 +7,7 @@ struct NativeThemePalette: Codable, Equatable {
     let green: Double
     let blue: Double
     var color: Color { Color(red: red, green: green, blue: blue) }
+    var uiColor: UIColor { UIColor(red: red, green: green, blue: blue, alpha: 1) }
     var luminance: Double { red * 0.2126 + green * 0.7152 + blue * 0.0722 }
     private var relativeLuminance: Double {
       func linear(_ component: Double) -> Double {

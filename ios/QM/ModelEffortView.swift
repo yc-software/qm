@@ -4,6 +4,8 @@ struct ModelEffortView: View {
   let model: ChatModel
   let configuration: RuntimeConfiguration
   let update: (_ effort: String?, _ fast: Bool?) -> Void
+  @State private var bursts = 0
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     let current = RuntimeDraft(model.effectiveRuntime ?? configuration.effective)
@@ -14,11 +16,15 @@ struct ModelEffortView: View {
         Section("Effort") {
           ForEach(levels, id: \.self) { level in
             Button {
-              if level != current.effort { update(level, nil) }
+              guard level != current.effort else { return }
+              update(level, nil)
+              if level == levels.last, !reduceMotion { bursts += 1 }
             } label: {
               HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                  Text(RuntimeSelection.effortLabel(level))
+                  RuntimeSelection.effortText(level).overlay {
+                    if level == levels.last { NativeConfetti(trigger: bursts) }
+                  }
                   Text(Self.explanation(level)).font(.footnote).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)

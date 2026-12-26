@@ -219,7 +219,7 @@ struct NativeModelAccountsView: View {
               } ?? "Not connected"
             ) {
               Button(connection == nil ? "Connect" : "Replace account") { connecting = provider }
-                .primaryConnectionAction()
+                .primaryAction()
               if connection != nil {
                 Button("Disconnect", role: .destructive) { disconnecting = provider }
               }
@@ -443,7 +443,7 @@ struct NativeSlackAccountView: View {
             title: status?.connected == true ? "Reconnect" : "Connect",
             busyTitle: "Connecting…", busy: busy)
         }
-        .primaryConnectionAction()
+        .primaryAction()
         .disabled(busy)
       }
       if let user = status?.user { LabeledContent("Account", value: user) }
