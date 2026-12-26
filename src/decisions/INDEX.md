@@ -11,7 +11,7 @@ A decision rule asks a classifier model one multiple-choice question about a tur
 - `src/decisions/hooks.ts#routeTurnRuntime`: called from `src/wiring.ts#routeTurnRuntime(`; resolves the rule's runtime and reports `routedBy` only when the model differs from the one the turn would have used.
 - `src/decisions/hooks.ts#createReplyCheck`: wired at `src/wiring.ts#createReplyCheck(decisions, decide)`. Returns nothing when no `turn_end` rule is active, otherwise `{ enforce, check }`. The agent acts on a verdict at `src/agent/agent-run.ts#turn.checkReply`.
 - `src/decisions/steer.ts#createSteering`: wired at `src/wiring.ts#createSteering(decisions, decisionBackend`; called per turn at `src/core/orchestrator.ts#reviewGate ? deps.steer : undefined` with candidates from `src/decisions/steer.ts#skillGuardrails`.
-- `src/decisions/steer.ts#steeringCheckpoints`: one per agent run (`src/agent/agent-run.ts#steeringCheckpoints(turn.steer`). `start` runs when a user or steered message lands (`src/agent/agent-run.ts#entry.ref.steering?.start()`) and before each wrapped tool call; `take` runs after it (`src/agent/agent-tools/wrappers.ts#withSteering`), and the wrapper appends the note to the tool result and its guide ids to `details.guides`.
+- `src/agent/steering.ts#steeringCheckpoints`: one per agent run (`src/agent/agent-run.ts#steeringCheckpoints(turn.steer`). `start` runs when a user or steered message lands (`src/agent/agent-run.ts#entry.ref.steering?.start()`) and before each wrapped tool call; `take` runs after it (`src/agent/agent-tools/wrappers.ts#withSteering`), and the wrapper appends the note to the tool result and its guide ids to `details.guides`.
 - `src/decisions/providers.ts#createDecisionBackend`: the HTTP client for all hooks (`src/wiring.ts#createDecisionBackend({`). `scripts/steering-bench.ts#createDecisionBackend({` builds its own.
 - `src/decisions/store.ts#createPostgresDecisionStore`: `src/wiring.ts#createPostgresDecisionStore(databaseUrl)`.
 - `src/decisions/decisions.ts#parseDecisionProvider`, `src/decisions/decisions.ts#parseDecisionRule`, `src/decisions/decisions.ts#decisionCatalog`: validation and the catalog for the admin resource.
@@ -24,7 +24,7 @@ A decision rule asks a classifier model one multiple-choice question about a tur
 - Limits: 2 to 8 options per rule (`src/decisions/decisions.ts#MAX_OPTIONS`); option description and message at most 500 characters each (`src/decisions/decisions.ts#MAX_TEXT_CHARS`); at most 32 rules that are not `off` (`src/decisions/decisions.ts#MAX_RULES`) with 16,000 characters of questions and option descriptions between them (`src/decisions/decisions.ts#MAX_RULE_TEXT_CHARS`); at most 100 stored rules and 20 providers per tenant (`src/decisions/store.ts#MAX_STORED_RULES`, `src/decisions/store.ts#MAX_PROVIDERS`); state text is cut at 8,000 characters (`src/decisions/decisions.ts#MAX_STATE_CHARS`); a classifier response over 1,000,000 bytes is an error (`src/decisions/providers.ts#MAX_RESPONSE_BYTES`).
 - Can't: have two enforcing rules on one hook that can both produce the same non-keep action (`src/decisions/decisions.ts#checkRuleSet`, run inside the save transaction).
 - `onError` must name one of the rule's options, not the wildcard persona option, and for `turn_end` and `steer` a `keep` option (`src/decisions/decisions.ts#a classifier failure must not change the turn`). On any classifier failure the rule settles on `onError` with `error` set (`src/decisions/decisions.ts#export function settle`).
-- Time limits: a hook call aborts after 5 s or when the turn is cancelled (`src/decisions/hooks.ts#HOOK_TIMEOUT_MS`); guardrail selection after 30 s (`src/decisions/steer.ts#SELECT_TIMEOUT_MS`); a tool call waits at most 15 s, and only for a selection that has started (`src/decisions/steer.ts#WAIT_MS`).
+- Time limits: a hook call aborts after 5 s or when the turn is cancelled (`src/decisions/hooks.ts#HOOK_TIMEOUT_MS`); guardrail selection after 30 s (`src/decisions/steer.ts#SELECT_TIMEOUT_MS`); a tool call waits at most 15 s, and only for a selection that has started (`src/agent/steering.ts#GUARDRAIL_WAIT_MS`).
 - Provider: either no `baseUrl` and no `credential`, or both. With neither, requests go to the model gateway and fail when none is configured (`src/decisions/providers.ts#no model gateway is configured`). With both, the credential must exist, be enabled and be for the same host as `baseUrl` (`src/decisions/providers.ts#is missing or disabled`). Redirects are errors (`src/decisions/providers.ts#redirect: "error"`).
 - Can't: use a credential supplied by the deployment. The admin resource refuses it at save (`src/api/routes/decisions-resource.ts#is supplied by this deployment for the broker only`) and the wired resolver returns nothing for it (`src/wiring.ts#credential: async (slug) =>`).
 - Can't: reach a `baseUrl` that the public-fetch guard refuses (`src/decisions/providers.ts#publicFetch`; private-network rules in `src/util/INDEX.md`). Gateway requests are not checked this way.
@@ -55,13 +55,13 @@ A decision rule asks a classifier model one multiple-choice question about a tur
 
 ## Files
 
-| File                         | What it is                                                                                                                               |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/decisions/decisions.ts` | Types, hook table, rule and provider validation, `checkRuleSet`, `settle`, `runHook`, persona wildcard expansion.                        |
-| `src/decisions/hooks.ts`     | `createDecisionHooks`, `createReplyCheck`, `turnStartOnce`, `routeTurnRuntime`, state text builders, `auditDecision`.                    |
-| `src/decisions/providers.ts` | `createDecisionBackend`: endpoint and auth resolution, the four protocols, response parsing.                                             |
-| `src/decisions/steer.ts`     | Guardrail steering: `createSteering`, `steeringCheckpoints`, `parseGuardrails`, `skillGuardrails`, the built-in steer rule and provider. |
-| `src/decisions/store.ts`     | `createPostgresDecisionStore`: providers and rules in Postgres with a short cache.                                                       |
+| File                         | What it is                                                                                                            |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `src/decisions/decisions.ts` | Types, hook table, rule and provider validation, `checkRuleSet`, `settle`, `runHook`, persona wildcard expansion.     |
+| `src/decisions/hooks.ts`     | `createDecisionHooks`, `createReplyCheck`, `turnStartOnce`, `routeTurnRuntime`, state text builders, `auditDecision`. |
+| `src/decisions/providers.ts` | `createDecisionBackend`: endpoint and auth resolution, the four protocols, response parsing.                          |
+| `src/decisions/steer.ts`     | Guardrail steering: `createSteering`, `parseGuardrails`, `skillGuardrails`, the built-in steer rule and provider.     |
+| `src/decisions/store.ts`     | `createPostgresDecisionStore`: providers and rules in Postgres with a short cache.                                    |
 
 ## Tests
 
