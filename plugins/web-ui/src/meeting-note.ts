@@ -7,7 +7,7 @@ import { fieldSelect } from "./ui";
 import "./meeting-note.css";
 import { reportHandledError } from "./browser-errors";
 import { type CoreSession, startGoogleConnect } from "./core-bridge";
-import { api, desktopDownloadUrl } from "./core-fetch";
+import { api } from "./core-fetch";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { icon } from "./icons";
 import { listBackLink } from "./list-page";
@@ -199,10 +199,7 @@ export function meetingsPageParts(nav: MeetingsNav): {
   const notices: TemplateResult[] = [];
   if (enabled && !desk)
     notices.push(
-      html`<div class="action-notice">
-        Meetings record in the QM desktop app on your Mac.
-        <a href=${desktopDownloadUrl()} target="_blank" rel="noreferrer noopener">Get the Mac app</a>
-      </div>`,
+      html`<div class="action-notice">Meetings record in the QM desktop app on your Mac.</div>`,
     );
   const state = recorder;
   if (startError) notices.push(html`<div class="action-notice" role="alert">${startError}</div>`);
