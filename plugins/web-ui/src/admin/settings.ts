@@ -106,6 +106,7 @@ export function load(data: Data, scope: string, only?: string) {
         mark: data.branding?.mark || "",
         selfLabel: data.branding?.selfLabel || "",
         orgName: data.branding?.orgName || "",
+        greeting: data.branding?.greeting || "",
         markUrl: data.branding?.markUrl || "",
         supportSlackUrl: data.branding?.supportSlackUrl || "",
       };

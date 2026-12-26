@@ -44,7 +44,7 @@ This directory turns "a conversation and an actor" into the facts a turn runs un
 - Guests, an external origin with `guests` set (`src/resolution/guest-audience.ts#guestRequestAllowed`): non-DM only, empty access lists, workspace equal to the author's account, and refs under `guests:<surface>:<account>:`.
 - `defaultPublishAudience` returns no grantees for a DM, a group or an mpim; the org scope for a public channel; each other internal member's personal scope for a private channel; no grantees with `incomplete: true` when privacy or members are unknown. Its caller adds the group scope itself for group conversations and skips the audience for external turns (`src/core/orchestrator/turn-tools.ts#fileGrantees.push(scopeId)`).
 - Templates support `{{#if name}}…{{/if}}` (not nested) and `{{name}}` only; any `{{` left after rendering throws (`src/resolution/prompt-vars.ts#unresolved template token`).
-- Branding values that fail are dropped, not rejected: accent must be a hex color, mark at most 2 characters, labels at most 40, URLs `https://` and at most 500 characters; control characters and `<>{}` are stripped (`src/resolution/branding.ts#sanitizeBranding`).
+- Branding values that fail are dropped, not rejected: accent must be a hex color, mark at most 2 characters, labels at most 40, chat greeting any length, URLs `https://` and at most 500 characters; control characters and `<>{}` are stripped (`src/resolution/branding.ts#sanitizeBranding`).
 - `soulHistory` returns at most 25 revisions (`src/resolution/config-store.ts#slice(0, 25)`). `getPurposeRuntimeDurable("infrequentCron")` always returns undefined (`src/resolution/config-store.ts#purpose === "infrequentCron"`).
 
 ## State
