@@ -47,6 +47,16 @@ const returnWakeKey = (runId: string) => `subagent-return:${runId}`;
 export type SubagentMailKind =
   "final_answer" | "in_progress" | "no_reply" | "awaiting_input" | "errored" | "refused" | "stopped";
 
+const STATUS_ONLY: Record<SubagentMailKind, boolean> = {
+  final_answer: false,
+  errored: false,
+  stopped: false,
+  in_progress: true,
+  no_reply: true,
+  awaiting_input: true,
+  refused: true,
+};
+
 export function renderSubagentMail(input: {
   title: string;
   sessionId: string;
@@ -108,7 +118,7 @@ interface ParentWake {
 
 type ParentMail = Pick<
   SessionMessage,
-  "id" | "text" | "wake" | "senderRunId" | "delegatingRunId" | "resultOf" | "peerDepth"
+  "id" | "text" | "wake" | "senderRunId" | "delegatingRunId" | "resultOf" | "status" | "peerDepth"
 >;
 
 const messageWake = (id: string, peer = false): ParentWake => ({
@@ -295,6 +305,13 @@ async function mailParent(
   mail: ParentMail,
   wake: ParentWake | undefined,
 ): Promise<"woken" | "busy" | "settled"> {
+  const superseded = (await deps.mailbox.pending(parent.id)).filter(
+    (old) => old.senderId === child.id && old.status && old.id !== mail.id,
+  );
+  await deps.mailbox.acknowledge(
+    parent.id,
+    superseded.map((old) => old.id),
+  );
   await deps.mailbox.send({
     ...mail,
     recipientId: parent.id,
@@ -492,6 +509,7 @@ export async function deliverSubagentMail(deps: SubagentMailDeps, run: Run, quie
     id: kind === "in_progress" ? `subagent-progress-${run.id}` : resultId,
     text,
     ...(kind === "in_progress" ? {} : { resultOf: run.id }),
+    ...(STATUS_ONLY[kind] ? { status: true as const } : {}),
   };
   const wakes =
     !quiet &&
