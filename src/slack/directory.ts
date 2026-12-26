@@ -587,24 +587,15 @@ export function createDirectory(deps: {
 
   const roomGateCache = new Map<string, { memberIds: string[] | null; at: number }>();
   const roomGateInFlight = new Map<string, Promise<string[] | null>>();
-  const roomInfoCache = new Map<string, { info: ChannelMeta; at: number }>();
   const roomInfoInFlight = new Map<string, Promise<ChannelMeta | undefined>>();
   let roomGateVersion = 0;
 
   function roomGateChannelInfo(client: any, channel: string): Promise<ChannelMeta | undefined> {
-    const cached = roomInfoCache.get(channel);
-    if (cached && Date.now() - cached.at <= ROOM_GATE_TTL_MS) return Promise.resolve(cached.info);
     const inflight = roomInfoInFlight.get(channel);
     if (inflight) return inflight;
-    const version = roomGateVersion;
-    const promise = getChannelInfo(client, channel)
-      .then((info) => {
-        if (info && roomGateVersion === version) roomInfoCache.set(channel, { info, at: Date.now() });
-        return info;
-      })
-      .finally(() => {
-        if (roomInfoInFlight.get(channel) === promise) roomInfoInFlight.delete(channel);
-      });
+    const promise = getChannelInfo(client, channel).finally(() => {
+      if (roomInfoInFlight.get(channel) === promise) roomInfoInFlight.delete(channel);
+    });
     roomInfoInFlight.set(channel, promise);
     return promise;
   }
@@ -662,12 +653,10 @@ export function createDirectory(deps: {
     if (invalidateChannelId) {
       roomGateCache.delete(invalidateChannelId);
       roomGateInFlight.delete(invalidateChannelId);
-      roomInfoCache.delete(invalidateChannelId);
       roomInfoInFlight.delete(invalidateChannelId);
     } else {
       roomGateCache.clear();
       roomGateInFlight.clear();
-      roomInfoCache.clear();
       roomInfoInFlight.clear();
     }
     directorySyncClient = client;

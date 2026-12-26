@@ -749,7 +749,7 @@ test("roster checks reuse each channel listing within an account but never trust
     assert.deepEqual(await Promise.all([check("p1", channels), check("p1", channels)]), [true, true]);
     assert.deepEqual(
       channels.map((c) => [a.client.membershipListings.get(c), a.client.channelInfoCalls.get(c)]),
-      channels.map(() => [1, 1]),
+      channels.map((c) => [1, c === "C1" ? 2 : 1]),
     );
     assert.equal(b.client.membershipListings.has("C1"), false);
   } finally {
@@ -788,7 +788,6 @@ test("a persona's own Slack app replies as itself and joins channels without the
     f.client.channelInfoFailures.delete("C1");
     assert.equal(await member(), true);
     f.client.channelsById.set("C1", { ...f.client.channelsById.get("C1"), is_member: false });
-    await f.app.emitEvent("member_left_channel", { user: "UBOT", channel: "C1", event_ts: "400.6" });
     assert.equal(await member(), false);
     f.client.channelsById.set("C1", { ...f.client.channelsById.get("C1"), is_member: true });
     await f.app.emitEvent("member_joined_channel", { user: "UBOT", channel: "C1", event_ts: "400.7" });
