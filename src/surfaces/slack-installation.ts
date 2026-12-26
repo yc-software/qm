@@ -361,6 +361,33 @@ export function createSlackInstallationStore(
     return rec && rec.kind === "config-token" ? rec : null;
   };
 
+  const accessOnlyConfigToken = (accessToken: string) => ({ accessToken, expiresAt: Date.now() + 11 * 3600_000 });
+
+  const storeConfigToken = async (
+    token: { accessToken: string; refreshToken?: string; expiresAt: number },
+    updatedBy: string,
+    previous?: StoredSlackConfigToken | null,
+  ): Promise<number> => {
+    const [accessTokenEnc, refreshTokenEnc] = await Promise.all([
+      secrets.put(secretName("config-access"), token.accessToken),
+      token.refreshToken ? secrets.put(secretName("config-refresh"), token.refreshToken) : undefined,
+    ]);
+    const updatedAt = Date.now();
+    await putConfigToken(
+      {
+        kind: "config-token",
+        orgId,
+        accessTokenEnc,
+        ...(refreshTokenEnc ? { refreshTokenEnc } : {}),
+        expiresAt: token.expiresAt,
+        updatedAt,
+        updatedBy,
+      },
+      previous,
+    );
+    return updatedAt;
+  };
+
   const resolveConfigAccessToken = async (
     explicitToken: string | undefined,
     saveToOrg: boolean,
@@ -368,42 +395,13 @@ export function createSlackInstallationStore(
   ): Promise<string> => {
     const trimmed = explicitToken?.trim();
     if (trimmed) {
-      if (trimmed.startsWith("xoxe-")) {
-        const rotated = await rotateRefreshToken(trimmed);
-        if (saveToOrg) {
-          const [accessTokenEnc, refreshTokenEnc] = await Promise.all([
-            secrets.put(secretName("config-access"), rotated.accessToken),
-            secrets.put(secretName("config-refresh"), rotated.refreshToken),
-          ]);
-          await putConfigToken({
-            kind: "config-token",
-            orgId,
-            accessTokenEnc,
-            refreshTokenEnc,
-            expiresAt: rotated.expiresAt,
-            updatedAt: Date.now(),
-            updatedBy,
-          });
-        }
-        return rotated.accessToken;
-      }
-      if (trimmed.startsWith("xoxe.xoxp-")) {
-        if (saveToOrg) {
-          const accessTokenEnc = await secrets.put(secretName("config-access"), trimmed);
-          await putConfigToken({
-            kind: "config-token",
-            orgId,
-            accessTokenEnc,
-            expiresAt: Date.now() + 11 * 3600_000,
-            updatedAt: Date.now(),
-            updatedBy,
-          });
-        }
-        return trimmed;
-      }
-      throw new Error(
-        "Slack App Configuration Token must be a Refresh Token (xoxe-1-…) or Access Token (xoxe.xoxp-…) from api.slack.com/apps.",
-      );
+      if (!trimmed.startsWith("xoxe-") && !trimmed.startsWith("xoxe.xoxp-"))
+        throw new Error(
+          "Slack App Configuration Token must be a Refresh Token (xoxe-1-…) or Access Token (xoxe.xoxp-…) from api.slack.com/apps.",
+        );
+      const token = trimmed.startsWith("xoxe-") ? await rotateRefreshToken(trimmed) : accessOnlyConfigToken(trimmed);
+      if (saveToOrg) await storeConfigToken(token, updatedBy);
+      return token.accessToken;
     }
     const stored = await getStoredConfigToken();
     if (!stored) {
@@ -416,22 +414,7 @@ export function createSlackInstallationStore(
     if (hasFreshAccess) return secrets.get(stored.accessTokenEnc!);
     if (stored.refreshTokenEnc) {
       const rotated = await rotateRefreshToken(await secrets.get(stored.refreshTokenEnc));
-      const [accessTokenEnc, refreshTokenEnc] = await Promise.all([
-        secrets.put(secretName("config-access"), rotated.accessToken),
-        secrets.put(secretName("config-refresh"), rotated.refreshToken),
-      ]);
-      await putConfigToken(
-        {
-          kind: "config-token",
-          orgId,
-          accessTokenEnc,
-          refreshTokenEnc,
-          expiresAt: rotated.expiresAt,
-          updatedAt: Date.now(),
-          updatedBy,
-        },
-        stored,
-      );
+      await storeConfigToken(rotated, updatedBy, stored);
       return rotated.accessToken;
     }
     if (stored.accessTokenEnc) return secrets.get(stored.accessTokenEnc);
@@ -706,37 +689,18 @@ export function createSlackInstallationStore(
       const access = input.accessToken?.trim();
       if (!refresh && !access)
         throw new Error("Provide a Slack App Configuration refreshToken (xoxe-1-…) or accessToken (xoxe.xoxp-…).");
-      let accessToken = access;
-      let refreshToken = refresh;
-      let expiresAt = Date.now() + 11 * 3600_000;
-      if (refresh) {
-        if (!refresh.startsWith("xoxe-"))
-          throw new Error("Slack App Configuration refresh token must start with xoxe-.");
-        const rotated = await rotateRefreshToken(refresh);
-        accessToken = rotated.accessToken;
-        refreshToken = rotated.refreshToken;
-        expiresAt = rotated.expiresAt;
-      } else if (accessToken && !accessToken.startsWith("xoxe.xoxp-")) {
+      if (refresh && !refresh.startsWith("xoxe-"))
+        throw new Error("Slack App Configuration refresh token must start with xoxe-.");
+      if (!refresh && !access!.startsWith("xoxe.xoxp-"))
         throw new Error("Slack App Configuration access token must start with xoxe.xoxp-.");
-      }
-      const updatedAt = Date.now();
-      const [accessTokenEnc, refreshTokenEnc] = await Promise.all([
-        accessToken ? secrets.put(secretName("config-access"), accessToken) : Promise.resolve(undefined),
-        refreshToken ? secrets.put(secretName("config-refresh"), refreshToken) : Promise.resolve(undefined),
-      ]);
-      await putConfigToken({
-        kind: "config-token",
-        orgId,
-        ...(accessTokenEnc ? { accessTokenEnc } : {}),
-        ...(refreshTokenEnc ? { refreshTokenEnc } : {}),
-        expiresAt,
-        updatedAt,
-        updatedBy: input.updatedBy,
-      });
+      const token: { accessToken: string; refreshToken?: string; expiresAt: number } = refresh
+        ? await rotateRefreshToken(refresh)
+        : accessOnlyConfigToken(access!);
+      const updatedAt = await storeConfigToken(token, input.updatedBy);
       return {
         configured: true,
-        hasRefreshToken: Boolean(refreshToken),
-        expiresAt,
+        hasRefreshToken: Boolean(token.refreshToken),
+        expiresAt: token.expiresAt,
         updatedAt,
         updatedBy: input.updatedBy,
       };
