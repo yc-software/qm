@@ -157,6 +157,12 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
         sessionByName.set(name, session);
         return { session, coldStart: false };
       };
+      const reconnect = async (sandboxId: string) => {
+        const session = await client.connect(sandboxId);
+        const info = await client.info?.(session.sandboxId);
+        noteInfo(info);
+        return { session, info };
+      };
 
       const cached = sessionByName.get(name);
       if (cached) return pauseFailed.delete(name) ? adopt(cached, {}) : { session: cached, coldStart: false };
@@ -167,9 +173,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
         await client.kill(stored.sandboxId);
       } else if (stored) {
         try {
-          const session = await client.connect(stored.sandboxId);
-          const info = await client.info?.(session.sandboxId);
-          noteInfo(info);
+          const { session, info } = await reconnect(stored.sandboxId);
           return await adopt(session, info ? { nativePause: info.onTimeout === "pause" } : {});
         } catch (err) {
           if (!(err instanceof E2bSandboxGoneError)) throw err;
@@ -179,9 +183,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       const listed = stored?.hydrationPending ? [] : await client.list({ name });
       for (const summary of listed) {
         try {
-          const session = await client.connect(summary.sandboxId);
-          const info = await client.info?.(session.sandboxId);
-          noteInfo(info);
+          const { session, info } = await reconnect(summary.sandboxId);
           await store.put(scope, { ...stored, sandboxId: session.sandboxId, createdAtMs: Date.now() });
           return await adopt(session, { nativePause: info?.onTimeout === "pause" });
         } catch (err) {
@@ -239,15 +241,18 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
     });
   }
 
+  async function createScratch(name: string): Promise<E2bSession> {
+    const session = await client.create({ metadata: { name, scratch: "true" }, autoPause: false });
+    sessionByName.set(name, session);
+    return session;
+  }
+
   async function ensureScratch(key: string): Promise<{ name: string; coldStart: boolean }> {
     const name = sandboxScopeName(`${prefix}-scratch`, key);
     return provisionQueue(`scratch:${key}`, async () => {
       scratchKeyByName.set(name, key);
       const active = activeScratch.get(name) ?? 0;
-      if (active === 0 && !sessionByName.has(name)) {
-        const session = await client.create({ metadata: { name, scratch: "true" }, autoPause: false });
-        sessionByName.set(name, session);
-      }
+      if (active === 0 && !sessionByName.has(name)) await createScratch(name);
       activeScratch.set(name, active + 1);
       return { name, coldStart: active === 0 };
     });
@@ -257,26 +262,18 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
     const scratchKey = scratchKeyByName.get(name);
     if (scratchKey === undefined && !scopeByName.has(name)) throw new Error("sandbox handle has been released");
 
-    const reviveScratch = async (): Promise<E2bSession> => {
-      const session = await client.create({ metadata: { name, scratch: "true" }, autoPause: false });
-      sessionByName.set(name, session);
-      return session;
-    };
-    const first =
+    const open = async (): Promise<E2bSession> =>
       scratchKey !== undefined
-        ? { session: sessionByName.get(name) ?? (await reviveScratch()) }
-        : await ensureSession(scopeByName.get(name) ?? "default", name);
+        ? (sessionByName.get(name) ?? (await createScratch(name)))
+        : (await ensureSession(scopeByName.get(name) ?? "default", name)).session;
+    const session = await open();
     try {
-      return await action(first.session);
+      return await action(session);
     } catch (err) {
       if (err instanceof E2bCommandLostError) sessionByName.delete(name);
       if (!(err instanceof E2bSandboxGoneError)) throw err;
       sessionByName.delete(name);
-      const second =
-        scratchKey !== undefined
-          ? { session: await reviveScratch() }
-          : await ensureSession(scopeByName.get(name) ?? "default", name);
-      return action(second.session);
+      return action(await open());
     }
   }
 
@@ -508,7 +505,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
         }
         scopeByName.set(name, scopeId);
         const session = sessionByName.get(name) ?? (await client.connect(stored.sandboxId));
-        const r = await session.runCommand("echo responsive", { timeoutMs: 30_000 });
+        const r = await session.runCommand("true", { timeoutMs: 30_000 });
         const metrics = await session.metrics().catch(swallowAs("e2b-sandbox: metrics", null));
         if (metrics?.diskTotalBytes) observed.diskGb = Math.round(metrics.diskTotalBytes / 2 ** 30);
         return {
@@ -516,7 +513,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
           expiresAtMs,
           recovery,
           provisioned: true,
-          guestResponsive: r.exitCode === 0 && /responsive/.test(r.stdout),
+          guestResponsive: r.exitCode === 0,
         };
       } catch (e) {
         return {

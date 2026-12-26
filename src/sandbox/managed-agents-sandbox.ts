@@ -633,12 +633,12 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
           };
         scopeByName.set(name, scopeId);
         const session = sessionByName.get(name) ?? (await client.connect(stored.sessionId));
-        const r = await session.runCommand("echo responsive", { timeoutMs: 30_000 });
+        const r = await session.runCommand("true", { timeoutMs: 30_000 });
         return {
           machine,
           recovery,
           provisioned: true,
-          guestResponsive: r.exitCode === 0 && r.stdout.trim() === "responsive",
+          guestResponsive: r.exitCode === 0,
         };
       } catch (e) {
         return {
