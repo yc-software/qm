@@ -38,7 +38,7 @@ Two services build short per-person lists for the web UI: suggested activities (
 ## Already here, don't rebuild
 
 - Managed-cron helpers: see `src/cron/INDEX.md` (Already here). Memory tidy is the third user (`src/memory/tidy.ts#claimManagedCron`). Another list of this kind needs `manages` and `skipFire` and a place in `src/wiring.ts#managedCronServices`.
-- Icon check (one emoji or a built-in icon name): `plugins/chassis/src/suggested-activities.ts#validIcon`.
+- Icon check (one emoji or a built-in icon name): `plugins/chassis/src/suggested-activities.ts#validActivityIcon`.
 - Two parsers of activity lists. `plugins/chassis/src/suggested-activities.ts#parseSuggestedActivities` is used for the `WEB_UI_SUGGESTED_ACTIVITIES` value, for agent replies, and by the web client on the route's response. `src/suggestions/company-seeds.ts#parseActivitySeeds` (zod) is for admin-set seeds: it also allows `source`, `apps` and `replaces`, and has no slug rule and no title or prompt length cap.
 
 ## Files
@@ -70,4 +70,4 @@ Two services build short per-person lists for the web UI: suggested activities (
 - `VISIBLE_COUNT` (3) is only the smallest accepted result. `get` returns every undismissed activity of the result and does not top it up from seeds, so the list can be shorter than 3.
 - A closed to-do id stays hidden for good. A dismissed activity id is hidden only while it is among the last 30 dismissals.
 - The activities `get` takes a `Tenant` first and throws on an invalid timezone (`src/suggestions/activities.ts#new Intl.DateTimeFormat`); the to-do `get` does neither. Both routes validate the timezone before calling.
-- `owned`, the fire scan (`latestResult` in activities, `latest` in to-dos), `REFRESH_AFTER_MS`, `manages` and `skipFire` are written once per service file. A rule changed in one file does not change the other.
+- `REFRESH_AFTER_MS`, `manages` and `skipFire` are written once per service file. A rule changed in one file does not change the other. The owner check, the profile lookup behind `manages` and `skipFire`, and the fire scan are shared: `src/cron/managed.ts#ownedPersonalCron`, `src/cron/managed.ts#personalManagedProfile`, `src/cron/managed.ts#latestManagedResult`.

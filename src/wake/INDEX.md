@@ -2,14 +2,14 @@
 
 Covers: `src/wake/`
 
-Three independent pieces. (1) `routeIncoming` is a pure decision for a message that arrives while a run is live in its conversation: give it its own turn (a new run is enqueued), steer it (it goes to the running turn as a `steer` signal), abort the live work, or drop it. Its `LiveTurn` argument describes one live run, or has `kind: "descendants"` when only subagent runs under the session are live. The callers find the live runs and act on the answer; nothing here touches a store. (2) The wake envelope is the `<wake …>` text given to the agent as turn input when a channel message, a webhook, a background-job monitor or a new connection wakes it. (3) The engaged registry is an in-memory set of (tenant, thread) pairs, and the wake sweep is a leased timer that visits each pair inside its tenant. Example: a second person writes in a channel thread while the agent works there on someone's request, both on the `company` model account, no Queue preference; `routeIncoming` returns `{ kind: "steer" }` and intake sends the live run a `steer` signal.
+Three independent pieces. (1) `routeIncoming` is a pure decision for a message that arrives while a run is live in its conversation: give it its own turn (a new run is enqueued), steer it (it goes to the running turn as a `steer` signal), abort the live work, or drop it. Its `LiveTurn` argument describes one live run, or has `kind: "descendants"` when only subagent runs under the session are live. The callers find the live runs and act on the answer; nothing here touches a store. (2) The wake envelope is the `<wake …>` text given to the agent as turn input when a channel message, a webhook, a background-job monitor, a new connection, an approval or credential decision, or a connection watch wakes it. (3) The engaged registry is an in-memory set of (tenant, thread) pairs, and the wake sweep is a leased timer that visits each pair inside its tenant. Example: a second person writes in a channel thread while the agent works there on someone's request, both on the `company` model account, no Queue preference; `routeIncoming` returns `{ kind: "steer" }` and intake sends the live run a `steer` signal.
 
 ## Entry points
 
 - `src/wake/route-incoming.ts#routeIncoming`. Three callers: turn intake, once per candidate from `src/api/app-turn.ts#liveTurnsFor` (`src/api/app-turn.ts#routeIncoming(incoming, candidate.turn, prefs)`); a signal posted to a run (`src/api/app-turn.ts#async signalRun(`), always with `midTurn: "steer"`; an ambient batch looking for a live ambient worker run to join (`src/api/app-ambient.ts#steerIntoLiveAmbientRun`), with origin `ambient`, account `company` and `midTurn: "steer"`.
 - `src/wake/route-incoming.ts#liveTurnOf` builds the `LiveTurn` for a `Run`. Intake also calls `mayMeetLiveTurn` and `stopsLiveWork` directly: to decide whether to look for live work at all, to let a stop past the unshared-app refusal, and to decide whether to look for live subagents.
 - `src/wake/wake-envelope.ts#buildWakeEnvelope`: channel wakes. `reason: "ambient"` from `src/api/app-ambient.ts#startAmbientWorker`, `reason: "addressed"` from `src/api/app-ambient.ts#addressedWakeText`.
-- `src/wake/wake-envelope.ts#buildEventWakeEnvelope`: the generic builder under the other two. Direct callers: `src/monitors/monitor-poller.ts#renderEvent` (`reason="monitor"`) and `src/connectors/connection-wake.ts#connectionWakeText` (`reason="connection"`).
+- `src/wake/wake-envelope.ts#buildEventWakeEnvelope`: the generic builder under the other two. Direct callers: `src/monitors/monitor-poller.ts#renderEvent` (`reason="monitor"`), `src/connectors/connection-wake.ts#connectionWakeText` (`reason="connection"`), the approval decision wakes in `src/core/orchestrator/approval-wakes.ts#buildEventWakeEnvelope`, the credential and secret-drop decision wakes in `src/triggers/keychain-ask.ts#buildEventWakeEnvelope`, and the connection watch wake in `src/triggers/watchers.ts#buildEventWakeEnvelope`.
 - `src/wake/wake-envelope.ts#buildWebhookWakeEnvelope`: called by `src/webhooks/webhook-receiver.ts#buildEvent`.
 - `src/wake/wake-envelope.ts#recentMessagesBlock`: used inside `buildWakeEnvelope`, and in the ambient judge's prompt (`src/surface-cache/ambient-judge.ts#renderAmbientPrompt`).
 - `src/wake/sweep.ts#createWakeSweep`: built at `src/wiring.ts#createWakeSweep(`, started in `src/wiring.ts#startBackground`.
@@ -46,19 +46,20 @@ Sweep:
 ## Already here, don't rebuild
 
 - A new wake source: call `buildEventWakeEnvelope` with its own `reason`, `attrs`, `orders` and `event`. `buildWebhookWakeEnvelope` and `src/monitors/monitor-poller.ts#renderEvent` are examples.
-- Capping untrusted text before it goes into an envelope: `src/wake/wake-envelope.ts#capForEscaping` returns a head or tail slice whose escaped length is at most `maxChars`. Used with `src/monitors/monitor-poller.ts#MAX_EVENT_CHARS` (tail) and `src/webhooks/webhook-receiver.ts#MAX_EVENT_CHARS` (head).
+- Capping untrusted text before it goes into an envelope: `src/wake/wake-envelope.ts#capWakeEvent` returns a head or tail slice whose escaped length is at most 16,000 characters (`src/wake/wake-envelope.ts#WAKE_EVENT_CHARS`), and when it cut anything adds a `…[truncated]` line on the cut side. Used by `src/monitors/monitor-poller.ts#capWakeEvent(output, "tail")` and `src/webhooks/webhook-receiver.ts#capWakeEvent(pretty, "head")`.
+- Wording for a decision notification: `src/wake/wake-envelope.ts#NOT_AN_ORDER`, `src/wake/wake-envelope.ts#ACT_ON_CONVERSATION_NOW` and the two joined, `src/wake/wake-envelope.ts#DECISION_NOTIFICATION`; used by `src/core/orchestrator/approval-wakes.ts#ACT_ON_CONVERSATION_NOW` and `src/triggers/keychain-ask.ts#DECISION_NOTIFICATION`.
 - A block of overheard messages: `recentMessagesBlock`. The `<message …>` tags and their escaping come from `src/util/message-tag.ts#messageTag`.
 - Lookalike: the subagent-mail wake is not built here. `src/sessions/subagent-mail.ts#renderSubagentMail` writes its own `<wake reason="subagent" …>` text, with a `sessionId` attribute that `buildEventWakeEnvelope` would reject, and the web UI matches that form (`plugins/web-ui/src/core-bridge.ts#SUBAGENT_MAIL_RE`).
 - Lookalike: `plugins/web-ui/src/working-dot.ts#liveTurnOf` is an unrelated browser function with the same name as `src/wake/route-incoming.ts#liveTurnOf`.
 
 ## Files
 
-| File                           | What it is                                                   |
-| ------------------------------ | ------------------------------------------------------------ |
-| `src/wake/engaged-registry.ts` | In-memory set of engaged (tenant, thread) pairs.             |
-| `src/wake/route-incoming.ts`   | The mid-turn routing decision.                               |
-| `src/wake/sweep.ts`            | Leased periodic pass over engaged sessions.                  |
-| `src/wake/wake-envelope.ts`    | Builders for the `<wake>` turn input, plus `capForEscaping`. |
+| File                           | What it is                                                                                         |
+| ------------------------------ | -------------------------------------------------------------------------------------------------- |
+| `src/wake/engaged-registry.ts` | In-memory set of engaged (tenant, thread) pairs.                                                   |
+| `src/wake/route-incoming.ts`   | The mid-turn routing decision.                                                                     |
+| `src/wake/sweep.ts`            | Leased periodic pass over engaged sessions.                                                        |
+| `src/wake/wake-envelope.ts`    | Builders for the `<wake>` turn input, plus `capWakeEvent` and the decision-notification sentences. |
 
 ## Tests
 

@@ -1,6 +1,6 @@
 import type { IngestEntryInput } from "../item-ledger.ts";
 import type { Loop, LoopSourcePayload } from "../types.ts";
-import { isObj } from "../sources/adapter.ts";
+import { isObj } from "../../util/objects.ts";
 import { slackConversationRef } from "../sources/slack.ts";
 import type { SourceClients } from "./fetch.ts";
 

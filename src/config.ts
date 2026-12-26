@@ -82,7 +82,6 @@ export interface Config extends SandboxSettings, DeploySettings {
   codexAuthCredential?: string;
   claudeAuthCredential?: string;
   titleModelId?: string;
-  judgeModelId?: string;
   anthropicApiKey?: string;
   openaiApiKey?: string;
   openrouterApiKey?: string;
@@ -141,7 +140,8 @@ export interface Config extends SandboxSettings, DeploySettings {
   secretsPrefix: string;
   apiBaseUrl?: string;
   publicUrl?: string;
-  gmailPubSub?: { topic: string; audience: string; serviceAccount: string };
+  gmailPubSub?: { topic?: string; audience: string; serviceAccount: string };
+  composioWebhookSecret?: string;
   publicWebUrl?: string;
   chatWebUrl?: string;
   slack?: SlackPluginConfig;
@@ -351,7 +351,9 @@ export function modelGatewayFromEnv(env: NodeJS.ProcessEnv): ModelGatewayTranspo
     if (models[source]) throw new Error(`duplicate MODEL_GATEWAY_MODELS source: ${source}`);
     models[source] = target;
   }
+  const name = env.MODEL_GATEWAY_NAME?.trim();
   return {
+    ...(name ? { name } : {}),
     url: parseProviderBaseUrl("MODEL_GATEWAY_URL", env.MODEL_GATEWAY_URL!),
     apiKey: env.MODEL_GATEWAY_API_KEY!,
     apiKeyHeader,
@@ -642,7 +644,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ...(codexAuthCredential ? { codexAuthCredential } : {}),
     ...(claudeAuthCredential ? { claudeAuthCredential } : {}),
     ...(env.PI_TITLE_MODEL ? { titleModelId: env.PI_TITLE_MODEL } : {}),
-    ...(env.PI_JUDGE_MODEL ? { judgeModelId: env.PI_JUDGE_MODEL } : {}),
     ...(env.ANTHROPIC_API_KEY ? { anthropicApiKey: env.ANTHROPIC_API_KEY } : {}),
     ...(env.OPENAI_API_KEY ? { openaiApiKey: env.OPENAI_API_KEY } : {}),
     ...(env.OPENROUTER_API_KEY ? { openrouterApiKey: env.OPENROUTER_API_KEY } : {}),
@@ -748,10 +749,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     layerEnv: { ...env },
     ...(publicApiUrl ? { apiBaseUrl: publicApiUrl } : {}),
     ...(publicUrl ? { publicUrl } : {}),
-    ...(env.GMAIL_PUBSUB_TOPIC && env.GMAIL_PUBSUB_AUDIENCE && env.GMAIL_PUBSUB_SERVICE_ACCOUNT
+    composioWebhookSecret:
+      publicUrl && URL.canParse(publicUrl) && new URL(publicUrl).protocol === "https:"
+        ? env.COMPOSIO_WEBHOOK_SECRET?.trim() || undefined
+        : undefined,
+    ...(env.GMAIL_PUBSUB_AUDIENCE && env.GMAIL_PUBSUB_SERVICE_ACCOUNT
       ? {
           gmailPubSub: {
-            topic: env.GMAIL_PUBSUB_TOPIC,
+            topic: env.GMAIL_PUBSUB_TOPIC?.trim() || undefined,
             audience: env.GMAIL_PUBSUB_AUDIENCE,
             serviceAccount: env.GMAIL_PUBSUB_SERVICE_ACCOUNT,
           },

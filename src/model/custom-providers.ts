@@ -147,6 +147,10 @@ export function isCustomModelId(id: string): boolean {
   return boundTenant() !== undefined && state().registry.has(id);
 }
 
+export function customProviderName(id: string): string | undefined {
+  return state().providers.find((provider) => provider.id === id)?.name;
+}
+
 export function customModelCatalog(): Array<{ id: string; name: string; provider: string }> {
   return [...state().registry.values()].map((m) => ({ id: m.id, name: m.name, provider: m.provider }));
 }

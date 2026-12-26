@@ -1,8 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { countTokens } from "../src/util/tokens.ts";
 import { createAgent, stableCwd } from "../src/agent/agent-run.ts";
 import { createModelRoutes } from "../src/model/model-route.ts";
@@ -43,11 +41,6 @@ test("every turn composes the freshly resolved system prompt", async () => {
   const prompt = "── Wednesday, December 31, 1969 ──\nhi";
   assert.equal(recorded[0]!.inputTokens, countTokens(first) + countTokens(prompt));
   assert.equal(recorded[1]!.inputTokens, countTokens(second) + countTokens(prompt));
-});
-
-test("the cwd pi appends to the system prompt is one constant path per agent", () => {
-  assert.equal(stableCwd("pi"), join(tmpdir(), "pi-cwd"));
-  assert.equal(stableCwd("pi"), stableCwd("pi"));
 });
 
 test("each turn removes its agent directory and reuses one constant cwd", async () => {

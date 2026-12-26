@@ -6,7 +6,7 @@ Primitives that prove who is calling core. Nothing here decides which route acce
 
 ## Entry points
 
-- `src/auth/capability-token.ts#mintCapabilityToken`. Minters: per-turn tokens in `src/core/orchestrator/capability-tokens.ts#mintTurnCapabilities`; the credential-broker token in `src/core/orchestrator/credential-catalog.ts#resolveBrokerToken`; a published app's token (`src/wiring.ts#exp: Date.now() + APP_CREDENTIAL_TTL_MS`) and a sandbox-creation egress token (`src/wiring.ts#system:sandbox-create`); blob transfer tokens in `src/sandbox/exec-file-ops.ts#createBackendBlobStaging` and `src/api/routes/context.ts#awaitFileFulfillment`.
+- `src/auth/capability-token.ts#mintCapabilityToken`. Minters: per-turn tokens in `src/core/orchestrator/capability-tokens.ts#mintTurnCapabilities`; the credential-broker token in `src/core/orchestrator/credential-catalog.ts#resolveBrokerToken`; a published app's token (`src/wiring.ts#exp: Date.now() + APP_CREDENTIAL_TTL_MS`) and a sandbox-creation egress token (`src/wiring.ts#system:sandbox-create`); blob transfer tokens in `src/sandbox/exec-file-ops.ts#createBackendBlobStaging` and `src/api/routes/context.ts#awaitFileFulfillment`; a secret-drop link token in `src/api/routes/secret-drop.ts#mintDrop`; a home-snapshot egress token in `src/sandbox/transfer-proxy.ts#transferProxyConfig`.
 - `src/auth/capability-token.ts#verifyCapabilityToken`. Three callers outside tests: `src/api/request-tenant.ts#requestCapability` (every API request that carries a token), `src/egress-authz-main.ts#claimsFor` (the egress proxy authorizer, a separate process) and `src/api/routes/secret-drop.ts#dropLinkClaims` (token in the `t` query parameter).
 - `src/auth/capability-token.ts#verifyBlobTransferCapability`: called from `src/api/routes/blobs.ts#authorizeBlob`.
 - `src/auth/signed-token.ts#mintSignedPayload` and `verifySignedPayload`: the signing layer under every token here; other directories use them directly for their own tokens (`src/deploy/access-token.ts#mintDeployGitAccess`, `src/api/routes/auth-broker.ts#trustedAssertion`).
@@ -17,6 +17,7 @@ Primitives that prove who is calling core. Nothing here decides which route acce
 - `src/auth/broker-sessions.ts#createPostgresBrokerSessions`: built once (`src/wiring.ts#createPostgresBrokerSessions(databaseUrl)`); served by `src/api/routes/auth-broker.ts#brokerSession`; revoked on offboarding in `src/api/routes/admin/offboard.ts#deactivateAndSignOut`.
 - `src/auth/aws-role-broker.ts#createAwsRoleBroker`: built per brokered tool in `src/wiring.ts#layerBrokerFor`; `credsForActor` is called from `src/core/orchestrator/credential-catalog.ts#registerBrokeredTools`.
 - `src/auth/self-read-audience.ts#selfReadAudience`: classifies a caller as in their own private conversation or in a room; called from API routes and services (for example `src/api/control-service.ts#selfReadAudience`).
+- `src/auth/self-read-audience.ts#canManageWatchers`: whether a token may list and set up watches; gates `src/api/routes/watchers.ts#manage` and whether the agent API catalog lists the watcher routes (`src/api/agent-api-catalog.ts#canManageWatchers`). True only for a token with `personAuthority`, no `botActor` and no `deployment`, either in their own private conversation with `ownerConnections`, or in an internal-only group room.
 - Authority helpers in `src/auth/capability-token.ts`: `asOrgAdmin`, `asScopeAdmin`, `personOrOwningBot`, `botWorkInPersonsName`. Callers are in `src/api/` and a few services (for example `src/deploy/deploy-service.ts#personOrOwningBot`).
 
 ## Can and can't
@@ -50,6 +51,7 @@ Primitives that prove who is calling core. Nothing here decides which route acce
 - Shared-secret checks at config time: `src/auth/source-auth.ts#isStrongSigningSecret` and `src/auth/source-auth.ts#isBearerSecret` (non-empty, no surrounding whitespace).
 - Trimming capability claims to what scope authorization needs: `src/auth/capability-token.ts#scopeAuthorizationClaims`. Restoring a room token's `members` from its run record: `src/auth/capability-token.ts#hydrateCapabilityMembers`.
 - IANA timezone validation: `src/auth/capability-token.ts#isValidCapabilityTimezone`.
+- The 32-hex blob id pattern: `src/auth/capability-token.ts#BLOB_ID`, also used by `src/persistence/blob-transfer.ts` and `src/api/routes/slack-reply.ts`.
 - Audience names are the `*_AUD` constants in `src/auth/capability-token.ts`.
 - Two portal identity implementations; see `plugins/chassis/INDEX.md`. Core verifies with `src/auth/portal-identity.ts`.
 - Two `signRequest`; see `plugins/chassis/INDEX.md`.
@@ -64,7 +66,7 @@ Primitives that prove who is calling core. Nothing here decides which route acce
 | `src/auth/portal-identity.ts`    | `PortalIdentity` claims, `mintPortalIdentity`, `verifyPortalIdentity`, `PORTAL_IDENTITY_HEADER`.                                                          |
 | `src/auth/possession-proof.ts`   | `verifyPossessionProof`: one-time EdDSA proof bound to a method and URL.                                                                                  |
 | `src/auth/replay-dedupe.ts`      | `ReplayDedupe` interface and `createPostgresReplayDedupe` on `source_auth_replay`.                                                                        |
-| `src/auth/self-read-audience.ts` | `selfReadAudience`: own-private versus room classification from a capability.                                                                             |
+| `src/auth/self-read-audience.ts` | `selfReadAudience`: own-private versus room classification from a capability; `canManageWatchers` built on it.                                            |
 | `src/auth/signed-token.ts`       | HS256 JWS mint and verify, verification of the two-part HMAC formats, key ids, `verificationKeys`, embedded-key `verifyKeyHolderPayload`.                 |
 | `src/auth/source-auth.ts`        | Request signature verification, the replay window, `createSourceAuth`, secret strength predicates.                                                        |
 

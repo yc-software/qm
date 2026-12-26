@@ -14,7 +14,6 @@ import { gatewayActorId } from "../src/model/provider-endpoints.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { computeUsers } from "../src/admin/users.ts";
 import type { UserRecord } from "../src/identity/user-store.ts";
-import { testMigratedDatabaseUrl } from "./support/test-database.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
@@ -58,10 +57,8 @@ test("computeUsers lists exactly the roster with each user's activity and admin 
   );
 });
 
-function start(extra: Partial<ServerDeps> = {}) {
-  const built = buildApp(
-    testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-users-")), databaseUrl: testMigratedDatabaseUrl() }),
-  );
+function start(extra: Partial<ServerDeps> = {}, config: Parameters<typeof testConfig>[0] = {}) {
+  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-users-")), ...config }));
   const server = createInsecureTestServer(built.app, { ...testCore(built), ...extra });
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
@@ -354,15 +351,8 @@ test("/v1/admin/users/:principalId: a grant-holder with no sessions still resolv
 });
 
 test("/v1/admin/directory: org_admin resolves a name or id to candidates; empty query → []; non-admin denied", async () => {
-  const built = buildApp(
-    testConfig({
-      dataDir: mkdtempSync(join(tmpdir(), "admin-dir-")),
-      emailAuthPrincipals: ["new@example.com"],
-    }),
-  );
-  const server = createInsecureTestServer(built.app, testCore(built));
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
+  const s = start({}, { emailAuthPrincipals: ["new@example.com"] });
+  const { base, built } = s;
   try {
     await storeMembers(built.directory, [
       testMember("dana@example.com", "Dana Example"),
@@ -398,7 +388,7 @@ test("/v1/admin/directory: org_admin resolves a name or id to candidates; empty 
     });
     assert.equal(denied.status, 403);
   } finally {
-    await new Promise<void>((res) => server.close(() => res()));
+    await s.close();
   }
 });
 

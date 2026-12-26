@@ -605,7 +605,7 @@ fn click_at_inner(pid: i32, mut press: Press, p: CGPoint, button: Button, count:
 }
 
 fn key(pid: i32, code: u16, flags: CGEventFlags, text: Option<&str>, hold: u32) -> Result<(), Failure> {
-    send_key_events(pid, crate::keys::events(code, flags.bits()), text, hold)
+    send_key_events(pid, crate::keys::events(code, flags.bits(), &[]), text, hold)
 }
 
 fn send_key_events(pid: i32, steps: Vec<crate::keys::Event>, text: Option<&str>, hold: u32) -> Result<(), Failure> {
@@ -659,7 +659,7 @@ fn key_event(step: crate::keys::Event, text: Option<&str>) -> Result<(crate::key
 fn with_modifiers(pid: i32, flags: CGEventFlags, action: impl FnOnce() -> Result<(), Failure>) -> Result<(), Failure> {
     crate::intervention::include_target(pid);
     active()?;
-    let prepared = crate::keys::events(0, flags.bits())
+    let prepared = crate::keys::events(0, flags.bits(), &[])
         .into_iter()
         .filter(|e| e.modifier)
         .map(|step| key_event(step, None))
@@ -1980,13 +1980,7 @@ impl Desk {
                 }
             }
             if matches!(a, Action::Raise) {
-                if let Some(mut guard) = focus.take() {
-                    if let Err(mut error) = guard.finish() {
-                        error.action = Some(i as u32);
-                        failure = Some(error);
-                        break;
-                    }
-                }
+                drop(focus.take());
                 if let Err(mut error) = self.enforcers.remove(app.pid, true) {
                     error.action = Some(i as u32);
                     failure = Some(error);
@@ -2027,15 +2021,7 @@ impl Desk {
             }
             previous = Instant::now();
         }
-        if let Some(mut guard) = focus.take() {
-            if let Err(error) = guard.finish() {
-                if let Some(failure) = &mut failure {
-                    failure.message += &format!("; background focus cleanup also failed: {}", error.message);
-                } else {
-                    failure = Some(error);
-                }
-            }
-        }
+        drop(focus);
         let outcome = match (already, expect) {
             (Some(already), _) => Some(already),
             (None, Some(expect)) if failure.is_none() => {
@@ -2289,7 +2275,7 @@ impl Desk {
                 }
                 send_key_events(
                     input::keyboard_target(ax)?.0,
-                    crate::keys::events_with_modifiers(chord.code, chord.flags, &chord.modifiers),
+                    crate::keys::events(chord.code, chord.flags, &chord.modifiers),
                     None,
                     *hold_ms,
                 )
@@ -2713,11 +2699,11 @@ mod tests {
             value.set_attribute(CFRange { location: 0, length: 4 }, cfs("AXFont").as_concrete_TypeRef(), &font);
             let immutable = value.as_CFType().downcast::<CFAttributedString>().unwrap();
             let runs = attributed_runs(&immutable, "word").unwrap();
-            assert_eq!(text::attributed_markdown(&runs, true).as_deref(), Some(expected), "{name}");
+            assert_eq!(text::attributed_text(&runs, true).map(|r| r.markdown).as_deref(), Some(expected), "{name}");
             value.set_attribute(CFRange { location: 0, length: 4 }, cfs("AXFontBold").as_concrete_TypeRef(), &CFBoolean::false_value());
             value.set_attribute(CFRange { location: 0, length: 4 }, cfs("AXFontItalic").as_concrete_TypeRef(), &CFBoolean::false_value());
             let runs = attributed_runs(&immutable, "word").unwrap();
-            assert!(text::attributed_markdown(&runs, true).is_none());
+            assert!(text::attributed_text(&runs, true).is_none());
         }
     }
 
@@ -2729,9 +2715,9 @@ mod tests {
         value.set_attribute(CFRange { location: 2, length: 4 }, cfs("AXFontBold").as_concrete_TypeRef(), &CFBoolean::true_value());
         let value = value.as_CFType().downcast::<CFAttributedString>().unwrap();
         let runs = attributed_runs(&value, "😀bold\nplain").unwrap();
-        assert_eq!(text::attributed_markdown(&runs, true).unwrap(), "😀**bold**\nplain");
+        assert_eq!(text::attributed_text(&runs, true).unwrap().markdown, "😀**bold**\nplain");
         assert!(attributed_runs(&value, "stale text").is_none());
-        assert_eq!(text::selection_range("😀bold\nplain", "bold", "", "", Selection::Text).unwrap(), [2, 4]);
+        assert_eq!(text::observed_selection_range("😀bold\nplain", None, "bold", "", "", Selection::Text).unwrap(), [2, 4]);
     }
 
     use super::*;

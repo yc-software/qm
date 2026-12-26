@@ -44,7 +44,7 @@ Four jobs. The identity service answers whether a principal id (a sign-in id: an
 - Tenancy: only `activity`, `linksFor`, `linksWithOrigin` and `relink` take a `Tenant` and filter on `tenant_id`. Every other store query has no tenant predicate; see tenant scoping in `src/persistence/INDEX.md` (Can and can't).
 - Locks: advisory lock `principal-links` around `link`, `relink` and `unlink`; `LOCK TABLE user_links` inside user creation and linking. Identity writes and reloads are serialized per tenant in process (`src/identity/identity-service.ts#const exclusive`).
 - Side writes: a merge repoints `personas`, `persona_access` and `persona_versions` to the surviving user and rewrites the merged user's personal scope everywhere through `db/schema.sql#qm_move_exact_personal_scopes` (`src/identity/personal-scopes.ts#movePersonalScope`). `applyDirectoryBots` writes `audit_log` rows with actions `user_sign_in_split` and `user_sign_in_review`.
-- Reads from other owners: `participants` and `items` for `activity`; `directory_members` for the bot check.
+- Reads from other owners: `participants`, `items` and `daily_user_turns` (per-author, per-UTC-day turn counts kept by the `items` trigger `db/schema.sql#adjust_daily_user_turns`) for `activity`; `directory_members` for the bot check.
 
 ## Already here, don't rebuild
 
@@ -52,7 +52,7 @@ Four jobs. The identity service answers whether a principal id (a sign-in id: an
 - Many ids to user records in one query, by alias or by user UUID: `resolve` (`src/identity/user-store.ts#async resolve`). One id: `get`.
 - Labels for a list of ids, from directory names, then stored names, then emails: `src/identity/person-names.ts#createPersonNames` (`labels`). One label from data you already hold: `src/identity/person-names.ts#personLabel`.
 - Email shape check: `src/identity/external-members.ts#validEmail`. `plugins/auth/src/config.ts#export function validEmail` has the same body and is used only inside that plugin. `src/identity/person-names.ts#isEmail` is a private, looser check for labels.
-- Folding an id in SQL the same way `foldPrincipalId` does in TypeScript: `src/identity/user-tenancy.ts#fold`. Millisecond parameter to timestamp: `src/identity/user-tenancy.ts#ts`.
+- Folding an id in SQL the same way `foldPrincipalId` does in TypeScript: `src/identity/user-tenancy.ts#fold`. Millisecond parameter to timestamp: `src/sessions/items.ts#tsOf`.
 - Per-user session and turn counts: `activity` (`src/identity/user-store.ts#activitySql`).
 - Lookalikes: `UserRecord.principalId` is the user's primary alias; `UserLink.principalId` is the alias and `UserLink.canonicalId` the primary alias; neither is the user UUID (`src/identity/user-store.ts#function toLink`). `UserStore` is the SQL, `PrincipalLinkService` the validation, cache and resolver, `IdentityService` member or guest.
 
@@ -66,7 +66,7 @@ Four jobs. The identity service answers whether a principal id (a sign-in id: an
 | `src/identity/personal-scopes.ts`  | `movePersonalScope`: inside a transaction, moves one user's personal-scope data to another scope.                                                                                       |
 | `src/identity/principal-links.ts`  | `createPrincipalLinkService`: link validation, per-tenant link index, the resolver installed into `src/directory/`. Exports `PrincipalLinkError`, `APP_IS_NOT_A_PERSON`.                |
 | `src/identity/user-store.ts`       | SQL for `users` and `user_links`: ensure, record, link and merge, unlink, offboard marks, app marking, activity. Exports `createPostgresUserStore`, `ensureUserIn`, `cleanDisplayName`. |
-| `src/identity/user-tenancy.ts`     | Two SQL-fragment builders, `fold` and `ts`.                                                                                                                                             |
+| `src/identity/user-tenancy.ts`     | One SQL-fragment builder, `fold`.                                                                                                                                                       |
 
 ## Tests
 
@@ -91,4 +91,3 @@ Four jobs. The identity service answers whether a principal id (a sign-in id: an
 - `canonical(key)` also accepts a user UUID and returns that user's primary alias (`src/identity/principal-links.ts#primaryOf.get(key)`); `src/types.ts#parseScopeId` relies on this to turn a personal scope back into a person.
 - A new link with `linkedBy` set creates a user row for the linker if none exists (`src/identity/user-store.ts#const linkedBy`). `markOffboarded` and `setDisplayName` also create missing users.
 - An expired external-member record still exempts its email from directory-sync deactivation, because `keptByDirectorySync` checks presence, not activity, while `classify` returns `guest` for it. Revocation leaves such records (`src/api/routes/admin/users.ts#tombstone`).
-- `src/identity/user-store.ts#export { fold }` re-exports `fold` for `test/user-store.test.ts` only; source files import it from `user-tenancy.ts`.

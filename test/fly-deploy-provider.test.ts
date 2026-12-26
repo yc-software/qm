@@ -224,14 +224,10 @@ function version(snapshotDir: string, over: Partial<AppVersion> = {}): AppVersio
   return { version: 1, createdAt: 0, entrypoint: "node server.js", snapshotDir, env: { API_KEY: "secret" }, ...over };
 }
 
-const machineCreate = (
-  calls: FlyCall[],
-): { region: string; config: FlyMachineConfig; skip_service_registration: true } =>
-  calls.find((c) => c.method === "POST" && c.path.endsWith("/machines"))!.body as unknown as {
-    region: string;
-    config: FlyMachineConfig;
-    skip_service_registration: true;
-  };
+type MachineCreate = { region: string; config: FlyMachineConfig; skip_service_registration: true };
+
+const machineCreate = (calls: FlyCall[]): MachineCreate =>
+  calls.find((c) => c.method === "POST" && c.path.endsWith("/machines"))!.body as unknown as MachineCreate;
 
 test("apply: creates an isolated Fly app, injects the snapshot, and returns private Flycast ingress", async () => {
   const { fetchImpl, calls } = fakeFly();
@@ -365,15 +361,10 @@ test("apply: the previous version stays up until its healthy replacement is read
   assert.deepEqual([...machines.keys()], ["machine-1"]);
 });
 
-test("apply: a failed stale cleanup leaves the old machine cordoned, never mixed into traffic", async () => {
+test("apply: a failed stale cleanup leaves the old machine cordoned, never mixed into traffic", async (t) => {
   const fake = fakeFly({ existingMachines: ["machine-old"], destroyMachineStatus: 500 });
-  const logged = console.warn;
-  console.warn = () => {};
-  try {
-    await provider(fake.fetchImpl).apply(publishedApp(ID), version(snapshot({ "index.html": "hi" })));
-  } finally {
-    console.warn = logged;
-  }
+  t.mock.method(console, "warn", () => {});
+  await provider(fake.fetchImpl).apply(publishedApp(ID), version(snapshot({ "index.html": "hi" })));
   assert.deepEqual([...fake.machines.keys()], ["machine-old", "machine-1"]);
   assert.deepEqual([...fake.cordoned], ["machine-old"]);
 });

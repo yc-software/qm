@@ -57,6 +57,7 @@ test("admin sends only fixed routes with encoded identifiers and preserves HTTP 
       { action: "session_llm", scope: "org:test", id: "test", turnSeq: "1" },
     ])
       await assert.rejects(() => call(args));
+    await assert.rejects(() => call({ action: "session", scope: "org:test", id: "t", limit: 201 }), /\/limit /);
     assert.equal(requests.length, 1);
   } finally {
     server.closeAllConnections();

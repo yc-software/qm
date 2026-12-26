@@ -147,6 +147,20 @@ const HAPPY: Responder = (req) => {
   }
 };
 
+const TWO_OUTPUTS: Responder = (req) =>
+  stage(req) === "work"
+    ? '```json\n{"outputs": [{"shipAction": "open_pr", "title": "one", "externalRef": "1"}, {"shipAction": "open_pr", "title": "two", "externalRef": "2"}]}\n```'
+    : HAPPY(req);
+
+const openPrGrant = (loop: { id: string; policyVersion: number }) =>
+  buildShipGrant({
+    loopId: loop.id,
+    shipAction: "open_pr",
+    actorId: "josh",
+    label: "checkout",
+    policyVersion: loop.policyVersion,
+  });
+
 test("a fire runs intake, work, and judge turns and holds the finished output", async () => {
   const s = service(HAPPY);
   const loop = await makeLoop(s.loops);
@@ -345,11 +359,7 @@ test("a ship that ran without reporting done goes to a person, and no manual or 
 });
 
 test("returning one output supersedes active siblings before requeueing the item", async () => {
-  const two: Responder = (req) =>
-    stage(req) === "work"
-      ? '```json\n{"outputs": [{"shipAction": "open_pr", "title": "one", "externalRef": "1"}, {"shipAction": "open_pr", "title": "two", "externalRef": "2"}]}\n```'
-      : HAPPY(req);
-  const s = service(two);
+  const s = service(TWO_OUTPUTS);
   const loop = await makeLoop(s.loops);
   await s.fire.fire(loop.id, "f1");
   const outputs = await s.outputs.awaitingReview(loop.id);
@@ -396,11 +406,7 @@ test("confirming an unconfirmed output requires its ready parent to publish it",
 });
 
 test("returning an output fails while a sibling is shipping", async () => {
-  const two: Responder = (req) =>
-    stage(req) === "work"
-      ? '```json\n{"outputs": [{"shipAction": "open_pr", "title": "one", "externalRef": "1"}, {"shipAction": "open_pr", "title": "two", "externalRef": "2"}]}\n```'
-      : HAPPY(req);
-  const s = service(two);
+  const s = service(TWO_OUTPUTS);
   const loop = await makeLoop(s.loops);
   await s.fire.fire(loop.id, "f1");
   const outputs = await s.outputs.awaitingReview(loop.id);
@@ -566,15 +572,7 @@ test("an auto grant ships the matching slice without a person", async () => {
   const grants = createShipGrantStore(testMap());
   const s = service(HAPPY, { grants });
   const loop = await makeLoop(s.loops);
-  await grants.put(
-    buildShipGrant({
-      loopId: loop.id,
-      shipAction: "open_pr",
-      actorId: "josh",
-      label: "checkout",
-      policyVersion: loop.policyVersion,
-    }),
-  );
+  await grants.put(openPrGrant(loop));
   const result = await s.fire.fire(loop.id, "f1");
   assert.deepEqual(result.summary?.shipped.length, 1);
   assert.equal(s.turns.filter((t) => stage(t) === "ship").length, 1);
@@ -592,15 +590,7 @@ test("revoking an auto grant during work leaves the output held", async () => {
     { grants },
   );
   const loop = await makeLoop(s.loops);
-  const grant = await grants.put(
-    buildShipGrant({
-      loopId: loop.id,
-      shipAction: "open_pr",
-      actorId: "josh",
-      label: "checkout",
-      policyVersion: loop.policyVersion,
-    }),
-  );
+  const grant = await grants.put(openPrGrant(loop));
   grantId = grant.id;
   const result = await s.fire.fire(loop.id, "f1");
   assert.deepEqual(result.summary?.shipped, []);
@@ -620,15 +610,7 @@ test("a policy version bump during work leaves the output held", async () => {
   );
   const loop = await makeLoop(s.loops);
   loopId = loop.id;
-  await grants.put(
-    buildShipGrant({
-      loopId: loop.id,
-      shipAction: "open_pr",
-      actorId: "josh",
-      label: "checkout",
-      policyVersion: loop.policyVersion,
-    }),
-  );
+  await grants.put(openPrGrant(loop));
   const result = await s.fire.fire(loop.id, "f1");
   assert.deepEqual(result.summary?.shipped, []);
   assert.equal(result.summary?.ready.length, 1);
@@ -639,15 +621,7 @@ test("a stale grant does not auto-ship after a semantic policy change", async ()
   const grants = createShipGrantStore(testMap());
   const s = service(HAPPY, { grants });
   const loop = await makeLoop(s.loops);
-  await grants.put(
-    buildShipGrant({
-      loopId: loop.id,
-      shipAction: "open_pr",
-      actorId: "josh",
-      label: "checkout",
-      policyVersion: loop.policyVersion,
-    }),
-  );
+  await grants.put(openPrGrant(loop));
   await s.loops.editPlaybook(loop.id, { playbook: "triage without side effects", by: "josh" });
   const result = await s.fire.fire(loop.id, "f1");
   assert.deepEqual(result.summary?.shipped, []);
@@ -1334,10 +1308,10 @@ test("triage does not run for a loop whose owner lacks the loop_triage flag", as
 });
 
 test("a triage dry run regroups every open item with draft instructions and writes nothing", async () => {
-  const s = service((req) => {
+  const s = service(async (req) => {
     const text = req.text ?? "";
     if (text.startsWith("[Loop triage]")) {
-      const ids = [...text.matchAll(/"id":"([^"]+)"/g)].map((match) => match[1]!);
+      const ids = (await s.items.byLoop(loop.id)).map((item) => item.id);
       return `\`\`\`json\n${JSON.stringify({
         items: ids.map((id, index) => ({
           id,

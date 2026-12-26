@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createConnectionWake } from "../src/connectors/connection-wake.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { personalScope, type Session, type TurnRequest } from "../src/types.ts";
@@ -17,7 +17,7 @@ function harness(recent: string[]) {
   const turns: TurnRequest[] = [];
   let arrived = (): void => {};
   const wake = createConnectionWake({
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
     idempotency: createIdempotencyStore(testMap()),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     run: async (req) => {

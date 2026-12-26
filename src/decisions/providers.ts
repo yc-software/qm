@@ -1,8 +1,9 @@
 import { posix } from "node:path";
-import { asError, type DecisionBackend, type DecisionProvider, type DecisionQuestion } from "./decisions.ts";
+import { type DecisionBackend, type DecisionProvider, type DecisionQuestion } from "./decisions.ts";
 import { modelGatewayHeaders, type ModelGatewayTransportConfig } from "../model/provider-endpoints.ts";
 import { publicFetch, type AddressFetch } from "../util/network.ts";
 import type { Tenant } from "../tenants/context.ts";
+import { asError } from "../util/errors.ts";
 
 const MAX_RESPONSE_BYTES = 1_000_000;
 

@@ -12,12 +12,13 @@ import {
 import { LitElement, html, nothing, type PropertyValues, type TemplateResult } from "lit";
 import { Check, TriangleAlert } from "lucide";
 import { icon } from "./icons";
-import { mountConnectionPicker, type ConnectionService } from "./connection-picker";
+import { mountConnectionPicker, type ConnectionService, type PickerState } from "./connection-picker";
 import { connectorLogo } from "./connector-logo";
 import { connectionActions, connectionCard, type ConnectionOutcome } from "./connection-card";
 import { suggestedActivities } from "./suggested-activities";
 import { welcomeActivities } from "./welcome-ideas";
 import { errMessage } from "../../chassis/src/errors.ts";
+import { captureConnection, captureWelcomeIdea } from "./product-analytics";
 
 interface ConnectedAccount {
   id: string;
@@ -33,20 +34,6 @@ import "./onboarding-slack";
 import "./slack-account";
 import "./welcome-about";
 import { firstName } from "./welcome-about-scenes";
-import {
-  connectionPreviewEnabled,
-  previewParameters,
-  readPreviewAttempt,
-  startPreviewAttempt,
-  finishPreviewAttempt,
-  verifyPreviewAttempt,
-  previewConnections,
-  savePreviewConnection,
-  clearPreviewAttempt,
-  resetPreview,
-  type PreviewAttempt,
-  type PickerState,
-} from "./connection-preview";
 
 const HARNESS = "QM, your agent harness.";
 
@@ -98,14 +85,10 @@ export class OnboardingWelcome extends LitElement {
   private returnAccount = "";
   private refreshConnections = () => {
     if (!document.hidden) void this.refreshWorkspace();
-    if (!this.preview && !["slack", "slack-account"].includes(this.widget) && !document.hidden)
-      void this.loadConnections();
+    if (!["slack", "slack-account"].includes(this.widget) && !document.hidden) void this.loadConnections();
   };
-  private preview = connectionPreviewEnabled();
-  private consent: PreviewAttempt | null = null;
-  private returned: PreviewAttempt | null = null;
   private pickerState: PickerState = { query: "" };
-  private retryService: (PreviewAttempt["service"] & { replaces?: string }) | null = null;
+  private retryService: (ConnectionAttempt["service"] & { replaces?: string }) | null = null;
   declare about: boolean;
   declare connectionOutcome: ConnectionOutcome;
   private controller?: AbortController;
@@ -130,7 +113,7 @@ export class OnboardingWelcome extends LitElement {
   protected createRenderRoot(): HTMLElement {
     return this;
   }
-  private previewUser(): string {
+  private connectionUser(): string {
     return `${this.me?.org}:${this.me?.user}`;
   }
   private async refreshWorkspace(): Promise<void> {
@@ -161,13 +144,11 @@ export class OnboardingWelcome extends LitElement {
   }
   protected firstUpdated(): void {
     void this.refreshWorkspace();
-    const params = previewParameters();
-    const returnUrl =
-      !this.preview && !["slack", "slack-account"].includes(this.widget)
-        ? takeConnectionReturn(this.previewUser(), this.returnKey)
-        : null;
+    const returnUrl = !["slack", "slack-account"].includes(this.widget)
+      ? takeConnectionReturn(this.connectionUser(), this.returnKey)
+      : null;
     const realParams = returnUrl?.url.searchParams;
-    const returning = !this.preview && isConnectionReturn();
+    const returning = isConnectionReturn();
     if (realParams) {
       const attempt = returnUrl!.attempt;
       this.realReturn = returnUrl!.verified ? null : attempt;
@@ -183,47 +164,10 @@ export class OnboardingWelcome extends LitElement {
       for (const key of ["composioReturn", "status", "error", "connectedAccountId"]) clean.searchParams.delete(key);
       history.replaceState(history.state, "", clean);
     }
-    if (!this.preview) {
-      window.addEventListener("focus", this.refreshConnections);
-      document.addEventListener("visibilitychange", this.refreshConnections);
-      if (!["slack", "slack-account"].includes(this.widget)) void this.loadConnections();
-    }
-    if (this.preview) {
-      const visible = new URL(location.href);
-      visible.searchParams.set("connectionDemo", "1");
-      if (params.has("connectionConsent"))
-        visible.searchParams.set("connectionConsent", params.get("connectionConsent")!);
-      history.replaceState(history.state, "", visible);
-    }
-    const attempt = this.preview ? readPreviewAttempt(this.previewUser()) : null;
-    if (this.preview && params.has("connectionConsent")) {
-      this.consent = attempt?.state === params.get("connectionConsent") ? attempt : null;
-      this.connectionOutcome = this.consent ? "" : "expired";
-      this.requestUpdate();
-      return;
-    }
-    if (this.preview && params.has("connectionReturn")) {
-      if (attempt?.state === params.get("connectionReturn") && attempt.accountId === params.get("connectedAccountId")) {
-        this.returned = attempt;
-        this.retryService = attempt.service;
-        this.pickerState = attempt.picker;
-        this.connectionOutcome = "checking";
-        window.setTimeout(() => {
-          if (!this.isConnected) return;
-          if (verifyPreviewAttempt(attempt)) {
-            savePreviewConnection(attempt);
-            this.connectionOutcome = "success";
-          } else {
-            this.connectionOutcome = params.get("error") === "access_denied" ? "cancelled" : "failed";
-          }
-          clearPreviewAttempt(attempt);
-          this.drawPicker();
-        }, 1000);
-      } else this.connectionOutcome = "expired";
-      const clean = new URL(location.href);
-      for (const key of ["connectionReturn", "status", "error", "connectedAccountId"]) clean.searchParams.delete(key);
-      history.replaceState(history.state, "", clean);
-    } else if (
+    window.addEventListener("focus", this.refreshConnections);
+    document.addEventListener("visibilitychange", this.refreshConnections);
+    if (!["slack", "slack-account"].includes(this.widget)) void this.loadConnections();
+    if (
       !returning &&
       !this.setupOnly &&
       this.animateWelcome &&
@@ -245,9 +189,7 @@ export class OnboardingWelcome extends LitElement {
   }
   private drawPicker(): void {
     const target = this.querySelector<HTMLElement>(".welcome-picker");
-    const connected = this.preview
-      ? previewConnections(this.previewUser())
-      : this.connections.map((account) => account.toolkit);
+    const connected = this.connections.map((account) => account.toolkit);
     const stale = this.staleToolkits();
     const services = this.services.map((service) => ({
       ...service,
@@ -273,7 +215,6 @@ export class OnboardingWelcome extends LitElement {
     document.removeEventListener("visibilitychange", this.refreshConnections);
   }
   private staleToolkits(): Set<string> {
-    if (this.preview) return new Set();
     const toolkits = new Set(this.connections.map((account) => account.toolkit));
     return new Set(
       [...toolkits].filter((toolkit) =>
@@ -348,15 +289,15 @@ export class OnboardingWelcome extends LitElement {
       })}
     </ul>`;
   }
-  private card(notice: string, listed: ConnectedAccount[]): TemplateResult | undefined {
+  private card(notice: string): TemplateResult | undefined {
     if (this.widget !== "apps" || !this.toolkit || this.error) return undefined;
     const service = this.services.find((item) => item.id === this.toolkit);
     if (!service) return this.loading ? connectionCard({ id: this.toolkit }) : undefined;
-    const accounts = listed.filter((account) => account.toolkit === service.id);
+    const accounts = this.connections.filter((account) => account.toolkit === service.id);
     const removable = accounts.filter((account) => account.id);
     const sole = removable.length === 1 ? removable[0] : undefined;
     const stale = this.staleToolkits().has(service.id);
-    const checked = this.preview || this.connectionsChecked;
+    const checked = this.connectionsChecked;
     const problem = this.connectionError || this.authorizationError;
     const retry = this.connectionOutcome === "failed" && this.retryService?.id === service.id;
     const connect = () => void this.authorize(service, retry ? this.retryService!.replaces : sole?.id);
@@ -376,9 +317,7 @@ export class OnboardingWelcome extends LitElement {
       disconnect: sole && (() => this.confirmDisconnect(sole, service.name)),
       add: removable.length ? () => void this.authorize(service) : undefined,
       recheck:
-        (!checked && problem) || (!this.preview && this.connectionOutcome === "failed")
-          ? () => void this.loadConnections()
-          : undefined,
+        (!checked && problem) || this.connectionOutcome === "failed" ? () => void this.loadConnections() : undefined,
     })}${removable.length > 1 && !this.disconnecting ? this.accountRows(removable) : nothing}`;
   }
   private async loadConnections(): Promise<void> {
@@ -412,9 +351,16 @@ export class OnboardingWelcome extends LitElement {
         if (verified && (!this.returnAccount || this.returnAccount === attempt.accountId))
           this.connectionOutcome = "success";
         else this.connectionOutcome = this.returnError === "access_denied" ? "cancelled" : "failed";
-        clearConnectionAttempt(this.previewUser());
+        if (this.connectionOutcome === "success") captureConnection("connect_completed", attempt);
+        else
+          captureConnection(
+            "connect_failed",
+            attempt,
+            this.connectionOutcome === "cancelled" ? "cancelled" : "unverified",
+          );
+        clearConnectionAttempt(this.connectionUser());
         if (this.connectionOutcome === "success") {
-          completeConnectionReturn(this.previewUser(), attempt.state);
+          completeConnectionReturn(this.connectionUser(), attempt.state);
           this.realReturn = null;
           const replaced = accounts.find(
             (account) => account.id === attempt.replaces && account.id !== attempt.accountId,
@@ -482,7 +428,7 @@ export class OnboardingWelcome extends LitElement {
       this.loading = false;
     }
     if (!this.isConnected || controller.signal.aborted) return;
-    const restoreTop = this.returned?.scrollTop ?? this.restoreScrollTop;
+    const restoreTop = this.restoreScrollTop;
     if (restoreTop !== null && restoreTop !== undefined) {
       await this.updateComplete;
       requestAnimationFrame(() => {
@@ -498,19 +444,16 @@ export class OnboardingWelcome extends LitElement {
       if (!(await openDesktopBrowser(service.connectUrl))) window.open(service.connectUrl, "_blank", "noopener");
       return;
     }
-    if (this.preview) {
-      startPreviewAttempt(this.previewUser(), service, this.pickerState, this.closest(".chat-scroll")?.scrollTop ?? 0);
-      return;
-    }
     this.authorizing = service.name;
     this.authorizationError = "";
+    let attempt: ConnectionAttempt | undefined;
     try {
       const handoff = new URLSearchParams({ connect: service.id, ...(replaces ? { replaces } : {}) });
       if (await openDesktopBrowser(`${this.base}settings/connections?${handoff}`)) return;
       const state = crypto.randomUUID();
-      const attempt: ConnectionAttempt = {
+      attempt = {
         state,
-        user: this.previewUser(),
+        user: this.connectionUser(),
         service: { id: service.id, name: service.name },
         accountId: "",
         ...(replaces ? { replaces } : {}),
@@ -521,6 +464,7 @@ export class OnboardingWelcome extends LitElement {
         scrollTop: this.closest(".chat-scroll")?.scrollTop ?? 0,
       };
       saveConnectionAttempt(attempt);
+      captureConnection("connect_started", attempt);
       const response = await fetch(`${this.base}api/composio/authorize`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -538,6 +482,7 @@ export class OnboardingWelcome extends LitElement {
       saveConnectionAttempt({ ...attempt, accountId: result.accountId });
       window.location.assign(result.url);
     } catch (error) {
+      if (attempt) captureConnection("connect_failed", attempt, "authorize_error");
       this.authorizationError = errMessage(error, "Could not open authorization. Please try again.");
     } finally {
       this.authorizing = "";
@@ -578,7 +523,13 @@ export class OnboardingWelcome extends LitElement {
         <h2>Where to start</h2>
         ${this.me?.companyName?.trim() ? html`<h3>Ideas for ${this.me.companyName.trim()}</h3>` : nothing}
         ${suggestedActivities(activities, {
-          onSelect: (activity) => this.onIdea?.(activity.prompt),
+          onSelect: (activity) => {
+            captureWelcomeIdea(
+              activities.indexOf(activity),
+              seeds.activities.some((seed) => seed.id === activity.id) ? "seed" : "app",
+            );
+            this.onIdea?.(activity.prompt);
+          },
           redraw: () => this.requestUpdate(),
           count: activities.length,
           fresh,
@@ -596,45 +547,13 @@ export class OnboardingWelcome extends LitElement {
       <p class="welcome-beat" style="--welcome-delay:700ms">The easiest way to get up and running:</p>`;
   }
   protected render() {
-    if (this.preview && previewParameters().has("connectionConsent")) {
-      return html`<section class="connection-consent-preview">
-        <span class="connection-preview-label">Provider simulation · No account access</span>
-        <h1>${this.consent ? `Connect ${this.consent.service.name}` : "This preview has expired"}</h1>
-        <p>
-          This stands in for the provider’s consent page. Choose an outcome to return to QM through the callback URL.
-        </p>
-        ${
-          this.consent
-            ? html`<div class="connection-preview-actions">
-                  <button class="btn" @click=${() => finishPreviewAttempt(this.consent!, "success")}>
-                    Approve connection
-                  </button>
-                  <button class="btn" @click=${() => finishPreviewAttempt(this.consent!, "cancelled")}>Cancel</button>
-                  <button class="btn" @click=${() => finishPreviewAttempt(this.consent!, "failed")}>
-                    Simulate provider error
-                  </button>
-                </div>
-                <details>
-                  <summary>Callback URL</summary>
-                  <code>${this.consent.callbackUrl}</code>
-                </details>`
-            : nothing
-        }
-        <a href="?connectionDemo=1">Back to QM</a>
-      </section>`;
-    }
     if (this.about)
       return html`<qm-welcome-about .me=${this.me} .onBack=${() => void this.showAbout(false)}></qm-welcome-about>`;
     const name = firstName(this.me?.displayName);
     const seeds = this.seeded;
     const serviceName = this.retryService?.name ?? "App";
-    const connected = this.preview
-      ? previewConnections(this.previewUser())
-      : this.connections.map((account) => account.toolkit);
-    const listed = this.preview
-      ? connected.map((toolkit) => ({ id: "", toolkit }) as ConnectedAccount)
-      : this.connections;
-    const connectedAccounts = this.loading ? [] : listed.filter((account) => account.toolkit !== "slack");
+    const connected = this.connections.map((account) => account.toolkit);
+    const connectedAccounts = this.loading ? [] : this.connections.filter((account) => account.toolkit !== "slack");
     const outcome = {
       "": { title: "", brief: "", detail: "" },
       checking: {
@@ -663,9 +582,8 @@ export class OnboardingWelcome extends LitElement {
         detail: "We couldn’t confirm an active connection yet. Try checking again, or restart authorization.",
       },
     }[this.connectionOutcome];
-    const card = this.card(outcome.brief, listed);
+    const card = this.card(outcome.brief);
     return html`<section class="welcome-content ${seeds ? "welcome-seeded" : ""}">
-      ${this.preview ? html`<div class="connection-preview-label">Connection preview · No accounts are linked <button @click=${() => resetPreview(this.previewUser())}>Reset</button></div>` : nothing}
       ${this.setupOnly ? nothing : this.intro(name ? `Hi ${name}!` : "", connected)}
       ${
         !["apps", "slack-account"].includes(this.widget) &&
@@ -684,7 +602,7 @@ export class OnboardingWelcome extends LitElement {
           this.widget === "slack-account" ||
           (this.workspaceConnected && !["apps", "slack"].includes(this.widget) && !this.loading && !this.error)
             ? html`<qm-slack-account
-                .user=${this.previewUser()}
+                .user=${this.connectionUser()}
                 .pending=${this.workspaceConnected !== true}
                 @slack-linked=${() => void this.refreshWorkspace()}
               ></qm-slack-account>`
@@ -730,7 +648,7 @@ export class OnboardingWelcome extends LitElement {
                   : nothing
               }
               ${this.connectionError && !this.error && !this.loading ? html`<div class="welcome-connection-status" role="status">${this.connectionError} <button class="btn" @click=${() => void this.loadConnections()}>Check again</button></div>` : nothing}
-              ${!this.preview && this.connectionOutcome === "failed" ? html`<button class="btn" @click=${() => void this.loadConnections()}>Check again</button>` : nothing}
+              ${this.connectionOutcome === "failed" ? html`<button class="btn" @click=${() => void this.loadConnections()}>Check again</button>` : nothing}
               ${connectedAccounts.length ? this.accountRows(connectedAccounts) : nothing}
               <div class="welcome-picker" ?inert=${Boolean(this.authorizing)}></div>
               ${this.authorizing ? html`<p class="welcome-connection-status" role="status">Opening ${this.authorizing}…</p>` : nothing}

@@ -101,16 +101,20 @@ function contactRow(contact: Contact, active: boolean): TemplateResult {
                   : nothing
               }</span
             >
-            ${
-              contact.unread
-                ? html`<span class="row-lead"><span class="unread-dot" role="img" aria-label="Unread"></span></span>`
-                : nothing
-            }
             <time class="bot-contact-when">${contact.at ? whenLabel(contact.at) : nothing}</time>
           </span>
           ${
-            contact.said
-              ? html`<span class="bot-contact-preview" dir="auto">${plainText(contact.said)}</span>`
+            contact.said || contact.unread
+              ? html`<span class="bot-contact-bottom">
+                  ${contact.said ? html`<span class="bot-contact-preview" dir="auto">${plainText(contact.said)}</span>` : nothing}
+                  ${
+                    contact.unread
+                      ? html`<span class="row-lead"
+                          ><span class="unread-dot" role="img" aria-label="Unread"></span
+                        ></span>`
+                      : nothing
+                  }
+                </span>`
               : nothing
           }
         </span>

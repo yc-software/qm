@@ -1,5 +1,6 @@
 import assert from "node:assert";
-import { SlackClient, sleep, type SlackMessage } from "./slack.ts";
+import { SlackClient, slackEventsUrl, slackSignatureHeaders, type SlackMessage } from "./slack.ts";
+import { sleep } from "../../src/util/async.ts";
 import { CoreClient } from "./core.ts";
 import { modelGatewayFromEnv } from "../../src/config.ts";
 import { modelGatewayRoute } from "../../src/model/provider-endpoints.ts";
@@ -417,6 +418,68 @@ export function slug(name: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
+}
+
+export async function waitFor<T>(label: string, fn: () => Promise<T | undefined>, timeoutMs = 360_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let last: unknown;
+  while (Date.now() < deadline) {
+    try {
+      const v = await fn();
+      if (v !== undefined) return v;
+    } catch (e) {
+      last = e;
+    }
+    await sleep(3000);
+  }
+  throw new Error(`timed out waiting for ${label}${last ? ` (last error: ${String(last)})` : ""}`);
+}
+
+export async function principalOf(env: Env, actor: Actor): Promise<string> {
+  const r = await env.core.resolveDirectory(actor.handle).catch((err: unknown) => {
+    console.error(`  ⚠️  directory lookup for @${actor.handle} failed, using the Slack id: ${errMessage(err)}`);
+    return { members: [] as Array<{ principalId: string }> };
+  });
+  return r.members[0]?.principalId ?? actor.userId;
+}
+
+export const buttons = (m: SlackMessage): Array<{ action_id: string; value: string; block_id?: string }> => {
+  const block = (m.blocks ?? []).find((b) => b.type === "actions") as
+    { block_id?: string; elements?: Array<{ action_id: string; value: string }> } | undefined;
+  return (block?.elements ?? []).map((e) => ({ ...e, block_id: block?.block_id }));
+};
+
+export async function click(
+  env: Env,
+  clicker: Actor,
+  channel: string,
+  card: SlackMessage,
+  actionId: string,
+): Promise<void> {
+  const action = buttons(card).find((a) => a.action_id === actionId);
+  assert.ok(action, `card has no ${actionId} button: ${JSON.stringify(card.blocks).slice(0, 300)}`);
+  const body = `payload=${encodeURIComponent(
+    JSON.stringify({
+      type: "block_actions",
+      team: { id: env.teamId, domain: "e2e" },
+      user: { id: clicker.userId, username: clicker.handle, team_id: env.teamId },
+      api_app_id: "AE2E",
+      container: { type: "message", message_ts: card.ts, channel_id: channel, is_ephemeral: false },
+      channel: { id: channel, name: "directmessage" },
+      message: { type: "message", ts: card.ts, text: card.text, user: env.botUserId },
+      actions: [{ ...action, type: "button", action_ts: `${Date.now() / 1000}` }],
+    }),
+  )}`;
+  const res = await fetch(slackEventsUrl(), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      ...slackSignatureHeaders(process.env.SLACK_SIGNING_SECRET ?? "", body),
+    },
+    body,
+    signal: AbortSignal.timeout(15_000),
+  });
+  assert.equal(res.status, 200);
 }
 
 export { assert };

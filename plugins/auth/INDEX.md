@@ -49,7 +49,7 @@ The built-in sign-in broker: a small OpenID Connect authorization server that th
 ## Already here, don't rebuild
 
 - Purpose-bound signed tokens with expiry: `plugins/auth/src/tokens.ts#TokenSigner` (`seal`, `open` and typed pairs per purpose).
-- Constant-time string comparison: `plugins/auth/src/tokens.ts#safeEqual`. PKCE check: `plugins/auth/src/tokens.ts#pkceMatches`.
+- Constant-time string comparison: `plugins/chassis/src/sealed.ts#safeEqual` (see `plugins/chassis/INDEX.md`). PKCE check: `plugins/auth/src/tokens.ts#pkceMatches`.
 - Password hashing and checking: `plugins/auth/src/password.ts#hashPassword`, `plugins/auth/src/password.ts#verifyPassword` (an unknown account costs the same scrypt work, against a decoy hash).
 - Mail sending behind one interface: `plugins/auth/src/email.ts#mailerFor` returns a `plugins/chassis/src/resend.ts#Mailer`; the SMTP variant uses nodemailer.
 - Sign-in, link-sent, confirm and problem pages: `plugins/auth/src/pages.ts#signInPage`, `linkSentPage`, `confirmSignInPage`, `problemPage`, on the page chrome shared with the portal (`plugins/chassis/src/harbour.ts#HARBOUR_STYLE`).
@@ -67,7 +67,7 @@ The built-in sign-in broker: a small OpenID Connect authorization server that th
 | `plugins/auth/src/index.ts`         | Boot: reads config at import, `bootChecks`, `startServer` (key, mailer, branding cache, handler, HTTP server).                                                                   |
 | `plugins/auth/src/config.ts`        | `AuthConfig`, `readConfig`, `bootProblems` (every startup rule), `parsePasswordUsers`, `emailConfigured`, `passwordConfigured`, `validEmail`, `senderAddress`.                   |
 | `plugins/auth/src/server.ts`        | All routes and the sign-in flow: `createAuthHandler`, `AuthDeps`.                                                                                                                |
-| `plugins/auth/src/tokens.ts`        | `TokenSigner` (HS256 request, link, code, access tokens), `mintIdToken`, `safeEqual`, `pkceMatches`, `subjectFor`.                                                               |
+| `plugins/auth/src/tokens.ts`        | `TokenSigner` (HS256 request, link, code, access tokens), `mintIdToken`, `pkceMatches`, `subjectFor`.                                                                            |
 | `plugins/auth/src/keys.ts`          | `loadSigningKey`: imports the P-256 JWK, derives `kid` and the public JWK; `ID_TOKEN_ALG`.                                                                                       |
 | `plugins/auth/src/sessions.ts`      | `coreRememberedSessions`: create and use remembered sessions through core.                                                                                                       |
 | `plugins/auth/src/password.ts`      | scrypt `hashPassword`, `verifyPassword`, `parsePasswordHash`, `passwordProblem`.                                                                                                 |

@@ -1,11 +1,11 @@
 import { CREDENTIAL_PATH_RE, DISPLACED_DIR_REL, builtInCredentialPaths } from "./credential-paths.ts";
 
-export type ApprovalDecision = "require_approval" | "deny";
+export type ToolApprovalDecision = "require_approval" | "deny";
 
 export interface ToolApproval {
   command?: string;
   pattern?: string;
-  decision?: ApprovalDecision;
+  decision?: ToolApprovalDecision;
   reason?: string;
 }
 
@@ -664,8 +664,8 @@ function rawApprovalTargetsTool(binary: string, pattern: string): boolean {
   return true;
 }
 
-export function compileApproval(binary: string, a: ToolApproval): { pattern: string; decision: ApprovalDecision } {
-  const decision: ApprovalDecision = a.decision ?? "require_approval";
+export function compileApproval(binary: string, a: ToolApproval): { pattern: string; decision: ToolApprovalDecision } {
+  const decision: ToolApprovalDecision = a.decision ?? "require_approval";
   if (a.pattern !== undefined) return { pattern: a.pattern, decision };
   const words = (a.command ?? "").trim().split(/\s+/).filter(Boolean).map(escapeRegex);
   return { pattern: `\\b${[escapeRegex(binary), ...words].join("\\s+")}(?:\\b|\\s|$)`, decision };

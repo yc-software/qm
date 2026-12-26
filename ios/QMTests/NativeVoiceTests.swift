@@ -409,7 +409,7 @@ final class NativeVoiceTests: XCTestCase {
     XCTAssertTrue(bridge.takeOutgoing(canSend: model.canSpeak).isEmpty)
     model.interruptAudio(AVAudioSession.InterruptionType.ended.rawValue)
     XCTAssertTrue(bridge.takeOutgoing(canSend: model.canSpeak).isEmpty)
-    model.toggleMute()
+    model.setMuted(!model.muted)
     XCTAssertTrue(model.canSpeak)
     XCTAssertEqual(bridge.takeOutgoing(canSend: model.canSpeak).count, 1)
     XCTAssertTrue(bridge.takeOutgoing(canSend: model.canSpeak).isEmpty)

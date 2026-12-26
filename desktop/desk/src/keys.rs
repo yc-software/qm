@@ -113,11 +113,7 @@ pub fn parse(input: &str) -> Option<Chord> {
     Some(Chord { code, flags, character: single.filter(|c| c.is_ascii() && !c.is_control()), modifiers })
 }
 
-pub fn events(code: u16, flags: u64) -> Vec<Event> {
-    events_with_modifiers(code, flags, &[])
-}
-
-pub fn events_with_modifiers(code: u16, flags: u64, requested: &[u16]) -> Vec<Event> {
+pub fn events(code: u16, flags: u64, requested: &[u16]) -> Vec<Event> {
     let modifiers = [(59, CONTROL), (58, OPTION), (56, SHIFT), (55, COMMAND), (63, FUNCTION)];
     let key_modifier = modifier(code);
     let held: Vec<_> = modifiers
@@ -181,85 +177,80 @@ fn symbol(name: &str) -> Option<char> {
 }
 
 fn code(k: &str) -> Option<u16> {
-    const KEYS: &[(&str, u16)] = &[
-        ("a", 0),
-        ("s", 1),
-        ("d", 2),
-        ("f", 3),
-        ("h", 4),
-        ("g", 5),
-        ("z", 6),
-        ("x", 7),
-        ("c", 8),
-        ("v", 9),
-        ("b", 11),
-        ("q", 12),
-        ("w", 13),
-        ("e", 14),
-        ("r", 15),
-        ("y", 16),
-        ("t", 17),
-        ("1", 18),
-        ("2", 19),
-        ("3", 20),
-        ("4", 21),
-        ("6", 22),
-        ("5", 23),
-        ("=", 24),
-        ("9", 25),
-        ("7", 26),
-        ("-", 27),
-        ("8", 28),
-        ("0", 29),
-        ("]", 30),
-        ("o", 31),
-        ("u", 32),
-        ("[", 33),
-        ("i", 34),
-        ("p", 35),
-        ("return", 36),
-        ("enter", 36),
-        ("l", 37),
-        ("j", 38),
-        ("'", 39),
-        ("k", 40),
-        (";", 41),
-        ("\\", 42),
-        (",", 43),
-        ("/", 44),
-        ("n", 45),
-        ("m", 46),
-        (".", 47),
-        ("tab", 48),
-        ("space", 49),
-        ("`", 50),
-        ("delete", 51),
-        ("backspace", 51),
-        ("escape", 53),
-        ("esc", 53),
-        ("f5", 96),
-        ("f6", 97),
-        ("f7", 98),
-        ("f3", 99),
-        ("f8", 100),
-        ("f9", 101),
-        ("f11", 103),
-        ("f10", 109),
-        ("f12", 111),
-        ("home", 115),
-        ("pageup", 116),
-        ("forwarddelete", 117),
-        ("f4", 118),
-        ("end", 119),
-        ("f2", 120),
-        ("pagedown", 121),
-        ("f1", 122),
-        ("left", 123),
-        ("right", 124),
-        ("down", 125),
-        ("up", 126),
-    ];
-    let extra = match k {
+    Some(match k {
+        "a" => 0,
+        "s" => 1,
+        "d" => 2,
+        "f" => 3,
+        "h" => 4,
+        "g" => 5,
+        "z" => 6,
+        "x" => 7,
+        "c" => 8,
+        "v" => 9,
+        "b" => 11,
+        "q" => 12,
+        "w" => 13,
+        "e" => 14,
+        "r" => 15,
+        "y" => 16,
+        "t" => 17,
+        "1" => 18,
+        "2" => 19,
+        "3" => 20,
+        "4" => 21,
+        "6" => 22,
+        "5" => 23,
+        "=" => 24,
+        "9" => 25,
+        "7" => 26,
+        "-" => 27,
+        "8" => 28,
+        "0" => 29,
+        "]" => 30,
+        "o" => 31,
+        "u" => 32,
+        "[" => 33,
+        "i" => 34,
+        "p" => 35,
+        "return" | "enter" | "linefeed" => 36,
+        "l" => 37,
+        "j" => 38,
+        "'" => 39,
+        "k" => 40,
+        ";" => 41,
+        "\\" => 42,
+        "," => 43,
+        "/" => 44,
+        "n" => 45,
+        "m" => 46,
+        "." => 47,
+        "tab" => 48,
+        "space" => 49,
+        "`" => 50,
+        "delete" | "backspace" => 51,
+        "escape" | "esc" => 53,
+        "f5" => 96,
+        "f6" => 97,
+        "f7" => 98,
+        "f3" => 99,
+        "f8" => 100,
+        "f9" => 101,
+        "f11" => 103,
+        "f10" => 109,
+        "f12" => 111,
+        "home" => 115,
+        "pageup" | "prior" | "page_up" => 116,
+        "forwarddelete" | "forward_delete" | "kp_delete" => 117,
+        "f4" => 118,
+        "end" => 119,
+        "f2" => 120,
+        "pagedown" | "next" | "page_down" => 121,
+        "f1" => 122,
+        "left" => 123,
+        "right" => 124,
+        "down" => 125,
+        "up" => 126,
         "f13" => 105,
         "f14" => 107,
         "f15" => 113,
@@ -286,25 +277,9 @@ fn code(k: &str) -> Option<u16> {
         "kp_7" | "kp_home" | "keypad7" => 89,
         "kp_8" | "kp_up" | "keypad8" => 91,
         "kp_9" | "kp_prior" | "keypad9" => 92,
-        "linefeed" => 36,
-        "prior" | "page_up" => 116,
-        "next" | "page_down" => 121,
-        "forward_delete" | "kp_delete" => 117,
         "help" | "insert" => 114,
-        "minus" => 27,
-        "equal" => 24,
-        "bracketleft" => 33,
-        "bracketright" => 30,
-        "backslash" => 42,
-        "semicolon" => 41,
-        "apostrophe" => 39,
-        "comma" => 43,
-        "period" => 47,
-        "slash" => 44,
-        "grave" => 50,
-        _ => return KEYS.iter().find(|(n, _)| *n == k).map(|(_, c)| *c),
-    };
-    Some(extra)
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -313,7 +288,7 @@ mod tests {
 
     #[test]
     fn interrupted_chords_release_only_posted_down_events() {
-        let events = events(17, COMMAND | SHIFT);
+        let events = events(17, COMMAND | SHIFT, &[]);
         for (downs, expected) in [(0, vec![]), (1, vec![56, 56]), (2, vec![56, 55, 55, 56]), (3, vec![56, 55, 17, 17, 55, 56])] {
             let mut pressed = Pressed::default();
             let sent: Vec<_> = events
@@ -347,8 +322,9 @@ mod tests {
         assert_eq!(parse("?").unwrap().code, 44);
         assert_eq!(parse("cmd+plus").unwrap().flags, COMMAND | SHIFT);
         assert_eq!(parse("question").unwrap().code, 44);
+        assert_eq!(parse("cmd+minus").unwrap().code, 27);
         let right = parse("Control_R+a").unwrap();
-        assert_eq!(events_with_modifiers(right.code, right.flags, &right.modifiers)[0].code, 62);
+        assert_eq!(events(right.code, right.flags, &right.modifiers)[0].code, 62);
         assert_eq!(parse("Super_L+Shift_L+t").unwrap().flags, COMMAND | SHIFT);
         assert_eq!(parse("Control_R").unwrap().code, 62);
     }
@@ -358,14 +334,14 @@ mod tests {
         let stroke = crate::text::Stroke { code: 30, shift: false, option: false };
         let mut chord = parse("cmd+plus").unwrap();
         chord.remap(stroke);
-        let events = events_with_modifiers(chord.code, chord.flags, &chord.modifiers);
-        assert_eq!(events.iter().map(|event| event.code).collect::<Vec<_>>(), [55, 30, 30, 55]);
-        assert_eq!(events.iter().map(|event| event.flags).collect::<Vec<_>>(), [COMMAND, COMMAND, COMMAND, 0]);
+        let implicit = events(chord.code, chord.flags, &chord.modifiers);
+        assert_eq!(implicit.iter().map(|event| event.code).collect::<Vec<_>>(), [55, 30, 30, 55]);
+        assert_eq!(implicit.iter().map(|event| event.flags).collect::<Vec<_>>(), [COMMAND, COMMAND, COMMAND, 0]);
         let mut explicit = parse("cmd+Shift_R+plus").unwrap();
         explicit.remap(stroke);
-        let events = events_with_modifiers(explicit.code, explicit.flags, &explicit.modifiers);
-        assert_eq!(events[0].code, 60);
-        assert_eq!(events[2].flags, COMMAND | SHIFT);
+        let shifted = events(explicit.code, explicit.flags, &explicit.modifiers);
+        assert_eq!(shifted[0].code, 60);
+        assert_eq!(shifted[2].flags, COMMAND | SHIFT);
         let mut option = parse("cmd+numbersign").unwrap();
         option.remap(crate::text::Stroke { code: 20, shift: false, option: true });
         assert_eq!(option.flags, COMMAND | OPTION);
@@ -380,7 +356,7 @@ mod tests {
         let emitted = |name| {
             let mut chord = parse(name).unwrap();
             chord.remap(layout[&chord.character.unwrap()]);
-            events_with_modifiers(chord.code, chord.flags, &chord.modifiers)
+            events(chord.code, chord.flags, &chord.modifiers)
         };
         let plain = emitted("cmd+z");
         assert_eq!(emitted("cmd+Z"), plain);
@@ -393,7 +369,7 @@ mod tests {
 
     #[test]
     fn chords_press_and_release_modifiers_in_reverse_order() {
-        let events = events(17, COMMAND | SHIFT);
+        let events = events(17, COMMAND | SHIFT, &[]);
         assert_eq!(events.iter().map(|e| e.code).collect::<Vec<_>>(), [56, 55, 17, 17, 55, 56]);
         assert_eq!(
             events.iter().map(|e| e.flags).collect::<Vec<_>>(),
@@ -405,7 +381,7 @@ mod tests {
 
     #[test]
     fn standalone_modifier_is_a_flags_pair() {
-        let events = events(62, 0);
+        let events = events(62, 0, &[]);
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].flags, CONTROL);
         assert_eq!(events[1].flags, 0);

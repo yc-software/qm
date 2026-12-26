@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import { createKeychain, KeychainError, ASK_TTL_MS } from "../src/credentials/keychain.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { fireAskResolution, type AskResolutionDeps } from "../src/triggers/keychain-ask.ts";
@@ -54,7 +54,7 @@ async function fixture(scope: ScopeId = "channel:C_SHARED") {
   });
   const state: { members: Principal[] } = { members: [{ id: "U_REQUESTER", type: "internal" }] };
   const requests: TurnRequest[] = [];
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const deps: AskResolutionDeps = {
     deliveries,
     idempotency: createIdempotencyStore(testMap()),

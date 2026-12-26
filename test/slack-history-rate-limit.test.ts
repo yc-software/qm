@@ -3,8 +3,9 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { test } from "node:test";
 import { WebClient, LogLevel } from "@slack/web-api";
-import { HISTORY_NO_RETRY, slackPluginConfigFromEnv, slackAccountConfigsFromEnv } from "../src/slack/config.ts";
+import { slackPluginConfigFromEnv, slackAccountConfigsFromEnv } from "../src/slack/config.ts";
 import { slackHistoryRateLimitMessage } from "../src/slack/history-rate-limit.ts";
+import { SLACK_CLIENT_OPTIONS } from "../src/slack/web-client.ts";
 
 test("managed history throttling gives retry timing and workspace app setup without leaking the error", () => {
   const message = slackHistoryRateLimitMessage(
@@ -33,7 +34,7 @@ test("unrelated errors do not suggest changing Slack apps", () => {
 test("malformed delay and unsafe setup URLs use plain guidance", () => {
   for (const setupUrl of ["javascript:alert(1)", "https://user:secret@qm.example/admin/", "invalid"]) {
     const message = slackHistoryRateLimitMessage(
-      { data: { error: "ratelimited" }, retryAfter: "invalid" },
+      { code: "slack_webapi_rate_limited_error", retryAfter: "invalid" },
       { managed: true, setupUrl },
     );
     assert.match(message!, /Try again shortly/);
@@ -54,7 +55,7 @@ test("Slack history 429 returns immediately instead of sleeping inside the SDK",
   const address = server.address();
   assert.ok(address && typeof address === "object");
   const client = new WebClient("test-token", {
-    ...HISTORY_NO_RETRY,
+    ...SLACK_CLIENT_OPTIONS,
     slackApiUrl: `http://127.0.0.1:${address.port}/api/`,
     logLevel: LogLevel.ERROR,
   });
@@ -76,8 +77,11 @@ for (const { managed, historyLimit } of [
   { managed: false, historyLimit: 15 },
   { managed: true, historyLimit: 200 },
 ]) {
-  test(`history uses the ${managed ? "shared" : "workspace-owned"} app page size (override ${historyLimit ?? "unset"})`, async () => {
+  test(`history and surface context use the ${managed ? "shared" : "workspace-owned"} app page size (override ${historyLimit ?? "unset"})`, async () => {
+    const { createSurfaceContextFulfiller } = await import("../src/slack/surface-context.ts");
     const { createSlackHistoryReader } = await import("../src/slack/history.ts");
+    const pageSize = managed ? 15 : (historyLimit ?? 200);
+    let outcome: any;
     const calls: Array<{ method: string; args: any }> = [];
     const client = {
       conversations: Object.fromEntries(
@@ -85,50 +89,6 @@ for (const { managed, historyLimit } of [
           method,
           async (args: any) => {
             calls.push({ method, args });
-            return { messages: [{ ts: "1.0", text: "parent", reply_count: 1 }], has_more: true };
-          },
-        ]),
-      ),
-    };
-    const reader = createSlackHistoryReader({
-      core: {} as import("../src/api/slack-core-client.ts").SlackCoreClient,
-      ids: { botUserId: "UBOT", ownBotId: "BBOT" } as import("../src/slack/directory.ts").BotIdentity,
-      directory: {} as import("../src/slack/directory.ts").Directory,
-      externalParticipantsEnabled: async () => true,
-      managed,
-      historyLimit,
-    });
-    const channel = await reader(client, "C1", undefined, "10.0", true);
-    const thread = await reader(client, "C1", "1.0");
-    assert.equal(calls.length, 2);
-    assert.ok(calls.some((call) => call.method === "history"));
-    assert.ok(calls.some((call) => call.method === "replies"));
-    assert.ok(calls.every((call) => call.args.limit === (managed ? 15 : (historyLimit ?? 200))));
-    assert.equal(calls[0]!.args.latest, "10.0");
-    assert.equal(calls[0]!.args.inclusive, false);
-    for (const page of [channel, thread]) {
-      assert.equal(page.hasMore, true);
-      assert.equal(page.note, "Slack history is truncated; older messages may be absent.");
-    }
-  });
-}
-
-for (const { managed, historyLimit } of [
-  { managed: false },
-  { managed: true },
-  { managed: false, historyLimit: 15 },
-  { managed: true, historyLimit: 200 },
-]) {
-  test(`surface history defaults for ${managed ? "shared" : "workspace-owned"} apps (override ${historyLimit ?? "unset"})`, async () => {
-    const { createSurfaceContextFulfiller } = await import("../src/slack/surface-context.ts");
-    let outcome: any;
-    const calls: any[] = [];
-    const client = {
-      conversations: Object.fromEntries(
-        ["history", "replies"].map((method) => [
-          method,
-          async (args: any) => {
-            calls.push(args);
             return {
               messages: Array.from({ length: Math.min(args.limit, 15) }, (_, i) => ({
                 ts: String((method === "history" ? 100 : 200) + i),
@@ -141,6 +101,27 @@ for (const { managed, historyLimit } of [
         ]),
       ),
     };
+    const readHistory = createSlackHistoryReader({
+      core: {} as import("../src/api/slack-core-client.ts").SlackCoreClient,
+      ids: { botUserId: "UBOT", ownBotId: "BBOT" } as import("../src/slack/directory.ts").BotIdentity,
+      directory: {} as import("../src/slack/directory.ts").Directory,
+      externalParticipantsEnabled: async () => true,
+      externalAccess: true,
+      managed,
+      historyLimit,
+    });
+    const channel = await readHistory(client, "C1", undefined, "10.0", true);
+    const thread = await readHistory(client, "C1", "1.0");
+    assert.deepEqual(
+      calls.map((call) => call.method),
+      ["history", "replies"],
+    );
+    assert.equal(calls[0]!.args.latest, "10.0");
+    assert.equal(calls[0]!.args.inclusive, false);
+    for (const page of [channel, thread]) {
+      assert.equal(page.hasMore, true);
+      assert.equal(page.note, "Slack history is truncated; older messages may be absent.");
+    }
     const fulfiller = createSurfaceContextFulfiller({
       core: {
         fulfillContextRequest: async (_id: string, result: unknown) => {
@@ -154,6 +135,7 @@ for (const { managed, historyLimit } of [
       } as unknown as import("../src/slack/conversation-view.ts").ConversationSerializer,
       botToken: "test",
       clientOptions: {},
+      readHistory,
       historyRateLimitOptions: { managed },
       historyLimit,
     });
@@ -165,8 +147,8 @@ for (const { managed, historyLimit } of [
     assert.equal(outcome.result.messages.length, managed ? 15 : (historyLimit ?? 30));
     assert.equal(outcome.result.hasMore, true);
     assert.ok(outcome.result.nextBefore);
-    assert.ok(calls.every((args) => args.limit === (managed ? 15 : (historyLimit ?? 200))));
-    assert.equal(outcome.result.note, undefined);
+    assert.match(outcome.result.note, /truncated/);
+    assert.ok(calls.every(({ args }) => args.limit === pageSize));
     await fulfiller.fulfillSurfaceContext(client, {
       id: "test",
       query: { ...query, count: 5 },

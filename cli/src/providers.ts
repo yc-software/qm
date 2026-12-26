@@ -1,3 +1,5 @@
+import type { SANDBOX_BACKEND_NAMES } from "./sandbox-providers.ts";
+
 export const HOSTING_PROVIDER_IDS = ["docker", "fly", "aws", "render"] as const;
 
 export type Target = (typeof HOSTING_PROVIDER_IDS)[number];
@@ -5,7 +7,7 @@ export type Target = (typeof HOSTING_PROVIDER_IDS)[number];
 export const isTarget = (value: unknown): value is Target =>
   typeof value === "string" && (HOSTING_PROVIDER_IDS as readonly string[]).includes(value);
 
-export const SANDBOX_BACKENDS = {
+const DEPLOYABLE_SANDBOX_BACKENDS = {
   local: "Docker containers on the deployment host",
   sprites: "Fly Sprites",
   aws: "Lambda MicroVM sandboxes",
@@ -13,15 +15,15 @@ export const SANDBOX_BACKENDS = {
   superserve: "Superserve sandboxes",
   e2b: "E2B sandboxes",
   render: "Render Sandboxes",
-} as const;
+} as const satisfies Partial<Record<(typeof SANDBOX_BACKEND_NAMES)[number], string>>;
 
-export type SandboxBackendId = keyof typeof SANDBOX_BACKENDS;
+export type DeployableSandboxBackend = keyof typeof DEPLOYABLE_SANDBOX_BACKENDS;
 
-export const isSandboxBackendId = (value: unknown): value is SandboxBackendId =>
-  typeof value === "string" && Object.hasOwn(SANDBOX_BACKENDS, value);
+export const isDeployableSandboxBackend = (value: unknown): value is DeployableSandboxBackend =>
+  typeof value === "string" && Object.hasOwn(DEPLOYABLE_SANDBOX_BACKENDS, value);
 
 export interface SandboxBackendPolicy {
-  allowed: readonly SandboxBackendId[];
+  allowed: readonly DeployableSandboxBackend[];
   requireExplicit: boolean;
 }
 
@@ -32,8 +34,15 @@ export const SANDBOX_BACKEND_POLICY: Record<Target, SandboxBackendPolicy> = {
   render: { allowed: ["render"], requireExplicit: false },
 };
 
-export const targetsAllowingSandboxBackend = (backend: SandboxBackendId): Target[] =>
+export const targetsAllowingSandboxBackend = (backend: DeployableSandboxBackend): Target[] =>
   HOSTING_PROVIDER_IDS.filter((target) => SANDBOX_BACKEND_POLICY[target].allowed.includes(backend));
+
+export const sandboxBackendChoices = (): string => {
+  const choices = Object.entries(DEPLOYABLE_SANDBOX_BACKENDS).map(([id, label]) =>
+    label ? `"${id}" (${label})` : `"${id}"`,
+  );
+  return `${choices.slice(0, -1).join(", ")}, or ${choices.at(-1)}`;
+};
 
 export const hostingProviderChoices = (): string =>
   `${HOSTING_PROVIDER_IDS.slice(0, -1).join(", ")}, or ${HOSTING_PROVIDER_IDS.at(-1)}`;

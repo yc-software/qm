@@ -17,7 +17,7 @@ interface DeployLiveEdit {
 export interface DeployProvider {
   readonly profile: DeployProfile;
   apply(d: PublishedApp, version: AppVersion): Promise<DeployEndpoint>;
-  reconcile?(d: PublishedApp, version: AppVersion, gitBundle: Uint8Array): Promise<DeployEndpoint>;
+  applyBundle?(d: PublishedApp, version: AppVersion, gitBundle: Uint8Array): Promise<DeployEndpoint>;
   liveEdit?(d: PublishedApp, version: AppVersion, edit: DeployLiveEdit): Promise<boolean>;
   destroy(d: PublishedApp): Promise<void>;
   setAlwaysOn?(d: PublishedApp, alwaysOn: boolean): Promise<void>;

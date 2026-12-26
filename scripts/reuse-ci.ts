@@ -200,7 +200,8 @@ async function main() {
       headers,
       signal: AbortSignal.timeout(15_000),
     });
-    if (!response.ok) throw new Error(`CI provenance unavailable (${response.status})`);
+    if (!response.ok)
+      throw new Error(`CI provenance unavailable (${response.status} ${path}): ${await response.text()}`);
     return response.json();
   };
   let proof;

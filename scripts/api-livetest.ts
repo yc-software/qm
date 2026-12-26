@@ -275,7 +275,7 @@ for (const [i, c] of cases.entries()) {
   try {
     const { ok, detail } = await c.run();
     if (ok) pass++;
-    console.log(`${ok ? "PASS" : "FAIL"} ${String(i + 1).padStart(2)}. ${c.name}\n       → ${detail.slice(0, 160)}`);
+    console.log(`${ok ? "PASS" : "FAIL"} ${String(i + 1).padStart(2)}. ${c.name}\n       → ${detail}`);
   } catch (e) {
     console.log(`FAIL ${String(i + 1).padStart(2)}. ${c.name}\n       → ERROR ${errMessage(e)}`);
   }

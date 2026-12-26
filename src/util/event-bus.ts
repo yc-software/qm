@@ -18,7 +18,7 @@ export interface LocalEventBus<T> extends EventBus<T> {
   size(): number;
 }
 
-function tenantOf(event: unknown): string | undefined {
+function eventTenant(event: unknown): string | undefined {
   const id = typeof event === "object" && event !== null ? (event as { tenantId?: unknown }).tenantId : undefined;
   return isTenantId(id) ? id : undefined;
 }
@@ -36,7 +36,7 @@ export function createMemoryEventBus<T>(label: string): LocalEventBus<T> {
   const listeners = new Set<{ cb: Subscriber<T>; tenant: string | undefined } & SubscribeOptions>();
   return {
     emit(event) {
-      const tenant = tenantOf(event);
+      const tenant = eventTenant(event);
       for (const sub of listeners) {
         if (sub.tenant && tenant && tenant !== sub.tenant) continue;
         isolate(`${label} listener`, tenant ?? sub.tenant, () => sub.cb(event));

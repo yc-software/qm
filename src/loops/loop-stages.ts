@@ -204,7 +204,7 @@ export function parseOutputs(reply: string): CapturedArtifact[] | undefined {
   return list.length > 0 && out.length === 0 ? undefined : out;
 }
 
-export async function parseVerdict(
+export async function parseJudgeReply(
   reply: string,
   checks: string[],
   condition: string,

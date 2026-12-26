@@ -1,5 +1,5 @@
 import type { ModelUtilities } from "../agent/agent.ts";
-import { ProviderTurnError } from "../core/turn-error.ts";
+import { isModelBudget, ProviderTurnError } from "../core/turn-error.ts";
 import {
   rosterCoverageKey,
   type DirectoryMember,
@@ -31,6 +31,7 @@ import type { MemoryChannelMessage } from "./strategy.ts";
 const PASSIVE_PAGE_SIZE = 100;
 const ROOM_CAPTURE_CONCURRENCY = 4;
 const LEADER_LEASE_KEY = "memory:passive-channel-capture";
+const MODEL_BUDGET_PAUSE_MS = 60 * 60 * 1000;
 
 export interface PassiveChannelCapture {
   tick(): Promise<void>;
@@ -213,6 +214,9 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
   let active: AbortController | undefined;
   let rotation = 0;
   const unconfiguredTenants = new Set<string>();
+  const budgetPausedUntil = new Map<string, number>();
+  const paused = (tenantId: string) =>
+    unconfiguredTenants.has(tenantId) || (budgetPausedUntil.get(tenantId) ?? 0) > clock();
 
   interface ReadyRoomWork {
     tenantId: string;
@@ -230,7 +234,7 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
     memory: MemoryService,
     signal: AbortSignal,
   ): Promise<void> {
-    if (signal.aborted || unconfiguredTenants.has(tenant.id)) return;
+    if (signal.aborted || paused(tenant.id)) return;
     const entries: Array<{ message: CachedMessage; item?: MemoryChannelMessage }> = [];
     for (const message of batch.messages) {
       const member = memberForMessage(batch.surface, message.authorId, cache);
@@ -273,6 +277,11 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
         break;
       } catch (error) {
         if (signal.aborted) return;
+        if (isModelBudget(error)) {
+          if (!paused(tenant.id)) onError(error, scope);
+          budgetPausedUntil.set(tenant.id, clock() + MODEL_BUDGET_PAUSE_MS);
+          return;
+        }
         if (isTerminalExtractionError(error) && extractable.length > 1) {
           const keep = Math.floor(extractable.length / 2);
           let seen = 0;
@@ -420,13 +429,9 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
     if (!items.length || signal.aborted) return;
     await forEachConcurrent([...items].reverse(), ROOM_CAPTURE_CONCURRENCY, async (item) => {
       if (signal.aborted) return;
-      await inTenant(item.tenantId, async (tenant) => {
-        try {
-          await processBatch(tenant, item.batch, item.scope, item.cache, item.memory, signal);
-        } catch (error) {
-          if (!signal.aborted) onError(error, item.scope);
-        }
-      }).catch((error) => {
+      await inTenant(item.tenantId, (tenant) =>
+        processBatch(tenant, item.batch, item.scope, item.cache, item.memory, signal),
+      ).catch((error) => {
         if (!signal.aborted) onError(error, item.scope);
       });
     });
@@ -450,19 +455,14 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
           const roundWork: ReadyRoomWork[] = [];
           for (const state of activeTenants) {
             if (controller.signal.aborted) return;
-            if (unconfiguredTenants.has(state.tenantId)) continue;
-            const page = await inTenant(state.tenantId, async (tenant) => {
-              try {
-                return await discoverTenantPage(tenant, state.cursor, PASSIVE_PAGE_SIZE, controller.signal);
-              } catch (error) {
-                if (!controller.signal.aborted) onError(error);
-                return { nextCursor: undefined as PassiveMemoryCursor | undefined, work: [] as ReadyRoomWork[] };
-              }
-            }).catch((error) => {
+            if (paused(state.tenantId)) continue;
+            const page = await inTenant(state.tenantId, (tenant) =>
+              discoverTenantPage(tenant, state.cursor, PASSIVE_PAGE_SIZE, controller.signal),
+            ).catch((error): { nextCursor?: PassiveMemoryCursor; work: ReadyRoomWork[] } => {
               if (!controller.signal.aborted) onError(error);
-              return { nextCursor: undefined as PassiveMemoryCursor | undefined, work: [] as ReadyRoomWork[] };
+              return { work: [] };
             });
-            if (page.nextCursor && !unconfiguredTenants.has(state.tenantId)) {
+            if (page.nextCursor && !paused(state.tenantId)) {
               nextRound.push({ tenantId: state.tenantId, cursor: page.nextCursor });
             }
             if (page.work.length) roundWork.push(...page.work);
@@ -471,7 +471,7 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
             }
           }
           await drainWork(roundWork, controller.signal);
-          activeTenants = nextRound.filter((state) => !unconfiguredTenants.has(state.tenantId));
+          activeTenants = nextRound.filter((state) => !paused(state.tenantId));
         }
       });
     } catch (error) {

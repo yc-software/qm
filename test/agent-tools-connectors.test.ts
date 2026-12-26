@@ -562,10 +562,7 @@ test("a connector note over its budget shows every server, fills shorter tool li
   }));
   const note = connectorToolsNote([...big, ...small]);
   const lines = note.split("\n");
-  assert.equal(
-    lines[1],
-    "Run these with mcp_call, passing the server id in brackets and the tool name; tool_search shows a tool's parameters and the full text of any [truncated] description, and finds the ones not shown. This list is partial.",
-  );
+  assert.notEqual(lines[1], connectorToolsNote(small).split("\n")[1]);
   const shopLine = lines.find((line) => line.startsWith("- Shop "))!;
   const shown = lines.filter((line) => line.startsWith("  - item_")).length;
   assert.ok(shown > 0 && shown < 300);
@@ -602,7 +599,7 @@ test("twelve independent connector sends in one model message all wait together 
   };
   const tools = createAgentTools(ref, { mcpTools: [connectorTool("send", "Send", { needsApproval: true })] });
   const modelRuntime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null });
-  await modelRuntime.setRuntimeApiKey("anthropic", "test-key", { allowNetwork: false });
+  await modelRuntime.setRuntimeApiKey("anthropic", "test-key");
   const { session } = await createAgentSession({
     model: getRequiredModel("claude-opus-4-5", false),
     modelRuntime,

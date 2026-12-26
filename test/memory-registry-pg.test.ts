@@ -34,7 +34,6 @@ import { createMockAgent } from "./support/mock-agent.ts";
 import { TEST_CAPABILITY_SECRET, testConfig } from "./support/test-config.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
-import { sleep } from "../src/util/async.ts";
 import { personalScope } from "../src/types.ts";
 
 const change = {
@@ -92,6 +91,24 @@ function personalBrain(secret: { clientSecret?: string } = { clientSecret: "pers
     );
 }
 
+async function registryMemory(t: { after(fn: () => Promise<void>): void }) {
+  const brain = await startBrain(t);
+  const url = testDatabaseUrl();
+  const registry = stores(url);
+  const memory = createRegistryMemoryService({
+    defaultMemory: createPostgresMemoryService(url),
+    registry,
+    registryFetch: routedTo(brain.url),
+  });
+  const bind = async (binding: { capture?: "explicit" } = {}, secret?: { clientSecret?: string }) => {
+    await registry.update(personalBrain(secret));
+    await registry.update((record) =>
+      putBinding(record, "alice", { brain: "acme-personal", scope: personalScope("U1"), ...binding }, change),
+    );
+  };
+  return { brain, registry, memory, bind };
+}
+
 test("two instances racing to bind one member to one brain: exactly one binding lands", async () => {
   const url = testDatabaseUrl();
   const blue = stores(url);
@@ -111,14 +128,7 @@ test("two instances racing to bind one member to one brain: exactly one binding 
 });
 
 test("an already-built memory service serves a new binding, then stops at its revocation", async (t) => {
-  const brain = await startBrain(t);
-  const url = testDatabaseUrl();
-  const registry = stores(url);
-  const memory = createRegistryMemoryService({
-    defaultMemory: createPostgresMemoryService(url),
-    registry,
-    registryFetch: routedTo(brain.url),
-  });
+  const { brain, registry, memory, bind } = await registryMemory(t);
   await memory.capture(
     personalScope("U1"),
     ["Alice prefers tea."],
@@ -136,10 +146,7 @@ test("an already-built memory service serves a new binding, then stops at its re
     );
 
   assert.deepEqual(await texts(), ["Alice prefers tea."]);
-  await registry.update(personalBrain());
-  await registry.update((record) =>
-    putBinding(record, "alice", { brain: "acme-personal", scope: personalScope("U1"), capture: "explicit" }, change),
-  );
+  await bind({ capture: "explicit" });
   const rows = await memory.recall(personalScope("U1"), {
     actorId: "U1",
     audienceScopeId: personalScope("U1"),
@@ -170,24 +177,14 @@ test("an already-built memory service serves a new binding, then stops at its re
 });
 
 test("the first binding keeps notebook memory for other members, projects and existing facts", async (t) => {
-  const brain = await startBrain(t);
-  const url = testDatabaseUrl();
-  const registry = stores(url);
-  const memory = createRegistryMemoryService({
-    defaultMemory: createPostgresMemoryService(url),
-    registry,
-    registryFetch: routedTo(brain.url),
-  });
+  const { brain, memory, bind } = await registryMemory(t);
   for (const [scope, fact] of [
     [personalScope("U1"), "Alice walks to work."],
     [personalScope("U2"), "Bob bikes to work."],
     ["group:web-project-1", "The project ships on Fridays."],
   ] as const)
     await memory.capture(scope, [fact], Date.now(), { actorId: "U1", context: "conversation" }, { mode: "automatic" });
-  await registry.update(personalBrain());
-  await registry.update((record) =>
-    putBinding(record, "alice", { brain: "acme-personal", scope: personalScope("U1") }, change),
-  );
+  await bind();
 
   const recalled = async (scope: string, actorId: string) =>
     plain(await memory.recall(scope, { actorId, audienceScopeId: scope, query: "work" }));
@@ -249,18 +246,8 @@ test("an invalid registry version leaves the last valid one serving", async (t) 
 });
 
 test("a disabled binding gives a problem line and never calls the brain", async (t) => {
-  const brain = await startBrain(t);
-  const url = testDatabaseUrl();
-  const registry = stores(url);
-  const memory = createRegistryMemoryService({
-    defaultMemory: createPostgresMemoryService(url),
-    registry,
-    registryFetch: routedTo(brain.url),
-  });
-  await registry.update(personalBrain({}));
-  await registry.update((record) =>
-    putBinding(record, "alice", { brain: "acme-personal", scope: personalScope("U1") }, change),
-  );
+  const { brain, memory, bind } = await registryMemory(t);
+  await bind({}, {});
   const { value, problems } = await withProviders("search", (report) =>
     memory.query(personalScope("U1"), "anything", 5, { actorId: "U1", audienceScopeId: personalScope("U1"), report }),
   );
@@ -280,18 +267,8 @@ test("a disabled binding gives a problem line and never calls the brain", async 
 });
 
 test("a disabled binding stays quiet in a conversation that would withhold its brain", async (t) => {
-  const brain = await startBrain(t);
-  const url = testDatabaseUrl();
-  const registry = stores(url);
-  const memory = createRegistryMemoryService({
-    defaultMemory: createPostgresMemoryService(url),
-    registry,
-    registryFetch: routedTo(brain.url),
-  });
-  await registry.update(personalBrain({}));
-  await registry.update((record) =>
-    putBinding(record, "alice", { brain: "acme-personal", scope: personalScope("U1") }, change),
-  );
+  const { brain, memory, bind } = await registryMemory(t);
+  await bind({}, {});
   const actor = { id: "U1", type: "internal" as const };
   const problems = async (targetScope: string) =>
     (
@@ -311,18 +288,8 @@ test("a disabled binding stays quiet in a conversation that would withhold its b
 });
 
 test("a disabled binding reports a problem only for writes a served binding would send", async (t) => {
-  const brain = await startBrain(t);
-  const url = testDatabaseUrl();
-  const registry = stores(url);
-  const memory = createRegistryMemoryService({
-    defaultMemory: createPostgresMemoryService(url),
-    registry,
-    registryFetch: routedTo(brain.url),
-  });
-  await registry.update(personalBrain({}));
-  await registry.update((record) =>
-    putBinding(record, "alice", { brain: "acme-personal", scope: personalScope("U1"), capture: "explicit" }, change),
-  );
+  const { brain, memory, bind } = await registryMemory(t);
+  await bind({ capture: "explicit" }, {});
   const problems = async (actorId: string, context: Omit<MemoryCaptureContext, "report">) =>
     (
       await writeFacts(
@@ -791,14 +758,7 @@ async function boundToBrain(t: { after(fn: () => Promise<void>): void }, agent?:
 }
 
 test("a registry brain forgets by ref only while a binding serves it, so a revocation applies at once", async (t) => {
-  const brain = await startBrain(t);
-  const url = testDatabaseUrl();
-  const registry = stores(url);
-  const memory = createRegistryMemoryService({
-    defaultMemory: createPostgresMemoryService(url),
-    registry,
-    registryFetch: routedTo(brain.url),
-  });
+  const { brain, registry, memory, bind } = await registryMemory(t);
   const forget = () =>
     forgetFacts(
       memory,
@@ -808,10 +768,7 @@ test("a registry brain forgets by ref only while a binding serves it, so a revoc
       { audienceScopeId: ALICE_SCOPE },
       "session:call",
     );
-  await registry.update(personalBrain());
-  await registry.update((record) =>
-    putBinding(record, "alice", { brain: "acme-personal", scope: ALICE_SCOPE, capture: "explicit" }, change),
-  );
+  await bind({ capture: "explicit" });
   assert.equal((await forget()).forgotten, 1);
   await registry.update((record) => deleteBinding(record, "alice"));
   await assert.rejects(forget(), /Nothing was changed/);
@@ -1084,13 +1041,8 @@ test("a brain fact is forgotten only after Alice's sign-off, whether her DM turn
   await built.runs.complete(held.id, held.leaseToken!, { status: "ok" });
   built.runtime.start();
   t.after(() => built.runtime.stop());
-  const cardFor = async (runId: string) => {
-    for (let current = await built.runs.get(runId); ; current = await built.runs.get(runId)) {
-      if (current?.status === "done" || current?.status === "failed")
-        return current.result?.pendingApprovals?.[0]?.command;
-      await sleep(25);
-    }
-  };
+  const cardFor = async (runId: string) =>
+    (await built.runs.waitFor(runId, 20_000)).result?.pendingApprovals?.[0]?.command;
   assert.equal(await cardFor(await enqueue(child.threadRef, own.id)), "Forget brain facts acme-personal:42");
   assert.equal(await cardFor(await enqueue(own.threadRef, child.id)), "Forget brain facts acme-personal:42");
   assert.equal(forgets(brain).length, 1);

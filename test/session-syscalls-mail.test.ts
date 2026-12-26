@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { stopSessionTree, PARENT_INTERRUPT, ANCESTOR_STOP } from "../src/sessions/session-syscalls.ts";
@@ -488,7 +488,7 @@ test("stopped mail quotes only its own run's text that the whole parent audience
         (item) => args[1] !== other.id || item.text !== "hidden from Blair",
       ),
   };
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   await deliverSubagentMail({ ...r, sessions, deliveries, maxAttempts: 3 }, (await r.runs.get(queued.id))!);
   const [mail] = await r.mailbox.pending(r.room.id);
   assert.match(mail!.text, /<content>seen by both<\/content>/);

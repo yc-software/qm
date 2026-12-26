@@ -39,7 +39,7 @@ Two hand-run Node scripts and their shared helpers. A template is the base image
 - Release to template name: `superserve/templates/common.ts#templateNameForRelease`. Exact-name lookup on top of the SDK's prefix listing: `superserve/templates/common.ts#findTemplateByName`.
 - These scripts are the only code in the repo that uses the SDK's `Template` class. They call `@superserve/sdk` directly. Core's wrapper, which only handles sandboxes, is separate: `src/sandbox/superserve-client.ts#createSdkSuperserveClient`.
 - Three tool lists, none derived from another: what the template installs (`superserve/templates/qm-agent.ts#buildSteps`), what the verifier checks (`superserve/templates/verify-qm-agent.ts#EXPECTED_TOOLS`), and what core reports for a superserve sandbox (`src/sandbox/superserve-sandbox.ts#const profile: AgentComputerProfile`).
-- The toolchain pins (`superserve/templates/qm-agent.ts#CLAUDE_CODE_VERSION`) are kept by hand alongside the other sandbox images' pins (root `INDEX.md`).
+- The toolchain pins (`superserve/templates/qm-agent.ts#CLAUDE_CODE_INSTALL_VERSION`) are kept by hand alongside the other sandbox images' pins (root `INDEX.md`).
 
 ## Files
 
@@ -60,6 +60,6 @@ Two hand-run Node scripts and their shared helpers. A template is the base image
 - Replacing a template deletes the old one before the new build is created (`superserve/templates/qm-agent.ts#await existing.delete()`). `buildSteps` runs after that delete, so a local failure in it (an unreadable `fly/tools/x-api`, the delimiter clash below) leaves no template of that name.
 - `x-api` is read from `fly/tools/x-api` when a build is requested and inlined through a heredoc; the builder throws when the script contains the delimiter line (`superserve/templates/qm-agent.ts#x-api contains the heredoc delimiter`).
 - Node in the template is pinned by `superserve/templates/qm-agent.ts#NODE_VERSION` and differs from the other sandbox images (root `INDEX.md` Traps).
-- `/root/workspace` is hard-coded as the template's working directory and in the verifier's check. Core computes its own home and workspace from `src/sandbox/superserve-sandbox.ts#DEFAULT_HOME_DIR`.
+- `/root/workspace` is hard-coded as the template's working directory and in the verifier's check. Core computes its own: home is `SUPERSERVE_HOME_DIR` (`src/sandbox/sandbox-settings.ts#SUPERSERVE_HOME_DIR`), else `src/sandbox/superserve-sandbox.ts#DEFAULT_HOME_DIR` (`/root`), and the workspace is home plus `src/sandbox/sandbox-env.ts#WORKSPACE_BASENAME`. Nothing ties either to the template.
 - A sandbox the verifier fails to kill counts as a verification failure (`superserve/templates/verify-qm-agent.ts#could not kill sandbox`).
 - The scripts are TypeScript run with plain `node`. They import `@superserve/sdk` and reach into `src/util`, so they run only from a repo checkout with dependencies installed.

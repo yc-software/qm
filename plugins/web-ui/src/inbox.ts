@@ -43,7 +43,7 @@ import type { DensityTier } from "./density";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { appState, can } from "./shell-state";
 import { renderSidebarTop, switchView } from "./shell";
-import { openSession, sessionsState } from "./sessions";
+import { openSession, sessionsState, storedFlag, storeFlag } from "./sessions";
 import { splitMentions } from "./linkify";
 import { splitSlackWire } from "./slack-text";
 import { openLoop } from "./loops";
@@ -56,7 +56,7 @@ import { slackMark } from "./slack-mark";
 import { icon } from "./icons";
 import { assistantSidebar, assistantMessage } from "./assistant-sidebar";
 import { inboxChat } from "./inbox-chat";
-import { errChain, errMessage } from "../../chassis/src/errors";
+import { errChain, errMessage, swallow } from "../../chassis/src/errors";
 
 export type InboxSource = "gmail" | "slack" | "generic";
 
@@ -151,7 +151,6 @@ export interface InboxItem {
 export interface InboxView {
   id: string;
   name: string;
-  sources: InboxSource[];
 }
 
 export interface InboxSyncCron {
@@ -160,11 +159,13 @@ export interface InboxSyncCron {
   lastFiredAt?: number;
 }
 
+const ALL_VIEW: InboxView = { id: "all", name: "All" };
+
 const DEFAULT_VIEWS: InboxView[] = [
-  { id: "all", name: "All", sources: ["gmail", "slack"] },
-  { id: "gmail", name: "Email", sources: ["gmail"] },
-  { id: "slack", name: "Slack", sources: ["slack"] },
-  { id: "sent", name: "Sent", sources: [] },
+  ALL_VIEW,
+  { id: "gmail", name: "Email" },
+  { id: "slack", name: "Slack" },
+  { id: "sent", name: "Sent" },
 ];
 
 function isInboxViewId(value: string | null): value is string {
@@ -202,7 +203,7 @@ const INBOX_FILTERS = [
 
 type InboxFilter = (typeof INBOX_FILTERS)[number]["id"];
 
-export const inboxState = {
+const initialInboxState = () => ({
   filter: "human" as InboxFilter,
   filterBusy: false,
   items: [] as InboxItem[],
@@ -240,7 +241,9 @@ export const inboxState = {
   fetchedAt: 0,
   notice: null as string | null,
   syncBusy: false,
-};
+});
+
+export const inboxState = initialInboxState();
 
 const draftConflicts = new Map<string, number>();
 const draftEdits = new Map<string, InboxDraft & { basedOnAt?: number }>();
@@ -326,23 +329,8 @@ const surfaces = new Set<InboxSurface>();
 export function resetInboxState(): void {
   resetSentMail();
   closeArchiveToast();
-  inboxState.items = [];
-  inboxState.selected = [];
-  inboxState.available = [];
-  inboxState.total = 0;
-  inboxState.filter = "human";
-  inboxState.filterBusy = false;
-  inboxState.nextCursor = null;
+  Object.assign(inboxState, initialInboxState());
   feedWindows.clear();
-  inboxState.picker = false;
-  inboxState.loopId = null;
-  inboxState.syncCron = null;
-  inboxState.loaded = false;
-  inboxState.loading = false;
-  inboxState.error = null;
-  inboxState.fetchedAt = 0;
-  inboxState.notice = null;
-  inboxState.syncBusy = false;
   draftEdits.clear();
   draftConflicts.clear();
   acting.clear();
@@ -350,10 +338,7 @@ export function resetInboxState(): void {
 }
 
 export function inboxViews(): InboxView[] {
-  return [
-    { id: "all", name: "All", sources: ["gmail", "slack", "generic"] },
-    ...inboxState.selected.map((loop) => ({ id: loop.id, name: loop.name, sources: [] as InboxSource[] })),
-  ];
+  return [ALL_VIEW, ...inboxState.selected.map((loop) => ({ id: loop.id, name: loop.name }))];
 }
 
 export function inboxViewName(viewId: string): string {
@@ -466,21 +451,10 @@ export function toInboxItem(entry: LedgerItem): InboxItem {
   };
 }
 
-let pollTimer: number | null = null;
-
 function anySurfaceVisible(): boolean {
   if (!can("inbox")) return false;
   if (appState.currentView === "inbox") return true;
   return [...surfaces].some((s) => s.pane && s.host.isConnected);
-}
-
-function ensurePolling(): void {
-  if (!can("inbox")) return;
-  if (pollTimer !== null) return;
-  pollTimer = window.setInterval(() => {
-    if (document.visibilityState !== "visible" || !anySurfaceVisible()) return;
-    void refreshInbox({ silent: true });
-  }, 120_000);
 }
 
 const feedWindows = new Map<string, { limit: number; nextCursor: string | null }>();
@@ -565,8 +539,6 @@ export async function refreshInbox(
       const entry = inboxState.items.find((item) => item.id === openId);
       if (entry) void loadDetail(entry.id, entry.loopId);
     }
-    const localItems = await fetchLocalInboxItems();
-    if (localItems.length) inboxState.items = localItems;
     inboxState.loaded = true;
     inboxState.error = null;
     inboxState.fetchedAt = Date.now();
@@ -651,21 +623,31 @@ async function decideReview(
   decision: "ship" | "return",
   note = "",
 ): Promise<boolean> {
+  return actOn(
+    item,
+    async () => {
+      const result = await api<{ output: ReviewOutput }>(
+        `/api/loops/${encodeURIComponent(item.loopId)}/outputs/${encodeURIComponent(output.id)}/decide`,
+        { method: "POST", body: JSON.stringify({ decision, note }) },
+      );
+      const messages: Record<string, string> = { shipped: "Action completed", returned: "Changes requested" };
+      notify(messages[result.output.state] ?? "Awaiting confirmation. Check the Loop before retrying.");
+      await loadDetail(item.id, item.loopId);
+      await refreshInbox({ silent: true });
+    },
+    (error) => errMessage(error, "Could not confirm action"),
+  );
+}
+
+async function actOn(item: InboxItem, run: () => Promise<void>, failure: (e: unknown) => string): Promise<boolean> {
   if (acting.has(item.id)) return false;
   acting.add(item.id);
   drawAll();
   try {
-    const result = await api<{ output: ReviewOutput }>(
-      `/api/loops/${encodeURIComponent(item.loopId)}/outputs/${encodeURIComponent(output.id)}/decide`,
-      { method: "POST", body: JSON.stringify({ decision, note }) },
-    );
-    const messages: Record<string, string> = { shipped: "Action completed", returned: "Changes requested" };
-    notify(messages[result.output.state] ?? "Awaiting confirmation. Check the Loop before retrying.");
-    await loadDetail(item.id, item.loopId);
-    await refreshInbox({ silent: true });
+    await run();
     return true;
-  } catch (error) {
-    notify(errMessage(error, "Could not confirm action"));
+  } catch (e) {
+    notify(failure(e));
     return false;
   } finally {
     acting.delete(item.id);
@@ -780,26 +762,6 @@ function reviewTpl(item: InboxItem, withChat = true): TemplateResult {
   </div>`;
 }
 
-async function fetchLocalInboxItems(): Promise<InboxItem[]> {
-  if (!["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) return [];
-  try {
-    const response = await fetch("/inbox-seed.local.json", { cache: "no-store" });
-    if (!response.ok) return [];
-    const payload = (await response.json()) as { items?: unknown };
-    if (!Array.isArray(payload.items)) return [];
-    return payload.items.filter(
-      (item): item is InboxItem =>
-        typeof item === "object" &&
-        item !== null &&
-        typeof (item as InboxItem).id === "string" &&
-        typeof (item as InboxItem).sourceKey === "string" &&
-        ((item as InboxItem).source === "gmail" || (item as InboxItem).source === "slack"),
-    );
-  } catch {
-    return [];
-  }
-}
-
 let realtimeWired = false;
 
 const enqueueRealtimeEvent = createInboxEventCoalescer(
@@ -831,6 +793,12 @@ function ensureRealtime(): void {
   });
   onInboxResync(() => {
     if (!can("inbox")) return;
+    void refreshWhenVisible();
+  });
+  window.addEventListener("ui-state-changed", (event) => {
+    const key = (event as CustomEvent<string>).detail;
+    if (!can("inbox") || (key !== "inbox-filter" && key !== "inbox-loops")) return;
+    feedWindows.clear();
     void refreshWhenVisible();
   });
   document.addEventListener("visibilitychange", () => {
@@ -945,7 +913,8 @@ async function refetchItem(item: InboxItem): Promise<void> {
     updateSentChat(fresh);
     replaceItem({ ...toInboxItem(fresh), outputs, detailLoaded: true });
     drawAll();
-  } catch {
+  } catch (error) {
+    swallow("web-ui: refetch inbox item", error);
     void refreshInbox({ silent: true });
   }
 }
@@ -1009,20 +978,14 @@ async function persistDraftNow(itemId: string): Promise<void> {
 }
 
 export async function setItemStatus(item: InboxItem, status: "open" | "dismissed"): Promise<boolean> {
-  if (acting.has(item.id)) return false;
-  acting.add(item.id);
-  drawAll();
-  try {
-    upsertItem(await postAction(item, status === "dismissed" ? "dismiss" : "reopen"));
-    if (status === "dismissed") showArchiveToast(item);
-    return true;
-  } catch (e) {
-    notify(`Couldn't update the item: ${errChain(e)}`);
-    return false;
-  } finally {
-    acting.delete(item.id);
-    drawAll();
-  }
+  return actOn(
+    item,
+    async () => {
+      upsertItem(await postAction(item, status === "dismissed" ? "dismiss" : "reopen"));
+      if (status === "dismissed") showArchiveToast(item);
+    },
+    (e) => `Couldn't update the item: ${errChain(e)}`,
+  );
 }
 
 export async function askAgent(
@@ -1506,18 +1469,14 @@ const PRIORITY_LABELS: Record<InboxPriority, string> = {
 };
 
 async function overrideTriage(item: InboxItem, kind: "prioritize" | "ungroup", args?: Record<string, unknown>) {
-  if (acting.has(item.id)) return;
-  acting.add(item.id);
-  drawAll();
-  try {
-    upsertItem(await postAction(item, kind, args));
-    void refreshInbox({ silent: true });
-  } catch (e) {
-    notify(`Couldn't update the item: ${errChain(e)}`);
-  } finally {
-    acting.delete(item.id);
-    drawAll();
-  }
+  await actOn(
+    item,
+    async () => {
+      upsertItem(await postAction(item, kind, args));
+      void refreshInbox({ silent: true });
+    },
+    (e) => `Couldn't update the item: ${errChain(e)}`,
+  );
 }
 
 function loopTriage(item: InboxItem): { prioritize: boolean; consolidate: boolean } {
@@ -1580,19 +1539,15 @@ function groupOf(item: InboxItem): InboxItem[] {
 }
 
 async function archiveGroup(head: InboxItem): Promise<void> {
-  if (acting.has(head.id)) return;
-  acting.add(head.id);
-  drawAll();
-  try {
-    upsertItem(await postAction(head, "dismiss", { group: true }));
-    showArchiveToast(head);
-    await refreshInbox({ silent: true });
-  } catch (e) {
-    notify(`Couldn't archive the group: ${errChain(e)}`);
-  } finally {
-    acting.delete(head.id);
-    drawAll();
-  }
+  await actOn(
+    head,
+    async () => {
+      upsertItem(await postAction(head, "dismiss", { group: true }));
+      showArchiveToast(head);
+      await refreshInbox({ silent: true });
+    },
+    (e) => `Couldn't archive the group: ${errChain(e)}`,
+  );
 }
 
 function groupedRowsTpl(surface: InboxSurface, items: InboxItem[]): TemplateResult[] {
@@ -1745,13 +1700,7 @@ function syncLoops(viewId: string) {
 }
 
 const ASSISTANT_HIDDEN_KEY = "web-ui:inbox-assistant-hidden";
-let assistantHidden = ((): boolean => {
-  try {
-    return localStorage.getItem(ASSISTANT_HIDDEN_KEY) === "1";
-  } catch {
-    return false;
-  }
-})();
+let assistantHidden = storedFlag(ASSISTANT_HIDDEN_KEY);
 
 function assistantToggleTpl(): TemplateResult {
   const label = assistantHidden ? "Show assistant" : "Hide assistant";
@@ -1763,11 +1712,7 @@ function assistantToggleTpl(): TemplateResult {
     ${tip(label)}
     @click=${() => {
       assistantHidden = !assistantHidden;
-      try {
-        localStorage.setItem(ASSISTANT_HIDDEN_KEY, assistantHidden ? "1" : "0");
-      } catch {
-        void 0;
-      }
+      storeFlag(ASSISTANT_HIDDEN_KEY, assistantHidden);
       drawAll();
     }}
   >
@@ -2302,7 +2247,6 @@ export function selectInboxView(viewId: string, push = false): void {
 }
 
 export async function renderInbox(): Promise<void> {
-  ensurePolling();
   ensureRealtime();
   drawFull();
   await refreshInbox({ ifStaleMs: 30_000, silent: true });
@@ -2325,7 +2269,6 @@ export function mountInboxPane(opts: {
   surfaces.add(surface);
   opts.host.classList.add("inbox-pane-host");
   opts.onDensityChange(() => drawSurface(surface));
-  ensurePolling();
   ensureRealtime();
   drawSurface(surface);
   void refreshInbox({ ifStaleMs: 30_000, silent: true });

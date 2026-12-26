@@ -69,6 +69,18 @@ function ctxFor(extra: Partial<ToolContextDeps>) {
   });
 }
 
+function surfaceFor(channelPolicy: SurfaceToolsContext["deps"]["channelPolicy"]) {
+  return createSurfaceToolDeps({
+    deps: { surfaces: testSurfaces(), deliveries: {}, channelPolicy, auditLog: { record() {} } },
+    input: { surfaceTools: true },
+    actor: { id: "U1" },
+    conversation: { kind: "channel", channelRef: "C1" },
+    session: { id: "S1" },
+    scopeId: "channel:C1",
+    defaultDestination: {},
+  } as unknown as SurfaceToolsContext)!;
+}
+
 test("createToolContext.cronCreate creates a real cron through the shared service", async () => {
   const { built, control } = build();
   const ctx = ctxFor({ control, controlClaims: claims("U1") });
@@ -214,6 +226,16 @@ test("webhook registration through the tool needs the owner's authority and a si
   assert.equal(result.webhook.owner, "U1");
   assert.equal(result.secret, "secret");
   const [webhook] = await built.app.listWebhooks();
+  const tool = createAgentTools({ current: unsigned }, { controlTools: true }).find((t) => t.name === "webhook")!;
+  assert.match(
+    textOut(await call(tool, { action: "update", id: webhook!.id, task: "triage this event" })),
+    /needs human approval/,
+  );
+  await assert.rejects(
+    unsigned.webhookUpdate(webhook!.id, { action: "triage this event" }),
+    (e: unknown) => e instanceof NeedsApproval && e.command.includes("triage this event"),
+  );
+  assert.equal((await built.app.getWebhook(webhook!.id))?.action, request.action);
   await built.app.setWebhookEnabled(webhook!.id, false);
   const disabled = await built.app.listWebhooks();
   const auditAfter = await built.auditLog.events(testTenant);
@@ -251,20 +273,7 @@ for (const scope of ["conversation", "channel"] as const) {
         return policy;
       },
     };
-    const surface = createSurfaceToolDeps({
-      deps: {
-        surfaces: testSurfaces(),
-        deliveries: {},
-        channelPolicy: scope === "channel" ? racingPolicy : channelPolicy,
-        auditLog: { record() {} },
-      },
-      input: { surfaceTools: true },
-      actor: { id: "U1" },
-      conversation: { kind: "channel", channelRef: "C1" },
-      session: { id: "S1" },
-      scopeId: "channel:C1",
-      defaultDestination: {},
-    } as unknown as SurfaceToolsContext)!;
+    const surface = surfaceFor(scope === "channel" ? racingPolicy : channelPolicy);
     const ctx = ctxFor({ control, controlClaims: claims("U1"), surface });
     await ctx.soulWrite("First rule. Second rule.");
     await ctx.setStandingOrder("First rule. Second rule.");
@@ -306,15 +315,7 @@ for (const scope of ["conversation", "channel"] as const) {
 
 test("channel guidance metadata updates preserve intervening edits and initialize missing policies", async () => {
   const channelPolicy = createPostgresChannelPolicyStore(testDatabaseUrl());
-  const surface = createSurfaceToolDeps({
-    deps: { surfaces: testSurfaces(), deliveries: {}, channelPolicy, auditLog: { record() {} } },
-    input: { surfaceTools: true },
-    actor: { id: "U1" },
-    conversation: { kind: "channel", channelRef: "C1" },
-    session: { id: "S1" },
-    scopeId: "channel:C1",
-    defaultDestination: {},
-  } as unknown as SurfaceToolsContext)!;
+  const surface = surfaceFor(channelPolicy);
   const ctx = ctxFor({ surface });
   const tool = createAgentTools({ current: ctx }, { controlTools: true }).find((t) => t.name === "guidance")!;
   const replace = (params: Record<string, unknown>) =>

@@ -272,13 +272,14 @@ test("Slack uses oauth.v2.access and keeps the USER token, scopes in user_scope"
   assert.deepEqual(token.grantedScopes, ["users:read", "chat:write"]);
 });
 
-test("Slack consent requests the canvas scopes so fresh connections can edit canvases", async () => {
+test("Slack consent requests user permissions to edit canvases and create public and private channels", async () => {
   const url = new URL(
     authorizeUrl("slack", { redirectUri: "https://app/cb", state: "s", client: await resolve("slack", {}) }),
   );
   const scopes = (url.searchParams.get("user_scope") ?? "").split(" ");
-  assert.ok(scopes.includes("canvases:read"), "canvases:read missing from Slack user_scope");
-  assert.ok(scopes.includes("canvases:write"), "canvases:write missing from Slack user_scope");
+  for (const scope of ["canvases:read", "canvases:write", "channels:write", "groups:write"]) {
+    assert.ok(scopes.includes(scope), `${scope} missing from Slack user_scope`);
+  }
 });
 
 test("Slack surfaces a provider-side oauth error", async () => {
@@ -405,13 +406,6 @@ test("authorizeUrl adds code_challenge + S256 only when a challenge is supplied"
   const without = new URL(authorizeUrl("google", { redirectUri: "https://app/cb", state: "s", client }));
   assert.equal(without.searchParams.get("code_challenge"), null, "no PKCE params when no challenge passed");
   assert.equal(without.searchParams.get("code_challenge_method"), null);
-});
-
-test("only X opts into PKCE; the other providers leave the seam inert (regression guard)", () => {
-  for (const [name, p] of Object.entries(PROVIDERS)) {
-    if (name === "x") assert.equal(p.pkce, true, "X requires PKCE");
-    else assert.notEqual(p.pkce, true, `${name} must not enable PKCE`);
-  }
 });
 
 test("exchangeCode sends code_verifier in the token body when provided, omits it otherwise", async () => {

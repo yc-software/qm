@@ -13,8 +13,8 @@ export async function firstAttemptFailed(built: Core, request: TurnRequest): Pro
   await settle(async () => (await built.runs.get(queued.runId!))?.errorAttempts === 1);
 }
 
-export const settle = async (check: () => Promise<boolean>): Promise<void> => {
-  const deadline = Date.now() + 15_000;
+export const settle = async (check: () => boolean | Promise<boolean>, timeoutMs = 15_000): Promise<void> => {
+  const deadline = Date.now() + timeoutMs;
   let lastError: unknown;
   while (Date.now() < deadline) {
     try {
@@ -23,7 +23,7 @@ export const settle = async (check: () => Promise<boolean>): Promise<void> => {
     } catch (err) {
       lastError = err;
     }
-    await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => setTimeout(r, 10));
   }
-  if (lastError !== undefined) console.error("[settle] condition never held; last error:", lastError);
+  throw new Error(`condition never held within ${timeoutMs}ms`, { cause: lastError });
 };

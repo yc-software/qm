@@ -7,8 +7,8 @@ description: Run the current worktree as a production-shaped local dev instance 
 
 `dev-instance` runs the current worktree with the surfaces needed for the task.
 Choose web for browser/admin work, Slack for bot work, and both only for cross-surface QA. It is the way to QA a
-branch end to end: real LLM turns, a real sandbox, a real local Postgres (empty by
-default; opt in to prod data), and the real Slack/web/admin surfaces.
+branch end to end: real LLM turns, a real sandbox, a real local Postgres (always
+empty of production data), and the real Slack/web/admin surfaces.
 
 Use the repo-root launcher (a thin wrapper over the TypeScript CLI in `scripts/dev/`;
 every command accepts `--json` for machine-readable output):
@@ -32,7 +32,6 @@ New instances default to web only. `npm run dev-instance:web`,
 `npm run dev-instance:slack`, and `npm run dev-instance:both` select a surface explicitly.
 Bare `up` preserves the mode of an existing instance. Explicitly selecting a different
 surface tears down and boots the worktree again, claiming the appropriate slot.
-`--no-slack` (and `DEV_INSTANCE_NO_SLACK=1`) remain aliases for web only.
 
 ## What `up` Starts
 
@@ -111,9 +110,9 @@ that app's bot; the script prints its `@handle`. You QA by DMing that bot in
 The per-machine pool lease (an atomic lock per slot) also stops two worktrees on the _same_
 machine from grabbing the same slot. Before connecting, `up` sweeps the machine for
 orphaned processes still holding the slot's Slack app token (e.g. a plugin another
-worktree's teardown missed) and kills them. If every slot is taken, `up` reclaims one —
-but **never a slot whose supervisor heartbeat is fresh**: an actively used instance can't
-be stolen mid-QA; only dead/legacy leases fall back to the old not-today / 4-hour rule.
+worktree's teardown missed) and kills them. `up` reclaims only leases whose supervisor
+and children are dead and whose heartbeat is stale; an instance in use is never stolen
+mid-QA. If every slot is live, `up` waits for one to free up.
 
 To add capacity, mint more Slack apps from `src/slack/manifest.json` (one Socket Mode
 app each, with `connections:write` for the app-level token) and drop a `poolN.env`
@@ -145,12 +144,10 @@ The dev instance should exercise the real system:
   `CLAUDE_AUTH_CREDENTIAL`), whose secret lives encrypted in its owner's keychain.
 - real durability: uses `DATABASE_URL` when supplied; otherwise starts/reuses a local
   Docker Postgres container
-- production data is never copied into a dev instance
 - captured model context: request capture is on unless overridden, so you can read back what the model was actually sent
 - fast local edits: runs Node surfaces with `--watch`; the web UI bundle is built on
   `up` and served as a release, so rebuild with `dev up` after front-end edits
-- stale pool recovery: `status` shows each deploy's start time and age; if all pool
-  apps are taken, `up` reclaims a slot not started today or older than 4 hours
+- stale pool recovery: `status` shows each deploy's start time and age
 - local admin seed: for a self-provisioned local DB, empty `admin_grants` are seeded
   from `DEV_INSTANCE_ADMIN_PRINCIPAL` or the local OS user; explicit `ADMIN_GRANTS`
   still wins
@@ -164,7 +161,6 @@ the full real stack when a test doesn't need it:
 
 ```bash
 DEV_INSTANCE_WATCH=0 bash scripts/dev-instance.sh up
-DEV_INSTANCE_RECLAIM_STALE=0 bash scripts/dev-instance.sh up
 ```
 
 ## Env Discovery
