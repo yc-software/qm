@@ -8,11 +8,13 @@ import { createMemoryEventBus } from "../src/util/event-bus.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
 import { testMap } from "./support/test-database.ts";
 
-function setup() {
+function setup(now = Date.now) {
   const calls: TurnRequest[] = [];
   const deliveries = createMemoryDeliveryStore();
+  const store = testMap<HarnessSession>(["ownerScopeId"]);
   const harness = createHarnessSessions({
-    store: testMap<HarnessSession>(["ownerScopeId"]),
+    store,
+    now,
     deliveries,
     commandBus: createMemoryEventBus<{ id: string }>("harness commands"),
     longPollMs: 60_000,
@@ -36,7 +38,7 @@ function setup() {
       harness: "claude-code",
       purpose: "fix the flaky test",
     });
-  return { harness, calls, deliveries, create };
+  return { harness, calls, deliveries, create, store };
 }
 
 const until = async (check: () => boolean) => {
@@ -92,4 +94,19 @@ test("events after a gap wait for the missing ones, and an exit ends the session
   assert.equal((await harness.sync(s.id, { events: exited, commandCursor: 0, wait: false }))?.ackedSeq, 2);
   assert.equal(await harness.command(s.id, { type: "send", text: "more", by: "U1" }), null);
   assert.deepEqual(await harness.list(scopeId("personal", "U1")), []);
+});
+
+test("a wake left unfired by a crash is fired by the sweep, and the ended session is then dropped", async () => {
+  let clock = 1_000;
+  const { harness, calls, create, store } = setup(() => clock);
+  const s = await create();
+  const exited = { seq: 1, at: clock, kind: "exited" };
+  await store.merge(s.id, { enabled: false, ackedSeq: 1, wakes: [{ seq: 1, at: clock, from: 1, events: [exited] }] });
+  await harness.redriveWakes();
+  assert.equal(calls.length, 0);
+  clock += 6 * 60_000;
+  await harness.redriveWakes();
+  assert.equal(calls.length, 1);
+  assert.match(calls[0]!.text, /exited/);
+  assert.equal(await harness.get(s.id), null);
 });

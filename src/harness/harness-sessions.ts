@@ -288,9 +288,7 @@ export function createHarnessSessions(deps: {
       const before = await store.get(id);
       if (!before) return null;
       const quiet =
-        !contiguous(body.events, before.ackedSeq).length &&
-        before.commands.every((c) => c.seq > body.commandCursor) &&
-        before.wakes.every((w) => now() - w.at <= WAKE_REDRIVE_MS);
+        !contiguous(body.events, before.ackedSeq).length && before.commands.every((c) => c.seq > body.commandCursor);
       if (quiet) {
         if (!before.enabled) return null;
         let current = before;
@@ -305,24 +303,34 @@ export function createHarnessSessions(deps: {
       }
       let fresh: HarnessEvent[] = [];
       let wakesBefore = 0;
-      let due: HarnessWake[] = [];
       const synced = await store.update(id, (s) => {
         fresh = contiguous(body.events, s.ackedSeq);
         wakesBefore = s.wakes.length;
-        const at = now();
-        const folded = fold(s, fresh, at);
-        const wakes = folded.wakes.map((w, i) => (i < wakesBefore && at - w.at > WAKE_REDRIVE_MS ? { ...w, at } : w));
-        due = wakes.filter((w) => w.at === at);
-        return { ...folded, wakes, commands: s.commands.filter((c) => c.seq > body.commandCursor) };
+        return { ...fold(s, fresh, now()), commands: s.commands.filter((c) => c.seq > body.commandCursor) };
       });
       if (!synced) return null;
-      for (const wake of due)
+      for (const wake of synced.wakes.slice(wakesBefore))
         void fire(synced, wake).catch(reportFailureAs("harness: wake", undefined, `harness=${id}`));
       if (fresh.length)
         await postStatus(synced, synced.wakes.length > wakesBefore).catch(
           reportFailureAs("harness: status", undefined, `harness=${id}`),
         );
       return { ackedSeq: synced.ackedSeq, commands: synced.commands };
+    },
+    async redriveWakes(): Promise<void> {
+      const stale = (w: HarnessWake) => now() - w.at > WAKE_REDRIVE_MS;
+      for (const [id, session] of await store.entries()) {
+        if (!session.wakes.some(stale)) continue;
+        let due: HarnessWake[] = [];
+        const claimed = await store.update(id, (s) => {
+          const at = now();
+          due = s.wakes.filter(stale).map((w) => ({ ...w, at }));
+          return { ...s, wakes: s.wakes.map((w) => (stale(w) ? { ...w, at } : w)) };
+        });
+        if (!claimed) continue;
+        for (const wake of due)
+          await fire(claimed, wake).catch(reportFailureAs("harness: wake redrive", undefined, `harness=${id}`));
+      }
     },
   };
 }

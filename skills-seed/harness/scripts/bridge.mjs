@@ -1,5 +1,15 @@
 #!/usr/bin/env node
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, connect } from "node:net";
 import { join, resolve } from "node:path";
 import { createInterface, emitKeypressEvents } from "node:readline";
@@ -9,6 +19,7 @@ import { parseArgs } from "node:util";
 
 const TYPING_HOLD_MS = 15_000;
 const SYNC_BATCH = 200;
+const RESTART_MAX_MS = 60_000;
 
 const {
   positionals: [verb],
@@ -20,6 +31,7 @@ const {
     cwd: { type: "string" },
     "sync-url": { type: "string" },
     token: { type: "string" },
+    "model-token": { type: "string" },
     model: { type: "string" },
     "small-model": { type: "string" },
     after: { type: "string", default: "0" },
@@ -34,6 +46,8 @@ const paths = {
   events: join(dir, "events.jsonl"),
   socket: join(dir, "attach.sock"),
   modelToken: join(dir, "model-token"),
+  supervisor: join(dir, "supervisor.pid"),
+  log: join(dir, "bridge.log"),
 };
 
 const readJson = (path, fallback) => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : fallback);
@@ -55,11 +69,10 @@ const clip = (text, max = 600) => {
 };
 
 function init() {
-  const { MODEL_GATEWAY_URL, MODEL_GATEWAY_TOKEN } = process.env;
-  if (!flags["sync-url"] || !flags.token || !flags.model || !flags["small-model"])
-    throw new Error("init needs --sync-url, --token, --model and --small-model");
-  if (!MODEL_GATEWAY_URL || !MODEL_GATEWAY_TOKEN)
-    throw new Error("init needs MODEL_GATEWAY_URL and MODEL_GATEWAY_TOKEN: Claude Code runs on the company's models");
+  const { MODEL_GATEWAY_URL } = process.env;
+  if (!flags["sync-url"] || !flags.token || !flags["model-token"] || !flags.model || !flags["small-model"])
+    throw new Error("init needs --sync-url, --token, --model-token, --model and --small-model");
+  if (!MODEL_GATEWAY_URL) throw new Error("init needs MODEL_GATEWAY_URL: Claude Code runs on the company's models");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   writeJson(paths.config, {
     syncUrl: flags["sync-url"],
@@ -69,7 +82,7 @@ function init() {
     smallModel: flags["small-model"],
     modelBaseUrl: MODEL_GATEWAY_URL,
   });
-  writeFileSync(paths.modelToken, MODEL_GATEWAY_TOKEN, { mode: 0o600 });
+  writeFileSync(paths.modelToken, flags["model-token"], { mode: 0o600 });
   if (!existsSync(paths.state)) writeJson(paths.state, { ackedSeq: 0, commandCursor: 0 });
   console.log(`initialized ${dir}`);
 }
@@ -343,6 +356,49 @@ async function run() {
   process.exit(0);
 }
 
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+function start() {
+  const pid = Number(existsSync(paths.supervisor) ? readFileSync(paths.supervisor, "utf8") : 0);
+  if (pid && alive(pid)) return console.log(`already running (supervisor ${pid})`);
+  const out = openSync(paths.log, "a");
+  const child = spawn(process.execPath, [process.argv[1], "supervise", "--dir", dir], {
+    detached: true,
+    stdio: ["ignore", out, out],
+  });
+  child.unref();
+  console.log(`started (supervisor ${child.pid}); log: ${paths.log}`);
+}
+
+async function supervise() {
+  writeFileSync(paths.supervisor, String(process.pid));
+  let child;
+  process.on("SIGTERM", () => {
+    child?.kill("SIGTERM");
+    rmSync(paths.supervisor, { force: true });
+    process.exit(0);
+  });
+  let backoff = 1_000;
+  for (;;) {
+    const startedAt = Date.now();
+    child = spawn(process.execPath, [process.argv[1], "run", "--dir", dir], { stdio: "inherit" });
+    const [code, signal] = await new Promise((r) => child.on("exit", (c, s) => r([c, s])));
+    if (code === 0) break;
+    if (Date.now() - startedAt > RESTART_MAX_MS) backoff = 1_000;
+    process.stderr.write(`[bridge] run exited (${signal ?? code}); restarting in ${backoff / 1000}s\n`);
+    await sleep(backoff);
+    backoff = Math.min(backoff * 2, RESTART_MAX_MS);
+  }
+  rmSync(paths.supervisor, { force: true });
+}
+
 function attach() {
   const socket = connect(paths.socket);
   const config = readJson(paths.config, {});
@@ -400,9 +456,9 @@ function log() {
   for (const e of readEvents(Number(flags.after))) console.log(flags.json ? JSON.stringify(e) : render(e));
 }
 
-const verbs = { init, run, attach, log };
+const verbs = { init, start, supervise, run, attach, log };
 if (!verbs[verb]) {
-  console.error("usage: bridge.mjs init|run|attach|log --dir <state dir> [...]");
+  console.error("usage: bridge.mjs init|start|run|attach|log --dir <state dir> [...]");
   process.exit(2);
 }
 await verbs[verb]();

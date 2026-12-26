@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +9,9 @@ import { fileURLToPath } from "node:url";
 
 const bridge = fileURLToPath(new URL("../skills-seed/harness/scripts/bridge.mjs", import.meta.url));
 
-const stubSdk = `export function query({ prompt, options }) {
+const stubSdk = `import { existsSync, writeFileSync } from "node:fs";
+export function query({ prompt, options }) {
+  if (!existsSync(options.cwd + "/crashed")) process.exit(writeFileSync(options.cwd + "/crashed", "") ?? 1);
   const run = (async function* () {
     for await (const message of prompt) {
       yield { type: "system", subtype: "init", session_id: "cc-1", model: "m", cwd: options.cwd };
@@ -20,7 +22,7 @@ const stubSdk = `export function query({ prompt, options }) {
   return Object.assign(run, { close() {} });
 }`;
 
-test("the bridge replays its log after core was down and carries commands both ways", async () => {
+test("the bridge restarts after a crash, replays its log after core was down and carries commands both ways", async () => {
   const root = mkdtempSync(join(tmpdir(), "harness-bridge-"));
   const sdk = join(root, "bin/node_modules/@anthropic-ai/claude-agent-sdk");
   mkdirSync(sdk, { recursive: true });
@@ -57,7 +59,6 @@ test("the bridge replays its log after core was down and carries commands both w
     ...process.env,
     NODE_USE_ENV_PROXY: "",
     MODEL_GATEWAY_URL: "http://127.0.0.1:9",
-    MODEL_GATEWAY_TOKEN: "m",
   };
   const sync = `http://127.0.0.1:${port}/sync`;
   execFileSync(
@@ -73,6 +74,8 @@ test("the bridge replays its log after core was down and carries commands both w
       sync,
       "--token",
       "t",
+      "--model-token",
+      "m",
       "--model",
       "m",
       "--small-model",
@@ -80,11 +83,14 @@ test("the bridge replays its log after core was down and carries commands both w
     ],
     { env },
   );
-  const child = spawn("node", [script, "run", "--dir", dir], { env, stdio: "ignore" });
-  const code = await new Promise((r) => child.on("exit", r));
+  execFileSync("node", [script, "start", "--dir", dir], { env });
+  const done = () =>
+    [...received.values()].some((e) => e.kind === "exited") && !existsSync(join(dir, "supervisor.pid"));
+  for (let i = 0; i < 300 && !done(); i++) await new Promise((r) => setTimeout(r, 50));
   server.close();
 
-  assert.equal(code, 0);
+  assert.ok(done());
+  assert.match(readFileSync(join(dir, "bridge.log"), "utf8"), /run exited \(1\); restarting/);
   const kinds = [...received.keys()].sort((a, b) => a - b).map((seq) => received.get(seq)!.kind);
   assert.deepEqual(kinds, ["input", "started", "permission_request", "answered", "turn_done", "exited"]);
   assert.equal(received.get(5)!.result, "go:allow");

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { HARNESS_BRIDGE_AUD, mintCapabilityToken } from "../../auth/capability-token.ts";
+import { HARNESS_BRIDGE_AUD, mintCapabilityToken, SANDBOX_MODEL_AUD } from "../../auth/capability-token.ts";
 import { samePerson } from "../../directory/person.ts";
 import { HARNESS_COMMAND_TYPES } from "../../harness/harness-sessions.ts";
 import { sendJson } from "../http.ts";
@@ -46,27 +46,30 @@ async function create(ctx: ApiCtx) {
     threadRef: capability.threadRef,
     ...parsed.data,
   });
-  const token = await mintCapabilityToken(
-    {
-      actorId: capability.actorId,
-      scopeId: capability.scopeId,
-      ...(capability.botActor ? { botActor: true } : {}),
-      ...(capability.internalAudience ? { internalAudience: true } : {}),
-      ...(capability.personAuthority ? { personAuthority: true } : {}),
-      aud: HARNESS_BRIDGE_AUD,
-      harness: session.id,
-      exp: 0,
-    },
-    ctx.capabilityKeys![0]!,
-    deps.capabilityTokenCompression,
-  );
+  const sessionToken = (aud: string) =>
+    mintCapabilityToken(
+      {
+        actorId: capability.actorId,
+        scopeId: capability.scopeId,
+        ...(capability.botActor ? { botActor: true } : {}),
+        ...(capability.internalAudience ? { internalAudience: true } : {}),
+        ...(capability.personAuthority ? { personAuthority: true } : {}),
+        aud,
+        harness: session.id,
+        exp: 0,
+      },
+      ctx.capabilityKeys![0]!,
+      deps.capabilityTokenCompression,
+    );
+  const token = await sessionToken(HARNESS_BRIDGE_AUD);
+  const modelToken = capability.internalAudience ? await sessionToken(SANDBOX_MODEL_AUD) : undefined;
   audit(ctx, {
     principalId: capability.actorId,
     action: "harness.create",
     resource: session.id,
     scopeLabel: capability.scopeId,
   });
-  return sendJson(res, 201, { session, token, syncPath: SYNC_PATH });
+  return sendJson(res, 201, { session, token, ...(modelToken ? { modelToken } : {}), syncPath: SYNC_PATH });
 }
 
 async function owned(ctx: ApiCtx) {

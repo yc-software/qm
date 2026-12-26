@@ -2858,12 +2858,21 @@ export function buildApp(
     sessions,
     resolveRecipient,
   };
+  const harnessStore = artifactMap<HarnessSession>("harness_sessions", ["ownerScopeId"]);
   const harness = createHarnessSessions({
-    store: artifactMap<HarnessSession>("harness_sessions", ["ownerScopeId"]),
+    store: harnessStore,
     trigger: triggerDeps,
     deliveries,
     commandBus: createPostgresNotifyBus<{ id: string }>(databaseUrl, "qm_harness_command", "harness commands"),
   });
+  const harnessWakeSweeper = createSweeper(
+    () =>
+      advisoryLock.tryWithLock("harness-wake-redrive", () =>
+        claimThenBind(harnessStore.claimTenants, () => harness.redriveWakes()),
+      ),
+    60_000,
+    { label: "harness-wakes" },
+  );
   const continueApproval = createApprovalContinuation({ ...triggerDeps, approvals });
   const expiredApprovalWake = createExpiredApprovalWake(triggerDeps);
   const askResolution = (ask: KeychainAsk, grant?: KeychainGrant) =>
@@ -3254,6 +3263,7 @@ export function buildApp(
     approvalDeliverySweeper,
     webTranscriptSweeper,
     heldPushSweeper,
+    harnessWakeSweeper,
     partner?.relay,
     ando.relay,
     teamsRuntime.relay,

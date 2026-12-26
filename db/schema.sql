@@ -1,7 +1,7 @@
 SET LOCAL statement_timeout = 0;
 SET LOCAL lock_timeout = 0;
 SET LOCAL idle_in_transaction_session_timeout = 0;
-SET LOCAL client_encoding = 'UTF8';
+SET LOCAL client_encoding = 'SQL_ASCII';
 SET LOCAL standard_conforming_strings = on;
 SET LOCAL check_function_bodies = false;
 SET LOCAL xmloption = content;
@@ -543,6 +543,11 @@ CREATE FUNCTION public.claim_fly_deploy_configs_tenants() RETURNS TABLE(tenant_i
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'fly_deploy_configs'::text FROM fly_deploy_configs WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
+CREATE FUNCTION public.claim_harness_sessions_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'harness_sessions'::text FROM harness_sessions WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
 CREATE FUNCTION public.claim_held_pushes() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
@@ -2949,6 +2954,12 @@ CREATE TABLE public.fly_peer_claims (
     json jsonb NOT NULL
 );
 
+CREATE TABLE public.harness_sessions (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    id text NOT NULL,
+    json jsonb NOT NULL
+);
+
 CREATE TABLE public.held_pushes (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -4093,6 +4104,9 @@ ALTER TABLE ONLY public.fly_deploy_ports
 ALTER TABLE ONLY public.fly_peer_claims
     ADD CONSTRAINT fly_peer_claims_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY public.harness_sessions
+    ADD CONSTRAINT harness_sessions_pkey PRIMARY KEY (tenant_id, id);
+
 ALTER TABLE ONLY public.held_pushes
     ADD CONSTRAINT held_pushes_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4549,6 +4563,10 @@ CREATE INDEX file_uploads_actor_state ON public.file_uploads USING btree (actor_
 CREATE INDEX file_uploads_expiry ON public.file_uploads USING btree (expires_at) WHERE (state <> ALL (ARRAY['complete'::text, 'aborted'::text]));
 
 CREATE INDEX file_uploads_retry ON public.file_uploads USING btree (next_attempt_at, expires_at) WHERE (state <> ALL (ARRAY['complete'::text, 'aborted'::text, 'failed'::text]));
+
+CREATE INDEX harness_sessions_ownerscopeid_fold ON public.harness_sessions USING hash (lower((json ->> 'ownerScopeId'::text)));
+
+CREATE INDEX harness_sessions_ownerscopeid_unicode ON public.harness_sessions USING btree (id) WHERE ((json ->> 'ownerScopeId'::text) ~ '[^\x01-\x7f]'::text);
 
 CREATE INDEX idx_cron_fires_cron_fired_at ON public.cron_fires USING btree (cron_id, fired_at DESC);
 
@@ -5075,6 +5093,9 @@ ALTER TABLE ONLY public.file_uploads
 ALTER TABLE ONLY public.fly_deploy_configs
     ADD CONSTRAINT fly_deploy_configs_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.harness_sessions
+    ADD CONSTRAINT harness_sessions_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.held_pushes
     ADD CONSTRAINT held_pushes_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
@@ -5555,6 +5576,8 @@ ALTER TABLE public.file_uploads ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.fly_deploy_configs ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.harness_sessions ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.held_pushes ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.idempotency ENABLE ROW LEVEL SECURITY;
@@ -5869,6 +5892,8 @@ CREATE POLICY tenant_isolation ON public.file_uploads USING ((tenant_id = public
 
 CREATE POLICY tenant_isolation ON public.fly_deploy_configs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.harness_sessions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.held_pushes USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.idempotency USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -6157,5 +6182,6 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0068-s
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0069-backfill-session-counts', 'c3f7a184315d39ffe29a8a7913685735cd66815739052c4c2a93666aca2d0329');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0070-watchers', 'baecb0993efbdd7cf83442e6cf92862b82180bf26963a6e2bb14ffd28cad7e0b');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0071-participants-mixed-email', '085227f5074c31ac8d1497402d02f0996add9e0f81432015d633bbc3acf5f924');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0072-harness-sessions', '6502c2f0168b03f2b5563afb91fe7cb2a07fa3ebbc981c36d64a0aa13ac24388');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0072-render-sandbox-namespace-and-e2b-deploy-bodies', '792043aecabc4962c4a3ed82fe3c4c3a41440a94bb50ac04566b2fcfc44fb7d8');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0073-drop-render-app-storage', '893c84f809e4116504a7e88fd7ad4dbd64c961c35e3843ca6f98a90ae4a945af');

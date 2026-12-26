@@ -42,6 +42,10 @@ async function denied(ctx: ApiCtx): Promise<boolean> {
     sendJson(res, 403, { error: { message: "sandbox model grant required" } });
     return true;
   }
+  if (capability.harness && !(await deps.harness.get(capability.harness))?.enabled) {
+    sendJson(res, 403, { error: { message: "the harness session this grant belongs to has ended" } });
+    return true;
+  }
   const [posture, budget] = await Promise.all([
     deps.config.getSecurityPostureDurable(capability.scopeId),
     deps.budget?.check(tenantOf(ctx), capability.actorId),
