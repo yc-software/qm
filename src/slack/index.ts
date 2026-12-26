@@ -453,7 +453,7 @@ export async function startSlackPlugin(
     })().catch((e) => swallow("slack: forward message to inbox", e));
   };
   async function hasMember(channel: string, user: string): Promise<boolean> {
-    const info = await directory.getChannelInfo(app.client, channel);
+    const info = await directory.roomGateChannelInfo(app.client, channel);
     if (!info?.is_member || info.is_im || info.is_mpim || !isSameWorkspaceChannel(info, ids.ownTeamId)) return false;
     const members = await directory.internalChannelMembers(app.client, channel, { info });
     return members?.includes(user) === true;

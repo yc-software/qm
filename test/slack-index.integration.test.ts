@@ -57,7 +57,11 @@ class FakeSlackClient {
     }),
   };
   readonly conversations = {
-    info: async ({ channel }: { channel: string }) => ({ channel: this.channelsById.get(channel) }),
+    info: async ({ channel }: { channel: string }) => {
+      this.channelInfoCalls.set(channel, (this.channelInfoCalls.get(channel) ?? 0) + 1);
+      if (this.channelInfoFailures.has(channel)) throw new Error("missing channels:read");
+      return { channel: this.channelsById.get(channel) };
+    },
     replies: async ({ channel, ts }: { channel: string; ts: string }) => ({
       messages: (this.messagesByChannel.get(channel) ?? []).filter((m) => m.ts === ts || m.thread_ts === ts),
       has_more: false,
@@ -74,6 +78,8 @@ class FakeSlackClient {
       return { ok: true };
     },
   };
+  readonly channelInfoCalls = new Map<string, number>();
+  readonly channelInfoFailures = new Set<string>();
   readonly topics: { channel: string; topic: string }[] = [];
   readonly pinnedByChannel = new Map<string, { ts: string; user: string; text: string }[]>();
   readonly pins = {
@@ -738,11 +744,12 @@ test("roster checks reuse each channel listing within an account but never trust
     assert.equal(await check("p1", ["C1"]), true);
     assert.equal(await check("p2", ["C1"]), false);
     assert.equal(a.client.membershipListings.get("C1"), 1);
+    assert.deepEqual([a.client.channelInfoCalls.get("C1"), b.client.channelInfoCalls.get("C1")], [1, 1]);
     const channels = ["C1", ...Array.from({ length: 8 }, (_, i) => `CE${i}`)];
     assert.deepEqual(await Promise.all([check("p1", channels), check("p1", channels)]), [true, true]);
     assert.deepEqual(
-      channels.map((c) => a.client.membershipListings.get(c)),
-      channels.map(() => 1),
+      channels.map((c) => [a.client.membershipListings.get(c), a.client.channelInfoCalls.get(c)]),
+      channels.map(() => [1, 1]),
     );
     assert.equal(b.client.membershipListings.has("C1"), false);
   } finally {
@@ -774,6 +781,17 @@ test("a persona's own Slack app replies as itself and joins channels without the
       ["U1", "p1", "C1"],
     ]);
     const member = () => withTenant(TENANT, () => personaChannelMember("p1", ["C1"], "U2"));
+    assert.equal(await member(), true);
+    f.client.channelInfoFailures.add("C1");
+    await f.app.emitEvent("channel_rename", { channel: "C1", event_ts: "400.5" });
+    assert.equal(await member(), false);
+    f.client.channelInfoFailures.delete("C1");
+    assert.equal(await member(), true);
+    f.client.channelsById.set("C1", { ...f.client.channelsById.get("C1"), is_member: false });
+    await f.app.emitEvent("member_left_channel", { user: "UBOT", channel: "C1", event_ts: "400.6" });
+    assert.equal(await member(), false);
+    f.client.channelsById.set("C1", { ...f.client.channelsById.get("C1"), is_member: true });
+    await f.app.emitEvent("member_joined_channel", { user: "UBOT", channel: "C1", event_ts: "400.7" });
     assert.equal(await member(), true);
     f.client.membersByChannel.set("C1", ["U1", "UBOT"]);
     await f.app.emitEvent("member_left_channel", { user: "U2", channel: "C1", event_ts: "401.1" }, "Ev-ada-left");
