@@ -20,6 +20,6 @@
   "dependencies": {
     "@sentry/node": "10.75.0",
     "jose": "^6.2.3",
-    "nodemailer": "^10.2.1"
+    "nodemailer": "^10.6.8"
   }
 }
