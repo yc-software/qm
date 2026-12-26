@@ -100,6 +100,9 @@ function shownPages(
 export const STANDING_EDITS_RULE =
   "Standing edits are instructions from the Bot's editors about what its memory says. They outrank the conversation and the current pages: never write anything a standing edit rules out, and make every page you write agree with them.";
 
+export const UNCONFIRMED_ACTIONS_RULE =
+  "Something drafted, proposed, planned or requested has not happened: never record a draft as sent, a plan as done or a request as fulfilled, and record an action as done only when a person says it happened.";
+
 export function notebookInput(
   pages: readonly MemoryPage[],
   shown: readonly MemoryPage[],

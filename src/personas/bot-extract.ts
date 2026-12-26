@@ -9,6 +9,7 @@ import {
   changesSchema,
   reviewNotebook,
   STANDING_EDITS_RULE,
+  UNCONFIRMED_ACTIONS_RULE,
   type Counts,
   type PageModelDeps,
 } from "./bot-page-changes.ts";
@@ -25,6 +26,7 @@ Return {"changes": [...]} with entries:
 Rules:
 - ${STANDING_EDITS_RULE}
 - Record only what people state or confirm. The Bot's replies are context for what people mean, never a source by themselves: never record tool output, file, email or message contents the Bot reported, secrets, credentials, or anyone's private personal details.
+- ${UNCONFIRMED_ACTIONS_RULE}
 - Ignore questions, small talk and instructions that only concern the task at hand.
 - Use absolute dates (YYYY-MM-DD). Put the source after each claim as "(Name, YYYY-MM-DD)". When a newer statement supersedes a claim, replace the claim and keep the newer source.
 - Prefer updating a page on the same subject over creating one, never create a near-duplicate of an indexed page, and skip what the notebook already says, including pages already changed during this conversation.
