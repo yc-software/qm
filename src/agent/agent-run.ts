@@ -564,7 +564,7 @@ export function createAgent(opts?: AgentOptions): Agent {
                 timestamp: Date.now(),
               };
               messages.push(message);
-              entry.agentSession.agent.state.messages = [...entry.agentSession.agent.state.messages, message];
+              entry.agentSession.sessionManager.appendMessage(message);
               steps.flush();
               persist(() =>
                 turn.emit({
