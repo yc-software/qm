@@ -5,6 +5,7 @@ import { withEdit } from "../reach/reach.ts";
 import { runTrigger, type TriggerDeps } from "../triggers/run-trigger.ts";
 import type { TriggerBase } from "../triggers/types.ts";
 import type { EventBus } from "../util/event-bus.ts";
+import type { Sandbox } from "../sandbox/sandbox.ts";
 import { reportFailureAs } from "../util/errors.ts";
 import { buildEventWakeEnvelope, capWakeEvent, WAKE_EVENT_CHARS } from "../wake/wake-envelope.ts";
 
@@ -62,6 +63,7 @@ export interface HarnessSession extends TriggerBase {
   wakes: HarnessWake[];
   lastEventAt?: number;
   lastProgress?: string;
+  warmedAt?: number;
   status?: { key: string; messageTs?: string; at: number };
 }
 
@@ -83,6 +85,7 @@ const STATUS_INTERVAL_MS = 20_000;
 const LONG_POLL_MS = 20_000;
 const WAKE_REDRIVE_MS = 5 * 60_000;
 const BRIDGE_START_MS = 60 * 60_000;
+const PROGRESS_INPUT_CHARS = 300;
 
 function wakeTail(events: HarnessEvent[]): HarnessEvent[] {
   let size = 0;
@@ -90,6 +93,12 @@ function wakeTail(events: HarnessEvent[]): HarnessEvent[] {
   while (start > 0 && (start === events.length || size + JSON.stringify(events[start - 1]).length <= WAKE_EVENT_CHARS))
     size += JSON.stringify(events[--start]).length;
   return events.slice(start);
+}
+
+function brief(e: HarnessEvent): HarnessEvent {
+  if (e.kind !== "progress" || e.input === undefined) return e;
+  const input = JSON.stringify(e.input);
+  return { ...e, input: input.length > PROGRESS_INPUT_CHARS ? `${input.slice(0, PROGRESS_INPUT_CHARS)}…` : input };
 }
 
 function contiguous(events: HarnessEvent[], ackedSeq: number): HarnessEvent[] {
@@ -108,7 +117,7 @@ function fold(session: HarnessSession, events: HarnessEvent[], at: number): Harn
   for (const e of events) {
     next.ackedSeq = e.seq;
     next.lastEventAt = e.at;
-    next.sinceWake = wakeTail([...next.sinceWake, e]);
+    next.sinceWake = wakeTail([...next.sinceWake, brief(e)]);
     if (e.kind === "started") {
       next.state = "working";
       if (typeof e.sessionId === "string") next.nativeSessionId = e.sessionId;
@@ -183,6 +192,8 @@ export function createHarnessSessions(deps: {
   trigger: TriggerDeps;
   deliveries: Pick<DeliveryStore, "enqueue" | "listByKeys">;
   commandBus: EventBus<{ id: string }>;
+  sandbox?: Pick<Sandbox, "provision" | "teardown">;
+  warmEveryMs?: number;
   now?: () => number;
   longPollMs?: number;
 }) {
@@ -210,6 +221,11 @@ export function createHarnessSessions(deps: {
     }));
     if (after && !after.enabled && !after.wakes.length)
       await store.deleteIf(s.id, (c) => !c.enabled && !c.wakes.length);
+  }
+
+  async function keepWarm(scopeId: string, sandboxId: string) {
+    const handle = await deps.sandbox!.provision(scopeId, { sandboxId });
+    await deps.sandbox!.teardown(handle, { keepWarm: true });
   }
 
   async function postStatus(s: HarnessSession, force: boolean) {
@@ -283,11 +299,10 @@ export function createHarnessSessions(deps: {
       return added;
     },
     async sync(
-      id: string,
+      before: HarnessSession,
       body: { events: HarnessEvent[]; commandCursor: number; wait: boolean },
     ): Promise<{ ackedSeq: number; commands: HarnessCommand[] } | null> {
-      const before = await store.get(id);
-      if (!before) return null;
+      const { id } = before;
       const quiet =
         !contiguous(body.events, before.ackedSeq).length && before.commands.every((c) => c.seq > body.commandCursor);
       if (quiet) {
@@ -321,16 +336,27 @@ export function createHarnessSessions(deps: {
     async sweep(): Promise<void> {
       const stale = (w: HarnessWake) => now() - w.at > WAKE_REDRIVE_MS;
       const neverStarted = (s: HarnessSession) => s.state === "starting" && now() - s.createdAt > BRIDGE_START_MS;
+      const cold = (s: HarnessSession) =>
+        !!deps.sandbox && !!deps.warmEveryMs && s.enabled && now() - (s.warmedAt ?? s.createdAt) > deps.warmEveryMs;
       for (const [id, session] of await store.entries()) {
-        if (neverStarted(session)) await store.deleteIf(id, neverStarted);
-        if (!session.wakes.some(stale)) continue;
+        if (!neverStarted(session) && !session.wakes.some(stale) && !cold(session)) continue;
         let due: HarnessWake[] = [];
+        let warm = false;
         const claimed = await store.update(id, (s) => {
           const at = now();
-          due = s.wakes.filter(stale).map((w) => ({ ...w, at }));
-          return { ...s, wakes: s.wakes.map((w) => (stale(w) ? { ...w, at } : w)) };
+          warm = cold(s);
+          const current = neverStarted(s)
+            ? fold(s, [{ seq: s.ackedSeq + 1, at, kind: "exited", reason: "its bridge never connected" }], at)
+            : s;
+          const wakes = current.wakes.map((w) => (stale(w) ? { ...w, at } : w));
+          due = wakes.filter((w) => w.at === at);
+          return { ...current, wakes, ...(warm ? { warmedAt: at } : {}) };
         });
         if (!claimed) continue;
+        if (warm && claimed.sandboxId)
+          await keepWarm(claimed.ownerScopeId, claimed.sandboxId).catch(
+            reportFailureAs("harness: keep computer warm", undefined, `harness=${id}`),
+          );
         for (const wake of due)
           await fire(claimed, wake).catch(reportFailureAs("harness: wake redrive", undefined, `harness=${id}`));
       }

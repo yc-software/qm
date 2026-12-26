@@ -28,7 +28,7 @@ const commandBody = z.strictObject({
 
 const event = z.looseObject({ seq: z.number().int().positive(), at: z.number(), kind: z.string().min(1) });
 const syncBody = z.strictObject({
-  events: z.array(event).max(500),
+  events: z.array(event),
   commandCursor: z.number().int().min(0),
   wait: z.boolean().default(false),
 });
@@ -36,6 +36,11 @@ const syncBody = z.strictObject({
 async function create(ctx: ApiCtx) {
   const { capability, deps, res } = ctx;
   if (!capability?.threadRef) return sendJson(res, 403, { error: "conversation_token_required" });
+  if (!capability.internalAudience)
+    return sendJson(res, 403, {
+      error: "model_access_required",
+      message: "Claude Code runs on the company's models, which this conversation cannot use",
+    });
   const parsed = createBody.safeParse(ctx.body);
   if (!parsed.success) return sendJson(res, 400, { error: "bad_request", message: parsed.error.message });
   const { sandboxId } = parsed.data;
@@ -44,13 +49,13 @@ async function create(ctx: ApiCtx) {
       ? deps.sandboxResources.access(capability.actorId, sandboxId)
       : deps.sandboxResources.resolve(capability.scopeId)
   ).catch((e: unknown) => {
-    if (e instanceof SandboxAccessError) return null;
+    if (e instanceof SandboxAccessError) return e;
     throw e;
   });
-  if (!computer)
+  if (!computer || computer instanceof SandboxAccessError)
     return sendJson(res, 400, {
       error: "unknown_computer",
-      message: "sandboxId must be the id of a computer you can use; leave it out to use this conversation's default",
+      message: computer?.message ?? "this conversation has no default computer; pass sandboxId",
     });
   const session = await deps.harness.create({
     owner: capability.actorId,
@@ -78,14 +83,14 @@ async function create(ctx: ApiCtx) {
       deps.capabilityTokenCompression,
     );
   const token = await sessionToken(HARNESS_BRIDGE_AUD);
-  const modelToken = capability.internalAudience ? await sessionToken(SANDBOX_MODEL_AUD) : undefined;
+  const modelToken = await sessionToken(SANDBOX_MODEL_AUD);
   audit(ctx, {
     principalId: capability.actorId,
     action: "harness.create",
     resource: session.id,
     scopeLabel: capability.scopeId,
   });
-  return sendJson(res, 201, { session, token, ...(modelToken ? { modelToken } : {}), syncPath: SYNC_PATH });
+  return sendJson(res, 201, { session, token, modelToken, syncPath: SYNC_PATH });
 }
 
 async function owned(ctx: ApiCtx) {
@@ -126,7 +131,7 @@ async function sync(ctx: ApiCtx) {
     return sendJson(res, 410, { error: "gone" });
   const parsed = syncBody.safeParse(ctx.body);
   if (!parsed.success) return sendJson(res, 400, { error: "bad_request", message: parsed.error.message });
-  const result = await deps.harness.sync(id, parsed.data);
+  const result = await deps.harness.sync(session, parsed.data);
   return result ? sendJson(res, 200, result) : sendJson(res, 410, { error: "gone" });
 }
 

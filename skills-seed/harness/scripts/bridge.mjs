@@ -288,6 +288,7 @@ async function run() {
           body: JSON.stringify({ events, commandCursor: state.commandCursor, wait: events.length === 0 }),
         });
         if (res.status === 410) {
+          process.stderr.write("[bridge] core says this session has ended; stopping\n");
           stopped = true;
           return;
         }

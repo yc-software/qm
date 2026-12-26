@@ -53,23 +53,29 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
     { seq: 2, at: 2, kind: "progress", text: "Reading the test" },
     { seq: 3, at: 3, kind: "question", requestId: "r1", tool: "AskUserQuestion", questions: [] },
   ];
-  assert.deepEqual(await harness.sync(s.id, { events, commandCursor: 0, wait: false }), { ackedSeq: 3, commands: [] });
+  assert.deepEqual(await harness.sync((await harness.get(s.id))!, { events, commandCursor: 0, wait: false }), {
+    ackedSeq: 3,
+    commands: [],
+  });
   await until(() => calls.length > 0);
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.conversation.threadRef, "thread-1");
   assert.match(calls[0]!.text, /Reading the test/);
 
-  const waiting = harness.sync(s.id, { events, commandCursor: 0, wait: true });
+  const waiting = harness.sync((await harness.get(s.id))!, { events, commandCursor: 0, wait: true });
   await new Promise((r) => setTimeout(r, 100));
   await harness.command(s.id, { type: "answer", requestId: "r1", answers: { q: "yes" }, by: "U1" });
   assert.equal((await waiting)?.commands.length, 1);
-  const replay = await harness.sync(s.id, { events: [], commandCursor: 0, wait: true });
+  const replay = await harness.sync((await harness.get(s.id))!, { events: [], commandCursor: 0, wait: true });
   assert.equal(calls.length, 1);
   assert.deepEqual(
     replay?.commands.map((c) => [c.seq, c.type, c.requestId]),
     [[1, "answer", "r1"]],
   );
-  assert.deepEqual((await harness.sync(s.id, { events: [], commandCursor: 1, wait: false }))?.commands, []);
+  assert.deepEqual(
+    (await harness.sync((await harness.get(s.id))!, { events: [], commandCursor: 1, wait: false }))?.commands,
+    [],
+  );
 
   const session = await harness.get(s.id);
   assert.equal(session?.state, "waiting");
@@ -78,7 +84,11 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
   const [status] = await deliveries.pending("slack");
   assert.match(status!.text, /waiting on an answer/);
   await deliveries.ack(status!.id, Date.now(), 1, "9.9");
-  await harness.sync(s.id, { events: [{ seq: 4, at: 4, kind: "turn_done" }], commandCursor: 1, wait: false });
+  await harness.sync((await harness.get(s.id))!, {
+    events: [{ seq: 4, at: 4, kind: "turn_done" }],
+    commandCursor: 1,
+    wait: false,
+  });
   const [edit] = await deliveries.pending("slack");
   assert.equal(edit?.destination.edit?.messageTs, "9.9");
 });
@@ -86,7 +96,7 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
 test("events after a gap wait for the missing ones, and an exit ends the session", async () => {
   const { harness, create } = setup();
   const s = await create();
-  const gap = await harness.sync(s.id, {
+  const gap = await harness.sync((await harness.get(s.id))!, {
     events: [{ seq: 2, at: 2, kind: "progress" }],
     commandCursor: 0,
     wait: false,
@@ -96,7 +106,10 @@ test("events after a gap wait for the missing ones, and an exit ends the session
     { seq: 1, at: 1, kind: "started" },
     { seq: 2, at: 2, kind: "exited" },
   ];
-  assert.equal((await harness.sync(s.id, { events: exited, commandCursor: 0, wait: false }))?.ackedSeq, 2);
+  assert.equal(
+    (await harness.sync((await harness.get(s.id))!, { events: exited, commandCursor: 0, wait: false }))?.ackedSeq,
+    2,
+  );
   assert.equal(await harness.command(s.id, { type: "send", text: "more", by: "U1" }), null);
   assert.deepEqual(await harness.list(scopeId("personal", "U1")), []);
 });
@@ -118,5 +131,7 @@ test("the sweep fires a wake a crash left unfired and drops ended and never-star
   assert.ok(await harness.get(idle.id));
   clock += 60 * 60_000;
   await harness.sweep();
+  assert.equal(calls.length, 2);
+  assert.match(calls[1]!.text, /never connected/);
   assert.equal(await harness.get(idle.id), null);
 });
