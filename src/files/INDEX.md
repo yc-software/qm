@@ -6,7 +6,7 @@ A file artifact (a "Files record") is a row in `file_artifacts`: id, owner scope
 
 ## Entry points
 
-- `src/files/postgres-file-artifact-store.ts#createPostgresFileArtifactStore`: built once at `src/wiring.ts#createPostgresFileArtifactStore(databaseUrl, durableBytes("", "docstore"))` and passed around as `files`. The byte store (`src/wiring.ts#const durableBytes`) is S3 when `SNAPSHOT_STORE=s3` and `S3_BUCKET` is set (`src/config.ts#SNAPSHOT_STORE`), otherwise a local directory under the data dir.
+- `src/files/postgres-file-artifact-store.ts#createPostgresFileArtifactStore`: built once at `src/wiring.ts#createPostgresFileArtifactStore(databaseUrl, durableBytes("", "docstore"))` and passed around as `files`. The byte store is `src/wiring.ts#const durableBytes`; when it is S3 and when local disk is in `src/INDEX.md`.
 - `src/files/direct-file-upload.ts#createDirectFileUploads`: built at `src/wiring.ts#const fileUploads` under the same S3 condition, otherwise `undefined`. Its HTTP surface is `src/api/routes/file-uploads.ts#fileUploadRoutes` (`/v1/files/upload-client` and `/v1/files/uploads…`).
 - Timers, every 60 s: the upload sweep (`src/files/direct-file-upload.ts#async sweep`, first run at start) and `reclaimBlobs` (`src/wiring.ts#fileEditBlobSweeper`). Both start in `src/wiring.ts#startBackground` (background work gate: see `src/INDEX.md`, `BACKGROUND_WORK_ENABLED`).
 - `put` (store bytes, then insert the row) is called from `src/api/app-sessions.ts#uploadFileForViewer`, `src/api/routes/admin/files.ts#uploadAdminFile`, `src/core/attachments.ts#registerArtifact`, `src/playgrounds/playground.ts#createPlaygroundArtifact` and `src/core/orchestrator/next-prompt.ts#rebuildProfile`.
@@ -57,7 +57,7 @@ A file artifact (a "Files record") is a row in `file_artifacts`: id, owner scope
 - `If-Match` parsing and matching: `src/files/file-artifact-store.ts#parseIfMatch`, `src/files/file-artifact-store.ts#matchesEditPrecondition`.
 - S3 composite checksum of part checksums: `src/files/direct-file-upload.ts#multipartChecksum`.
 - A byte store for tests: `src/files/durable-byte-store.ts#createMemoryDurableByteStore` (no importer outside `test/`).
-- Wiring's one byte store builder, `src/wiring.ts#const durableBytes`, is reused with other prefixes for tool output, deploy-git archives (S3 only) and session shares (`src/wiring.ts#bytesFor`, `src/wiring.ts#archiveBytes`, `src/wiring.ts#sessionShareBytes`).
+- Wiring's one byte store builder, `src/wiring.ts#const durableBytes`, is reused with other prefixes (`src/wiring.ts#bytesFor`, `src/wiring.ts#archiveBytes`, `src/wiring.ts#sessionShareBytes`; what each holds is in `src/INDEX.md`).
 - Lookalikes inside: `put` (bytes and row) / `publish` (row for bytes already stored). `open(id)` (re-reads the row) / `openArtifact(artifact)` (trusts the row passed in). `listOwnedByScopes` / `listDocuments` (adds shared refs and collapses copies of the same content per scope, `src/files/postgres-file-artifact-store.ts#SELECT DISTINCT ON`). `FileUploadStore` (rows and quota) / `DirectFileUploads` (the protocol against S3). `FileUploadError` (carries an HTTP status) / `ByteSourceTooLargeError`.
 - Lookalikes outside: the staging-store lookalike is described in `src/persistence/INDEX.md` (Already here). `POST /v1/files/upload` (`src/api/routes/blobs.ts#/v1/files/upload`) sends bytes through the server into `put`; `POST /v1/files/uploads` starts a direct upload.
 

@@ -76,7 +76,7 @@ Desktop calls, canvas, UI state:
 - A call needs `code`, or `list: true` (`src/surfaces/desktop-calls.ts#DESKTOP_CODE_REQUIRED_TEXT`). The first desktop app to claim it runs it. A call pinned to the turn's client window is not given to another client; a call pinned to a machine (named in the call, or the proven Mac the turn was typed on) refuses other machines (`src/surfaces/desktop-calls.ts#call.clientId !== clientId`, `src/surfaces/desktop-calls.ts#it is for machine`); only the claimer's result is accepted (`src/surfaces/desktop-calls.ts#call?.claimedBy !== clientId`). A `list` call waits 2 s and returns every app that answered (`src/surfaces/desktop-calls.ts#LIST_WAIT_MS`).
 - A Mac gets a stable installation id only when the instance has a portal URL and a replay store to verify its possession proof (`src/surfaces/desktop-calls.ts#no public URL or replay store`).
 - A canvas (html, css, js, flags) must serialize to at most 65,536 bytes (`src/surfaces/ui-canvas.ts#UiCanvasTooLargeError`, `src/surfaces/ui-state.ts#UI_STATE_MAX_BYTES`). `storeUiState` refuses a write older than the stored `updatedAt` (`src/surfaces/ui-state.ts#refusedAt`).
-- Per-person settings are declared with their types in `src/surfaces/user-settings.ts#USER_SETTINGS` and stored as UI state under their key. `PUT /v1/ui-state` refuses a value of the wrong type for a declared key, and refuses an undeclared key from an agent-token caller (`src/api/routes/surface.ts#unknown setting`).
+- Per-person settings are declared with their types in `src/surfaces/user-settings.ts#USER_SETTINGS` and stored as UI state under their key. What `PUT /v1/ui-state` accepts for them is in `src/api/routes/INDEX.md`.
 
 Slack installation:
 
