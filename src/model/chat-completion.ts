@@ -46,7 +46,7 @@ export async function completeChatRequest(
   body: Record<string, unknown>,
   signal: AbortSignal | undefined,
   purpose: ModelRequestPurpose,
-  reasoning?: ThinkingLevel,
+  { reasoning, maxRetries = 0 }: { reasoning?: ThinkingLevel; maxRetries?: number } = {},
 ) {
   const { model } = route;
   const tools = body.tools ?? [];
@@ -160,7 +160,7 @@ export async function completeChatRequest(
   const result = await runtime.completeSimple(model, context, {
     signal,
     maxTokens: Math.min(limit, model.maxTokens),
-    maxRetries: 0,
+    maxRetries,
     reasoning,
     onPayload:
       choice === undefined && body.parallel_tool_calls === undefined
@@ -220,6 +220,8 @@ export async function completeChatRequest(
   };
 }
 
+const STRUCTURED_RETRIES = 3;
+
 export async function completeStructured(
   route: ModelRoute,
   request: { system: string; prompt: string; schema: Record<string, unknown>; reasoning: ThinkingLevel },
@@ -231,6 +233,9 @@ export async function completeStructured(
     { role: "user", content: request.prompt },
   ];
   const response_format = { type: "json_schema", json_schema: { schema: request.schema } };
-  const reply = await completeChatRequest(route, { messages, response_format }, signal, purpose, request.reasoning);
+  const reply = await completeChatRequest(route, { messages, response_format }, signal, purpose, {
+    reasoning: request.reasoning,
+    maxRetries: STRUCTURED_RETRIES,
+  });
   return JSON.parse(reply.choices[0]!.message.content);
 }

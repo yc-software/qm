@@ -104,7 +104,13 @@ function gatewayAgent(url: string, target: string) {
 test("page selection uses the newest available stable Sonnet or the gateway utility model", async (t) => {
   const picked = sseBody(toolUseEvents("pick", "structured_result", { selected_memories: ["orientation"] }));
   const asked: Array<{ tool_choice: { type: string }; thinking?: unknown }> = [];
+  let requests = 0;
   const url = await fakeAnthropic(t, (body, _request, response) => {
+    if (++requests === 2) {
+      response.writeHead(529, { "content-type": "application/json" });
+      response.end(JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }));
+      return;
+    }
     asked.push(JSON.parse(body));
     streamSse(response, picked);
   });
@@ -114,7 +120,8 @@ test("page selection uses the newest available stable Sonnet or the gateway util
   const pick = () => agent.pickPages!("select", "query", { type: "object" });
   assert.deepEqual(await pick(), { modelId: "claude-haiku-5-5", reply: { selected_memories: ["orientation"] } });
   const captured = await agent.structured!("capture", "turns", { type: "object" }, "memory_capture");
-  assert.deepEqual(captured, { selected_memories: ["orientation"] }, "capture uses the same structured call");
+  assert.deepEqual(captured, { selected_memories: ["orientation"] }, "capture retries an overloaded provider");
+  assert.equal(asked.length, requests - 1);
   assert.deepEqual(
     asked.map((body) => [body.tool_choice.type, !!body.thinking]),
     [
