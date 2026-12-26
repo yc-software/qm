@@ -8,13 +8,13 @@ import {
   parseEventId,
   parseInteractionBody,
   parseLifecycleEvent,
-  parseLogLevel,
   parseMessageEvent,
   parseMessageList,
   parseReactionEvent,
   parseUploadedFileIds,
   slackErrorCode,
 } from "../src/slack/payloads.ts";
+import { parseLogLevel } from "../src/slack/log-level.ts";
 import { APPROVAL_ACTION_IDS } from "../src/surfaces/approval-cards.ts";
 
 test("parseEventId pulls event_id and tolerates junk", () => {

@@ -25,7 +25,7 @@ export function wallOfShameLenses(spec: string) {
   return lensHeadings(spec).map(lensName);
 }
 
-const lockfiles = ["package-lock.json", "Cargo.lock", "Package.resolved"];
+export const lockfiles = ["package-lock.json", "Cargo.lock", "Package.resolved"];
 
 function overTesting(numstat: string, accepted: boolean, securityPatch: boolean) {
   let tests = 0;

@@ -759,7 +759,7 @@ function resolveServices(config: QmConfig, only?: ServiceName[]): ServiceName[] 
   for (const s of runnable) {
     if (!serviceDef(s).fly) {
       throw new CliError(
-        `service "${s}" is not deployable via the fly target — deploy it manually (see deploy/README.md). ` +
+        `service "${s}" is not deployable via the fly target — deploy it manually. ` +
           `Remove it from "services" or use the docker target.`,
       );
     }
