@@ -84,7 +84,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/composio/proxy",
         summary:
-          "{url,method?,query?,headers?,body?|bodyBase64?,accountId?} sends one raw request to a connected app's own API (Google, Dropbox, Linear, Zoom) through your own connection; replies with the provider's status and body. Used by native app skills when no direct token is present",
+          "{url,method?,query?,headers?,body?|bodyBase64?,accountId?} sends one raw request to a connected app's own API (Google, Dropbox, GitHub, Linear, Zoom) through your own connection; replies with the provider's status and body. Used by native app skills when no direct token is present",
       },
       {
         method: "POST",

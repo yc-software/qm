@@ -12,6 +12,7 @@ export const APP_CONNECTION_ROUTES: Readonly<
   googlesheets: [["sheets.googleapis.com"]],
   googleslides: [["slides.googleapis.com"]],
   dropbox: [["api.dropboxapi.com"], ["content.dropboxapi.com"]],
+  github: [["api.github.com"]],
   linear: [["api.linear.app"]],
   zoom: [["api.zoom.us"]],
 };

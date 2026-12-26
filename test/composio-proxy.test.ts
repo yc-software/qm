@@ -14,6 +14,7 @@ import { composioFixture, type ComposioCallOptions } from "./support/composio-fi
 const alice = composioUserId(orgId(), "alice");
 const gmail = { id: "ca_gmail", user_id: alice, status: "ACTIVE", toolkit: { slug: "gmail" } };
 const calendar = { id: "ca_cal", user_id: alice, status: "ACTIVE", toolkit: { slug: "googlecalendar" } };
+const github = { id: "ca_gh", user_id: alice, status: "ACTIVE", toolkit: { slug: "github" } };
 const accounts = (...items: unknown[]) => ({ items });
 const proxied = (data: unknown, status = 200, headers: Record<string, string> = {}) => ({
   data,
@@ -84,10 +85,10 @@ test("forwards a raw request through the caller's only matching connection and r
 
 test("provider errors keep their own status and body", async () => {
   const f = await fixture();
-  f.replies.push(accounts(gmail), proxied({ error: { code: 404, message: "Requested entity was not found." } }, 404));
-  const result = await f.send({ url: "https://gmail.googleapis.com/gmail/v1/users/me/messages/missing" });
+  f.replies.push(accounts(github), proxied({ message: "Not Found" }, 404));
+  const result = await f.send({ url: "https://api.github.com/repos/o/missing" });
   assert.equal(result.status, 404);
-  assert.deepEqual(result.data, { error: { code: 404, message: "Requested entity was not found." } });
+  assert.deepEqual(result.data, { message: "Not Found" });
   assert.equal(f.calls[1]!.body!.method, "GET");
 });
 
@@ -174,6 +175,7 @@ test("only an app's own API hosts are reachable, and only with that app's connec
     "http://gmail.googleapis.com/gmail/v1/users/me/profile",
     "https://user:pw@gmail.googleapis.com/gmail/v1/users/me/profile",
     "https://gmail.googleapis.com:8443/gmail/v1/users/me/profile",
+    "https://github.com/o/r.git/git-receive-pack",
   ]) {
     const f = await fixture();
     const result = await f.send({ url });
