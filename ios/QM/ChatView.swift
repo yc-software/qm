@@ -362,10 +362,7 @@ struct ChatView: View {
         .accessibilityLabel("Dismiss keyboard")
       }
     }
-    if model.conversation.canReply, model.activeRunID != nil,
-      !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        || !model.attachments.isEmpty
-    {
+    if model.conversation.canReply, model.activeRunID != nil, hasDraft {
       ToolbarItem(placement: .topBarTrailing) {
         Button {
           Task { await stop() }
@@ -931,10 +928,7 @@ struct ChatView: View {
           .transition(.opacity)
           if composerApproves {
             approveButton.transition(.opacity)
-          } else if !dictation.busy, model.activeRunID != nil,
-            model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            model.attachments.isEmpty
-          {
+          } else if !dictation.busy, model.activeRunID != nil, !hasDraft {
             Button {
               Task { await stop() }
             } label: {
@@ -950,7 +944,6 @@ struct ChatView: View {
           } else if !dictation.busy, hasDraft, !declinedByReply.isEmpty {
             declineAndSendButton(proxy).transition(.opacity)
           } else if !dictation.busy, hasDraft || model.sending {
-            // Hidden until there is something to send, so an empty composer shows no dead button.
             Button {
               send(proxy)
             } label: {
