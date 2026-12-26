@@ -220,6 +220,53 @@ describeTwoTenants("per-tenant sandbox shape", (db) => {
     assert.ok(commands.some((c) => c.shape.appName === "qm-moved" && c.cmd.includes("kill -KILL")));
   });
 
+  test("a Modal scratch box opened before a name prefix change is still retired by its own release", async () => {
+    const [a] = db.tenants;
+    const terminated: string[] = [];
+    let created = 0;
+    const client = tenantModalClient({ appName: "qm-shared", environment: "shared" }, (): ModalClient => {
+      const makeSession = (id: string): ModalSession => ({
+        sandboxId: id,
+        runCommand: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
+        readFileBytes: async () => null,
+        writeFileBytes: async () => {},
+        snapshotHome: async () => ({ imageId: "im-1", expiresAtMs: Date.now() + 60_000 }),
+        restoreHome: async () => {},
+        terminate: async () => void terminated.push(id),
+      });
+      return {
+        create: async () => makeSession(`sb-${++created}`),
+        fromId: async (id) => makeSession(id),
+        fromName: async () => null,
+        terminate: async () => {},
+      };
+    });
+    await createTestMapTables(db.ownerDatabaseUrl, { modal_rename_store: [] });
+    const modal = createModalSandbox({
+      client,
+      namePrefix: "qm-shared",
+      store: createPostgresMapFactory(db.ownerDatabaseUrl).map<StoredModalSandbox>("modal_rename_store"),
+      advisoryLock: testAdvisoryLock(),
+    });
+    try {
+      const before = await withTenant(a, () => modal.provision(scope, { scratch: { key: "rename" } }));
+      await db.owner.q("UPDATE tenants SET settings = $2::jsonb WHERE id = $1", [
+        a,
+        JSON.stringify({ ...moved, modalNamePrefix: "qm-renamed" }),
+      ]);
+      await withTenant(a, () => loadTenantSettings(db.app));
+      const after = await withTenant(a, () => modal.provision(scope, { scratch: { key: "rename" } }));
+      assert.notEqual(after.id, before.id);
+      assert.equal(after.coldStart, true);
+      await withTenant(a, () => modal.teardown(before));
+      await withTenant(a, () => modal.teardown(after));
+      assert.deepEqual(terminated.sort(), ["sb-1", "sb-2"]);
+    } finally {
+      await db.owner.q("UPDATE tenants SET settings = $2::jsonb WHERE id = $1", [a, JSON.stringify(moved)]);
+      await withTenant(a, () => loadTenantSettings(db.app));
+    }
+  });
+
   test("in-process Modal sessions stay per tenant even when two tenants keep the same old sandbox name", async () => {
     const [a, b] = db.tenants;
     const sessions = new TenantKeyedMap<string>();

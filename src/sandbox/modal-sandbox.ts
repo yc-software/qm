@@ -388,7 +388,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
 
   async function ensureScratch(key: string): Promise<{ name: string; coldStart: boolean }> {
     const name = sandboxScopeName(`${await namePrefix()}-scratch`, key);
-    return scratchLeases.acquire(key, async (first) => {
+    return scratchLeases.acquire(name, async (first) => {
       if (first && !sessionByName.has(name)) await createScratch(name);
       return name;
     });
