@@ -75,6 +75,7 @@ async function call(
     sessionForThread?: string;
     flagEnabled?: (flag: string, scope: string) => Promise<boolean>;
     managers?: string[];
+    admin?: boolean;
   },
 ): Promise<{ status: number; body: unknown }> {
   const url = new URL(`http://x${over.path}`);
@@ -82,6 +83,7 @@ async function call(
   assert.ok(found, `${over.method} ${over.path} should match a loop item route`);
   const { res, out } = fakeRes();
   const app = {
+    isOrgAdmin: async () => over.admin === true,
     membershipControlsScope: async () => false,
     managesScope: async (id: string) => over.managers?.includes(id) ?? false,
     samePerson: async (a: string, b: string) => a === b,
@@ -360,6 +362,7 @@ test("send posts through the source adapter, records the outcome, and refuses a 
   const view = (sent.body as { item: LedgerItemView }).item;
   assert.equal(view.state, "actioned");
   assert.equal(view.actionResult, "Looking now — back to you within the hour.");
+  assert.equal((await w.loops.items.get(item.id))?.actedBy, CAP.actorId);
   assert.deepEqual(w.sent, [
     {
       host: "chat.postMessage",
@@ -459,6 +462,7 @@ test("react adds the emoji, records it on the item, and leaves the item held", a
   const view = (out.body as { item: LedgerItemView }).item;
   assert.equal(view.state, "held", "reacting never resolves the item");
   assert.deepEqual(view.sourcePayload.reactions, ["eyes"]);
+  assert.equal((await w.loops.items.get(item.id))?.actedBy, CAP.actorId);
   assert.equal(view.actionKind, undefined);
   assert.deepEqual(w.sent, [{ host: "reactions.add", body: { channel: "C1", timestamp: "1.2", name: "eyes" } }]);
   const again = await call(w, {
@@ -779,6 +783,27 @@ test("a new Slack thread cannot overwrite an unrelated unthreaded DM card", asyn
   assert.equal(result.status, 200);
   assert.equal((await w.loops.items.byLoop(loop.id)).length, 2);
   assert.equal((await w.loops.items.get(original!.id))!.proposal!.data.body, "Keep this edit");
+});
+
+test("loop administration does not authorize another person's ledger actions", async () => {
+  const w = world();
+  const { loop, item } = await seed(w);
+  const path = `/v1/loops/${loop.id}/items`;
+  const ada = { ...CAP, actorId: "ada", scopeId: personalScope("ada"), audienceScopeId: personalScope("ada") };
+  assert.equal((await call(w, { method: "GET", path, capability: ada, admin: true })).status, 403);
+  const detail = `${path}/${item.id}`;
+  const reader = { ...CAP, personAuthority: false };
+  assert.equal((await call(w, { method: "GET", path: detail, capability: reader })).status, 200);
+  assert.equal((await call(w, { method: "GET", path: detail, capability: ada, admin: true })).status, 403);
+  for (const capability of [ada, PORTAL, reader]) {
+    for (const kind of ["edit", "send", "react"]) {
+      const body = { kind, args: { name: "eyes", proposal: { body: "revision" } } };
+      const action = `${path}/${item.id}/action?principalId=ada`;
+      assert.equal((await call(w, { method: "POST", path: action, body, capability, admin: true })).status, 403);
+    }
+  }
+  assert.deepEqual(w.sent, []);
+  assert.deepEqual((await w.loops.items.get(item.id))?.proposal?.data, item.proposal?.data);
 });
 
 test("a loop's agent takes instructions only from its owner", async () => {
