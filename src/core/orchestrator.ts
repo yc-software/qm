@@ -1516,11 +1516,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         return { recalled, cards };
       };
       const importsOverheard = (!input.envelopeWrapped || humanInput) && !!input.overheard?.length;
-      const allowEarlyRecall = !input.approval && !importsOverheard && !ambientTurn && !input.cronScript;
-      const botExchange = allowEarlyRecall && personSpoke && !appEdit ? botPages : undefined;
-      const earlyRecall = allowEarlyRecall
-        ? contextWindow.then((window) => recallFor(filterHistory(forModelContext(window.items))))
-        : undefined;
+      const earlyRecall =
+        input.approval || importsOverheard || ambientTurn || input.cronScript
+          ? undefined
+          : contextWindow.then((window) => recallFor(filterHistory(forModelContext(window.items))));
+      const botExchange = personSpoke && !ambientTurn && !input.approval && !appEdit ? botPages : undefined;
       void earlyRecall?.catch(() => undefined);
       const botRecall =
         botExchange && memoryPolicy.recall !== "off" && memberText

@@ -426,9 +426,15 @@ test("with bot_memory, a Bot's DMs keep the speaker's memory and add the Bot's p
     conversation: channel,
     origin: { kind: "human" },
     text: "Orientation is moving",
+    overheard: [{ ts: "100.001", role: "user", name: "Carol", text: "Lunch is at noon" }],
   });
   const history = await built.sessions.getItems(shared.sessionId);
   assert.equal(history.find((i) => i.body.speakerId === ALICE)?.body.botMemoryScope, bot);
+  assert.deepEqual(
+    history.filter((i) => i.body.overheard === true).map((i) => i.body.botMemoryScope),
+    [undefined],
+    "a backlog line from a non-editor is never captured",
+  );
   assert.equal(await pending(), 2);
   ok(await personas.setAccess(ALICE, ada.id, [owner, reader]));
   const unshared = await built.app.turn({
