@@ -1,5 +1,5 @@
-const AWS_CLI_VERSION = "2.34.54";
-const AWS_CLI_SHA256 = "de278754dec97e0f6e9b4e8167d4bd1a27004c3e56e9c2da10002597f76ca35a";
+const AWS_CLI_VERSION = "2.39.7";
+const AWS_CLI_SHA256 = "707a900fde102f486d92e79f979493c747f475b9e2b94f2a42687d5d95129fb7";
 
 export const AWS_CLI_INSTALL =
   `curl -fsSL -o /tmp/awscliv2.zip https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWS_CLI_VERSION}.zip` +
