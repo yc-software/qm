@@ -25,14 +25,17 @@ export type RuntimeControl = (
   request: RuntimeRequest,
   signal?: AbortSignal,
 ) => Promise<RuntimeResult>;
+export interface RuntimeServiceOptions {
+  authorizeChoice?: (choice: RuntimeChoice) => Promise<string | null>;
+  individualAuth?: boolean;
+  signal?: AbortSignal;
+  cronFire?: boolean;
+  purpose?: import("../resolution/config-store.ts").TurnRuntimePurpose;
+  defaults?: Partial<RuntimeChoice>;
+}
 export type RuntimeService = (
   claims: CapabilityClaims,
   active: RuntimeChoice,
   request: RuntimeRequest,
-  authorizeChoice?: (choice: RuntimeChoice) => Promise<string | null>,
-  individualAuth?: boolean,
-  signal?: AbortSignal,
-  cronFire?: boolean,
-  purpose?: import("../resolution/config-store.ts").TurnRuntimePurpose,
-  defaults?: Partial<RuntimeChoice>,
+  options?: RuntimeServiceOptions,
 ) => Promise<RuntimeResult>;

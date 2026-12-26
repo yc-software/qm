@@ -159,19 +159,19 @@ test("runtime get uses job execution defaults, and handoffs survive retries", as
   );
   const claims = { actorId: "alice", scopeId: SCOPE, personAuthority: true, exp: Date.now() + 60_000 } as const;
   const explicit = { fastMode: false };
-  const get = await service(claims, fallback, { action: "get" }, undefined, false, undefined, true, "cron", explicit);
+  const get = await service(
+    claims,
+    fallback,
+    { action: "get" },
+    { cronFire: true, purpose: "cron", defaults: explicit },
+  );
   assert.ok(get.ok);
   assert.deepEqual(get.effective, { ...category, ...explicit });
   const handoff = await service(
     claims,
     { ...category, ...explicit },
     { action: "set", model: "gpt-6-sol" },
-    undefined,
-    false,
-    undefined,
-    true,
-    "cron",
-    explicit,
+    { cronFire: true, purpose: "cron", defaults: explicit },
   );
   assert.ok(handoff.ok && handoff.handoff);
   const run = randomUUID();
@@ -205,14 +205,6 @@ test("explicit choices outside the conversation picker stay restricted for confi
     { authorizesCapabilityScope: async () => true },
   );
   const claims = { actorId: "alice", scopeId: SCOPE, exp: Date.now() + 60_000 } as const;
-  const denied = await service(
-    claims,
-    category,
-    { action: "set", model: "gpt-6-sol" },
-    undefined,
-    false,
-    undefined,
-    true,
-  );
+  const denied = await service(claims, category, { action: "set", model: "gpt-6-sol" }, { cronFire: true });
   assert.equal(denied.ok, false);
 });
