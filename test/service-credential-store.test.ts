@@ -213,8 +213,6 @@ test("broker records never enter the person-facing keychain surfaces or grant fl
     [],
     "broker records are org infrastructure, not listable keychain items",
   );
-  const rec = (await cfg.listServiceCredentials(ORG))[0]!;
-  void rec;
   await assert.rejects(
     cfg.createGrant({
       credentialId: "0000000000000000",

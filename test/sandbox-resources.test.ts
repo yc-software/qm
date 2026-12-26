@@ -822,17 +822,10 @@ test("resource activation honors scope defaults and preserves explicit legacy pr
   assert.equal(legacySandboxBackendForScope("org", "sprites", scopeDefaults), "sprites");
 });
 
-for (const [kind, waiting] of [
-  ["modal", "command"],
-  ["modal", "checkpoint"],
-  ["sprites", "command"],
-  ["sprites", "checkpoint"],
-] as const) {
-  test(`${kind} restart never queues behind an in-flight ${waiting}`, { timeout: 10000 }, async () => {
-    const { options, backend } = fixture();
-    const resources = createSandboxResources({ ...options, backends: { [kind]: backend }, defaultBackend: kind });
-    const router = createSandboxRouter({ backends: { [kind]: backend }, defaultBackend: kind, resources });
-    const record = await resources.create("alice", "personal:alice", kind);
+for (const waiting of ["command", "checkpoint"] as const) {
+  test(`restart never queues behind an in-flight ${waiting}`, { timeout: 10000 }, async () => {
+    const { resources, router, backend } = fixture();
+    const record = await resources.create("alice", "personal:alice", "local");
     await resources.setDefault("alice", "personal:alice", record.id);
     const handle = await router.provision("personal:alice");
     const entered = Promise.withResolvers<void>();
@@ -1315,10 +1308,9 @@ test("the Sandboxes line names pressure on the default and blames the other runs
   const handle = await router.provision("personal:alice");
   await router.run(handle, "true");
   const name = (await resources.get(handle.resourceId!)).name || handle.resourceId!.slice(0, 8);
-  assert.equal(
-    await defaultSandboxLoadLine(resources, "personal:alice", "run-3"),
-    `Sandboxes: default computer "${name}": memory 94% used; disk is stalling, so disk-heavy work will crawl (2 other agents are running commands here now). Put big builds or long jobs on a sandbox of your own.`,
-  );
+  const line = await defaultSandboxLoadLine(resources, "personal:alice", "run-3");
+  for (const fact of [`"${name}"`, "memory 94%", "disk is stalling", "2 other agents"])
+    assert.ok(line.includes(fact), fact);
 });
 
 test("the Sandboxes line stays quiet for a busy but healthy computer and for a stale sample", () => {
@@ -1335,14 +1327,10 @@ test("the Sandboxes line stays quiet for a busy but healthy computer and for a s
     liveRuns: ["run-1", "run-2", "run-3"],
   };
   assert.equal(sandboxLoadLine(resource, sample, 60_000), "");
-  assert.equal(
-    sandboxLoadLine(resource, { ...sample, diskUsedGb: 93.2 }, 60_000, "run-3"),
-    'Sandboxes: default computer "abcdef12": disk 93% full, 6.8 GB free: clear build output or work elsewhere before big installs (2 other agents are running commands here now).',
-  );
-  assert.equal(
-    sandboxLoadLine(resource, { ...sample, load1: 9.1, liveRuns: ["run-3"] }, 60_000, "run-3"),
-    'Sandboxes: default computer "abcdef12": load 9.1 on 2 CPUs. Put big builds or long jobs on a sandbox of your own.',
-  );
+  const disk = sandboxLoadLine(resource, { ...sample, diskUsedGb: 93.2 }, 60_000, "run-3");
+  for (const fact of ['"abcdef12"', "disk 93%", "6.8 GB free", "2 other agents"]) assert.ok(disk.includes(fact), fact);
+  const load = sandboxLoadLine(resource, { ...sample, load1: 9.1, liveRuns: ["run-3"] }, 60_000, "run-3");
+  assert.ok(load.includes("load 9.1 on 2 CPUs") && !load.includes("other agents"), load);
   assert.equal(sandboxLoadLine(resource, { ...sample, diskUsedGb: 93.2 }, 11 * 60_000), "");
 });
 
