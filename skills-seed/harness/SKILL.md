@@ -10,8 +10,8 @@ You stay the person's point of contact; Claude Code does the hands-on work on a 
 ## Start
 
 1. Create the session from this conversation:
-   `curl -s -X POST -H "x-agent-capability: $AGENT_API_TOKEN" -H 'content-type: application/json' "$AGENT_API_URL/v1/harness-sessions" -d '{"purpose":"<short task>","sandboxId":"<computer id>"}'`
-   It returns `session.id`, a bridge `token`, a `modelToken` and `syncPath`. Both tokens work for this session only and stop working when it ends; keep them on that computer.
+   `curl -s -X POST -H "x-agent-capability: $AGENT_API_TOKEN" -H 'content-type: application/json' "$AGENT_API_URL/v1/harness-sessions" -d '{"purpose":"<short task>"}'`
+   The session runs on this conversation's default computer; to use another, add its id from `sandbox` list as `"sandboxId"`. Core keeps that computer running while the session lives. It returns `session.id`, a bridge `token`, a `modelToken` and `syncPath`. Both tokens work for this session only and stop working when it ends; keep them on that computer.
 2. On the computer (pass its `sandbox_id` on every call), install once, then start the bridge:
    ```sh
    bash <skill dir>/scripts/install.sh           # puts the bridge and Claude Agent SDK in ~/.qm-harness/bin
@@ -52,4 +52,4 @@ An engineer with a shell on the computer can join the live session: `node ~/.qm-
 ## Recovery
 
 - The bridge keeps retrying core with backoff and replays every unacknowledged event when core comes back, so a core restart needs nothing from you.
-- If the bridge crashes, `start` restarts it: it resumes the Claude Code session by its ID and replays its log. If the computer restarted, run `start` again. Requests that were pending when it died are gone; tell Claude Code to continue.
+- If the bridge crashes, `start` restarts it: it resumes the Claude Code session by its ID and replays its log. A crash mid-turn wakes you with an error; the turn and its pending requests are gone, so tell Claude Code to continue. If the computer restarted, run `start` again.

@@ -75,7 +75,12 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
   assert.equal(session?.state, "waiting");
   assert.equal(session?.nativeSessionId, "cc-1");
   assert.equal(session?.wakes.length, 0);
-  assert.equal((await deliveries.pending("slack")).length, 1);
+  const [status] = await deliveries.pending("slack");
+  assert.match(status!.text, /waiting on an answer/);
+  await deliveries.ack(status!.id, Date.now(), 1, "9.9");
+  await harness.sync(s.id, { events: [{ seq: 4, at: 4, kind: "turn_done" }], commandCursor: 1, wait: false });
+  const [edit] = await deliveries.pending("slack");
+  assert.equal(edit?.destination.edit?.messageTs, "9.9");
 });
 
 test("events after a gap wait for the missing ones, and an exit ends the session", async () => {
@@ -96,17 +101,22 @@ test("events after a gap wait for the missing ones, and an exit ends the session
   assert.deepEqual(await harness.list(scopeId("personal", "U1")), []);
 });
 
-test("a wake left unfired by a crash is fired by the sweep, and the ended session is then dropped", async () => {
+test("the sweep fires a wake a crash left unfired and drops ended and never-started sessions", async () => {
   let clock = 1_000;
   const { harness, calls, create, store } = setup(() => clock);
   const s = await create();
   const exited = { seq: 1, at: clock, kind: "exited" };
   await store.merge(s.id, { enabled: false, ackedSeq: 1, wakes: [{ seq: 1, at: clock, from: 1, events: [exited] }] });
-  await harness.redriveWakes();
+  const idle = await create();
+  await harness.sweep();
   assert.equal(calls.length, 0);
   clock += 6 * 60_000;
-  await harness.redriveWakes();
+  await harness.sweep();
   assert.equal(calls.length, 1);
   assert.match(calls[0]!.text, /exited/);
   assert.equal(await harness.get(s.id), null);
+  assert.ok(await harness.get(idle.id));
+  clock += 60 * 60_000;
+  await harness.sweep();
+  assert.equal(await harness.get(idle.id), null);
 });

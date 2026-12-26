@@ -37,6 +37,7 @@ import type { SessionSyscallsFactory } from "../../sessions/session-syscalls.ts"
 import type { DeliveryStore } from "../../delivery/delivery-store.ts";
 import type { Sandbox } from "../../sandbox/sandbox.ts";
 import type { ProcessRegistry } from "../../processes/process-registry.ts";
+import type { HarnessSessions } from "../../harness/harness-sessions.ts";
 import type { MonitorStore } from "../../monitors/monitor-store.ts";
 import type { CronStore } from "../../cron/cron-store.ts";
 import type { WebhookStore } from "../../webhooks/webhook-store.ts";
@@ -181,6 +182,7 @@ export interface OrchestratorDeps {
   runs: RunStore;
   blobTransfer: BlobTransferStore;
   processes?: ProcessRegistry;
+  harness?: Pick<HarnessSessions, "list">;
   monitors?: MonitorStore;
   crons?: CronStore;
   notebookOnlyMemory?: (threadRef: string) => Promise<boolean>;

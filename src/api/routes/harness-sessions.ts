@@ -2,6 +2,7 @@ import { z } from "zod";
 import { HARNESS_BRIDGE_AUD, mintCapabilityToken, SANDBOX_MODEL_AUD } from "../../auth/capability-token.ts";
 import { samePerson } from "../../directory/person.ts";
 import { HARNESS_COMMAND_TYPES } from "../../harness/harness-sessions.ts";
+import { SandboxAccessError } from "../../sandbox/sandbox-resources.ts";
 import { sendJson } from "../http.ts";
 import { audit } from "./shared.ts";
 import type { ApiCtx, Route } from "./route.ts";
@@ -37,6 +38,20 @@ async function create(ctx: ApiCtx) {
   if (!capability?.threadRef) return sendJson(res, 403, { error: "conversation_token_required" });
   const parsed = createBody.safeParse(ctx.body);
   if (!parsed.success) return sendJson(res, 400, { error: "bad_request", message: parsed.error.message });
+  const { sandboxId } = parsed.data;
+  const computer = await (
+    sandboxId
+      ? deps.sandboxResources.access(capability.actorId, sandboxId)
+      : deps.sandboxResources.resolve(capability.scopeId)
+  ).catch((e: unknown) => {
+    if (e instanceof SandboxAccessError) return null;
+    throw e;
+  });
+  if (!computer)
+    return sendJson(res, 400, {
+      error: "unknown_computer",
+      message: "sandboxId must be the id of a computer you can use; leave it out to use this conversation's default",
+    });
   const session = await deps.harness.create({
     owner: capability.actorId,
     createdBy: capability.actorId,
@@ -45,6 +60,7 @@ async function create(ctx: ApiCtx) {
     ...(capability.destination ? { destination: capability.destination } : {}),
     threadRef: capability.threadRef,
     ...parsed.data,
+    sandboxId: computer.id,
   });
   const sessionToken = (aud: string) =>
     mintCapabilityToken(

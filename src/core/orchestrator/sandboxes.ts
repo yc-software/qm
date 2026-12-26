@@ -170,8 +170,10 @@ async function releasePool(t: TurnPool): Promise<void> {
     }
   let live: Promise<Set<string | undefined>> | undefined;
   const hasLiveJob = async (handle: SandboxHandle): Promise<boolean> => {
-    if (!deps.processes || !handle.resourceId) return false;
-    live ??= deps.processes.listLive().then((processes) => new Set(processes.map((p) => p.sandboxId)));
+    if (!handle.resourceId) return false;
+    live ??= Promise.all([deps.processes?.listLive() ?? [], deps.harness?.list(scopeId) ?? []]).then(
+      ([processes, sessions]) => new Set([...processes, ...sessions].map((work) => work.sandboxId)),
+    );
     return (await live).has(handle.resourceId);
   };
   const released = await Promise.allSettled(

@@ -350,6 +350,12 @@ async function run() {
     process.exit(0);
   });
 
+  const lastTurn = readEvents().findLast((e) => ["input", "turn_done", "exited"].includes(e.kind));
+  if (lastTurn?.kind === "input")
+    emit("error", {
+      message:
+        "The bridge restarted while Claude Code was working; that turn was cut short and its pending requests are gone. Send it a message to continue.",
+    });
   start();
   await syncLoop();
   server.close();

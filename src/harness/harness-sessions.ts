@@ -82,6 +82,7 @@ const WAKE_KINDS = new Set(["question", "permission_request", "turn_done", "erro
 const STATUS_INTERVAL_MS = 20_000;
 const LONG_POLL_MS = 20_000;
 const WAKE_REDRIVE_MS = 5 * 60_000;
+const BRIDGE_START_MS = 60 * 60_000;
 
 function wakeTail(events: HarnessEvent[]): HarnessEvent[] {
   let size = 0;
@@ -317,9 +318,11 @@ export function createHarnessSessions(deps: {
         );
       return { ackedSeq: synced.ackedSeq, commands: synced.commands };
     },
-    async redriveWakes(): Promise<void> {
+    async sweep(): Promise<void> {
       const stale = (w: HarnessWake) => now() - w.at > WAKE_REDRIVE_MS;
+      const neverStarted = (s: HarnessSession) => s.state === "starting" && now() - s.createdAt > BRIDGE_START_MS;
       for (const [id, session] of await store.entries()) {
+        if (neverStarted(session)) await store.deleteIf(id, neverStarted);
         if (!session.wakes.some(stale)) continue;
         let due: HarnessWake[] = [];
         const claimed = await store.update(id, (s) => {

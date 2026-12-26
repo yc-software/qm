@@ -2865,10 +2865,11 @@ export function buildApp(
     deliveries,
     commandBus: createPostgresNotifyBus<{ id: string }>(databaseUrl, "qm_harness_command", "harness commands"),
   });
+  orchestratorDeps.harness = harness;
   const harnessWakeSweeper = createSweeper(
     () =>
       advisoryLock.tryWithLock("harness-wake-redrive", () =>
-        claimThenBind(harnessStore.claimTenants, () => harness.redriveWakes()),
+        claimThenBind(harnessStore.claimTenants, () => harness.sweep()),
       ),
     60_000,
     { label: "harness-wakes" },
