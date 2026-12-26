@@ -101,7 +101,7 @@ test("sandbox SDK calls reach the company gateway with the sandbox token as thei
   assert.deepEqual(calls[0]!.body, { ...chat, model: "openai/gpt-6-luna", user: endUser });
   assert.ok(!JSON.stringify(calls[0]!.body).includes("U1"));
 
-  const messages = await fetch(`${base}/v1/messages`, {
+  const messages = await fetch(`${base}/v1/messages?beta=true`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-api-key": token, "anthropic-version": "2023-06-01" },
     body: JSON.stringify({
@@ -167,6 +167,8 @@ test("sandbox SDK calls reach the company gateway with the sandbox token as thei
   assert.equal(await rawReq("GET", "/v1/models?foo=bar"), 400);
   assert.equal(await rawReq("POST", "/v1/embeddings?encoding_format=float", chatJson), 400);
   assert.equal(await rawReq("POST", "/v1/chat/completions?", chatJson), 400);
+  assert.equal(await rawReq("POST", "/v1/messages?beta=true&x=1", chatJson), 400);
+  assert.equal(await rawReq("POST", "/v1/chat/completions?beta=true", chatJson), 400);
   const badBodies = [
     "",
     "{bad",

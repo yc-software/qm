@@ -1,13 +1,14 @@
-import { parseScopeId, type ScopeId } from "../../../types.ts";
+import { parseScopeId } from "../../../types.ts";
+import { AUDIT_FILTERED_LIMIT } from "../../../admin/postgres-audit-log.ts";
 import { sendJson } from "../../http.ts";
 import { audit, requireScopedAdmin } from "../shared.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
-import { personNamer, threadRefLabel } from "./common.ts";
+import { mergedDirectoryMembers } from "../../../directory/sign-in-members.ts";
+import { memberNamer, threadRefLabel, threadRefOwner } from "./common.ts";
 
 const EGRESS_LIST_LIMIT = 1000;
 const ERRORS_LIST_LIMIT = 200;
 const AUDIT_TAIL_LIMIT = 200;
-const AUDIT_FILTERED_LIMIT = 2000;
 
 export async function egress(ctx: ApiCtx): Promise<void> {
   const { res, deps } = ctx;
@@ -88,17 +89,22 @@ export async function listAdminAudit(ctx: ApiCtx): Promise<void> {
   const filtered = action !== undefined || resourceContains !== undefined;
   const cap = filtered ? AUDIT_FILTERED_LIMIT : AUDIT_TAIL_LIMIT;
   const requested = Math.floor(Number(ctx.url.searchParams.get("limit")));
-  const fallback = filtered ? cap : AUDIT_TAIL_LIMIT;
-  const limit = Number.isFinite(requested) && requested > 0 ? Math.min(requested, cap) : fallback;
-  const nameOf = await personNamer(ctx.app, deps);
-  const events = (
-    (await deps.auditLog.tail(tenantOf(ctx), {
-      limit,
-      ...(orgWide ? {} : { scopeLabel: scope as ScopeId }),
-      ...(action === undefined ? {} : { action }),
-      ...(resourceContains === undefined ? {} : { resourceContains }),
-    })) ?? []
-  ).map((e) => {
+  const limit = Number.isFinite(requested) && requested > 0 ? Math.min(requested, cap) : cap;
+  const cursor = ctx.url.searchParams.get("cursor");
+  const opts = { limit, scopeLabel: orgWide ? undefined : scope, action };
+  let page;
+  if (resourceContains !== undefined)
+    page = await deps.auditResourcePage(tenantOf(ctx), resourceContains, opts, cursor);
+  else if (cursor === null) page = { events: await deps.auditLog.tail(tenantOf(ctx), opts) };
+  if (!page) return sendJson(res, 400, { error: "bad_request", message: "Invalid audit cursor" });
+  const ids = new Set<string>();
+  for (const { principalId, resource } of page.events) {
+    ids.add(principalId);
+    const owner = threadRefOwner(resource);
+    if (owner) ids.add(owner);
+  }
+  const nameOf = memberNamer(await mergedDirectoryMembers(deps, { tenant: tenantOf(ctx), ids: [...ids] }));
+  const events = page.events.map((e) => {
     const displayName = nameOf(e.principalId);
     const resourceLabel = threadRefLabel(e.resource, nameOf);
     return {
@@ -114,5 +120,5 @@ export async function listAdminAudit(ctx: ApiCtx): Promise<void> {
       ...(e.impersonatedBy ? { impersonatedBy: e.impersonatedBy } : {}),
     };
   });
-  return sendJson(res, 200, { scopeId: scope, events });
+  return sendJson(res, 200, { scopeId: scope, events, nextCursor: page.nextCursor });
 }

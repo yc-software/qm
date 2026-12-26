@@ -8,27 +8,27 @@
   --sidebar-w: 280px;
   --text-scale: 1;
   --session-title-size: 13.5px;
-  --work-fold-space: 18px;
-  --chat-edge-space: 24px;
-  --font-12-5: 12.5px;
-  --font-13: 13px;
-  --font-13-5: 13.5px;
-  --font-14: 14px;
-  --font-15: 15px;
-  --font-16: 16px;
-  --font-17: 17px;
-  --font-18: 18px;
-  --font-19: 19px;
-  --font-20: 20px;
-  --font-21: 21px;
-  --font-22: 22px;
-  --font-24: 24px;
-  --font-26: 26px;
+  --work-fold-space: calc(18px * var(--text-scale));
+  --chat-edge-space: calc(24px * var(--text-scale));
+  --font-12-5: max(12px, 12.5px * var(--text-scale));
+  --font-13: max(12px, 13px * var(--text-scale));
+  --font-13-5: max(12px, 13.5px * var(--text-scale));
+  --font-14: max(12px, 14px * var(--text-scale));
+  --font-15: max(12px, 15px * var(--text-scale));
+  --font-16: max(12px, 16px * var(--text-scale));
+  --font-17: max(12px, 17px * var(--text-scale));
+  --font-18: max(12px, 18px * var(--text-scale));
+  --font-19: max(12px, 19px * var(--text-scale));
+  --font-20: max(12px, 20px * var(--text-scale));
+  --font-21: max(12px, 21px * var(--text-scale));
+  --font-22: max(12px, 22px * var(--text-scale));
+  --font-24: max(12px, 24px * var(--text-scale));
+  --font-26: max(12px, 26px * var(--text-scale));
   --content-w: 820px;
   --radius-sm: 8px;
   --radius-md: 10px;
   --radius-lg: 16px;
-  --chat-pad: 16px;
+  --chat-pad: calc(16px * var(--text-scale));
   --composer-inset: 13px;
   --mention: #1264a3;
   --mention-bg: rgb(29 155 209 / 0.1);
@@ -37,7 +37,7 @@
   --chat-surface-shadow: 0 2px 5px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 / 0.1);
   /* Height reserved at the bottom of every chat message for its own hover footer; it doubles
      as the rhythm between message blocks. */
-  --meta-lane: 24px;
+  --meta-lane: calc(24px * var(--text-scale));
   --meta-gap: 2px;
   --ultrafast-accent: #7540bd;
   --brand-accent: #4f46e5;
@@ -63,24 +63,6 @@
     --text-scale: 0.9;
     --session-title-size: 12.5px;
     --content-w: 740px;
-    --chat-pad: 14.4px;
-    --meta-lane: 21.6px;
-    --work-fold-space: 16.2px;
-    --chat-edge-space: 21.6px;
-    --font-12-5: 12px;
-    --font-13: 12px;
-    --font-13-5: 12.15px;
-    --font-14: 12.6px;
-    --font-15: 13.5px;
-    --font-16: 14.4px;
-    --font-17: 15.3px;
-    --font-18: 16.2px;
-    --font-19: 17.1px;
-    --font-20: 18px;
-    --font-21: 18.9px;
-    --font-22: 19.8px;
-    --font-24: 21.6px;
-    --font-26: 23.4px;
     --text-xs: 0.75rem;
     --text-sm: 0.7875rem;
     --text-base: 0.9rem;
@@ -3601,22 +3583,28 @@ qm-markdown .tok-in {
   width: min(var(--content-w), calc(100% - 32px));
   margin: 8px auto;
 }
-.bg-activity-strip {
+.bg-activity-strip,
+.subagent-row-head,
+.subagent-row-action,
+.bg-row-head,
+.live-work-line {
   appearance: none;
   -webkit-appearance: none;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.bg-activity-strip {
   display: flex;
   align-items: center;
   gap: 6px;
   width: 100%;
   margin: 0;
   padding: 2px 0;
-  border: none;
-  background: none;
-  color: inherit;
-  font: inherit;
   font-size: var(--composer-font-size, inherit);
-  text-align: left;
-  cursor: pointer;
 }
 .bg-activity-strip:hover {
   color: var(--foreground);
@@ -3656,20 +3644,13 @@ qm-markdown .tok-in {
   border-radius: 8px;
 }
 .subagent-row-head {
-  appearance: none;
   display: flex;
   flex: 1 1 0;
   min-width: 0;
   align-items: center;
   gap: 6px;
   padding: 3px 6px;
-  border: none;
-  background: none;
-  color: inherit;
-  font: inherit;
   font-size: 12px;
-  text-align: left;
-  cursor: pointer;
   border-radius: 6px;
 }
 .subagent-row-head:hover,
@@ -3709,16 +3690,10 @@ qm-markdown .tok-in {
   color: var(--destructive);
 }
 .subagent-row-action {
-  appearance: none;
   flex: 0 0 auto;
   padding: 2px 6px;
-  border: none;
   border-radius: 6px;
-  background: none;
-  color: inherit;
-  font: inherit;
   font-size: 12px;
-  cursor: pointer;
 }
 
 .bg-panel {
@@ -3743,22 +3718,14 @@ qm-markdown .tok-in {
 }
 .bg-row-head {
   text-decoration: none;
-  appearance: none;
-  -webkit-appearance: none;
   display: flex;
   align-items: center;
   gap: 7px;
   width: 100%;
   margin: 0;
   padding: 5px 8px;
-  border: none;
   border-radius: 7px;
-  background: none;
-  color: inherit;
-  font: inherit;
   font-size: 12px;
-  text-align: left;
-  cursor: pointer;
 }
 .bg-row-head:hover {
   background: color-mix(in srgb, var(--muted-foreground) 10%, transparent);
@@ -3822,15 +3789,8 @@ qm-markdown .tok-in {
   color: var(--muted-foreground);
 }
 .live-work-line {
-  appearance: none;
-  -webkit-appearance: none;
   margin: 0;
   padding: 2px 0;
-  border: none;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
   width: 100%;
   min-height: 24px;
   display: flex;
@@ -3839,7 +3799,6 @@ qm-markdown .tok-in {
   min-width: 0;
   font-size: max(min(12px, var(--chat-font-size)), calc(var(--chat-font-size) * var(--text-scale)));
   line-height: 1.4;
-  cursor: pointer;
   border-radius: 6px;
 }
 .live-work-line:not(.static):hover {

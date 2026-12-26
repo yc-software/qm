@@ -9,7 +9,7 @@ import type { Server } from "node:http";
 import { type Core } from "../src/wiring.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { reachEnqueue } from "../src/reach/reach.ts";
 import { scopeId } from "../src/types.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS } from "../src/auth/capability-token.ts";
@@ -199,6 +199,13 @@ describe("POST /v1/reach with files", () => {
     );
     assert.equal(res.status, 200);
     assert.deepEqual(await readDelivered(((await res.json()) as any).deliveryId), ["only-here.md:second box\n"]);
+    const access = built.sandboxResources.access;
+    built.sandboxResources.access = async (...args) => ({ ...(await access(...args)), internalOnly: true });
+    const body = { text: "named", recipient: "Alice", files: ["only-here.md"], sandbox_id: extra.id };
+    const send = async (actAsActor: boolean) =>
+      (await post(base, "/v1/reach", body, { "x-agent-capability": await capDm("U-carol", { actAsActor }) })).status;
+    assert.deepEqual([await send(true), await send(false)], [200, 403]);
+    built.sandboxResources.access = access;
   });
 
   it("refuses an unauthorized, unknown, or retired sandbox_id instead of falling back to the default", async () => {
@@ -472,7 +479,7 @@ describe("POST /v1/reach with files", () => {
 
 describe("reachEnqueue cross-scope delivery", () => {
   it("a delivery composed in one scope carries text AND attachments into another (person-keyed parity, §10)", async () => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const d = await reachEnqueue({
       deliveries,
       destination: { type: "channel", target: "C-eng", audienceScopeId: scopeId("channel", "C-eng") },

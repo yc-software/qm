@@ -64,6 +64,7 @@ export interface CreateCronInput extends CreateTriggerInput {
 }
 
 export interface CronPatch {
+  expectedAuthority?: Pick<Cron, "owner" | "ownerScopeId">;
   runtime?: Cron["runtime"];
   title?: string;
   action?: string | null;
@@ -150,6 +151,12 @@ export function cronTiedTo(cron: Pick<Cron, "destination" | "sessionRef">, threa
 
 export function isDeferred(cron: Pick<Cron, "deferUntil">, now: number): boolean {
   return cron.deferUntil !== undefined && now < cron.deferUntil;
+}
+
+function applyCronEdit(before: Cron, fields: Partial<Cron>, expected: CronPatch["expectedAuthority"]) {
+  if (expected && (before.owner !== expected.owner || before.ownerScopeId !== expected.ownerScopeId))
+    throw new Error("cron ownership changed during the edit");
+  return validateEdit(before, fields);
 }
 
 function cronFields(patch: CronPatch): Partial<Cron> {
@@ -269,7 +276,7 @@ export function createCronStore(
     copiesOf,
     async update(id, patch) {
       const own = cronFields(patch);
-      return backing.update(id, (before) => validateEdit(before, own));
+      return backing.update(id, (before) => applyCronEdit(before, own, patch.expectedAuthority));
     },
     async updateLinked(id, patch, linked) {
       const before = await backing.get(id);
@@ -284,7 +291,7 @@ export function createCronStore(
           id,
           apply: (c) => {
             if (!c) return null;
-            const next = validateEdit(c, own);
+            const next = applyCronEdit(c, own, patch.expectedAuthority);
             sourceNext = next;
             return next;
           },

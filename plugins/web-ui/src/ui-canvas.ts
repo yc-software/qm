@@ -1,6 +1,6 @@
 import { html, nothing, render } from "lit";
 import { ChevronDown, ChevronUp, Pin, PinOff, X } from "lucide";
-import { type CoreSession, type SessionStateEvent } from "./core-bridge.ts";
+import { type CoreSession, type SessionStateEvent, sleep } from "./core-bridge.ts";
 import { api, ApiError, withBase } from "./core-fetch.ts";
 import { isLinkedRootConversation } from "./session-list.ts";
 import type { ConvCtx, Conversation } from "./conv-types.ts";
@@ -382,11 +382,9 @@ async function observeOnce(
   conversations: Conversation[],
   sessions: CoreSession[],
 ): Promise<void> {
-  if (document.visibilityState !== "visible") await new Promise((r) => setTimeout(r, HIDDEN_TAB_DELAY_MS));
+  if (document.visibilityState !== "visible") await sleep(HIDDEN_TAB_DELAY_MS);
   await navigator.locks.request(`qm-observe:${signal.callId}`, { ifAvailable: true }, (lock) =>
-    lock
-      ? answerObserve(signal, conversations, sessions).then(() => new Promise((r) => setTimeout(r, OBSERVE_WINDOW_MS)))
-      : undefined,
+    lock ? answerObserve(signal, conversations, sessions).then(() => sleep(OBSERVE_WINDOW_MS)) : undefined,
   );
 }
 

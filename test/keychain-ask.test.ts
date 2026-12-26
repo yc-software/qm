@@ -37,7 +37,7 @@ import { createKeychainApprovals, type KeychainApprovals } from "../src/credenti
 import { runTrigger } from "../src/triggers/run-trigger.ts";
 import { createScheduler } from "../src/cron/scheduler.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore, type IdempotencyRecord } from "../src/idempotency/idempotency-store.ts";
 import { sharedChatScope } from "../src/sessions/shared-chat.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
@@ -367,7 +367,7 @@ test("expiry sweep fires the resolution once and rides the scheduler tick", asyn
   const scheduler = createScheduler({
     ...singleProcessDeps(),
     crons: createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) }),
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
     idempotency: idStore,
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     run: async () => ({ status: "ok" }) as TurnResult,
@@ -436,7 +436,7 @@ test("runTrigger marks every trigger-fired turn as an automation", async () => {
   let seen: TurnRequest | undefined;
   const outcome = await runTrigger(
     {
-      deliveries: createDeliveryStore(),
+      deliveries: createMemoryDeliveryStore(),
       idempotency: createIdempotencyStore(testMap<IdempotencyRecord>()),
       identity: createIdentityService(testMap(), { externalMembers: testMap() }),
       run: async (req) => ((seen = req), { status: "ok" } as TurnResult),
@@ -458,7 +458,7 @@ test("runTrigger marks every trigger-fired turn as an automation", async () => {
 });
 
 test("runTrigger: silent markers never silence a notification-shaped fire (keychain-ask)", async () => {
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const outcome = await runTrigger(
     {
       deliveries,
@@ -497,7 +497,7 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
     grantId: "g1",
   };
   const mkDeps = (run: (req: TurnRequest) => Promise<TurnResult>, current: KeychainAsk = ask) => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     return {
       deliveries,
       idempotency: createIdempotencyStore(testMap<IdempotencyRecord>()),

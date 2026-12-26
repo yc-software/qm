@@ -6,17 +6,14 @@ import { test, mock } from "node:test";
 import pg from "pg";
 import assert from "node:assert/strict";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
-import { createDeployService } from "../src/deploy/deploy-service.ts";
-import { createAclStore, type AclStore } from "../src/acl/acl-store.ts";
 import { type DirectoryStore } from "../src/directory/directory-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { createCanReadScope, createCanWriteAnyScope } from "../src/resolution/scope-membership.ts";
 import { scopeId } from "../src/types.ts";
-import { singleProcessDeps } from "./support/single-process.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { testDatabaseUrl, testDeployBackings, testMap } from "./support/test-database.ts";
-import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
+import { testDeployService } from "./support/deploy-service.ts";
 
 const CH = "CBUILT";
 const CH_OTHER = "CSHARED";
@@ -25,7 +22,6 @@ async function service(opts: { withResolver: boolean } = { withResolver: true })
   const deployStore = createDeployStore(
     testDeployBackings({ git: { repoRoot: mkdtempSync(join(tmpdir(), "parity-repo-")) } }),
   );
-  const acl: AclStore = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
   const directory: DirectoryStore = createPostgresDirectoryStore(testDatabaseUrl());
   const identity = createIdentityService(testMap(), { externalMembers: testMap() });
   await storeChannels(
@@ -33,17 +29,8 @@ async function service(opts: { withResolver: boolean } = { withResolver: true })
     [privateRoom(CH, "built"), privateRoom(CH_OTHER, "shared")],
     [channelPair(CH, "U1"), channelPair(CH, "U2"), channelPair(CH_OTHER, "U2"), channelPair(CH_OTHER, "U3")],
   );
-  const deploy = createDeployService({
-    ...singleProcessDeps(),
+  const { deploy, acl } = testDeployService({
     deployStore,
-    provider: {
-      profile: { managedScaleToZero: false },
-      apply: async () => ({ host: "127.0.0.1", port: 19996 }),
-      destroy: async () => {},
-    },
-    auditLog: { record() {}, events: async () => [], tail: async () => [] },
-    acl,
-    deployDir: mkdtempSync(join(tmpdir(), "parity-deploy-")),
     ...(opts.withResolver
       ? {
           canReadScope: createCanReadScope({ directory, identity }),

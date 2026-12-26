@@ -11,7 +11,7 @@ import { isTransientFailure } from "../core/turn-error.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 import { samePerson } from "../directory/person.ts";
 import { withTenant } from "../tenants/context.ts";
-import { buildEventWakeEnvelope } from "../wake/wake-envelope.ts";
+import { buildEventWakeEnvelope, DECISION_NOTIFICATION as NOTIFICATION } from "../wake/wake-envelope.ts";
 import { stoppableRoot } from "../sessions/session-syscalls.ts";
 export type SessionTree = Pick<SessionStore, "getByThread" | "sameScopeAncestors">;
 
@@ -36,9 +36,6 @@ function unheard(what: string, threadRef: string | undefined, outcome: TriggerOu
   if (outcome.note) swallow(`${what} (thread ${threadRef ?? "none"}): decision wake did not land`, outcome.note);
   return outcome;
 }
-
-const NOTIFICATION =
-  "This is a notification, not an order to resume or repeat anything. Act on the conversation as it stands now: if anyone has since told you to stop, hold or change course, follow that.";
 
 const yourSubagent = (subagent: Session): string => `Your subagent${subagent.title ? ` "${subagent.title}"` : ""}`;
 

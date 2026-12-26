@@ -34,7 +34,7 @@ export function goalTools(kit: ToolKit) {
     sandboxId?: string,
   ): Promise<string[]> {
     const out: string[] = [];
-    for (const path of (paths ?? []).slice(0, GOAL_EVIDENCE_FILES)) {
+    for (const path of paths ?? []) {
       const content = tc
         ? await tc.read(path, signal, sandboxId).then(
             (r) => {

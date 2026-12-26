@@ -9,6 +9,18 @@ import type {
   SessionStore,
   SessionSummary,
 } from "./session-store.ts";
+import { TENANT } from "./items.ts";
+
+export function distinctKeys(table: "participants" | "sessions"): string {
+  const key = table === "participants" ? "principal_id" : "scope_id";
+  return `WITH RECURSIVE keys(id) AS (
+    (SELECT ${key} FROM ${table} WHERE tenant_id = ${TENANT} ORDER BY ${key} LIMIT 1)
+    UNION ALL
+    SELECT next.id FROM keys CROSS JOIN LATERAL (
+      SELECT ${key} AS id FROM ${table} WHERE tenant_id = (SELECT ${TENANT}) AND ${key} > keys.id ORDER BY ${key} LIMIT 1
+    ) next
+  )`;
+}
 
 const ADMIN_READ_TIMEOUT_MS = 10_000;
 const lastActivityExpr = (col: string): string => `COALESCE(${col}.last_activity, ${col}.created_at)`;
@@ -22,7 +34,7 @@ export function createSessionAdminReads(
 ): Pick<SessionStore, "countSessions" | "scopeSessionSummaries" | "scopeConversationCount" | "scopeActivity"> {
   return {
     async countSessions(): Promise<number> {
-      const rows = await q("SELECT COUNT(*) AS n FROM sessions");
+      const rows = await q(`SELECT sessions AS n FROM session_counts WHERE tenant_id = ${TENANT}`);
       return Number(rows[0]?.n ?? 0);
     },
 

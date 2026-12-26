@@ -33,7 +33,7 @@ mod microphone;
 #[cfg(not(target_os = "macos"))]
 mod microphone {
     pub fn watch() -> Result<(), String> {
-        Err("desk microphone needs macOS 14.2 or later".into())
+        Err(crate::MICROPHONE_NEEDS.into())
     }
 }
 
@@ -53,6 +53,7 @@ use base64::Engine;
 use protocol::*;
 use std::io::{BufRead, Write};
 
+const MICROPHONE_NEEDS: &str = "meeting detection needs macOS 14.2 or later";
 const USAGE: &str = "usage:
   desk permissions [--prompt] [--only accessibility|screen_recording|input_monitoring]
   desk apps

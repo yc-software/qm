@@ -36,7 +36,7 @@ Habits that keep task-focused changes from scarring the rest of the repo:
   module instead. Check for an existing helper before writing a new one-liner.
   The helper homes: `src/util/errors.ts` (errMessage/swallow), `src/util/async.ts`
   (sleep, createKeyedQueue), `src/util/sweeper.ts` (periodic loops),
-  `src/sandbox/process-poll.ts` (process polling/liveness), `src/memory/notebook.ts`
+  `src/sandbox/process-poll.ts` (process polling/liveness), `src/memory/facts.ts`
   (memory line grammar). Plugins are separate packages and keep their own local
   copies rather than importing core code — the one exception is the shared
   `plugins/chassis` package (the sanctioned home for the plugin↔core plumbing:

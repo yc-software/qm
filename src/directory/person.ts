@@ -1,5 +1,5 @@
 import { swallowAs } from "../util/errors.ts";
-import { uuidSchema } from "../util/ids.ts";
+import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 import { isSystemActor, parseScopeId } from "../types.ts";
 import type { ConnectorSource } from "../surfaces/contract.ts";
 
@@ -99,8 +99,7 @@ export function ownsWebThread(threadRef: string, id: string): boolean {
 
 export function freshWebThread(threadRef: string, id: string): boolean {
   return personIds(id).some(
-    (owner) =>
-      threadRef.startsWith(`web:${owner}:`) && uuidSchema.safeParse(threadRef.slice(`web:${owner}:`.length)).success,
+    (owner) => threadRef.startsWith(`web:${owner}:`) && isUuid(threadRef.slice(`web:${owner}:`.length)),
   );
 }
 

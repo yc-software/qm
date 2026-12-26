@@ -15,13 +15,13 @@ import {
   type ServiceName,
 } from "./services.ts";
 import {
+  type DeployableSandboxBackend,
   hostingProviderChoices,
-  isSandboxBackendId,
+  isDeployableSandboxBackend,
   isTarget,
-  type SandboxBackendId,
   type Target,
   SANDBOX_BACKEND_POLICY,
-  SANDBOX_BACKENDS,
+  sandboxBackendChoices,
   targetsAllowingSandboxBackend,
 } from "./providers.ts";
 import { githubRepoUrl, isGitBranchName } from "./render-source.ts";
@@ -53,7 +53,7 @@ export interface PluginEntry {
 }
 
 export interface SandboxConfig {
-  backend?: SandboxBackendId;
+  backend?: DeployableSandboxBackend;
   app?: string;
   image?: string;
   baseImage?: string;
@@ -90,7 +90,6 @@ export interface RenderConfig {
   storage: { plan: string; diskSizeGB: number };
   workspaceId: string;
   region: "oregon" | "ohio" | "virginia" | "frankfurt" | "singapore";
-  appRegion?: RenderConfig["region"];
   corePlan: string;
   servicePlan: string;
   postgresPlan: string;
@@ -1456,7 +1455,6 @@ function validateRender(raw: unknown, path: string): RenderConfig {
   const allowed = new Set([
     "workspaceId",
     "region",
-    "appRegion",
     "corePlan",
     "servicePlan",
     "postgresPlan",
@@ -1495,9 +1493,6 @@ function validateRender(raw: unknown, path: string): RenderConfig {
   if (typeof region !== "string" || !regions.includes(region)) {
     throw new CliError(`${path}: render.region must be a Render region`);
   }
-  const appRegion = raw.appRegion;
-  if (appRegion !== undefined && (typeof appRegion !== "string" || !regions.includes(appRegion)))
-    throw new CliError(`${path}: render.appRegion must be a Render region`);
   const postgresDiskSizeGB = raw.postgresDiskSizeGB ?? 10;
   if (typeof postgresDiskSizeGB !== "number" || !Number.isInteger(postgresDiskSizeGB) || postgresDiskSizeGB < 1) {
     throw new CliError(`${path}: render.postgresDiskSizeGB must be a positive integer`);
@@ -1510,7 +1505,6 @@ function validateRender(raw: unknown, path: string): RenderConfig {
     storage,
     workspaceId,
     region: region as RenderConfig["region"],
-    ...(appRegion === undefined ? {} : { appRegion: appRegion as RenderConfig["region"] }),
     corePlan: plan("corePlan", raw.corePlan ?? "2c-4g"),
     servicePlan: plan("servicePlan", raw.servicePlan ?? "0.5c-512mb"),
     postgresPlan: plan("postgresPlan", raw.postgresPlan ?? "0.5c-1g", false),
@@ -1531,9 +1525,8 @@ function validateSandbox(raw: unknown, path: string, target: Target): SandboxCon
   };
   const out: SandboxConfig = target === "render" ? { backend: "render" } : {};
   if (o["backend"] !== undefined) {
-    if (!isSandboxBackendId(o["backend"])) {
-      const choices = Object.entries(SANDBOX_BACKENDS).map(([id, label]) => (label ? `"${id}" (${label})` : `"${id}"`));
-      throw new CliError(`${path}: "sandbox.backend" must be ${choices.slice(0, -1).join(", ")}, or ${choices.at(-1)}`);
+    if (!isDeployableSandboxBackend(o["backend"])) {
+      throw new CliError(`${path}: "sandbox.backend" must be ${sandboxBackendChoices()}`);
     }
     out.backend = o["backend"];
   }

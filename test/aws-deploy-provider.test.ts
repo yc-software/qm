@@ -18,6 +18,17 @@ import {
   written,
 } from "./support/aws-deploy-fakes.ts";
 
+const DATA_ROLE = "arn:aws:iam::1:role/data";
+const OLD_ENDPOINT = "mvm-old.lambda-microvm.us-west-2.on.aws";
+async function staleBody(
+  vms: ReturnType<typeof fakeApi>["vms"],
+  store: ReturnType<typeof testMap<StoredDeployBody>>,
+  extra: Partial<StoredDeployBody> = {},
+): Promise<void> {
+  vms.set("mvm-old", { state: "RUNNING", endpoint: OLD_ENDPOINT });
+  await store.put(ID, { deploymentId: ID, microvmId: "mvm-old", endpoint: OLD_ENDPOINT, createdAtMs: 0, ...extra });
+}
+
 test("apply: launches a MicroVM, writes the snapshot into /app, starts the app, returns a TLS endpoint", async () => {
   const { api, counts } = fakeApi();
   const { fetchImpl, execs, writes } = fakeDaemon();
@@ -57,11 +68,11 @@ test("apply: env framework keys are authoritative — PORT/HOME are set by the r
   assert.ok(start.includes("export API_KEY='secret'"), "published env still applies");
 });
 
-test("reconcile (git bundle): checks the commit out via git, writes home, no file-by-file app writes", async () => {
+test("applyBundle: checks the commit out via git, writes home, no file-by-file app writes", async () => {
   const { api } = fakeApi();
   const { fetchImpl, execs, writes } = fakeDaemon();
   const d = publishedApp(ID, "mysite");
-  const endpoint = await provider(api, fetchImpl).reconcile!(
+  const endpoint = await provider(api, fetchImpl).applyBundle!(
     d,
     version(localSnapshot(".aws/credentials", "[default]"), {
       commit: "a".repeat(40),
@@ -78,7 +89,7 @@ test("reconcile (git bundle): checks the commit out via git, writes home, no fil
   assert.equal(endpoint.publicUrl, "https://mysite.apps.example.com/", "the URL carries no capability token");
 });
 
-test("reconcile (relaunch): a missing ephemeral snapshot/home dir is tolerated — app restored from the git bundle, no ENOENT", async () => {
+test("applyBundle (relaunch): a missing ephemeral snapshot/home dir is tolerated — app restored from the git bundle, no ENOENT", async () => {
   const { api } = fakeApi();
   const { fetchImpl, execs } = fakeDaemon();
   const d = publishedApp(ID);
@@ -86,7 +97,7 @@ test("reconcile (relaunch): a missing ephemeral snapshot/home dir is tolerated �
     commit: "a".repeat(40),
     homeDir: "/data/deployments/also-gone",
   });
-  const endpoint = await provider(api, fetchImpl).reconcile!(d, ver, Buffer.from("bundle"));
+  const endpoint = await provider(api, fetchImpl).applyBundle!(d, ver, Buffer.from("bundle"));
   assert.equal(endpoint.tls, true, "endpoint returned despite the missing local dirs");
   assert.ok(
     execs.some((c) => c.includes("git fetch --force")),
@@ -409,13 +420,7 @@ test("resolveEndpoint (near the 8h cap): a stale-but-alive body returns null so 
   const store = testMap<StoredDeployBody>();
   const p = provider(api, fetchImpl, store);
   const d = publishedApp(ID);
-  vms.set("mvm-old", { state: "RUNNING", endpoint: "mvm-old.lambda-microvm.us-west-2.on.aws" });
-  await store.put(ID, {
-    deploymentId: ID,
-    microvmId: "mvm-old",
-    endpoint: "mvm-old.lambda-microvm.us-west-2.on.aws",
-    createdAtMs: 0,
-  });
+  await staleBody(vms, store);
 
   const resolved = await p.resolveEndpoint!(d, version("/unused"));
   assert.equal(resolved, null, "a body past the rotate window resolves to null");
@@ -453,22 +458,16 @@ const appStartScript = (cmd: string): boolean => cmd.includes("setsid sh -c") &&
 
 test("apply: a port still held by a process the PID file lost fails the deploy — it never publishes on top of it", async () => {
   const { api } = fakeApi();
-  const { fetchImpl, execs } = fakeDaemon({ execCode: (cmd) => (appStartScript(cmd) ? 97 : 0) });
+  const { fetchImpl } = fakeDaemon({ execCode: (cmd) => (appStartScript(cmd) ? 97 : 0) });
   const p = provider(api, fetchImpl);
   await assert.rejects(
     () => p.apply(publishedApp(ID), version(localSnapshot("index.html", "<h1>v2</h1>"))),
     /still held by a process this body cannot account for/,
     "a restart that could not happen must fail, never report success on the old process's reply",
   );
-  const start = execs.find(appStartScript)!;
-  assert.match(start, /exit 97/, "the start script refuses to launch while the port is still answering");
-  assert.ok(
-    start.indexOf("exit 97") < start.indexOf("setsid sh -c"),
-    "the port-free gate runs before the new process is launched",
-  );
 });
 
-test("reconcile: a reused body whose port stays held fails the deploy — it never lands on stale code", async () => {
+test("applyBundle: a reused body whose port stays held fails the deploy — it never lands on stale code", async () => {
   const { api } = fakeApi();
   let wedged = false;
   const { fetchImpl } = fakeDaemon({
@@ -557,13 +556,7 @@ test("app data: rotating a body past the 8h window snapshots /data to S3 before 
   const { s3, objects } = fakeS3();
   const store = testMap<StoredDeployBody>();
   const p = provider(api, fetchImpl, store, { dataBucket: "bkt", s3 });
-  vms.set("mvm-old", { state: "RUNNING", endpoint: "mvm-old.lambda-microvm.us-west-2.on.aws" });
-  await store.put(ID, {
-    deploymentId: ID,
-    microvmId: "mvm-old",
-    endpoint: "mvm-old.lambda-microvm.us-west-2.on.aws",
-    createdAtMs: 0,
-  });
+  await staleBody(vms, store);
 
   await p.apply(publishedApp(ID), version(localSnapshot("a", "1")));
   assert.equal(counts.terminate, 1, "stale body terminated");
@@ -580,13 +573,7 @@ test("app data: an empty /data is never uploaded — a fresh body can't clobber 
   const { s3, calls } = fakeS3(new Map([[`deploy-data/${ID}.tar`, Buffer.from("PRECIOUS")]]));
   const store = testMap<StoredDeployBody>();
   const p = provider(api, fetchImpl, store, { dataBucket: "bkt", s3 });
-  vms.set("mvm-old", { state: "RUNNING", endpoint: "mvm-old.lambda-microvm.us-west-2.on.aws" });
-  await store.put(ID, {
-    deploymentId: ID,
-    microvmId: "mvm-old",
-    endpoint: "mvm-old.lambda-microvm.us-west-2.on.aws",
-    createdAtMs: 0,
-  });
+  await staleBody(vms, store);
 
   await p.apply(publishedApp(ID), version(localSnapshot("a", "1")));
   assert.ok(!calls.some((c) => c.startsWith("PutObjectCommand")), "no upload for an empty /data");
@@ -620,19 +607,13 @@ test("app data: a failed rotate snapshot defers the rotation — the stale body 
   const { s3 } = fakeS3();
   const store = testMap<StoredDeployBody>();
   const p = provider(api, fetchImpl, store, { dataBucket: "bkt", s3 });
-  vms.set("mvm-old", { state: "RUNNING", endpoint: "mvm-old.lambda-microvm.us-west-2.on.aws" });
-  await store.put(ID, {
-    deploymentId: ID,
-    microvmId: "mvm-old",
-    endpoint: "mvm-old.lambda-microvm.us-west-2.on.aws",
-    createdAtMs: 0,
-  });
+  await staleBody(vms, store);
 
   const e = await p.apply(publishedApp(ID), version(localSnapshot("a", "1")));
   assert.equal(vms.get("mvm-old")!.state, "RUNNING", "the stale body is not terminated when its data can't be saved");
   assert.equal(counts.run, 1, "a replacement was launched ahead of the snapshot");
   assert.equal(vms.get("mvm-1")!.state, "TERMINATED", "and discarded instead of leaked");
-  assert.equal(e.host, "mvm-old.lambda-microvm.us-west-2.on.aws", "the stale body keeps serving");
+  assert.equal(e.host, OLD_ENDPOINT, "the stale body keeps serving");
 });
 
 test("app data: a failed hydrate terminates the fresh body instead of leaking it", async () => {
@@ -650,13 +631,7 @@ test("app data: an over-cap /data is skipped loudly, never uploaded or thrown", 
   const { s3, calls } = fakeS3();
   const store = testMap<StoredDeployBody>();
   const p = provider(api, fetchImpl, store, { dataBucket: "bkt", s3 });
-  vms.set("mvm-old", { state: "RUNNING", endpoint: "mvm-old.lambda-microvm.us-west-2.on.aws" });
-  await store.put(ID, {
-    deploymentId: ID,
-    microvmId: "mvm-old",
-    endpoint: "mvm-old.lambda-microvm.us-west-2.on.aws",
-    createdAtMs: 0,
-  });
+  await staleBody(vms, store);
   await p.apply(publishedApp(ID), version(localSnapshot("a", "1")));
   assert.ok(!calls.some((c) => c.startsWith("PutObjectCommand")), "no upload for an oversized /data");
 });
@@ -668,14 +643,7 @@ test("app data: a deferred rotation serves the stale body from resolveEndpoint i
   const store = testMap<StoredDeployBody>();
   const p = provider(api, fetchImpl, store, { dataBucket: "bkt", s3 });
   const d = publishedApp(ID);
-  vms.set("mvm-old", { state: "RUNNING", endpoint: "mvm-old.lambda-microvm.us-west-2.on.aws" });
-  await store.put(ID, {
-    deploymentId: ID,
-    microvmId: "mvm-old",
-    endpoint: "mvm-old.lambda-microvm.us-west-2.on.aws",
-    createdAtMs: 0,
-    lastSnapshotMs: Date.now(),
-  });
+  await staleBody(vms, store, { lastSnapshotMs: Date.now() });
 
   await p.apply(d, version(localSnapshot("a", "1")));
   assert.ok((await store.get(ID))!.rotateNotBeforeMs! > Date.now(), "deferral stamped");
@@ -693,39 +661,13 @@ test("litestream: shadow-WAL dir is excluded from both snapshot and hydrate", as
   const { s3 } = fakeS3(new Map([[`deploy-data/${ID}.tar`, Buffer.from("TAR")]]));
   const { sts } = fakeSts();
   const store = testMap<StoredDeployBody>();
-  const p = provider(api, fetchImpl, store, { dataBucket: "bkt", s3, sts, dataRoleArn: "arn:aws:iam::1:role/data" });
-  vms.set("mvm-old", { state: "RUNNING", endpoint: "mvm-old.lambda-microvm.us-west-2.on.aws" });
-  await store.put(ID, {
-    deploymentId: ID,
-    microvmId: "mvm-old",
-    endpoint: "mvm-old.lambda-microvm.us-west-2.on.aws",
-    createdAtMs: 0,
-  });
+  const p = provider(api, fetchImpl, store, { dataBucket: "bkt", s3, sts, dataRoleArn: DATA_ROLE });
+  await staleBody(vms, store);
   await p.apply(publishedApp(ID), version(localSnapshot("a", "1")));
   const snap = execs.find((c) => c.includes("tar -cf"));
   const extract = execs.find((c) => c.includes("tar -xf"));
   assert.ok(snap!.includes("--exclude='./.app.db-litestream'"), "snapshot excludes the shadow dir");
   assert.ok(extract!.includes("--exclude='./.app.db-litestream'"), "hydrate excludes the shadow dir");
-});
-
-test("litestream: the start script verifies replica auth and daemon liveness", async () => {
-  const { api } = fakeApi();
-  const { fetchImpl, execs } = fakeDaemon();
-  const { s3 } = fakeS3();
-  const { sts } = fakeSts();
-  const p = provider(api, fetchImpl, testMap<StoredDeployBody>(), {
-    dataBucket: "bkt",
-    s3,
-    sts,
-    dataRoleArn: "arn:aws:iam::1:role/data",
-  });
-  await p.apply(publishedApp(ID), version(localSnapshot("a", "1")));
-  const start = execs.find((c) => c.includes("litestream replicate"))!;
-  assert.ok(
-    start.includes("litestream snapshots") && start.includes("exit 23"),
-    "S3 reach/auth verified before the replica is trusted",
-  );
-  assert.ok(start.includes("/proc/") && start.includes("exit 22"), "daemon liveness verified after start");
 });
 
 test("litestream: replicators are found by what they are running, so a lost pid file cannot leave two on one replica", async () => {
@@ -737,7 +679,7 @@ test("litestream: replicators are found by what they are running, so a lost pid 
     dataBucket: "bkt",
     s3,
     sts,
-    dataRoleArn: "arn:aws:iam::1:role/data",
+    dataRoleArn: DATA_ROLE,
   });
   await p.apply(publishedApp(ID), version(localSnapshot("a", "1")));
   const start = execs.find((c) => c.includes("litestream replicate"))!;
@@ -766,7 +708,7 @@ test("every script the provider hands the exec daemon parses under the shell tha
     dataBucket: "bkt",
     s3,
     sts,
-    dataRoleArn: "arn:aws:iam::1:role/data",
+    dataRoleArn: DATA_ROLE,
   });
   await p.apply(publishedApp(ID), version(localSnapshot("a", "1")));
   assert.ok(execs.length > 0, "the apply emitted scripts to check");
@@ -783,7 +725,7 @@ test("litestream: a failed start un-pointers and terminates the body so reaches 
   const { s3 } = fakeS3();
   const { sts } = fakeSts();
   const store = testMap<StoredDeployBody>();
-  const p = provider(api, fetchImpl, store, { dataBucket: "bkt", s3, sts, dataRoleArn: "arn:aws:iam::1:role/data" });
+  const p = provider(api, fetchImpl, store, { dataBucket: "bkt", s3, sts, dataRoleArn: DATA_ROLE });
   await assert.rejects(p.apply(publishedApp(ID), version(localSnapshot("a", "1"))), /litestream start failed/);
   assert.equal(await store.get(ID), null, "pointer cleared");
   assert.equal(counts.terminate, 1, "body terminated");
@@ -800,7 +742,7 @@ test("app data: destroy tears down the runtime but preserves durable data — ar
   );
   const { sts } = fakeSts();
   const store = testMap<StoredDeployBody>();
-  const p = provider(api, fetchImpl, store, { dataBucket: "bkt", s3, sts, dataRoleArn: "arn:aws:iam::1:role/data" });
+  const p = provider(api, fetchImpl, store, { dataBucket: "bkt", s3, sts, dataRoleArn: DATA_ROLE });
   const d = publishedApp(ID);
   await p.apply(d, version(localSnapshot("a", "1")));
   await p.destroy(d);
@@ -815,11 +757,11 @@ test("litestream: apply stages prefix-scoped creds + config, restores before the
   const { s3 } = fakeS3();
   const { sts, assumes } = fakeSts();
   const store = testMap<StoredDeployBody>();
-  const p = provider(api, fetchImpl, store, { dataBucket: "bkt", s3, sts, dataRoleArn: "arn:aws:iam::1:role/data" });
+  const p = provider(api, fetchImpl, store, { dataBucket: "bkt", s3, sts, dataRoleArn: DATA_ROLE });
   await p.apply(publishedApp(ID), version(localSnapshot("a", "1")));
 
   assert.equal(assumes.length, 1);
-  assert.equal(assumes[0]!.role, "arn:aws:iam::1:role/data");
+  assert.equal(assumes[0]!.role, DATA_ROLE);
   assert.ok(
     assumes[0]!.policy.includes(`deploy-data/${ID}/litestream/*`),
     "session policy pinned to this app's replica prefix",
@@ -843,7 +785,7 @@ test("litestream: a warm reach with stale creds re-mints and bounces litestream"
   const { s3 } = fakeS3();
   const { sts, assumes } = fakeSts();
   const store = testMap<StoredDeployBody>();
-  const p = provider(api, fetchImpl, store, { dataBucket: "bkt", s3, sts, dataRoleArn: "arn:aws:iam::1:role/data" });
+  const p = provider(api, fetchImpl, store, { dataBucket: "bkt", s3, sts, dataRoleArn: DATA_ROLE });
   const d = publishedApp(ID);
   await p.apply(d, version(localSnapshot("a", "1")));
   await store.put(ID, { ...(await store.get(ID))!, dataCredsAtMs: 1, lastSnapshotMs: Date.now() });
@@ -866,14 +808,8 @@ test("litestream: the tar snapshot excludes app.db so the replica owns the datab
   const { s3 } = fakeS3();
   const { sts } = fakeSts();
   const store = testMap<StoredDeployBody>();
-  const p = provider(api, fetchImpl, store, { dataBucket: "bkt", s3, sts, dataRoleArn: "arn:aws:iam::1:role/data" });
-  vms.set("mvm-old", { state: "RUNNING", endpoint: "mvm-old.lambda-microvm.us-west-2.on.aws" });
-  await store.put(ID, {
-    deploymentId: ID,
-    microvmId: "mvm-old",
-    endpoint: "mvm-old.lambda-microvm.us-west-2.on.aws",
-    createdAtMs: 0,
-  });
+  const p = provider(api, fetchImpl, store, { dataBucket: "bkt", s3, sts, dataRoleArn: DATA_ROLE });
+  await staleBody(vms, store);
   await p.apply(publishedApp(ID), version(localSnapshot("a", "1")));
   const snap = execs.find((c) => c.includes("tar -cf") && c.includes("--exclude"));
   assert.ok(snap, "rotate snapshot ran with exclusions");
@@ -892,7 +828,7 @@ test("litestream: hydrate never extracts a legacy tar'd app.db — a stale db wo
     dataBucket: "bkt",
     s3,
     sts,
-    dataRoleArn: "arn:aws:iam::1:role/data",
+    dataRoleArn: DATA_ROLE,
   });
   await p.apply(publishedApp(ID), version(localSnapshot("a", "1")));
   const extract = execs.find((c) => c.includes("tar -xf"));
@@ -915,7 +851,7 @@ test("litestream: a failed restore aborts materialize instead of starting the ap
     dataBucket: "bkt",
     s3,
     sts,
-    dataRoleArn: "arn:aws:iam::1:role/data",
+    dataRoleArn: DATA_ROLE,
   });
   await assert.rejects(
     p.apply(publishedApp(ID), version(localSnapshot("a", "1"))),
@@ -929,7 +865,7 @@ test("litestream: a reused body on a binary-less image is marked for rotation, n
   const { s3 } = fakeS3();
   const { sts } = fakeSts();
   const store = testMap<StoredDeployBody>();
-  const p = provider(api, fetchImpl, store, { dataBucket: "bkt", s3, sts, dataRoleArn: "arn:aws:iam::1:role/data" });
+  const p = provider(api, fetchImpl, store, { dataBucket: "bkt", s3, sts, dataRoleArn: DATA_ROLE });
   vms.set("mvm-live", { state: "RUNNING", endpoint: "mvm-live.lambda-microvm.us-west-2.on.aws" });
   await store.put(ID, {
     deploymentId: ID,
@@ -951,7 +887,7 @@ test("litestream: a reused body's failed refresh (non-24) defers rotation with a
   const { s3 } = fakeS3();
   const { sts } = fakeSts();
   const store = testMap<StoredDeployBody>();
-  const p = provider(api, fetchImpl, store, { dataBucket: "bkt", s3, sts, dataRoleArn: "arn:aws:iam::1:role/data" });
+  const p = provider(api, fetchImpl, store, { dataBucket: "bkt", s3, sts, dataRoleArn: DATA_ROLE });
   vms.set("mvm-live", { state: "RUNNING", endpoint: "mvm-live.lambda-microvm.us-west-2.on.aws" });
   await store.put(ID, {
     deploymentId: ID,

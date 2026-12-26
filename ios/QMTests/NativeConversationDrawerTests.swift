@@ -77,13 +77,13 @@ final class NativeConversationDrawerTests: XCTestCase {
       let openFrame = detail.convert(detail.bounds, to: window)
       XCTAssertEqual(openFrame.minX, window.bounds.width, accuracy: 1)
       XCTAssertEqual(sidebar.bounds.width, window.bounds.width, accuracy: 1)
-      capture(window, name: "Conversation list")
+      capture(window, named: "Conversation list")
       state.open = false
       try await settle(window)
       XCTAssertEqual(detail.convert(detail.bounds, to: window).minX, 0, accuracy: 1)
       XCTAssertTrue(detail.window === window)
       XCTAssertEqual(model.draft, "Please review the plan")
-      capture(window, name: "New conversation")
+      capture(window, named: "New conversation")
       state.open = true
       state.page = true
       try await settle(window)
@@ -112,7 +112,7 @@ final class NativeConversationDrawerTests: XCTestCase {
     }
     .environment(\.scenePhase, .background)
     try await withWindow(drawer) { window in
-      let image = capture(window, name: "Closed drawer covers underlying sidebar")
+      let image = capture(window, named: "Closed drawer covers underlying sidebar")
       for y in [1, window.bounds.midY, window.bounds.height - 1] {
         XCTAssertGreaterThan(
           try greenComponent(image, at: CGPoint(x: window.bounds.width / 4, y: y)), 0.95,
@@ -141,18 +141,6 @@ final class NativeConversationDrawerTests: XCTestCase {
   private func settle(_ window: UIWindow) async throws {
     try await Task.sleep(for: .milliseconds(800))
     window.layoutIfNeeded()
-  }
-
-  @discardableResult
-  private func capture(_ window: UIWindow, name: String) -> UIImage {
-    let image = UIGraphicsImageRenderer(size: window.bounds.size).image { _ in
-      window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-    }
-    let attachment = XCTAttachment(image: image)
-    attachment.name = name
-    attachment.lifetime = .keepAlways
-    add(attachment)
-    return image
   }
 
   private func greenComponent(_ image: UIImage, at point: CGPoint) throws -> Double {

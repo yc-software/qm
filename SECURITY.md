@@ -122,10 +122,17 @@ An audited developer unlock of a person's DM shows its transcript and captured m
 
 ### Deliberately portal-only actions
 
-Two actions are intentionally excluded from the agent self-API, even though the
+These actions are intentionally excluded from the agent self-API, even though the
 web portal offers them. They look like capability-parity gaps in an audit; they are
 walls, not gaps, and should not be "fixed" without revisiting the reasoning here.
 
+- **Keeping another person's authority on a cron task edit.** An org admin can
+  do this through the signed portal. Agent capabilities use ordinary write access:
+  a shared task or message rewrite transfers ownership to the editor and clears
+  the old script. Only owners may change scripts, and trial output is confined
+  to the cron's home audience. For a system-owned persona cron, a persona owner
+  or writer can try a script from their own DM or an internal room using that
+  persona. Neither conversation receives the persona's trial output.
 - **Impersonation.** The agent always acts as the principal resolved for the turn.
   There is no self-API route to act as a different principal, because every
   authorization decision downstream keys off that identity; a switchable identity
@@ -233,6 +240,13 @@ age for **7 days** before they can enter a lockfile. This is enforced by
 The cooldown gates `npm install`/`npm update`; CI installs with `npm ci` from the
 committed lockfiles and is unaffected. Urgent security fixes can be pulled in ahead of
 the window by installing the exact version explicitly.
+
+## Production dependency audit
+
+The required `Core` check needs a fresh `npm run audit:prod` result even when the
+merge queue reuses a tested image. New advisories can block an unchanged lockfile,
+including transitive dependencies such as [`cron-parser` through `pg-boss`](https://github.com/advisories/GHSA-r9w7-75q6-r884).
+Update the affected dependency to a patched release and rerun the audit.
 
 ## Supported versions
 

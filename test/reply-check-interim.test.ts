@@ -13,7 +13,7 @@ import { createDockerDeployProvider } from "../src/deploy/docker-deploy-provider
 import { createDeployService } from "../src/deploy/deploy-service.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import type { Agent } from "../src/agent/agent.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import type { DeliveryStore } from "../src/delivery/delivery-store.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import type { Conversation, Principal } from "../src/types.ts";
@@ -91,7 +91,7 @@ function buildOrchestrator(
 
 async function interimTurn(request: Partial<OrchestratorInput>, threadRef: string, postFirst = false) {
   const sessions = createPostgresSessionStore(testDatabaseUrl());
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const shown: boolean[] = [];
   const base = createMockAgent();
   const agent: Agent = {
@@ -158,7 +158,7 @@ test("a channel turn that already posted through the surface tool refuses the in
 });
 
 test("an interim reply has its own stable key, so a resumed attempt dedupes it and keeps the post sequence", async () => {
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const destination = { type: "slack", target: "C1:100.6" };
   const attempt = () => {
     const postKeys = turnPostKeys("run-resume");
@@ -189,7 +189,7 @@ test("an interim reply has its own stable key, so a resumed attempt dedupes it a
 
 test("the reply check is armed for people's turns but never for automations such as cron fires", async () => {
   const sessions = createPostgresSessionStore(testDatabaseUrl());
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const armed: string[] = [];
   const agent: Agent = { ...createMockAgent(), runTurn: async () => ({ reply: '{"ok": true}' }) };
   const orch = buildOrchestrator(agent, sessions, deliveries, async (context) => {

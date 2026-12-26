@@ -97,13 +97,10 @@ test("a stored key keeps its summary even when a subscription also carries auth"
   assert.equal(elements["onboarding-model-summary"]!.textContent, "claude-opus-5 · admin-managed key");
 });
 
-test("model registry verification makes charges and credential scope explicit", async () => {
+test("model registry verification posts a verified enable and surfaces its failure", async () => {
   const { dom, controller } = fixture();
   const button = dom.window.document.querySelector<HTMLButtonElement>("#model-registry-save")!;
   assert.equal(button.disabled, true);
-  const notice = dom.window.document.querySelector("#model-registry-verification-notice")!.textContent!;
-  assert.match(notice, /provider charge/);
-  assert.match(notice, /personal-key access/);
   controller.registryId = "known";
   controller.showLookup({
     kind: "builtin",
@@ -348,7 +345,7 @@ test("Settings mounts onboarding with links to Slack, Teams and connector setup"
   const doc = page.document;
   assert.equal(doc.querySelector("h1")!.textContent, "Onboarding");
   assert.equal(doc.getElementById("onboarding-teams-summary")!.textContent, "Connected to bot bot-1.");
-  assert.match(doc.getElementById("onboarding-oauth-summary")!.textContent!, /^Github available/);
+  assert.match(doc.getElementById("onboarding-oauth-summary")!.textContent!, /^GitHub available/);
   const hrefs = [...doc.querySelectorAll<HTMLAnchorElement>(".setup-step a")].map((a) => a.getAttribute("href"));
   assert.ok(hrefs.includes("/settings/slack-settings"));
   assert.ok(hrefs.includes("/settings/teams-settings"));

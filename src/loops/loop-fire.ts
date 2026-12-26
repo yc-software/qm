@@ -51,7 +51,7 @@ import {
   listField,
   parseIntake,
   parseOutputs,
-  parseVerdict,
+  parseJudgeReply,
   notDone,
   excerptReply,
   excerpt,
@@ -425,7 +425,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
             );
             const failure = stageFailure("judge", outcome);
             if (failure) throw failure.error;
-            return parseVerdict(
+            return parseJudgeReply(
               outcome.reply ?? "",
               loop.successChecks ?? [],
               loop.successCondition,

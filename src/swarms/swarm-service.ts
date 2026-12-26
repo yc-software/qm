@@ -8,6 +8,7 @@ import { botLimited, type Run, type RunStore } from "../runs/run-store.ts";
 import type { RunSignalStore } from "../runs/run-signal-store.ts";
 import {
   ACTS_AS_CREATOR_REFUSAL,
+  INTERNAL_ONLY_PLACEMENT_REFUSAL,
   SandboxAccessError,
   type SandboxResource,
   type SandboxResources,
@@ -766,6 +767,7 @@ export function createSwarmService(deps: {
           );
         const forum = await deps.sandboxes.access(auth.actorId, input.forumSandboxId);
         if (forum.actsAsCreator) throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
+        if (forum.internalOnly) throw new SandboxAccessError(INTERNAL_ONLY_PLACEMENT_REFUSAL);
         const session = await sessions.get(auth.sessionId);
         if (forum.ownerScopeId !== session?.scopeId) throw new Error("forum scope mismatch");
       }
