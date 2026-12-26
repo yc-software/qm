@@ -1,7 +1,7 @@
 import { recordAuditInBinding, type AuditEvent } from "../audit/audit-log.ts";
 import { recordErrorInBinding, type ErrorEvent } from "../admin/error-log.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
-import { approvalDetails, declinedByReply } from "../core/orchestrator/approvals.ts";
+import { approvalView, declinedByReply } from "../core/orchestrator/approvals.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 import type {
@@ -227,12 +227,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   ): Promise<PendingApproval[]> {
     const candidates = await currentApprovals(raised);
     const visible = viewer ? await approvalsVisibleToViewer(viewer, candidates) : candidates;
-    return visible.map(({ key, record: r, session }) => ({
-      requestId: key,
-      sessionId: session.id,
-      ...(r.kind === "approval" ? { kind: r.kind } : {}),
-      ...approvalDetails(r),
-    }));
+    return visible.map(({ key, record }) => approvalView(key, record));
   }
 
   async function pendingApprovalForSession(

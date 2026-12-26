@@ -642,6 +642,11 @@ export interface PendingApprovalRecord extends ApprovalDisclosure {
   cardTo?: string;
 }
 
+export interface StoredApproval
+  extends PendingApproval, Pick<PendingApprovalRecord, "createdAt" | "request" | "cardTo"> {
+  batch?: PendingApproval[];
+}
+
 type ApprovalScope = "once" | "session" | "always";
 
 export interface ApprovalGrantContext {

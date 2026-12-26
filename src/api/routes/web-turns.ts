@@ -368,8 +368,8 @@ async function webApproval(ctx: ApiCtx): Promise<void> {
   const record = await ctx.app.getApproval(requestId, user);
   if (!record) return sendJson(res, 404, { error: "not_found" });
   const request = record.request;
-  const threadRef = typeof request?.conversation?.threadRef === "string" ? request.conversation.threadRef : "";
-  if (!request || !samePerson(request.actor?.externalId, user)) return sendJson(res, 404, { error: "not_found" });
+  if (!request || !samePerson(request.actor.externalId, user)) return sendJson(res, 404, { error: "not_found" });
+  const threadRef = request.conversation.threadRef;
   if (request.surfaceOrigin?.audience === "external" && request.conversation.kind !== "dm")
     return sendJson(res, 403, {
       error: "forbidden",
@@ -382,7 +382,7 @@ async function webApproval(ctx: ApiCtx): Promise<void> {
   }
   if (!samePerson(record.cardTo, user) && !(await visibleApprovalThread(ctx, user, threadRef, record.sessionId)))
     return sendJson(res, 404, { error: "not_found" });
-  const { idempotencyKey: _stored, clientSurface: _storedClient, surface, ...replay } = request;
+  const { clientSurface: _storedClient, surface, ...replay } = request;
   const idempotencyKey = namespacedSendKey(user, p.idempotencyKey);
   const linked =
     p.approved && replay.linkedWebContinuation && (await maySendToLinkedChat(ctx, user, threadRef))

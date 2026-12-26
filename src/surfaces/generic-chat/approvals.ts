@@ -26,7 +26,6 @@ import {
   keychainButtons,
   keychainCardWording,
   keychainDecision,
-  replayableTurn,
   toolCallView,
   type ApprovalDecision,
   type CardButton,
@@ -182,13 +181,7 @@ export async function genericChatCard(
     const record = await deps.app.getApproval(commandApprovalId);
     if (!record || d.idempotencyKey !== approvalDeliveryKey(commandApprovalId, record)) return null;
     const userIds = account ? genericChatUserIds(surface, record.request?.surfaceOrigin?.author, account) : undefined;
-    return {
-      ...commandApprovalCard(
-        { ...record, requestId: commandApprovalId, reason: record.reason ?? "Approval required" },
-        userIds,
-      ),
-      key: d.idempotencyKey,
-    };
+    return { ...commandApprovalCard(record, userIds), key: d.idempotencyKey };
   }
   if (keychainAskId) {
     const view = await deps.keychainApprovals?.card(keychainAskId);
@@ -243,7 +236,7 @@ export function createGenericChatApprovals(deps: {
         return deleteGenericChatMessage(deps, where, click.messageId);
       if (!samePerson(request.actor.externalId, click.actor.externalId)) return tell(APPROVAL_REQUESTER_ONLY);
       const decision = approvalDecision(command);
-      const { clientSurface: _client, ...replayed } = replayableTurn(request);
+      const { clientSurface: _client, ...replayed } = request;
       const queued = await deps.app.turn({
         ...replayed,
         surface: request.surface,

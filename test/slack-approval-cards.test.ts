@@ -8,6 +8,22 @@ import {
 } from "../src/slack/lib.ts";
 import { approvalAskedIn, approvalOriginBlock, approvalReviewView, withOrigin } from "../src/slack/approval-cards.ts";
 import { approvalCardValue, parseApprovalCardValue } from "../src/surfaces/approval-cards.ts";
+import type { StoredApproval, TurnRequest, TurnRequestFields } from "../src/types.ts";
+
+const askedTurn = (more: Partial<TurnRequestFields> & { surface?: string } = {}): TurnRequest => ({
+  surface: "slack",
+  actor: { externalId: "U2" },
+  conversation: { kind: "dm", threadRef: "dm:D1" },
+  text: "!run rm -rf build",
+  ...more,
+});
+const stored = (more: Partial<StoredApproval> = {}): StoredApproval => ({
+  requestId: "req-1",
+  command: "rm -rf build",
+  reason: "recursive delete",
+  request: askedTurn(),
+  ...more,
+});
 
 const buttons = (msg: { blocks: Array<Record<string, any>> }): any[] => msg.blocks.at(-1)!.elements;
 const at = { card: "req-cat", channel: "D1", page: 0 };
@@ -77,59 +93,47 @@ test("a command card leads with what the agent said it is for, then QM's reading
 
 test("recoveredApprovalContext carries the durable summary through a restart", () => {
   const ctx = recoveredApprovalContext(
-    {
-      command: "rm -rf build",
-      reason: "recursive delete",
+    stored({
       summary: "Deletes the entire build/ directory and everything inside it.",
       summaryDetail: "Removes 412 files.",
-      request: {
-        surface: "slack",
-        actor: { externalId: "U2" },
-        conversation: { kind: "dm", threadRef: "dm:D1" },
-        text: "!run rm -rf build",
-      },
-    },
+      cardTo: "U2",
+    }),
     { channel: "D1" },
   );
   assert.ok(ctx);
   assert.equal(ctx!.summary, "Deletes the entire build/ directory and everything inside it.");
   assert.equal(ctx?.summaryDetail, "Removes 412 files.");
-  assert.equal(ctx && "request" in ctx, false);
+  assert.equal(ctx && ("request" in ctx || "cardTo" in ctx || "requestId" in ctx), false);
 });
 
 test("a recovered approval from a linked principal is answerable by the Slack user who asked", () => {
   const ctx = recoveredApprovalContext(
-    {
-      command: "yc_cli",
-      request: {
-        surface: "slack",
+    stored({
+      request: askedTurn({
         actor: { externalId: "oidc:linked-principal" },
-        surfaceOrigin: { author: { surface: "slack", account: "default", id: "U2" }, workspace: "T1" },
-        conversation: { kind: "dm", threadRef: "dm:D1" },
-        text: "run context",
-      },
-    },
+        surfaceOrigin: {
+          author: { surface: "slack", account: "default", id: "U2" },
+          workspace: "T1",
+          audience: "internal",
+        },
+      }),
+    }),
     { channel: "D1" },
   );
   assert.equal(ctx?.requesterId, "U2");
 });
 
 test("recoveredApprovalContext rebuilds a button context from core's durable record", () => {
-  const stored = {
-    command: "git push --force origin main",
-    reason: "force push",
-    request: {
-      surface: "slack",
-      async: true,
-      idempotencyKey: "ik-1",
-      actor: { externalId: "U1", displayName: "Alice" },
-      conversation: { kind: "channel", threadRef: "ch:C1:t1", channelRef: "C1", audience: [{ externalId: "U1" }] },
-      deliveryTarget: "C1:t1",
-      text: "!run git push --force origin main",
-      unprompted: true,
-    },
-  };
-  const ctx = recoveredApprovalContext(stored, { channel: "D9" });
+  const request = askedTurn({
+    actor: { externalId: "U1", displayName: "Alice" },
+    conversation: { kind: "channel", threadRef: "ch:C1:t1", channelRef: "C1", audience: [{ externalId: "U1" }] },
+    deliveryTarget: "C1:t1",
+    text: "!run git push --force origin main",
+  });
+  const ctx = recoveredApprovalContext(
+    stored({ command: "git push --force origin main", reason: "force push", request }),
+    { channel: "D9" },
+  );
   assert.ok(ctx);
   assert.equal(ctx!.requesterId, "U1");
   assert.equal(ctx!.channel, "C1", "origin channel comes from the record, not the DM click");
@@ -138,54 +142,23 @@ test("recoveredApprovalContext rebuilds a button context from core's durable rec
   assert.equal(ctx!.threadOnly, true, "channel kind replies thread-only, like the original turn");
   assert.equal(ctx!.command, "git push --force origin main");
   assert.equal(ctx!.reason, "force push");
-  for (const gone of ["async", "idempotencyKey", "approval"]) {
-    assert.ok(!(gone in ctx!.turn), `${gone} should be stripped from the replayed turn`);
-  }
   assert.equal((ctx!.turn as { surface?: string }).surface, "slack");
   assert.equal((ctx!.turn as { text?: string }).text, "!run git push --force origin main");
   assert.equal((ctx!.turn as { deliveryTarget?: string }).deliveryTarget, "C1:t1");
-  assert.deepEqual((ctx!.turn as { actor?: unknown }).actor, stored.request.actor);
+  assert.deepEqual(ctx!.turn.actor, request.actor);
 });
 
 test("recoveredApprovalContext: a DM record is not thread-only and inherits the click's missing thread", () => {
-  const ctx = recoveredApprovalContext(
-    {
-      command: "rm -rf build",
-      request: {
-        surface: "slack",
-        actor: { externalId: "U2" },
-        conversation: { kind: "dm", threadRef: "dm:D1" },
-        text: "!run rm -rf build",
-      },
-    },
-    { channel: "D1" },
-  );
+  const ctx = recoveredApprovalContext(stored(), { channel: "D1" });
   assert.ok(ctx);
   assert.equal(ctx!.threadOnly, false);
   assert.equal(ctx!.channel, "D1", "a DM record with no deliveryTarget falls back to the click channel");
   assert.equal(ctx!.approvalChannel, "D1", "in a DM the card and the answer share the conversation");
   assert.equal(ctx!.replyThreadTs, undefined);
-  assert.equal(ctx!.reason, "requires approval", "missing reason falls back to a generic one");
 });
 
-test("recoveredApprovalContext refuses records it cannot replay", () => {
-  assert.equal(recoveredApprovalContext({ command: "x" }, { channel: "C1" }), null, "no stored request");
-  assert.equal(
-    recoveredApprovalContext(
-      { command: "x", request: { conversation: { kind: "dm" }, text: "hi" } },
-      { channel: "C1" },
-    ),
-    null,
-    "no actor externalId",
-  );
-  assert.equal(
-    recoveredApprovalContext(
-      { command: "x", request: { actor: { externalId: "U1" }, conversation: { kind: "weird" }, text: "hi" } },
-      { channel: "C1" },
-    ),
-    null,
-    "unknown conversation kind",
-  );
+test("recoveredApprovalContext refuses a record with no stored request to replay", () => {
+  assert.equal(recoveredApprovalContext(stored({ request: undefined }), { channel: "C1" }), null);
 });
 
 test("createApprovalRegistry: begin marks in-flight (busy on double-click), settle deletes", () => {
@@ -405,17 +378,14 @@ test("what the agent wrote and sent cannot inject Slack links or mentions", () =
 });
 
 test("a card posted away from where it was asked says where, above its controls and under its receipt", () => {
-  const turn = (kind: string, more: object = {}) => ({
-    conversation: { kind, threadRef: "ch:C5:1.0" },
-    deliveryTarget: "C5:1.0",
-    ...more,
-  });
+  const turn = (kind: TurnRequest["conversation"]["kind"], more: Parameters<typeof askedTurn>[0] = {}) =>
+    askedTurn({ conversation: { kind, threadRef: "ch:C5:1.0" }, deliveryTarget: "C5:1.0", ...more });
   const thread = { slack: { channel: "C5", ts: "1.0" } };
   assert.equal(approvalAskedIn(turn("dm")), null, "asked in the DM the card is posted in");
   assert.deepEqual(approvalAskedIn(turn("channel")), thread);
   assert.deepEqual(approvalAskedIn(turn("group")), { ...thread, group: true });
-  for (const off of [{ surface: "web" }, { origin: { kind: "automation", destination: { type: "slack" } } }])
-    assert.deepEqual(approvalAskedIn(turn("dm", off)), {});
+  const fired = { kind: "automation" as const, destination: { type: "slack", target: "C5" } };
+  for (const off of [{ surface: "web" }, { origin: fired }]) assert.deepEqual(approvalAskedIn(turn("dm", off)), {});
 
   const web = "https://qm.example.com/s/1";
   const text = (asked: object, url?: string) =>
@@ -465,13 +435,19 @@ test("the decision card is one quiet line: what was decided and what it was", ()
   const wide = decided("always", "done", widely)[1]!;
   assert.ok(wide.length <= 3_000 && wide.endsWith("…` in every conversation. Revoke in Settings on the web."));
 
-  const shell = approvalDecisionMessage([{ command: "rm *.log <!here>\n" }], { decision: "always", state: "done" }, [
-    "Ok.",
-  ]);
+  const flagged = { requestId: "req-1", reason: "recursive delete" };
+  const shell = approvalDecisionMessage(
+    [{ ...flagged, command: "rm *.log <!here>\n" }],
+    { decision: "always", state: "done" },
+    ["Ok."],
+  );
   assert.deepEqual(receipt(shell), ["✅ Always allowed · rm *.log <!here>", "Ok."]);
   assert.equal((shell.blocks[0] as any).elements[0].type, "plain_text");
   assert.equal(shell.text, "✅ Always allowed · rm *.log &lt;!here&gt;\nOk.");
 
-  const screened = approvalDecisionMessage([{ command: "x", kind: "input" }], { decision: "once", state: "done" });
+  const screened = approvalDecisionMessage([{ ...flagged, command: "x", kind: "input" }], {
+    decision: "once",
+    state: "done",
+  });
   assert.deepEqual(receipt(screened), ["✅ Allowed · flagged message"]);
 });

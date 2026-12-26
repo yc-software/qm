@@ -5,7 +5,7 @@ import { errMessage, swallowAs } from "../util/errors.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { personalSettingsUrl } from "../util/admin-links.ts";
 import { repliesOffSlack, turnFailureText } from "../surfaces/turn-flow.ts";
-import type { PendingApproval, TurnResult, WornPersona } from "../types.ts";
+import type { PendingApproval, StoredApproval, TurnResult, WornPersona } from "../types.ts";
 import { slackSectionBlocks } from "./mrkdwn.ts";
 import { safeClip } from "./safe-cut.ts";
 import {
@@ -36,7 +36,7 @@ import {
 } from "../surfaces/approval-cards.ts";
 import { stripAckPrefix } from "../core/orchestrator/turn-helpers.ts";
 import { parseBlockAction, parseInteractionBody } from "./payloads.ts";
-import type { SlackCoreClient, StoredApprovalView } from "../api/slack-core-client.ts";
+import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import { userFacingFailureClause } from "../core/failure-copy.ts";
 import type { CoreTurnBody, TurnFlow } from "../surfaces/turn-flow.ts";
 import type { Directory } from "./directory.ts";
@@ -129,8 +129,7 @@ export function createApprovals(deps: {
       pendingSlackApprovals.remember(requestId, { ...ctx, ...approval });
   }
 
-  type StoredApprovalFetch =
-    { state: "found"; stored: StoredApprovalView } | { state: "gone" } | { state: "unavailable" };
+  type StoredApprovalFetch = { state: "found"; stored: StoredApproval } | { state: "gone" } | { state: "unavailable" };
 
   async function fetchStoredApproval(requestId: string): Promise<StoredApprovalFetch> {
     try {
@@ -191,12 +190,12 @@ export function createApprovals(deps: {
     }
     const rebuilt = fetched.state === "found" ? recoveredApprovalContext(fetched.stored, at) : null;
     if (rebuilt && !ctx) {
-      pendingSlackApprovals.remember(cardId, { ...rebuilt, recovered: true } as SlackApprovalContext);
+      pendingSlackApprovals.remember(cardId, { ...rebuilt, recovered: true });
       ctx = pendingSlackApprovals.get(cardId);
       console.log(`[slack-plugin] recovered approval ${cardId} from core (in-memory context was lost)`);
     } else if (rebuilt && ctx) {
       const { channel: _c, replyThreadTs: _r, threadOnly: _t, approvalChannel: _a, turn, ...fresh } = rebuilt;
-      ctx = { ...ctx, ...fresh, turn: turn as SlackApprovalContext["turn"], recovered: true };
+      ctx = { ...ctx, ...fresh, turn, recovered: true };
     }
     if (!ctx) return { state: "gone" };
 

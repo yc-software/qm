@@ -16,24 +16,6 @@ export const AWAITING_APPROVAL = "This conversation is waiting on a pending appr
 
 export const APPROVAL_SURFACE = "approval";
 
-export function approvalFields(p: Partial<PendingApproval> & { command: string }): Omit<PendingApproval, "requestId"> {
-  return {
-    command: p.command,
-    reason: p.reason ?? "requires approval",
-    ...(p.completeText ? { completeText: p.completeText } : {}),
-    ...(p.incompleteInput ? { incompleteInput: p.incompleteInput } : {}),
-    ...(p.strictToolGrant ? { strictToolGrant: p.strictToolGrant } : {}),
-    ...(p.matched ? { matched: p.matched } : {}),
-    ...(p.purpose ? { purpose: p.purpose } : {}),
-    ...(p.summary ? { summary: p.summary } : {}),
-    ...(p.kind ? { kind: p.kind } : {}),
-    ...(p.grantModes ? { grantModes: p.grantModes } : {}),
-    ...(p.grantCovers ? { grantCovers: p.grantCovers } : {}),
-    ...(p.grantCaution ? { grantCaution: p.grantCaution } : {}),
-    ...(p.call ? { call: p.call } : {}),
-  };
-}
-
 export interface CardButton {
   actionId: string;
   value: string;
@@ -78,19 +60,6 @@ export function grantCoverageNote(
   if (!p.grantCovers || !choices.length) return "";
   const caution = p.grantCaution && choices.some((choice) => choice.mode === "always") ? ` ⚠️ ${p.grantCaution}` : "";
   return `${code(p.grantCovers)}: ${choices.map(({ label, where }) => `${label} stops asking ${where}`).join("; ")}.${caution}`;
-}
-
-type ReplayedFields = "async" | "idempotencyKey" | "redeliveryKey" | "approval";
-
-export function replayableTurn<T extends object>(request: T): Omit<T, ReplayedFields> {
-  const {
-    async: _async,
-    idempotencyKey: _idempotencyKey,
-    redeliveryKey: _redeliveryKey,
-    approval: _approval,
-    ...turn
-  } = request as T & Partial<Record<ReplayedFields, unknown>>;
-  return turn;
 }
 
 export type ApprovalDecision = "deny" | "once" | "session" | "always";

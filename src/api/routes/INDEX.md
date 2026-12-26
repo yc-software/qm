@@ -210,7 +210,7 @@ Turns, signals, web send:
 - Web send, linked chat (a `partner-chat:` thread, `src/surfaces/generic-chat/protocol.ts#GENERIC_CHAT`): only a non-impersonating, same-origin browser session that passes `src/api/linked-web-session.ts#canContinueLinkedOnWeb` (`src/api/routes/web-turns.ts#async function maySendToLinkedChat`); text only, `idempotencyKey` required, at most 100,000 characters, always queued (`src/api/routes/web-turns.ts#This linked conversation accepts text messages.`).
 - Can't: start an ephemeral chat outside the person's own DM thread, or fire-and-forget on anything but a fresh own thread (`src/api/routes/web-turns.ts#fire and forget is not available for this chat`). `clientTools` and a surface briefing are dropped outside a private conversation.
 - Can't while impersonating: answer approvals, steer, send client results or delete ephemeral chats (`src/api/routes/web-turns.ts#refuseImpersonated`). Ephemeral and fire-and-forget turns are refused and `clientTools` are dropped (`src/api/routes/web-turns.ts#privateConversation && !ctx.actor?.imp`).
-- Approval answers replay the stored request. Only the person who made the request can answer, and only if the card was sent to them or they can see the thread (`src/api/routes/web-turns.ts#async function webApproval`).
+- Approval answers replay the stored request as stored, under the answer's own idempotency key (`src/api/routes/web-turns.ts#namespacedSendKey(user, p.idempotencyKey)`). Only the person who made the request can answer, and only if the card was sent to them or they can see the thread (`src/api/routes/web-turns.ts#async function webApproval`).
 
 Agent verbs and surfaces:
 

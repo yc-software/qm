@@ -6,9 +6,9 @@ import {
   type Destination,
   type PendingApproval,
   type Session,
+  type StoredApproval,
   type TurnRequest,
 } from "../types.ts";
-import type { StoredApprovalView } from "../api/slack-core-client.ts";
 import { automationDestination } from "../core/turn-origin.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 import { swallowAs } from "../util/errors.ts";
@@ -17,13 +17,12 @@ import { personaWornBy } from "../personas/persona-service.ts";
 import { accountOf } from "../surfaces/contract.ts";
 import { principalDestination } from "../reach/reach.ts";
 import { parseDeliveryTarget } from "./delivery.ts";
-import { turnSurface } from "../surfaces/turn-flow.ts";
+import { turnSurface, type CoreTurnBody } from "../surfaces/turn-flow.ts";
 import {
   type ApprovalDecisionRecord,
   type CardButton,
   type ToolCallView,
   approvalCardValue,
-  replayableTurn,
   argText,
   toolCallView,
 } from "../surfaces/approval-cards.ts";
@@ -37,7 +36,6 @@ const APPROVAL_BLOCK_PREFIX = "hilo_approval:";
 const ORIGIN_BLOCK_ID = "hilo_origin";
 const SCREEN_HEADING = "My security screen flagged part of this message. Allow it?";
 const REVIEW = "Review details";
-const NO_REASON = "requires approval";
 const INLINE_COMMAND_MAX = 1_800;
 const SLACK_TEXT_MAX_CHARS = 3_000;
 const SLACK_VIEW_MAX_BLOCKS = 100;
@@ -59,13 +57,10 @@ export function slackButton(b: CardButton): Record<string, unknown> {
   };
 }
 
-export interface ApprovalRequester {
-  actor?: { externalId?: string };
-  surfaceOrigin?: { author?: { surface?: string; id?: string } };
-}
-
-export function approvalDeliveryRecipient(request: ApprovalRequester | undefined): string | undefined {
-  const id = request?.actor?.externalId;
+export function approvalDeliveryRecipient(
+  request: Pick<TurnRequest, "actor" | "surfaceOrigin"> | undefined,
+): string | undefined {
+  const id = request?.actor.externalId;
   if (!id || isSystemActor(id)) return undefined;
   const author = request?.surfaceOrigin?.author;
   return author?.surface === "slack" && author.id ? author.id : id;
@@ -102,24 +97,18 @@ export interface ApprovalAskedIn {
   group?: true;
 }
 
-export function approvalAskedIn(request: Record<string, unknown> | undefined): ApprovalAskedIn | null {
-  const turn = request as
-    | (Pick<TurnRequest, "origin" | "surfaceTools" | "deliveryTarget"> & {
-        surface?: string;
-        conversation?: { kind?: string; threadRef?: string };
-      })
-    | undefined;
+export function approvalAskedIn(turn: TurnRequest | undefined): ApprovalAskedIn | null {
   if (!turn) return null;
   const offSlack =
     turnSurface(turn) !== "slack" ||
     Boolean(automationDestination(turn)) ||
-    isSubagentThreadRef(turn.conversation?.threadRef ?? "");
+    isSubagentThreadRef(turn.conversation.threadRef);
   if (offSlack) return {};
-  if (turn.conversation?.kind === "dm") return null;
+  if (turn.conversation.kind === "dm") return null;
   const { channel, threadTs } = parseDeliveryTarget(turn.deliveryTarget ?? "");
   return {
     ...(channel && threadTs ? { slack: { channel, ts: threadTs } } : {}),
-    ...(turn.conversation?.kind === "group" ? { group: true as const } : {}),
+    ...(turn.conversation.kind === "group" ? { group: true as const } : {}),
   };
 }
 
@@ -159,8 +148,6 @@ export function withOrigin(
 
 type Block = Record<string, unknown>;
 
-type ShownApproval = Pick<PendingApproval, "command"> & Partial<PendingApproval>;
-
 function argLines(args: Record<string, unknown>): string[] {
   return Object.entries(args).map(([key, value]) => {
     const text = argText(value);
@@ -196,7 +183,7 @@ function withRevoke(line: string, settingsUrl: string | undefined): string {
 }
 
 interface ShownCall {
-  p: ShownApproval;
+  p: PendingApproval;
   view: ToolCallView | null;
   ask: string;
   read: string;
@@ -204,7 +191,7 @@ interface ShownCall {
   sent: Block[];
 }
 
-function sentBlocks(p: ShownApproval, view: ToolCallView | null): Block[] {
+function sentBlocks(p: PendingApproval, view: ToolCallView | null): Block[] {
   if (p.kind === "input") return [];
   if (!view) return slackSectionBlocks(p.command, { code: true });
   const args = argLines(view.args).join("\n");
@@ -212,7 +199,7 @@ function sentBlocks(p: ShownApproval, view: ToolCallView | null): Block[] {
   return args ? [sectionBlock(args)] : [];
 }
 
-function shownCall(p: ShownApproval): ShownCall {
+function shownCall(p: PendingApproval): ShownCall {
   const view = toolCallView(p);
   let name = p.command.trim();
   if (p.kind === "input") name = "flagged message";
@@ -243,8 +230,8 @@ function commandOnCard(command: string): string {
   return first === command ? first : `${first} …`;
 }
 
-function flaggedAs(p: ShownApproval): string {
-  return `Flagged as: ${escapeSlackText(p.reason ?? NO_REASON)}`;
+function flaggedAs(p: PendingApproval): string {
+  return `Flagged as: ${escapeSlackText(p.reason)}`;
 }
 
 function facts({ p, view, name, read }: ShownCall): string {
@@ -253,7 +240,7 @@ function facts({ p, view, name, read }: ShownCall): string {
   return `${read ? `${escapeSlackText(read)}\n` : ""}${inlineCode(escapeSlackText(commandOnCard(name)))} · ${flaggedAs(p)}`;
 }
 
-export function alwaysCovers(calls: readonly ShownApproval[]): { covers: string; caution?: string } | null {
+export function alwaysCovers(calls: readonly PendingApproval[]): { covers: string; caution?: string } | null {
   const [first] = calls;
   const covers = first?.grantCovers;
   if (!covers) return null;
@@ -285,9 +272,9 @@ export function approvalMessage(
   approvals: readonly PendingApproval[],
   cardId: string = approvals.at(-1)?.requestId ?? "",
 ): SlackApprovalMessage {
-  const calls = (approvals.length ? approvals : [{ requestId: "", command: "unknown command", reason: NO_REASON }]).map(
-    shownCall,
-  );
+  const calls = (
+    approvals.length ? approvals : [{ requestId: "", command: "unknown command", reason: "requires approval" }]
+  ).map(shownCall);
   const said = [...new Set(calls.flatMap(({ ask }) => ask || []))].join("\n");
   const known = counted(calls.map(facts));
   const asked = withinSlackText(said);
@@ -428,7 +415,7 @@ const DECIDED_LABEL: Record<ApprovalDecisionRecord["decision"], string> = {
   always: "Always allowed",
 };
 
-function decidedNames(approvals: readonly ShownApproval[]): string {
+function decidedNames(approvals: readonly PendingApproval[]): string {
   const calls = approvals.map(shownCall);
   if (!calls.length) return "unknown command";
   const asks = new Set(calls.flatMap(({ p, ask }) => (p.kind === "input" || !ask ? [] : [ask])));
@@ -447,7 +434,7 @@ export function decisionLine(record: ApprovalDecisionRecord, decided: string): s
 }
 
 export function approvalDecisionMessage(
-  approvals: readonly ShownApproval[],
+  approvals: readonly PendingApproval[],
   record: ApprovalDecisionRecord,
   extra: string[] = [],
   settingsUrl?: string,
@@ -469,9 +456,9 @@ export function approvalDecisionMessage(
   };
 }
 
-export function storedApprovalCalls(stored: StoredApprovalView): PendingApproval[] {
-  const { batch, request: _request, createdAt: _createdAt, ...own } = stored;
-  return batch && batch.length > 1 ? batch : [{ ...own, reason: own.reason ?? NO_REASON }];
+export function storedApprovalCalls(stored: StoredApproval): PendingApproval[] {
+  const { batch, request: _request, createdAt: _createdAt, cardTo: _cardTo, ...own } = stored;
+  return batch && batch.length > 1 ? batch : [own];
 }
 
 export type RecoveredApprovalContext = Omit<PendingApproval, "requestId"> & {
@@ -480,38 +467,27 @@ export type RecoveredApprovalContext = Omit<PendingApproval, "requestId"> & {
   replyThreadTs?: string;
   threadOnly: boolean;
   approvalChannel: string;
-  turn: Record<string, unknown>;
+  turn: Omit<CoreTurnBody, "approval">;
 };
 
 export function recoveredApprovalContext(
-  stored: Omit<StoredApprovalView, "requestId"> & { requestId?: string },
+  stored: StoredApproval,
   click: { channel: string; threadTs?: string },
 ): RecoveredApprovalContext | null {
-  const { requestId: _requestId, batch: _batch, createdAt: _createdAt, request, ...approval } = stored;
-  const req = request as
-    | (Record<string, unknown> & {
-        actor?: { externalId?: unknown };
-        conversation?: { kind?: unknown };
-        deliveryTarget?: unknown;
-        surface?: string;
-      })
-    | undefined;
-  if (!req || typeof req.actor?.externalId !== "string" || typeof req.text !== "string") return null;
-  const kind = req.conversation?.kind;
-  if (kind !== "dm" && kind !== "channel" && kind !== "group") return null;
-  const { clientSurface: _client, ...turn } = replayableTurn(req);
+  const { requestId: _requestId, batch: _batch, createdAt: _createdAt, cardTo: _cardTo, request, ...approval } = stored;
+  if (!request) return null;
+  const { clientSurface: _client, ...turn } = request;
   const origin =
-    typeof req.deliveryTarget === "string" && req.deliveryTarget && turnSurface(req) === "slack"
-      ? parseDeliveryTarget(req.deliveryTarget)
+    request.deliveryTarget && turnSurface(request) === "slack"
+      ? parseDeliveryTarget(request.deliveryTarget)
       : { channel: click.channel, ...(click.threadTs ? { threadTs: click.threadTs } : {}) };
   return {
-    requesterId: approvalDeliveryRecipient(req as ApprovalRequester) ?? req.actor.externalId,
+    requesterId: approvalDeliveryRecipient(request) ?? request.actor.externalId,
     channel: origin.channel,
     ...(origin.threadTs ? { replyThreadTs: origin.threadTs } : {}),
-    threadOnly: kind === "channel",
+    threadOnly: request.conversation.kind === "channel",
     approvalChannel: click.channel,
     ...approval,
-    reason: approval.reason ?? NO_REASON,
     turn,
   };
 }

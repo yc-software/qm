@@ -21,8 +21,7 @@ import { buffer } from "node:stream/consumers";
 import type { App } from "./app.ts";
 import type { ErrorLog } from "../admin/error-log.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
-import { approvalFields } from "../surfaces/approval-cards.ts";
-import type { PendingApproval, ScopeId, TurnRequest, TurnResult } from "../types.ts";
+import type { ScopeId, StoredApproval, TurnRequest, TurnResult } from "../types.ts";
 import type { CoreTurnBody } from "../surfaces/turn-flow.ts";
 import type { SurfaceContextRequest, SurfaceContextResult } from "../reach/reach.ts";
 import { scopeActor, scopeId } from "../types.ts";
@@ -53,13 +52,6 @@ import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import type { ClaimedRow } from "../tenants/claim.ts";
 import { channelReceipts } from "../connectors/watch-sources.ts";
 import type { DeliveryLane, SlackDeliveryJobs } from "../slack/delivery-jobs.ts";
-
-export interface StoredApprovalView extends Omit<PendingApproval, "reason"> {
-  batch?: PendingApproval[];
-  createdAt?: number;
-  reason?: string;
-  request?: Record<string, unknown>;
-}
 
 interface DirectoryPush {
   members?: Array<{
@@ -115,7 +107,7 @@ export interface SlackCoreClient {
   waitRun(runId: string, hooks?: RunHooks): Promise<TurnResult | null>;
   ackRunDelivery(runId: string): Promise<void>;
   reportRunEditRef(runId: string, editRef: string): Promise<void>;
-  getApproval(requestId: string): Promise<StoredApprovalView | null>;
+  getApproval(requestId: string): Promise<StoredApproval | null>;
   pushDirectory(body: DirectoryPush, tenant: Tenant): Promise<boolean>;
   registerGroupRoster(
     tenant: Tenant,
@@ -332,19 +324,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       if (!found) throw new Error(`run ${runId} not found`);
     },
 
-    async getApproval(requestId) {
-      const record = await deps.app.getApproval(requestId);
-      if (!record) return null;
-      return {
-        ...(record.batch ? { batch: record.batch } : {}),
-        requestId: record.requestId,
-        ...(record.createdAt !== undefined ? { createdAt: record.createdAt } : {}),
-        ...approvalFields(record),
-        sessionId: record.sessionId,
-        ...(record.summaryDetail !== undefined ? { summaryDetail: record.summaryDetail } : {}),
-        ...(record.request !== undefined ? { request: record.request as unknown as Record<string, unknown> } : {}),
-      };
-    },
+    getApproval: (requestId) => deps.app.getApproval(requestId),
 
     async pushDirectory(body, tenant) {
       if (body.workspaceUrl)

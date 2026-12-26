@@ -5,7 +5,7 @@ import { samePerson } from "../directory/person.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { reportFailureAs } from "../util/errors.ts";
 import { runTrigger, type TriggerDeps } from "./run-trigger.ts";
-import { APPROVAL_SURFACE, replayableTurn } from "../surfaces/approval-cards.ts";
+import { APPROVAL_SURFACE } from "../surfaces/approval-cards.ts";
 import { surfaceClient } from "../../plugins/chassis/src/client-surface.ts";
 
 export type ApprovalContinuation = (
@@ -50,7 +50,7 @@ export type ExpiredApprovalWake = (
 export function createExpiredApprovalWake(deps: Pick<TriggerDeps, "run">): ExpiredApprovalWake {
   return async (requestId, { request, personAuthority }, note, queue) => {
     if (!request || !personAuthority || request.origin?.kind === "automation") return false;
-    const { attachments: _attachments, clientSurface, ...turn } = replayableTurn(request);
+    const { attachments: _attachments, clientSurface, ...turn } = request;
     const woken = await deps.run(
       {
         ...turn,
