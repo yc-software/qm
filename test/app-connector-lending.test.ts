@@ -375,7 +375,7 @@ test("while the app borrows connectors, only the publisher can share it", async 
       },
       { notify: false },
     );
-  await h.deployStore.setConnectors(d.id, ["slack.com"]);
+  await h.deployStore.patch(d.id, { connectors: ["slack.com"] });
   await assert.rejects(share(CO_MANAGER), /only the person who published/);
   await share(PUBLISHER);
   await lend([]);

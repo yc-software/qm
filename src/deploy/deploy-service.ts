@@ -33,7 +33,7 @@ import type { DeployProfile, DeployProvider } from "./deploy-provider.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createKeyedQueue } from "../util/async.ts";
-import { errMessage, reportFailure, swallow } from "../util/errors.ts";
+import { reportFailure, swallow } from "../util/errors.ts";
 import { pgTextSafe } from "../util/text.ts";
 import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 import { claimThenBind } from "../tenants/claim.ts";
@@ -315,17 +315,17 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     throw new DeployAccessError("external_sharing_disabled", EXTERNAL_APP_SHARING_OFF);
   }
   const recordAudit = (e: AuditEvent): void => recordAuditInBinding(deps.auditLog, e);
+  const audit = (
+    principalId: string,
+    action: string,
+    resource: string,
+    scopeLabel: ScopeId,
+    extra: Pick<AuditEvent, "detail" | "status"> = {},
+  ): void => recordAudit({ at: Date.now(), principalId, action, resource, scopeLabel, ...extra });
   async function withdrawLoan(d: PublishedApp, actor: string | undefined, detail: string): Promise<void> {
     if (!d.connectors) return;
-    await deps.deployStore.setConnectors(d.id, undefined);
-    recordAudit({
-      at: Date.now(),
-      principalId: actor ?? "unknown",
-      action: "deploy_connectors",
-      resource: appRef(d.id),
-      scopeLabel: d.ownerScopeId,
-      detail,
-    });
+    await deps.deployStore.patch(d.id, { connectors: undefined });
+    audit(actor ?? "unknown", "deploy_connectors", appRef(d.id), d.ownerScopeId, { detail });
   }
   async function withdrawLoanUnlessPublisher(d: PublishedApp, actor: string | undefined): Promise<void> {
     if (!samePerson(actor, d.createdBy))
@@ -360,22 +360,11 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       }
       endpoint = await deps.provider.apply(d, materialized);
     }
-    if (alwaysOn !== undefined) await deps.deployStore.setAlwaysOn(id, alwaysOn);
+    if (alwaysOn !== undefined) await deps.deployStore.patch(id, { alwaysOn });
     if (endpoint.image && endpoint.image !== version.image) {
       await deps.deployStore.setVersionImage(id, version.version, endpoint.image);
     }
     return endpoint;
-  };
-
-  const markVersionRunning = async (
-    id: string,
-    version: number,
-    endpoint: DeployEndpoint,
-    placedCommit?: string,
-  ): Promise<void> => {
-    await deps.deployStore.setEndpoint(id, endpoint);
-    await deps.deployStore.setStatus(id, "running");
-    await deps.deployStore.setAppliedVersion(id, version, placedCommit);
   };
 
   const liveEdits = createLiveEdits({
@@ -385,26 +374,28 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     leaderLease,
     withDeployLock,
     applyVersion: (id, version) => applyVersion(id, version),
-    markVersionRunning,
     withAppEnv,
   });
+
+  const replaceRunning = async (cur: PublishedApp, v: AppVersion): Promise<DeployEndpoint> => {
+    const placed = (await liveEdits.runningVersion(cur)) ?? v;
+    const endpoint = await applyVersion(cur.id, placed);
+    await deps.deployStore.markRunning(cur.id, v.version, endpoint, placed.commit);
+    return endpoint;
+  };
 
   const publishCommit = async (
     before: PublishedApp,
     commit: string,
-    audit: { principalId: string; action: "deploy_git_push" | "deploy_version" },
+    principalId: string,
+    action: "deploy_git_push" | "deploy_version",
   ): Promise<AppVersion | null> => {
     const v = await deps.deployStore.addVersionFromCommit(before.id, commit);
     if (!v) return null;
     await deps.deployStore.deleteDraft(before.id);
     const endpoint = await applyVersion(before.id, v);
-    await markVersionRunning(before.id, v.version, endpoint);
-    recordAudit({
-      at: Date.now(),
-      ...audit,
-      resource: `${before.id}@v${v.version}`,
-      scopeLabel: before.ownerScopeId,
-    });
+    await deps.deployStore.markRunning(before.id, v.version, endpoint);
+    audit(principalId, action, `${before.id}@v${v.version}`, before.ownerScopeId);
     return v;
   };
 
@@ -460,7 +451,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     if (!version) return d.endpoint;
     const resolved = await deps.provider.resolveEndpoint(d, version);
     if (resolved) {
-      if (!endpointsEqual(resolved, d.endpoint)) await deps.deployStore.setEndpoint(d.id, resolved);
+      if (!endpointsEqual(resolved, d.endpoint)) await deps.deployStore.patch(d.id, { endpoint: resolved });
       return resolved;
     }
     return withDeployLock(d.id, async () => {
@@ -469,13 +460,10 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       const v = currentVersionOf(cur) ?? version;
       const again = await deps.provider.resolveEndpoint!(cur, v);
       if (again) {
-        if (!endpointsEqual(again, cur.endpoint)) await deps.deployStore.setEndpoint(cur.id, again);
+        if (!endpointsEqual(again, cur.endpoint)) await deps.deployStore.patch(cur.id, { endpoint: again });
         return again;
       }
-      const placed = (await liveEdits.runningVersion(cur)) ?? v;
-      const fresh = await applyVersion(cur.id, placed);
-      await markVersionRunning(cur.id, v.version, fresh, placed.commit);
-      return fresh;
+      return replaceRunning(cur, v);
     });
   };
 
@@ -485,9 +473,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       if (!cur || cur.status !== "running" || !(await deps.provider.rotationDue?.(cur))) return;
       const v = currentVersionOf(cur);
       if (!v) return;
-      const placed = (await liveEdits.runningVersion(cur)) ?? v;
-      const endpoint = await applyVersion(cur.id, placed);
-      await markVersionRunning(cur.id, v.version, endpoint, placed.commit);
+      await replaceRunning(cur, v);
       await deps.provider.park?.(cur).catch((e) => swallow("deploy: park rotated app", e));
     });
 
@@ -586,14 +572,8 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       ...(env ? { env } : {}),
     });
     const endpoint = await applyVersion(id, v, input.alwaysOn);
-    await markVersionRunning(id, v.version, endpoint);
-    recordAudit({
-      at: Date.now(),
-      principalId: before.createdBy,
-      action: "deploy_version",
-      resource: `${id}@v${v.version}`,
-      scopeLabel: before.ownerScopeId,
-    });
+    await deps.deployStore.markRunning(id, v.version, endpoint);
+    audit(before.createdBy, "deploy_version", `${id}@v${v.version}`, before.ownerScopeId);
     return (await deps.deployStore.get(id))!;
   }
 
@@ -610,14 +590,8 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     await deps.deployStore.deleteDraft(id);
     await deps.deployStore.setCurrentVersion(id, version);
     const endpoint = await applyVersion(id, target, alwaysOn);
-    await markVersionRunning(id, version, endpoint);
-    recordAudit({
-      at: Date.now(),
-      principalId: d.createdBy,
-      action: "deploy_rollback",
-      resource: `${id}@v${version}`,
-      scopeLabel: d.ownerScopeId,
-    });
+    await deps.deployStore.markRunning(id, version, endpoint);
+    audit(d.createdBy, "deploy_rollback", `${id}@v${version}`, d.ownerScopeId);
   }
 
   async function renameLocked(d: PublishedApp, name: string, actor = d.createdBy) {
@@ -625,26 +599,14 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     const clash = await deps.deployStore.getByName(name);
     if (clash && clash.id !== d.id) throw new Error(`app name taken: ${name}`);
     await deps.deployStore.setName(d.id, name);
-    recordAudit({
-      at: Date.now(),
-      principalId: actor,
-      action: "deploy_rename",
-      resource: d.id,
-      scopeLabel: d.ownerScopeId,
-    });
+    audit(actor, "deploy_rename", d.id, d.ownerScopeId);
     return (await deps.deployStore.get(d.id))!;
   }
 
   async function alwaysOnLocked(d: PublishedApp, alwaysOn: boolean) {
     if (d.status === "running" && Boolean(d.alwaysOn) !== alwaysOn) await deps.provider.setAlwaysOn?.(d, alwaysOn);
-    await deps.deployStore.setAlwaysOn(d.id, alwaysOn);
-    recordAudit({
-      at: Date.now(),
-      principalId: d.createdBy,
-      action: "deploy_always_on",
-      resource: d.id,
-      scopeLabel: d.ownerScopeId,
-    });
+    await deps.deployStore.patch(d.id, { alwaysOn });
+    audit(d.createdBy, "deploy_always_on", d.id, d.ownerScopeId);
     return (await deps.deployStore.get(d.id))!;
   }
 
@@ -656,25 +618,13 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     if (embedAncestors !== undefined) {
       const ancestors = parseEmbedAncestors(embedAncestors);
       if (!ancestors) throw new Error(`embedAncestors must be an ${EMBED_ANCESTORS_HINT}`);
-      await deps.deployStore.setEmbedAncestors(d.id, ancestors);
-      recordAudit({
-        at: Date.now(),
-        principalId: d.createdBy,
-        action: "deploy_embed_ancestors",
-        resource: d.id,
-        scopeLabel: d.ownerScopeId,
-      });
+      await deps.deployStore.patch(d.id, { embedAncestors: ancestors });
+      audit(d.createdBy, "deploy_embed_ancestors", d.id, d.ownerScopeId);
     }
     if (thumbnail !== undefined) {
       validateThumbnail(thumbnail);
       await deps.deployStore.setThumbnail(d.id, thumbnail, Date.now());
-      recordAudit({
-        at: Date.now(),
-        principalId: actor,
-        action: "deploy_thumbnail",
-        resource: d.id,
-        scopeLabel: d.ownerScopeId,
-      });
+      audit(actor, "deploy_thumbnail", d.id, d.ownerScopeId);
     }
     return (await deps.deployStore.get(d.id))!;
   }
@@ -722,14 +672,8 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           ...(embedAncestors ? { embedAncestors } : {}),
         });
       const endpoint = await applyVersion(d.id, d.versions[0]!);
-      await markVersionRunning(d.id, d.versions[0]!.version, endpoint);
-      recordAudit({
-        at: Date.now(),
-        principalId: input.createdBy,
-        action: "deploy",
-        resource: d.id,
-        scopeLabel: input.ownerScopeId,
-      });
+      await deps.deployStore.markRunning(d.id, d.versions[0]!.version, endpoint);
+      audit(input.createdBy, "deploy", d.id, input.ownerScopeId);
       return (await deps.deployStore.get(d.id))!;
     });
   }
@@ -743,7 +687,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
 
     getApp,
     seededApp: (createdBy, seed) => deps.deployStore.findSeeded(createdBy, seed),
-    setAppSeedHash: (id, seedHash) => deps.deployStore.setSeedHash(id, seedHash),
+    setAppSeedHash: (id, seedHash) => deps.deployStore.patch(id, { seedHash }),
 
     listApps() {
       return deps.deployStore.list();
@@ -757,8 +701,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         const d = await deps.deployStore.get(id);
         if (!d) return;
         await deps.provider.destroy(d);
-        await deps.deployStore.setStatus(id, "archived");
-        await deps.deployStore.setEndpoint(id, null);
+        await deps.deployStore.patch(id, { status: "archived", endpoint: null });
       });
     },
 
@@ -771,28 +714,17 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         const version = currentVersionOf(d);
         if (!version) throw new Error(`no such version ${d.currentVersion}`);
         try {
-          const placed = (await liveEdits.runningVersion(d)) ?? version;
-          const endpoint = await applyVersion(id, placed);
-          await markVersionRunning(id, version.version, endpoint, placed.commit);
+          await replaceRunning(d, version);
         } catch (error) {
           await deps.provider
             .destroy(d)
             .catch((cleanupError) => swallow("deploy restore runtime cleanup", cleanupError));
           await deps.deployStore
-            .setStatus(id, "archived")
+            .patch(id, { status: "archived", endpoint: null })
             .catch((cleanupError) => swallow("deploy restore status cleanup", cleanupError));
-          await deps.deployStore
-            .setEndpoint(id, null)
-            .catch((cleanupError) => swallow("deploy restore endpoint cleanup", cleanupError));
           throw error;
         }
-        recordAudit({
-          at: Date.now(),
-          principalId: actorId ?? d.createdBy,
-          action: "deploy_restore",
-          resource: `${id}@v${version.version}`,
-          scopeLabel: d.ownerScopeId,
-        });
+        audit(actorId ?? d.createdBy, "deploy_restore", `${id}@v${version.version}`, d.ownerScopeId);
         return (await deps.deployStore.get(id))!;
       });
     },
@@ -804,29 +736,17 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         if (displayName) validateDisplayName(displayName);
         const d = await deps.deployStore.get(id);
         if (!d) throw new Error(`unknown app: ${id}`);
-        await deps.deployStore.setDisplayName(id, displayName || undefined);
-        recordAudit({
-          at: Date.now(),
-          principalId: d.createdBy,
-          action: "deploy_display_name",
-          resource: id,
-          scopeLabel: d.ownerScopeId,
-        });
+        await deps.deployStore.patch(id, { displayName: displayName || undefined });
+        audit(d.createdBy, "deploy_display_name", id, d.ownerScopeId);
         return (await deps.deployStore.get(id))!;
       });
     },
 
     async setAppIcon(id, icon, actorId) {
-      await deps.deployStore.setIcon(id, icon ?? undefined);
+      await deps.deployStore.patch(id, { icon: icon ?? undefined });
       const d = await deps.deployStore.get(id);
       if (!d) throw new Error(`unknown app: ${id}`);
-      recordAudit({
-        at: Date.now(),
-        principalId: actorId ?? d.createdBy,
-        action: "deploy_icon",
-        resource: id,
-        scopeLabel: d.ownerScopeId,
-      });
+      audit(actorId ?? d.createdBy, "deploy_icon", id, d.ownerScopeId);
       return d;
     },
 
@@ -855,13 +775,8 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           );
         const lend = `Lend app ${d.name ?? d.id} your connected apps: ${hosts.join(", ")}`;
         if (hosts.length && !(await actor.signOff(lend))) return d;
-        await deps.deployStore.setConnectors(d.id, hosts.length ? hosts : undefined);
-        recordAudit({
-          at: Date.now(),
-          principalId: actor.createdBy,
-          action: "deploy_connectors",
-          resource: appRef(d.id),
-          scopeLabel: d.ownerScopeId,
+        await deps.deployStore.patch(d.id, { connectors: hosts.length ? hosts : undefined });
+        audit(actor.createdBy, "deploy_connectors", appRef(d.id), d.ownerScopeId, {
           detail: hosts.join(",") || "(none)",
         });
         return (await deps.deployStore.get(d.id))!;
@@ -883,14 +798,13 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         const blocker = isPublic ? publicLinkBlocker(d) : null;
         if (blocker) throw blocker;
         if (isPublic && !(await actor.signOff(`Make app ${d.name ?? d.id} public`))) return d;
-        await deps.deployStore.setPublic(d.id, isPublic);
-        recordAudit({
-          at: Date.now(),
-          principalId: actor.createdBy,
-          action: isPublic ? "deploy_public_enable" : "deploy_public_disable",
-          resource: appRef(d.id),
-          scopeLabel: d.ownerScopeId,
-        });
+        await deps.deployStore.patch(d.id, { public: isPublic || undefined });
+        audit(
+          actor.createdBy,
+          isPublic ? "deploy_public_enable" : "deploy_public_disable",
+          appRef(d.id),
+          d.ownerScopeId,
+        );
         return (await deps.deployStore.get(d.id))!;
       });
     },
@@ -906,7 +820,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
             if (rotate) await rotateApp(cur.id);
             if (rotate || (cur.alwaysOn && (await liveEndpoint(cur)))) maintained++;
           } catch (e) {
-            console.error("%s", `[deploy] maintenance failed for ${listed.id}:`, errMessage(e));
+            reportFailure("deploy: maintain app", e, `deployment=${listed.id}`);
           }
         });
         return maintained;
@@ -962,17 +876,10 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           );
           await withdrawLoanUnlessPublisher(before, actor);
           if (await liveEdits.save(before, actor ?? before.createdBy, { commit: pushed })) return result;
-          await publishCommit(before, pushed, { principalId: before.createdBy, action: "deploy_git_push" });
+          await publishCommit(before, pushed, before.createdBy, "deploy_git_push");
         } catch (e) {
           reportFailure("deploy: register pushed version", e, `deployment=${id}`);
-          recordAudit({
-            at: Date.now(),
-            principalId: "system",
-            action: "deploy_git_push_failed",
-            resource: id,
-            scopeLabel: ownerScopeId,
-            status: "error",
-          });
+          audit("system", "deploy_git_push_failed", id, ownerScopeId, { status: "error" });
         }
         return result;
       });
@@ -1016,7 +923,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         const liveEdit = await liveEdits.save(before, actor, change);
         if (liveEdit) return { ...done, liveEdit };
         const commit = await change.next.commit();
-        const published = await publishCommit(before, commit, { principalId: actor, action: "deploy_version" });
+        const published = await publishCommit(before, commit, actor, "deploy_version");
         return { ...done, version: published?.version ?? before.currentVersion };
       });
     },
@@ -1031,8 +938,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
             const cur = await deps.deployStore.get(id);
             if (!cur || cur.status !== "running" || cur.alwaysOn) return;
             await deps.provider.destroy(cur);
-            await deps.deployStore.setStatus(id, "stopped");
-            await deps.deployStore.setEndpoint(id, null);
+            await deps.deployStore.patch(id, { status: "stopped", endpoint: null });
             stopped++;
           });
         });
@@ -1138,13 +1044,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       const tenant = ambientTenant();
       await deps.acl.revoke(tenant, d.ownerScopeId, ref, grantee);
       if (permission === null) {
-        deps.auditLog.record(tenant, {
-          at: Date.now(),
-          principalId: actor.createdBy,
-          action: "deploy_unshare",
-          resource: ref,
-          scopeLabel: grantee,
-        });
+        audit(actor.createdBy, "deploy_unshare", ref, grantee);
       } else {
         await deps.acl.grant(tenant, {
           ownerScopeId: d.ownerScopeId,
@@ -1153,13 +1053,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           permission,
           grantedBy: actor.createdBy,
         });
-        deps.auditLog.record(tenant, {
-          at: Date.now(),
-          principalId: actor.createdBy,
-          action: "deploy_share",
-          resource: ref,
-          scopeLabel: grantee,
-        });
+        audit(actor.createdBy, "deploy_share", ref, grantee);
       }
       if (opts?.notify !== false) await notifyAppShared(deps, d, grantee, permission, actor.createdBy);
       return (await grantsOn(tenant, d)).map((g) => ({ scope: g.granteeScopeId, permission: g.permission }));
@@ -1195,23 +1089,12 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         const clearedPublic = isPublicApp(d) && !isPersonalOwnerScope(toScope);
         await deps.deployStore.setOwnerScope(d.id, toScope);
         if (clearedPublic) {
-          deps.auditLog.record(tenant, {
-            at: Date.now(),
-            principalId: actor.callerId,
-            action: "deploy_public_disable",
-            resource: ref,
-            scopeLabel: toScope,
+          audit(actor.callerId, "deploy_public_disable", ref, toScope, {
             detail: "cleared: the app moved to a non-personal owner",
           });
         }
         for (const g of prior) await deps.acl.revoke(tenant, fromScope, ref, g.granteeScopeId);
-        deps.auditLog.record(tenant, {
-          at: Date.now(),
-          principalId: actor.callerId,
-          action: "deploy_transfer",
-          resource: ref,
-          scopeLabel: toScope,
-        });
+        audit(actor.callerId, "deploy_transfer", ref, toScope);
         return (await deps.deployStore.get(d.id))!;
       });
     },

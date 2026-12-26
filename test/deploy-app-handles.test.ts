@@ -158,7 +158,7 @@ test("a <handle>-<app> host serves the handle's own app, refuses other companies
       await bindBootTenant(async () => TEST_TENANT);
     }
     assert.equal((await get(port, "sales-board.apps.example.com", "/", portalSession({ t: TEST_TENANT }))).status, 200);
-    await deployStore.setPublic(deployed.id, true);
+    await deployStore.patch(deployed.id, { public: true });
     assert.equal((await get(port, host, "/reports", portalSession({ t: randomUUID() }))).status, 200);
   } finally {
     await owner.q(`UPDATE tenants SET settings = settings - 'handle' WHERE id = $1`, [TEST_TENANT]);
