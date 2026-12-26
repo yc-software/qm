@@ -4859,7 +4859,11 @@ test("AWS layer transport uses the HTTPS front door when an HTTP ALB origin is c
     Status: "Deployed",
     Enabled: true,
     CacheBehaviors: { Quantity: 0 },
-    DefaultCacheBehavior: { TargetOriginId: "alb", MaxTTL: 0 },
+    DefaultCacheBehavior: {
+      TargetOriginId: "alb",
+      CachePolicyId: "4135ea2d-6df8-44a3-9df3-4b5a84be39ad",
+      OriginRequestPolicyId: "b689b0a8-53d0-40ab-baf2-68738e2966ac",
+    },
     Origins: {
       Items: [
         {
@@ -4891,14 +4895,14 @@ test("AWS layer transport uses the HTTPS front door when an HTTP ALB origin is c
       publicUrl: "https://test.cloudfront.net",
       env: { ...config.env, core: { ...config.env.core, AWS_PUBLIC_ORIGIN_URL: "http://acme-qm.elb.example" } },
     };
+    const send = (method: "GET" | "PUT", body = "") =>
+      awsDeploymentLayerTransport({ config: configured, configDir: dir, method, body });
     for (const method of ["GET", "PUT"] as const) {
-      const body = method === "PUT" ? '{"contract":1}' : "";
-      assert.equal(
-        (await awsDeploymentLayerTransport({ config: configured, configDir: dir, method, body })).status,
-        200,
-      );
+      assert.equal((await send(method, method === "PUT" ? '{"contract":1}' : "")).status, 200);
     }
-    assert.equal(calls.length, 2);
+    setDistribution({ ...distribution, DefaultCacheBehavior: { TargetOriginId: "alb", MaxTTL: 0 } });
+    assert.equal((await send("GET")).status, 200);
+    assert.equal(calls.length, 3);
     for (const { url, init } of calls) {
       assert.equal(url, "https://test.cloudfront.net/v1/deployment-layer");
       assert.equal(init.redirect, "error");
@@ -4951,15 +4955,16 @@ test("AWS layer transport uses the HTTPS front door when an HTTP ALB origin is c
       { ...distribution, DomainName: "other.cloudfront.net", Aliases: { Items: ["test.cloudfront.net"] } },
       { ...distribution, DefaultCacheBehavior: { TargetOriginId: "alb", MaxTTL: 60 } },
       { ...distribution, DefaultCacheBehavior: { TargetOriginId: "alb", MaxTTL: 0, CachePolicyId: "managed" } },
+      { ...distribution, DefaultCacheBehavior: { TargetOriginId: "alb", CachePolicyId: "managed" } },
       { ...distribution, CacheBehaviors: { Quantity: 1 } },
-      { ...distribution, DefaultCacheBehavior: { TargetOriginId: "other", MaxTTL: 0 } },
+      { ...distribution, DefaultCacheBehavior: { ...distribution.DefaultCacheBehavior, TargetOriginId: "other" } },
       {
         ...distribution,
-        DefaultCacheBehavior: { TargetOriginId: "alb", MaxTTL: 0, FunctionAssociations: { Quantity: 1 } },
+        DefaultCacheBehavior: { ...distribution.DefaultCacheBehavior, FunctionAssociations: { Quantity: 1 } },
       },
       {
         ...distribution,
-        DefaultCacheBehavior: { TargetOriginId: "alb", MaxTTL: 0, LambdaFunctionAssociations: { Quantity: 1 } },
+        DefaultCacheBehavior: { ...distribution.DefaultCacheBehavior, LambdaFunctionAssociations: { Quantity: 1 } },
       },
       ...[
         { DomainName: "other-stack.elb.example" },
@@ -4973,7 +4978,7 @@ test("AWS layer transport uses the HTTPS front door when an HTTP ALB origin is c
         /routing directly to the selected ALB/,
       );
     }
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 3);
   } finally {
     t.mock.restoreAll();
     fake.restore();
