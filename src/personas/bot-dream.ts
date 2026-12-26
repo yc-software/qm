@@ -1,4 +1,4 @@
-import { replacePageLinks, type MemoryPage } from "../memory/pages.ts";
+import { pageLinks, replacePageLinks, type MemoryPage } from "../memory/pages.ts";
 import type { PageWriter } from "../memory/page-store.ts";
 import type { ScopeId } from "../types.ts";
 import { botSessions, exchangeWindow, type Exchange } from "./bot-exchanges.ts";
@@ -143,10 +143,8 @@ async function relink(
   for (const page of pages) {
     if (page.links.every((slug) => live.has(slug))) continue;
     const body = repairLinks(page.body, live, mergedInto);
-    if (body === page.body) {
-      bump(counts, "linksUnrepaired");
-      continue;
-    }
+    if (!pageLinks(body).every((slug) => live.has(slug))) bump(counts, "linksUnrepaired");
+    if (body === page.body) continue;
     try {
       await deps.pages.write(scope, page.slug, { ...page, body }, { ...by, ifVersion: page.version });
       bump(counts, "linksRepaired");
