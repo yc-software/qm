@@ -25,7 +25,8 @@ import { testTenant as tenant } from "./support/test-tenant.ts";
 import { approvedRequest, signOffs } from "./support/signed-off-action.ts";
 import { liveRun } from "./support/live-run.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
-import { createSecretClientResolver, sealOAuthState } from "../src/connectors/oauth.ts";
+import { createSecretClientResolver } from "../src/connectors/oauth.ts";
+import { createOAuthFlowStore } from "../src/connectors/oauth-flow-store.ts";
 import { createEnvSecretSource } from "../src/credentials/secret-source.ts";
 import { testCore } from "./support/build-app.ts";
 import { createPrincipalLinkService } from "../src/identity/principal-links.ts";
@@ -1355,8 +1356,6 @@ test("native Slack OAuth links a Slack identity with a different email, and repo
     ["slack-down", "connected&slackLink=link_unavailable"],
   ] as const) {
     const f = await nativeSlackFixture(false);
-    f.deps.signingSecret = "native-slack-test";
-    f.deps.replayDedupe = { claim: async () => true } as unknown as ServerDeps["replayDedupe"];
     f.deps.oauthFetch = async () =>
       ({
         ok: true,
@@ -1369,15 +1368,13 @@ test("native Slack OAuth links a Slack identity with a different email, and repo
       { principalId: "work@example.test", slackId: "U123", displayName: "Alice", type: "internal" },
     ]);
     if (scenario === "existing-key") await f.own("work@example.test");
-    const state = await sealOAuthState(
-      {
-        provider: "slack",
-        principalId: "alice",
-        redirectUri: "https://qm.example/cb",
-        returnTo: "/settings/connections",
-      },
-      { secret: "native-slack-test" },
-    );
+    f.deps.oauthFlows = createOAuthFlowStore(testMap());
+    const state = await f.deps.oauthFlows.start({
+      provider: "slack",
+      principalId: "alice",
+      redirectUri: "https://qm.example/cb",
+      returnTo: "/settings/connections",
+    });
     if (scenario === "slack-down") f.nativeReplies.push(new Error("slack unavailable"));
     f.nativeReplies.push({
       ...f.nativeIdentity,
@@ -1395,7 +1392,6 @@ test("native Slack OAuth links a Slack identity with a different email, and repo
       await callback.handle({
         ...({
           deps: f.deps,
-          signingKeys: ["native-slack-test"],
           tenant,
           res,
           params: { provider: "slack" },
