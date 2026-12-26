@@ -49,6 +49,17 @@ const ID_RE = /^[0-9a-f-]{36}$/;
 const b64 = (s: string): string => Buffer.from(s, "utf8").toString("base64");
 const fromB64 = (s: string): string => Buffer.from(s, "base64").toString("utf8");
 
+function incompleteUtf8TailBytes(buf: Buffer): number {
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  const maxCheck = Math.min(buf.length, 3);
+  for (let back = 1; back <= maxCheck; back++) {
+    const out = decoder.decode(buf.subarray(buf.length - back), { stream: true });
+    decoder.decode();
+    if (out === "") return back;
+  }
+  return 0;
+}
+
 function assertId(processId: string): void {
   if (!ID_RE.test(processId)) throw new Error(`invalid process id: ${processId}`);
 }
@@ -149,6 +160,7 @@ export function createExecProcessSessions(io: ExecProcessIo): ExecProcessSession
         `n=$((end-cur)); if [ "$n" -lt 0 ]; then n=0; fi`,
         `echo "CURSOR=$end"`,
         `echo "STATUS=$st"`,
+        `if [ "$end" -lt "$sz" ]; then echo "MORE=1"; fi`,
         `echo "DATA="`,
         `if [ "$n" -gt 0 ]; then tail -c +$((cur+1)) "$P/out" | head -c "$n" | base64 | tr -d '\\n'; fi`,
         `echo ""`,
@@ -167,10 +179,15 @@ export function createExecProcessSessions(io: ExecProcessIo): ExecProcessSession
       }
       const nl = out.indexOf("\n", dataIdx);
       const dataLine = nl >= 0 ? out.slice(nl + 1).trim() : "";
+      const status = parseStatus(st[1]!);
+      const more = hasMarker(out.slice(0, dataIdx), "MORE=1");
+      const raw = dataLine ? Buffer.from(dataLine, "base64") : Buffer.alloc(0);
+      const trim = status.state === "running" || more ? incompleteUtf8TailBytes(raw) : 0;
+      const drop = trim > 0 && (trim < raw.length || raw.length < maxBytes) ? trim : 0;
       return {
-        chunks: dataLine ? fromB64(dataLine) : "",
-        cursor: Number.parseInt(cur[1]!, 10),
-        status: parseStatus(st[1]!),
+        chunks: (drop > 0 ? raw.subarray(0, raw.length - drop) : raw).toString("utf8"),
+        cursor: Number.parseInt(cur[1]!, 10) - drop,
+        status,
       };
     },
 
