@@ -8,6 +8,7 @@ import { errMessage, reportFailure, swallow, swallowAs } from "../../util/errors
 import { isObj } from "../../util/objects.ts";
 import { withAbort } from "../../util/async.ts";
 import type { ApprovalGrantContext, ApprovalGrantUnit } from "../../types.ts";
+import { toolReplayText } from "../replay.ts";
 import type { ToolContextRef } from "../agent-tools.ts";
 import { blockedForApprovalText, type ToolKit } from "./kit.ts";
 
@@ -80,15 +81,23 @@ export function withSteering(tool: ToolDefinition, ref: Pick<ToolContextRef, "st
   return {
     ...tool,
     async execute(...args: Parameters<ToolDefinition["execute"]>) {
-      ref.steering?.start();
+      const steering = ref.steering;
+      steering?.start();
       const result = await inner(...args);
-      const note = await ref.steering?.take();
+      if (!steering || steering !== ref.steering) return result;
+      const note = await steering.take(toolReplayText(result) === undefined ? "tool" : "transient");
       if (!note) return result;
       const details = (result.details ?? {}) as { guides?: unknown };
       return {
         ...result,
         content: note.text ? [...(result.content ?? []), { type: "text", text: note.text }] : result.content,
-        details: { ...details, guides: [...(Array.isArray(details.guides) ? details.guides : []), ...note.guides] },
+        details: {
+          ...details,
+          ...(note.guides.length
+            ? { guides: [...(Array.isArray(details.guides) ? details.guides : []), ...note.guides] }
+            : {}),
+          ...(note.memoryPages ? { memoryPages: note.memoryPages } : {}),
+        },
       };
     },
   } as ToolDefinition;

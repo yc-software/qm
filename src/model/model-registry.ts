@@ -7,6 +7,7 @@ export interface ModelEntry {
   buttonLabel?: string;
   base: boolean;
   auxiliary?: boolean;
+  stableFamily?: "sonnet";
   request?: { model: string; service_tier: "ultrafast" };
   clone?: {
     template: string;
@@ -105,6 +106,7 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
   {
     id: "claude-sonnet-5-5",
     name: "Claude Sonnet 5.5",
+    stableFamily: "sonnet",
     fastMode: false,
     base: true,
     clone: {
@@ -119,7 +121,7 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
       maxTokens: 128_000,
     },
   },
-  { id: "claude-sonnet-5", name: "Claude Sonnet 5", fastMode: false, base: true },
+  { id: "claude-sonnet-5", name: "Claude Sonnet 5", stableFamily: "sonnet", fastMode: false, base: true },
   {
     id: "claude-haiku-5-5",
     name: "Claude Haiku 5.5",

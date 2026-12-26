@@ -17,6 +17,7 @@ import {
 } from "./lib.ts";
 import { applyAndLogReactions, cleanAgentReplyForSlack, updateSlackMessage } from "./messaging.ts";
 import { escapeSlackText } from "./mrkdwn.ts";
+import { REQUEST_BOT_ACCESS } from "./bot-access.ts";
 import type { SlackStatusCard } from "./session-status.ts";
 
 const noticeBlocks = (text: string): Array<Record<string, unknown>> => [
@@ -34,6 +35,7 @@ export function createSlackTurnTransport(at: {
   reactable(): ReadonlySet<string>;
   chatWebUrl?: string;
   appPersonaId: string | undefined;
+  offerAccess?(id: string): Promise<string | undefined>;
   readSurfaceMessages?: SurfaceMessageReader;
   onEngaged?: (runId: string, channel: string, threadTs?: string) => void;
   onSettled?: () => void;
@@ -49,6 +51,27 @@ export function createSlackTurnTransport(at: {
       persona: opts.persona,
       appPersonaId: at.appPersonaId,
     };
+    if (opts.refusalKind === "persona_access" && at.kind === "dm" && at.appPersonaId && at.userId) {
+      const text = await at.offerAccess?.(at.appPersonaId);
+      if (text) {
+        const button = {
+          type: "button",
+          action_id: REQUEST_BOT_ACCESS,
+          value: `${at.appPersonaId}:${at.userId}`,
+          text: { type: "plain_text", text: "Request access" },
+          style: "primary",
+        };
+        return (
+          await client.chat.postMessage({
+            ...slackReplyArgs(channel, text, threadTs, baseOpts),
+            blocks: [
+              { type: "section", text: { type: "plain_text", text } },
+              { type: "actions", elements: [button] },
+            ],
+          })
+        ).ts;
+      }
+    }
     const args: PostMessageArgs = opts.notice
       ? { ...slackReplyArgs(channel, msg, threadTs, baseOpts), blocks: noticeBlocks(msg) }
       : slackPersonaReplyArgs(channel, msg, threadTs, {

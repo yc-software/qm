@@ -57,7 +57,11 @@ class FakeSlackClient {
     }),
   };
   readonly conversations = {
-    info: async ({ channel }: { channel: string }) => ({ channel: this.channelsById.get(channel) }),
+    info: async ({ channel }: { channel: string }) => {
+      this.channelInfoCalls.set(channel, (this.channelInfoCalls.get(channel) ?? 0) + 1);
+      if (this.channelInfoFailures.has(channel)) throw new Error("missing channels:read");
+      return { channel: this.channelsById.get(channel) };
+    },
     replies: async ({ channel, ts }: { channel: string; ts: string }) => ({
       messages: (this.messagesByChannel.get(channel) ?? []).filter((m) => m.ts === ts || m.thread_ts === ts),
       has_more: false,
@@ -74,6 +78,8 @@ class FakeSlackClient {
       return { ok: true };
     },
   };
+  readonly channelInfoCalls = new Map<string, number>();
+  readonly channelInfoFailures = new Set<string>();
   readonly topics: { channel: string; topic: string }[] = [];
   readonly pinnedByChannel = new Map<string, { ts: string; user: string; text: string }[]>();
   readonly pins = {
@@ -236,9 +242,10 @@ mock.module("@slack/web-api", {
   },
 });
 
-const { slackPluginConfigFromEnv, startSlackPlugin } = await import("../src/slack/index.ts");
+const { slackPluginConfigFromEnv, startSlackPlugin, personaChannelMember } = await import("../src/slack/index.ts");
 
 class FakeCore implements SlackCoreClient {
+  async personaAccess(): Promise<undefined> {}
   async decideAppAccess(): Promise<string> {
     throw new Error("not used");
   }
@@ -246,6 +253,14 @@ class FakeCore implements SlackCoreClient {
   invitedExternal = () => false;
   readonly turns: any[] = [];
   readonly ingests: any[][] = [];
+  memoryEnabled = false;
+  async botMemoryEnabled() {
+    return this.memoryEnabled;
+  }
+  readonly shares: string[][] = [];
+  async shareChannel(_tenant: unknown, ...args: string[]) {
+    this.shares.push(args);
+  }
   readonly remembered: any[][] = [];
   readonly directories: any[] = [];
   readonly ackPicks: Array<{ text: string; candidates: readonly string[] }> = [];
@@ -719,15 +734,67 @@ test("a DM reply wearing a persona posts under its name and icon", async () => {
   }
 });
 
+test("roster checks reuse each channel listing within an account but never trust another app's membership", async () => {
+  const a = await fixture({ personaApp: "p1", coreSingleton: false, extraChannels: 8 });
+  const b = await fixture({ personaApp: "p2", coreSingleton: false });
+  try {
+    const check = (id: string, channels: string[]) =>
+      withTenant(TENANT, () => personaChannelMember(id, channels, "U2"));
+    b.client.channelsById.set("C1", { ...b.client.channelsById.get("C1"), is_member: false });
+    assert.equal(await check("p1", ["C1"]), true);
+    assert.equal(await check("p2", ["C1"]), false);
+    assert.equal(a.client.membershipListings.get("C1"), 1);
+    assert.deepEqual([a.client.channelInfoCalls.get("C1"), b.client.channelInfoCalls.get("C1")], [1, 1]);
+    const channels = ["C1", ...Array.from({ length: 8 }, (_, i) => `CE${i}`)];
+    assert.deepEqual(await Promise.all([check("p1", channels), check("p1", channels)]), [true, true]);
+    assert.deepEqual(
+      channels.map((c) => [a.client.membershipListings.get(c), a.client.channelInfoCalls.get(c)]),
+      channels.map((c) => [1, c === "C1" ? 2 : 1]),
+    );
+    assert.equal(b.client.membershipListings.has("C1"), false);
+  } finally {
+    await b.stop();
+    await a.stop();
+  }
+});
+
 test("a persona's own Slack app replies as itself and joins channels without the workspace welcome", async () => {
-  const f = await fixture({ personaApp: "p1", webUiPublicUrl: "https://claw.example.dev" });
+  const f = await fixture({ personaApp: "p1", coreSingleton: false, webUiPublicUrl: "https://claw.example.dev" });
   try {
     f.core.result = { status: "ok", reply: "on it", persona: { id: "p1", name: "Ada", icon: ADA_ICON } };
     await f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "hi", ts: "100.1" });
     const [reply] = f.client.posts;
     assert.deepEqual([reply?.username, reply?.icon_emoji, reply?.blocks], [undefined, undefined, undefined]);
     f.core.headerPinScopes.add("channel:C1");
-    await f.app.emitEvent("member_joined_channel", { user: "UBOT", channel: "C1", event_ts: "400.1" }, "Ev-ada-join");
+    await f.app.emitEvent("member_joined_channel", { user: "UBOT", channel: "C1", inviter: "U1", event_ts: "400.0" });
+    assert.deepEqual(f.core.shares, []);
+    f.core.memoryEnabled = true;
+    for (const [channel, inviter, event_ts] of [
+      ["C1", undefined, "400.1"],
+      ["CX", "U1", "400.2"],
+      ["C1", "UX", "400.3"],
+      ["C1", "U1", "400.4"],
+    ])
+      await f.app.emitEvent("member_joined_channel", { user: "UBOT", channel, inviter, event_ts });
+    assert.deepEqual(f.core.shares, [
+      ["U1", "p1", "CX"],
+      ["U1", "p1", "C1"],
+    ]);
+    const member = () => withTenant(TENANT, () => personaChannelMember("p1", ["C1"], "U2"));
+    assert.equal(await member(), true);
+    f.client.channelInfoFailures.add("C1");
+    await f.app.emitEvent("channel_rename", { channel: "C1", event_ts: "400.5" });
+    assert.equal(await member(), false);
+    f.client.channelInfoFailures.delete("C1");
+    assert.equal(await member(), true);
+    f.client.channelsById.set("C1", { ...f.client.channelsById.get("C1"), is_member: false });
+    assert.equal(await member(), false);
+    f.client.channelsById.set("C1", { ...f.client.channelsById.get("C1"), is_member: true });
+    await f.app.emitEvent("member_joined_channel", { user: "UBOT", channel: "C1", event_ts: "400.7" });
+    assert.equal(await member(), true);
+    f.client.membersByChannel.set("C1", ["U1", "UBOT"]);
+    await f.app.emitEvent("member_left_channel", { user: "U2", channel: "C1", event_ts: "401.1" }, "Ev-ada-left");
+    assert.equal(await member(), false);
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(f.client.posts.length, 1);
     assert.equal(f.client.pinnedByChannel.get("C1"), undefined);

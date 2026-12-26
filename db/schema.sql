@@ -440,6 +440,13 @@ CREATE FUNCTION public.claim_do_managed_agents_sandbox_bodies_tenants() RETURNS 
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'do_managed_agents_sandbox_bodies'::text FROM do_managed_agents_sandbox_bodies WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
+CREATE FUNCTION public.claim_due_bot_memory_jobs(now bigint, pass text) RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, scope_id FROM bot_memory_jobs
+           WHERE (CASE pass WHEN 'extract' THEN extract_due_at WHEN 'dream' THEN dream_due_at END) <= now
+             AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
 CREATE FUNCTION public.claim_e2b_deploy_bodies() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -2122,6 +2129,15 @@ BEGIN
 END;
 $$;
 
+CREATE FUNCTION public.revoke_replaced_persona_share() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    DELETE FROM public.persona_roster_shares WHERE tenant_id = OLD.tenant_id AND assignment_session_id = OLD.id;
+    RETURN NEW;
+END
+$$;
+
 CREATE FUNCTION public.session_bot_work(spawn_meta text) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE
     AS $$
@@ -2382,6 +2398,26 @@ CREATE TABLE public.blobs (
     CONSTRAINT blobs_sha256_check CHECK ((length(sha256) = 32)),
     CONSTRAINT blobs_size_check CHECK ((size >= 0)),
     CONSTRAINT blobs_storage_key_check CHECK ((storage_key <> ''::text))
+);
+
+CREATE TABLE public.bot_memory_cursors (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    scope_id text NOT NULL,
+    session_id text NOT NULL,
+    reviewed_seq bigint NOT NULL,
+    noted_seq bigint NOT NULL,
+    noted_at bigint NOT NULL
+);
+
+CREATE TABLE public.bot_memory_jobs (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    scope_id text NOT NULL,
+    extract_due_at bigint,
+    dream_due_at bigint NOT NULL,
+    dreamed_at bigint,
+    last_extract jsonb,
+    last_dream jsonb,
+    CONSTRAINT bot_memory_jobs_scope_id_check CHECK (starts_with(scope_id, 'persona:'::text))
 );
 
 CREATE TABLE public.branding_configs (
@@ -3121,6 +3157,17 @@ CREATE TABLE public.meetings (
     shared_at bigint
 );
 
+CREATE TABLE public.memory_edits (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    scope_id text NOT NULL,
+    id text NOT NULL,
+    text text NOT NULL,
+    author_id text NOT NULL,
+    created_at bigint NOT NULL,
+    removed_at bigint,
+    removed_by text
+);
+
 CREATE TABLE public.memory_facts (
     id bigint NOT NULL,
     scope_id text NOT NULL,
@@ -3145,6 +3192,41 @@ CREATE SEQUENCE public.memory_facts_id_seq
     CACHE 1;
 
 ALTER SEQUENCE public.memory_facts_id_seq OWNED BY public.memory_facts.id;
+
+CREATE TABLE public.memory_page_revisions (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    scope_id text NOT NULL,
+    slug text NOT NULL,
+    version integer NOT NULL,
+    op text NOT NULL,
+    source text NOT NULL,
+    name text NOT NULL,
+    description text NOT NULL,
+    type text NOT NULL,
+    body text NOT NULL,
+    at bigint NOT NULL,
+    by text,
+    session_id text,
+    CONSTRAINT memory_page_revisions_op_check CHECK ((op = ANY (ARRAY['create'::text, 'edit'::text, 'delete'::text]))),
+    CONSTRAINT memory_page_revisions_source_check CHECK ((source = ANY (ARRAY['tool'::text, 'extract'::text, 'dream'::text, 'edit'::text])))
+);
+
+CREATE TABLE public.memory_pages (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    scope_id text NOT NULL,
+    slug text NOT NULL,
+    name text NOT NULL,
+    description text NOT NULL,
+    type text NOT NULL,
+    body text NOT NULL,
+    version integer NOT NULL,
+    created_at bigint NOT NULL,
+    updated_at bigint NOT NULL,
+    updated_by text,
+    deleted_at bigint,
+    CONSTRAINT memory_pages_type_check CHECK ((type = ANY (ARRAY['user'::text, 'feedback'::text, 'project'::text, 'reference'::text]))),
+    CONSTRAINT memory_pages_version_check CHECK ((version > 0))
+);
 
 CREATE TABLE public.memory_registry (
     id text NOT NULL,
@@ -3216,6 +3298,13 @@ CREATE TABLE public.persona_access (
     pinned boolean DEFAULT false NOT NULL,
     CONSTRAINT persona_access_grantee_scope_id_check CHECK ((split_part(grantee_scope_id, ':'::text, 1) = ANY (ARRAY['personal'::text, 'team'::text, 'org'::text, 'channel'::text, 'group'::text, 'persona'::text]))),
     CONSTRAINT persona_access_role_check CHECK ((role = ANY (ARRAY['owner'::text, 'write'::text, 'read'::text])))
+);
+
+CREATE TABLE public.persona_roster_shares (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    persona_id text NOT NULL,
+    channel_id text NOT NULL,
+    assignment_session_id text
 );
 
 CREATE TABLE public.persona_versions (
@@ -3916,6 +4005,12 @@ ALTER TABLE ONLY public.base_model_configs
 ALTER TABLE ONLY public.blobs
     ADD CONSTRAINT blobs_pkey PRIMARY KEY (tenant_id, sha256);
 
+ALTER TABLE ONLY public.bot_memory_cursors
+    ADD CONSTRAINT bot_memory_cursors_pkey PRIMARY KEY (tenant_id, scope_id, session_id);
+
+ALTER TABLE ONLY public.bot_memory_jobs
+    ADD CONSTRAINT bot_memory_jobs_pkey PRIMARY KEY (tenant_id, scope_id);
+
 ALTER TABLE ONLY public.branding_configs
     ADD CONSTRAINT branding_configs_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4150,8 +4245,17 @@ ALTER TABLE ONLY public.meetings
 ALTER TABLE ONLY public.meetings
     ADD CONSTRAINT meetings_session_key UNIQUE (tenant_id, session_id);
 
+ALTER TABLE ONLY public.memory_edits
+    ADD CONSTRAINT memory_edits_pkey PRIMARY KEY (tenant_id, id);
+
 ALTER TABLE ONLY public.memory_facts
     ADD CONSTRAINT memory_facts_pkey PRIMARY KEY (tenant_id, id);
+
+ALTER TABLE ONLY public.memory_page_revisions
+    ADD CONSTRAINT memory_page_revisions_pkey PRIMARY KEY (tenant_id, scope_id, slug, version);
+
+ALTER TABLE ONLY public.memory_pages
+    ADD CONSTRAINT memory_pages_pkey PRIMARY KEY (tenant_id, scope_id, slug);
 
 ALTER TABLE ONLY public.memory_registry
     ADD CONSTRAINT memory_registry_pkey PRIMARY KEY (tenant_id, id);
@@ -4182,6 +4286,9 @@ ALTER TABLE ONLY public.participants
 
 ALTER TABLE ONLY public.persona_access
     ADD CONSTRAINT persona_access_pkey PRIMARY KEY (tenant_id, persona_id, grantee_scope_id);
+
+ALTER TABLE ONLY public.persona_roster_shares
+    ADD CONSTRAINT persona_roster_shares_tenant_id_persona_id_channel_id_assig_key UNIQUE NULLS NOT DISTINCT (tenant_id, persona_id, channel_id, assignment_session_id);
 
 ALTER TABLE ONLY public.persona_versions
     ADD CONSTRAINT persona_versions_pkey PRIMARY KEY (tenant_id, persona_id, version);
@@ -4458,6 +4565,8 @@ CREATE INDEX auth_broker_sessions_email ON public.auth_broker_sessions USING btr
 
 CREATE INDEX auth_broker_sessions_expiry ON public.auth_broker_sessions USING btree (expires_at);
 
+CREATE INDEX bot_memory_cursors_by_session ON public.bot_memory_cursors USING btree (tenant_id, session_id);
+
 CREATE INDEX budget_spend_by_principal_at ON public.budget_spend USING btree (principal_id, at);
 
 CREATE INDEX channel_messages_bots_by_container ON public.channel_messages USING btree (org_id, container, surface, account, COALESCE(bot_id, author_id), ts) WHERE (bot AND (NOT self));
@@ -4650,7 +4759,11 @@ CREATE INDEX loop_outputs_itemid_fold ON public.loop_outputs USING hash (lower((
 
 CREATE INDEX loop_outputs_itemid_unicode ON public.loop_outputs USING btree (id) WHERE ((json ->> 'itemId'::text) ~ '[^\x01-\x7f]'::text);
 
+CREATE INDEX memory_edits_active ON public.memory_edits USING btree (tenant_id, scope_id, created_at) WHERE (removed_at IS NULL);
+
 CREATE INDEX memory_facts_live ON public.memory_facts USING btree (scope_id, id) WHERE (deleted_at IS NULL);
+
+CREATE INDEX memory_page_revisions_by_time ON public.memory_page_revisions USING btree (tenant_id, scope_id, at);
 
 CREATE INDEX monitors_ownerscopeid_fold ON public.monitors USING hash (lower((json ->> 'ownerScopeId'::text)));
 
@@ -4671,6 +4784,8 @@ CREATE INDEX participants_pinned_or_archived_by_principal ON public.participants
 CREATE INDEX persona_access_grantee ON public.persona_access USING btree (grantee_scope_id);
 
 CREATE UNIQUE INDEX persona_access_one_pin ON public.persona_access USING btree (tenant_id, grantee_scope_id) WHERE pinned;
+
+CREATE INDEX persona_roster_shares_by_assignment ON public.persona_roster_shares USING btree (tenant_id, assignment_session_id) WHERE (assignment_session_id IS NOT NULL);
 
 CREATE INDEX pinned_sessions_by_scope_pinned_at ON public.pinned_sessions USING btree (tenant_id, scope_id, pinned_at DESC, session_id DESC);
 
@@ -4830,6 +4945,8 @@ CREATE TRIGGER memory_facts_text_hash BEFORE INSERT OR UPDATE OF text ON public.
 
 CREATE TRIGGER projects_read_only BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON public.projects FOR EACH STATEMENT EXECUTE FUNCTION public.qm_refuse_project_write();
 
+CREATE TRIGGER revoke_replaced_persona_share AFTER UPDATE OF persona_id ON public.sessions FOR EACH ROW WHEN (((old.persona_id IS NOT NULL) AND (old.persona_id IS DISTINCT FROM new.persona_id))) EXECUTE FUNCTION public.revoke_replaced_persona_share();
+
 CREATE TRIGGER session_llm_requests_spend_dirty AFTER INSERT OR DELETE OR UPDATE OF created_at, session_id, model, usage_json ON public.session_llm_requests FOR EACH ROW EXECUTE FUNCTION public.invalidate_request_spend();
 
 CREATE TRIGGER sessions_count AFTER INSERT ON public.sessions REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION public.adjust_session_count();
@@ -4900,6 +5017,15 @@ ALTER TABLE ONLY public.base_model_configs
 
 ALTER TABLE ONLY public.blobs
     ADD CONSTRAINT blobs_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.bot_memory_cursors
+    ADD CONSTRAINT bot_memory_cursors_tenant_id_scope_id_fkey FOREIGN KEY (tenant_id, scope_id) REFERENCES public.bot_memory_jobs(tenant_id, scope_id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.bot_memory_cursors
+    ADD CONSTRAINT bot_memory_cursors_tenant_id_session_id_fkey FOREIGN KEY (tenant_id, session_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.bot_memory_jobs
+    ADD CONSTRAINT bot_memory_jobs_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.branding_configs
     ADD CONSTRAINT branding_configs_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -5135,8 +5261,20 @@ ALTER TABLE ONLY public.meetings
 ALTER TABLE ONLY public.meetings
     ADD CONSTRAINT meetings_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.memory_edits
+    ADD CONSTRAINT memory_edits_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.memory_facts
     ADD CONSTRAINT memory_facts_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.memory_page_revisions
+    ADD CONSTRAINT memory_page_revisions_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.memory_page_revisions
+    ADD CONSTRAINT memory_page_revisions_tenant_id_scope_id_slug_fkey FOREIGN KEY (tenant_id, scope_id, slug) REFERENCES public.memory_pages(tenant_id, scope_id, slug);
+
+ALTER TABLE ONLY public.memory_pages
+    ADD CONSTRAINT memory_pages_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.memory_registry
     ADD CONSTRAINT memory_registry_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -5173,6 +5311,15 @@ ALTER TABLE ONLY public.persona_access
 
 ALTER TABLE ONLY public.persona_access
     ADD CONSTRAINT persona_access_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.persona_roster_shares
+    ADD CONSTRAINT persona_roster_shares_tenant_id_assignment_session_id_fkey FOREIGN KEY (tenant_id, assignment_session_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.persona_roster_shares
+    ADD CONSTRAINT persona_roster_shares_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.persona_roster_shares
+    ADD CONSTRAINT persona_roster_shares_tenant_id_persona_id_fkey FOREIGN KEY (tenant_id, persona_id) REFERENCES public.personas(tenant_id, id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.persona_versions
     ADD CONSTRAINT persona_versions_edited_by_fkey FOREIGN KEY (tenant_id, edited_by) REFERENCES public.users(tenant_id, id);
@@ -5445,6 +5592,10 @@ ALTER TABLE public.base_model_configs ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.blobs ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.bot_memory_cursors ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.bot_memory_jobs ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.branding_configs ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.browse_max_steps_configs ENABLE ROW LEVEL SECURITY;
@@ -5589,7 +5740,13 @@ ALTER TABLE public.mcp_servers ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.meetings ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.memory_edits ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.memory_facts ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.memory_page_revisions ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.memory_pages ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.memory_registry ENABLE ROW LEVEL SECURITY;
 
@@ -5610,6 +5767,8 @@ ALTER TABLE public.org_ambient_flag ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.participants ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.persona_access ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.persona_roster_shares ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.persona_versions ENABLE ROW LEVEL SECURITY;
 
@@ -5759,6 +5918,10 @@ CREATE POLICY tenant_isolation ON public.base_model_configs USING ((tenant_id = 
 
 CREATE POLICY tenant_isolation ON public.blobs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.bot_memory_cursors USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.bot_memory_jobs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.branding_configs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.browse_max_steps_configs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5903,7 +6066,13 @@ CREATE POLICY tenant_isolation ON public.mcp_servers USING ((tenant_id = public.
 
 CREATE POLICY tenant_isolation ON public.meetings USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.memory_edits USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.memory_facts USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.memory_page_revisions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.memory_pages USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.memory_registry USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -5924,6 +6093,8 @@ CREATE POLICY tenant_isolation ON public.org_ambient_flag USING ((tenant_id = pu
 CREATE POLICY tenant_isolation ON public.participants USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.persona_access USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.persona_roster_shares USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.persona_versions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -6159,3 +6330,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0070-w
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0071-participants-mixed-email', '085227f5074c31ac8d1497402d02f0996add9e0f81432015d633bbc3acf5f924');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0072-render-sandbox-namespace-and-e2b-deploy-bodies', '792043aecabc4962c4a3ed82fe3c4c3a41440a94bb50ac04566b2fcfc44fb7d8');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0073-drop-render-app-storage', '893c84f809e4116504a7e88fd7ad4dbd64c961c35e3843ca6f98a90ae4a945af');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0074-bot-memory-pages', '196575b00c8c4b5ef32e90915092c582e93466284ac1b25e2078304098fc4dc3');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0075-persona-roster-shares', 'a85cc6599efcd3903e8cc59419e3ec921857b2c609bd6e3f2384280803ada773');

@@ -79,6 +79,7 @@ export interface Directory {
   classifyUserCached(client: any, userId: string | undefined): Promise<CachedUser & { ok: boolean }>;
   classifyActor(client: any, userId: string): Promise<ActorAssertion>;
   getChannelInfo(client: any, channel: string): Promise<ChannelMeta | undefined>;
+  roomGateChannelInfo(client: any, channel: string): Promise<ChannelMeta | undefined>;
   channelMemberIds(client: any, channel: string): Promise<string[]>;
   internalChannelMembers(client: any, channel: string, opts?: RoomGateOptions): Promise<string[] | null>;
   channelMembership(
@@ -586,7 +587,18 @@ export function createDirectory(deps: {
 
   const roomGateCache = new Map<string, { memberIds: string[] | null; at: number }>();
   const roomGateInFlight = new Map<string, Promise<string[] | null>>();
+  const roomInfoInFlight = new Map<string, Promise<ChannelMeta | undefined>>();
   let roomGateVersion = 0;
+
+  function roomGateChannelInfo(client: any, channel: string): Promise<ChannelMeta | undefined> {
+    const inflight = roomInfoInFlight.get(channel);
+    if (inflight) return inflight;
+    const promise = getChannelInfo(client, channel).finally(() => {
+      if (roomInfoInFlight.get(channel) === promise) roomInfoInFlight.delete(channel);
+    });
+    roomInfoInFlight.set(channel, promise);
+    return promise;
+  }
 
   async function checkInternalChannelMembers(
     client: any,
@@ -641,9 +653,11 @@ export function createDirectory(deps: {
     if (invalidateChannelId) {
       roomGateCache.delete(invalidateChannelId);
       roomGateInFlight.delete(invalidateChannelId);
+      roomInfoInFlight.delete(invalidateChannelId);
     } else {
       roomGateCache.clear();
       roomGateInFlight.clear();
+      roomInfoInFlight.clear();
     }
     directorySyncClient = client;
     if (!invalidateChannelId) fullDirectorySyncRequested = true;
@@ -790,6 +804,7 @@ export function createDirectory(deps: {
     classifyUserCached,
     classifyActor,
     getChannelInfo,
+    roomGateChannelInfo,
     channelMemberIds: fetchChannelMemberIds,
     internalChannelMembers: checkInternalChannelMembers,
     channelMembership,

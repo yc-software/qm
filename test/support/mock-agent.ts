@@ -104,6 +104,8 @@ export const mockHeldTurns = {
   },
 };
 
+export const mockPagePicks: string[] = [];
+
 export function createMockAgent(): Agent {
   const shedSessions = new Set<string>();
   const boomAlwaysSessions = new Set<string>();
@@ -877,6 +879,11 @@ export function createMockAgent(): Agent {
         return Promise.resolve(JSON.stringify(facts.map((text) => ({ text, sensitivity: "ordinary" }))));
       }
       return Promise.resolve(`mock one-shot reply to: ${prompt.slice(0, 200)}`);
+    },
+
+    pickPages(_systemPrompt: string, prompt: string) {
+      mockPagePicks.push(prompt);
+      return Promise.resolve({ modelId: "mock-selector", reply: '{"selected_memories":[]}' });
     },
 
     judge(_systemPrompt: string, prompt: string): Promise<string | undefined> {

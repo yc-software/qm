@@ -1,6 +1,7 @@
 import { approvalMemory } from "../auto-pilot/approval-policy.ts";
 import { messageSource } from "../../plugins/chassis/src/client-surface.ts";
 import { personaPrompt, routedPersonaTurn, threadPersona } from "../personas/persona-service.ts";
+import { botMemoryTurn } from "../personas/bot-memory.ts";
 import { personLabel } from "../identity/person-names.ts";
 import {
   isAgentReply,
@@ -1053,6 +1054,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               scopeId,
             );
       const persona = personaTurn && typeof personaTurn === "object" ? personaTurn : null;
+      const botPages =
+        useMemory && !notebookOnly
+          ? await botMemoryTurn(deps, tenant, actor.id, persona, scopeId, internalAudience)
+          : undefined;
       if (persona && !notebookOnly) {
         resolution.readOnlyScopeIds.push(persona.scope);
         resolution.personaScopeId = persona.scope;
@@ -1346,6 +1351,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         reviewGate,
       );
       turnContextBlocks["Skills"] = skillsIndex(nativeSkills);
+      if (botPages) turnContextBlocks["Bot pages"] = botPages.block(botName);
       const transferId = turnFileId(input.runId, input.attempt);
       const turnSessionKey = hashId([conversation.threadRef], 24);
 
@@ -1514,7 +1520,20 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         input.approval || importsOverheard || ambientTurn || input.cronScript
           ? undefined
           : contextWindow.then((window) => recallFor(filterHistory(forModelContext(window.items))));
+      const botExchange = personSpoke && !ambientTurn && !input.approval && !appEdit ? botPages : undefined;
       void earlyRecall?.catch(() => undefined);
+      const startBotRecall = (history: Promise<Item[]>) =>
+        botExchange && memoryPolicy.recall !== "off" && memberText
+          ? botExchange.recall(
+              botName,
+              history.then((items) => memoryRecallQuery(input.text, filterHistory(items))),
+              history,
+              AbortSignal.any([input.cancel, input.shutdown].filter((signal) => !!signal)),
+            )
+          : undefined;
+      let botRecall = importsOverheard
+        ? undefined
+        : startBotRecall(contextWindow.then((window) => forModelContext(window.items)));
 
       audit({
         action: "turn",
@@ -2196,6 +2215,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           memoryScopeId: notebookScopeId,
           ...(memoryAccess ? { memoryAccess } : {}),
           ...(connectorAccess ? { mcp: deps.mcp, actAsActor, mcpSource } : {}),
+          ...(botPages ? { memoryPages: botPages.notebook(session.id) } : {}),
           ...(input.origin.kind !== "automation" && input.origin.id ? { messageId: input.origin.id } : {}),
           ...(turnMcpTools ? { mcpTools: () => context.mcpTools(personAuthority, listConnectorTools()) } : {}),
           ...(audienceScopeId ? { audienceScopeId } : {}),
@@ -2331,6 +2351,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         }
 
         const rawEntries = (await turnWindow()).items;
+        if (importsOverheard) botRecall = startBotRecall(Promise.resolve(forModelContext(rawEntries)));
         const priorTurns = input.priorTurns;
         let visibleHistory = filterHistory(forModelContext(rawEntries));
         const { recalled, cards } = await (earlyRecall ?? recallFor(visibleHistory));
@@ -2825,6 +2846,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               if (typeof body.workStartedAt !== "number") body.workStartedAt = input.runStartedAt ?? coreReceivedAt;
               if (typeof body.workFinishedAt !== "number") body.workFinishedAt = Date.now();
               if (wornPersona && isAgentReply(entry)) body.personaId = wornPersona.id;
+              if (botRecall && isAgentReply(entry)) body.memoryPageRecall = botRecall.record();
               if (isAgentReply(entry) && !recordedCleanLabels && isObservedClean()) {
                 const observedLabels = screenedLabelsFor(true);
                 if (observedLabels) {
@@ -2867,6 +2889,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               Object.assign(body, swarmEntryProvenance);
               if (!steered) delete body.speakerId;
               if (personSpoke && !syntheticPrompt && !continuation && !steered && !overheard) body.speakerId = actor.id;
+              if (botExchange?.captureScope && body.speakerId && !overheard)
+                body.botMemoryScope = botExchange.captureScope;
               const mentions =
                 session.surface === "web" && typeof body.speakerId === "string"
                   ? mentionedPeople(entry.text ?? "", body.speakerId)
@@ -3056,6 +3080,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ...(ephemeral ? { ephemeral: true } : {}),
             ...(input.botActor ? { botActor: true } : {}),
             ...(notebookOnly ? { memoryNotebookOnly: true } : {}),
+            ...(botRecall ? { pendingMemory: botRecall.take } : {}),
             surfaceName,
             ...(toolSurface ? { surfacePrompt: surfaceToolPrompt(toolSurface, input) } : {}),
             delegateWork,
@@ -3276,6 +3301,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const pausing = outcome.paused;
         if (input.runId && !pausing && reply && reply.trim()) deps.turnStream.markReplyDone(input.runId);
         const turnUserSeq = partial?.userSeq ?? emittedEntries.find(isUserItem)?.seq;
+        if (botExchange && !ephemeral && turnUserSeq !== undefined) await botExchange.noteTurn(session.id, turnUserSeq);
         const captures = !ephemeral && !pausing && !cancelStopped && personConversationTurn && useMemory;
         const onTurnEnd = captures && memoryPolicy.capture !== "off" && memoryStrategy.onTurnEnd?.bind(memoryStrategy);
         if (onTurnEnd)

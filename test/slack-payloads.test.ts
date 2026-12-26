@@ -146,8 +146,9 @@ test("parseReactionEvent shapes a reaction_added payload", () => {
 });
 
 test("parseLifecycleEvent reads channel as a string or an object id", () => {
-  assert.deepEqual(parseLifecycleEvent({ user: "U1", channel: "C1", event_ts: "9.9" }), {
+  assert.deepEqual(parseLifecycleEvent({ user: "U1", inviter: "U2", channel: "C1", event_ts: "9.9" }), {
     user: "U1",
+    inviter: "U2",
     channel: "C1",
     eventTs: "9.9",
   });

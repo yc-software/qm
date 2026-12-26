@@ -38,6 +38,7 @@ import {
   type ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import { CONFIG_DEFAULTS, type Config } from "../config.ts";
+import { completeStructured } from "../model/chat-completion.ts";
 import { currentModelRequestContext } from "../model/request-context.ts";
 import type { ConversationTurn, StopScope } from "../types.ts";
 import type { Item } from "../sessions/items.ts";
@@ -59,7 +60,13 @@ import {
   type ModelGatewayTransportConfig,
   type ModelRequestPurpose,
 } from "../model/provider-endpoints.ts";
-import { createModelRoutes, routeLabel, type ModelRoute, type ModelRoutes } from "../model/model-route.ts";
+import {
+  createModelRoutes,
+  pageSelectorRoute,
+  routeLabel,
+  type ModelRoute,
+  type ModelRoutes,
+} from "../model/model-route.ts";
 import {
   type Agent,
   type CompactInput,
@@ -141,7 +148,7 @@ import {
 } from "./turn-wall-clock.ts";
 
 import { createFloorCapPolicy, createGrindMeter, enforceGoal, goalFloorUnmet, type GovernorVerdict } from "./goal.ts";
-import { steeringCheckpoints } from "../decisions/steer.ts";
+import { steeringCheckpoints } from "./steering.ts";
 
 export interface AgentOptions extends Omit<CoreToolOptions, "sessionTools" | "mcpTools" | "sandboxCapabilityTtlMs"> {
   routes?: ModelRoutes;
@@ -386,6 +393,11 @@ export function createAgent(opts?: AgentOptions): Agent {
     }
 
     const applyDocumentInputs = createTurnDocumentInputs();
+    const shapeContext = session.agent.transformContext;
+    session.agent.transformContext = async (messages, signal) => {
+      await ref.beforeModelCall?.(messages);
+      return shapeContext ? shapeContext(messages, signal) : messages;
+    };
     session.agent.onPayload = async (payload, model) => {
       ref.modelCalls = (ref.modelCalls ?? 0) + 1;
       ref.onModelRequest?.();
@@ -537,6 +549,34 @@ export function createAgent(opts?: AgentOptions): Agent {
         const steps = createStepRecorder(turn, persist);
         activeSteps = steps;
         entry.ref.emit = steps.emit;
+        const steering =
+          turn.steer || turn.pendingMemory
+            ? steeringCheckpoints(turn.steer, () => entry.agentSession.messages, turn.pendingMemory)
+            : undefined;
+        entry.ref.steering = steering;
+        entry.ref.beforeModelCall = turn.pendingMemory
+          ? async (messages) => {
+              const recalled = await steering?.takeMemory();
+              if (!recalled) return;
+              const message = {
+                role: "user" as const,
+                content: [{ type: "text" as const, text: recalled.text }],
+                timestamp: Date.now(),
+              };
+              messages.push(message);
+              entry.agentSession.sessionManager.appendMessage(message);
+              steps.flush();
+              persist(() =>
+                turn.emit({
+                  kind: "Wake",
+                  wakeCause: "system",
+                  body: { text: recalled.text, ...recalled.body },
+                }),
+              );
+              await thinkTail;
+              if (persistError) throw persistError;
+            }
+          : undefined;
         const onMessageEnd = async (message: unknown): Promise<void> => {
           const role = (message as { role?: string }).role;
           if (role === "assistant") steps.assistant(message as AssistantMessage);
@@ -585,9 +625,6 @@ export function createAgent(opts?: AgentOptions): Agent {
         };
         entry.ref.goalRecentWork = () => piGoalWork(entry.agentSession.messages.slice(-80));
         entry.ref.repoGuidesShown = entry.ref.repoCheckpoints = entry.ref.codingSkillShown = undefined;
-        entry.ref.steering = turn.steer
-          ? steeringCheckpoints(turn.steer, () => entry.agentSession.messages)
-          : undefined;
         entry.ref.guideInContext = (id) => entry.agentSession.messages.some((m) => guidesOf(m).includes(id));
         const freshAssistantStopReason = (): string | undefined => {
           const fresh = entry.agentSession.messages.slice(roundStartMessages);
@@ -990,6 +1027,8 @@ export function createAgent(opts?: AgentOptions): Agent {
           await thinkTail;
           await recordCapturedRequests({ entry, turn, callUsage, userEntry, effectiveModel });
           entry.ref.onModelRequest = undefined;
+          entry.ref.beforeModelCall = undefined;
+          entry.ref.steering = undefined;
           toolAbort.abort();
           entry.ref.abortSignal = undefined;
           entry.ref.steered = undefined;
@@ -1161,6 +1200,18 @@ export function createAgent(opts?: AgentOptions): Agent {
         signal,
         thinkingLevel: "low",
       });
+    },
+
+    async structured(systemPrompt, prompt, schema, purpose, signal) {
+      const route = await utilityRoute();
+      return route && completeStructured(route, { system: systemPrompt, prompt, schema }, purpose, signal);
+    },
+
+    async pickPages(systemPrompt, prompt, schema, signal) {
+      const route = await pageSelectorRoute(routes, currentModelRequestContext().personalKeys);
+      if (!route) return undefined;
+      const request = { system: systemPrompt, prompt, schema };
+      return { modelId: route.modelId, reply: await completeStructured(route, request, "memory_recall", signal) };
     },
 
     async screenSecurity({ payload, signal, recordModelCall, recordLlmRequest }) {

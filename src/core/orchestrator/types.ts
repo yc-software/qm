@@ -1,3 +1,4 @@
+import type { BotMemoryJobs } from "../../personas/bot-memory-jobs.ts";
 import type { AutoPilotTurn } from "../../auto-pilot/service.ts";
 import type { PersonaService } from "../../personas/persona-service.ts";
 import type { UiStateStore } from "../../surfaces/ui-state.ts";
@@ -61,6 +62,7 @@ import type { TurnStream } from "../../runs/turn-stream.ts";
 import type { RunActivityStore } from "../../runs/run-activity-store.ts";
 import type { RunStore } from "../../runs/run-store.ts";
 import type { MemoryService } from "../../memory/memory-service.ts";
+import type { PageStores } from "../../memory/page-store.ts";
 import type { McpToolService } from "../../mcp/mcp-tool-service.ts";
 import type { MemoryStrategy } from "../../memory/strategy.ts";
 import type { MemoryPolicy } from "../../memory/policy.ts";
@@ -164,6 +166,8 @@ export interface OrchestratorDeps {
   admin?: AdminService;
   memory: MemoryService;
   mcp: McpToolService;
+  memoryPages?: PageStores;
+  botMemoryJobs?: Pick<BotMemoryJobs, "noteTurn">;
   memoryPolicy?: MemoryPolicy;
   memoryStrategy?: MemoryStrategy;
   skills?: SkillStore;
@@ -201,7 +205,7 @@ export interface OrchestratorDeps {
   serviceCreds?: ServiceCredentialStore;
   deliveries: DeliveryStore;
   directory: DirectoryStore;
-  personas?: Pick<PersonaService, "forTurn" | "startOnDefaultModel" | "adopt" | "summaries">;
+  personas?: Pick<PersonaService, "forTurn" | "startOnDefaultModel" | "adopt" | "summaries" | "role">;
   isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;
   currentScopeMembers?: import("../../resolution/scope-membership.ts").CurrentScopeMembers;
   managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members" | "membership" | "roster" | "withVersion">;

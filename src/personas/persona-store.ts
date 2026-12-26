@@ -84,12 +84,13 @@ export interface PersonaStore {
   remove(tenant: Tenant, id: string): Promise<boolean>;
   access(id: string): Promise<PersonaAccess[]>;
   addChatAccess(tenant: Tenant, id: string, recipient: string, by: string): Promise<boolean>;
+  shareRoster(tenant: Tenant, id: string, channel: string, sessionId?: string): Promise<void>;
   replaceAccess(id: string, access: ReadonlyArray<PersonaAccessEntry>, by: string): Promise<void>;
   pinnedIn(scopes: readonly ScopeId[]): Promise<Map<ScopeId, string>>;
-  sharedGrantees(tenant: Tenant, id?: string): Promise<ScopeId[]>;
+  sharedGrantees(tenant: Tenant, id?: string): Promise<{ scopes: ScopeId[]; roster: Map<string, string[]> }>;
   roles(grantees: readonly ScopeId[], id?: string): Promise<Map<string, PersonaRole>>;
-  listFor(grantees: readonly ScopeId[]): Promise<Array<Persona & { role: PersonaRole }>>;
-  summariesFor(tenant: Tenant, grantees: readonly ScopeId[]): Promise<PersonaSummary[]>;
+  listFor(grantees: readonly ScopeId[], readable?: string[]): Promise<Array<Persona & { role: PersonaRole }>>;
+  summariesFor(tenant: Tenant, grantees: readonly ScopeId[], readable?: string[]): Promise<PersonaSummary[]>;
   consultation(
     tenant: Tenant,
     ref: string,
@@ -312,6 +313,15 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
         ...(r.pinned ? { pinned: true } : {}),
       }));
     },
+    async shareRoster(tenant, id, channel, sessionId) {
+      await pg.forTenant(tenant).q(
+        `INSERT INTO persona_roster_shares (tenant_id, persona_id, channel_id, assignment_session_id)
+         SELECT tenant_id, id, $3, $4 FROM personas WHERE tenant_id = $1 AND id = $2
+           AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM sessions WHERE tenant_id = $1 AND id = $4 AND persona_id = $2 AND scope_id = 'channel:' || $3 FOR SHARE))
+         ON CONFLICT DO NOTHING`,
+        [tenant.id, id, channel, sessionId ?? null],
+      );
+    },
     async addChatAccess(tenant, id, recipient, by) {
       const grant = chatAccess(recipient);
       return pg.forTenant(tenant).transaction(async (db) => {
@@ -353,12 +363,21 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
     },
     async sharedGrantees(tenant, id) {
       const rows = await pg.forTenant(tenant).q(
-        `SELECT DISTINCT grantee_scope_id FROM persona_access
+        `SELECT DISTINCT grantee_scope_id, NULL AS persona_id, NULL::text[] AS channels FROM persona_access
           WHERE tenant_id = $1 AND ($2::text IS NULL OR persona_id = $2) AND ${USE_ROLES}
-            AND (starts_with(grantee_scope_id, 'channel:') OR starts_with(grantee_scope_id, 'group:'))`,
+            AND (starts_with(grantee_scope_id, 'channel:') OR starts_with(grantee_scope_id, 'group:'))
+         UNION ALL
+         SELECT NULL, persona_id, array_agg(DISTINCT channel_id) FROM persona_roster_shares
+          WHERE tenant_id = $1 AND ($2 IS NULL OR persona_id = $2) GROUP BY persona_id`,
         [tenant.id, id ?? null],
       );
-      return rows.map((r) => r.grantee_scope_id as ScopeId);
+      const scopes: ScopeId[] = [];
+      const roster = new Map<string, string[]>();
+      for (const r of rows) {
+        if (r.grantee_scope_id) scopes.push(r.grantee_scope_id as ScopeId);
+        else roster.set(r.persona_id as string, r.channels as string[]);
+      }
+      return { scopes, roster };
     },
     async roles(grantees, id) {
       const rows = await q(
@@ -369,10 +388,11 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
       );
       return new Map(rows.map((r) => [r.persona_id as string, r.role as PersonaRole]));
     },
-    async listFor(grantees) {
+    async listFor(grantees, readable = []) {
       const rows = await q(
-        `WITH best AS (SELECT persona_id, ${BEST_ROLE} AS role FROM persona_access
-                  WHERE grantee_scope_id = ANY($1) AND ${USE_ROLES} GROUP BY persona_id)
+        `WITH best AS (SELECT persona_id, ${BEST_ROLE} AS role FROM (
+                  SELECT persona_id, role FROM persona_access WHERE grantee_scope_id = ANY($1) AND ${USE_ROLES}
+                  UNION ALL SELECT unnest($2::text[]), 'read') grants GROUP BY persona_id)
          SELECT p.*, u.primary_alias AS created_by_alias, best.role,
            ARRAY(SELECT a.persona_id FROM persona_access a JOIN best visible ON visible.persona_id = a.persona_id
                  WHERE a.grantee_scope_id = 'persona:' || p.id ORDER BY a.persona_id) AS chat_bots
@@ -380,17 +400,18 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
            JOIN personas p ON p.id = best.persona_id
            JOIN users u ON u.id = p.created_by
           ORDER BY lower(p.name), p.id`,
-        [[...new Set(grantees)]],
+        [[...new Set(grantees)], readable],
       );
       return rows.map((r) => ({ ...toPersona(r), role: r.role as PersonaRole, chatBots: r.chat_bots as string[] }));
     },
-    async summariesFor(tenant, grantees) {
+    async summariesFor(tenant, grantees, readable = []) {
       const rows = await pg.forTenant(tenant).q(
         `SELECT p.id, p.name, p.description
-           FROM (SELECT DISTINCT persona_id FROM persona_access
-                  WHERE tenant_id = $1 AND grantee_scope_id = ANY($2) AND ${USE_ROLES}) a
+           FROM (SELECT persona_id FROM persona_access
+                  WHERE tenant_id = $1 AND grantee_scope_id = ANY($2) AND ${USE_ROLES}
+                  UNION SELECT unnest($3::text[])) a
            JOIN personas p ON p.tenant_id = $1 AND p.id = a.persona_id ORDER BY lower(p.name), p.id`,
-        [tenant.id, [...new Set(grantees)]],
+        [tenant.id, [...new Set(grantees)], readable],
       );
       return rows.map((r) => ({ id: r.id as string, name: r.name as string, description: r.description as string }));
     },

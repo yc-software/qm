@@ -12,7 +12,10 @@ import { testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { PARKED } from "../src/runs/run-store.ts";
 import { forModelContext } from "../src/agent/context-compaction.ts";
-import { personalScope } from "../src/types.ts";
+import { personalScope, scopeId } from "../src/types.ts";
+import { renderPageIndex } from "../src/memory/pages.ts";
+import { startBotPageRecall } from "../src/personas/bot-recall.ts";
+import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import { gatedSse, sse, textReplyEvents, toolUseEvents, withoutCacheControl } from "./support/gateway-stream.ts";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -39,6 +42,80 @@ function turnInput(sessionId: string, sink: Sink, overrides: Partial<AgentTurnIn
     recordModelCall: () => {},
     ...overrides,
   };
+}
+
+for (const early of [true, false]) {
+  test(
+    `page steering ${early ? "before the first request without guardrails" : "beside guardrails after two requests"}`,
+    { timeout: 10000 },
+    async (t) => {
+      const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
+      const sink: Sink = { entries: [] };
+      const scope = scopeId("persona", "tester");
+      const page = {
+        scope,
+        slug: "orientation",
+        version: 2,
+        name: "Orientation",
+        body: "arrival at noon",
+        description: "agenda",
+        type: "project" as const,
+        createdAt: 1,
+        updatedAt: 1,
+        updatedBy: null,
+        links: [],
+      };
+      const selector = Promise.withResolvers<void>();
+      let selections = 0;
+      const recall = startBotPageRecall({
+        scope,
+        label: "Tester",
+        history: Promise.resolve([]),
+        query: Promise.resolve("when?"),
+        headings: [page],
+        index: renderPageIndex([page]),
+        store: { list: async () => [page] },
+        stillAllowed: async () => true,
+        agent: {
+          pickPages: async () => {
+            selections++;
+            await selector.promise;
+            return { modelId: "selector", reply: { selected_memories: ["orientation"] } };
+          },
+        },
+      });
+      if (early) selector.resolve();
+      const requests: string[] = [];
+      t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+        requests.push(JSON.stringify(JSON.parse(String(init.body)).messages));
+        if (requests.length === 2) selector.resolve();
+        return sse(requests.length <= 3 ? toolUseEvents(`c${requests.length}`, "ping", {}) : textReplyEvents("done"));
+      });
+      await agent.runTurn(
+        turnInput(`pages-${early}`, sink, {
+          pendingMemory: recall.take,
+          ...(early
+            ? {}
+            : {
+                steer: async () =>
+                  requests.length === 2 ? { text: "check cargo", guides: ["guardrail cargo"] } : undefined,
+              }),
+          tools: { awaitClientResult: async () => ({ content: "pong" }) } as unknown as AgentTurnInput["tools"],
+          clientTools: [{ name: "ping", description: "ping", inputSchema: { type: "object", properties: {} } }],
+        }),
+      );
+      assert.equal(selections, 1);
+      const count = (text: string) => text.split("arrival at noon").length - 1;
+      assert.deepEqual(requests.map(count), early ? [1, 1, 1, 1] : [0, 0, 1, 1]);
+      const deliveries = sink.entries.filter((e) => e.body.memoryPages);
+      assert.equal(deliveries.length, 1);
+      assert.equal(deliveries[0]!.kind, early ? "Wake" : "ToolResult");
+      assert.deepEqual(deliveries[0]!.body.memoryPages, [{ scope, slug: page.slug, version: 2 }]);
+      assert.deepEqual(deliveries[0]!.body.guides, early ? undefined : ["guardrail cargo"]);
+      if (!early) assert.match(requests[2]!, /check cargo/);
+      assert.equal(count(JSON.stringify(reconstructMessagesFromHistory(sink.entries))), 1);
+    },
+  );
 }
 
 function storeEmit(

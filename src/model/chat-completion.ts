@@ -5,6 +5,7 @@ import { errMessage } from "../util/errors.ts";
 import { buildModelRuntime, zeroUsage } from "./model-runtime.ts";
 import { routeLabel, type ModelRoute } from "./model-route.ts";
 import { modelSupportsForcedToolChoice } from "./pi-models.ts";
+import type { ModelRequestPurpose } from "./provider-endpoints.ts";
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
@@ -43,8 +44,9 @@ function toolOptions(api: string, choice: unknown, parallel: unknown): Record<st
 export async function completeChatRequest(
   route: ModelRoute,
   body: Record<string, unknown>,
-  signal: AbortSignal,
-  purpose: "browser" | "sandbox",
+  signal: AbortSignal | undefined,
+  purpose: ModelRequestPurpose,
+  maxRetries = 0,
 ) {
   const { model } = route;
   const tools = body.tools ?? [];
@@ -157,7 +159,7 @@ export async function completeChatRequest(
   const result = await runtime.completeSimple(model, context, {
     signal,
     maxTokens: Math.min(limit, model.maxTokens),
-    maxRetries: 0,
+    maxRetries,
     onPayload:
       choice === undefined && body.parallel_tool_calls === undefined
         ? undefined
@@ -181,6 +183,12 @@ export async function completeChatRequest(
   const structured = schema
     ? result.content.find((part) => part.type === "toolCall" && part.name === "structured_result")
     : undefined;
+  if (structured?.type === "toolCall" && structured.argumentsError)
+    throw new ChatCompletionError(
+      `${routeLabel(route)} sent structured_result input that is not a JSON object: ${structured.argumentsError}`,
+      502,
+      usage,
+    );
   const toolCalls = result.content.flatMap((part) =>
     part.type === "toolCall" && part !== structured
       ? [{ id: part.id, type: "function", function: { name: part.name, arguments: JSON.stringify(part.arguments) } }]
@@ -214,4 +222,21 @@ export async function completeChatRequest(
     ],
     usage,
   };
+}
+
+const STRUCTURED_RETRIES = 3;
+
+export async function completeStructured(
+  route: ModelRoute,
+  request: { system: string; prompt: string; schema: Record<string, unknown> },
+  purpose: ModelRequestPurpose,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const messages = [
+    { role: "system", content: request.system },
+    { role: "user", content: request.prompt },
+  ];
+  const response_format = { type: "json_schema", json_schema: { schema: request.schema } };
+  const reply = await completeChatRequest(route, { messages, response_format }, signal, purpose, STRUCTURED_RETRIES);
+  return JSON.parse(reply.choices[0]!.message.content);
 }

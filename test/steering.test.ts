@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { steeringCheckpoints } from "../src/agent/steering.ts";
 import type { AuditEvent, AuditLog } from "../src/audit/audit-log.ts";
 import type { DecisionBackend, DecisionRule } from "../src/decisions/decisions.ts";
 import {
   builtInSteerRule,
   createSteering,
   parseGuardrails,
-  steeringCheckpoints,
   type Guardrail,
   type Steer,
 } from "../src/decisions/steer.ts";
@@ -171,7 +171,7 @@ test("a tool result waits a bounded time for guardrails being chosen, never for 
   release();
   assert.deepEqual(await taken, note);
 
-  const slow = steeringCheckpoints(choosing, () => [], 10);
+  const slow = steeringCheckpoints(choosing, () => [], undefined, 10);
   slow.start();
   assert.equal(await slow.take(), undefined);
   release();

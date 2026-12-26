@@ -3,6 +3,7 @@ import { type Tenant, withTenant } from "../tenants/context.ts";
 import { perTenant } from "../tenants/cache.ts";
 import { externalSlackNamespace, type ExternalSlackAccess } from "./external-access.ts";
 import { registerKeychainApprovalActions } from "./keychain-approvals.ts";
+import { registerBotAccessAction } from "./bot-access.ts";
 import { registerDeployAccessActions } from "./deploy-access.ts";
 import { SlackPluginStartCleanupError } from "../surfaces/slack-runtime.ts";
 import { createSlackRateLimitNotice } from "./rate-limit-notice.ts";
@@ -13,7 +14,7 @@ import { createSweeper } from "../util/sweeper.ts";
 import { createTtlRefresh } from "../util/async.ts";
 import bolt from "@slack/bolt";
 import { WebClient } from "@slack/web-api";
-import { createDeduper, createThreadTracker } from "./lib.ts";
+import { createDeduper, createThreadTracker, isSameWorkspaceChannel } from "./lib.ts";
 import { installDevIntrospection } from "./dev-introspection.ts";
 import { setDefaultBotIdentity, createSurfaceHeaderEnsurer, type SurfaceHeaderClient } from "./delivery.ts";
 import { SLACK_CLIENT_OPTIONS } from "./web-client.ts";
@@ -42,7 +43,7 @@ import type { SlackCoreClient, SurfaceContextRequest } from "../api/slack-core-c
 import type { AuthTestResponse } from "@slack/web-api";
 import type { SlackStatusCard } from "./session-status.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
-import { parseScopeId } from "../types.ts";
+import { parseScopeId, personaSlackAccount } from "../types.ts";
 const { App } = bolt;
 
 export type { SlackCoreClient };
@@ -64,9 +65,19 @@ const slackAccountClients = perTenant(
         card?: (channel: string, threadTs: string) => SlackStatusCard | undefined;
         ids?: BotIdentity;
         personaId?: string;
+        hasMember?(channel: string, user: string): Promise<boolean>;
       }
     >(),
 );
+
+export async function personaChannelMember(personaId: string, channels: string[], user: string): Promise<boolean> {
+  const account = slackAccountClients().get(personaSlackAccount(personaId));
+  if (!account?.hasMember) return false;
+  const checks = channels.map((channel) =>
+    account.hasMember!(channel, user).catch(swallowAs("slack: persona roster lookup", false)),
+  );
+  return (await Promise.all(checks)).some(Boolean);
+}
 
 export async function startSlackPlugin(
   cfg: SlackPluginConfig,
@@ -311,6 +322,7 @@ export async function startSlackPlugin(
   });
   registerKeychainApprovalActions(app, { core, directory, chatWebUrl: cfg.chatWebUrl });
   registerDeployAccessActions(app, { core, directory });
+  if (cfg.personaId) registerBotAccessAction(app, { core, directory, personaId: cfg.personaId });
   const ensureHeader = createSurfaceHeaderEnsurer({
     appPersonaId: cfg.personaId,
     headerFacts: (scope) => core.surfaceHeaderFacts(scope),
@@ -441,6 +453,12 @@ export async function startSlackPlugin(
       });
     })().catch((e) => swallow("slack: forward message to inbox", e));
   };
+  async function hasMember(channel: string, user: string): Promise<boolean> {
+    const info = await directory.roomGateChannelInfo(app.client, channel);
+    if (!info?.is_member || info.is_im || info.is_mpim || !isSameWorkspaceChannel(info, ids.ownTeamId)) return false;
+    const members = await directory.internalChannelMembers(app.client, channel, { info });
+    return members?.includes(user) === true;
+  }
   registerSlackEvents(app, {
     handler,
     mirror,
@@ -449,6 +467,16 @@ export async function startSlackPlugin(
     deduper,
     externalParticipantsEnabled,
     ...(!cfg.externalAccess ? { inboxMessage } : {}),
+    ...(cfg.personaId && !cfg.externalAccess
+      ? {
+          async onPersonaInvite(channel: string, inviter: string) {
+            if (!(await core.botMemoryEnabled?.(cfg.personaId!))) return;
+            const { actor, ok } = await directory.classifyUserCached(app.client, inviter);
+            if (!ok || actor.isBot || actor.isExternalGuest || (allowActor && !allowActor(actor))) return;
+            await core.shareChannel?.(tenant, actor.externalId, cfg.personaId!, channel);
+          },
+        }
+      : {}),
     ...(allowActor ? { allowActor } : {}),
     ...(cfg.personaId ? { personaId: cfg.personaId } : {}),
     siblings,
@@ -527,7 +555,7 @@ export async function startSlackPlugin(
       ids,
       teamId: ids.ownTeamId,
       ...(cfg.personaId ? { personaId: cfg.personaId } : {}),
-      ...(cfg.externalAccess ? { policy: cfg.externalAccess } : {}),
+      ...(cfg.externalAccess ? { policy: cfg.externalAccess } : { hasMember }),
     });
     await app.start();
     replaySweeper?.start();

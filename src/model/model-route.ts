@@ -7,7 +7,8 @@ import {
 } from "./provider-endpoints.ts";
 import { isClaudeSubscriptionToken } from "./claude-subscription.ts";
 import { customProviderName } from "./custom-providers.ts";
-import { isGatewayModelId } from "./gateway-models.ts";
+import { GATEWAY_MODEL_PREFIX, isGatewayModelId } from "./gateway-models.ts";
+import { MODEL_REGISTRY } from "./model-registry.ts";
 import type { ProviderKeys } from "./model-runtime.ts";
 import {
   auxiliaryModelFor,
@@ -116,6 +117,18 @@ export interface ModelRoutes {
     providerKeys?: ProviderKeys,
     failureCode?: string,
   ): Promise<(ModelRoute & { runtime: RuntimeChoice }) | undefined>;
+}
+
+export async function pageSelectorRoute(routes: ModelRoutes, personalKeys?: ProviderKeys) {
+  for (const { id, stableFamily, base } of MODEL_REGISTRY) {
+    if (!base || stableFamily !== "sonnet") continue;
+    for (const candidate of [id, GATEWAY_MODEL_PREFIX + id]) {
+      if (!resolveModel(candidate)) continue;
+      const route = await routes.utility(candidate, personalKeys);
+      if (route) return route;
+    }
+  }
+  return routes.utility(undefined, personalKeys);
 }
 
 export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {

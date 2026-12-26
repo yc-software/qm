@@ -94,27 +94,28 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
 
 ## Files
 
-| File                                  | What it is                                                                                                                                                           |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/agent/agent-tools/app-files.ts`  | `appFileTools`: `app_files` list, read, edit, write, delete over the side-by-side app's saved source (`src/tools/app-files.ts#AppFiles`).                            |
-| `src/agent/agent-tools/auto-pilot.ts` | `autoPilotTools`: `auto_pilot` review, waive and policy (a repository's merge policy text); renders verdict, findings, waivers, approval policy and tier.            |
-| `src/agent/agent-tools/card.ts`       | `cardTool`, `checkCard`: the web `card` tool and its precheck of app catalog and Slack install or link state.                                                        |
-| `src/agent/agent-tools/client.ts`     | `pageClientTools`: one tool per page-declared client tool; waits for the page's result through `tc.awaitClientResult`.                                               |
-| `src/agent/agent-tools/code.ts`       | `codeTools`: `code` read, edit, write, grep, find as shell scripts; repository guide attach and edit checkpoints.                                                    |
-| `src/agent/agent-tools/computer.ts`   | `computerTools`: `execute`, `sandbox`, `background`. `validateSandboxTool`: strict argument checks for those three.                                                  |
-| `src/agent/agent-tools/control.ts`    | `controlPlaneTools`: `webhook`, `guidance`, the `share` factory `sharingTool`, and the role-filtered `admin` tool.                                                   |
-| `src/agent/agent-tools/cron.ts`       | `cronTools`: the `cron` tool (create, list, get, runs, patch, delete, run, disable, retarget, note) and its line formatters.                                         |
-| `src/agent/agent-tools/goal.ts`       | `goalTools`: `goal` create, get, update (complete, resume, cancel, wait); floor check, governor verdict, evidence files.                                             |
-| `src/agent/agent-tools/kit.ts`        | `createToolKit`, type `ToolKit`: recorder, `blockOnApproval`, `resourceTool`, `codingSkill`; shared schemas, `text`, `blockedForApprovalText`, `outsideWorkspace`.   |
-| `src/agent/agent-tools/listing.ts`    | List helpers: `pageOf`, `listOrder`, `previewText`, `previewTrims`.                                                                                                  |
-| `src/agent/agent-tools/mcp.ts`        | `mcpTools`: connector tools, inline or behind `tool_search` and `mcp_call`; per-call approval and relisting.                                                         |
-| `src/agent/agent-tools/recall.ts`     | `recallTools`: `memory` (search, read, add, edit, delete) and `history` (query or seq).                                                                              |
-| `src/agent/agent-tools/record.ts`     | `createRecorder`: `recordCall`, `recordResult` and variants; caps, parks and screens results, delivers session mail. Exports `capResultText`.                        |
-| `src/agent/agent-tools/sessions.ts`   | `sessionTools`: `subagents` (open, read, send_message, wait) and `sessions` (list, search, read, send_message, new, fork, pin, unpin).                               |
-| `src/agent/agent-tools/surface.ts`    | `surfaceTool`: the chat-surface tool (post, reach, react, edit, delete, read_thread, whats_new, search), trimmed for text-only or file-less surfaces.                |
-| `src/agent/agent-tools/turn.ts`       | `turnTools`: `attach`, `finish_silently`, `context`, `runtime`, `withdraw_approval`, `edit_source_message`.                                                          |
-| `src/agent/agent-tools/workspace.ts`  | `workspaceTools`: skills list, search, read, save, edit; files read, write; apps publish. Exports `previousPublishFailure`.                                          |
-| `src/agent/agent-tools/wrappers.ts`   | Per-tool wrappers: retry marks, turn clock, steering, approval gate, trace span, runtime barrier. Exports `approvalCallText`, `CALL_LABEL_SCHEMA`, `takesCallLabel`. |
+| File                                    | What it is                                                                                                                                                           |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/agent/agent-tools/app-files.ts`    | `appFileTools`: `app_files` list, read, edit, write, delete over the side-by-side app's saved source (`src/tools/app-files.ts#AppFiles`).                            |
+| `src/agent/agent-tools/auto-pilot.ts`   | `autoPilotTools`: `auto_pilot` review, waive and policy (a repository's merge policy text); renders verdict, findings, waivers, approval policy and tier.            |
+| `src/agent/agent-tools/card.ts`         | `cardTool`, `checkCard`: the web `card` tool and its precheck of app catalog and Slack install or link state.                                                        |
+| `src/agent/agent-tools/client.ts`       | `pageClientTools`: one tool per page-declared client tool; waits for the page's result through `tc.awaitClientResult`.                                               |
+| `src/agent/agent-tools/code.ts`         | `codeTools`: `code` read, edit, write, grep, find as shell scripts; repository guide attach and edit checkpoints.                                                    |
+| `src/agent/agent-tools/computer.ts`     | `computerTools`: `execute`, `sandbox`, `background`. `validateSandboxTool`: strict argument checks for those three.                                                  |
+| `src/agent/agent-tools/control.ts`      | `controlPlaneTools`: `webhook`, `guidance`, the `share` factory `sharingTool`, and the role-filtered `admin` tool.                                                   |
+| `src/agent/agent-tools/cron.ts`         | `cronTools`: the `cron` tool (create, list, get, runs, patch, delete, run, disable, retarget, note) and its line formatters.                                         |
+| `src/agent/agent-tools/goal.ts`         | `goalTools`: `goal` create, get, update (complete, resume, cancel, wait); floor check, governor verdict, evidence files.                                             |
+| `src/agent/agent-tools/kit.ts`          | `createToolKit`, type `ToolKit`: recorder, `blockOnApproval`, `resourceTool`, `codingSkill`; shared schemas, `text`, `blockedForApprovalText`, `outsideWorkspace`.   |
+| `src/agent/agent-tools/listing.ts`      | List helpers: `pageOf`, `listOrder`, `previewText`, `previewTrims`.                                                                                                  |
+| `src/agent/agent-tools/mcp.ts`          | `mcpTools`: connector tools, inline or behind `tool_search` and `mcp_call`; per-call approval and relisting.                                                         |
+| `src/agent/agent-tools/memory-pages.ts` | `memoryPagesTool`: `memory_pages` index paging and full page reads for the worn Bot's notebook.                                                                      |
+| `src/agent/agent-tools/recall.ts`       | `recallTools`: `memory` (search, read, add, edit, delete) and `history` (query or seq).                                                                              |
+| `src/agent/agent-tools/record.ts`       | `createRecorder`: `recordCall`, `recordResult` and variants; caps, parks and screens results, delivers session mail. Exports `capResultText`.                        |
+| `src/agent/agent-tools/sessions.ts`     | `sessionTools`: `subagents` (open, read, send_message, wait) and `sessions` (list, search, read, send_message, new, fork, pin, unpin).                               |
+| `src/agent/agent-tools/surface.ts`      | `surfaceTool`: the chat-surface tool (post, reach, react, edit, delete, read_thread, whats_new, search), trimmed for text-only or file-less surfaces.                |
+| `src/agent/agent-tools/turn.ts`         | `turnTools`: `attach`, `finish_silently`, `context`, `runtime`, `withdraw_approval`, `edit_source_message`.                                                          |
+| `src/agent/agent-tools/workspace.ts`    | `workspaceTools`: skills list, search, read, save, edit; files read, write; apps publish. Exports `previousPublishFailure`.                                          |
+| `src/agent/agent-tools/wrappers.ts`     | Per-tool wrappers: retry marks, turn clock, steering, approval gate, trace span, runtime barrier. Exports `approvalCallText`, `CALL_LABEL_SCHEMA`, `takesCallLabel`. |
 
 ## Tests
 

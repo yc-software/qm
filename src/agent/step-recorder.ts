@@ -126,7 +126,7 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
     rawCallId: string,
     content: ToolResultMessage["content"],
     isError: boolean,
-    guides: readonly string[] = [],
+    message?: unknown,
   ): void => {
     const callId = resolveCallId(rawCallId);
     const call = calls.get(callId);
@@ -145,13 +145,15 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
       text: resultText(content),
     };
     const recorded = Array.isArray(result.body?.guides) ? (result.body.guides as string[]) : [];
-    const added = guides.filter((id) => !recorded.includes(id));
+    const added = guidesOf(message).filter((id) => !recorded.includes(id));
+    const pages = (message as { details?: { memoryPages?: unknown } } | undefined)?.details?.memoryPages;
     write({
       ...result,
       body: {
         ...result.body,
         ...toolResultWire(result, content, isError),
         ...(added.length ? { guides: [...recorded, ...added] } : {}),
+        ...(Array.isArray(pages) ? { memoryPages: pages } : {}),
       },
     });
   };
@@ -214,7 +216,7 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
     },
     toolReturned: recordResult,
     toolResult(message: ToolResultMessage): void {
-      recordResult(message.toolCallId, message.content, message.isError, guidesOf(message));
+      recordResult(message.toolCallId, message.content, message.isError, message);
     },
     flush: () => flush(),
     mark: (verdict: { action: "retry" | "prod"; reason: string }) =>
@@ -254,7 +256,7 @@ export function recordingTools(tools: ToolDefinition[], recorder: () => StepReco
           callId,
           saved === undefined ? (result.content ?? []) : [{ type: "text", text: saved }],
           false,
-          guidesOf(result),
+          result,
         );
         return result;
       } catch (error) {

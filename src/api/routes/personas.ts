@@ -3,7 +3,12 @@ import { errMessage } from "../../util/errors.ts";
 import { audit, isObj, isOrgAdmin, orgScope, requirePersonAuthority } from "./shared.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
-import { ownPersonaId, type PersonaResult, type PersonaView } from "../../personas/persona-service.ts";
+import {
+  ownPersonaId,
+  personaAccessLock,
+  type PersonaResult,
+  type PersonaView,
+} from "../../personas/persona-service.ts";
 import { emojiImageUrl, type Icon } from "../../util/icon.ts";
 import { approveCredentialExposure, exposureConfirmed, labelPersonaAccess } from "./persona-exposure.ts";
 import { provisionPersonaSlackChannel } from "../../personas/persona-slack-channel.ts";
@@ -133,11 +138,12 @@ async function getPersona(ctx: ApiCtx): Promise<void> {
   if (result.status !== "ok") return respond(ctx, result, "persona");
   const home = scopeId("persona", result.value.id);
   const viewer = ctx.capability ?? { actorId: principalId };
-  const [access, visibleSkills, cronsMap, pinnedMap] = await Promise.all([
+  const [access, visibleSkills, cronsMap, pinnedMap, memoryPages] = await Promise.all([
     labelPersonaAccess(ctx, principalId, result.value.access),
     ctx.app.listVisibleSkills(principalId, isOwnScopeBotWork(ctx.capability)),
     cronsByPersona(ctx, personas, principalId, scope, new Set([result.value.id])),
     ctx.app.listScopePinsBatch(tenantOf(ctx), [home], viewer),
+    ctx.deps.featureFlags.enabled("bot_memory", home),
   ]);
   const skills = visibleSkills
     .flatMap((row) => row.shadowed.concat(row.skill ?? []))
@@ -146,7 +152,14 @@ async function getPersona(ctx: ApiCtx): Promise<void> {
     .sort((a, b) => a.name.localeCompare(b.name));
   const crons = cronsMap.get(result.value.id) ?? [];
   const pinnedSessions = pinnedMap.get(home) ?? [];
-  respond(ctx, { status: "ok", value: { ...result.value, access, skills, crons, pinnedSessions } }, "persona");
+  respond(
+    ctx,
+    {
+      status: "ok",
+      value: { ...result.value, access, skills, crons, pinnedSessions, ...(memoryPages ? { memoryPages } : {}) },
+    },
+    "persona",
+  );
 }
 
 async function cronsByPersona(
@@ -386,7 +399,7 @@ async function restorePersonaVersion(ctx: ApiCtx): Promise<void> {
 }
 
 function withPersonaAccessLock<T>(ctx: ApiCtx, personaId: string, fn: () => Promise<T>): Promise<T> {
-  return ctx.deps.advisoryLock.withLock(`persona-access:${tenantOf(ctx).id}:${personaId}`, fn);
+  return ctx.deps.advisoryLock.withLock(personaAccessLock(tenantOf(ctx), personaId), fn);
 }
 
 async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
@@ -480,7 +493,12 @@ async function setSessionPersona(ctx: ApiCtx): Promise<void> {
   if (personaId !== null && (typeof personaId !== "string" || !personaId))
     return sendJson(ctx.res, 400, { error: "bad_request", message: "personaId (string or null) required" });
   const scope = await resolvePersonaReadScope(ctx, principalId);
-  respond(ctx, await personas.assign(principalId, viewed.session, personaId, scope.onlyScopes), "persona");
+  const shareInChannel = ctx.capability ? undefined : tenantOf(ctx);
+  respond(
+    ctx,
+    await personas.assign(principalId, viewed.session, personaId, scope.onlyScopes, shareInChannel),
+    "persona",
+  );
 }
 
 async function authorizePersonaSlack(
