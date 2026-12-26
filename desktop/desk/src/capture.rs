@@ -59,6 +59,12 @@ fn hw_capture(id: u32) -> Result<CGImage, String> {
     Ok(img)
 }
 
+fn off_space_capture(id: u32) -> Result<CGImage, String> {
+    hw_capture(id).map_err(|why| {
+        format!("The window is not visible on the current Space and off-Space capture failed ({why}); show it before capturing.")
+    })
+}
+
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_EDGE: f64 = 32_768.0;
 
@@ -80,10 +86,7 @@ pub fn window(id: u32, panels: &[u32], frame: Rect) -> Result<Screenshot, String
     size(frame)?;
     let above = above(id);
     if !above.contains(&id) {
-        let image = hw_capture(id).map_err(|why| {
-            format!("The window is not visible on the current Space and off-Space capture failed ({why}); show it before capturing.")
-        })?;
-        return encode(&image, frame);
+        return encode(&off_space_capture(id)?, frame);
     }
     if AnyClass::get(c"SCScreenshotManager").is_none() {
         return legacy(id, frame);
@@ -120,9 +123,7 @@ fn plan(content: &SCShareableContent, id: u32, above: &[u32], panels: &[u32], fr
     let windows = unsafe { content.windows() };
     let target = windows.iter().find(|w| unsafe { w.windowID() } == id).ok_or("The window is not available to capture.")?;
     if !unsafe { target.isOnScreen() } {
-        let image = hw_capture(id).map_err(|why| {
-            format!("The window is not visible on the current Space and off-Space capture failed ({why}); show it before capturing.")
-        })?;
+        let image = off_space_capture(id)?;
         tx.send(Ok(Part::Plan { area: frame, pieces: 1 })).map_err(|e| e.to_string())?;
         tx.send(Ok(Part::Piece(Piece { image, at: frame }))).map_err(|e| e.to_string())?;
         return Ok(());

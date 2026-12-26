@@ -6,7 +6,13 @@ import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
-import { nonInteractiveShellPrefix, inPreferredShell, turnEnv, LINK_DEV_FD_IF_MISSING } from "./sandbox-env.ts";
+import {
+  nonInteractiveShellPrefix,
+  inPreferredShell,
+  turnEnv,
+  LINK_DEV_FD_IF_MISSING,
+  WORKSPACE_BASENAME,
+} from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
@@ -44,7 +50,6 @@ import type {
 } from "./sandbox.ts";
 
 const DEFAULT_HOME_DIR = "/root";
-const WORKSPACE_BASENAME = "workspace";
 const DEFAULT_IDLE_PAUSE_SEC = 15 * 60;
 const DEFAULT_KEEP_WARM_SEC = 3600;
 const DEFAULT_RETENTION_SEC = 30 * 24 * 3600;
@@ -169,13 +174,12 @@ export function createSuperserveSandbox(opts: SuperserveSandboxOptions): Sandbox
       [...(value?.denyOut ?? [])].map((rule) => rule.trim()).sort(),
     ]);
   const appliedNetwork = normalizedNetwork(adoptedNetwork);
-  const egressTag = createHash("sha256")
-    .update(JSON.stringify([[...(adoptedNetwork.allowOut ?? [])].sort(), [...(adoptedNetwork.denyOut ?? [])].sort()]))
-    .digest("hex")
-    .slice(0, 16);
+  const egressTag = createHash("sha256").update(appliedNetwork).digest("hex").slice(0, 16);
 
   const configEpoch = async (): Promise<number> =>
     typeof opts.configEpoch === "function" ? opts.configEpoch() : opts.configEpoch;
+  const stampedEpochCurrent = async (metadata: Record<string, string>): Promise<boolean> =>
+    Number(metadata[SUPERSERVE_METADATA.epoch] ?? 0) <= (await configEpoch());
   void configEpoch().catch(swallowAs("superserve-sandbox: claim config generation", undefined));
   const templateFor = async (scope: string): Promise<string | undefined> =>
     (await opts.imageFor?.(scope)) ?? opts.template;
@@ -230,7 +234,7 @@ export function createSuperserveSandbox(opts: SuperserveSandboxOptions): Sandbox
     if (!live.current) return false;
     try {
       const info = await client.info(live.session.id, scopeFilter(name));
-      live.current = Number(info.metadata[SUPERSERVE_METADATA.epoch] ?? 0) <= (await configEpoch());
+      live.current = await stampedEpochCurrent(info.metadata);
       return live.current;
     } catch (err) {
       if (!(err instanceof SuperserveSandboxGoneError)) throw err;
@@ -253,8 +257,8 @@ export function createSuperserveSandbox(opts: SuperserveSandboxOptions): Sandbox
     sandboxId: string,
   ): Promise<{ session: SuperserveSession; current: boolean }> {
     const info = await client.info(sandboxId, scopeFilter(name));
-    const stampedEpoch = Number(info.metadata[SUPERSERVE_METADATA.epoch] ?? 0);
-    if (stampedEpoch > (await configEpoch())) return { session: await client.connect(sandboxId), current: false };
+    if (!(await stampedEpochCurrent(info.metadata)))
+      return { session: await client.connect(sandboxId), current: false };
     const template = await templateFor(scope);
     if (template && info.metadata[SUPERSERVE_METADATA.template] !== template) {
       await client.kill(sandboxId);
@@ -309,7 +313,7 @@ export function createSuperserveSandbox(opts: SuperserveSandboxOptions): Sandbox
       try {
         const info = await client.info(cached.session.id, scopeFilter(name));
         if (normalizedNetwork(info.network) === appliedNetwork) {
-          cached.current = Number(info.metadata[SUPERSERVE_METADATA.epoch] ?? 0) <= (await configEpoch());
+          cached.current = await stampedEpochCurrent(info.metadata);
           return { live: cached, coldStart: false };
         }
         dropLive(name, cached.session.id);
@@ -730,7 +734,7 @@ export function createSuperserveSandbox(opts: SuperserveSandboxOptions): Sandbox
     return advisoryLock.withLock(lockKey(scope), async () => {
       try {
         const info = await client.info(live.session.id, scopeFilter(name));
-        live.current = Number(info.metadata[SUPERSERVE_METADATA.epoch] ?? 0) <= (await configEpoch());
+        live.current = await stampedEpochCurrent(info.metadata);
         if (!live.current) return;
         await live.session.update({ timeoutSeconds: tdOpts?.keepWarm ? keepWarmSec : idlePauseSec });
       } catch (err) {

@@ -1,11 +1,11 @@
 ---
 name: popular-web-designs
-description: 54 real-world design systems (Stripe, Linear, Vercel, Notion, Apple…) as ready-to-paste HTML/CSS — exact colors, typography, components, and spacing for styling a page after a known brand.
+description: Real-world design systems (Stripe, Linear, Vercel, Notion, Apple…) as ready-to-paste HTML/CSS — exact colors, typography, components, and spacing for styling a page after a known brand.
 ---
 
 # Popular Web Designs
 
-54 real-world design systems ready for use when generating HTML/CSS. Each template captures a
+Real-world design systems ready for use when generating HTML/CSS. Each template captures a
 site's complete visual language: color palette, typography hierarchy, component styles, spacing
 system, shadows, responsive behavior, and practical agent prompts with exact CSS values.
 
@@ -32,11 +32,10 @@ Skills index, when installed) instead of picking from this catalog.
 3. Use the design tokens and component specs when generating HTML
 4. Build with `files` action `write`, then serve the result with the `publish` skill
 
-Each template includes an **Implementation Notes** block at the top with:
-
-- CDN font substitute and Google Fonts `<link>` tag (ready to paste)
-- CSS font-family stacks for primary and monospace
-- Reminders to use `files` action `write` for HTML creation and local headless Chromium for verification
+Each template opens with an **Implementation Notes** block: the CDN font substitute, its
+Google Fonts `<link>` tag, and the primary font-family stack. A template that lists
+`system monospace stack` means
+`font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;`.
 
 ## HTML Generation Pattern
 
@@ -73,33 +72,8 @@ writing, building, previewing, and publishing. Verify locally with `execute` run
 `chromium --headless --no-sandbox --disable-gpu --screenshot=/tmp/page.png http://localhost:<port>`
 when a render check matters. Use the `publish` skill to hand over a stable link.
 
-## Font Substitution Reference
-
-Most sites use proprietary fonts unavailable via CDN. Each template maps to a Google Fonts
-substitute that preserves the design's character. Common mappings:
-
-| Proprietary Font          | CDN Substitute               | Character                      |
-| ------------------------- | ---------------------------- | ------------------------------ |
-| Geist / Geist Sans        | Geist (on Google Fonts)      | Geometric, compressed tracking |
-| Geist Mono                | Geist Mono (on Google Fonts) | Clean monospace, ligatures     |
-| sohne-var (Stripe)        | Source Sans 3                | Light weight elegance          |
-| Berkeley Mono             | JetBrains Mono               | Technical monospace            |
-| Airbnb Cereal VF          | DM Sans                      | Rounded, friendly geometric    |
-| Circular (Spotify)        | DM Sans                      | Geometric, warm                |
-| figmaSans                 | Inter                        | Clean humanist                 |
-| Pin Sans (Pinterest)      | DM Sans                      | Friendly, rounded              |
-| NVIDIA-EMEA               | Inter (or Arial system)      | Industrial, clean              |
-| CoinbaseDisplay/Sans      | DM Sans                      | Geometric, trustworthy         |
-| UberMove                  | DM Sans                      | Bold, tight                    |
-| HashiCorp Sans            | Inter                        | Enterprise, neutral            |
-| waldenburgNormal (Sanity) | Space Grotesk                | Geometric, slightly condensed  |
-| IBM Plex Sans/Mono        | IBM Plex Sans/Mono           | Available on Google Fonts      |
-| Rubik (Sentry)            | Rubik                        | Available on Google Fonts      |
-
-When a template's CDN font matches the original (Inter, IBM Plex, Rubik, Geist), no
-substitution loss occurs. When a substitute is used (DM Sans for Circular, Source Sans 3
-for sohne-var), follow the template's weight, size, and letter-spacing values closely —
-those carry more visual identity than the specific font face.
+When a template substitutes a CDN font for a proprietary one, follow its weight, size, and
+letter-spacing values closely; those carry more visual identity than the font face.
 
 ## Design Catalog
 
@@ -186,17 +160,3 @@ those carry more visual identity than the specific font face.
 | `spacex.md`  | SpaceX  | Stark black and white, full-bleed imagery, futuristic |
 | `spotify.md` | Spotify | Vibrant green on dark, bold type, album-art-driven    |
 | `uber.md`    | Uber    | Bold black and white, tight type, urban energy        |
-
-## Choosing a Design
-
-Match the design to the content:
-
-- **Developer tools / dashboards:** Linear, Vercel, Supabase, Raycast, Sentry
-- **Documentation / content sites:** Mintlify, Notion, Sanity, MongoDB
-- **Marketing / landing pages:** Stripe, Framer, Apple, SpaceX
-- **Dark mode UIs:** Linear, Cursor, ElevenLabs, Warp, Superhuman
-- **Light / clean UIs:** Vercel, Stripe, Notion, Cal.com, Replicate
-- **Playful / friendly:** PostHog, Figma, Lovable, Zapier, Miro
-- **Premium / luxury:** Apple, BMW, Stripe, Superhuman, Revolut
-- **Data-dense / dashboards:** Sentry, Kraken, Cohere, ClickHouse
-- **Monospace / terminal aesthetic:** Ollama, OpenCode, x.ai, VoltAgent

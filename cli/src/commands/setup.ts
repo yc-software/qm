@@ -20,18 +20,12 @@ import {
   serviceSecretLookup,
   type ComputedSecret,
 } from "../secrets.ts";
-import { isInvalidSecret, isMissingOrPlaceholder, readEnvFile } from "../util.ts";
+import { adminGrantEntries, isInvalidSecret, isMissingOrPlaceholder, readEnvFile } from "../util.ts";
 import { runInit } from "./init.ts";
 
 export function adminGrantEmails(adminGrants: string | undefined): string {
-  return (adminGrants ?? "")
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter(Boolean)
-    .map((entry) => {
-      const separator = entry.lastIndexOf(":");
-      return (separator === -1 ? entry : entry.slice(0, separator)).trim();
-    })
+  return adminGrantEntries(adminGrants)
+    .map((entry) => entry.principal)
     .filter(validEmailAddress)
     .join(",");
 }
@@ -111,7 +105,8 @@ const PLAYBOOKS: Readonly<Record<string, readonly string[]>> = {
   ],
   RENDER_API_KEY: [
     "Create an API key at https://dashboard.render.com/u/settings#api-keys.",
-    "The key must have access to the configured Render workspace.",
+    "The key must have access to the configured Render workspace, plus Sandboxes and",
+    "Shared Filesystems read/write permissions if scoped.",
   ],
   PUBLIC_API_URL: [
     "The public URL agent sandboxes use to reach core's self-API. For docker this",

@@ -59,6 +59,7 @@ export function createGenericChatSurface(deps: {
       nativeActor: true,
       externalParticipants: false,
       textOnly: deps.nativeFiles !== true,
+      hostSignIn: true,
       ...(deps.groupsAreExternal ? { groupsAreExternal: true as const } : {}),
       ...(deps.noFiles ? { noFiles: true as const } : {}),
     },

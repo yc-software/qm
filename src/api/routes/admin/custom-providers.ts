@@ -7,39 +7,28 @@ import {
 } from "../../../model/custom-providers.ts";
 import { sendJson } from "../../http.ts";
 import type { ApiCtx } from "../route.ts";
-import { audit, authorizeAdmin, orgScope } from "../shared.ts";
+import { audit, requireOrgAdmin, orgScope } from "../shared.ts";
 import { trimTrailingSlashes } from "../../../util/text.ts";
 import { publicFetch } from "../../../util/network.ts";
 import { errMessage } from "../../../util/errors.ts";
 import { discoverOllamaModels } from "../../../model/ollama.ts";
+import { VALIDATION_REQUESTS } from "./model-providers.ts";
 
-async function actor(ctx: ApiCtx) {
-  const scope = orgScope(ctx.deps);
-  return authorizeAdmin(ctx, scope);
-}
-
-async function validateKey(
-  ctx: ApiCtx,
-  protocol: CustomProviderProtocol,
-  baseUrl: string,
-  apiKey: string,
-): Promise<boolean> {
-  const url =
-    protocol === "anthropic" ? `${baseUrl}/v1/models` : `${customProviderEndpoint({ protocol, baseUrl })}/models`;
-  const headers: Record<string, string> =
-    protocol === "anthropic"
-      ? { "x-api-key": apiKey, "anthropic-version": "2023-06-01" }
-      : { authorization: `Bearer ${apiKey}` };
-  const response = await (ctx.deps.modelCredentialFetch ?? publicFetch)(url, {
-    headers,
-    redirect: "error",
-    signal: AbortSignal.timeout(5_000),
-  });
+async function validateKey(ctx: ApiCtx, spec: CustomProviderSpec, apiKey: string): Promise<boolean> {
+  const request = VALIDATION_REQUESTS[spec.protocol === "anthropic" ? "anthropic" : "openai"];
+  const response = await (ctx.deps.modelCredentialFetch ?? publicFetch)(
+    `${customProviderEndpoint(spec)}${request.path}`,
+    {
+      headers: request.headers(apiKey),
+      redirect: "error",
+      signal: AbortSignal.timeout(5_000),
+    },
+  );
   return response.ok;
 }
 
 export async function getCustomProviders(ctx: ApiCtx): Promise<void> {
-  const authorized = await actor(ctx);
+  const authorized = await requireOrgAdmin(ctx);
   if (!authorized) return;
   audit(ctx, {
     principalId: authorized.id,
@@ -51,7 +40,7 @@ export async function getCustomProviders(ctx: ApiCtx): Promise<void> {
 }
 
 export async function putCustomProvider(ctx: ApiCtx): Promise<void> {
-  const authorized = await actor(ctx);
+  const authorized = await requireOrgAdmin(ctx);
   if (!authorized) return;
   const id = ctx.params.provider;
   if (!id) return sendJson(ctx.res, 404, { error: "not_found" });
@@ -83,7 +72,7 @@ export async function putCustomProvider(ctx: ApiCtx): Promise<void> {
   const shouldValidate = body.validate !== false && apiKey !== undefined;
   try {
     if (apiKey !== undefined) validateHeaderValue("apiKey", apiKey);
-    if (shouldValidate && !(await validateKey(ctx, spec.protocol, spec.baseUrl, apiKey!))) {
+    if (shouldValidate && !(await validateKey(ctx, spec, apiKey!))) {
       return sendJson(ctx.res, 400, {
         error: "invalid_api_key",
         message: `${spec.baseUrl} rejected this API key (pass "validate": false to skip for endpoints without a models listing)`,
@@ -114,7 +103,7 @@ export async function putCustomProvider(ctx: ApiCtx): Promise<void> {
 }
 
 export async function deleteCustomProvider(ctx: ApiCtx): Promise<void> {
-  const authorized = await actor(ctx);
+  const authorized = await requireOrgAdmin(ctx);
   if (!authorized) return;
   const id = ctx.params.provider;
   if (!id) return sendJson(ctx.res, 404, { error: "not_found" });

@@ -153,19 +153,33 @@ function newestFirst(a: number[], b: number[]): number {
 }
 
 export function groupModelsByProvider(options: readonly ModelOption[]): ModelProviderGroup[] {
-  const groups = new Map<string, { rank: number; options: ModelOption[] }>();
+  const groups = new Map<string, { source: string; rank: number; options: ModelOption[] }>();
+  const makers = new Map(
+    [...Map.groupBy(options, (option) => option.source)].map(([source, group]) => [
+      source,
+      new Set(group.map(({ groupLabel }) => groupLabel)).size,
+    ]),
+  );
   for (const option of options) {
-    const group = groups.get(option.groupLabel);
+    const label =
+      option.source && makers.get(option.source) === 1
+        ? option.source
+        : [option.source, option.groupLabel].filter(Boolean).join(" · ");
+    const group = groups.get(label);
     if (group) {
       group.options.push(option);
       continue;
     }
     const brand = modelBrand(option.displayProvider ?? String(option.model.provider));
     const rank = BRAND_ORDER.findIndex((key) => key === brand);
-    groups.set(option.groupLabel, { rank: rank < 0 ? BRAND_ORDER.length : rank, options: [option] });
+    groups.set(label, {
+      source: option.source ?? "",
+      rank: rank < 0 ? BRAND_ORDER.length : rank,
+      options: [option],
+    });
   }
   return [...groups]
-    .sort(([a, x], [b, y]) => x.rank - y.rank || a.localeCompare(b))
+    .sort(([a, x], [b, y]) => x.source.localeCompare(y.source) || x.rank - y.rank || a.localeCompare(b))
     .map(([label, { options }]) => {
       const families = new Set<string>();
       const [latest, older] = [[], []] as [ModelOption[], ModelOption[]];

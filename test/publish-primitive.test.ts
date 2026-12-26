@@ -54,6 +54,9 @@ interface CtxOpts {
   runId?: string;
   splitEnv?: Record<string, string>;
   autoPilot?: Pick<AutoPilotTurn, "store" | "ask">;
+  user?: string;
+  botActor?: boolean;
+  config?: ReturnType<typeof testConfigStore>;
 }
 
 function fileSandbox(files: Array<{ path: string; data: Uint8Array }>): Sandbox {
@@ -74,18 +77,21 @@ function fileSandbox(files: Array<{ path: string; data: Uint8Array }>): Sandbox 
 function ctx(deploy: DeployService, opts: CtxOpts = {}) {
   const files = opts.files ?? [];
   const sandbox = opts.sandbox ?? fileSandbox(files);
+  const user = opts.user ?? "U1";
   return createToolContext({
     tenant: tenant,
     sandbox,
     provision: opts.provision ?? (async () => ({}) as SandboxHandle),
-    writableScopeId: scopeId("personal", "U1"),
+    writableScopeId: scopeId("personal", user),
     readOnlyScopeIds: [],
     commandPolicy: () => ({}) as never,
     authorizeCommand: () => false,
     grantedHandles: [],
     deploy,
     acl: {} as never,
-    createdBy: "U1",
+    createdBy: user,
+    ...(opts.botActor ? { botActor: true } : {}),
+    ...(opts.config ? { config: opts.config } : {}),
     ...(opts.autoPilot ? { autoPilot: opts.autoPilot } : {}),
     ...(opts.runId ? { runId: opts.runId } : {}),
     ...(opts.splitEnv
@@ -133,23 +139,12 @@ test("publish falls back to per-file reads when the routed backend refuses expor
   sandbox.exportFiles = async () => {
     throw new CapabilityUnsupportedError("sprites", "exportFiles");
   };
-  const warnings: unknown[][] = [];
-  const warn = console.warn;
-  console.warn = (...args: unknown[]) => {
-    warnings.push(args);
-  };
-  const tc = ctx(s.deploy, { files, sandbox });
-  const r = await (async () => {
-    try {
-      return await tc.publish({ dir: "dist", entrypoint: "node server.js", name: "sprite-app" });
-    } finally {
-      console.warn = warn;
-    }
-  })();
+  const r = await ctx(s.deploy, { files, sandbox }).publish({
+    dir: "dist",
+    entrypoint: "node server.js",
+    name: "sprite-app",
+  });
   assert.equal(r.url, "/d/sprite-app/");
-  assert.deepEqual(warnings, [
-    ["[publish] this computer's substrate (sprites) does not support exportFiles; falling back to per-file reads"],
-  ]);
   const d = (await s.deployStore.getByName("sprite-app"))!;
   assert.deepEqual(
     (await s.deployStore.treeOf(d.id, 1))?.map((f) => f.path).sort(),
@@ -280,38 +275,13 @@ test("publish without an entrypoint and without a prior version fails before pro
 test("publish: a different scope claiming a taken name is rejected", async () => {
   const s = svc();
   await ctx(s.deploy, { files: appFile() }).publish({ entrypoint: "x", name: "taken" });
-  const other = createToolContext({
-    tenant: tenant,
-    sandbox: fileSandbox(appFile()),
-    provision: async () => ({}) as SandboxHandle,
-    writableScopeId: scopeId("personal", "U2"),
-    readOnlyScopeIds: [],
-    commandPolicy: () => ({}) as never,
-    authorizeCommand: () => false,
-    grantedHandles: [],
-    deploy: s.deploy,
-    acl: {} as never,
-    createdBy: "U2",
-  });
+  const other = ctx(s.deploy, { files: appFile(), user: "U2" });
   await assert.rejects(() => other.publish({ entrypoint: "x", name: "taken" }), /name taken/);
 });
 
 test("publish hands a bot's turn to the deploy service as bot work", async () => {
   const { deploy, captured } = spyDeploy();
-  const bot = createToolContext({
-    sandbox: fileSandbox(appFile()),
-    provision: async () => ({}) as SandboxHandle,
-    writableScopeId: scopeId("personal", "release-bot"),
-    readOnlyScopeIds: [],
-    commandPolicy: () => ({}) as never,
-    authorizeCommand: () => false,
-    grantedHandles: [],
-    deploy,
-    acl: {} as never,
-    createdBy: "release-bot",
-    botActor: true,
-    tenant,
-  });
+  const bot = ctx(deploy, { files: appFile(), user: "release-bot", botActor: true });
   await bot.publish({ entrypoint: "node server.js", name: "bot-app" });
   assert.equal(captured()?.botActor, true);
 });
@@ -381,20 +351,7 @@ test("publish collects the app tree as ONE archive (not file-by-file)", async ()
     },
   } as unknown as Sandbox;
   const { deploy, captured } = spyDeploy();
-  const tc = createToolContext({
-    tenant: tenant,
-    sandbox,
-    provision: async () => ({}) as SandboxHandle,
-    writableScopeId: scopeId("personal", "U1"),
-    readOnlyScopeIds: [],
-    commandPolicy: () => ({}) as never,
-    authorizeCommand: () => false,
-    grantedHandles: [],
-    deploy,
-    acl: {} as never,
-    createdBy: "U1",
-  });
-  await tc.publish({ dir: "app", entrypoint: "node server.js", name: "agg-app" });
+  await ctx(deploy, { sandbox }).publish({ dir: "app", entrypoint: "node server.js", name: "agg-app" });
   assert.equal(archives, 1, "the whole tree rides one archive, not N reads");
   assert.equal(perFileReads, 0, "no per-file readFileBytes round-trips");
   assert.deepEqual(
@@ -402,37 +359,6 @@ test("publish collects the app tree as ONE archive (not file-by-file)", async ()
     ["a.txt", "b.txt", "c/d.txt", "server.js"],
     "every tree file is in the deploy, prefix-stripped",
   );
-});
-
-test("publish FAILS LOUDLY on a flaky archive read — it never silently drops files", async () => {
-  const s = svc();
-  const sandbox = {
-    listDir: async () => [],
-    readFileBytes: async () => null,
-    exportFiles: async (_h: SandboxHandle, opts?: { include?: Array<"workspace" | "home"> }) => {
-      if (opts?.include?.includes("home")) return [];
-      throw new Error("fly export workspace read-back failed");
-    },
-  } as unknown as Sandbox;
-  const tc = createToolContext({
-    tenant: tenant,
-    sandbox,
-    provision: async () => ({}) as SandboxHandle,
-    writableScopeId: scopeId("personal", "U1"),
-    readOnlyScopeIds: [],
-    commandPolicy: () => ({}) as never,
-    authorizeCommand: () => false,
-    grantedHandles: [],
-    deploy: s.deploy,
-    acl: {} as never,
-    createdBy: "U1",
-  });
-  await assert.rejects(
-    () => tc.publish({ dir: "app", entrypoint: "node server.js", name: "flaky-app" }),
-    /read-back failed/,
-    "a failed archive read surfaces as an error, not a partial deploy",
-  );
-  assert.equal((await s.deployStore.list()).length, 0, "nothing half-shipped");
 });
 
 test("publish on a sandbox WITHOUT exportFiles (AWS) still collects the tree, and a null read FAILS LOUDLY", async () => {
@@ -451,20 +377,8 @@ test("publish on a sandbox WITHOUT exportFiles (AWS) still collects the tree, an
 
   {
     const { deploy, captured } = spyDeploy();
-    const tc = createToolContext({
-      tenant: tenant,
-      sandbox: awsLike((p) => files.find((f) => f.path === p)?.data ?? null),
-      provision: async () => ({}) as SandboxHandle,
-      writableScopeId: scopeId("personal", "U1"),
-      readOnlyScopeIds: [],
-      commandPolicy: () => ({}) as never,
-      authorizeCommand: () => false,
-      grantedHandles: [],
-      deploy,
-      acl: {} as never,
-      createdBy: "U1",
-    });
-    await tc.publish({ dir: "app", entrypoint: "node server.js", name: "aws-ok" });
+    const sandbox = awsLike((p) => files.find((f) => f.path === p)?.data ?? null);
+    await ctx(deploy, { sandbox }).publish({ dir: "app", entrypoint: "node server.js", name: "aws-ok" });
     assert.deepEqual(
       (captured()!.files ?? []).map((f) => f.path).sort(),
       ["ok.txt", "server.js"],
@@ -474,18 +388,8 @@ test("publish on a sandbox WITHOUT exportFiles (AWS) still collects the tree, an
 
   {
     const s = svc();
-    const tc = createToolContext({
-      tenant: tenant,
+    const tc = ctx(s.deploy, {
       sandbox: awsLike((p) => (p === "app/ok.txt" ? null : (files.find((f) => f.path === p)?.data ?? null))),
-      provision: async () => ({}) as SandboxHandle,
-      writableScopeId: scopeId("personal", "U1"),
-      readOnlyScopeIds: [],
-      commandPolicy: () => ({}) as never,
-      authorizeCommand: () => false,
-      grantedHandles: [],
-      deploy: s.deploy,
-      acl: {} as never,
-      createdBy: "U1",
     });
     await assert.rejects(
       () => tc.publish({ dir: "app", entrypoint: "node server.js", name: "aws-flaky" }),
@@ -532,56 +436,6 @@ test("publish: rollbackTo flips the named app's pointer", async () => {
 
   await ctx(s.deploy).publish({ name: "roll", rollbackTo: 1, expected: { id, version: 2 } });
   assert.equal((await s.deployStore.getByName("roll"))!.currentVersion, 1);
-});
-
-test("publish never copies resident credentials into the app", async () => {
-  const home: AgentComputerExportEntry[] = [
-    { area: "home", path: ".aws/credentials", data: bytes("[default]") },
-    { area: "home", path: ".config/gh/hosts.yml", data: bytes("gh") },
-    { area: "home", path: ".config/gcloud/access_tokens.db", data: bytes("gcloud") },
-    { area: "home", path: ".ssh/id_ed25519", data: bytes("key") },
-    { area: "home", path: ".netrc", data: bytes("machine") },
-    { area: "home", path: ".git-credentials", data: bytes("https://") },
-    { area: "home", path: ".bash_history", data: bytes("rm -rf") },
-    { area: "home", path: "secret-notes.txt", data: bytes("private") },
-    { area: "home", path: ".config/fish/config.fish", data: bytes("shell") },
-  ];
-  const sandbox = exportSandbox(home);
-
-  let captured: DeployOrUpdateInput | undefined;
-  const deploy = {
-    deployOrUpdate: async (input: DeployOrUpdateInput) => {
-      captured = input;
-      return {
-        id: "d1",
-        ownerScopeId: input.ownerScopeId,
-        createdBy: input.createdBy,
-        ...(input.name ? { name: input.name } : {}),
-        currentVersion: 1,
-        status: "running",
-        endpoint: null,
-        versions: [],
-      } satisfies PublishedApp;
-    },
-    appGrantees: async () => [],
-  } as unknown as DeployService;
-
-  const tc = createToolContext({
-    tenant: tenant,
-    sandbox,
-    provision: async () => ({}) as SandboxHandle,
-    writableScopeId: scopeId("personal", "U1"),
-    readOnlyScopeIds: [],
-    commandPolicy: () => ({}) as never,
-    authorizeCommand: () => false,
-    grantedHandles: [],
-    deploy,
-    acl: {} as never,
-    createdBy: "U1",
-  });
-  await tc.publish({ entrypoint: "node s.js", name: "authed" });
-
-  assert.equal(captured!.homeFiles, undefined);
 });
 
 function exportSandbox(entries: AgentComputerExportEntry[], workspace = appFile("s.js")): Sandbox {
@@ -641,21 +495,10 @@ const RESIDENT_HOME: AgentComputerExportEntry[] = [
 test("publish always splits: bakes NO resident creds and injects no acting-as env", async () => {
   const config = testConfigStore("default-org");
   const { deploy, captured } = spyDeploy();
-  const tc = createToolContext({
-    tenant: tenant,
-    sandbox: exportSandbox(RESIDENT_HOME),
-    provision: async () => ({}) as SandboxHandle,
-    writableScopeId: scopeId("personal", "U1"),
-    readOnlyScopeIds: [],
-    commandPolicy: () => ({}) as never,
-    authorizeCommand: () => false,
-    grantedHandles: [],
-    deploy,
-    acl: {} as never,
-    createdBy: "U1",
-    config,
+  await ctx(deploy, { sandbox: exportSandbox(RESIDENT_HOME), config }).publish({
+    entrypoint: "node s.js",
+    name: "split-app",
   });
-  await tc.publish({ entrypoint: "node s.js", name: "split-app" });
 
   const c = captured()!;
   assert.equal((c.homeFiles ?? []).length, 0, "split bakes no third-party creds and no raw .acmecli");

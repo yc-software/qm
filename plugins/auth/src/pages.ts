@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { HARBOUR_STYLE, harbourScene } from "../../chassis/src/harbour.ts";
-import { escapeHtml } from "../../chassis/src/http.ts";
+import { escapeHtml } from "../../chassis/src/html-escape.ts";
 
 const CONFIRM_SCRIPT = `(function () {
   var key = "qm.signin.token";

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { createTranscriptSource } from "../src/sessions/transcript-source.ts";
 import { windowedTranscript } from "../src/sessions/session-store.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createPostgresDeliveryStore } from "../src/delivery/postgres-delivery-store.ts";
 import { withWebTranscriptDeliveries } from "../src/delivery/web-transcript-delivery.ts";
 import { forModelContext, forSearchView } from "../src/agent/context-compaction.ts";
@@ -93,7 +93,7 @@ for (const backend of ["memory", "postgres"] as const) {
         backend === "memory" ? createPostgresSessionStore(testDatabaseUrl()) : createPostgresSessionStore(databaseUrl!);
       const inner =
         backend === "memory"
-          ? createDeliveryStore({ maxAgeMs: 1 })
+          ? createMemoryDeliveryStore({ maxAgeMs: 1 })
           : createPostgresDeliveryStore(databaseUrl!, { maxAgeMs: 1 });
       const thread = `dm:${randomUUID()}`;
       const session = await sessions.getOrCreateByThread(thread, "dm", scope, undefined, "slack");

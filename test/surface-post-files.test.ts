@@ -18,7 +18,7 @@ import { createPostgresChannelPolicyStore } from "../src/surface-cache/channel-p
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { testSurfaces } from "./support/single-process.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createSurfaceRegistry, surfaceToolPrompt } from "../src/surfaces/registry.ts";
 import { createGenericChatSurface } from "../src/surfaces/generic-chat/adapter.ts";
 
@@ -454,7 +454,7 @@ test("surface edit rewrites a Slack message in place and refuses outside Slack i
 });
 
 test("a text-only surface refuses reactions, deletes, file posts and attachments instead of queueing them", async () => {
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const tools = createSurfaceToolDeps({
     deps: {
       surfaces: createSurfaceRegistry({
@@ -483,7 +483,7 @@ test("a text-only surface refuses reactions, deletes, file posts and attachments
 });
 
 test("a host that can't carry files refuses file posts and attachments even on a live-reply turn", async () => {
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const teams = createGenericChatSurface({
     kind: "teams",
     label: "Microsoft Teams",

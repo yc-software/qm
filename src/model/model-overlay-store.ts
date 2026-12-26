@@ -123,7 +123,6 @@ export function createModelOverlayStore(
           "Provider verification is unavailable; the model was not enabled.",
         );
       const previous = await write(async () => {
-        validateModelOverlay(spec);
         const existing = await backing.get(spec.id);
         if (existing?.spec?.provider && existing.spec.provider !== spec.provider)
           throw new Error("provider cannot change for an existing model id");
@@ -133,16 +132,7 @@ export function createModelOverlayStore(
       });
       try {
         const context = await verifier(spec);
-        const signal = AbortSignal.timeout(15_000);
-        await new Promise<void>((resolve, reject) => {
-          const onAbort = () =>
-            reject(new ModelVerificationError("timeout", "Verification timed out; the model was not enabled."));
-          signal.addEventListener("abort", onAbort, { once: true });
-          context
-            .probe(signal)
-            .then(resolve, reject)
-            .finally(() => signal.removeEventListener("abort", onAbort));
-        });
+        await context.probe(AbortSignal.timeout(15_000));
         return await write(async () => {
           try {
             validateModelOverlay(spec);

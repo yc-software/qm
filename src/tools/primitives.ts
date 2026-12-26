@@ -30,6 +30,8 @@ import { CapabilityUnsupportedError, hasParentPathSegment, supportsAgentComputer
 import type {
   ApprovalGrantModes,
   ApprovalGrantOffer,
+  CompleteApprovalText,
+  IncompleteInput,
   ClientToolResult,
   CommandPolicy,
   CommandRule,
@@ -155,6 +157,9 @@ interface PublishResult {
 export class NeedsApproval extends Error {
   command: string;
   approvalReason: string;
+  completeText?: CompleteApprovalText;
+  incompleteInput?: IncompleteInput;
+  summary?: string;
   kind: "approval";
   matched?: string;
   approvalKey?: string;
@@ -179,6 +184,10 @@ export class NeedsApproval extends Error {
     this.grantModes = grantModes;
     this.grant = grant;
   }
+}
+
+class CommandNeedsApproval extends NeedsApproval {
+  override completeText = "command" as const;
 }
 
 export class CommandDenied extends Error {
@@ -377,15 +386,11 @@ export interface ToolContext extends SurfaceToolDeps {
   >;
   webhookCreate(req: WebhookCreateRequest): Promise<WebhookCreateResult | ControlUnavailable>;
   webhookList(): Promise<Webhook[] | ControlUnavailable>;
-  webhookDisable(
-    id: string,
-  ): Promise<ControlOk<Record<never, never>> | ControlErr<"not_found" | "forbidden"> | ControlUnavailable>;
+  webhookDisable(id: string): Promise<Awaited<ReturnType<ControlService["setWebhookEnabled"]>> | ControlUnavailable>;
   webhookUpdate(
     id: string,
     patch: WebhookPatch,
-  ): Promise<
-    ControlOk<{ webhook: Webhook }> | ControlErr<"not_found" | "forbidden" | "bad_request"> | ControlUnavailable
-  >;
+  ): Promise<Awaited<ReturnType<ControlService["updateWebhook"]>> | ControlUnavailable>;
   soulRead(): { effectiveSoul: string; soul: string | null; soulVersion: number } | ControlUnavailable;
   soulWrite(
     content: string,
@@ -684,7 +689,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       if (source.decision !== "require_approval") return false;
       const rule = source.approvalKey;
       if (!deps.authorizeCommand(command, rule))
-        throw new NeedsApproval(
+        throw new CommandNeedsApproval(
           command,
           source.reason ?? "requires approval",
           "approval",
@@ -709,7 +714,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     const required = target.decision === "require_approval" ? target : source;
     const grantModes = { session: false, always: false };
     if (!deps.authorizeCommand(command, approvalKey, true))
-      throw new NeedsApproval(
+      throw new CommandNeedsApproval(
         command,
         required.reason ?? "requires sandbox approval",
         "approval",
@@ -1546,8 +1551,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     cronRetarget: (id, destinationKey) => controlOp((c, cl) => c.retargetCron(id, destinationKey, cl)),
     webhookCreate: (req) => controlOp((c, cl) => c.createWebhook(req, cl, deps.webhookPublicUrl, signOff)),
     webhookList: () => controlOp((c, cl) => c.listWebhooks(cl)),
-    webhookDisable: (id) => controlOp((c, cl) => c.disableWebhook(id, cl)),
-    webhookUpdate: (id, patch) => controlOp((c, cl) => c.updateWebhook(id, patch, cl)),
+    webhookDisable: (id) => controlOp((c, cl) => c.setWebhookEnabled(id, false, cl, signOff)),
+    webhookUpdate: (id, patch) => controlOp((c, cl) => c.updateWebhook(id, patch, cl, signOff)),
     soulRead() {
       if (!deps.control || !deps.controlClaims) return CONTROL_UNAVAILABLE;
       return deps.control.readSoul(deps.controlClaims);

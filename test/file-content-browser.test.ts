@@ -188,12 +188,14 @@ test("file content is served only to a signed-in viewer who can see the file", a
   assert.equal(((await missing.json()) as { error?: string }).error, "not_found");
 });
 
+const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+
 test("a text file is saved in place only from the version that was opened", async (t) => {
   const base = await frontDoor(t);
   await put("notes", "alice", "notes.csv", "text/csv", "old");
   const url = `${base}/api/files/${ids.notes}/content`;
   const save = (who: string, text: string, etag?: string) =>
-    fetch(`${url}?sha=${createHash("sha256").update(text).digest("hex")}`, {
+    fetch(`${url}?sha=${sha(text)}`, {
       method: "PUT",
       headers: {
         cookie: browserSessionCookie(who),
@@ -242,14 +244,11 @@ test("a text file is saved in place only from the version that was opened", asyn
     headers: { ...asAlice.headers, range: "bytes=0-2", "if-range": opened },
   });
   assert.deepEqual([ifRangeStale.status, await ifRangeStale.text()], [200, "second"]);
-  const imgPut = await fetch(
-    `${base}/api/files/${ids.png}/content?sha=${createHash("sha256").update("x").digest("hex")}`,
-    {
-      method: "PUT",
-      headers: { ...asAlice.headers, origin: browserSessionDeps.portalUrl, "if-match": "*" },
-      body: "x",
-    },
-  );
+  const imgPut = await fetch(`${base}/api/files/${ids.png}/content?sha=${sha("x")}`, {
+    method: "PUT",
+    headers: { ...asAlice.headers, origin: browserSessionDeps.portalUrl, "if-match": "*" },
+    body: "x",
+  });
   assert.equal(imgPut.status, 415);
   let active = true;
   let forcedRefreshes = 0;
@@ -262,14 +261,11 @@ test("a text file is saved in place only from the version that was opened", asyn
       isInternal: (p: { type: string }) => p.type === "internal",
     } as unknown as ServerDeps["identity"],
   });
-  const okAuth = await fetch(
-    `${authBase}/api/files/${ids.notes}/content?sha=${createHash("sha256").update("third").digest("hex")}`,
-    {
-      method: "PUT",
-      headers: { ...asAlice.headers, origin: browserSessionDeps.portalUrl, "if-match": item.etag! },
-      body: "third",
-    },
-  );
+  const okAuth = await fetch(`${authBase}/api/files/${ids.notes}/content?sha=${sha("third")}`, {
+    method: "PUT",
+    headers: { ...asAlice.headers, origin: browserSessionDeps.portalUrl, "if-match": item.etag! },
+    body: "third",
+  });
   assert.deepEqual([okAuth.status, forcedRefreshes], [200, 2]);
   const body = "mid-deactivation";
   const stream = new ReadableStream<Uint8Array>({
@@ -281,15 +277,12 @@ test("a text file is saved in place only from the version that was opened", asyn
       controller.close();
     },
   });
-  const deactivated = await fetch(
-    `${authBase}/api/files/${ids.notes}/content?sha=${createHash("sha256").update(body).digest("hex")}`,
-    {
-      method: "PUT",
-      headers: { ...asAlice.headers, origin: browserSessionDeps.portalUrl, "if-match": okAuth.headers.get("etag")! },
-      body: stream,
-      duplex: "half",
-    } as RequestInit,
-  );
+  const deactivated = await fetch(`${authBase}/api/files/${ids.notes}/content?sha=${sha(body)}`, {
+    method: "PUT",
+    headers: { ...asAlice.headers, origin: browserSessionDeps.portalUrl, "if-match": okAuth.headers.get("etag")! },
+    body: stream,
+    duplex: "half",
+  } as RequestInit);
   assert.equal(deactivated.status, 401);
   assert.equal(await (await fetch(url, asAlice)).text(), "third");
 });

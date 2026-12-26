@@ -17,7 +17,7 @@ function mutationResponse(ctx: ApiCtx, result: Mutation): void {
   });
 }
 
-function principalOf(ctx: ApiCtx): string {
+function principalIdParam(ctx: ApiCtx): string {
   const principalId = (isObj(ctx.body) ? ctx.body.principalId : undefined) ?? ctx.url.searchParams.get("principalId");
   return typeof principalId === "string" ? principalId.trim() : "";
 }
@@ -26,7 +26,7 @@ const strings = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((entry) => typeof entry === "string" && entry.trim() !== "");
 
 async function listParticipants(ctx: ApiCtx): Promise<void> {
-  const principalId = principalOf(ctx);
+  const principalId = principalIdParam(ctx);
   if (!principalId) return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId required" });
   const chat = await ctx.app.sessionParticipants(ctx.params.id!, principalId);
   return chat ? sendJson(ctx.res, 200, { chat }) : sendJson(ctx.res, 404, { error: "not_found" });
@@ -34,7 +34,7 @@ async function listParticipants(ctx: ApiCtx): Promise<void> {
 
 async function addParticipants(ctx: ApiCtx): Promise<void> {
   const body = isObj(ctx.body) ? ctx.body : {};
-  const principalId = principalOf(ctx);
+  const principalId = principalIdParam(ctx);
   if (!principalId || !strings(body.memberIds) || (body.audience !== undefined && !strings(body.audience)))
     return sendJson(ctx.res, 400, {
       error: "bad_request",
@@ -47,7 +47,7 @@ async function addParticipants(ctx: ApiCtx): Promise<void> {
 }
 
 async function removeParticipant(ctx: ApiCtx): Promise<void> {
-  const principalId = principalOf(ctx);
+  const principalId = principalIdParam(ctx);
   const memberId = ctx.params.memberId?.trim() ?? "";
   if (!principalId || !memberId)
     return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId and memberId required" });

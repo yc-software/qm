@@ -8,6 +8,7 @@ import { userSendMessage } from "./core-bridge";
 import { api } from "./core-fetch";
 import { canReconfigureCron } from "../../chassis/src/cron";
 import { errMessage } from "../../chassis/src/errors";
+import { reportHandledError } from "./browser-errors";
 import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
 import { contextsState, ensureContexts, scopeChip } from "./contexts";
@@ -188,19 +189,16 @@ export function cronTitle(c: Pick<CronView, "title" | "action" | "message">): st
   return c.title?.trim() || clipWords(cronText(c), 58) || "(untitled cron)";
 }
 
-function cronScopeLabel(c: CronView): string {
-  const sep = c.ownerScopeId.indexOf(":");
-  const kind = sep === -1 ? c.ownerScopeId : c.ownerScopeId.slice(0, sep);
+function sharedScopeLabel(c: CronView): string | null {
+  const kind = c.ownerScopeId.split(":", 1)[0];
   if (kind === "channel") return c.scopeName ? `#${c.scopeName}` : "a Slack channel";
   if (kind === "org") return "org-wide";
-  if (kind === "group") return "group";
-  const ownerScope = personalScopeOf(c.owner);
-  return ownerScope ? scopePersonLabel(ownerScope) : "a shared space";
+  return kind === "group" ? "group" : null;
 }
 
-function isPersonalScope(c: CronView): boolean {
-  const kind = c.ownerScopeId.split(":", 1)[0];
-  return kind !== "channel" && kind !== "org" && kind !== "group";
+function cronScopeLabel(c: CronView): string {
+  const ownerScope = personalScopeOf(c.owner);
+  return sharedScopeLabel(c) ?? (ownerScope ? scopePersonLabel(ownerScope) : "a shared space");
 }
 
 function cronStatusLabel(c: CronView): "enabled" | "disabled" | "archived" {
@@ -370,7 +368,7 @@ function cronPageRow(c: CronView, mine: boolean): TemplateResult {
       >
         <span class="list-row-title cron-title-line"><span dir="auto">${cronTitle(c)}</span></span>
         <span class="list-row-meta">
-          ${isPersonalScope(c) ? nothing : scopeChip(c.ownerScopeId, c.scopeName ?? null)}
+          ${sharedScopeLabel(c) === null ? nothing : scopeChip(c.ownerScopeId, c.scopeName ?? null)}
           <span class="cron-meta-line" ${tip(cronRunSummaryTitle(c))}>${cronRunSummary(c)}</span>
         </span>
       </a>
@@ -794,7 +792,8 @@ async function loadCronShares(id: string, refresh = false): Promise<void> {
     ]);
     rememberScopeLabels(r.labels, r.names);
     cronShares.set(id, r.grantees ?? []);
-  } catch {
+  } catch (error) {
+    reportHandledError("web:cron_shares", error);
     cronShares.set(id, []);
   }
   if (activeCronId !== id || appState.currentView !== "crons") return;

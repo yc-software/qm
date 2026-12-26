@@ -137,7 +137,7 @@ export async function startQm(
             { ...config, publicPort: config.publicPort },
             env,
             tenantBranding(() => resolveBranding(built.config, orgScope(), config.brandingDefault)),
-            built.directory.tenantForAppHost,
+            (label) => built.sessions.tenantLookup.tenantFor("app_host", label),
           ),
         };
   const server = createServer(built.app, {

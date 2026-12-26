@@ -37,7 +37,10 @@ async def main():
             print(f"reading action results failed: {error!r}", file=sys.stderr)
     answer = answer or "(no final answer)"
     if answer.strip().startswith("SIGNIN_NEEDED"):
-        print(json.dumps({"outcome": "signin_needed", "url": answer.split(None, 1)[1] if " " in answer else ""}))
+        url = answer.split(None, 1)[1] if " " in answer else ""
+        with open("/tmp/wall-url.txt", "w") as wall:
+            wall.write(url)
+        print(json.dumps({"outcome": "signin_needed", "url": url}))
     else:
         print(json.dumps({"outcome": "done", "answer": answer}))
 

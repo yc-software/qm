@@ -1,65 +1,12 @@
-import { assert, type Actor, type Ctx, type Env, type Scenario } from "./harness.ts";
-import { sleep, slackSignatureHeaders, type SlackMessage } from "./slack.ts";
+import { assert, buttons, principalOf, waitFor, type Actor, type Ctx, type Env, type Scenario } from "./harness.ts";
+import type { SlackMessage } from "./slack.ts";
 import { signedRequestHeaders } from "../../plugins/chassis/src/source-auth-sign.ts";
 import { trimTrailingSlashes } from "../../src/util/text.ts";
 
-const EVENTS_URL = () =>
-  process.env.SLACK_EVENTS_TARGET_URL ?? `http://127.0.0.1:${process.env.SLACK_EVENTS_PORT ?? "8182"}/slack/events`;
 const LEAK = /\b[0-9a-f]{12}\b|mention me|paused|keychain ask/i;
 
-export async function waitFor<T>(label: string, fn: () => Promise<T | undefined>, timeoutMs = 360_000): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const v = await fn().catch(() => undefined);
-    if (v !== undefined) return v;
-    await sleep(3000);
-  }
-  throw new Error(`timed out waiting for ${label}`);
-}
-
-export const buttons = (m: SlackMessage): Array<{ action_id: string; value: string; block_id?: string }> => {
-  const block = (m.blocks ?? []).find((b) => b.type === "actions") as
-    { block_id?: string; elements?: Array<{ action_id: string; value: string }> } | undefined;
-  return (block?.elements ?? []).map((e) => ({ ...e, block_id: block?.block_id }));
-};
-
-export async function click(
-  env: Env,
-  clicker: Actor,
-  channel: string,
-  card: SlackMessage,
-  actionId: string,
-): Promise<void> {
-  const action = buttons(card).find((a) => a.action_id === actionId);
-  assert.ok(action, `card has no ${actionId} button`);
-  const body = `payload=${encodeURIComponent(
-    JSON.stringify({
-      type: "block_actions",
-      team: { id: env.teamId, domain: "e2e" },
-      user: { id: clicker.userId, username: clicker.handle, team_id: env.teamId },
-      api_app_id: "AE2E",
-      container: { type: "message", message_ts: card.ts, channel_id: channel, is_ephemeral: false },
-      channel: { id: channel, name: "directmessage" },
-      message: { type: "message", ts: card.ts, text: card.text, user: env.botUserId },
-      actions: [{ ...action, type: "button", action_ts: `${Date.now() / 1000}` }],
-    }),
-  )}`;
-  const res = await fetch(EVENTS_URL(), {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      ...slackSignatureHeaders(process.env.SLACK_SIGNING_SECRET ?? "", body),
-    },
-    body,
-    signal: AbortSignal.timeout(15_000),
-  });
-  assert.equal(res.status, 200);
-}
-
 async function approveOnWeb(env: Env, owner: Actor, askId: string, decision: "once" | "standing"): Promise<void> {
-  const principalId =
-    (await env.core.resolveDirectory(owner.handle).catch(() => ({ members: [] as Array<{ principalId: string }> })))
-      .members[0]?.principalId ?? owner.userId;
+  const principalId = await principalOf(env, owner);
   const path = `/v1/keychain/approvals/${encodeURIComponent(askId)}`;
   const body = JSON.stringify({ principalId, decision });
   const res = await fetch(`${trimTrailingSlashes(process.env.CORE_API_URL ?? "http://localhost:8181")}${path}`, {

@@ -128,8 +128,7 @@ visits for 30 days are paused until activity returns. The owner can pause, delet
 or edit the cron; custom task text and schedules are preserved. The global disable
 flag pauses managed jobs. Background work must also be enabled.
 
-Set `SUGGESTED_ACTIVITIES_CONTEXT` on core for rollout guidance (up to 8,000
-characters). Describe the organization’s workflows and available tools there;
+Set `SUGGESTED_ACTIVITIES_CONTEXT` on core for rollout guidance. Describe the organization’s workflows and available tools there;
 optionally provide fallback starters on web. Guidance updates propagate to
 unmodified managed tasks. Public QM has no organization-specific suggestion context
 by default. Suggestions are private to their owner; generated sessions use the
@@ -291,19 +290,13 @@ The picker reads Composio's live catalog in usage order, omits apps that need no
 
 The core bridge accepts a verified portal identity and uses either that person's own `COMPOSIO_API_KEY` keychain entry or an enabled org service credential granted to them. Secrets never enter the browser. The agent skill reads `/v1/composio/identity` to use the same organization/person identity as the picker. A company project key retains Composio's existing project-wide access boundary; the identity selects accounts and does not isolate them from other holders of that key.
 
-### Local connection-return preview
-
-Open `http://localhost:8138/?connectionDemo=1` on the local dev instance. This loopback-only UI mode replaces app authorization with a provider simulation offering approval, cancellation, and failure. It makes a full navigation round trip with a callback URL, attempt nonce, status, and connected-account ID. The simulated verifier checks its own record rather than trusting `status=success` in the URL.
-
-Session storage retains the account-scoped attempt for twenty minutes, picker query, expanded state, scroll position, and simulated connections. Returning skips the welcome animation, verifies the simulated result, clears callback parameters, and restores the picker. Reset clears the preview's simulated connections. No provider authorization, tokens, or actual connected accounts are changed by this mode.
-
-Real authorization supplies a callback URL on the configured public origin and returns to the same conversation. A twenty-minute, user-bound session-storage attempt retains the account ID, originating widget, search, expanded state, and scroll position. The server lists only the authenticated actor’s active connected accounts; the browser verifies the expected account before showing success and removes callback parameters. Connected apps are refreshed on page load and window focus. Returning skips the welcome animation. Reply widgets become available after the reply is persisted. The loopback preview remains a separate simulation and does not connect real accounts.
+Real authorization supplies a callback URL on the configured public origin and returns to the same conversation. A twenty-minute, user-bound session-storage attempt retains the account ID, originating widget, search, expanded state, and scroll position. The server lists only the authenticated actor’s active connected accounts; the browser verifies the expected account before showing success and removes callback parameters. Connected apps are refreshed on page load and window focus. Returning skips the welcome animation. Reply widgets become available after the reply is persisted.
 
 The welcome uses the organization's configured branding `orgName`, falling back to “your company” when it is unavailable.
 
 ### Setup widgets in agent replies
 
-In web chat, the agent's `card` tool attaches a setup card to its reply: kind `apps` renders the reusable app picker (or, with `toolkit`, a single-app card), `add_to_slack` the Slack setup action for administrators, and `link_slack` personal Slack account linking. The server checks the real state when the tool is called (Slack installed, caller an admin, account already linked, app in the catalog) and returns a tool error instead of a card that could only show an error. The chat renders cards from successful `card` tool results in the turn's activity, after the reply text. When an install started from that card is verified, the card animates to its added state and emits a bubbling `slack-installed` event. The chat answers that event by sending “I connected QM to our Slack workspace. Please continue.”, so the agent explains personal account linking and offers the `link_slack` card without waiting for a reply. A single-app card for an app a connector serves (one with a `connectUrl`) opens that site. It omits the welcome and animation and uses the signed-in viewer’s authorization routes. The Composio skill teaches this response for requests to connect apps or reopen setup. The tool result persists in the transcript, so the card renders again when reopened. Connected-account status retains the same limitations as the onboarding picker and local return-flow preview.
+In web chat, the agent's `card` tool attaches a setup card to its reply: kind `apps` renders the reusable app picker (or, with `toolkit`, a single-app card), `add_to_slack` the Slack setup action for administrators, and `link_slack` personal Slack account linking. The server checks the real state when the tool is called (Slack installed, caller an admin, account already linked, app in the catalog) and returns a tool error instead of a card that could only show an error. The chat renders cards from successful `card` tool results in the turn's activity, after the reply text. When an install started from that card is verified, the card animates to its added state and emits a bubbling `slack-installed` event. The chat answers that event by sending “I connected QM to our Slack workspace. Please continue.”, so the agent explains personal account linking and offers the `link_slack` card without waiting for a reply. A single-app card for an app a connector serves (one with a `connectUrl`) opens that site. It omits the welcome and animation and uses the signed-in viewer’s authorization routes. The Composio skill teaches this response for requests to connect apps or reopen setup. The tool result persists in the transcript, so the card renders again when reopened. Connected-account status retains the same limitations as the onboarding picker.
 
 ## Optional product analytics
 
@@ -351,8 +344,7 @@ and carries its own random trace id. A page reports one `pageload` transaction (
 byte, DOM content loaded, load, first and largest contentful paint, and a `page` attribute for
 the application view) and one `http.client` transaction per same-origin request
 made through the web client's shared fetch helper, measured to response headers and named by a
-fixed `/api/<resource>` allowlist (`GET /api/sessions/*`) with the HTTP status. At most 200
-timings are sent per page. The full page/request URL, including query strings, is retained as a
+fixed `/api/<resource>` allowlist (`GET /api/sessions/*`) with the HTTP status. The full page/request URL, including query strings, is retained as a
 span attribute. Transactions, child spans, descriptions, attributes, and any attached request or
 user context are sent without scrubbing. Timings stop with error reporting on sign-out,
 authentication failure, and impersonation.

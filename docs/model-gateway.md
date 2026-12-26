@@ -1,6 +1,6 @@
 # Model gateways
 
-Pi can route model calls through an authenticated gateway instead of holding provider keys. Set `MODEL_GATEWAY_URL`, `MODEL_GATEWAY_API_KEY`, and `MODEL_GATEWAY_API_KEY_HEADER`. The key stays server-side. No model list is required.
+Pi can route model calls through an authenticated gateway instead of holding provider keys. Set `MODEL_GATEWAY_URL`, `MODEL_GATEWAY_API_KEY`, and `MODEL_GATEWAY_API_KEY_HEADER`. The key stays server-side. No model list is required. `MODEL_GATEWAY_NAME` optionally names who provides the gateway; the model picker, AI access settings and agent show it as the source of gateway models ("Shared gateway" when unset).
 
 Gateway requests also say which work they serve, so the gateway can attribute spend: `x-qm-session-id` (the session the call works for, including helper calls), `x-qm-actor` (a keyed hash of the principal the work is for, the one QM's budget charges), `x-qm-scope` (the scope the work runs in, with a personal scope's person replaced by the same hash), `x-qm-origin` (`conversation`, `cron`, `webhook`, `monitor`, `loop` or `swarm`, inherited by subagents from their parent session) and `x-qm-purpose` (`turn`, `detect`, `compaction`, `title`, `judge`, `ambient_judge`, `approval_summary`, `security_screen`, `ack_emoji`, `memory_capture`, `memory_classification`, `embedding`, `decision`, `browser`, `probe` or `sandbox`). A value is sent only when it is known and is 1 to 256 printable ASCII characters without spaces. Requests sent directly to a provider with a user's or the organization's own key never carry them, and neither does model discovery. Pi's own `x-session-affinity` cache hint is no substitute: helper calls give it a throwaway session id, and calls made outside a Pi agent session, such as compaction, embeddings and decisions, never send it. The hash is the same one sandbox code's requests carry as their end user: the first 32 hex characters of an HMAC-SHA256 of the principal id, keyed with `CAPABILITY_SECRET` (or `CORE_SIGNING_SECRET` when that is unset), so one person has one value on every path and the gateway never receives an identity. Without either secret, neither the actor nor a personal scope is sent. To find who a hash belongs to, an org admin reads the roster (`GET /v1/admin/users`, the admin Users page's data): each person carries `gatewayActor`, the hash the gateway receives for them. Channel, group and project scope ids are sent as they are, so a gateway must not forward client `x-` headers upstream. `MODEL_GATEWAY_API_KEY_HEADER` cannot be any of these header names, in any letter case.
 
@@ -73,7 +73,8 @@ paths and streaming are refused for these with a 400 that says so, and provider 
 billed to the organization are charged to the actor's QM budget, since no gateway meters them.
 
 For gateway models, core exposes only `GET /v1/models` and `POST` to `/v1/chat/completions`, `/v1/messages`,
-`/v1/responses`, and `/v1/embeddings`, with no query parameters. It accepts the token as `Authorization: Bearer`,
+`/v1/responses`, and `/v1/embeddings`, with no query parameters except the Anthropic SDK's `?beta=true` on
+`/v1/messages`, which is not forwarded. It accepts the token as `Authorization: Bearer`,
 `x-api-key`, or `x-agent-capability`, only on these routes, and passes on `accept`, `content-type`,
 `anthropic-version` and `anthropic-beta`. Every `POST` body must be a JSON object naming a listed string `model`;
 core rewrites it to the gateway's upstream ID and replaces the end user (`user`, or `metadata.user_id` for

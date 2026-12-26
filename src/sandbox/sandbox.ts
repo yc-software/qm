@@ -70,6 +70,7 @@ export interface AgentComputerProfile {
   processSessions: boolean;
   parksOnTeardown?: boolean;
   actsAsCreator?: boolean;
+  internalOnly?: boolean;
   egressEnforcement?: EgressEnforcement;
   spec?: AgentComputerSpec;
   sizesMemory?: boolean;

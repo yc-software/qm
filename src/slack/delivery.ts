@@ -2,7 +2,7 @@ import { errMessage, reportFailure, reportFailureAs, swallowAs } from "../util/e
 import { safeChunks, safeClip } from "./safe-cut.ts";
 import { isExternallyShared, isMpim, type ChannelMeta } from "./identity.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
-import { canonicalScopeId, type WornPersona } from "../types.ts";
+import { canonicalScopeId, type ConversationKind, type WornPersona } from "../types.ts";
 import { emojiNameOf } from "./emoji-map.ts";
 import { blocksWithContext, escapeSlackText } from "./mrkdwn.ts";
 import type { CachedMessage, ReadMessagesOpts } from "../surface-cache/types.ts";
@@ -358,7 +358,7 @@ export function parseDeliveryTarget(target: string): { channel: string; threadTs
 }
 
 export function deliveryCandidatesFor(
-  kind: "dm" | "channel" | "group",
+  kind: ConversationKind,
   channel: string,
   replyThreadTs: string | undefined,
   channelName: string | undefined,
@@ -589,12 +589,14 @@ function splitPostKey(idempotencyKey: string, partIndex: number): string {
   return partIndex === 0 ? idempotencyKey : `${idempotencyKey}#p${partIndex + 1}`;
 }
 
+const SLACK_MESSAGE_BLOCKS_MAX = 50;
+
 export function batchPostMessageArgs(args: PostMessageArgs): PostMessageArgs[] {
   const fullText = typeof args.text === "string" ? args.text : "";
-  if (Array.isArray(args.blocks) && args.blocks.length > 50) {
+  if (Array.isArray(args.blocks) && args.blocks.length > SLACK_MESSAGE_BLOCKS_MAX) {
     const batches: PostMessageArgs[] = [];
-    for (let offset = 0; offset < args.blocks.length; offset += 50) {
-      const blocks = args.blocks.slice(offset, offset + 50);
+    for (let offset = 0; offset < args.blocks.length; offset += SLACK_MESSAGE_BLOCKS_MAX) {
+      const blocks = args.blocks.slice(offset, offset + SLACK_MESSAGE_BLOCKS_MAX);
       const text = blocks
         .filter((block) => block.type === "section" && typeof block.text?.text === "string")
         .map((block) => block.text.text)

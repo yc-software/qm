@@ -46,6 +46,47 @@ CREATE FUNCTION public.acl_grants_bump_version() RETURNS trigger
       END
       $$;
 
+CREATE FUNCTION public.adjust_daily_user_turns() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  total daily_user_turns%ROWTYPE;
+BEGIN
+  FOR total IN
+    INSERT INTO daily_user_turns (tenant_id, author, day, turns)
+    SELECT tenant_id, author, (created_at AT TIME ZONE 'UTC')::date, CASE WHEN TG_OP = 'INSERT' THEN COUNT(*) ELSE -COUNT(*) END
+      FROM changed WHERE qm_authored_user_turn(author, kind, body)
+     GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
+    ON CONFLICT (tenant_id, author, day) DO UPDATE SET turns = daily_user_turns.turns + EXCLUDED.turns
+    RETURNING *
+  LOOP
+    IF total.turns = 0 THEN
+      DELETE FROM daily_user_turns WHERE tenant_id = total.tenant_id AND author = total.author AND day = total.day;
+    END IF;
+  END LOOP;
+  RETURN NULL;
+END $$;
+
+CREATE FUNCTION public.adjust_session_count() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  total session_counts%ROWTYPE;
+BEGIN
+  FOR total IN
+    INSERT INTO session_counts (tenant_id, sessions)
+    SELECT tenant_id, CASE WHEN TG_OP = 'INSERT' THEN COUNT(*) ELSE -COUNT(*) END
+      FROM changed GROUP BY tenant_id ORDER BY tenant_id
+    ON CONFLICT (tenant_id) DO UPDATE SET sessions = session_counts.sessions + EXCLUDED.sessions
+    RETURNING *
+  LOOP
+    IF total.sessions = 0 THEN
+      DELETE FROM session_counts WHERE tenant_id = total.tenant_id;
+    END IF;
+  END LOOP;
+  RETURN NULL;
+END $$;
+
 CREATE FUNCTION public.claim_ack_emoji() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -398,6 +439,16 @@ CREATE FUNCTION public.claim_do_managed_agents_sandbox_bodies_tenants() RETURNS 
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'do_managed_agents_sandbox_bodies'::text FROM do_managed_agents_sandbox_bodies WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
+CREATE FUNCTION public.claim_e2b_deploy_bodies() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM e2b_deploy_bodies WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_e2b_deploy_bodies_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'e2b_deploy_bodies'::text FROM e2b_deploy_bodies WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
 CREATE FUNCTION public.claim_e2b_sandbox_bodies() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
@@ -893,16 +944,6 @@ CREATE FUNCTION public.claim_reclaimable_file_edit_blobs() RETURNS TABLE(tenant_
    RETURNING target.tenant_id, target.blob_key || ' ' || target.claim_token::text AS id
 $$;
 
-CREATE FUNCTION public.claim_render_app_storage() RETURNS TABLE(tenant_id uuid, id text)
-    LANGUAGE sql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$ SELECT tenant_id, id FROM render_app_storage WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
-
-CREATE FUNCTION public.claim_render_app_storage_tenants() RETURNS TABLE(tenant_id uuid, id text)
-    LANGUAGE sql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$ SELECT DISTINCT tenant_id, 'render_app_storage'::text FROM render_app_storage WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
-
 CREATE FUNCTION public.claim_render_deploy_bodies() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -942,6 +983,16 @@ CREATE FUNCTION public.claim_render_sandbox_cleanup_tenants() RETURNS TABLE(tena
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'render_sandbox_cleanup'::text FROM render_sandbox_cleanup WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
+CREATE FUNCTION public.claim_render_sandbox_namespace() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM render_sandbox_namespace WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_render_sandbox_namespace_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'render_sandbox_namespace'::text FROM render_sandbox_namespace WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
 CREATE FUNCTION public.claim_render_scratch_bodies() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
@@ -1336,6 +1387,23 @@ CREATE FUNCTION public.claim_waiting_runs(created_before bigint, now bigint) RET
   ) AND candidate.tenant_id IN (SELECT qm_serving_tenants())
          AND candidate.claim_priority=0 AND candidate.created_at <= $1 LIMIT 1 $_$;
 
+CREATE FUNCTION public.claim_watchers(route text, after_tenant uuid, after_id text, page_size integer) RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM (
+        SELECT tenant_id,id FROM watchers
+        WHERE json->>'enabled' = 'true' AND json->>'route' = route
+        UNION ALL
+        SELECT tenant_id,id FROM watchers WHERE route IS NULL AND json->>'enabled' = 'true'
+            AND (json->>'nextCheckAt')::bigint <= (extract(epoch FROM now()) * 1000)::bigint
+        UNION ALL
+        SELECT DISTINCT m.tenant_id,m.watch_id FROM watch_receipts m
+        JOIN watchers w ON w.tenant_id=m.tenant_id AND w.id=m.watch_id
+        WHERE route IS NULL AND m.run_key IS NULL AND w.json->>'enabled'='true' AND w.json->>'nextCheckAt' IS NULL
+    ) targets WHERE tenant_id IN (SELECT qm_serving_tenants())
+        AND (after_tenant IS NULL OR (tenant_id, id) > (after_tenant, after_id))
+        ORDER BY tenant_id, id LIMIT page_size $$;
+
 CREATE FUNCTION public.claim_web_activity() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -1487,6 +1555,12 @@ CREATE FUNCTION public.qm_app_host_label(settings jsonb, name text) RETURNS text
     SET search_path TO 'public', 'pg_temp'
     AS $$
   SELECT qm_tenant_handle(settings) || '-' || name
+$$;
+
+CREATE FUNCTION public.qm_authored_user_turn(author text, kind public.item_kind, body jsonb) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    AS $$
+  SELECT author IS NOT NULL AND author NOT LIKE 'system:%' AND qm_user_turn(kind, body)
 $$;
 
 CREATE FUNCTION public.qm_boot_tenant() RETURNS uuid
@@ -2022,6 +2096,12 @@ CREATE FUNCTION public.qm_tenants_with_slack() RETURNS SETOF uuid
     SET search_path TO 'public', 'pg_temp'
     AS $$ BEGIN RETURN QUERY SELECT DISTINCT tenant_id FROM slack_installation WHERE json->>'disabled' IS DISTINCT FROM 'true' AND tenant_id IN (SELECT qm_serving_tenants()); END $$;
 
+CREATE FUNCTION public.qm_user_turn(kind public.item_kind, body jsonb) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    AS $$
+  SELECT kind IN ('UserMessage','SteeringMessage') AND NOT (body @> '{"overheard":true}')
+$$;
+
 CREATE FUNCTION public.retire_file_edit_blob() RETURNS trigger
     LANGUAGE plpgsql
     SET search_path TO 'public', 'pg_temp'
@@ -2521,6 +2601,13 @@ CREATE TABLE public.custom_model_providers (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
+CREATE TABLE public.daily_user_turns (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    author text NOT NULL,
+    day date NOT NULL,
+    turns bigint NOT NULL
+);
+
 CREATE TABLE public.deactivated_principals (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -2700,6 +2787,12 @@ CREATE TABLE public.do_managed_agents_sandbox_bodies (
 CREATE TABLE public.durable_map_versions (
     tbl text NOT NULL,
     v bigint NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
+CREATE TABLE public.e2b_deploy_bodies (
+    id text NOT NULL,
+    json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
@@ -3212,12 +3305,6 @@ CREATE TABLE public.qm_settings (
     updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
-CREATE TABLE public.render_app_storage (
-    id text NOT NULL,
-    json jsonb NOT NULL,
-    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
-);
-
 CREATE TABLE public.render_deploy_bodies (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -3242,6 +3329,12 @@ CREATE TABLE public.render_sandbox_bodies (
 );
 
 CREATE TABLE public.render_sandbox_cleanup (
+    id text NOT NULL,
+    json jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
+CREATE TABLE public.render_sandbox_namespace (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
@@ -3373,6 +3466,11 @@ CREATE TABLE public.security_postures (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
+CREATE TABLE public.session_counts (
+    tenant_id uuid NOT NULL,
+    sessions bigint NOT NULL
 );
 
 CREATE TABLE public.session_goals (
@@ -3681,6 +3779,21 @@ CREATE TABLE public.users (
     CONSTRAINT users_source_check CHECK ((source = ANY (ARRAY['turn'::text, 'invite'::text, 'admin'::text])))
 );
 
+CREATE TABLE public.watch_receipts (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    watch_id text NOT NULL,
+    id text NOT NULL,
+    thread_id text,
+    claimed boolean DEFAULT false NOT NULL,
+    run_key text
+);
+
+CREATE TABLE public.watchers (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    id text NOT NULL,
+    json jsonb NOT NULL
+);
+
 CREATE TABLE public.web_activity (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -3863,6 +3976,9 @@ ALTER TABLE ONLY public.crons
 ALTER TABLE ONLY public.custom_model_providers
     ADD CONSTRAINT custom_model_providers_pkey PRIMARY KEY (tenant_id, id);
 
+ALTER TABLE ONLY public.daily_user_turns
+    ADD CONSTRAINT daily_user_turns_pkey PRIMARY KEY (tenant_id, author, day);
+
 ALTER TABLE ONLY public.deactivated_principals
     ADD CONSTRAINT deactivated_principals_pkey PRIMARY KEY (tenant_id, id);
 
@@ -3925,6 +4041,9 @@ ALTER TABLE ONLY public.do_managed_agents_sandbox_bodies
 
 ALTER TABLE ONLY public.durable_map_versions
     ADD CONSTRAINT durable_map_versions_pkey PRIMARY KEY (tenant_id, tbl);
+
+ALTER TABLE ONLY public.e2b_deploy_bodies
+    ADD CONSTRAINT e2b_deploy_bodies_pkey PRIMARY KEY (tenant_id, id);
 
 ALTER TABLE ONLY public.e2b_sandbox_bodies
     ADD CONSTRAINT e2b_sandbox_bodies_pkey PRIMARY KEY (tenant_id, id);
@@ -4091,9 +4210,6 @@ ALTER TABLE ONLY public.prompt_snapshots
 ALTER TABLE ONLY public.qm_settings
     ADD CONSTRAINT qm_settings_pkey PRIMARY KEY (key);
 
-ALTER TABLE ONLY public.render_app_storage
-    ADD CONSTRAINT render_app_storage_pkey PRIMARY KEY (tenant_id, id);
-
 ALTER TABLE ONLY public.render_deploy_bodies
     ADD CONSTRAINT render_deploy_bodies_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4108,6 +4224,9 @@ ALTER TABLE ONLY public.render_sandbox_bodies
 
 ALTER TABLE ONLY public.render_sandbox_cleanup
     ADD CONSTRAINT render_sandbox_cleanup_pkey PRIMARY KEY (tenant_id, id);
+
+ALTER TABLE ONLY public.render_sandbox_namespace
+    ADD CONSTRAINT render_sandbox_namespace_pkey PRIMARY KEY (tenant_id, id);
 
 ALTER TABLE ONLY public.render_scratch_bodies
     ADD CONSTRAINT render_scratch_bodies_pkey PRIMARY KEY (tenant_id, id);
@@ -4144,6 +4263,9 @@ ALTER TABLE ONLY public.secret_drops
 
 ALTER TABLE ONLY public.security_postures
     ADD CONSTRAINT security_postures_pkey PRIMARY KEY (tenant_id, id);
+
+ALTER TABLE ONLY public.session_counts
+    ADD CONSTRAINT session_counts_pkey PRIMARY KEY (tenant_id);
 
 ALTER TABLE ONLY public.session_goals
     ADD CONSTRAINT session_goals_pkey PRIMARY KEY (tenant_id, session_id);
@@ -4264,6 +4386,12 @@ ALTER TABLE ONLY public.users
 
 ALTER TABLE ONLY public.users
     ADD CONSTRAINT users_primary_alias_key UNIQUE (tenant_id, primary_alias);
+
+ALTER TABLE ONLY public.watch_receipts
+    ADD CONSTRAINT watch_receipts_pkey PRIMARY KEY (tenant_id, watch_id, id);
+
+ALTER TABLE ONLY public.watchers
+    ADD CONSTRAINT watchers_pkey PRIMARY KEY (tenant_id, id);
 
 ALTER TABLE ONLY public.web_activity
     ADD CONSTRAINT web_activity_pkey PRIMARY KEY (tenant_id, id);
@@ -4534,6 +4662,10 @@ CREATE INDEX participants_archived_by_principal ON public.participants USING btr
 
 CREATE INDEX participants_by_principal ON public.participants USING btree (principal_id, session_id);
 
+CREATE INDEX participants_by_tenant_mixed_email ON public.participants USING btree (tenant_id, lower(principal_id)) WHERE ((strpos(principal_id, '@'::text) > 0) AND (principal_id <> lower(principal_id)));
+
+CREATE INDEX participants_by_tenant_principal ON public.participants USING btree (tenant_id, principal_id);
+
 CREATE INDEX participants_pinned_or_archived_by_principal ON public.participants USING btree (principal_id, session_id) WHERE (pinned OR archived);
 
 CREATE INDEX persona_access_grantee ON public.persona_access USING btree (grantee_scope_id);
@@ -4618,6 +4750,16 @@ CREATE UNIQUE INDEX tenants_discord_guild_uidx ON public.tenants USING btree (((
 
 CREATE UNIQUE INDEX tenants_teams_tenant ON public.tenants USING btree ((((settings -> 'teams'::text) ->> 'tenantId'::text)));
 
+CREATE INDEX watch_receipts_pending ON public.watch_receipts USING btree (tenant_id, watch_id, claimed DESC, id) WHERE (run_key IS NULL);
+
+CREATE INDEX watch_receipts_run ON public.watch_receipts USING btree (tenant_id, run_key) WHERE (run_key IS NOT NULL);
+
+CREATE INDEX watchers_due ON public.watchers USING btree ((((json ->> 'nextCheckAt'::text))::bigint)) WHERE ((json ->> 'enabled'::text) = 'true'::text);
+
+CREATE INDEX watchers_owner ON public.watchers USING btree (tenant_id, lower((json ->> 'ownerScopeId'::text)));
+
+CREATE INDEX watchers_route ON public.watchers USING btree (((json ->> 'route'::text)), tenant_id, id) WHERE ((json ->> 'enabled'::text) = 'true'::text);
+
 CREATE INDEX webhooks_inbound_id ON public.webhooks USING btree (id);
 
 CREATE INDEX webhooks_ownerscopeid_fold ON public.webhooks USING hash (lower((json ->> 'ownerScopeId'::text)));
@@ -4676,15 +4818,23 @@ CREATE TRIGGER file_artifacts_retire_edit_blob AFTER DELETE OR UPDATE OF blob_ke
 
 CREATE TRIGGER items_append_only BEFORE UPDATE ON public.items FOR EACH ROW EXECUTE FUNCTION public.forbid_mutation();
 
+CREATE TRIGGER items_count_turn AFTER INSERT ON public.items REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION public.adjust_daily_user_turns();
+
 CREATE TRIGGER items_delete_through_session BEFORE DELETE ON public.items FOR EACH ROW EXECUTE FUNCTION public.forbid_direct_delete();
 
 CREATE TRIGGER items_no_truncate BEFORE TRUNCATE ON public.items FOR EACH STATEMENT EXECUTE FUNCTION public.forbid_mutation();
+
+CREATE TRIGGER items_remove_turn AFTER DELETE ON public.items REFERENCING OLD TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION public.adjust_daily_user_turns();
 
 CREATE TRIGGER memory_facts_text_hash BEFORE INSERT OR UPDATE OF text ON public.memory_facts FOR EACH ROW EXECUTE FUNCTION public.memory_facts_text_hash();
 
 CREATE TRIGGER projects_read_only BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON public.projects FOR EACH STATEMENT EXECUTE FUNCTION public.qm_refuse_project_write();
 
 CREATE TRIGGER session_llm_requests_spend_dirty AFTER INSERT OR DELETE OR UPDATE OF created_at, session_id, model, usage_json ON public.session_llm_requests FOR EACH ROW EXECUTE FUNCTION public.invalidate_request_spend();
+
+CREATE TRIGGER sessions_count AFTER INSERT ON public.sessions REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION public.adjust_session_count();
+
+CREATE TRIGGER sessions_remove_count AFTER DELETE ON public.sessions REFERENCING OLD TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION public.adjust_session_count();
 
 CREATE TRIGGER sessions_spend_dirty AFTER INSERT OR DELETE OR UPDATE OF id, scope_id, origin, thread_ref, parent_session_id ON public.sessions FOR EACH ROW EXECUTE FUNCTION public.invalidate_session_spend();
 
@@ -4811,6 +4961,9 @@ ALTER TABLE ONLY public.crons
 ALTER TABLE ONLY public.custom_model_providers
     ADD CONSTRAINT custom_model_providers_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.daily_user_turns
+    ADD CONSTRAINT daily_user_turns_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.deactivated_principals
     ADD CONSTRAINT deactivated_principals_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
@@ -4873,6 +5026,9 @@ ALTER TABLE ONLY public.do_managed_agents_sandbox_bodies
 
 ALTER TABLE ONLY public.durable_map_versions
     ADD CONSTRAINT durable_map_versions_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.e2b_deploy_bodies
+    ADD CONSTRAINT e2b_deploy_bodies_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.e2b_sandbox_bodies
     ADD CONSTRAINT e2b_sandbox_bodies_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -5054,9 +5210,6 @@ ALTER TABLE ONLY public.projects
 ALTER TABLE ONLY public.prompt_snapshots
     ADD CONSTRAINT prompt_snapshots_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
-ALTER TABLE ONLY public.render_app_storage
-    ADD CONSTRAINT render_app_storage_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
-
 ALTER TABLE ONLY public.render_deploy_bodies
     ADD CONSTRAINT render_deploy_bodies_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
@@ -5068,6 +5221,9 @@ ALTER TABLE ONLY public.render_sandbox_bodies
 
 ALTER TABLE ONLY public.render_sandbox_cleanup
     ADD CONSTRAINT render_sandbox_cleanup_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.render_sandbox_namespace
+    ADD CONSTRAINT render_sandbox_namespace_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.render_scratch_bodies
     ADD CONSTRAINT render_scratch_bodies_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -5101,6 +5257,9 @@ ALTER TABLE ONLY public.secret_drops
 
 ALTER TABLE ONLY public.security_postures
     ADD CONSTRAINT security_postures_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.session_counts
+    ADD CONSTRAINT session_counts_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.session_goals
     ADD CONSTRAINT session_goals_session_id_fkey FOREIGN KEY (tenant_id, session_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
@@ -5222,6 +5381,15 @@ ALTER TABLE ONLY public.users
 ALTER TABLE ONLY public.users
     ADD CONSTRAINT users_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.watch_receipts
+    ADD CONSTRAINT watch_receipts_tenant_id_run_key_fkey FOREIGN KEY (tenant_id, run_key) REFERENCES public.runs(tenant_id, idempotency_key) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.watch_receipts
+    ADD CONSTRAINT watch_receipts_tenant_id_watch_id_fkey FOREIGN KEY (tenant_id, watch_id) REFERENCES public.watchers(tenant_id, id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.watchers
+    ADD CONSTRAINT watchers_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.web_activity
     ADD CONSTRAINT web_activity_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
@@ -5317,6 +5485,8 @@ ALTER TABLE public.crons ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.custom_model_providers ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.daily_user_turns ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.deactivated_principals ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.decision_providers ENABLE ROW LEVEL SECURITY;
@@ -5354,6 +5524,8 @@ ALTER TABLE public.directory_sync ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.do_managed_agents_sandbox_bodies ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.durable_map_versions ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.e2b_deploy_bodies ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.e2b_sandbox_bodies ENABLE ROW LEVEL SECURITY;
 
@@ -5455,8 +5627,6 @@ ALTER TABLE public.projects ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.prompt_snapshots ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public.render_app_storage ENABLE ROW LEVEL SECURITY;
-
 ALTER TABLE public.render_deploy_bodies ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.render_deploy_credentials ENABLE ROW LEVEL SECURITY;
@@ -5464,6 +5634,8 @@ ALTER TABLE public.render_deploy_credentials ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.render_sandbox_bodies ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.render_sandbox_cleanup ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.render_sandbox_namespace ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.render_scratch_bodies ENABLE ROW LEVEL SECURITY;
 
@@ -5486,6 +5658,8 @@ ALTER TABLE public.sandbox_routing ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.secret_drops ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.security_postures ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.session_counts ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.session_goals ENABLE ROW LEVEL SECURITY;
 
@@ -5625,6 +5799,8 @@ CREATE POLICY tenant_isolation ON public.crons USING ((tenant_id = public.qm_bou
 
 CREATE POLICY tenant_isolation ON public.custom_model_providers USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.daily_user_turns USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.deactivated_principals USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.decision_providers USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5662,6 +5838,8 @@ CREATE POLICY tenant_isolation ON public.directory_sync USING ((tenant_id = publ
 CREATE POLICY tenant_isolation ON public.do_managed_agents_sandbox_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.durable_map_versions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.e2b_deploy_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.e2b_sandbox_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -5763,8 +5941,6 @@ CREATE POLICY tenant_isolation ON public.projects USING ((tenant_id = public.qm_
 
 CREATE POLICY tenant_isolation ON public.prompt_snapshots USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
-CREATE POLICY tenant_isolation ON public.render_app_storage USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
-
 CREATE POLICY tenant_isolation ON public.render_deploy_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.render_deploy_credentials USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5772,6 +5948,8 @@ CREATE POLICY tenant_isolation ON public.render_deploy_credentials USING ((tenan
 CREATE POLICY tenant_isolation ON public.render_sandbox_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.render_sandbox_cleanup USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.render_sandbox_namespace USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.render_scratch_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -5794,6 +5972,8 @@ CREATE POLICY tenant_isolation ON public.sandbox_routing USING ((tenant_id = pub
 CREATE POLICY tenant_isolation ON public.secret_drops USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.security_postures USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.session_counts USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.session_goals USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -5861,6 +6041,10 @@ CREATE POLICY tenant_isolation ON public.user_links USING ((tenant_id = public.q
 
 CREATE POLICY tenant_isolation ON public.users USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.watch_receipts USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.watchers USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.web_activity USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.web_ui_state USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5878,6 +6062,10 @@ ALTER TABLE public.todo_profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.user_links ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.watch_receipts ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.watchers ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.web_activity ENABLE ROW LEVEL SECURITY;
 
@@ -5961,3 +6149,13 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0060-t
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0061-title-main-chats', 'aaf12c6d5a500cf4915a12e59780b09bdb38cc98302e623b4ddb3a47171de0b4');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0062-claim-pending-reports', 'e8b670c3216c1be84605cb65eecab8a757f5d52f8e41e9d41e52eca5eb5535ff');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0063-run-pending-reports-index', 'e82612378799481bd2367c4ab2bb61af75b1c7f7e6a6765bc6c78ca8720bbc9d');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0064-fold-soul-history', '807b5334f7014449c5a306fc462ef3055efa6a3ae5956bd1e72cf4275f580cbe');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0065-daily-user-turns', 'a4c44c79b3271cb79b8484360b2f289b23c5868f3f84525b2f02595daf4190d6');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0066-backfill-daily-user-turns', 'f9b1eaadd5c5e873afb6420d6a85c4bdee128aa9ff2c5f69d0c70855a5622621');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0067-participants-tenant-principal', 'b5e93bdf96326931ea29a2fa203a824f51baf11276e3eb44601b101444177bfa');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0068-session-counts', '26f8b75e1792e2a6e0505e6d88492f2b250a115fd2f95d4a62a7d7d8e9b4cbcd');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0069-backfill-session-counts', 'c3f7a184315d39ffe29a8a7913685735cd66815739052c4c2a93666aca2d0329');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0070-watchers', 'baecb0993efbdd7cf83442e6cf92862b82180bf26963a6e2bb14ffd28cad7e0b');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0071-participants-mixed-email', '085227f5074c31ac8d1497402d02f0996add9e0f81432015d633bbc3acf5f924');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0072-render-sandbox-namespace-and-e2b-deploy-bodies', '792043aecabc4962c4a3ed82fe3c4c3a41440a94bb50ac04566b2fcfc44fb7d8');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0073-drop-render-app-storage', '893c84f809e4116504a7e88fd7ad4dbd64c961c35e3843ca6f98a90ae4a945af');

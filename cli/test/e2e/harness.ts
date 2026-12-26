@@ -165,43 +165,15 @@ export function preexistingServiceImages(services: readonly string[]): string[] 
 }
 
 export function dockerCleanup(orgId: string): void {
-  try {
-    for (const name of deploymentContainers(orgId)) {
-      try {
-        execFileSync("docker", ["rm", "-f", name], { stdio: "ignore" });
-      } catch {
-        void 0;
-      }
-    }
-    for (const v of deploymentVolumes(orgId)) {
-      try {
-        execFileSync("docker", ["volume", "rm", "-f", v], { stdio: "ignore" });
-      } catch {
-        void 0;
-      }
-    }
-    for (const n of deploymentNetworks(orgId)) {
-      try {
-        execFileSync("docker", ["network", "rm", n], { stdio: "ignore" });
-      } catch {
-        void 0;
-      }
-    }
-  } catch {
-    void 0;
-  }
+  for (const name of deploymentContainers(orgId)) spawnSync("docker", ["rm", "-f", name], { stdio: "ignore" });
+  for (const v of deploymentVolumes(orgId)) spawnSync("docker", ["volume", "rm", "-f", v], { stdio: "ignore" });
+  for (const n of deploymentNetworks(orgId)) spawnSync("docker", ["network", "rm", n], { stdio: "ignore" });
   rmDir(deploymentDir(orgId));
 }
 
 export function removeStandInImages(services: readonly string[], orgId: string): void {
-  const tags = [...services.map((s) => `qm-${s}:local`), `qm-${orgId}-widget:local`];
-  for (const tag of tags) {
-    try {
-      execFileSync("docker", ["rmi", "-f", tag], { stdio: "ignore" });
-    } catch {
-      void 0;
-    }
-  }
+  for (const tag of [...services.map((s) => `qm-${s}:local`), `qm-${orgId}-widget:local`])
+    spawnSync("docker", ["rmi", "-f", tag], { stdio: "ignore" });
 }
 
 export interface FakeFlyOpts {
@@ -210,7 +182,6 @@ export interface FakeFlyOpts {
   appOwners?: Record<string, string>;
   failStatusApps?: string[];
   fail?: string;
-  logPath?: string;
 }
 
 export function fakeFly(dir: string, opts: FakeFlyOpts = {}): string {
@@ -253,7 +224,7 @@ else { console.log("ok"); }
 export function fakeFlyEnv(opts: FakeFlyOpts = {}): { env: Record<string, string>; logPath: string; dir: string } {
   const dir = tmp("fly");
   const logPath = join(dir, "fly.log");
-  const flyBin = fakeFly(dir, { ...opts, logPath });
+  const flyBin = fakeFly(dir, opts);
   return { env: { FLY_BIN: flyBin, FAKE_FLY_LOG: logPath }, logPath, dir };
 }
 

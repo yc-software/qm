@@ -19,12 +19,15 @@ import { isObj } from "./shared.ts";
 import { tenantOf, type ApiCtx, type BaseCtx, type Route } from "./route.ts";
 import { sleep } from "../../util/async.ts";
 
-import { awaitContextOutcome, SURFACE_FILE_WAIT_MS } from "../surface-context-puller.ts";
+import {
+  awaitContextOutcome,
+  FULFILL_POLL_MS,
+  FULFILL_WAIT_MS,
+  SURFACE_FILE_WAIT_MS,
+} from "../surface-context-puller.ts";
 
 const SURFACE_CONTEXT_MAX_MESSAGES = 200;
 const SURFACE_CONTEXT_DEFAULT_MESSAGES = 100;
-const FULFILL_WAIT_MS = 25_000;
-const FULFILL_POLL_MS = 100;
 const PENDING_WAIT_CAP_MS = 20_000;
 const PENDING_POLL_MS = 100;
 

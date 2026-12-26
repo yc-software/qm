@@ -144,6 +144,35 @@ test("a watch cannot be granted or moved outside its session even by its owner",
   }
 });
 
+test("an admin capability can pause another person's cron but cannot change its instructions or trial a script", async (t) => {
+  const { built, control } = setup();
+  const made = await control.createCron({ schedule: { everyMs: 60_000 }, action: "digest" }, claims("U1"));
+  assert.ok(made.ok);
+  const admin = claims("admin-alice", personalScope("admin-alice"), { personAuthority: true });
+  const patch = control.patchCron.bind(control, made.cron.id);
+  assert.ok((await patch({ enabled: false }, admin)).ok);
+  const trial = t.mock.method(built.scheduler, "trialScript", async () => ({ status: "failed" }));
+  for (const edit of [{ script: { command: "true" } }, { action: "summary" }, { text: "done" }, { script: null }]) {
+    const result = await patch(edit, admin);
+    assert.equal(result.ok ? "saved" : result.code, "forbidden");
+  }
+  assert.equal(trial.mock.callCount(), 0);
+  assert.deepEqual(await built.app.getCron(made.cron.id), { ...made.cron, enabled: false });
+});
+
+test("an owner's private chat does not receive a channel script's trial output", async (t) => {
+  const { built, control } = setup();
+  await joinC9(built, "U1");
+  const made = await control.createCron({ schedule: { everyMs: 60_000 }, action: "digest" }, chanClaims("U1"));
+  assert.ok(made.ok);
+  t.mock.method(built.scheduler, "trialScript", async () => ({ status: "failed", reply: "room output" }));
+  const patch = (actor: CapabilityClaims) => control.patchCron(made.cron.id, { script: { command: "false" } }, actor);
+  const dm = await patch(claims("U1"));
+  const room = await patch(chanClaims("U1"));
+  assert.ok(!dm.ok && !room.ok);
+  assert.equal(room.message, `${dm.message}. Output:\nroom output`);
+});
+
 test("a write grantee who rewrites a shared cron's task becomes its owner, and the previous owner hears about it", async () => {
   const { built, control } = setup();
   await seedMembers(built.app, [testMember("U1", "Una"), testMember("U2", "Mia")]);
@@ -243,33 +272,32 @@ test("cron create with a destinationKey resolves to that menu destination, and r
   assert.equal(r.cron.destination?.unfurlLinks, false);
 });
 
-for (const state of ["active", "paused", "archived", "completed"] as const) {
-  test(`cron creation is not limited by 101 ${state} tasks owned by the same person`, async () => {
-    const { built, control } = setup();
-    const firstFireAt = Date.now() + 60_000;
-    for (let i = 0; i < 101; i++) {
-      const cron = await built.crons.create({
-        owner: "U1",
-        ownerScopeId: scopeId("personal", "U1"),
-        createdBy: "U1",
-        schedule: state === "completed" ? { firstFireAt } : { everyMs: 3_600_000 },
-        action: `existing task ${i}`,
-      });
-      if (state === "paused") await built.crons.setEnabled(cron.id, false);
-      if (state === "archived") await built.crons.update(cron.id, { archived: true });
-      if (state === "completed") await built.crons.markFired(cron, firstFireAt);
-    }
-    assert.equal((await built.crons.list()).length, 101);
-    const created = await control.createCron(
-      { title: "New task", schedule: { everyMs: 3_600_000 }, action: "new task" },
-      claims("U1"),
-    );
-    assert.ok(created.ok, JSON.stringify(created));
-    assert.equal(created.cron.owner, "U1");
-    assert.equal(created.cron.enabled, true);
-    assert.equal((await built.crons.list()).length, 102);
-  });
-}
+test("cron creation is not limited by 101 active, paused, archived or completed tasks owned by the same person", async () => {
+  const { built, control } = setup();
+  const firstFireAt = Date.now() + 60_000;
+  for (let i = 0; i < 101; i++) {
+    const state = (["active", "paused", "archived", "completed"] as const)[i % 4];
+    const cron = await built.crons.create({
+      owner: "U1",
+      ownerScopeId: scopeId("personal", "U1"),
+      createdBy: "U1",
+      schedule: state === "completed" ? { firstFireAt } : { everyMs: 3_600_000 },
+      action: `existing task ${i}`,
+    });
+    if (state === "paused") await built.crons.setEnabled(cron.id, false);
+    if (state === "archived") await built.crons.update(cron.id, { archived: true });
+    if (state === "completed") await built.crons.markFired(cron, firstFireAt);
+  }
+  assert.equal((await built.crons.list()).length, 101);
+  const created = await control.createCron(
+    { title: "New task", schedule: { everyMs: 3_600_000 }, action: "new task" },
+    claims("U1"),
+  );
+  assert.ok(created.ok, JSON.stringify(created));
+  assert.equal(created.cron.owner, "U1");
+  assert.equal(created.cron.enabled, true);
+  assert.equal((await built.crons.list()).length, 102);
+});
 
 test("a cron saved from a conversation keeps the Slack app that conversation came in on", async () => {
   const { control } = setup();
@@ -740,11 +768,16 @@ test("webhook create waits on a sign-off, then surfaces the inbound url + the se
   assert.ok(Array.isArray(listed));
   assert.equal(listed.length, 1);
 
-  const otherDisable = await control.disableWebhook(r.webhook.id, claims("U9"));
+  const otherDisable = await control.setWebhookEnabled(
+    r.webhook.id,
+    false,
+    claims("U9", undefined, { personAuthority: true }),
+    async () => true,
+  );
   assert.equal(otherDisable.ok, false);
   assert.equal(otherDisable.ok ? "" : otherDisable.code, "forbidden");
 
-  const disabled = await control.disableWebhook(r.webhook.id, claims("U1"));
+  const disabled = await control.setWebhookEnabled(r.webhook.id, false, owner, async () => true);
   assert.ok(disabled.ok);
 });
 
@@ -1066,7 +1099,7 @@ test("a Slack bot's turn can't change a channel cron or webhook it doesn't own, 
   assert.ok(hook.ok, JSON.stringify(hook));
   const botClaims = chanClaims("release-bot", { botActor: true });
   assert.deepEqual(await control.listWebhooks(botClaims), []);
-  const botDisable = await control.disableWebhook(hook.webhook.id, botClaims);
+  const botDisable = await control.setWebhookEnabled(hook.webhook.id, false, botClaims, async () => true);
   assert.equal(botDisable.ok ? "" : botDisable.code, "forbidden");
   assert.equal((await built.app.getWebhook(hook.webhook.id))?.enabled, true);
   const rewrite = await control.updateWebhook(
@@ -1080,30 +1113,46 @@ test("a Slack bot's turn can't change a channel cron or webhook it doesn't own, 
     "a fire runs as the owner, so only the owner writes its task",
   );
   assert.equal((await built.app.getWebhook(hook.webhook.id))?.action, "handle the event");
+  const owner = chanClaims("U1", { personAuthority: true });
+  const approved = async () => true;
   const own = await control.updateWebhook(
     hook.webhook.id,
     { title: "Deploy events", action: "triage the event" },
-    chanClaims("U1", { personAuthority: true }),
+    owner,
+    approved,
   );
   assert.ok(own.ok, JSON.stringify(own));
-  const owner = chanClaims("U1", { personAuthority: true });
   const filtered = await control.updateWebhook(
     hook.webhook.id,
     { filters: [{ path: "action", in: ["opened"] }] },
     owner,
+    approved,
   );
   assert.ok(filtered.ok, JSON.stringify(filtered));
   assert.deepEqual((await built.app.getWebhook(hook.webhook.id))?.filters, [{ path: "action", in: ["opened"] }]);
   const blank = await control.updateWebhook(hook.webhook.id, { filters: [{ path: " ", in: ["x"] }] }, owner);
   assert.equal(blank.ok ? "" : blank.code, "bad_request");
-  assert.ok((await control.updateWebhook(hook.webhook.id, { filters: [] }, owner)).ok);
+  assert.ok((await control.updateWebhook(hook.webhook.id, { filters: [] }, owner, approved)).ok);
   const cleared = await built.app.getWebhook(hook.webhook.id);
   assert.equal(cleared?.filters, undefined, "an empty list removes the filters");
   assert.equal(cleared?.action, "triage the event");
-  assert.ok((await control.disableWebhook(hook.webhook.id, chanClaims("U2"))).ok);
+  const member = chanClaims("U2", { personAuthority: true });
+  assert.ok((await control.setWebhookEnabled(hook.webhook.id, false, member, approved)).ok);
+  const audit = (await built.auditLog.events(tenant)).find(
+    (e) => e.action === "webhook_disable" && e.resource === hook.webhook.id,
+  );
+  assert.equal(audit?.principalId, "U2");
+  assert.equal(JSON.parse(audit!.detail!).owner, "U1");
+  assert.ok(
+    (await built.deliveries.pending("principal")).some(
+      (d) => d.destination.target === "U1" && d.text.includes(hook.webhook.id),
+    ),
+  );
+  assert.equal((await control.setWebhookEnabled(hook.webhook.id, true, member, approved)).ok, false);
+  assert.equal((await control.listWebhookEvents(hook.webhook.id, member)).ok, false);
 });
 
-test("a persona's owner gives it a cron from any conversation; it runs as the persona and others are refused", async () => {
+test("a persona's owner gives it a cron from any conversation; it runs as the persona and others are refused", async (t) => {
   const { built, control } = setup();
   const created = await built.app.personas!.create("U1", { name: "Ada" });
   const personaId = (created as { value: { id: string } }).value.id;
@@ -1173,6 +1222,26 @@ test("a persona's owner gives it a cron from any conversation; it runs as the pe
   });
   assert.equal((await control.setCronEnabled(sys.id, false, claims("U2"))).ok, true);
   assert.equal((await control.setCronEnabled(sys.id, true, claims("U3"))).ok, false);
+  const trial = t.mock.method(built.scheduler, "trialScript", async () => ({
+    status: "refused",
+    reason: "exit 7",
+    reply: "private",
+  }));
+  const patch = (actor: CapabilityClaims) => control.patchCron(sys.id, { script: { command: "false" } }, actor);
+  const active = { personAuthority: true, personaScope: sys.ownerScopeId };
+  for (const actor of [
+    claims("U3", undefined, active),
+    claims("U1"),
+    chanClaims("U1", { personAuthority: true }),
+    claims("U1", sys.ownerScopeId, active),
+  ])
+    assert.equal((await patch(actor)).ok, false);
+  assert.equal(trial.mock.callCount(), 0);
+  for (const actor of [claims("U2", undefined, { personAuthority: true }), chanClaims("U1", active)]) {
+    const result = await patch(actor);
+    assert.ok(!result.ok && result.message.includes("exit 7") && !result.message.includes("private"));
+  }
+  assert.equal(trial.mock.callCount(), 2);
   const f = await built.files.put({
     id: "fp",
     ownerScopeId: personalScope("U3"),
@@ -1243,7 +1312,7 @@ test("a persona's writers give it a webhook and a file; its readers get them and
   assert.equal(roleCalls, 1);
   assert.deepEqual(await listed("U3"), []);
   assert.equal(roleCalls, 2);
-  assert.ok((await control.disableWebhook(made.webhook.id, person("U2"))).ok);
+  assert.ok((await control.setWebhookEnabled(made.webhook.id, false, person("U2"), approved)).ok);
 
   const { artifact: file } = await built.files.put({
     id: "ada-notes",
@@ -1318,7 +1387,7 @@ test("deactivated actor loses own-fire cron notes and own-DM shares, and updateW
   const origGet = built.app.getWebhook.bind(built.app);
   let gets = 0;
   built.app.getWebhook = async (id) => (gets++, origGet(id));
-  assert.ok((await control.updateWebhook(hook.webhook.id, { title: "Deploy v2" }, u1)).ok);
+  assert.ok((await control.updateWebhook(hook.webhook.id, { title: "Deploy v2" }, u1, async () => true)).ok);
   assert.equal(gets, 1);
   await built.identity.deactivate("U1");
   for (const r of [

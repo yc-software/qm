@@ -1,6 +1,6 @@
 import type { LlmTransportMeta } from "../sessions/session-store.ts";
 import { MAX_LLM_REQUEST_BYTES } from "../core/attachments.ts";
-import { countTokens } from "../util/tokens.ts";
+import { CHARS_PER_TOKEN, countTokens } from "../util/tokens.ts";
 import { errMessage, swallow } from "../util/errors.ts";
 import { ELIDED_IMAGE_TEXT } from "./replay-images.ts";
 
@@ -206,7 +206,6 @@ export function sanitizeLlmPayload(
 
 export const OUTPUT_BUDGET_FLOOR_TOKENS = 1_024;
 export const OUTPUT_GUARD_SAFETY_TOKENS = 4_096;
-const OUTPUT_GUARD_CHARS_PER_TOKEN = 4;
 const IMAGE_STAND_IN = "i".repeat(4_800);
 
 export type OutputBudgetGuardResult =
@@ -219,7 +218,7 @@ function estimatePayloadTokens(payload: Record<string, unknown>): number | undef
       return isRecord(this) && binaryLeaf(this, key) !== undefined ? IMAGE_STAND_IN : value;
     });
     if (typeof json !== "string") return undefined;
-    return Math.ceil(json.length / OUTPUT_GUARD_CHARS_PER_TOKEN);
+    return Math.ceil(json.length / CHARS_PER_TOKEN);
   } catch (e) {
     swallow("pi: output-budget estimate", e);
     return undefined;
