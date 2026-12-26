@@ -13,7 +13,7 @@ import {
   createExecFileOps,
   posixJoin,
 } from "./exec-file-ops.ts";
-import { awaitDetached } from "./exec-detached.ts";
+import { execDetached } from "./exec-detached.ts";
 import {
   ephemeralCredLinkScript,
   ephemeralCredLinkPaths,
@@ -285,25 +285,21 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
   }
 
   async function execRaw(name: string, script: string, timeoutSec: number): Promise<ExecResult> {
+    const guarded = `timeout -k 5 ${timeoutSec} sh -c ${shq(script)}`;
+    if (timeoutSec <= EXEC_SYNC_MAX_SEC) return execSync(name, guarded, timeoutSec);
+    return execDetached("agent37", execSync, HOME_DIR, name, guarded, timeoutSec);
+  }
+
+  async function execSync(name: string, command: string, timeoutSec: number): Promise<ExecResult> {
     const uid = randomUUID();
     const out = `${HOME_DIR}/.qm-exec-${uid}.out`;
     const err = `${HOME_DIR}/.qm-exec-${uid}.err`;
-    const rcf = `${HOME_DIR}/.qm-exec-${uid}.rc`;
-    const envelope =
-      `__o=$(wc -c < ${out}); __e=$(wc -c < ${err}); printf '%s %s %s\\n' "$__rc" "$__o" "$__e"; ` +
-      `if [ "$__o" -le ${INLINE_LIMIT} ] && [ "$__e" -le ${INLINE_LIMIT} ]; then base64 < ${out}; base64 < ${err}; rm -f ${out} ${err} ${rcf}; fi`;
-    let r: InstanceExecResponse;
-    if (timeoutSec <= EXEC_SYNC_MAX_SEC) {
-      r = await postExec(
-        name,
-        `timeout -k 5 ${timeoutSec} sh -c ${shq(script)} > ${out} 2> ${err}; __rc=$?; ${envelope}`,
-        timeoutSec,
-      );
-    } else {
-      const body = `timeout -k 5 ${timeoutSec} sh -c ${shq(script)} > ${out} 2> ${err}; echo $? > ${rcf}`;
-      await awaitDetached("agent37", rawExec, name, body, rcf, timeoutSec);
-      r = await postExec(name, `__rc=$(cat ${rcf}); ${envelope}`, 60);
-    }
+    const r = await postExec(
+      name,
+      `(${command}) > ${out} 2> ${err}; __rc=$?; __o=$(wc -c < ${out}); __e=$(wc -c < ${err}); printf '%s %s %s\\n' "$__rc" "$__o" "$__e"; ` +
+        `if [ "$__o" -le ${INLINE_LIMIT} ] && [ "$__e" -le ${INLINE_LIMIT} ]; then base64 < ${out}; base64 < ${err}; rm -f ${out} ${err}; fi`,
+      timeoutSec,
+    );
     const text = r.stdout;
     const nl = text.indexOf("\n");
     const header = text
@@ -339,7 +335,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
         outBuf = await readSpooled(name, out, outLen);
         errBuf = await readSpooled(name, err, errLen);
       } finally {
-        await postExec(name, `rm -f ${shq(out)} ${shq(err)} ${shq(rcf)}`, 60).catch(
+        await postExec(name, `rm -f ${shq(out)} ${shq(err)}`, 60).catch(
           swallowAs("agent37-sandbox: spool cleanup", undefined),
         );
       }
