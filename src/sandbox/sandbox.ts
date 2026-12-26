@@ -69,6 +69,7 @@ export interface AgentComputerProfile {
   writablePersistence: WritablePersistence;
   processSessions: boolean;
   parksOnTeardown?: boolean;
+  suspendsAfterIdleMs?: number;
   actsAsCreator?: boolean;
   internalOnly?: boolean;
   egressEnforcement?: EgressEnforcement;

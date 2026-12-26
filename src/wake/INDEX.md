@@ -54,12 +54,12 @@ Sweep:
 
 ## Files
 
-| File                           | What it is                                                                                         |
-| ------------------------------ | -------------------------------------------------------------------------------------------------- |
-| `src/wake/engaged-registry.ts` | In-memory set of engaged (tenant, thread) pairs.                                                   |
-| `src/wake/route-incoming.ts`   | The mid-turn routing decision.                                                                     |
-| `src/wake/sweep.ts`            | Leased periodic pass over engaged sessions.                                                        |
-| `src/wake/wake-envelope.ts`    | Builders for the `<wake>` turn input, plus `capWakeEvent` and the decision-notification sentences. |
+| File                           | What it is                                                                                                                              |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/wake/engaged-registry.ts` | In-memory set of engaged (tenant, thread) pairs.                                                                                        |
+| `src/wake/route-incoming.ts`   | The mid-turn routing decision.                                                                                                          |
+| `src/wake/sweep.ts`            | Leased periodic pass over engaged sessions.                                                                                             |
+| `src/wake/wake-envelope.ts`    | Builders for the `<wake>` turn input, plus `capWakeEvent`, the exported `WAKE_EVENT_CHARS` cap and the decision-notification sentences. |
 
 ## Tests
 

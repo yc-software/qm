@@ -135,6 +135,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
   const agentPort = opts.agentPort ?? 8080;
   const defaultTimeoutSec = opts.defaultTimeoutSec ?? 600;
   const maximumDurationInSeconds = opts.maximumDurationInSeconds ?? 28_800;
+  const maxIdleDurationSeconds = opts.maxIdleDurationSeconds ?? 900;
   const rotateAfterMs = (opts.rotateAfterSeconds ?? 27_000) * 1000;
   const snapshotIntervalMs = opts.snapshotIntervalMs ?? 0;
   const cpus = opts.cpus ?? 4;
@@ -226,7 +227,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
       ...(opts.executionRoleArn ? { executionRoleArn: opts.executionRoleArn } : {}),
       idlePolicy: {
         autoResumeEnabled: true,
-        maxIdleDurationSeconds: opts.maxIdleDurationSeconds ?? 900,
+        maxIdleDurationSeconds,
         suspendedDurationSeconds: opts.suspendedDurationSeconds ?? 3600,
       },
       maximumDurationInSeconds,
@@ -338,6 +339,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     writablePersistence: "snapshot_to_workspace",
     processSessions: true,
     parksOnTeardown: true,
+    suspendsAfterIdleMs: maxIdleDurationSeconds * 1000,
     egressEnforcement: opts.egressProxyUrl ? "domain" : "none",
     spec: {
       os: "Amazon Linux 2023, glibc",

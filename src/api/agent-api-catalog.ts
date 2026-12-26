@@ -42,6 +42,29 @@ const GRANT_ROUTES: AgentApiRoute[] = [
 
 const FAMILIES: AgentApiFamily[] = [
   {
+    guidance: "Read the harness skill before driving Claude Code.",
+    routes: [
+      {
+        method: "POST",
+        path: "/v1/harness-sessions",
+        summary:
+          "{purpose, sandboxId?} records a Claude Code session driven from this conversation; returns the session, a bridge token and syncPath for the bridge on the computer. Its questions, permission requests, finished turns, errors and exit wake this conversation.",
+      },
+      { method: "GET", path: "/v1/harness-sessions", summary: "this scope's live harness sessions" },
+      {
+        method: "GET",
+        path: "/v1/harness-sessions/:id",
+        summary: "one session: state, pending requests, recent events, unacknowledged commands",
+      },
+      {
+        method: "POST",
+        path: "/v1/harness-sessions/:id/commands",
+        summary:
+          "{type: send|steer|interrupt|answer|set_mode|stop, text?, requestId?, behavior?: allow|deny, message?, answers?, mode?} queues a command for the bridge",
+      },
+    ],
+  },
+  {
     when: ({ claims }) => canManageWatchers(claims),
     routes: [
       {
