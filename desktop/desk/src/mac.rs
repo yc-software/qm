@@ -388,12 +388,7 @@ fn attr(e: &El, name: &str) -> Option<CFType> {
 }
 
 fn dead(e: &El) -> bool {
-    let mut v: CFTypeRef = std::ptr::null();
-    let err = unsafe { AXUIElementCopyAttributeValue(e.as_CFTypeRef(), cfs("AXRole").as_concrete_TypeRef(), &mut v) };
-    if !v.is_null() {
-        drop(unsafe { CFType::wrap_under_create_rule(v) });
-    }
-    err == INVALID_ELEMENT
+    attr_status(e, "AXRole").err() == Some(INVALID_ELEMENT)
 }
 
 fn app_element(pid: i32) -> El {
@@ -443,14 +438,16 @@ fn settable(e: &El, name: &str) -> bool {
 }
 
 fn ax_value<T: Default>(e: &El, name: &str, kind: u32) -> Option<T> {
-    let v = attr(e, name)?;
-    let mut out = T::default();
-    unsafe { AXValueGetValue(v.as_CFTypeRef(), kind, &mut out as *mut T as *mut c_void) }.then_some(out)
+    point_of(&attr(e, name)?, kind)
 }
 
 fn frame(e: &El) -> Option<Rect> {
-    let p: CGPoint = ax_value(e, "AXPosition", 1)?;
-    let s: CGSize = ax_value(e, "AXSize", 2)?;
+    frame_of(attr(e, "AXPosition").as_ref(), attr(e, "AXSize").as_ref())
+}
+
+fn frame_of(position: Option<&CFType>, size: Option<&CFType>) -> Option<Rect> {
+    let p: CGPoint = point_of(position?, 1)?;
+    let s: CGSize = point_of(size?, 2)?;
     Some(Rect { x: p.x, y: p.y, w: s.width, h: s.height })
 }
 
@@ -1020,10 +1017,7 @@ fn fetch(e: &El) -> Node {
         list_item: false,
         secure,
     };
-    let frame = match (get("AXPosition").and_then(|p| point_of::<CGPoint>(p, 1)), get("AXSize").and_then(|p| point_of::<CGSize>(p, 2))) {
-        (Some(p), Some(z)) => Some(Rect { x: p.x, y: p.y, w: z.width, h: z.height }),
-        _ => None,
-    };
+    let frame = frame_of(get("AXPosition"), get("AXSize"));
     let children = get("AXChildren").cloned().map(list).unwrap_or_default();
     let raw = value.as_ref().or(get("AXTitle")).and_then(text_of);
     Node { props, has_value, raw, rendered: None, frame, children }
@@ -1621,7 +1615,9 @@ impl Desk {
         if self.launches.get(&app.pid) == Some(&app.launched) {
             return;
         }
-        let _ = self.enforcers.remove(app.pid, false);
+        if let Err(error) = self.enforcers.remove(app.pid, false) {
+            eprintln!("App protection cleanup failed: {}", error.message);
+        }
         self.cache.remove(&app.pid);
         self.activity.session(app.pid, false);
         self.touched.remove(&app.pid);
@@ -2067,11 +2063,8 @@ impl Desk {
     fn requires_current_space(&self, pid: i32, action: &Action) -> Result<bool, Failure> {
         Ok(match action {
             Action::Wait { .. } | Action::Perform { .. } | Action::SetValue { submit: None | Some(false), .. } => false,
-            Action::Click { target: Target::Index(i), button: Button::Left, count: 1, modifiers, hold_ms: 0 } if modifiers.is_empty() => {
-                self.pressed(pid, *i)?.is_none()
-            }
-            Action::Click { .. }
-            | Action::SetValue { submit: Some(true), .. }
+            Action::Click { .. } => self.pressed(pid, action)?.is_none(),
+            Action::SetValue { submit: Some(true), .. }
             | Action::SelectText { .. }
             | Action::TypeText { .. }
             | Action::Paste { .. }
@@ -2199,7 +2192,11 @@ impl Desk {
         Ok((owner, prepare_window(owner, ax, anchor, win, p, lease)?))
     }
 
-    fn pressed(&self, pid: i32, index: u32) -> Result<Option<El>, Failure> {
+    fn pressed(&self, pid: i32, action: &Action) -> Result<Option<El>, Failure> {
+        let index = match action {
+            Action::Click { target: Target::Index(i), button: Button::Left, count: 1, modifiers, hold_ms: 0 } if modifiers.is_empty() => *i,
+            _ => return Ok(None),
+        };
         let e = self.element(pid, index)?;
         let can_press = actions(&e).iter().any(|a| a == "AXPress");
         let menu_item = input::is_menu_item(&e);
@@ -2211,11 +2208,7 @@ impl Desk {
 
     fn aim(&self, pid: i32, w: &El, a: &Action) -> Result<Option<CGPoint>, Failure> {
         match a {
-            Action::Click { target: Target::Index(i), button: Button::Left, count: 1, modifiers, hold_ms: 0 }
-                if modifiers.is_empty() && self.pressed(pid, *i)?.is_some() =>
-            {
-                Ok(None)
-            }
+            Action::Click { .. } if self.pressed(pid, a)?.is_some() => Ok(None),
             Action::Click { target, .. } | Action::Scroll { target: Some(target), .. } => self.point(pid, *target).map(Some),
             Action::Scroll { target: None, .. } => Ok(Some(center(w))),
             Action::Drag { from, .. } => self.point(pid, Target::Point(*from)).map(Some),
@@ -2225,19 +2218,10 @@ impl Desk {
 
     fn step(&self, app: &App, ax: &El, w: &El, a: &Action) -> Result<(), Failure> {
         let pid = app.pid;
+        if let Some(e) = self.pressed(pid, a)? {
+            return perform(ax, &e, "AXPress");
+        }
         match a {
-            Action::Click { target: Target::Index(i), button: Button::Left, count: 1, modifiers, hold_ms: 0 } if modifiers.is_empty() => {
-                if let Some(e) = self.pressed(pid, *i)? {
-                    return perform(ax, &e, "AXPress");
-                }
-                match self.point(pid, Target::Index(*i)) {
-                    Ok(p) => {
-                        let (to, press) = self.pointer(ax, p, true)?;
-                        click_at(to, press, p, Button::Left, 1, &[], 0)
-                    }
-                    Err(e) => Err(e),
-                }
-            }
             Action::Click { target, button, count, modifiers, hold_ms } => {
                 let p = self.point(pid, *target)?;
                 let (to, press) = self.pointer(ax, p, true)?;
@@ -2399,9 +2383,10 @@ fn resolve(query: &str, ready: impl Fn(&App) -> Result<(), Failure>) -> Result<A
     let find = || select_app(running(true), query, path.as_deref());
     if find()?.is_none() {
         let flag = if path.is_none() && query.contains('.') && !query.contains(' ') { "-b" } else { "-a" };
-        let opened = std::process::Command::new("/usr/bin/open").args(["-g", flag, query]).status().is_ok_and(|s| s.success());
-        if !opened {
-            return Err(fail(ErrorCode::AppNotFound, format!("could not open {query}")));
+        match std::process::Command::new("/usr/bin/open").args(["-g", flag, query]).status() {
+            Ok(status) if status.success() => {}
+            Ok(status) => return Err(fail(ErrorCode::AppNotFound, format!("could not open {query}: open {status}"))),
+            Err(error) => return Err(fail(ErrorCode::AppNotFound, format!("could not open {query}: {error}"))),
         }
     }
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -2463,7 +2448,7 @@ fn select_app(apps: Vec<App>, query: &str, path: Option<&std::path::Path>) -> Re
 }
 
 fn window(app: &App, selected: Option<u32>) -> Result<(El, El), Failure> {
-    let ax = unsafe { CFType::wrap_under_create_rule(AXUIElementCreateApplication(app.pid)) };
+    let ax = app_element(app.pid);
     unsafe { AXUIElementSetMessagingTimeout(ax.as_CFTypeRef(), 1.5) };
     let w = match selected {
         Some(id) => windows::all(&ax)
