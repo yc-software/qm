@@ -608,10 +608,8 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         if (raw !== undefined && raw !== null && !Array.isArray(raw)) {
           return { error: "ack-emoji requires { names: string[] } (empty list restores the default rotation)" };
         }
-        const input = Array.isArray(raw) ? raw.map((v) => (typeof v === "string" ? v : "")).join(",") : "";
-        const names = parseAckEmoji(input);
-        const supplied = Array.isArray(raw) ? raw.filter((v) => typeof v === "string" && v.trim()).length : 0;
-        if (supplied && names.length !== supplied) {
+        const names = parseAckEmoji(Array.isArray(raw) ? raw : []);
+        if (!names) {
           return { error: "ack-emoji names must be Slack emoji names (lowercase letters, digits, _ + -)" };
         }
         return { value: names.length ? names : null };
