@@ -445,9 +445,23 @@ test("a guest joining a previously internal group invalidates directory_groups a
       await deliver(event({ eventId: `ev-r${n}`, messageId: `142${n}` }), t + n + 1);
       await check(true);
     }
+    for (const [type, offset] of [
+      ["message.updated", 5],
+      ["message.deleted", 7],
+    ] as const) {
+      const left = event({ protocol: 2, eventId: `ev-left-${offset}`, messageId: "1424" });
+      left.chat.members = left.chat.members.filter((member) => member.id !== left.message.user.id);
+      assert.equal((await deliver({ ...left, type }, t + offset)).body.ignored, "unvouched_participants");
+      await check(false);
+      assert.deepEqual(await built.surfaceCache.members(CONTAINER, { surface: "partner-chat" }, "internal"), [
+        "grace@example.com",
+      ]);
+      await deliver(event({ eventId: `ev-return-${offset}`, messageId: `142${offset}` }), t + offset + 1);
+      await check(true);
+    }
     const conflict = event({ eventId: "ev-conf", messageId: "1430" });
     conflict.message.user = { id: "5", email: "eve@elsewhere.test", name: "Eve" };
-    assert.equal((await deliver(conflict, t + 5)).body.ignored, "unvouched_participants");
+    assert.equal((await deliver(conflict, t + 9)).body.ignored, "unvouched_participants");
     await check(false);
   } finally {
     await genericChat.close();

@@ -164,7 +164,7 @@ export function createGenericChatInbound(deps: {
 
   async function participants(
     tenant: Tenant,
-    event: Pick<GenericChatEvent, "account" | "chat" | "protocol">,
+    event: GenericChatEvent | GenericChatReactionEvent | GenericChatActionEvent,
     actorUser: GenericChatUser,
     observedAt: number,
   ) {
@@ -187,13 +187,14 @@ export function createGenericChatInbound(deps: {
     );
     const openGroup = deps.client.groupsAreExternal === true && chat.kind === "group";
     const observeGroup = surface === GENERIC_CHAT && chat.kind === "group" ? cache.observeGroupMembers : undefined;
-    let unlistedGuest = false;
+    const existingMessage = event.type === "message.updated" || event.type === "message.deleted";
+    let invalidateRoster = !listed && surface === GENERIC_CHAT && existingMessage;
     async function recordGroup(humans: ActorAssertion[]) {
       if (chat.kind !== "group") return;
       const container = containerOf(event);
       const internal = humans.filter((person) => !person.isExternalGuest).map((person) => person.externalId);
       const known =
-        !openGroup && !unlistedGuest && !actorConflict && internal.length > 0 && internal.length === humans.length;
+        !openGroup && !invalidateRoster && !actorConflict && internal.length > 0 && internal.length === humans.length;
       const [persisted] = await Promise.all([
         known && !listed ? undefined : deps.registerGroup(tenant, container, known ? internal : undefined, observedAt),
         observeGroup?.(
@@ -210,7 +211,7 @@ export function createGenericChatInbound(deps: {
     let humans: ActorAssertion[];
     try {
       humans = await Promise.all(members.map(classifyHuman));
-      if (!listed && !actorUser.bot) unlistedGuest = (await classifyHuman(actorUser)).isExternalGuest === true;
+      if (!listed && !actorUser.bot) invalidateRoster ||= (await classifyHuman(actorUser)).isExternalGuest === true;
     } catch (error) {
       await recordGroup([]).catch((e) => swallow("generic-chat: invalidate group on classification failure", e));
       throw error;
