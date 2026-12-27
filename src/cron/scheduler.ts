@@ -1,8 +1,9 @@
+import { inGuestNamespace } from "../resolution/guest-audience.ts";
 import { cronTriggerAuthority } from "./authority.ts";
 import { runtimeForFire, type RuntimeCheck } from "./runtime.ts";
 import { WorkAdmissionClosed, type AdmittedWork } from "../util/admitted-work.ts";
 import { randomUUID } from "node:crypto";
-import { wornOn, type TurnRequest, type TurnResult } from "../types.ts";
+import { parseScopeId, wornOn, type TurnRequest, type TurnResult } from "../types.ts";
 import type { Cron, CronFireLogEntry, CronFireNote, CronOrigin, CronScript } from "../triggers/types.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import { fireReporting, isBangCommand, watchInstructions, watchSession } from "./watch.ts";
@@ -169,7 +170,10 @@ function renderCronFireInput(
 ): string {
   const task = cron.action ?? "";
   if (!task.trim() || isBangCommand(task)) return task;
+  const owner = parseScopeId(cron.ownerScopeId);
   const readsNotes = cronFireReadsNotes(cron);
+  if (owner.kind === "group" && inGuestNamespace(owner.ref))
+    return [task, ...(readsNotes ? fireNoteLine(cron.lastFireNote) : [])].join("\n");
   return [
     "[Cron runtime context]",
     `Cron id: ${cron.id}${cron.title ? ` (${cron.title})` : ""}.`,
@@ -341,6 +345,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           threadRef,
           surface: "cron",
           sourceId: cron.id,
+          ...(cron.connectorSource ? { connectorSource: cron.connectorSource } : {}),
           redrivesHandOff: true,
           ...(firesAtMostDaily(cron.schedule, scheduledAt ?? t) ? { infrequentCron: true } : {}),
           ...(runtime ? { runtime } : {}),

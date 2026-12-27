@@ -1154,19 +1154,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return published;
   }
 
-  async function artifactGrants(resources: readonly Pick<Grant, "ownerScopeId" | "ref">[], viewer?: string) {
-    if (!resources.length) return [];
-    const tenant = ambientTenant();
-    const grants = (await deps.acl?.find(tenant, { resources }).catch(reportFailureAs("artifact grants", []))) ?? [];
-    if (viewer === undefined) return grants;
-    const membership = await belongsToScopes(
-      tenant,
-      viewer,
-      grants.map((g) => g.granteeScopeId),
-    );
-    return grants.filter((g) => membership.get(g.granteeScopeId));
-  }
-
   async function artifactGrantPermission(
     ownerScopeId: ScopeId,
     ref: string,
@@ -1174,7 +1161,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     preloaded?: readonly Grant[],
   ): Promise<Permission | null> {
     let best: Permission | null = null;
-    const grants = preloaded ?? (await artifactGrants([{ ownerScopeId, ref }]));
+    const grants =
+      preloaded ??
+      (await deps.acl?.grantsFor(ambientTenant(), ownerScopeId, ref).catch(reportFailureAs("artifact grants", []))) ??
+      [];
     for (const g of grants) {
       if (g.permission !== "read" && g.permission !== "write") continue;
       if (g.permission === "read" && principalId.includes("@") && g.granteeScopeId === personalScope(principalId)) {
@@ -1548,7 +1538,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     manageableSkills,
     republishIfShared,
     effectiveAppPermission,
-    artifactGrants,
     artifactGrantPermission,
     principalCanReadApp,
     principalGitPermission,

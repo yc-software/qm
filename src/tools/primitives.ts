@@ -295,6 +295,7 @@ export interface ToolContext extends SurfaceToolDeps {
   write(path: string, data: string, sandboxId?: string): Promise<void>;
   publish(input: PublishInput): Promise<PublishResult>;
   appFiles?: AppFiles;
+  guestActions?: true;
   manageApp?(action: AppManagementAction, id?: string): Promise<unknown>;
   setAppPublic(id: string, isPublic: boolean): Promise<{ id: string; name?: string; public: boolean }>;
   createPlayground(input: { title: string; html: string }): Promise<PlaygroundArtifact>;
@@ -760,7 +761,13 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
   ): Promise<R | ControlUnavailable> {
     if (!deps.control || !deps.controlClaims) return Promise.resolve(CONTROL_UNAVAILABLE);
     const claims = deps.controlClaims;
-    return run(deps.control, (await checkGuestAction()) ? { ...claims, allowGuestActions: true } : claims);
+    if (!(await checkGuestAction())) return run(deps.control, claims);
+    const source = deps.mcpSource;
+    return run(deps.control, {
+      ...claims,
+      allowGuestActions: true,
+      ...(source ? { connectorSource: { connector: source.connector, messageId: source.messageId } } : {}),
+    });
   }
 
   async function assertInternalRoom(action: string): Promise<void> {
@@ -1296,6 +1303,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
 
     ...(deps.allowGuestActions
       ? {
+          guestActions: true as const,
           async manageApp(action: AppManagementAction, id?: string) {
             await checkGuestAction();
             if (action === "list") return deps.deploy.listOwnedAppsInScope(deps.createdBy, writableScopeId);
@@ -1316,12 +1324,9 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       : {}),
 
     async setAppPublic(id: string, isPublic: boolean) {
-      if (await checkGuestAction()) id = (await guestApp(id)).id;
-      else {
-        if (deps.controlClaims && !carriesPersonAuthority(deps.controlClaims))
-          throw new Error("changing an app's public link needs its owner's authority");
-        await assertInternalRoom("changing an app's public link");
-      }
+      if (deps.controlClaims && !carriesPersonAuthority(deps.controlClaims))
+        throw new Error("changing an app's public link needs its owner's authority");
+      await assertInternalRoom("changing an app's public link");
       const actor = { createdBy: deps.createdBy, botActor: deps.botActor, signOff };
       const d = await deps.deploy.setAppPublic(id, isPublic, actor);
       return { id: d.id, ...(d.name ? { name: d.name } : {}), public: isPublicApp(d) };

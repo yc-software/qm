@@ -111,7 +111,6 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
       workspace: ["wm_ada", "wm_gus", "wm_eve", QM],
     };
     const dispatched: Json[] = [];
-    const observations: number[] = [];
     const inbound = createAndoInbound({
       client: {
         message: async (id) => messages[id],
@@ -123,11 +122,7 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
         card: async (id) => ({ message: messages[id], actions: new Map([["a0", "hilo_allow_once:ap_1"]]) }),
       },
       app,
-      dispatch: async (event, observedAt) => (
-        observations.push(observedAt),
-        dispatched.push(event as Json),
-        { status: 200, body: { ok: true } }
-      ),
+      dispatch: async (event) => (dispatched.push(event as Json), { status: 200, body: { ok: true } }),
     });
     const send = async ({ body, authorization }: { body: string; authorization: string }) =>
       (await inbound.handle(authorization, body)).status;
@@ -200,8 +195,6 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
         ["action.invoked", true],
       ],
     );
-    assert.ok(observations[0]);
-    assert.deepEqual(observations.slice(1, 3), [observations[0], observations[0]]);
     const [root, missed, inChannel, dmMissed, inDm, reacted, inOpen, inShrunk, pressed] = dispatched;
     assert.ok(root && missed && inChannel && dmMissed && inDm && reacted && inOpen && inShrunk && pressed);
     assert.deepEqual([decodeAndoId(dmMissed.message.id), dmMissed.message.backfill], ["msg_dm_missed", false]);

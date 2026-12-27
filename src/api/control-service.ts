@@ -39,7 +39,6 @@ import { notifyOwnerOfCronEdit, type CronEditDetail } from "../triggers/edit-not
 import { errMessage, swallowAs, swallow } from "../util/errors.ts";
 import { SoulUpdateDeniedError, SoulVersionConflictError, type SessionViewer } from "./app-types.ts";
 import { AdminError } from "../admin/admin-service.ts";
-import { ownsAppInScope } from "../deploy/deploy-store.ts";
 import { DeployAccessError } from "../deploy/deploy-service.ts";
 import {
   type ArtifactHome,
@@ -168,7 +167,7 @@ export const CRON_FIRE_NOTE_MAX_CHARS = 400;
 export type ControlOk<T> = { ok: true } & T;
 export type ControlErr<C extends string> = { ok: false; code: C; message: string };
 
-export type ActionClaims = CapabilityClaims & { allowGuestActions?: true };
+export type ActionClaims = CapabilityClaims & { allowGuestActions?: true; connectorSource?: Cron["connectorSource"] };
 
 export interface ControlService {
   inInternalRoom(claims: CapabilityClaims): Promise<boolean>;
@@ -251,7 +250,7 @@ export interface ControlService {
     claims: CapabilityClaims,
     expectedVersion?: number,
   ): Promise<ControlOk<{ version: number }> | ControlErr<SoulWriteFailureCode>>;
-  shareArtifact(req: ShareArtifactRequest, claims: ActionClaims, signOff?: SignOff): Promise<ShareArtifactResult>;
+  shareArtifact(req: ShareArtifactRequest, claims: CapabilityClaims, signOff?: SignOff): Promise<ShareArtifactResult>;
   shareAccess(type: ArtifactType, id: string, claims: CapabilityClaims, tenant: Tenant): Promise<ShareAccessResult>;
 }
 
@@ -269,14 +268,8 @@ async function inShareAudience(
   app: App,
   type: ArtifactType,
   home: ArtifactHome,
-  capability: ActionClaims,
+  capability: CapabilityClaims,
 ): Promise<boolean> {
-  if (capability.allowGuestActions) {
-    if (type === "cron") return home.ownerScopeId === capability.scopeId;
-    if (type !== "deploy") return false;
-    const deployment = await app.getApp(home.id);
-    return !!deployment && ownsAppInScope(deployment, capability.actorId, capability.scopeId);
-  }
   const { inOwnPrivate, roomScope } = selfReadAudience(capability, capability.actorId);
   if (inOwnPrivate) return app.authorizesAudienceScope(capability, capability.scopeId);
   return (
@@ -299,15 +292,10 @@ async function canShareArtifact(
   type: ArtifactType,
   home: ArtifactHome,
   cron: Cron | null,
-  actor: ActionClaims,
+  actor: ActingClaims,
 ): Promise<boolean> {
   if (type === "deploy") return app.canManageApp(home.id, actor);
-  if (type === "cron")
-    return (
-      cron !== null &&
-      canReconfigureCron(cron) &&
-      (actor.allowGuestActions ? ownsGuestCron(cron, actor) : administersCron(app, cron, actor))
-    );
+  if (type === "cron") return cron !== null && canReconfigureCron(cron) && administersCron(app, cron, actor);
   if (!(await personOrOwningBot(actor, () => app.samePerson(home.createdBy, actor.actorId)))) return false;
   return (
     (await managesHome(app, type, home, actor)) ||
@@ -665,6 +653,9 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         schedule: withDefaultTimezone(req.schedule, capability),
         ...(req.runtime !== undefined ? { runtime: req.runtime } : {}),
         ...(req.action !== undefined ? { action: req.action } : {}),
+        ...(capability.allowGuestActions && capability.connectorSource
+          ? { connectorSource: capability.connectorSource }
+          : {}),
         ...(req.text !== undefined ? { message: req.text } : {}),
         owner: capability.actorId,
         createdBy: capability.actorId,
@@ -708,7 +699,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         return { crons: crons.filter((cron) => ownsGuestCron(cron, capability)), visible: [] };
       }
       if (!(await inInternalRoom(capability))) return { crons: [], visible: [] };
-      const { visible } = await app.listCronsForViewer(capability.actorId, capability);
+      const { visible } = await app.listCronsForViewer(capability.actorId);
       const all = await app.listCrons();
       const admits = await app.cronAdministration(tenant, capability, all);
       const administered = all.filter((_, i) => admits[i]).map(withSharing(all));
@@ -733,7 +724,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           );
         return { ok: true, cron: await app.cronSharing(cron), ...(watchHere ? { watchHere: true } : {}) };
       }
-      if (await app.visibleCronForViewer(capability.actorId, cron, capability)) return { ok: true, cron };
+      const { visible } = await app.listCronsForViewer(capability.actorId);
+      if (visible.some((c) => c.id === id)) return { ok: true, cron };
       return { ok: false, code: "forbidden", message: "not your cron" };
     },
 
@@ -1051,8 +1043,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async shareArtifact(req, capability, signOff = unsigned): Promise<ShareArtifactResult> {
-      const personAuthority =
-        carriesPersonAuthority(capability) || (req.type === "deploy" && capability.allowGuestActions === true);
+      const personAuthority = carriesPersonAuthority(capability);
       if (req.type === "deploy" && !personAuthority)
         return { ok: false, code: "forbidden", message: "changing who can reach an app needs its owner's authority" };
       const permission: Permission = req.permission === "write" ? "write" : "read";

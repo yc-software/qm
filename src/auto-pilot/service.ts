@@ -144,7 +144,7 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
     return record;
   }
 
-  async function reviewContent(files: readonly DeployFile[], dir: string) {
+  async function reviewContent(files: readonly DeployFile[], dir: string, id = contentId(files)) {
     const source: ReviewSource = {
       change: {
         name: `app published from ${dir}`,
@@ -154,7 +154,7 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
       carried: [],
       facts: [],
     };
-    return judge(contentId(files), { kind: "content" }, source);
+    return judge(id, { kind: "content" }, source);
   }
 
   async function guardrailFacts(repo: string): Promise<string[]> {
@@ -225,9 +225,10 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
 
     async contentReviewed(files, reviewDir) {
       const id = contentId(files);
-      const reviewed = cleared(await turn.store.get(id));
+      const stored = await turn.store.get(id);
+      const reviewed = cleared(stored);
       if (reviewDir === undefined || reviewed) return { id, reviewed };
-      const review = await reviewContent(files, reviewDir);
+      const review = stored?.by === turn.actorId ? stored : await reviewContent(files, reviewDir, id);
       if (!cleared(review))
         throw new Error("App review requested changes: " + review.findings.map(findingText).join("\n"));
       return { id, reviewed: true };

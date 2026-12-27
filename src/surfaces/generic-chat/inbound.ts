@@ -195,7 +195,7 @@ export function createGenericChatInbound(deps: {
         !openGroup && !unlistedGuest && !actorConflict && internal.length > 0 && internal.length === humans.length;
       const [persisted] = await Promise.all([
         known && !listed ? undefined : deps.registerGroup(tenant, container, known ? internal : undefined, observedAt),
-        !openGroup &&
+        surface === GENERIC_CHAT &&
           cache.observeGuestMembers?.(tenant, guestRef(container), internal, observedAt, {
             surface,
             account: event.account,

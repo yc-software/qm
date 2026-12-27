@@ -173,6 +173,7 @@ const EPHEMERAL_OMITTED_TOOLS = new Set([
 
 export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions): ToolDefinition[] {
   const controlTools = !!opts?.controlTools;
+  const sharing = controlTools && !ref.current?.guestActions;
   const surfaceTools = !!opts?.surfaceTools;
   const delegateWork = opts?.delegateWork === true;
   const kit = createToolKit(ref, opts);
@@ -196,19 +197,19 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
       search: discoverSkills(true),
       read: skill,
       ...(!opts?.ephemeral && controlTools && ref.current?.selfApi ? { save: saveSkill, edit: editSkill } : {}),
-      ...(!opts?.ephemeral && controlTools ? { share: sharingTool("skill") } : {}),
+      ...(!opts?.ephemeral && sharing ? { share: sharingTool("skill") } : {}),
     }),
     resourceTool("files", {
       read,
       ...(!opts?.ephemeral ? { write } : {}),
-      ...(!opts?.ephemeral && controlTools ? { share: sharingTool("file") } : {}),
+      ...(!opts?.ephemeral && sharing ? { share: sharingTool("file") } : {}),
     }),
     resourceTool("apps", {
       publish,
       ...(ref.current?.manageApp
         ? Object.fromEntries(APP_MANAGEMENT_ACTIONS.map((action) => [action, manageApp]))
         : {}),
-      ...(controlTools ? { share: sharingTool("deploy") } : {}),
+      ...(sharing ? { share: sharingTool("deploy") } : {}),
     }),
     ...(ref.current?.appFiles ? [resourceTool("app_files", appFileTools(kit))] : []),
     ...(!delegateWork ? [resourceTool("code", codeTools(kit))] : []),
@@ -234,7 +235,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
                 ({ const: action }) => [action, cron],
               ),
             ),
-            share: sharingTool("cron"),
+            ...(sharing ? { share: sharingTool("cron") } : {}),
           }),
           webhook,
           admin,

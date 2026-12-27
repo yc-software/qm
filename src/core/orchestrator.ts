@@ -101,6 +101,7 @@ import {
 import { resolveTurnFastMode, turnRuntimePurpose, usesModelPicker } from "./turn-options.ts";
 import { orgId } from "../config.ts";
 import { tenantSettings } from "../tenants/settings.ts";
+import { GENERIC_CHAT } from "../surfaces/generic-chat/protocol.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
 import { deriveTurnOutcome } from "./turn-outcome.ts";
 import { applyPromptVars, loadProtocolFile, type PromptVars } from "../resolution/prompt-vars.ts";
@@ -1000,7 +1001,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const allowGuestActions =
         external &&
         surfaceOrigin.guests === true &&
-        !capabilities?.groupsAreExternal &&
+        input.surface === GENERIC_CHAT &&
         humanInput &&
         actAsActor &&
         !strictReadOnly &&
@@ -1255,7 +1256,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           "\n\nThis conversation has an external Slack audience. Answer and run code here using only the explicitly provided shared service credentials. Personal memory, files, keychains, connected apps, organization data and administrative tools are unavailable. When personal access is needed, say briefly that you are continuing privately, and include [[continue-private: task]] in your final answer. The continuation goes only to the authenticated requester; never put private results in this channel.";
       if (allowGuestActions)
         systemPrompt +=
-          "\nYou can manage and share your own apps and scheduled tasks created here. Schedule deliveries in this chat.";
+          "\nYou can manage your own private apps and scheduled tasks created here. Schedule deliveries in this chat.";
       const turnContextBlocks: SystemContextBlocks = {};
       if (typeof personaTurn === "string") turnContextBlocks["Personas"] = `## Personas\n${personaTurn}`;
       const turnEvents: string[] = [];

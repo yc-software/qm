@@ -23,9 +23,8 @@ export function externalTools(
     ...(allowGuestActions
       ? [
           "publish",
+          "guestActions",
           "manageApp",
-          "setAppPublic",
-          "shareArtifact",
           "cronCreate",
           "cronList",
           "cronGet",

@@ -7,7 +7,7 @@ import type {
   TurnRequest,
   TurnResult,
 } from "../types.ts";
-import type { CronScript } from "./types.ts";
+import type { Cron, CronScript } from "./types.ts";
 import type { SurfaceCache } from "../surface-cache/types.ts";
 import type { RunStore } from "../runs/run-store.ts";
 import { actingScope, actsAsScope, isSystemActor, parseScopeId, wornOn } from "../types.ts";
@@ -29,7 +29,7 @@ import {
   type ManagedGroupDirectory,
 } from "../resolution/scope-membership.ts";
 import { isWebThread, type SessionStore } from "../sessions/session-store.ts";
-import { chatContainer, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
+import { GENERIC_CHAT, chatContainer, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
 import { guestAudience, inGuestNamespace, withoutGuestNamespace } from "../resolution/guest-audience.ts";
 import { tenantSettings } from "../tenants/settings.ts";
@@ -88,6 +88,7 @@ export interface TriggerSpec extends Pick<
   message?: string;
   threadRef?: string;
   personaId?: string;
+  connectorSource?: Cron["connectorSource"];
   cronScript?: CronScript;
   cronScriptTrial?: boolean;
   shadow?: boolean;
@@ -373,8 +374,8 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
   if (guestGroup) {
     if (spec.surface !== "cron" || runsAsScope || !tenantSettings().allowGuestActions)
       return { authzFailed: true, ran: false, note: "Guest scheduling is disabled." };
-    const chat = parseGenericChatRef(roomRef.split(":")[0]!, roomRef);
-    if (!chat) return { authzFailed: true, ran: false, note: "Invalid guest chat." };
+    const chat = parseGenericChatRef(GENERIC_CHAT, roomRef);
+    if (chat?.kind !== "group") return { authzFailed: true, ran: false, note: "Invalid guest chat." };
     if (!(await deps.surfaceCache?.members(ownerRef, chat))?.some((member) => samePerson(member, actorId)))
       return { authzFailed: true, ran: false, note: "Cannot confirm the owner in this guest chat." };
     conversation = { kind: "group", channelRef: ownerRef, threadRef, isPrivate: true };
@@ -382,6 +383,9 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       author: { surface: chat.surface, account: chat.account },
       workspace: chat.account,
       ...guestAudience(),
+      ...(spec.connectorSource
+        ? { connectorSource: { ...spec.connectorSource, account: chat.account, chatId: chat.chat } }
+        : {}),
     };
   } else if (isRoom && roomAccess?.allowed !== false) {
     [currentMembers, roster, isPrivate] = await Promise.all([

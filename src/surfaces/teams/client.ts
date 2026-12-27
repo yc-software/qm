@@ -132,10 +132,15 @@ export function createTeamsClient(deps: { networkClient?: INetworkModule; servic
     return all;
   }
 
-  const client: GenericChatClient & { members: typeof members } = {
+  async function member(conversationId: string, id: string): Promise<TeamsChannelAccount> {
+    return api().conversations.members(conversationId).getById(id).catch(failure);
+  }
+
+  const client: GenericChatClient & { members: typeof members; member: typeof member } = {
     surface: TEAMS_HOST.surface,
     reactions: REACTION_NAMES,
     members,
+    member,
     async post(_account, m) {
       const chat = decodeTeamsChat(m.chat_id);
       const conversations = api().conversations;
