@@ -58,13 +58,10 @@ export async function resolveBranding(
     : null;
   return (
     sanitizeBranding({
-      accent: stored?.accent ?? dflt?.accent,
-      mark: stored?.mark ?? dflt?.mark,
-      markUrl: stored?.markUrl ?? dflt?.markUrl,
-      selfLabel: stored?.selfLabel ?? dflt?.selfLabel,
-      orgName: stored?.orgName ?? tenantSettings().brandName ?? dflt?.orgName,
-      greeting: stored?.greeting,
-      supportSlackUrl: stored?.supportSlackUrl ?? dflt?.supportSlackUrl,
+      ...dflt,
+      orgName: tenantSettings().brandName ?? dflt?.orgName,
+      greeting: undefined,
+      ...stored,
     }) ?? {}
   );
 }
