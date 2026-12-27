@@ -25,6 +25,7 @@ Resolution order (`src/model/pi-models.ts#resolveBaseModel`): a `gateway/<group>
 - Token refresh: `src/model/subscription-oauth.ts#refreshChatGPTTokens` and `src/model/subscription-oauth.ts#refreshClaudeTokens` are called by the keychain's connector refresh for hosts `auth.openai.com` and `claude.ai` (`src/wiring.ts#refreshConnector`). `src/model/company-chatgpt-auth.ts#keychainCompanyChatGPTAuth` refreshes the company ChatGPT login; wiring builds it when `CODEX_AUTH_CREDENTIAL` is set (`src/wiring.ts#keychainCompanyChatGPTAuth`, `src/config.ts#CODEX_AUTH_CREDENTIAL`).
 - `src/model/embeddings.ts#createMemoryEmbedder`: built per embedding model id in `src/wiring.ts#resolveMemoryEmbedder`.
 - `src/model/request-context.ts#withModelRequestContext`: the API route runner wraps every handler in it with the request's capability claims (`src/api/routes/route.ts#withModelRequestContext`); gateway headers read the context back.
+- `modelAccount` in the request context is the account the running turn was sent on. The `runtime` tool and per-turn authorization use it instead of the person's saved account (`src/model/request-context.ts#ModelRequestContext`).
 - `src/model/provider-error.ts#providerTurnError`: provider failure to `ProviderTurnError`. Called from `src/agent/pi-messages.ts#piAssistantFailure`, `src/agent/history-summary.ts#providerTurnError`, `src/agent/agent-run.ts#providerTurnError`, `probeModel` and the embedder.
 
 ## Can and can't
