@@ -136,4 +136,4 @@ This directory turns "a conversation and an actor" into the facts a turn runs un
 - Handles from `carriedFileHandles` use the path prefix `shared/open-` for persona files too (`src/resolution/sharing-access.ts#shared/open-`).
 - `listSkills` calls `sharingSourcesForTurn` again on each call instead of reusing the turn-start `sharingSources` (`src/resolution/turn-context.ts#listSkills: async`).
 - `applyPromptVars` drops an `{{#if}}` block whose variable is missing or falsy but throws on a missing `{{name}}`; it also throws when a substituted value contains `{{` (`src/resolution/prompt-vars.ts#rendered.includes("{{")`).
-- `resolveBranding` prefers `tenantSettings().brandName` over the env default for `orgName`, and swallows a failed stored read (`src/resolution/branding.ts#tenantSettings().brandName`).
+- `resolveBranding` spreads stored branding over the env defaults, prefers `tenantSettings().brandName` over the env default for `orgName`, takes the chat greeting only from the store (`src/resolution/branding.ts#greeting: undefined`), and swallows a failed stored read (`src/resolution/branding.ts#tenantSettings().brandName`).
