@@ -1,9 +1,10 @@
-import { guestRef } from "../../resolution/guest-audience.ts";
+import { guestAudience, guestRef } from "../../resolution/guest-audience.ts";
 import type { App } from "../../api/app-types.ts";
 import type { SurfaceContextQuery, SurfaceContextResult } from "../../reach/reach.ts";
 import type { ActorAssertion, Destination, TurnResult } from "../../types.ts";
 import type { SurfaceCache } from "../../surface-cache/surface-cache.ts";
 import type { Tenant } from "../../tenants/context.ts";
+import { tenantSettings } from "../../tenants/settings.ts";
 import { inTenant } from "../../tenants/claim.ts";
 import { errMessage, reportFailureAs, swallow } from "../../util/errors.ts";
 import type { AddressFetch } from "../../util/network.ts";
@@ -66,7 +67,7 @@ export function createGenericChatInbound(deps: {
   stageBlob: (bytes: Uint8Array) => Promise<{ blobId: string }>;
   storageFetch?: AddressFetch;
   app: InboundApp;
-  surfaceCache: Pick<SurfaceCache, "readMessages">;
+  surfaceCache: Pick<SurfaceCache, "readMessages"> & Partial<Pick<SurfaceCache, "updateMembers">>;
   isInternalEmail: (email: string, vouchedByHost: boolean) => Promise<boolean>;
   unansweredReply: (result: TurnResult, destination: Destination, idempotencyKey: string) => Promise<void>;
   guestReply: (destination: Destination, idempotencyKey: string) => Promise<void>;
@@ -200,6 +201,9 @@ export function createGenericChatInbound(deps: {
     const openGroup = deps.client.groupsAreExternal === true && chat.kind === "group";
     const guests = humans.filter((p) => p.isExternalGuest).length;
     const guestsWelcome = event.protocol === 2 && chat.kind === "group";
+    const memberIds = humans.map((p) => p.externalId);
+    if (chat.kind === "group" && tenantSettings().allowGuestActions)
+      await cache.updateMembers?.(containerOf(event), memberIds, { surface });
     if (chat.kind === "group" && (openGroup || guests > 0 || unlistedGuest || actorConflict || humans.length === 0))
       await deps.registerGroup(tenant, containerOf(event), undefined, observedAt);
     if ((guests && !guestsWelcome) || !listed || actorConflict) {
@@ -209,12 +213,7 @@ export function createGenericChatInbound(deps: {
       return { ignored: "unvouched_participants" } as const;
     }
     if (chat.kind === "group" && !openGroup && !guests && humans.length > 0) {
-      const persisted = await deps.registerGroup(
-        tenant,
-        containerOf(event),
-        humans.map((p) => p.externalId),
-        observedAt,
-      );
+      const persisted = await deps.registerGroup(tenant, containerOf(event), memberIds, observedAt);
       if (persisted === false) {
         console.log(
           `[generic-chat] ignoring chat ${chat.id}: group roster observation is older than stored membership`,
@@ -253,13 +252,7 @@ export function createGenericChatInbound(deps: {
         workspace: event.account,
         ...(replyThread ? { replyThread } : {}),
         ...(connectorSource ? { connectorSource } : {}),
-        ...(external
-          ? {
-              audience: "external" as const,
-              access: { companyDomains: [], companyTeamIds: [], serviceCredentials: [] },
-              guests: true as const,
-            }
-          : { audience: "internal" as const }),
+        ...(external ? guestAudience() : { audience: "internal" as const }),
       },
       conversation: {
         kind: chat.kind,

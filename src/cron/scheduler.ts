@@ -81,6 +81,7 @@ export interface SchedulerDeps {
   identity: IdentityService;
   run: (req: TurnRequest) => Promise<TurnResult>;
   currentScopeMembers?: CurrentScopeMembers;
+  surfaceCache?: TriggerDeps["surfaceCache"];
   managedGroups?: TriggerDeps["managedGroups"];
   now?: () => number;
   maxFiresPerTick?: number;
@@ -228,6 +229,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     idempotency: deps.idempotency,
     identity: deps.identity,
     ...(deps.directory ? { directory: deps.directory } : {}),
+    ...(deps.surfaceCache ? { surfaceCache: deps.surfaceCache } : {}),
     ...(deps.currentScopeMembers ? { currentScopeMembers: deps.currentScopeMembers } : {}),
     ...(deps.managedGroups ? { managedGroups: deps.managedGroups } : {}),
     ...(deps.personas ? { personas: deps.personas } : {}),

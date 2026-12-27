@@ -746,6 +746,14 @@ export function createPostgresSurfaceCache(
       return [];
     },
 
+    async updateMembers(container, members, key) {
+      await q(
+        `UPDATE channel_state SET members = $3::jsonb
+         WHERE org_id = $1 AND container = $2 AND surface = $4 AND account = $5 AND members IS DISTINCT FROM $3::jsonb`,
+        [orgId, container, JSON.stringify(members), ...keyOf(key)],
+      );
+    },
+
     async isMember(container, principalId, key) {
       const rows = await q(
         "SELECT 1 FROM channel_state WHERE org_id = $1 AND container = $2 AND members ? $3 AND surface = $4 AND account = $5",

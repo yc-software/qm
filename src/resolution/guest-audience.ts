@@ -14,6 +14,14 @@ export function withoutGuestNamespace(ref: string): string {
   return inGuestNamespace(ref) ? ref.slice(GUEST_PREFIX.length) : ref;
 }
 
+export function guestAudience() {
+  return {
+    audience: "external" as const,
+    guests: true as const,
+    access: { companyDomains: [], companyTeamIds: [], serviceCredentials: [] },
+  };
+}
+
 export function guestRequestAllowed(
   request: Pick<TurnRequest, "surfaceOrigin"> & {
     conversation: Pick<TurnRequest["conversation"], "kind" | "channelRef" | "threadRef">;

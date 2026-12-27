@@ -201,6 +201,7 @@ export interface SurfaceCache {
   recallRoomMessages(tenant: Tenant, input: RecallRoomMessagesInput): Promise<RecalledRoomMessage[]>;
   activeThreads(opts?: SurfaceKey & { container?: string; limit?: number }): Promise<ActiveThread[]>;
   members(container: string, key?: SurfaceKey): Promise<string[]>;
+  updateMembers(container: string, members: string[], key: SurfaceKey): Promise<void>;
   isMember(container: string, principalId: string, key?: SurfaceKey): Promise<boolean>;
   containerState(container: string, key?: SurfaceKey): Promise<ContainerState | null>;
   bots(container: string, key?: SurfaceKey): Promise<Array<{ id: string; name?: string }>>;

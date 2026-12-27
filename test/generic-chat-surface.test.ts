@@ -489,7 +489,7 @@ for (const [allowGuestActions, scoped] of [
       await deliver(scoped ? { ...ask, message: { ...ask.message, scoped_connector: "records" } } : ask);
       await settle(async () => !!mockHeldTurns.get("actions"));
       const { tools } = mockHeldTurns.get("actions")!;
-      const schedule = { firstFireAt: Date.now() + 300000 };
+      const schedule = { everyMs: 300000 };
       const text = "time to review";
       if (!allowGuestActions) {
         assert.throws(() => tools.publish({ entrypoint: "node server.js" }), /guests/);
@@ -506,8 +506,19 @@ for (const [allowGuestActions, scoped] of [
       assert.ok(task.ok, JSON.stringify(task));
       await runNowSettled(built.scheduler, task.cron.id);
       await settle(async () =>
-        genericChat.shown().some((m) => m.body.includes("review the launch") && m.thread_id === "1402"),
+        genericChat.shown().some((m) => String(m.body).includes("review the launch") && m.thread_id === "1402"),
       );
+      const [fire] = (await built.crons.listFires(task.cron.id)).runs;
+      const [run] = await built.runs.list({ threadRef: fire!.threadRef });
+      const origin = run?.request.surfaceOrigin;
+      assert.ok(origin?.audience === "external" && origin.guests);
+      assert.equal(origin.connectorSource, undefined);
+      const update = event({ protocol: 2, eventId: "ev-left", messageId: "1403", bot: true });
+      update.chat.members = ask.chat.members.filter((member) => member.id !== "5");
+      assert.equal((await built.crons.get(task.cron.id))?.enabled, true);
+      await deliver({ ...update, type: "reaction.added", reaction: { name: "eyes", user: update.chat.members[0] } });
+      await runNowSettled(built.scheduler, task.cron.id);
+      assert.equal((await built.crons.listFires(task.cron.id, { limit: 1 })).runs[0]?.status, "refused");
       assert.throws(() => tools.setAppPublic("review", true), /guests/);
       await assert.rejects(tools.publish({ name: "review", rollbackTo: 1 }), /new apps/);
     } finally {

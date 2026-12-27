@@ -20,7 +20,7 @@ A trigger is anything that starts a turn without a live message: a cron, a webho
 
 ## Can and can't
 
-- For a guest group, scheduling requires the workspace opt-in at fire time and an owner who retains access. Agent tasks run with the group’s external audience and without the originating turn’s connector. Replies stay in the group (`src/triggers/run-trigger.ts#inGuestNamespace(ownerRef)`).
+- For a guest group, scheduling requires the workspace opt-in at fire time and an owner listed in the latest group roster received from the chat host (`src/triggers/run-trigger.ts#surfaceCache?.isMember`). Agent tasks run with the group’s external audience and without the originating turn’s connector. Replies stay in the group (`src/triggers/run-trigger.ts#inGuestNamespace(ownerRef)`).
 
 Who the turn runs as:
 
