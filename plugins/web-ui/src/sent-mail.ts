@@ -147,12 +147,7 @@ export async function openSentEmailById(id: string, draw: () => void): Promise<v
 export function resetSentMail(): void {
   chatItems.clear();
   generation++;
-  detailGeneration++;
-  selected = null;
-  chatItemId = null;
-  chatError = "";
-  detail = null;
-  detailError = "";
+  resetSelectedSentEmail();
   messages = [];
   nextPageToken = undefined;
   accountEmail = "";
