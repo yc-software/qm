@@ -56,8 +56,6 @@ interface ChatState {
   contextName: string | null;
   rememberedThreadRef: string | null;
   rememberedSessionId: string | null;
-  rememberedScopeId: string | null;
-  rememberedContextName: string | null;
   pendingSend: string | null;
   resolvingApprovals: Set<string>;
   declineApprovalsOnSend: boolean;

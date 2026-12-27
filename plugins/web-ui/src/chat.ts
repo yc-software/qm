@@ -342,8 +342,6 @@ export function createChatSurface(
     contextName: null as string | null,
     rememberedThreadRef: null as string | null,
     rememberedSessionId: null as string | null,
-    rememberedScopeId: null as string | null,
-    rememberedContextName: null as string | null,
     liveWork: null as WorkBlock | null,
     goal: null as GoalStripState | null,
     turnRuntime: null as TurnRuntime | null,
@@ -582,8 +580,6 @@ export function createChatSurface(
     teardownActiveChat();
     chatState.rememberedThreadRef = null;
     chatState.rememberedSessionId = null;
-    chatState.rememberedScopeId = null;
-    chatState.rememberedContextName = null;
     connectedConnectors.clear();
   }
 
@@ -733,8 +729,6 @@ export function createChatSurface(
     chatState.inheritedLoaded = !session?.forkedFrom;
     chatState.rememberedThreadRef = ephemeral ? null : threadRef;
     chatState.rememberedSessionId = ephemeral ? null : sessionId;
-    chatState.rememberedScopeId = ephemeral ? null : scopeId;
-    chatState.rememberedContextName = ephemeral ? null : contextName;
     ctx.composer.state.draft = ephemeral ? "" : storedDraft(threadRef);
     syncLocation();
     chatState.transcriptAnchorSeq = null;
@@ -1397,8 +1391,6 @@ export function createChatSurface(
     chatState.scopeId = match.scopeId;
     if (match.channelName) chatState.contextName = match.channelName;
     chatState.rememberedSessionId = match.id;
-    chatState.rememberedScopeId = chatState.scopeId;
-    chatState.rememberedContextName = chatState.contextName;
     syncLocation();
   }
 
@@ -3345,7 +3337,7 @@ export function createChatSurface(
       const active = activeToolRow(work);
       const call = toolBody(active?.call);
       const tool = active?.call?.tool ?? "";
-      const verb = active ? (TOOL_META[toolCategory(active.call?.tool ?? null, call)] ?? UNKNOWN_TOOL).active : null;
+      const verb = active ? toolMeta(active.call?.tool ?? null, call).active : null;
       return {
         icon: RefreshCw,
         label: verb ? `${verb} interrupted, resuming…` : "Interrupted, resuming…",
@@ -3369,7 +3361,7 @@ export function createChatSurface(
     const call = toolBody(row.call);
     const result = toolBody(row.result);
     const tool = rowTool(row) ?? "unknown";
-    const meta = TOOL_META[toolCategory(rowTool(row), rowArgs(row))] ?? UNKNOWN_TOOL;
+    const meta = toolMeta(rowTool(row), rowArgs(row));
     const secs = elapsedSeconds(row.call?.createdAt) || workSeconds(work);
     const posting = postSpeechText(row, true);
     if (posting) {
@@ -3452,10 +3444,7 @@ export function createChatSurface(
       const live = active && last && !work.stale && !work.pendingApprovals?.length;
       const oneStep = live && !stopping;
       let step = oneStep && preStepWork(chatState.liveWork) ? THINKING_STEP : null;
-      if (oneStep && !step)
-        step =
-          currentStep(liveSteps, work, (tool, payload) => TOOL_META[toolCategory(tool, payload)] ?? UNKNOWN_TOOL) ??
-          checkedReplyStep(liveRun.at(-2)?.[0]);
+      if (oneStep && !step) step = currentStep(liveSteps, work, toolMeta) ?? checkedReplyStep(liveRun.at(-2)?.[0]);
       let label = last ? workLabel(work) : "Worked";
       if (step) label = step.label;
       if (stopping && last) label = "Stopping…";
@@ -3632,6 +3621,8 @@ export function createChatSurface(
     },
   };
   const UNKNOWN_TOOL = { icon: Wrench, active: "Working", attempted: "Tried step" };
+  const toolMeta = (tool: string | null, payload: ToolPayload) =>
+    TOOL_META[toolCategory(tool, payload)] ?? UNKNOWN_TOOL;
 
   function toolName(tool: string): string {
     const parts = tool.split(/__|[/:.]/).filter(Boolean);
@@ -3825,8 +3816,8 @@ export function createChatSurface(
     const call = toolBody(row.call);
     const result = toolBody(row.result);
     const tool = rowTool(row) ?? "unknown";
-    const knownMeta = TOOL_META[toolCategory(tool, rowArgs(row))];
-    const meta = knownMeta ?? UNKNOWN_TOOL;
+    const meta = toolMeta(tool, rowArgs(row));
+    const knownMeta = meta !== UNKNOWN_TOOL;
     const name = toolName(tool) || "Tool";
     const kind = toolRowKind(row, status);
     let label = knownMeta ? meta.attempted : `Tried ${name}`;
