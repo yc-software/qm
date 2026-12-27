@@ -103,8 +103,14 @@ test("exchangeCode treats Slack's 200 {ok:false} as an error", async () => {
 });
 
 test("exchangeCode rejects non-2xx and missing access_token", async () => {
-  const bad = (async () => new Response("nope", { status: 401 })) as typeof fetch;
-  await assert.rejects(exchangeCode(cfg, { code: "x", codeVerifier: "v" }, bad));
+  const bad = (async () =>
+    new Response(JSON.stringify({ error: "invalid_grant", error_description: "Code expired" }), {
+      status: 400,
+    })) as typeof fetch;
+  await assert.rejects(
+    exchangeCode(cfg, { code: "x", codeVerifier: "v" }, bad),
+    /^Error: token exchange failed: HTTP 400: invalid_grant: Code expired$/,
+  );
   const noTok = (async () => new Response(JSON.stringify({ ok: true }), { status: 200 })) as typeof fetch;
   await assert.rejects(exchangeCode(cfg, { code: "x", codeVerifier: "v" }, noTok), /access_token/);
 });
