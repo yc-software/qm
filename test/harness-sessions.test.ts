@@ -164,7 +164,7 @@ test("news that arrives while the conversation is busy wakes it once when it fre
   await harness.sweep();
   assert.equal(calls.length, 0);
   thread.busy = false;
-  await harness.sweep();
+  await harness.threadFreed("thread-1");
   assert.equal(calls.length, 1);
   assert.match(calls[0]!.text, /turn_done[\s\S]*question/);
 

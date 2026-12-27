@@ -2504,6 +2504,7 @@ export function buildApp(
     advisoryLock,
     monitors,
     featureFlags,
+    harness: { list: (scopeId: string) => harness.list(scopeId) },
   };
   const appDeps: AppDeps = {
     ...(config.genericChat?.webContinuation ? { linkedWebContinuation: { issuer: config.genericChat.issuer } } : {}),
@@ -2877,12 +2878,15 @@ export function buildApp(
     bridgeSource: () => readFile(join(config.skillsSeedDir, "harness/scripts/bridge.mjs"), "utf8"),
   });
   orchestratorDeps.harness = harness;
+  runs.onTerminal((run) => {
+    void harness.threadFreed(run.sessionId).catch(swallowAs("harness: deliver on turn end", undefined));
+  });
   const harnessWakeSweeper = createSweeper(
     () =>
       advisoryLock.tryWithLock("harness-wake-redrive", () =>
         claimThenBind(harnessStore.claimTenants, () => harness.sweep()),
       ),
-    15_000,
+    60_000,
     { label: "harness-wakes" },
   );
   const continueApproval = createApprovalContinuation({ ...triggerDeps, approvals });

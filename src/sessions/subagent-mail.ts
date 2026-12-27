@@ -9,6 +9,7 @@ import type { Run, RunStore } from "../runs/run-store.ts";
 import type { RunSignalStore } from "../runs/run-signal-store.ts";
 import type { SessionStore } from "./session-store.ts";
 import { armedWatches, finalWakeMonitorId, type MonitorStore } from "../monitors/monitor-store.ts";
+import type { HarnessSessions } from "../harness/harness-sessions.ts";
 import type { SessionMailbox, SessionMessage } from "./session-mailbox.ts";
 import { xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
 import { swallowAs } from "../util/errors.ts";
@@ -85,6 +86,7 @@ export interface SubagentMailDeps {
   sessions: Pick<SessionStore, "get" | "getByThread" | "visibleItems" | "descendantsOf" | "getMany" | "setSpawnMeta">;
   runs: Pick<RunStore, "enqueue" | "inFlightForThread" | "getByDedupKey" | "withdraw"> & Partial<Pick<RunStore, "get">>;
   monitors?: Pick<MonitorStore, "ownedBy">;
+  harness?: Pick<HarnessSessions, "list">;
   maxAttempts: number;
   prepareRequest?: (request: OrchestratorInput) => Promise<OrchestratorInput>;
   featureFlags?: Pick<FeatureFlagStore, "enabled">;
@@ -139,7 +141,7 @@ async function delegatingRun(
 }
 
 export async function pendingWork(
-  deps: Pick<SubagentMailDeps, "sessions" | "runs" | "signals" | "mailbox" | "monitors">,
+  deps: Pick<SubagentMailDeps, "sessions" | "runs" | "signals" | "mailbox" | "monitors" | "harness">,
   session: Session,
   endedWatchId?: string,
 ): Promise<number> {
@@ -166,7 +168,8 @@ export async function pendingWork(
   const watches = deps.monitors
     ? await armedWatches(deps.monitors, session.scopeId, new Set([session.threadRef]), Date.now())
     : [];
-  return waiting.size + watches.filter((watch) => watch.id !== endedWatchId).length;
+  const driving = (await deps.harness?.list(session.scopeId))?.filter((s) => s.threadRef === session.threadRef) ?? [];
+  return waiting.size + watches.filter((watch) => watch.id !== endedWatchId).length + driving.length;
 }
 
 async function parentTurn(
@@ -620,7 +623,8 @@ export function mailOf(
   const files = result?.attachments?.map((file) => file.name) ?? [];
   const reply = result?.reply?.trim() || (files.length ? `Produced ${files.join(", ")}.` : "");
   if (waiting) {
-    const note = `Still waiting on ${waiting} subagent${waiting === 1 ? "" : "s"} or watched background job${waiting === 1 ? "" : "s"}.`;
+    const plural = waiting === 1 ? "" : "s";
+    const note = `Still waiting on ${waiting} subagent${plural}, watched background job${plural} or Claude Code session${plural}.`;
     return { kind: "in_progress", body: reply ? `${reply}\n\n${note}` : note };
   }
   if (result?.status === "ok" && reply) return { kind: "final_answer", body: reply };

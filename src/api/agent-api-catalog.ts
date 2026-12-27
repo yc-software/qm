@@ -48,7 +48,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/harness-sessions",
         summary:
-          "{purpose, cwd, model, smallModel, permissionMode?: bypassPermissions (default)|acceptEdits|default|plan, sandboxId?} records a Claude Code session driven from this conversation and returns it with `launch`, one command that installs and starts its bridge when run on that computer. Its questions, permission requests, finished turns, errors and crash exits wake this conversation once it is between turns.",
+          "{purpose, cwd, model, smallModel, sandboxId?} records a Claude Code session driven from this conversation and returns a shell script; pipe it to bash on that computer to install and start the session's bridge. Its questions, finished turns, errors and crash exits wake this conversation once it is between turns.",
       },
       { method: "GET", path: "/v1/harness-sessions", summary: "this scope's live harness sessions" },
       {
@@ -66,7 +66,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/harness-sessions/:id/wait",
         summary:
-          "{after?, timeoutSeconds?: up to 55} blocks until it connects, asks, wants a permission, finishes a turn, errors or exits; returns {session, events, timedOut} and marks those events seen so they wake nothing later",
+          "{after?, timeoutSeconds?} blocks until it connects, asks, wants a permission, finishes a turn, errors or exits; returns {session, events, timedOut} and marks those events seen so they wake nothing later",
       },
     ],
   },

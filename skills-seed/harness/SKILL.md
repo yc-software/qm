@@ -9,13 +9,12 @@ You stay the person's point of contact; Claude Code does the hands-on work on a 
 
 ## Start
 
-1. Create the session from this conversation, naming the checkout and the models (pick both from `GET $MODEL_GATEWAY_URL/v1/models`; Claude Code runs on the company's models, never a personal key):
-   `curl -s -X POST -H "x-agent-capability: $AGENT_API_TOKEN" -H 'content-type: application/json' "$AGENT_API_URL/v1/harness-sessions" -d '{"purpose":"<short task>","sandboxId":"<computer id>","cwd":"<repo checkout>","model":"<model id>","smallModel":"<model id>"}'`
-   Without `sandboxId` it uses this conversation's default computer. Core keeps that computer running while the session lives. It returns `session.id` and `launch`.
-2. Run `launch` as-is on that computer (`execute` with its `sandbox_id`). It installs the bridge, starts it in the background (it outlives your turn and restarts after a crash), and prints `connected to core` once core has heard from it; the status message then reads "connected". It stops by itself when the session ends.
-3. Send the task as the first command (below). Write it like a brief to a capable colleague: goal, constraints, how to check the work.
+1. On the computer that will run it (`execute` with its `sandbox_id`), create the session and pipe the reply to bash, naming the checkout and the models (pick both from `GET $MODEL_GATEWAY_URL/v1/models`; Claude Code runs on the company's models, never a personal key):
+   `curl -fsS -X POST -H "x-agent-capability: $AGENT_API_TOKEN" -H 'content-type: application/json' "$AGENT_API_URL/v1/harness-sessions" -d '{"purpose":"<short task>","sandboxId":"<this computer's id>","cwd":"<repo checkout>","model":"<model id>","smallModel":"<model id>"}' | bash`
+   It prints the session id, installs the bridge, starts it in the background (it outlives your turn and restarts after a crash) and prints `connected to core` once core has heard from it; the status message then reads "connected". Core keeps the computer running while the session lives, and the bridge stops by itself when the session ends. If curl fails, run it again without `| bash` to see what core said.
+2. Send the task as the first command (below). Write it like a brief to a capable colleague: goal, constraints, how to check the work.
 
-Claude Code runs with permission checks skipped (`bypassPermissions`), as engineers usually run it, so it does not stop to ask before commands or edits. Its questions to you still come through. Pass `"permissionMode":"acceptEdits"` (or `default`, `plan`) at creation to have it ask before shell commands instead.
+Claude Code runs with permission checks skipped (`bypassPermissions`), as engineers usually run it, so it does not stop to ask before commands or edits. Its questions to you still come through. `set_mode` makes it ask before acting again.
 
 ## Commands
 

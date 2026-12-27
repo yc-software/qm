@@ -7,7 +7,6 @@ import type { TriggerBase } from "../triggers/types.ts";
 import type { EventBus } from "../util/event-bus.ts";
 import type { Sandbox } from "../sandbox/sandbox.ts";
 import { reportFailureAs } from "../util/errors.ts";
-import { shq } from "../util/shell.ts";
 import { buildEventWakeEnvelope, capWakeEvent, WAKE_EVENT_CHARS } from "../wake/wake-envelope.ts";
 
 export const HARNESS_COMMAND_TYPES = ["send", "steer", "interrupt", "answer", "set_mode", "stop"] as const;
@@ -89,11 +88,10 @@ const WAKE_KINDS = new Set(["question", "permission_request", "turn_done", "erro
 const AWAITED_KINDS = new Set([...WAKE_KINDS, "connected"]);
 const STATUS_INTERVAL_MS = 20_000;
 const LONG_POLL_MS = 20_000;
-export const HARNESS_WAIT_MAX_SECONDS = 55;
+export const HARNESS_WAIT_DEFAULT_SECONDS = 50;
 const WAKE_REDRIVE_MS = 5 * 60_000;
 const BRIDGE_START_MS = 60 * 60_000;
 const PROGRESS_INPUT_CHARS = 300;
-const CLAUDE_AGENT_SDK_VERSION = "0.3.358";
 
 function wakeTail(events: HarnessEvent[]): HarnessEvent[] {
   let size = 0;
@@ -216,13 +214,9 @@ function mergeWakes(wakes: HarnessWake[], firedAt: number): HarnessWake {
   };
 }
 
-export interface HarnessLaunch {
-  token: string;
-  modelToken: string;
-  cwd: string;
-  model: string;
-  smallModel: string;
-  permissionMode: (typeof HARNESS_PERMISSION_MODES)[number];
+function waitView(s: HarnessSession) {
+  const { id, purpose, state, pending, ackedSeq, seenSeq, enabled } = s;
+  return { id, purpose, state, pending, ackedSeq, seenSeq, enabled };
 }
 
 export function createHarnessSessions(deps: {
@@ -231,7 +225,7 @@ export function createHarnessSessions(deps: {
   deliveries: Pick<DeliveryStore, "enqueue" | "listByKeys">;
   commandBus: EventBus<{ id: string }>;
   eventBus: EventBus<{ id: string }>;
-  busy?: (threadRef: string) => Promise<boolean>;
+  busy: (threadRef: string) => Promise<boolean>;
   bridgeSource: () => Promise<string>;
   sandbox?: Pick<Sandbox, "provision" | "teardown">;
   warmEveryMs?: number;
@@ -267,16 +261,23 @@ export function createHarnessSessions(deps: {
     if (after) await dropIfDone(after);
   }
 
+  function claimable(c: HarnessSession, at: number) {
+    const unseen = c.wakes.filter((w) => w.seq > (c.seenSeq ?? 0));
+    const inFlight = unseen.some((w) => w.firedAt !== undefined && at - w.firedAt < WAKE_REDRIVE_MS);
+    return { unseen, due: unseen.length && !inFlight ? mergeWakes(unseen, at) : undefined };
+  }
+
   async function deliver(id: string) {
     const s = await store.get(id);
-    if (!s?.wakes.length || (await deps.busy?.(s.threadRef))) return;
+    if (!s?.wakes.length) return;
+    const peek = claimable(s, now());
+    if (!peek.due && peek.unseen.length === s.wakes.length) return;
+    if (await deps.busy(s.threadRef)) return;
     let due: HarnessWake | undefined;
     const claimed = await store.update(id, (c) => {
-      const at = now();
-      const unseen = c.wakes.filter((w) => w.seq > (c.seenSeq ?? 0));
-      const inFlight = unseen.some((w) => w.firedAt !== undefined && at - w.firedAt < WAKE_REDRIVE_MS);
-      due = unseen.length && !inFlight ? mergeWakes(unseen, at) : undefined;
-      return { ...c, wakes: due ? [due] : unseen };
+      const next = claimable(c, now());
+      due = next.due;
+      return { ...c, wakes: due ? [due] : next.unseen };
     });
     if (!claimed) return;
     if (due) await fire(claimed, due);
@@ -348,40 +349,10 @@ export function createHarnessSessions(deps: {
       const rows = await store.select({ where: { field: "ownerScopeId", anyOfFold: [ownerScopeId] } });
       return rows.filter((s) => s.enabled);
     },
-    async launchScript(s: HarnessSession, launch: HarnessLaunch): Promise<string> {
-      const bridge = Buffer.from(await deps.bridgeSource()).toString("base64");
-      const dir = `"$HOME/.qm-harness/${s.id}"`;
-      return [
-        "set -eu",
-        'bin="$HOME/.qm-harness/bin"',
-        'mkdir -p "$bin"',
-        'cd "$bin"',
-        `[ -f package.json ] || printf '{"private":true,"type":"module"}\\n' > package.json`,
-        "base64 -d > bridge.mjs <<'QM_HARNESS_BRIDGE'",
-        bridge,
-        "QM_HARNESS_BRIDGE",
-        `npm install --no-audit --no-fund --silent @anthropic-ai/claude-agent-sdk@${CLAUDE_AGENT_SDK_VERSION}`,
-        [
-          "node bridge.mjs init --dir",
-          dir,
-          "--cwd",
-          shq(launch.cwd),
-          "--sync-url",
-          '"$AGENT_API_URL/v1/harness-sessions/sync"',
-          "--token",
-          shq(launch.token),
-          "--model-token",
-          shq(launch.modelToken),
-          "--model",
-          shq(launch.model),
-          "--small-model",
-          shq(launch.smallModel),
-          "--permission-mode",
-          shq(launch.permissionMode),
-        ].join(" "),
-        `node bridge.mjs start --dir ${dir}`,
-        "",
-      ].join("\n");
+    bridgeSource: deps.bridgeSource,
+    async threadFreed(threadRef: string): Promise<void> {
+      const held = await store.selectEntries({ where: { field: "threadRef", anyOfFold: [threadRef] } });
+      for (const [id, s] of held) if (s.wakes.length) await deliver(id);
     },
     async command(id: string, command: Omit<HarnessCommand, "seq" | "at">): Promise<HarnessCommand | null> {
       let added: HarnessCommand | null = null;
@@ -402,7 +373,7 @@ export function createHarnessSessions(deps: {
       id: string,
       after: number | undefined,
       timeoutMs: number,
-    ): Promise<{ session: HarnessSession; events: HarnessEvent[]; timedOut: boolean } | null> {
+    ): Promise<{ session: ReturnType<typeof waitView>; events: HarnessEvent[]; timedOut: boolean } | null> {
       const deadline = Date.now() + timeoutMs;
       for (;;) {
         const signal = signalOrTimeout(deps.eventBus, id, Math.max(0, deadline - Date.now()));
@@ -418,7 +389,7 @@ export function createHarnessSessions(deps: {
             return { ...c, seenSeq, wakes: c.wakes.filter((w) => w.seq > seenSeq) };
           });
           if (seen) await dropIfDone(seen);
-          return { session: seen ?? s, events, timedOut: !news };
+          return { session: waitView(seen ?? s), events, timedOut: !news };
         }
         await signal.arrived;
       }
