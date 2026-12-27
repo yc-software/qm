@@ -89,7 +89,7 @@ async function judgeMergeConsent(
       if (!pending && consent === true) {
         const targets = requestedPulls(requests);
         if (!targets?.size) return invalid("missing or invalid requested PR set");
-        const includesProposal = question && targets.has(pullRef(question).toLowerCase());
+        const includesProposal = question && targets.has(pullRef(question));
         if (includesProposal && question.disclosure && disclosureApproved !== true)
           return invalid("missing disclosure approval");
         if (basis === "request") {
@@ -116,7 +116,7 @@ async function judgeMergeConsent(
   };
   const { consent, reason, requests, basis } = pending ? await resolve() : await context.scope(resolve);
   const identified = requestedPulls(requests);
-  if (!pending && consent === true && !identified?.has(pullRef(target).toLowerCase()))
+  if (!pending && consent === true && !identified?.has(pullRef(target)))
     return {
       consent: false,
       reason: Array.isArray(requests)
@@ -201,12 +201,7 @@ export async function chatMergeConsent(
     }
   }
   if (typeof proposal === "string") return askAgain(proposal, source);
-  const matched =
-    proposal && proposal.owner === target.owner && proposal.repo === target.repo && proposal.number === target.number
-      ? proposal
-      : null;
-  if (proposal && !matched && pullRef(proposal).toLowerCase() === pullRef(target).toLowerCase())
-    return askAgain("the merge question does not match this PR", source);
+  const matched = proposal && pullRef(proposal) === pullRef(target) ? proposal : null;
   if (deps.questionOnly && matched && run.id !== replied.id)
     return refuse("a continuation cannot prepare another question for this reply");
   const delegated = !matched && run.sessionId !== replied.sessionId && !!run.request.delegatingRunId;

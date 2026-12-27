@@ -10,8 +10,13 @@ import { brokerChatRun, liveBrokerRun } from "./broker-chat-run.ts";
 import type { Run } from "../runs/run-store.ts";
 import type { chatBefore } from "./merge-chat.ts";
 
+export function canonicalPull<T extends Pick<MergeTarget, "owner" | "repo">>(target: T) {
+  return { ...target, owner: target.owner.toLowerCase(), repo: target.repo.toLowerCase() };
+}
+
 export function pullRef(target: Pick<MergeTarget, "owner" | "repo" | "number">) {
-  return `${target.owner}/${target.repo}#${target.number}`;
+  const { owner, repo, number } = canonicalPull(target);
+  return `${owner}/${repo}#${number}`;
 }
 
 export function requestedPulls(requests: unknown) {
@@ -37,7 +42,7 @@ export async function reassessScope(
 }
 
 function contextKey(runId: string, target: MergeTarget) {
-  return `chat-pr-context:${runId}:${pullRef(target).toLowerCase()}`;
+  return `chat-pr-context:${runId}:${pullRef(target)}`;
 }
 
 export async function recordMergeContext(
@@ -94,7 +99,7 @@ export async function requestEvidence(
   if (!recorded || typeof recorded === "string")
     return recorded ?? "no verified status for this person, conversation and PR";
   const { at: _at, ...binding } = recorded;
-  const request = { ...binding, key: `chat-pr-request:${replied.id}:${pullRef(target).toLowerCase()}` };
+  const request = { ...binding, key: `chat-pr-request:${replied.id}:${pullRef(target)}` };
   if (resumeAt !== undefined) {
     const receipt = await questions.matches(tenant, request, resumeAt);
     if (!receipt || typeof receipt === "string")

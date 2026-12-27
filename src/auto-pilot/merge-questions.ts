@@ -6,7 +6,7 @@ import type { PgPool } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { jsonbStringify } from "../util/text.ts";
 import type { ReviewedTarget } from "./merge-gate.ts";
-import { pullRef, reassessScope } from "./merge-context.ts";
+import { canonicalPull, pullRef, reassessScope } from "./merge-context.ts";
 import { createHash } from "node:crypto";
 
 interface MergeQuestion extends ReviewedTarget {
@@ -31,7 +31,7 @@ export function createMergeQuestionStore(pg: PgPool) {
     const [row] = await pg.forTenant(tenant).q(
       `SELECT NOT (json ? 'ambiguous') AND json @> ($3::jsonb - 'sha' - 'from') AS same_pr, json
        FROM idempotency WHERE tenant_id = $1 AND id = $2`,
-      [tenant.id, question.key, jsonbStringify(question)],
+      [tenant.id, question.key, jsonbStringify("owner" in question ? canonicalPull(question) : question)],
     );
     if (!row) return null;
     const recorded = row.json as MergeQuestion & { at: number };
@@ -166,7 +166,7 @@ export function createMergeQuestionStore(pg: PgPool) {
         [
           tenant.id,
           question.key,
-          jsonbStringify({ ...question, at }),
+          jsonbStringify({ ...canonicalPull(question), at }),
           questionOnly && question.disclosure === undefined,
         ],
       );
