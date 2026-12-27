@@ -40,7 +40,6 @@ const BILLING_PREFIXES = ["GEMINI_", "GOOGLE_", "AGY_", "VERTEX"];
 const AUTH_REQUIRED = -32000;
 const SESSION_NOT_FOUND = -32002;
 const CLOSE_GRACE_MS = 5_000;
-const EVIDENCE_CHARS = 2_000;
 const execAgy = promisify(execFile);
 
 export function driverConfig(flags) {
@@ -70,15 +69,15 @@ function agyPath(configured) {
 }
 
 const readSettings = (path) => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {});
-const tail = (text) => (text.length > EVIDENCE_CHARS ? `…${text.slice(-EVIDENCE_CHARS)}` : text);
 
 function billingProblems() {
   let settings;
   let agyConfig;
   try {
-    [settings, agyConfig] = [readSettings(SETTINGS), readSettings(AGY_CONFIG)];
+    settings = readSettings(SETTINGS);
+    agyConfig = readSettings(AGY_CONFIG);
   } catch (error) {
-    return [`Antigravity's settings can't be read (${error.message})`];
+    return [`Antigravity's settings can't be read (${settings ? AGY_CONFIG : SETTINGS}: ${error.message})`];
   }
   const problems = [];
   if (settings.useG1Credits === true) problems.push(`AI credit overages are on (useG1Credits in ${SETTINGS})`);
@@ -100,7 +99,8 @@ async function agyRun(agy, args) {
     const { stdout } = await execAgy(agy, args, { env: agyEnv(), encoding: "utf8" });
     return { ok: true, stdout };
   } catch (error) {
-    const said = `${error.stderr ?? ""}`.trim() || `${error.stdout ?? ""}`.trim() || error.message;
+    const said =
+      [`${error.stderr ?? ""}`.trim(), `${error.stdout ?? ""}`.trim()].filter(Boolean).join("\n") || error.message;
     return { ok: false, stdout: `${error.stdout ?? ""}`, detail: `agy ${args.join(" ")}: ${said}` };
   }
 }
@@ -117,7 +117,7 @@ async function subscriptionQuota(agy) {
   try {
     usage = JSON.parse(result.stdout);
   } catch (error) {
-    return { ok: false, error: `agy usage --json didn't print JSON (${error.message}): ${tail(result.stdout)}` };
+    return { ok: false, error: `agy usage --json didn't print JSON (${error.message}): ${result.stdout}` };
   }
   const groups = usage.status === "SUCCESS" ? usage.command?.data?.groups : undefined;
   const quota = (Array.isArray(groups) ? groups : []).flatMap((g) =>
@@ -132,7 +132,7 @@ async function subscriptionQuota(agy) {
   );
   return quota.length
     ? { ok: true, quota }
-    : { ok: false, error: `agy usage --json lists no subscription quota for this account: ${tail(result.stdout)}` };
+    : { ok: false, error: `agy usage --json lists no subscription quota for this account: ${result.stdout}` };
 }
 
 async function doctor(flags) {
@@ -242,14 +242,12 @@ const failure = (error) => ({
 });
 
 const toolOutput = (call) =>
-  tail(
-    [
-      ...(call.content ?? []).filter((c) => c.content?.type === "text").map((c) => c.content.text),
-      ...(call.rawOutput === undefined ? [] : [JSON.stringify(call.rawOutput)]),
-    ]
-      .join("\n")
-      .trim(),
-  );
+  [
+    ...(call.content ?? []).filter((c) => c.content?.type === "text").map((c) => c.content.text),
+    ...(call.rawOutput === undefined ? [] : [JSON.stringify(call.rawOutput)]),
+  ]
+    .join("\n")
+    .trim();
 
 function createOptions() {
   let options = {};

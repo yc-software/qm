@@ -10,7 +10,7 @@ You stay the person's point of contact; the coding agent does the hands-on work 
 Two harnesses:
 
 - **Claude Code** (`claude-code`, the default) runs through the Claude Agent SDK on the company's models via `$MODEL_GATEWAY_URL`.
-- **Antigravity** (`antigravity`) runs Google's `agy acp` over the Agent Client Protocol on the person's own Google AI Pro or Ultra subscription. It is a delegated coding agent, never a model provider for you. Core allows it only from the person's own all-internal 1:1 conversation and on a computer that conversation owns, and mints it no model token. The bridge passes agy only a short allowlist of environment variables (path, home, locale, temp dir, proxy, CA certificates), so no company, QM, connector or Google API-key credentials reach it, and refuses to start unless `agy` is signed in, `agy usage` shows subscription quota, the session reports a Google AI Pro or Ultra plan, and AI credit overages are off (`useG1Credits: false`), with no API-key provider, Cloud project or ADC configured.
+- **Antigravity** (`antigravity`) runs Google's `agy acp` on the person's own Google AI Pro or Ultra subscription, only from their own all-internal 1:1 conversation and on a computer it owns. Read `references/antigravity.md` before starting one: it covers sign-in, subscription-only billing, flags, options and quota.
 
 ## Start
 
@@ -27,30 +27,18 @@ Two harnesses:
    ```
    `start` runs the bridge in the background, outliving your turn, and restarts it if it crashes; it stops by itself when the session ends.
    - Claude Code flags: `--model-token '<modelToken>' --model <id> --small-model <id>`, picking models from `GET $MODEL_GATEWAY_URL/v1/models`; it never uses a personal key.
-   - Antigravity flags: `--harness antigravity`, optionally `--model "<name or id>"`, `--thought-level <level>`, `--agy <path>` and `--resume <Antigravity session id>`. Leave `--model` off to keep the account's default; a model the account doesn't offer stops the session rather than falling back.
 3. Send the task as the first command (below). Write it like a brief to a capable colleague: goal, constraints, how to check the work.
-
-## Antigravity setup
-
-Run `node ~/.qm-harness/bin/antigravity.mjs doctor` on the computer before the first session. It reports whether `agy` is installed and its version, sign-in state, what blocks subscription-only billing, quota left and reset times for each model group and the models the account offers. It exits 0 when ready.
-
-- Not signed in: run `agy login --no-browser` as a background job (interactive-login skill), give the person the URL, and send their code to it. If they have a shell on the computer, they can run it themselves instead, so the code never passes through chat. `agy` keeps the sign-in in the OS keyring, or in a file under `~/.gemini` on a headless computer, so it lives on that computer for that person; sign out with `agy logout`. Start the bridge from a command with no credentials selected.
-- Overages not explicitly off: ask the person, then `node ~/.qm-harness/bin/antigravity.mjs subscription-only`, which sets only `useG1Credits` to false. Never turn overages on, add an API key or switch billing for them, and never accept an Antigravity prompt to use AI credits; the bridge checks the setting before every message and after every answer, and stops the session if it flips.
-- Usage: `node ~/.qm-harness/bin/antigravity.mjs usage` prints `agy usage --json`. A quota error during a turn arrives as an `error` event with Google's message and `resetsAt` when given; tell the person when it resets rather than retrying.
-- Plan and quota: `started` carries `plan` and `quota` (`remaining` is a fraction of each weekly or 5-hour window); `antigravity.mjs usage` reads it again.
-- Model, thinking level and mode: `started` and `options` events list what the account offers; change them with `set_option`. Antigravity runs only in `default`, `accept-edits` or `plan`; any other mode, such as `auto`, which runs commands without asking, is refused and reset to `default` at start.
-- Resume an earlier Antigravity session: create a new harness session and `init` it with `--resume <session id>` from an earlier `started` event.
 
 ## Commands
 
 `POST $AGENT_API_URL/v1/harness-sessions/<id>/commands` with one of:
 
 - `{"type":"send","text":"…"}` — a new message; queued if the agent is mid-turn.
-- `{"type":"steer","text":"…"}` — the same, marked as steering from you. Antigravity takes it into the running turn.
+- `{"type":"steer","text":"…"}` — the same, marked as steering from you.
 - `{"type":"interrupt","text":"…"}` — stop the current turn now; `text` (optional) becomes the next message.
-- `{"type":"answer","requestId":"…","behavior":"allow"}` or `{"type":"answer","requestId":"…","behavior":"deny","message":"why, and what to do instead"}` — a permission request. Antigravity approvals are one-time only; a request offering no one-time approval is cancelled.
+- `{"type":"answer","requestId":"…","behavior":"allow"}` or `{"type":"answer","requestId":"…","behavior":"deny","message":"why, and what to do instead"}` — a permission request.
 - `{"type":"answer","requestId":"…","answers":{"<question>":"<chosen option or free text>"}}` — a question.
-- `{"type":"set_option","option":"model","value":"…"}` — Claude Code takes `mode` (`default`, `acceptEdits` or `plan`); Antigravity takes the options its `started` event lists (`model`, `thought_level`, `mode`).
+- `{"type":"set_option","option":"model","value":"…"}` — Claude Code takes `mode` (`default`, `acceptEdits` or `plan`); Antigravity takes the options its `started` event lists.
 - `{"type":"stop"}` — end the session.
 
 `GET /v1/harness-sessions/<id>` shows its state, model, billing, pending requests and recent events; `GET /v1/harness-sessions` lists this conversation scope's live sessions. The full log is on the computer: `node ~/.qm-harness/bin/bridge.mjs log --dir $D`.
@@ -73,4 +61,4 @@ An engineer with a shell on the computer can join the live session: `node ~/.qm-
 - The bridge keeps retrying core with backoff and replays every unacknowledged event when core comes back, so a core restart needs nothing from you.
 - If the bridge or the agent crashes, `start` restarts it: it resumes the session by its ID and replays its log. A crash mid-turn wakes you with an error; the turn and its pending requests are gone, so tell the agent to continue. If the computer restarted, run `start` again.
 - A `dropped` event lists messages the session stopped before running.
-- A session that ends with a `reason` (`start_failed`, and for Antigravity `auth_required`, `subscription_only`, `subscription_unverified`, `agy_missing`, `protocol_unsupported`, `session_not_found`, `option_unavailable`) carries a message saying what to fix; fix it and start a new session.
+- A session that ends with a `reason` (`start_failed`, or an Antigravity one) carries a message saying what to fix; fix it and start a new session.
