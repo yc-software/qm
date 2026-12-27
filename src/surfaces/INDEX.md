@@ -64,6 +64,7 @@ Turn driver and flow:
 - A failed delivery ack is retried 4 times (after 2, 5, 15, 30 s), then dropped with a log line (`src/surfaces/turn-flow.ts#ACK_RETRY_DELAYS_MS`).
 - An inbound reaction becomes a turn only when it is on a message, has a reactor that is not the bot, and is in a DM, on the bot's message or on a followed thread root (`src/surfaces/reactions.ts#shouldSurfaceReaction`).
 - `src/surfaces/reactions.ts#withinReactionBudget` trims a reply's reactions to 5 (`src/surfaces/reactions.ts#MAX_REACTIONS_PER_TURN`).
+- An inbound reaction's turn text quotes the reacted-to message clipped by `src/surfaces/context-window.ts#clipText`. Streamed partials are stripped by `extractReactions` too, so partial and final text treat directives in code the same (`src/surfaces/reactions.ts#stripReactionDirectives`).
 - Inbound files are capped in number per turn and in size per file (`src/core/attachments.ts#MAX_INBOUND_FILES`, `src/core/attachments.ts#MAX_ATTACHMENT_BYTES`; see `src/core/INDEX.md`); a skipped or unreadable file becomes an issue string for the person, not an error (`src/surfaces/attachments.ts#processInboundFiles`).
 
 Approvals:
