@@ -92,7 +92,7 @@ node("start", "--dir", dir);
 try {
   const started = await until("start", () => after(0, (e) => e.kind === "started"));
   const models = (started.models ?? []) as Array<{ value: string; name: string }>;
-  const model = process.env.ANTIGRAVITY_SMOKE_MODEL ?? models.find((m) => m.name.includes("Gemini"))?.value;
+  const model = models.find((m) => m.name.includes("Gemini"))?.value;
   assert.ok(model, `no Gemini model offered: ${JSON.stringify(models)}`);
   send({ type: "set_option", option: "model", value: model });
   const chosen = await until("model", () => after(started.seq, (e) => e.kind === "options"));

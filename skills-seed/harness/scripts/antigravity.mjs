@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
@@ -49,7 +49,6 @@ export function driverConfig(flags) {
     config: {
       ...(flags.model && { model: flags.model }),
       ...(flags["thought-level"] && { thoughtLevel: flags["thought-level"] }),
-      ...(flags.agy && { agy: resolve(flags.agy) }),
     },
   };
 }
@@ -62,8 +61,7 @@ function agyEnv(env = process.env) {
   );
 }
 
-function agyPath(configured) {
-  if (configured) return existsSync(configured) ? configured : null;
+function agyPath() {
   const dirs = [...(process.env.PATH ?? "").split(":"), join(homedir(), ".local", "bin")];
   return dirs.map((d) => join(d, "agy")).find((path) => existsSync(path)) ?? null;
 }
@@ -135,8 +133,8 @@ async function subscriptionQuota(agy) {
     : { ok: false, error: `agy usage --json lists no subscription quota for this account: ${result.stdout}` };
 }
 
-async function doctor(flags) {
-  const agy = agyPath(flags.agy);
+async function doctor() {
+  const agy = agyPath();
   const report = { installed: !!agy, agy, billing: BILLING };
   const next = [];
   let signedIn;
@@ -145,8 +143,7 @@ async function doctor(flags) {
     report.version = version.ok ? version.stdout.trim() : { error: version.detail };
     signedIn = await signIn(agy);
     report.signedIn = signedIn.ok;
-  } else
-    next.push("Install Antigravity CLI: bash install.sh antigravity (runs Google's installer), or pass --agy <path>.");
+  } else next.push("Install Antigravity CLI: bash install.sh antigravity (runs Google's installer).");
   report.subscriptionOnly = await billingProblems();
   if (report.subscriptionOnly.length)
     next.push(
@@ -171,8 +168,8 @@ async function doctor(flags) {
   return report.ready ? 0 : 1;
 }
 
-async function printUsage(flags) {
-  const agy = agyPath(flags.agy);
+async function printUsage() {
+  const agy = agyPath();
   if (!agy) {
     console.error("Antigravity CLI (agy) isn't installed here.");
     return 1;
@@ -429,12 +426,12 @@ function createRequests({ emit, flush, deliver }) {
 const overSubscription = (problems) =>
   `Stopped Antigravity so it can't bill beyond the Google AI subscription: ${problems.join("; ")}.`;
 
-async function preflight(config) {
-  const agy = agyPath(config.agy);
+async function preflight() {
+  const agy = agyPath();
   if (!agy)
     return {
       reason: "agy_missing",
-      message: `Antigravity CLI (agy) isn't installed${config.agy ? ` at ${config.agy}` : ""} on this computer; run install.sh antigravity.`,
+      message: "Antigravity CLI (agy) isn't installed on this computer; run install.sh antigravity.",
     };
   const problems = billingProblems();
   if (problems.length) return { reason: "subscription_only", message: overSubscription(problems) };
@@ -537,7 +534,7 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
     acp = await import("@agentclientprotocol/sdk/unstable");
     closing = false;
     ready = new Promise((r) => (markReady = r));
-    const account = await preflight(config);
+    const account = await preflight();
     if (account.reason) return end(account.reason, { message: account.message });
     child = spawn(account.agy, ["acp"], { cwd: config.cwd, env: agyEnv(), stdio: ["pipe", "pipe", "inherit"] });
     child.on("exit", (code, signal) => {
@@ -688,7 +685,7 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
     async handoff() {
       const id = sessionId;
       await stop();
-      return `cd '${config.cwd}' && ${agyPath(config.agy) ?? "agy"} --conversation ${id}`;
+      return `cd '${config.cwd}' && ${agyPath() ?? "agy"} --conversation ${id}`;
     },
     close() {
       closing = true;
@@ -701,11 +698,10 @@ if (import.meta.main) {
   const verbs = { doctor, usage: printUsage, "subscription-only": subscriptionOnly };
   const {
     positionals: [verb],
-    values,
-  } = parseArgs({ allowPositionals: true, options: { agy: { type: "string" } } });
+  } = parseArgs({ allowPositionals: true });
   if (!Object.hasOwn(verbs, verb ?? "")) {
-    console.error("usage: antigravity.mjs doctor|usage|subscription-only [--agy <path>]");
+    console.error("usage: antigravity.mjs doctor|usage|subscription-only");
     process.exit(2);
   }
-  process.exit(await verbs[verb](values));
+  process.exit(await verbs[verb]());
 }

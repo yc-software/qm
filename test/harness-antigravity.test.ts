@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +20,8 @@ async function rig(settings: Record<string, unknown> | null = { useG1Credits: fa
   const agyState = join(home, ".fake-agy");
   mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
   mkdirSync(agyState);
+  mkdirSync(join(root, "bin"));
+  symlinkSync(fakeAgy, join(root, "bin", "agy"));
   writeFileSync(join(agyState, "signed-in"), "");
   const settingsPath = join(home, ".gemini", "antigravity-cli", "settings.json");
   if (settings) writeFileSync(settingsPath, JSON.stringify(settings));
@@ -39,6 +41,7 @@ async function rig(settings: Record<string, unknown> | null = { useG1Credits: fa
   const { port } = server.address() as { port: number };
   const env = {
     ...process.env,
+    PATH: `${join(root, "bin")}:${process.env.PATH}`,
     HOME: home,
     NODE_USE_ENV_PROXY: "",
     GEMINI_API_KEY: "personal-api-key",
@@ -50,11 +53,10 @@ async function rig(settings: Record<string, unknown> | null = { useG1Credits: fa
   };
   const dir = join(root, "state");
   const init = (...extra: string[]) =>
-    execFileSync(
-      "node",
-      [bridge, "init", "--harness", "antigravity", "--dir", dir, "--cwd", root, "--agy", fakeAgy, ...extra],
-      { env, encoding: "utf8" },
-    );
+    execFileSync("node", [bridge, "init", "--harness", "antigravity", "--dir", dir, "--cwd", root, ...extra], {
+      env,
+      encoding: "utf8",
+    });
   const sync = `http://127.0.0.1:${port}/sync`;
   const events = () => [...received.values()].sort((a, b) => a.seq - b.seq);
   const find = (kind: string, from = 0) => events().find((e) => e.kind === kind && e.seq > from);
@@ -194,9 +196,7 @@ test("Antigravity fails closed before anything can bill outside the subscription
   const r = await rig(null);
   const doctor = () => {
     try {
-      return JSON.parse(
-        execFileSync("node", [antigravity, "doctor", "--agy", fakeAgy], { env: r.env, encoding: "utf8" }),
-      );
+      return JSON.parse(execFileSync("node", [antigravity, "doctor"], { env: r.env, encoding: "utf8" }));
     } catch (error) {
       return JSON.parse((error as { stdout: string }).stdout);
     }

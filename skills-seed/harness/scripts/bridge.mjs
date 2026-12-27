@@ -40,7 +40,6 @@ const {
     "small-model": { type: "string" },
     "thought-level": { type: "string" },
     resume: { type: "string" },
-    agy: { type: "string" },
     after: { type: "string", default: "0" },
     json: { type: "boolean", default: false },
   },
