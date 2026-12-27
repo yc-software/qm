@@ -42,6 +42,8 @@ Text the model reads that is defined here: `src/surfaces/slack/adapter.ts#SLACK_
 
 ## Can and can't
 
+- A turn origin can carry a host-selected connector and source ids for either audience (`src/surfaces/contract.ts#TurnSurfaceOrigin`). The connector selection does not change the audience.
+
 Surface tools (`src/surfaces/surface-tools.ts`):
 
 - Exist only when the turn is not strict read-only, `input.surfaceTools` is set and there is a default destination (`src/surfaces/surface-tools.ts#surfaceToolsActive`).
