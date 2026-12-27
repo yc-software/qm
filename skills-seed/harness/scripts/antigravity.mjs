@@ -154,7 +154,8 @@ async function doctor(flags) {
   const next = [];
   let signedIn;
   if (agy) {
-    report.version = (await agyRun(agy, ["--version"])).stdout.trim();
+    const version = await agyRun(agy, ["--version"]);
+    report.version = version.ok ? version.stdout.trim() : { error: version.detail };
     signedIn = await signIn(agy);
     report.signedIn = signedIn.ok;
   } else
@@ -524,7 +525,6 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
   let agent;
   let capabilities = {};
   let sessionId;
-  let agyBin;
   let busy = 0;
   let loading = false;
   let closing = false;
@@ -588,8 +588,7 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
     ready = new Promise((r) => (markReady = r));
     const account = await preflight(config);
     if (account.reason) return end(account.reason, { message: account.message });
-    agyBin = account.agy;
-    child = spawn(agyBin, ["acp"], { cwd: config.cwd, env: agyEnv(), stdio: ["pipe", "pipe", "inherit"] });
+    child = spawn(account.agy, ["acp"], { cwd: config.cwd, env: agyEnv(), stdio: ["pipe", "pipe", "inherit"] });
     child.on("exit", (code, signal) => {
       if (closing) return;
       state.agyCrashes = (state.agyCrashes ?? 0) + 1;
@@ -670,7 +669,6 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
     if (busy && !steer) return void queue.push(text);
     busy++;
     let result;
-    let quota;
     try {
       if (!(await guardBilling())) return;
       result = await agent.request(acp.methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text }] });
@@ -679,10 +677,6 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
       emit("error", failure(error));
       if (connection.signal.aborted) return;
     } finally {
-      if (busy === 1 && !closing && !connection.signal.aborted) {
-        const after = await subscriptionQuota(agyBin);
-        if (after.ok) quota = after.quota;
-      }
       busy--;
     }
     if (busy || closing) return;
@@ -692,7 +686,6 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
       stopReason: result?.stopReason ?? "error",
       model: options.modelName(),
       ...(usage && { usage }),
-      ...(quota && { quota }),
     });
     if (state.agyCrashes) {
       state.agyCrashes = 0;

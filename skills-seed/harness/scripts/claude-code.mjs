@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 
+const MODES = ["default", "acceptEdits", "plan"];
+
 export function driverConfig(flags, paths) {
   const { MODEL_GATEWAY_URL } = process.env;
   if (!flags["model-token"] || !flags.model || !flags["small-model"])
@@ -150,8 +152,11 @@ export function createDriver({ config, state, saveState, emit, paths }) {
       return true;
     },
     async setOption(option, value) {
-      if (option === "mode") await q?.setPermissionMode(value);
-      else emit("error", { message: `Claude Code has no ${option} option; it takes mode.` });
+      if (option === "mode" && MODES.includes(value)) await q?.setPermissionMode(value);
+      else
+        emit("error", {
+          message: `Claude Code's only option is mode (${MODES.join(", ")}); ${option} ${value} isn't one.`,
+        });
     },
     async stop() {
       stopped = true;

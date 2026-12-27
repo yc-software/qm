@@ -158,8 +158,7 @@ async function run() {
       if (cmd.text) deliver(cmd.text, by);
     } else if (cmd.type === "answer") {
       if (!driver.answer(cmd) && cmd.message) deliver(cmd.message, "qm");
-    } else if (cmd.type === "set_mode") await driver.setOption("mode", cmd.mode);
-    else if (cmd.type === "set_option") await driver.setOption(cmd.option, cmd.value);
+    } else if (cmd.type === "set_option") await driver.setOption(cmd.option, cmd.value);
     else if (cmd.type === "stop") {
       end(cmd.reason ?? "stopped");
       await driver.stop();
@@ -198,9 +197,8 @@ async function run() {
         outbox = outbox.filter((e) => e.seq > state.ackedSeq);
         for (const cmd of body.commands ?? []) {
           if (cmd.seq <= state.commandCursor) continue;
-          state.commandCursor = cmd.seq;
-          saveState();
           await apply(cmd);
+          state.commandCursor = cmd.seq;
         }
         saveState();
         backoff = 1_000;
@@ -250,13 +248,10 @@ async function run() {
     process.exit(0);
   });
 
-  const history = readEvents();
-  const settled = history.findLastIndex((e) => e.kind === "turn_done" || e.kind === "exited" || e.undelivered);
-  const unfinished = history.slice(settled + 1).filter((e) => e.kind === "input");
-  if (unfinished.length)
+  const lastTurn = readEvents().findLast((e) => ["input", "turn_done", "exited"].includes(e.kind));
+  if (lastTurn?.kind === "input")
     emit("error", {
-      message: `The bridge restarted while ${HARNESSES[harness].name} was working; that turn was cut short, its pending requests are gone, and these messages may not have reached it. Send what still matters.`,
-      undelivered: unfinished.map((e) => e.text),
+      message: `The bridge restarted while ${HARNESSES[harness].name} was working; that turn was cut short and its pending requests are gone. Send it a message to continue.`,
     });
   try {
     await driver.start();

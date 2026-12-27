@@ -9,15 +9,7 @@ import type { Sandbox } from "../sandbox/sandbox.ts";
 import { reportFailureAs } from "../util/errors.ts";
 import { buildEventWakeEnvelope, capWakeEvent, WAKE_EVENT_CHARS } from "../wake/wake-envelope.ts";
 
-export const HARNESS_COMMAND_TYPES = [
-  "send",
-  "steer",
-  "interrupt",
-  "answer",
-  "set_mode",
-  "set_option",
-  "stop",
-] as const;
+export const HARNESS_COMMAND_TYPES = ["send", "steer", "interrupt", "answer", "set_option", "stop"] as const;
 
 export const HARNESS_KINDS = ["claude-code", "antigravity"] as const;
 
@@ -39,7 +31,6 @@ export interface HarnessCommand {
   behavior?: "allow" | "deny";
   message?: string;
   answers?: Record<string, string>;
-  mode?: string;
   option?: string;
   value?: string;
   reason?: string;

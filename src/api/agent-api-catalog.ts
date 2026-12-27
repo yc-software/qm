@@ -60,7 +60,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/harness-sessions/:id/commands",
         summary:
-          "{type: send|steer|interrupt|answer|set_mode|set_option|stop, text?, requestId?, behavior?: allow|deny, message?, answers?, mode?, option?, value?} queues a command for the bridge",
+          "{type: send|steer|interrupt|answer|set_option|stop, text?, requestId?, behavior?: allow|deny, message?, answers?, option?, value?} queues a command for the bridge",
       },
     ],
   },

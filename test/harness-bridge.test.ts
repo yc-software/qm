@@ -34,7 +34,10 @@ test("the bridge restarts after a crash, replays its log after core was down and
   writeFileSync(join(sdk, "index.mjs"), stubSdk);
 
   const received = new Map<number, Record<string, unknown>>();
-  const commands: Array<Record<string, unknown>> = [{ seq: 1, type: "send", text: "go" }];
+  const commands: Array<Record<string, unknown>> = [
+    { seq: 1, type: "set_option", option: "mode", value: "bypassPermissions" },
+    { seq: 2, type: "send", text: "go" },
+  ];
   let calls = 0;
   const server = createServer(async (req, res) => {
     let raw = "";
@@ -44,9 +47,9 @@ test("the bridge restarts after a crash, replays its log after core was down and
     for (const e of body.events) received.set(e.seq, e);
     const request = [...received.values()].find((e) => e.kind === "permission_request");
     if (request && !commands.some((c) => c.type === "answer"))
-      commands.push({ seq: 2, type: "answer", requestId: request.requestId, behavior: "allow" });
-    if ([...received.values()].some((e) => e.kind === "turn_done") && commands.length === 2)
-      commands.push({ seq: 3, type: "stop" });
+      commands.push({ seq: 3, type: "answer", requestId: request.requestId, behavior: "allow" });
+    if ([...received.values()].some((e) => e.kind === "turn_done") && commands.length === 3)
+      commands.push({ seq: 4, type: "stop" });
     const ackedSeq = Math.max(0, ...received.keys());
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ ackedSeq, commands: commands.filter((c) => (c.seq as number) > body.commandCursor) }));
@@ -92,8 +95,9 @@ test("the bridge restarts after a crash, replays its log after core was down and
   assert.ok(done());
   assert.match(readFileSync(join(dir, "bridge.log"), "utf8"), /run exited \(1\); restarting/);
   const kinds = [...received.keys()].sort((a, b) => a - b).map((seq) => received.get(seq)!.kind);
-  assert.deepEqual(kinds, ["input", "started", "permission_request", "answered", "turn_done", "exited"]);
-  assert.equal(received.get(5)!.result, "go:allow");
+  assert.deepEqual(kinds, ["error", "input", "started", "permission_request", "answered", "turn_done", "exited"]);
+  assert.match(String(received.get(1)!.message), /only option is mode/);
+  assert.equal(received.get(6)!.result, "go:allow");
   const log = execFileSync("node", [script, "log", "--dir", dir, "--json"], { env, encoding: "utf8" });
-  assert.equal(log.trim().split("\n").length, 6);
+  assert.equal(log.trim().split("\n").length, 7);
 });
