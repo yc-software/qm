@@ -30,7 +30,7 @@ import {
 import { isWebThread, type SessionStore } from "../sessions/session-store.ts";
 import { chatContainer, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
-import { guestRef, inGuestNamespace } from "../resolution/guest-audience.ts";
+import { guestRef, inGuestNamespace, withoutGuestNamespace } from "../resolution/guest-audience.ts";
 import { tenantSettings } from "../tenants/settings.ts";
 import { WAKE_TRIGGERS } from "./provenance.ts";
 
@@ -420,11 +420,16 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       deps.currentScopeMembers !== undefined,
     );
   }
-  const destinationIsHome = destinationIsHomeScope(ownerKind, ownerRef, spec.ownerScopeId, spec.destination);
+  const guestGroup = ownerKind === "group" && inGuestNamespace(ownerRef);
+  const destinationIsHome = destinationIsHomeScope(
+    ownerKind,
+    guestGroup ? withoutGuestNamespace(ownerRef) : ownerRef,
+    spec.ownerScopeId,
+    spec.destination,
+  );
   let deliverable = true;
   if (spec.destination) {
-    if (ownerKind === "group" && inGuestNamespace(ownerRef)) {
-      const room = destinationRoom(spec.destination);
+    if (guestGroup) {
       deliverable =
         spec.surface === "cron" &&
         spec.message !== undefined &&
@@ -432,8 +437,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
         tenantSettings().allowScopedGuestActions === true &&
         homeAccess.ok &&
         spec.destination.audienceScopeId === spec.ownerScopeId &&
-        room?.kind === "group" &&
-        guestRef(room.ref) === ownerRef &&
+        destinationIsHome &&
         (await deps.sessions?.getByThread?.(guestRef(spec.destination.target)))?.scopeId === spec.ownerScopeId;
     } else if (roomAccess) {
       deliverable =
