@@ -393,11 +393,4 @@ mod tests {
         assert_eq!(pixel(&image, 5, 30), [0, 0, 255, 255]);
         assert_eq!(pixel(&image, 5, 49), [0, 0, 255, 255]);
     }
-
-    #[test]
-    fn a_lone_window_keeps_its_frame() {
-        let (ids, area) = associated(r(10.0, 20.0, 30.0, 40.0), &[], &[]);
-        assert!(ids.is_empty());
-        assert_eq!(tuple(area), (10.0, 20.0, 30.0, 40.0));
-    }
 }

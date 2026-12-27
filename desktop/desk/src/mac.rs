@@ -2547,19 +2547,7 @@ mod tests {
     fn observed_window_rejects_rebound_identity_with_same_element_and_frame() {
         let element = app_element(10001);
         let frame = Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 };
-        let snapshot = Snapshot {
-            window: 42,
-            window_element: element.clone(),
-            frame,
-            elements: vec![],
-            popups: vec![],
-            text: HashMap::new(),
-            markers: HashMap::new(),
-            ancestry: HashMap::new(),
-            lines: vec![],
-            ids: tree::Ids::default(),
-            selected: None,
-        };
+        let snapshot = Snapshot::unseen(42, element.clone(), frame, None);
         assert!(snapshot.matches_window(&element, 42, Some(frame)));
         assert!(!snapshot.matches_window(&element, 43, Some(frame)));
         assert!(!snapshot.matches_window(&element, 0, Some(frame)));
