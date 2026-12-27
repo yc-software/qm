@@ -816,14 +816,13 @@ function releaseCandidate(config: QmConfig, path: string): AwsReleaseCandidate {
     !candidate.imageProvenance ||
     typeof candidate.imageProvenance !== "object" ||
     Array.isArray(candidate.imageProvenance) ||
-    (candidate.architectures !== undefined &&
-      (!candidate.architectures ||
-        typeof candidate.architectures !== "object" ||
-        Array.isArray(candidate.architectures)))
+    !candidate.architectures ||
+    typeof candidate.architectures !== "object" ||
+    Array.isArray(candidate.architectures)
   ) {
     throw new CliError(`AWS release candidate ${path} has an invalid contract or targets another AWS account/region`);
   }
-  for (const [workload, architecture] of Object.entries(candidate.architectures ?? {})) {
+  for (const [workload, architecture] of Object.entries(candidate.architectures)) {
     if (!candidate.images[workload] || (architecture !== "arm64" && architecture !== "amd64"))
       throw new CliError(`AWS release candidate ${path} has an invalid ${workload} architecture`);
   }
@@ -844,19 +843,9 @@ function releaseCandidate(config: QmConfig, path: string): AwsReleaseCandidate {
     ) {
       throw new CliError(`AWS release candidate ${path} has an invalid ${workload} image or provenance`);
     }
-    const architecture = candidate.architectures?.[workload];
-    if (candidate.architectures && architecture !== workloadArchitecture(config, workload))
+    if (candidate.architectures[workload] !== workloadArchitecture(config, workload))
       throw new CliError(
         `AWS release candidate ${path} architecture for ${workload} does not match its configuration; use a matching architecture or rebuild the candidate`,
-      );
-    if (
-      architecture === undefined &&
-      provenance?.kind === "source-build" &&
-      isServiceName(workload) &&
-      !aws.services[workload]!.architecture
-    )
-      throw new CliError(
-        `AWS release candidate ${path} has no architecture for source-built ${workload}; set aws.services.${workload}.architecture to the image platform or rebuild the candidate`,
       );
   }
   return candidate as AwsReleaseCandidate;
@@ -1560,7 +1549,7 @@ async function awaitServiceTargets(
   options: { timeoutMs?: number; inactive?: boolean } = {},
 ): Promise<void> {
   const pollMs = envNum("QM_AWS_ROLLOUT_POLL_MS", 15_000);
-  const deadline = Date.now() + (options.timeoutMs ?? envNum("QM_AWS_ROLLOUT_DEADLINE_MS", 20 * 60_000));
+  const deadline = Date.now() + (options.timeoutMs ?? envNum("QM_AWS_ROLLOUT_DEADLINE_MS", 30 * 60_000));
   let failurePolls = new Map<string, number>();
   let describeFailures = 0;
   const failing = new Map<string, { polls: number; baseRunning: number }>();
