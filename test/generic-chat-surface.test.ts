@@ -516,7 +516,12 @@ for (const [allowGuestActions, scoped] of [
       const update = event({ protocol: 2, eventId: "ev-left", messageId: "1403", bot: true });
       update.chat.members = ask.chat.members.filter((member) => member.id !== "5");
       assert.equal((await built.crons.get(task.cron.id))?.enabled, true);
-      await deliver({ ...update, type: "reaction.added", reaction: { name: "eyes", user: update.chat.members[0] } });
+      const observedAt = Math.floor(Date.now() / 1000);
+      await deliver(
+        { ...update, type: "reaction.added", reaction: { name: "eyes", user: update.chat.members[0] } },
+        observedAt,
+      );
+      await deliver({ ...update, event_id: "ev-old", chat: ask.chat }, observedAt - 1);
       await runNowSettled(built.scheduler, task.cron.id);
       assert.equal((await built.crons.listFires(task.cron.id, { limit: 1 })).runs[0]?.status, "refused");
       assert.throws(() => tools.setAppPublic("review", true), /guests/);

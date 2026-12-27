@@ -264,9 +264,13 @@ export function createPostgresSurfaceCache(
                  THEN EXCLUDED.oldest_ts ELSE channel_state.oldest_ts END,
                name = COALESCE(EXCLUDED.name, channel_state.name),
                kind = COALESCE(EXCLUDED.kind, channel_state.kind),
-               members = CASE WHEN EXCLUDED.members = '[]'::jsonb THEN channel_state.members ELSE EXCLUDED.members END,
+               members = CASE
+                 WHEN $11::bigint >= channel_state.updated_at THEN EXCLUDED.members
+                 WHEN $11::bigint IS NOT NULL OR EXCLUDED.members = '[]'::jsonb THEN channel_state.members
+                 ELSE EXCLUDED.members END,
                source = COALESCE(channel_state.source, EXCLUDED.source),
-               updated_at = EXCLUDED.updated_at
+               updated_at = CASE WHEN $12::boolean OR $11::bigint < channel_state.updated_at
+                                 THEN channel_state.updated_at ELSE EXCLUDED.updated_at END
              WHERE EXCLUDED.surface <> 'slack' OR EXCLUDED.account <> ''
                 OR (EXCLUDED.kind IS DISTINCT FROM 'channel' AND channel_state.kind IS DISTINCT FROM 'channel')
                 OR EXCLUDED.source IS NULL OR channel_state.source IS NULL
@@ -278,10 +282,12 @@ export function createPostgresSurfaceCache(
               e.containerName ?? null,
               e.kind ?? null,
               JSON.stringify(e.members ?? []),
-              now,
+              e.membersObservedAt ?? now,
               surface,
               account,
               e.source ? JSON.stringify(e.source) : null,
+              e.membersObservedAt ?? null,
+              e.membersObservedAt === null,
             ],
           );
           if (!room.rowCount) throw new Error("Channel belongs to a different workspace");
@@ -746,11 +752,11 @@ export function createPostgresSurfaceCache(
       return [];
     },
 
-    async updateMembers(container, members, key) {
-      await q(
-        `UPDATE channel_state SET members = $3::jsonb
-         WHERE org_id = $1 AND container = $2 AND surface = $4 AND account = $5 AND members IS DISTINCT FROM $3::jsonb`,
-        [orgId, container, JSON.stringify(members), ...keyOf(key)],
+    async updateMembers(tenant, container, members, observedAt, key) {
+      await pg.forTenant(tenant).q(
+        `UPDATE channel_state SET members = $4::jsonb, updated_at = $5
+         WHERE tenant_id = $1 AND org_id = $2 AND container = $3 AND updated_at <= $5 AND surface = $6 AND account = $7`,
+        [tenant.id, orgId, container, JSON.stringify(members), observedAt, ...keyOf(key)],
       );
     },
 

@@ -78,6 +78,7 @@ export interface IngestEvent extends SurfaceKey {
   createdAt?: number;
   files?: Array<{ fileId: string; name?: string; title?: string; size?: number; mimetype?: string }>;
   members?: string[];
+  membersObservedAt?: number | null;
   containerName?: string;
   kind?: "channel" | "dm" | "group";
   source?: SurfaceSource;
@@ -201,7 +202,13 @@ export interface SurfaceCache {
   recallRoomMessages(tenant: Tenant, input: RecallRoomMessagesInput): Promise<RecalledRoomMessage[]>;
   activeThreads(opts?: SurfaceKey & { container?: string; limit?: number }): Promise<ActiveThread[]>;
   members(container: string, key?: SurfaceKey): Promise<string[]>;
-  updateMembers(container: string, members: string[], key: SurfaceKey): Promise<void>;
+  updateMembers(
+    tenant: Tenant,
+    container: string,
+    members: string[],
+    observedAt: number,
+    key: SurfaceKey,
+  ): Promise<void>;
   isMember(container: string, principalId: string, key?: SurfaceKey): Promise<boolean>;
   containerState(container: string, key?: SurfaceKey): Promise<ContainerState | null>;
   bots(container: string, key?: SurfaceKey): Promise<Array<{ id: string; name?: string }>>;

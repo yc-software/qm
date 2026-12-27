@@ -202,8 +202,9 @@ export function createGenericChatInbound(deps: {
     const guests = humans.filter((p) => p.isExternalGuest).length;
     const guestsWelcome = event.protocol === 2 && chat.kind === "group";
     const memberIds = humans.map((p) => p.externalId);
-    if (chat.kind === "group" && tenantSettings().allowGuestActions)
-      await cache.updateMembers?.(containerOf(event), memberIds, { surface });
+    const trackMembers = chat.kind === "group" && tenantSettings().allowGuestActions;
+    if (trackMembers && ("reaction" in event || "action" in event || !listed || actorConflict))
+      await cache.updateMembers?.(tenant, containerOf(event), memberIds, observedAt, { surface });
     if (chat.kind === "group" && (openGroup || guests > 0 || unlistedGuest || actorConflict || humans.length === 0))
       await deps.registerGroup(tenant, containerOf(event), undefined, observedAt);
     if ((guests && !guestsWelcome) || !listed || actorConflict) {
@@ -222,7 +223,8 @@ export function createGenericChatInbound(deps: {
       }
     }
     const actor = listed.bot ? genericChatPrincipal(surface, listed, false) : humans[members.indexOf(listed)]!;
-    return { humans, listed, actor, guests: guests > 0, external: openGroup || guests > 0, openGroup };
+    const roster = { members: memberIds, ...(trackMembers ? { membersObservedAt: observedAt } : {}) };
+    return { humans, roster, listed, actor, guests: guests > 0, external: openGroup || guests > 0, openGroup };
   }
 
   function turnFrame(
@@ -373,7 +375,7 @@ export function createGenericChatInbound(deps: {
           handled: true,
           deleted: true,
           createdAt: known?.createdAt ?? Date.parse(message.created_at),
-          members: who.humans.map((p) => p.externalId),
+          ...who.roster,
           ...(chat.name ? { containerName: chat.name } : {}),
           kind: chat.kind,
         },
@@ -387,7 +389,7 @@ export function createGenericChatInbound(deps: {
     const { message, chat } = event;
     const who = await participants(tenant, event, message.user, observedAt);
     if ("ignored" in who) return { status: 200, body: { ok: true, ignored: who.ignored } };
-    const { humans, listed, actor: author, guests, external } = who;
+    const { listed, actor: author, guests, external } = who;
     const bot = listed.bot === true;
     const thread = event.thread_id ?? undefined;
     const container = containerOf(event);
@@ -424,7 +426,7 @@ export function createGenericChatInbound(deps: {
           ...(followed !== undefined ? { ambientClaimed: true } : {}),
           ...(event.type === "message.updated" ? { editedAt: now() } : {}),
           createdAt: own?.createdAt ?? Date.parse(message.created_at),
-          members: humans.map((p) => p.externalId),
+          ...who.roster,
           ...(chat.name ? { containerName: chat.name } : {}),
           kind: chat.kind,
         },

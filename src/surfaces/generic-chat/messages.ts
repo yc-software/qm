@@ -1,3 +1,4 @@
+import { tenantSettings } from "../../tenants/settings.ts";
 import type { App } from "../../api/app-types.ts";
 import { withoutGuestNamespace } from "../../resolution/guest-audience.ts";
 import type { IngestEvent } from "../../surface-cache/types.ts";
@@ -47,8 +48,17 @@ export async function hasGenericChatReply(app: Pick<App, "readSurfaceMessages">,
   return post !== undefined;
 }
 
-function ownEvent(surface: string, container: string, ts: string, createdAt: number): IngestEvent {
-  return { surface, container, ts, self: true, bot: true, handled: true, createdAt };
+function ownEvent(surface: string, where: GenericChatWhere, ts: string, createdAt: number): IngestEvent {
+  return {
+    surface,
+    container: chatContainer(where),
+    ts,
+    self: true,
+    bot: true,
+    handled: true,
+    createdAt,
+    ...(where.kind === "group" && tenantSettings().allowGuestActions ? { membersObservedAt: null } : {}),
+  };
 }
 
 async function recordChange(
@@ -61,7 +71,7 @@ async function recordChange(
   const own = await ownPost(deps, container, messageId);
   if (own)
     await deps.app.ingestSurfaceEvents(
-      [{ ...ownEvent(deps.client.surface, container, own.ts, own.createdAt), ...change }],
+      [{ ...ownEvent(deps.client.surface, where, own.ts, own.createdAt), ...change }],
       deps.client.surface,
     );
 }
@@ -99,7 +109,7 @@ export async function postGenericChatMessage(
   await deps.app.ingestSurfaceEvents(
     [
       {
-        ...ownEvent(deps.client.surface, container, ts, at),
+        ...ownEvent(deps.client.surface, where, ts, at),
         sub: where.thread ?? null,
         authorId: SELF_AUTHOR,
         text: message.text,
