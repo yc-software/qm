@@ -622,13 +622,7 @@ export async function enforceGoal(opts: {
       rounds = 0;
       lastCheck = now();
       const verdict = await opts.govern(opts.goal.governor).catch(swallowAs("goal: checkpoint governor", undefined));
-      if (verdict)
-        applyGovernorVerdict(
-          opts.goal,
-          verdict.verdict === "complete" ? { ...verdict, verdict: "continue" } : verdict,
-          opts.meter.startedAt,
-          now(),
-        );
+      if (verdict) applyGovernorVerdict(opts.goal, verdict, opts.meter.startedAt, now());
     }
     rounds++;
     if (opts.goal.status === "paused") note = goalGovernorPausePrompt(opts.goal);
