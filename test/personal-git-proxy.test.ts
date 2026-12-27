@@ -931,6 +931,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         answer: JSON.stringify({
           consent,
           basis: "answer",
+          disclosureApproved: prompt.includes("Merge it? The approved revision changed"),
           requests: identified,
           reason: consent ? "agreed" : "no approval",
         }),
@@ -1101,7 +1102,11 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   const otherStatus = { ...prepare, url: second.url, mergeQuestionFor: undefined, mergeStatusFor: headRefOid };
   assert.equal((await run(otherStatus, { ...claims, runId: questionRun }, questionRun)).status, 200);
   request.text = "merge both";
-  assert.match(JSON.stringify((await run(updated)).response), /invalid joint approval/);
+  for (const basis of ["answer", "revision"]) {
+    failures.push({ answer: JSON.stringify({ consent: true, basis, requests: identified }), model: "m" });
+    assert.match(JSON.stringify((await run(updated)).response), /missing disclosure approval/);
+  }
+  assert.match(JSON.stringify((await run(updated)).response), /missing disclosure approval/);
   request.text = "2 can merge";
   assert.equal((await run(updated)).status, 403);
   assert.equal((await run({ ...updated, url: second.url })).status, 200);
@@ -1124,7 +1129,9 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.equal((changedScope.response as { error: string }).error, "merge_consent_required");
   request.text = "ship it";
   questionRun = "scope-question";
+  listQuestion = " The approved revision changed; proceed with the new revision?";
   assert.equal((await run(updated)).status, 200);
+  listQuestion = "";
   turn++;
   questionRun = "question";
   const count = judged.length;

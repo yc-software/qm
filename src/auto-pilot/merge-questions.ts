@@ -63,7 +63,7 @@ export function createMergeQuestionStore(pg: PgPool) {
       resolve: () => Promise<Record<string, unknown>>,
     ) {
       const evidence = JSON.stringify([reply.id, reply.request.actor.id, reply.sessionId, prior, question, chat, text]);
-      const key = `chat-pr-scope:${createHash("sha256").update(evidence).digest("hex")}`;
+      const key = `chat-pr-scope:v2:${createHash("sha256").update(evidence).digest("hex")}`;
       const flight = `${tenant.id}:${key}:${age}`;
       const existing = resolving.get(flight);
       if (existing) return existing;

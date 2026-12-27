@@ -13,6 +13,7 @@ import type { MergeQuestionStore } from "./merge-questions.ts";
 import { delegatedAuthorization } from "../sessions/session-syscalls.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
+import { errorCategory } from "../util/errors.ts";
 import { untrustedText } from "../util/text.ts";
 
 const MERGE_CONSENT_PROMPT = readFileSync(new URL("./merge-consent.md", import.meta.url), "utf8").replace(
@@ -65,13 +66,13 @@ async function judgeMergeConsent(
     if (!judged) return { reason: "no model is available to read the reply" };
     let decision: Record<string, unknown> = {};
     const unreadable = "QM could not read a merge decision from the response";
-    const invalid = (rule: string, reason = rule) => {
+    const invalid = (rule: string, reason = rule, category?: string) => {
       const { basis, requests } = decision;
-      const model = /^[\w./:-]{1,100}$/.test(judged.model) ? judged.model : "unknown";
       const known = basis === "request" || basis === "answer" || basis === "revision" || basis === "mixed";
       console.warn("auto-pilot: invalid merge decision", {
-        model,
+        model: judged.model,
         rule,
+        category,
         basis: known ? basis : "unknown",
         count: Array.isArray(requests) ? requests.length : 0,
       });
@@ -86,11 +87,12 @@ async function judgeMergeConsent(
         const targets = requestedPulls(requests);
         if (!targets?.size) return invalid("missing or invalid requested PR set");
         const includesProposal = question && targets.has(pullRef(question).toLowerCase());
+        if (includesProposal && question.disclosure && disclosureApproved !== true)
+          return invalid("missing disclosure approval");
         if (basis === "request") {
           if (includesProposal) return invalid("the proposal needs an unambiguous answer");
         } else if (basis === "mixed") {
-          if (!includesProposal || targets.size < 2 || (question.disclosure && disclosureApproved !== true))
-            return invalid("invalid joint approval");
+          if (!includesProposal || targets.size < 2) return invalid("invalid joint approval");
         } else if (basis === "answer" || basis === "revision") {
           if (!includesProposal || targets.size !== 1)
             return invalid("the visible question did not uniquely identify one PR");
@@ -105,8 +107,8 @@ async function judgeMergeConsent(
         };
       if (consent === "ask") return { consent, reason: "the requested merge or its scope needs clarification" };
       return { consent, requests, basis };
-    } catch {
-      return invalid("malformed decision", unreadable);
+    } catch (err) {
+      return invalid("malformed decision", unreadable, errorCategory(err));
     }
   };
   const { consent, reason, requests, basis } = pending ? await resolve() : await context.scope(resolve);
