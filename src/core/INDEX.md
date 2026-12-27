@@ -22,7 +22,7 @@ Covers: `src/core/`
 
 ## Can and can't
 
-- `src/core/orchestrator.ts#const allowGuestActions` requires an opted-in workspace, a guest conversation with or without a selected connector, and a human caller on a writable turn. The audience stays external.
+- `src/core/orchestrator.ts#const allowGuestActions` requires an opted-in workspace, a guest conversation with or without a selected connector, a host that lists participants (excluding `groupsAreExternal`), and a human caller on a writable turn. The audience stays external.
 
 Turn flags that `handleTurn` computes and passes by name to the helpers in `src/core/orchestrator/`:
 

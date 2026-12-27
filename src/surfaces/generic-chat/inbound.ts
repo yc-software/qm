@@ -202,7 +202,7 @@ export function createGenericChatInbound(deps: {
     const guests = humans.filter((p) => p.isExternalGuest).length;
     const guestsWelcome = event.protocol === 2 && chat.kind === "group";
     const memberIds = humans.map((p) => p.externalId);
-    const trackMembers = chat.kind === "group" && tenantSettings().allowGuestActions;
+    const trackMembers = chat.kind === "group" && !openGroup && tenantSettings().allowGuestActions;
     if (trackMembers && ("reaction" in event || "action" in event || !listed || actorConflict))
       await cache.updateMembers?.(tenant, containerOf(event), memberIds, observedAt, { surface });
     if (chat.kind === "group" && (openGroup || guests > 0 || unlistedGuest || actorConflict || humans.length === 0))

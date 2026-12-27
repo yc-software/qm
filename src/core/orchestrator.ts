@@ -1000,6 +1000,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const allowGuestActions =
         external &&
         surfaceOrigin.guests === true &&
+        !capabilities?.groupsAreExternal &&
         humanInput &&
         actAsActor &&
         !strictReadOnly &&
