@@ -108,7 +108,8 @@ try {
   assert.ok(model, `no Gemini model offered: ${JSON.stringify(models)}`);
   send({ type: "set_option", option: "model", value: model });
   const chosen = await until("model", () => after(started.seq, (e) => e.kind === "options"));
-  console.log(`model: ${String(chosen.model)}; billing: ${String(chosen.billing)}`);
+  console.log(`model: ${String(chosen.model)}; billing: ${String(started.billing)}; plan: ${String(started.plan)}`);
+  assert.equal(started.billing, "Google AI subscription");
 
   const config = JSON.parse(readFileSync(join(dir, "config.json"), "utf8")) as Record<string, unknown>;
   assert.equal(config.modelBaseUrl, undefined);
