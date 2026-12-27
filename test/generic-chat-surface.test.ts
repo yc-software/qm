@@ -593,8 +593,8 @@ for (const [allowGuestActions, scoped] of [
       await deliver({ ...replay, event_id: "ev-old" }, observedAt - 1);
       await runNowSettled(built.scheduler, task.cron.id);
       assert.equal((await built.crons.listFires(task.cron.id, { limit: 1 })).runs[0]?.status, "refused");
-      assert.throws(() => tools.setAppPublic("other", true), /guests/);
-      assert.throws(() => tools.shareArtifact({ type: "cron", id, scope: "org" }), /guests/);
+      await assert.rejects(tools.setAppPublic("other", true), /your own app created in this chat/);
+      assert.equal((await tools.shareArtifact({ type: "cron", id, scope: "org" })).ok, false);
     } finally {
       mockHeldTurns.release("actions");
       await settle(async () => genericChat.shown().some((m) => m.body === "released actions"));
@@ -603,7 +603,7 @@ for (const [allowGuestActions, scoped] of [
   });
 }
 
-test("guest task edits preserve the owner's script and guest tools omit sharing", async () => {
+test("guest task edits preserve the owner's script and only apps offer sharing", async () => {
   const { built, genericChat, deliver } = await genericChatApp({ allowGuestActions: true });
   const owner = "ada@example.com";
   try {
@@ -628,7 +628,7 @@ test("guest task edits preserve the owner's script and guest tools omit sharing"
     const definitions = createAgentTools({ current: tools }, { controlTools: true });
     for (const name of ["apps", "cron"]) {
       const tool = definitions.find((t) => t.name === name)!;
-      assert.equal(Check(tool.parameters, { action: "share", id, toScope: "org" }), false);
+      assert.equal(Check(tool.parameters, { action: "share", id, toScope: "org" }), name === "apps");
     }
   } finally {
     mockHeldTurns.release("manage");

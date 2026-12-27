@@ -1824,6 +1824,7 @@ export function createSessionMethods(
             id: d.id,
             ownerScopeId: d.ownerScopeId,
             createdBy: d.createdBy,
+            createdInScope: d.createdInScope,
             grantRef: encodeRef(deployRef(d.id)),
             ...((d.name ?? d.displayName) ? { name: d.name ?? d.displayName } : {}),
           }

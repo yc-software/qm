@@ -1324,9 +1324,12 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       : {}),
 
     async setAppPublic(id: string, isPublic: boolean) {
-      if (deps.controlClaims && !carriesPersonAuthority(deps.controlClaims))
-        throw new Error("changing an app's public link needs its owner's authority");
-      await assertInternalRoom("changing an app's public link");
+      if (await checkGuestAction()) id = (await guestApp(id)).id;
+      else {
+        if (deps.controlClaims && !carriesPersonAuthority(deps.controlClaims))
+          throw new Error("changing an app's public link needs its owner's authority");
+        await assertInternalRoom("changing an app's public link");
+      }
       const actor = { createdBy: deps.createdBy, botActor: deps.botActor, signOff };
       const d = await deps.deploy.setAppPublic(id, isPublic, actor);
       return { id: d.id, ...(d.name ? { name: d.name } : {}), public: isPublicApp(d) };

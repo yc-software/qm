@@ -688,6 +688,48 @@ test("without an apps domain, a public link is refused on the share route and th
   assert.equal((await callShare(app, cap("U1"), "path-only", { public: false })).status, 200);
 });
 
+test("a guest chat can only share its caller's app from that chat after approval", async () => {
+  const { app, deploy } = apiHarness();
+  const here = scopeId("group", "guests:room");
+  const { id } = await app.deploy({
+    ownerScopeId: personalScope("U1"),
+    createdBy: "U1",
+    createdInScope: here,
+    entrypoint: "x",
+    files: [],
+  });
+  const control = createControlService(app);
+  const share = (
+    actorId: string,
+    scope: string,
+    approve: boolean,
+    options: { move?: boolean; permission?: "none" } = {},
+  ) =>
+    control.shareArtifact(
+      { type: "deploy", id, scope: personalScope("U2"), notify: false, ...options },
+      {
+        ...cap(actorId),
+        scopeId: scope,
+        audienceScopeId: scope,
+        internalAudience: false,
+        personAuthority: false,
+        allowGuestActions: true,
+      },
+      async () => approve,
+    );
+  assert.equal((await share("U2", here, true)).ok, false);
+  assert.equal((await share("U1", scopeId("group", "guests:other"), true)).ok, false);
+  assert.equal((await share("U1", here, true, { move: true })).ok, false);
+  const blocked = await share("U1", here, false);
+  assert.ok(!blocked.ok && blocked.code === "approval_required");
+  assert.deepEqual(await deploy.appGrantees(id), []);
+  const granted = await share("U1", here, true);
+  assert.ok(granted.ok, JSON.stringify(granted));
+  assert.deepEqual(await deploy.appGrantees(id), [{ scope: personalScope("U2"), permission: "read" }]);
+  assert.ok((await share("U1", here, true, { permission: "none" })).ok);
+  assert.deepEqual(await deploy.appGrantees(id), []);
+});
+
 test("the apps tool and the share action raise an approval card before an app goes public", async () => {
   const { deploy } = makeDeploy();
   const app = createApp({

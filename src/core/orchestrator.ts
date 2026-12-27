@@ -1256,7 +1256,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           "\n\nThis conversation has an external Slack audience. Answer and run code here using only the explicitly provided shared service credentials. Personal memory, files, keychains, connected apps, organization data and administrative tools are unavailable. When personal access is needed, say briefly that you are continuing privately, and include [[continue-private: task]] in your final answer. The continuation goes only to the authenticated requester; never put private results in this channel.";
       if (allowGuestActions)
         systemPrompt +=
-          "\nYou can manage your own private apps and scheduled tasks created here. Schedule deliveries in this chat.";
+          "\nManage and share only your own apps created here. Manage only your own tasks from this chat and deliver them here.";
       const turnContextBlocks: SystemContextBlocks = {};
       if (typeof personaTurn === "string") turnContextBlocks["Personas"] = `## Personas\n${personaTurn}`;
       const turnEvents: string[] = [];

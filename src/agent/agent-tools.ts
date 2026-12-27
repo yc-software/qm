@@ -209,7 +209,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
       ...(ref.current?.manageApp
         ? Object.fromEntries(APP_MANAGEMENT_ACTIONS.map((action) => [action, manageApp]))
         : {}),
-      ...(sharing ? { share: sharingTool("deploy") } : {}),
+      ...(controlTools ? { share: sharingTool("deploy") } : {}),
     }),
     ...(ref.current?.appFiles ? [resourceTool("app_files", appFileTools(kit))] : []),
     ...(!delegateWork ? [resourceTool("code", codeTools(kit))] : []),

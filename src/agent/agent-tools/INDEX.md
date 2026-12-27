@@ -16,7 +16,7 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
   - `auto_pilot` (review, waive, policy): `src/agent/agent-tools/auto-pilot.ts#autoPilotTools`.
   - `memory`, `history`: `src/agent/agent-tools/recall.ts#recallTools`.
   - `subagents`, `sessions`: `src/agent/agent-tools/sessions.ts#sessionTools`.
-  - Guest chats with actions enabled omit all share actions and use the guest scheduling description (`src/agent/agent-tools/cron.ts#ref.current?.guestActions`).
+  - Guest chats with actions enabled offer app grants and public links without transfers and use the guest scheduling description (`src/agent/agent-tools/cron.ts#ref.current?.guestActions`).
   - `cron` (plus a share action from `sharingTool` elsewhere): `src/agent/agent-tools/cron.ts#cronTools`. `webhook`, `admin`, `guidance`: `src/agent/agent-tools/control.ts#controlPlaneTools`.
   - The surface tool, named `opts.surfaceName` (default `slack`): `src/agent/agent-tools/surface.ts#surfaceTool`.
   - `card`: `src/agent/agent-tools/card.ts#cardTool`.

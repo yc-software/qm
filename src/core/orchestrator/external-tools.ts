@@ -25,6 +25,8 @@ export function externalTools(
           "publish",
           "guestActions",
           "manageApp",
+          "shareArtifact",
+          "setAppPublic",
           "cronCreate",
           "cronList",
           "cronGet",

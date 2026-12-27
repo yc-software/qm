@@ -35,6 +35,7 @@ import { canAdministerLoop } from "./loop-administration.ts";
 import { resolveCapabilityDestination } from "./capability-destination.ts";
 import { withSlackUnfurlOption, principalDestination } from "../reach/reach.ts";
 import { resolveRoomAudience, type ResolvedRoomAudience } from "../reach/room-audience.ts";
+import { ownsAppInScope } from "../deploy/deploy-store.ts";
 import { notifyOwnerOfCronEdit, type CronEditDetail } from "../triggers/edit-notice.ts";
 import { errMessage, swallowAs, swallow } from "../util/errors.ts";
 import { SoulUpdateDeniedError, SoulVersionConflictError, type SessionViewer } from "./app-types.ts";
@@ -250,7 +251,7 @@ export interface ControlService {
     claims: CapabilityClaims,
     expectedVersion?: number,
   ): Promise<ControlOk<{ version: number }> | ControlErr<SoulWriteFailureCode>>;
-  shareArtifact(req: ShareArtifactRequest, claims: CapabilityClaims, signOff?: SignOff): Promise<ShareArtifactResult>;
+  shareArtifact(req: ShareArtifactRequest, claims: ActionClaims, signOff?: SignOff): Promise<ShareArtifactResult>;
   shareAccess(type: ArtifactType, id: string, claims: CapabilityClaims, tenant: Tenant): Promise<ShareAccessResult>;
 }
 
@@ -268,8 +269,10 @@ async function inShareAudience(
   app: App,
   type: ArtifactType,
   home: ArtifactHome,
-  capability: CapabilityClaims,
+  capability: ActionClaims,
 ): Promise<boolean> {
+  if (capability.allowGuestActions)
+    return type === "deploy" && ownsAppInScope(home, capability.actorId, capability.scopeId);
   const { inOwnPrivate, roomScope } = selfReadAudience(capability, capability.actorId);
   if (inOwnPrivate) return app.authorizesAudienceScope(capability, capability.scopeId);
   return (
@@ -1044,7 +1047,9 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
 
     async shareArtifact(req, capability, signOff = unsigned): Promise<ShareArtifactResult> {
       const personAuthority = carriesPersonAuthority(capability);
-      if (req.type === "deploy" && !personAuthority)
+      if (capability.allowGuestActions && (req.type !== "deploy" || req.move))
+        return { ok: false, code: "forbidden", message: "Only app access can be changed in a guest chat." };
+      if (req.type === "deploy" && !personAuthority && !capability.allowGuestActions)
         return { ok: false, code: "forbidden", message: "changing who can reach an app needs its owner's authority" };
       const permission: Permission = req.permission === "write" ? "write" : "read";
       const remove = !req.move && req.permission === "none";
