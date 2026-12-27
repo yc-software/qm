@@ -445,9 +445,23 @@ test("a guest joining a previously internal group invalidates directory_groups a
       await deliver(event({ eventId: `ev-r${n}`, messageId: `142${n}` }), t + n + 1);
       await check(true);
     }
+    for (const [type, offset] of [
+      ["message.updated", 5],
+      ["message.deleted", 7],
+    ] as const) {
+      const left = event({ protocol: 2, eventId: `ev-left-${offset}`, messageId: "1424" });
+      left.chat.members = left.chat.members.filter((member) => member.id !== left.message.user.id);
+      assert.equal((await deliver({ ...left, type }, t + offset)).body.ignored, "unvouched_participants");
+      await check(false);
+      assert.deepEqual(await built.surfaceCache.members(CONTAINER, { surface: "partner-chat" }, "internal"), [
+        "grace@example.com",
+      ]);
+      await deliver(event({ eventId: `ev-return-${offset}`, messageId: `142${offset}` }), t + offset + 1);
+      await check(true);
+    }
     const conflict = event({ eventId: "ev-conf", messageId: "1430" });
     conflict.message.user = { id: "5", email: "eve@elsewhere.test", name: "Eve" };
-    assert.equal((await deliver(conflict, t + 5)).body.ignored, "unvouched_participants");
+    assert.equal((await deliver(conflict, t + 9)).body.ignored, "unvouched_participants");
     await check(false);
   } finally {
     await genericChat.close();
@@ -492,6 +506,28 @@ onBothProtocols(FOLLOWED, async (version) => {
     assert.equal(mirrored.find((m) => m.text === "!post first answer")?.handled, true);
     const aside = mirrored.find((m) => m.text === "sounds good, see you at lunch");
     assert.deepEqual([aside?.handled ?? false, aside?.ambientClaimed ?? false], [false, true]);
+  } finally {
+    await genericChat.close();
+  }
+});
+
+test("a partner group keeps the latest signed roster even when only the bot remains", async () => {
+  const { built, genericChat, deliver } = await genericChatApp();
+  try {
+    const at = Math.floor(Date.now() / 1000);
+    const original = event({ protocol: 2, bot: true });
+    original.chat.members.push({ id: "77", name: "Guest", email: "eve@elsewhere.test" });
+    const members = () => built.surfaceCache.members(CONTAINER, { surface: "partner-chat" });
+    await deliver(original, at);
+    assert.deepEqual(await members(), ["ada@example.com", "grace@example.com", "eve@elsewhere.test"]);
+    const left = event({ protocol: 2, bot: true, eventId: "ev-left", messageId: "1101" });
+    left.chat.members = left.chat.members.filter((person) => person.bot);
+    await deliver(left, at + 2);
+    assert.deepEqual(await members(), []);
+    await deliver({ ...original, event_id: "ev-old" }, at + 1);
+    assert.deepEqual(await members(), []);
+    await deliver({ ...original, event_id: "ev-new" }, at + 3);
+    assert.deepEqual(await members(), ["ada@example.com", "grace@example.com", "eve@elsewhere.test"]);
   } finally {
     await genericChat.close();
   }
@@ -592,8 +628,15 @@ for (const [allowGuestActions, scoped] of [
         { ...update, type: "reaction.added", reaction: { name: "eyes", user: update.chat.members[0] } },
         observedAt,
       );
+      const members = () => built.surfaceCache.members(CONTAINER, { surface: "partner-chat" });
+      assert.ok(!(await members()).includes("ada@example.com"));
       if (!scoped) await deliver(replay, observedAt);
       await deliver({ ...replay, event_id: "ev-old" }, observedAt - 1);
+      assert.ok(!(await members()).includes("ada@example.com"));
+      assert.deepEqual(
+        await built.surfaceCache.members("guests:" + CONTAINER, { surface: "partner-chat", account: "7001" }),
+        [],
+      );
       await runNowSettled(built.scheduler, task.cron.id);
       assert.equal((await built.crons.listFires(task.cron.id, { limit: 1 })).runs[0]?.status, "refused");
       await assert.rejects(tools.setAppPublic("other", true), /your own app created in this chat/);

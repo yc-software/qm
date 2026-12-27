@@ -2519,7 +2519,9 @@ CREATE TABLE public.channel_state (
     surface text DEFAULT 'slack'::text NOT NULL,
     account text DEFAULT ''::text NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
-    source jsonb
+    source jsonb,
+    internal_members jsonb,
+    members_observed_at bigint
 );
 
 CREATE TABLE public.command_policies (
@@ -6185,3 +6187,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0071-p
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0072-render-sandbox-namespace-and-e2b-deploy-bodies', '792043aecabc4962c4a3ed82fe3c4c3a41440a94bb50ac04566b2fcfc44fb7d8');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0073-drop-render-app-storage', '893c84f809e4116504a7e88fd7ad4dbd64c961c35e3843ca6f98a90ae4a945af');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0074-harness-sessions', '6502c2f0168b03f2b5563afb91fe7cb2a07fa3ebbc981c36d64a0aa13ac24388');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0075-channel-membership', 'db54774700ac4b838bf30bcc7b6d3776ca4bb059c33ea6480949d8446775cb1b');

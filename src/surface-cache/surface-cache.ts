@@ -51,6 +51,13 @@ function keyOf(key: SurfaceKey | undefined): [string, string] {
   return [key?.surface ?? DEFAULT_SURFACE, key?.account ?? DEFAULT_ACCOUNT];
 }
 
+function observedMembers(column: "members" | "internal_members"): string {
+  return `CASE WHEN channel_state.members_observed_at IS NULL OR EXCLUDED.members_observed_at > channel_state.members_observed_at
+    THEN EXCLUDED.${column}
+    ELSE to_jsonb(ARRAY(SELECT jsonb_array_elements_text(channel_state.${column})
+                        INTERSECT SELECT jsonb_array_elements_text(EXCLUDED.${column}))) END`;
+}
+
 function isSlackRoomContainer(container: string): boolean {
   const prefix = container[0];
   return (
@@ -269,7 +276,8 @@ export function createPostgresSurfaceCache(
                  THEN EXCLUDED.oldest_ts ELSE channel_state.oldest_ts END,
                name = COALESCE(EXCLUDED.name, channel_state.name),
                kind = COALESCE(EXCLUDED.kind, channel_state.kind),
-               members = CASE WHEN EXCLUDED.members = '[]'::jsonb THEN channel_state.members ELSE EXCLUDED.members END,
+               members = CASE WHEN channel_state.members_observed_at IS NOT NULL OR EXCLUDED.members = '[]'::jsonb
+                              THEN channel_state.members ELSE EXCLUDED.members END,
                source = COALESCE(channel_state.source, EXCLUDED.source),
                updated_at = EXCLUDED.updated_at
              WHERE EXCLUDED.surface <> 'slack' OR EXCLUDED.account <> ''
@@ -740,25 +748,32 @@ export function createPostgresSurfaceCache(
       }));
     },
 
-    async members(container, key) {
+    async members(container, key, subset) {
       const rows = await q(
-        "SELECT members FROM channel_state WHERE org_id = $1 AND container = $2 AND surface = $3 AND account = $4",
-        [orgId, container, ...keyOf(key)],
+        "SELECT CASE WHEN $5 THEN internal_members ELSE members END AS members FROM channel_state WHERE org_id = $1 AND container = $2 AND surface = $3 AND account = $4",
+        [orgId, container, ...keyOf(key), subset === "internal"],
       );
       return (rows[0]?.members as string[] | undefined) ?? [];
     },
 
-    async observeGuestMembers(tenant, container, members, observedAt, key) {
+    async observeGroupMembers(tenant, container, members, internalMembers, observedAt, key) {
       await pg.forTenant(tenant).q(
-        `INSERT INTO channel_state(tenant_id, org_id, container, members, updated_at, surface, account)
-         VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)
+        `INSERT INTO channel_state(tenant_id, org_id, container, members, internal_members, members_observed_at, updated_at, surface, account)
+         VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $6, $7, $8)
          ON CONFLICT (tenant_id, org_id, surface, account, container) DO UPDATE SET
-           members = CASE WHEN EXCLUDED.updated_at > channel_state.updated_at THEN EXCLUDED.members
-                          ELSE to_jsonb(ARRAY(SELECT jsonb_array_elements_text(channel_state.members)
-                                              INTERSECT SELECT jsonb_array_elements_text(EXCLUDED.members))) END,
-           updated_at = EXCLUDED.updated_at
-         WHERE EXCLUDED.updated_at >= channel_state.updated_at`,
-        [tenant.id, orgId, container, JSON.stringify(members), observedAt, ...keyOf(key)],
+           members = ${observedMembers("members")},
+           internal_members = ${observedMembers("internal_members")},
+           members_observed_at = EXCLUDED.members_observed_at
+         WHERE channel_state.members_observed_at IS NULL OR EXCLUDED.members_observed_at >= channel_state.members_observed_at`,
+        [
+          tenant.id,
+          orgId,
+          container,
+          JSON.stringify(members),
+          JSON.stringify(internalMembers),
+          observedAt,
+          ...keyOf(key),
+        ],
       );
     },
 
