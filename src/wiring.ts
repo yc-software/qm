@@ -415,7 +415,8 @@ import { createSlackCoreClient, type SlackCoreClient } from "./api/slack-core-cl
 import { createSurfaceContextPuller } from "./api/surface-context-puller.ts";
 import { createEngagedRegistry } from "./wake/engaged-registry.ts";
 import { createWakeSweep, type WakeSweep } from "./wake/sweep.ts";
-import { createPostgresSurfaceCache, type SurfaceCache } from "./surface-cache/surface-cache.ts";
+import { createPostgresSurfaceCache, type LiveFallback, type SurfaceCache } from "./surface-cache/surface-cache.ts";
+import type { ContextWireMessage } from "./surfaces/context-window.ts";
 import { createPostgresChannelPolicyStore, type ChannelPolicyStore } from "./surface-cache/channel-policy-store.ts";
 import {
   createPostgresAmbientJudgmentStore,
@@ -1325,16 +1326,14 @@ export function buildApp(
     lock: advisoryLock,
     refreshConnector: (() => {
       const base = makeRefresh({ resolveClient });
+      const subscriptions = new Map([
+        ["auth.openai.com", refreshChatGPTTokens],
+        ["claude.ai", refreshClaudeTokens],
+      ]);
       return async (host: string, token: OAuthToken, ctx?: { accountType?: string; clientRef?: string }) => {
-        if (token.refreshToken && host === "auth.openai.com") {
-          const fresh = await refreshChatGPTTokens(token.refreshToken);
-          return oauthTokenFromUserTokens(fresh);
-        }
-        if (token.refreshToken && host === "claude.ai") {
-          const fresh = await refreshClaudeTokens(token.refreshToken);
-          return oauthTokenFromUserTokens(fresh);
-        }
-        return base(host, token, ctx);
+        const subscription = subscriptions.get(host);
+        if (!subscription || !token.refreshToken) return base(host, token, ctx);
+        return oauthTokenFromUserTokens(await subscription(token.refreshToken));
       };
     })(),
   });
@@ -2456,30 +2455,19 @@ export function buildApp(
         lastReapAt = Date.now();
       });
   };
-  const liveFallback = async (
-    container: string,
-    opts?: { limit?: number; surface?: string },
-  ): Promise<Array<{
-    container: string;
-    ts: string;
-    authorId?: string;
-    authorName?: string;
-    text: string;
-    createdAt: number;
-  }> | null> => {
+  const liveFallback: LiveFallback = async (container, opts) => {
     const puller = orchestratorDeps.surfaceContext;
-    if (!puller || (opts?.surface ?? "slack") !== "slack") return null;
+    if (!puller || (opts.surface ?? "slack") !== "slack") return null;
     const result = await puller.pull("slack", {
       conversationTarget: container,
-      ...(opts?.limit !== undefined ? { count: opts.limit } : {}),
+      ...(opts.limit !== undefined ? { count: opts.limit } : {}),
     });
     if (!result) return null;
-    return (result.messages as Array<Record<string, unknown>>).map((m) => ({
+    return (result.messages as ContextWireMessage[]).map(({ ts, author, text }) => ({
       container,
-      ts: String(m.ts ?? ""),
-      ...(m.authorId ? { authorId: String(m.authorId) } : {}),
-      ...((m.author ?? m.authorName) ? { authorName: String(m.author ?? m.authorName) } : {}),
-      text: String(m.text ?? ""),
+      ts,
+      authorName: author,
+      text,
       createdAt: Date.now(),
     }));
   };
