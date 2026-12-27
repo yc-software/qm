@@ -863,7 +863,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
               text:
                 questionRun === "status-only"
                   ? `Also https://github.com/acme/repo/pull/2.${listQuestion}`
-                  : "Merge it?",
+                  : `Merge it?${listQuestion}`,
             },
           },
           { kind: "AgentMessage", seq: 9, text: "I asked whether to merge.", body: {} },
@@ -1092,6 +1092,16 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     (undisclosed.response as { reason: string }).reason,
     "would charge customer\nthe requested merge or its scope needs clarification",
   );
+  listQuestion = " Also https://github.com/acme/repo/pull/2.";
+  const otherStatus = { ...prepare, url: second.url, mergeQuestionFor: undefined, mergeStatusFor: headRefOid };
+  assert.equal((await run(otherStatus, { ...claims, runId: questionRun }, questionRun)).status, 200);
+  request.text = "merge both";
+  assert.match(JSON.stringify((await run(updated)).response), /invalid joint approval/);
+  request.text = "2 can merge";
+  assert.equal((await run(updated)).status, 403);
+  assert.equal((await run({ ...updated, url: second.url })).status, 200);
+  assert.equal(writes.pop()?.url, second.url);
+  listQuestion = "";
   questionRun = "question";
   request.text = "yes, only that revision";
   const both = await run(updated, { ...claims, runId: "pinned-and-material" });

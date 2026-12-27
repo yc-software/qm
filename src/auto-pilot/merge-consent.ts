@@ -69,16 +69,16 @@ async function judgeMergeConsent(
       if (consent !== true && consent !== false && consent !== "ask") throw new Error("invalid consent decision");
       if (!pending && consent === true) {
         const targets = requestedPulls(requests);
-        if (!targets?.size) throw new Error("missing or invalid requested PR set");
+        if (!targets?.size) return { reason: "missing or invalid requested PR set" };
         const includesProposal = question && targets.has(pullRef(question).toLowerCase());
         if (basis === "request") {
-          if (includesProposal) throw new Error("the proposal needs an unambiguous answer");
+          if (includesProposal) return { reason: "the proposal needs an unambiguous answer" };
         } else if (basis === "mixed") {
-          if (!includesProposal || question.disclosure || targets.size < 2) throw new Error("invalid joint approval");
+          if (!includesProposal || question.disclosure || targets.size < 2) return { reason: "invalid joint approval" };
         } else if (basis === "answer" || basis === "revision") {
           if (!includesProposal || targets.size !== 1)
-            throw new Error("the visible question did not uniquely identify one PR");
-        } else throw new Error("invalid approval basis");
+            return { reason: "the visible question did not uniquely identify one PR" };
+        } else return { reason: "invalid approval basis" };
       }
       if (consent === false || (pending && consent !== true))
         return {
@@ -185,11 +185,7 @@ export async function chatMergeConsent(
     proposal && proposal.owner === target.owner && proposal.repo === target.repo && proposal.number === target.number
       ? proposal
       : null;
-  if (
-    proposal &&
-    !matched &&
-    (proposal.disclosure || pullRef(proposal).toLowerCase() === pullRef(target).toLowerCase())
-  )
+  if (proposal && !matched && pullRef(proposal).toLowerCase() === pullRef(target).toLowerCase())
     return askAgain("the merge question does not match this PR", source);
   if (deps.questionOnly && matched && run.id !== replied.id)
     return refuse("a continuation cannot prepare another question for this reply");
