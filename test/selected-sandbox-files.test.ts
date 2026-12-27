@@ -106,6 +106,21 @@ test("another conversation's computer can be read but not written", async () => 
   assert.equal(h.disks.get("selected")!.get("notes.md"), "selected copy");
 });
 
+test("an opted-in guest chat can create an owner-only app without deployment credentials", async () => {
+  const h = agent({
+    access: plan("sb1", conversation),
+    extra: {
+      scopedGuestActions: true,
+      layerAuth: { credentialPaths: [], splitEnvTemplates: [{ TEST_KEY: "private" }] },
+      inInternalRoom: async () => false,
+      writableScopeId: scopeId("group", "guests:room"),
+    },
+  });
+  const app = await h.ctx.publish({ dir: "app", name: "site", entrypoint: "node server.js", sandboxId: "sb1" });
+  assert.equal(app.audience?.kind, "owner");
+  assert.equal(h.deployed[0]?.stampEnv, undefined);
+});
+
 test("publish reads files from the selected sandbox while the app stays owned by its creator", async () => {
   const h = agent({ access: plan("sb2", other, true) });
   await h.ctx.publish({ dir: "app", entrypoint: "node server.js", name: "site", sandboxId: "sb2" });

@@ -610,6 +610,7 @@ export interface ToolContextDeps {
   control?: ControlService;
   controlClaims?: CapabilityClaims;
   inInternalRoom?: () => Promise<boolean>;
+  scopedGuestActions?: boolean;
   webhookPublicUrl?: string;
   surface?: SurfaceToolDeps;
   attach?: AttachFiles;
@@ -1179,7 +1180,10 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     },
 
     async publish(input: PublishInput): Promise<PublishResult> {
-      await assertInternalRoom("publishing apps");
+      if (deps.scopedGuestActions) {
+        if (!input.entrypoint || input.expected || input.renameFrom !== undefined || input.rollbackTo !== undefined)
+          throw new Error("Only new apps can be published in a guest chat.");
+      } else await assertInternalRoom("publishing apps");
       if (input.share !== undefined || input.public !== undefined)
         throw new Error("publish does not accept sharing options; use apps action share to change access");
       const owner: ScopeId = scopeId("personal", deps.createdBy);
@@ -1211,14 +1215,15 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         throw new Error(
           `auto-pilot: this app content (${reviewed.id}) has no review recorded by QM. Read the auto-pilot skill, run its review on this directory and publish again once it is clean.`,
         );
-      const authEnv = effectiveEntrypoint
-        ? Object.assign(
-            {},
-            ...(deps.layerAuth?.splitEnvTemplates ?? []).map((template) =>
-              interpolateSplitEnv(template, { actingSlackUserId: deps.actingSlackUserId }),
-            ),
-          )
-        : {};
+      const authEnv =
+        effectiveEntrypoint && !deps.scopedGuestActions
+          ? Object.assign(
+              {},
+              ...(deps.layerAuth?.splitEnvTemplates ?? []).map((template) =>
+                interpolateSplitEnv(template, { actingSlackUserId: deps.actingSlackUserId }),
+              ),
+            )
+          : {};
 
       const d = await deps.deploy.deployOrUpdate({
         ...(input.expected ? { expected: input.expected } : {}),
@@ -1538,7 +1543,10 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       return deps.monitorBroker!.unwatch(monitorId);
     },
 
-    cronCreate: (req) => controlOp((c, cl) => c.createCron(deps.tenant, req, cl)),
+    cronCreate: (req) =>
+      controlOp((c, cl) =>
+        c.createCron(deps.tenant, req, deps.scopedGuestActions ? { ...cl, scopedGuestActions: true } : cl),
+      ),
     cronList: () => controlOp((c, cl) => c.listCrons(cl, deps.tenant)),
     cronGet: (id) => controlOp((c, cl) => c.getCron(id, cl)),
     cronRuns: (id, req) => controlOp((c, cl) => c.getCronRuns(id, req ?? {}, cl)),

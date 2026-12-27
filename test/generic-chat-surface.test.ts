@@ -165,10 +165,11 @@ function signed(payload: unknown, at = Math.floor(Date.now() / 1000)) {
   return [ts, signGenericChat(SECRET, ts, raw), raw] as const;
 }
 
-async function genericChatApp(webContinuation = false) {
+async function genericChatApp({ webContinuation = false, allowScopedGuestActions = false } = {}) {
   const genericChat = await fakeGenericChat();
   const config = testConfig({
     dataDir: mkdtempSync(join(tmpdir(), "generic-chat-surface-")),
+    ...(allowScopedGuestActions ? { signingSecret: SECRET, apiBaseUrl: genericChat.url } : {}),
     genericChat: { url: genericChat.url, secret: SECRET, issuer: ISSUER, webContinuation },
     emailAuthDomain: "example.com",
   });
@@ -177,6 +178,8 @@ async function genericChatApp(webContinuation = false) {
     ISSUER,
     TEST_TENANT,
   ]);
+  if (allowScopedGuestActions)
+    await owner.q("UPDATE tenants SET settings = $1 WHERE id = $2", [{ allowScopedGuestActions }, TEST_TENANT]);
   await owner.close();
   const built = buildApp(config);
   built.runtime.start();
@@ -467,6 +470,43 @@ onBothProtocols(FOLLOWED, async (version) => {
     await genericChat.close();
   }
 });
+
+for (const [allowScopedGuestActions, scoped] of [
+  [false, true],
+  [true, false],
+  [true, true],
+] as const) {
+  test(`guest chat actions with opt-in ${allowScopedGuestActions} and host selection ${scoped}`, async () => {
+    const { built, genericChat, deliver } = await genericChatApp({ allowScopedGuestActions });
+    try {
+      const ask = event({ protocol: 2, body: "!hold actions", mentions: true, messageId: "1402" });
+      ask.chat.members.push({ id: "77", email: "eve@elsewhere.test", name: "Eve Guest" });
+      await deliver(scoped ? { ...ask, message: { ...ask.message, scoped_connector: "records" } } : ask);
+      await settle(async () => !!mockHeldTurns.get("actions"));
+      const { tools } = mockHeldTurns.get("actions")!;
+      const schedule = { firstFireAt: Date.now() + 300000 };
+      const text = "time to review";
+      if (!scoped || !allowScopedGuestActions) {
+        assert.throws(() => tools.publish({ entrypoint: "node server.js" }), /guests/);
+        assert.throws(() => tools.cronCreate({ schedule, text }), /guests/);
+        return;
+      }
+      await assert.rejects(tools.execute("pwd", { scratch: true }), /guests/);
+      const result = await tools.cronCreate({ schedule, text });
+      assert.ok(result.ok, JSON.stringify(result));
+      await runNowSettled(built.scheduler, result.cron.id);
+      await settle(async () => genericChat.shown().some((m) => m.body === text && m.thread_id === "1402"));
+      assert.equal((await tools.cronCreate({ schedule, text, recipient: "eve" })).ok, false);
+      assert.equal((await tools.cronCreate({ schedule, action: "review" })).ok, false);
+      assert.throws(() => tools.setAppPublic("review", true), /guests/);
+      await assert.rejects(tools.publish({ name: "review", rollbackTo: 1 }), /new apps/);
+    } finally {
+      mockHeldTurns.release("actions");
+      await settle(async () => genericChat.shown().some((m) => m.body === "released actions"));
+      await genericChat.close();
+    }
+  });
+}
 
 test("a post into another message's thread keeps the chat id", async () => {
   const { genericChat, deliver } = await genericChatApp();
@@ -1533,7 +1573,7 @@ test("a person's reaction to the agent's message starts one turn, while the agen
 
 for (const enabled of [false, true]) {
   test(`the normal composer continues a private linked chat only when enabled (${enabled})`, async () => {
-    const { built, genericChat, deliver } = await genericChatApp(enabled);
+    const { built, genericChat, deliver } = await genericChatApp({ webContinuation: enabled });
     const server = createApiServer(built.app, { ...built, ...browserSessionDeps, signingSecret: SECRET });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     try {

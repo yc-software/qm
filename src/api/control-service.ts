@@ -172,7 +172,7 @@ export interface ControlService {
   createCron(
     tenant: Tenant,
     req: CronCreateRequest,
-    claims: CapabilityClaims,
+    claims: CapabilityClaims & { scopedGuestActions?: true },
     enrollment?: { watchCreatedAt: number; watchedHeadSha?: string },
   ): Promise<CronCreateResult>;
   listCrons(claims: CapabilityClaims, tenant: Tenant): Promise<{ crons: Cron[]; visible: VisibleCron[] }>;
@@ -526,7 +526,29 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const tenantId = explicitTenantId(tenant);
       if (capability.tenant !== undefined && capability.tenant !== tenantId)
         return { ok: false, code: "forbidden", message: "cron capability tenant mismatch" };
-      if (!(await inInternalRoom(capability)))
+      if (capability.scopedGuestActions) {
+        if (
+          !capability.externalSlack ||
+          !capability.actAsActor ||
+          !capability.destination ||
+          capability.destination.audienceScopeId !== capability.scopeId ||
+          req.text === undefined ||
+          req.action !== undefined ||
+          req.script ||
+          req.watchKey !== undefined ||
+          req.recipient !== undefined ||
+          req.channel !== undefined ||
+          req.participants !== undefined ||
+          req.scope !== undefined ||
+          req.persona ||
+          (req.destinationKey !== undefined && req.destinationKey !== capability.defaultDestinationKey)
+        )
+          return {
+            ok: false,
+            code: "forbidden",
+            message: "Guest chats can schedule only exact text to this conversation.",
+          };
+      } else if (!(await inInternalRoom(capability)))
         return { ok: false, code: "forbidden", message: "creating a cron requires an all-internal conversation" };
       if (req.action === undefined && req.text === undefined) {
         return { ok: false, code: "bad_request", message: "task (what to do) or text (exact text to send) required" };

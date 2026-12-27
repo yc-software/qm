@@ -27,6 +27,8 @@ In the order `handleTurn` calls them, unless another caller is named.
 
 ## Can and can't
 
+- `src/core/orchestrator/external-tools.ts#scopedGuestActions` adds only `publish` and `cronCreate` to the guest tool list. The ordinary connector and sandbox checks still apply.
+
 Approvals:
 
 - Can: approve once, for the session, or always. A "session" or "always" approval of a record that carries a `grant` writes a `CommandApprovalGrant`; later turns load it in `src/core/orchestrator/approvals.ts#createApprovalLedger` while the scope's `approvalGrantModes` still allows that mode.

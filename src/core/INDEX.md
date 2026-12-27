@@ -22,6 +22,8 @@ Covers: `src/core/`
 
 ## Can and can't
 
+- `src/core/orchestrator.ts#const scopedGuestActions` requires an opted-in workspace, a guest conversation with a host-selected connector, and a human caller on a writable turn. The audience stays external.
+
 Turn flags that `handleTurn` computes and passes by name to the helpers in `src/core/orchestrator/`:
 
 - `external` (`src/core/orchestrator.ts#const external = surfaceOrigin`): the request's `surfaceOrigin.audience` is `"external"`.

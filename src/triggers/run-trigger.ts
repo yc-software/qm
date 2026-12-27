@@ -30,6 +30,8 @@ import {
 import { isWebThread, type SessionStore } from "../sessions/session-store.ts";
 import { chatContainer, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
+import { guestRef, inGuestNamespace } from "../resolution/guest-audience.ts";
+import { tenantSettings } from "../tenants/settings.ts";
 import { WAKE_TRIGGERS } from "./provenance.ts";
 
 const MEMBERSHIP_SKIP_NOTE = "the acting person is no longer a member of this trigger's home scope — run skipped";
@@ -421,7 +423,19 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
   const destinationIsHome = destinationIsHomeScope(ownerKind, ownerRef, spec.ownerScopeId, spec.destination);
   let deliverable = true;
   if (spec.destination) {
-    if (roomAccess) {
+    if (ownerKind === "group" && inGuestNamespace(ownerRef)) {
+      const room = destinationRoom(spec.destination);
+      deliverable =
+        spec.surface === "cron" &&
+        spec.message !== undefined &&
+        !runsAsScope &&
+        tenantSettings().allowScopedGuestActions === true &&
+        homeAccess.ok &&
+        spec.destination.audienceScopeId === spec.ownerScopeId &&
+        room?.kind === "group" &&
+        guestRef(room.ref) === ownerRef &&
+        (await deps.sessions?.getByThread?.(guestRef(spec.destination.target)))?.scopeId === spec.ownerScopeId;
+    } else if (roomAccess) {
       deliverable =
         homeAccess.ok &&
         (destinationIsHome ||

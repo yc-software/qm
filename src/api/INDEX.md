@@ -31,6 +31,8 @@ Example: the agent's cron tool calls `src/tools/primitives.ts#cronCreate`, which
 
 ## Can and can't
 
+- Only the in-process cron tool passes `scopedGuestActions` (`src/tools/primitives.ts#scopedGuestActions: true`). It can schedule fixed text to the default conversation destination (`src/api/control-service.ts#capability.scopedGuestActions`). HTTP callers still require an internal room.
+
 Server boot and request gate (`src/api/server.ts`)
 
 - Can't start without a signing secret of at least 32 characters (`src/api/server.ts#CORE_SIGNING_SECRET must be at least`, `src/auth/source-auth.ts#MIN_SIGNING_SECRET_LENGTH`). Exception: no signing secret at all plus `allowUnauthenticatedCore`, which serves with source auth off (`src/api/server.ts#ALLOW_UNAUTHENTICATED_CORE`). A signing secret also requires a replay-dedupe store (`src/api/server.ts#source auth requires a replay dedupe store`). With `production` or `requireSignedPortalIdentity`, `capabilitySecret` and `portalIdentitySecret` must be set and differ from the signing secret and from each other, or `createServer` throws (`src/api/server.ts#signed portal identity is required`); outside those modes an unset one falls back to the signing secret.

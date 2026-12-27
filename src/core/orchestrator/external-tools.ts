@@ -11,6 +11,7 @@ export function externalTools(
   authorizeSandbox?: (id: string) => Promise<unknown>,
   denial: string = PRIVATE_CONTINUATION_DENIAL,
   connectors = false,
+  scopedGuestActions = false,
 ): ToolContext {
   const denied = (): never => {
     throw new Error(denial);
@@ -19,6 +20,7 @@ export function externalTools(
     "attach",
     "history",
     "historyOpen",
+    ...(scopedGuestActions ? ["publish", "cronCreate"] : []),
     ...(connectors ? ["mcpTools", "callMcpTool", "mcpToolNeedsApproval"] : []),
   ]);
   return new Proxy(tools, {

@@ -20,6 +20,8 @@ A trigger is anything that starts a turn without a live message: a cron, a webho
 
 ## Can and can't
 
+- For a guest group, a scheduled message needs the workspace opt-in at fire time, an owner who retains access and the original guest session for its destination (`src/triggers/run-trigger.ts#inGuestNamespace(ownerRef)`).
+
 Who the turn runs as:
 
 - Can: run as a person. The turn's actor is `spec.owner`. The owner must classify as `internal` at fire time, or the result is `authzFailed` (`src/triggers/run-trigger.ts#owner is no longer an internal principal`).
