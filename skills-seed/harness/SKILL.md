@@ -34,7 +34,7 @@ Claude Code runs with permission checks skipped (`bypassPermissions`), as engine
 
 Within a turn, block on its next news instead of polling the log:
 `curl -s -X POST -H "x-agent-capability: $AGENT_API_TOKEN" -H 'content-type: application/json' "$AGENT_API_URL/v1/harness-sessions/<id>/wait" -d '{}'`
-It returns as soon as Claude Code connects, asks a question, wants a permission, finishes a turn, errors or exits, with the events since you last waited, or after about a minute with `"timedOut":true`; call it again to keep waiting. Events a wait returned never wake you later.
+It returns as soon as Claude Code connects, asks a question, wants a permission, finishes a turn, errors or exits, with the events since you last waited, or after 50 seconds (`"timeoutSeconds"` sets another) with `"timedOut":true`; call it again to keep waiting. Events a wait returned never wake you later.
 
 If you end your turn instead, the same news wakes this conversation once it is between turns: several events that arrive while you are busy come as one wake.
 

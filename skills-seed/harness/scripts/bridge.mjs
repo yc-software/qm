@@ -35,7 +35,6 @@ const {
     "model-token": { type: "string" },
     model: { type: "string" },
     "small-model": { type: "string" },
-    "permission-mode": { type: "string", default: "bypassPermissions" },
     after: { type: "string", default: "0" },
     json: { type: "boolean", default: false },
   },
@@ -82,7 +81,6 @@ function init() {
     cwd: resolve(flags.cwd ?? process.cwd()),
     model: flags.model,
     smallModel: flags["small-model"],
-    permissionMode: flags["permission-mode"],
     modelBaseUrl: MODEL_GATEWAY_URL,
   });
   writeFileSync(paths.modelToken, flags["model-token"], { mode: 0o600 });
@@ -201,7 +199,7 @@ async function run() {
         settings: { apiKeyHelper: `cat '${paths.modelToken}'` },
         ...(state.nativeSessionId && { resume: state.nativeSessionId }),
         settingSources: ["user", "project", "local"],
-        permissionMode: config.permissionMode,
+        permissionMode: "bypassPermissions",
         allowDangerouslySkipPermissions: true,
         canUseTool,
         env,
@@ -357,7 +355,7 @@ async function run() {
     process.exit(0);
   });
 
-  emit("connected", { cwd: config.cwd, permissionMode: config.permissionMode });
+  emit("connected", { cwd: config.cwd });
   const lastTurn = readEvents().findLast((e) => ["input", "turn_done", "exited"].includes(e.kind));
   if (lastTurn?.kind === "input")
     emit("error", {

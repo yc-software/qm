@@ -168,7 +168,9 @@ export async function pendingWork(
   const watches = deps.monitors
     ? await armedWatches(deps.monitors, session.scopeId, new Set([session.threadRef]), Date.now())
     : [];
-  const driving = (await deps.harness?.list(session.scopeId))?.filter((s) => s.threadRef === session.threadRef) ?? [];
+  const driving =
+    (await deps.harness?.list(session.scopeId))?.filter((s) => s.threadRef === session.threadRef && !s.stopRequested) ??
+    [];
   return waiting.size + watches.filter((watch) => watch.id !== endedWatchId).length + driving.length;
 }
 
