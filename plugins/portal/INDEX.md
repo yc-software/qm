@@ -86,7 +86,7 @@ Imported by other code: `plugins/portal/src/session.ts` from `src/api/browser-se
 - Lookalikes:
   - `isAdmin` (owner or org admin; onboarding redirect) and `isOrgAdmin` (org admin only; impersonation), both on `plugins/portal/src/index.ts#adminRoleOf`.
   - `storedSession` (cookie only), `localDevSession` (bypass only), `currentSession` (either), at `plugins/portal/src/index.ts#currentSession`.
-  - `proxyToApp` (path `/d/<id>`, signed as the principal, header allowlist) and `proxyToAppHost` (app subdomain, unsigned, nearly all headers), in `plugins/portal/src/proxy.ts#proxyToAppHost`.
+  - `proxyToApp` (path `/d/<id>`, signed as the principal, which is the signature tail: `plugins/portal/src/proxy.ts#signedHeaders(t.signingSecret, method, corePath, t.principal)`; header allowlist) and `proxyToAppHost` (app subdomain, unsigned, nearly all headers), in `plugins/portal/src/proxy.ts#proxyToAppHost`.
   - `coreEmailTenants`, `corePrincipalTenants`, `coreSignInTenants` (union of both) in `plugins/portal/src/tenant-choice.ts#coreSignInTenants`.
   - Two different `AppTarget` interfaces: `plugins/portal/src/app-handoff.ts#AppTarget` and `plugins/portal/src/proxy.ts#AppTarget`.
   - `FORWARD_OAUTH_HEADERS` and `FORWARD_BROKER_HEADERS` hold the same four names (`plugins/portal/src/proxy.ts#FORWARD_BROKER_HEADERS`).

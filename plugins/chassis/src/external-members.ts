@@ -1,8 +1,7 @@
-import { signedHeaders, withSourceAuthNonce } from "./core-client.ts";
+import { signedCoreFetch } from "./core-client.ts";
 import { errMessage } from "./errors.ts";
 
 const EMAIL_ALLOWED_PATH = "/v1/auth/broker/email-allowed";
-const EMAIL_ALLOWED_TIMEOUT_MS = 4_000;
 
 export interface EmailAdmission {
   allowed: boolean;
@@ -16,12 +15,9 @@ export async function coreEmailAdmission(
   label = "chassis",
   headers: Record<string, string> = {},
 ): Promise<EmailAdmission> {
-  const path = withSourceAuthNonce(`${EMAIL_ALLOWED_PATH}?email=${encodeURIComponent(email)}`, signingSecret);
+  const path = `${EMAIL_ALLOWED_PATH}?email=${encodeURIComponent(email)}`;
   try {
-    const r = await fetch(`${coreApiUrl}${path}`, {
-      headers: { ...signedHeaders(signingSecret, "GET", path), ...headers },
-      signal: AbortSignal.timeout(EMAIL_ALLOWED_TIMEOUT_MS),
-    });
+    const r = await signedCoreFetch(coreApiUrl, signingSecret, "GET", path, undefined, headers);
     if (!r.ok) {
       console.error(`[${label}] core refused an external-member lookup: HTTP ${r.status}`);
       return { allowed: false };
@@ -34,13 +30,4 @@ export async function coreEmailAdmission(
     console.error(`[${label}] core external-member lookup failed: ${errMessage(e)}`);
     return { allowed: false };
   }
-}
-
-export async function coreEmailAllowed(
-  coreApiUrl: string,
-  signingSecret: string | undefined,
-  email: string,
-  label = "chassis",
-): Promise<boolean> {
-  return (await coreEmailAdmission(coreApiUrl, signingSecret, email, label)).allowed;
 }
