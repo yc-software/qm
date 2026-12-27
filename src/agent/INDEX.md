@@ -27,6 +27,8 @@ Example: a person writes while a turn is running. The run signal poll calls `src
 
 ## Can and can't
 
+In an opted-in guest chat, `src/agent/agent-tools.ts#ref.current?.manageApp` adds list, get, archive and restore to apps.
+
 Tools the model gets (`src/agent/agent-tools.ts#createAgentTools`, decided once per turn):
 
 - Can't use `cron`, `webhook`, `admin`, skill `save`/`edit`/`share`, files `share` or apps `share` unless the config has both `signingSecret` and `apiBaseUrl` (`src/agent/agent-tools.ts#controlTools: Boolean(config.signingSecret && config.apiBaseUrl)`). Skill `save`/`edit` also need `ref.current.selfApi`. `guidance` needs `controlTools` or `surfaceTools`.

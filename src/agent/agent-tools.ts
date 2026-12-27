@@ -178,7 +178,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
   const kit = createToolKit(ref, opts);
   const { retryMarks, resourceTool } = kit;
   const { execute, sandboxManagement, background } = computerTools(kit);
-  const { discoverSkills, skill, saveSkill, editSkill, read, write, publish } = workspaceTools(kit);
+  const { discoverSkills, skill, saveSkill, editSkill, read, write, publish, manageApp } = workspaceTools(kit);
   const { memory, history } = recallTools(kit);
   const { subagentTool, sessionTool } = sessionTools(kit);
   const { cron } = cronTools(kit);
@@ -205,6 +205,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
     }),
     resourceTool("apps", {
       publish,
+      ...(ref.current?.manageApp ? { list: manageApp, get: manageApp, archive: manageApp, restore: manageApp } : {}),
       ...(controlTools ? { share: sharingTool("deploy") } : {}),
     }),
     ...(ref.current?.appFiles ? [resourceTool("app_files", appFileTools(kit))] : []),

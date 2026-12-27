@@ -323,12 +323,31 @@ export function workspaceTools(kit: ToolKit) {
     },
   });
 
+  const manageApp = defineTool({
+    name: "manage_app",
+    label: "manage_app",
+    description:
+      "Your apps from this chat. Get returns expected for publish updates. Archive stops an app until restored.",
+    parameters: Type.Object({
+      action: Type.Union([Type.Literal("list"), Type.Literal("get"), Type.Literal("archive"), Type.Literal("restore")]),
+      id: Type.Optional(Type.String({ description: "App ID or handle, required except for list." })),
+    }),
+    async execute(callId, { action, id }) {
+      const tc = ref.current;
+      if (!tc?.manageApp) return text("[error] App management unavailable");
+      const record = { tool: "apps", action, id };
+      await recordCall(callId, record);
+      const result = await tc.manageApp(action, id);
+      return recordResult(callId, record, text(JSON.stringify(result)));
+    },
+  });
+
   const publish = defineTool({
     name: "publish",
     label: "publish",
     description:
       "Publish a workspace directory (verify it exists and has files) as a durable web app with a stable link. It must listen on PORT; pass `entrypoint` for a new app or code update. " +
-      "New apps are readable by their creation channel (DMs private); republishing never changes access — use share. Give the user the full absolute URL. " +
+      "New apps are private in guest chats and DMs, otherwise readable by their creation channel; republishing never changes access — use share. Give the user the full absolute URL. " +
       "Egress is open. When the runtime sets $DATA_DIR, only it survives restarts and redeploys; for a database use SQLite at exactly $DATA_DIR/app.db (a crash can lose the latest writes). " +
       "Apps sleep when idle; set `alwaysOn` only when someone needs instant loads. Iframes need `embedAncestors`.",
     parameters: Type.Object({
@@ -345,7 +364,9 @@ export function workspaceTools(kit: ToolKit) {
       ),
       name: Type.Optional(
         Type.String({
-          description: "Unique handle (lowercase letters/digits/hyphens) → /d/<name>/.",
+          description: ref.current?.manageApp
+            ? "Required handle (lowercase letters/digits/hyphens) → /d/<name>/."
+            : "Unique handle (lowercase letters/digits/hyphens) → /d/<name>/.",
         }),
       ),
       expected: Type.Optional(
@@ -356,8 +377,9 @@ export function workspaceTools(kit: ToolKit) {
             draftCommit: Type.Optional(Type.String({ minLength: 1 })),
           },
           {
-            description:
-              "Required for updates. From the original GET /v1/apps/:id: id, currentVersion and savedEdits.commit if present.",
+            description: ref.current?.manageApp
+              ? "Required for updates. Use expected from apps get."
+              : "Required for updates. From the original GET /v1/apps/:id: id, currentVersion and savedEdits.commit if present.",
           },
         ),
       ),
@@ -436,5 +458,5 @@ export function workspaceTools(kit: ToolKit) {
     },
   });
 
-  return { discoverSkills, skill, saveSkill, editSkill, read, write, publish };
+  return { discoverSkills, skill, saveSkill, editSkill, read, write, publish, manageApp };
 }

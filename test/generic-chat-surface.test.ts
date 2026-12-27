@@ -486,6 +486,13 @@ for (const [allowGuestActions, scoped] of [
     try {
       const ask = event({ protocol: 2, body: "!hold actions", mentions: true, messageId: "1402" });
       ask.chat.members.push({ id: "77", email: "eve@elsewhere.test", name: "Eve Guest" });
+      if (scoped && allowGuestActions)
+        await built.principalLinks.link({
+          principalId: "ada@example.com",
+          canonicalId: "web-person",
+          evidence: "test: verified sign-in",
+          linkedBy: "web-person",
+        });
       await deliver(scoped ? { ...ask, message: { ...ask.message, scoped_connector: "records" } } : ask);
       await settle(async () => !!mockHeldTurns.get("actions"));
       const { tools } = mockHeldTurns.get("actions")!;
@@ -494,6 +501,8 @@ for (const [allowGuestActions, scoped] of [
       if (!allowGuestActions) {
         assert.throws(() => tools.publish({ entrypoint: "node server.js" }), /guests/);
         assert.throws(() => tools.cronCreate({ schedule, text }), /guests/);
+        assert.throws(() => tools.cronList(), /guests/);
+        assert.throws(() => tools.setAppPublic("review", true), /guests/);
         return;
       }
       await assert.rejects(tools.execute("pwd", { scratch: true }), /guests/);
@@ -501,6 +510,37 @@ for (const [allowGuestActions, scoped] of [
       assert.ok(result.ok, JSON.stringify(result));
       await runNowSettled(built.scheduler, result.cron.id);
       await settle(async () => genericChat.shown().some((m) => m.body === text && m.thread_id === "1402"));
+      const id = result.cron.id;
+      const { owner, ownerScopeId } = result.cron;
+      for (const [actor, scope] of [
+        ["grace@example.com", ownerScopeId],
+        [owner, scopeId("personal", owner)],
+      ] as const) {
+        const other = await built.crons.create({
+          owner: actor,
+          createdBy: actor,
+          ownerScopeId: scope,
+          schedule,
+          message: "private",
+        });
+        assert.equal((await tools.cronGet(other.id)).ok, false);
+        assert.equal((await tools.cronDelete(other.id)).ok, false);
+      }
+      const list = await tools.cronList();
+      assert.ok("crons" in list);
+      assert.deepEqual(
+        list.crons.map((c) => c.id),
+        [id],
+      );
+      assert.ok((await tools.cronGet(id)).ok);
+      assert.ok((await tools.cronRuns(id)).ok);
+      assert.ok((await tools.cronPatch(id, { text: "new reminder" })).ok);
+      assert.equal((await built.crons.get(id))?.message, "new reminder");
+      assert.ok((await tools.cronSetEnabled(id, false)).ok);
+      assert.equal((await built.crons.get(id))?.enabled, false);
+      assert.ok((await tools.cronSetEnabled(id, true)).ok);
+      assert.ok((await tools.cronDelete(id)).ok);
+      assert.equal((await tools.cronGet(id)).ok, false);
       assert.equal((await tools.cronCreate({ schedule, text, recipient: "eve" })).ok, false);
       const task = await tools.cronCreate({ schedule, action: "review the launch" });
       assert.ok(task.ok, JSON.stringify(task));
@@ -528,8 +568,8 @@ for (const [allowGuestActions, scoped] of [
       await deliver({ ...replay, event_id: "ev-old" }, observedAt - 1);
       await runNowSettled(built.scheduler, task.cron.id);
       assert.equal((await built.crons.listFires(task.cron.id, { limit: 1 })).runs[0]?.status, "refused");
-      assert.throws(() => tools.setAppPublic("review", true), /guests/);
-      await assert.rejects(tools.publish({ name: "review", rollbackTo: 1 }), /new apps/);
+      await assert.rejects(tools.setAppPublic("other", true), /app/);
+      assert.equal((await tools.shareArtifact({ type: "file", id: "file", scope: "org" })).ok, false);
     } finally {
       mockHeldTurns.release("actions");
       await settle(async () => genericChat.shown().some((m) => m.body === "released actions"));

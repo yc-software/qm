@@ -11,7 +11,7 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
 - Tool names the model sees, by factory:
   - `execute`, `sandbox`, `background`: `src/agent/agent-tools/computer.ts#computerTools`.
   - `code` (read, edit, write, grep, find): `src/agent/agent-tools/code.ts#codeTools`.
-  - `skills` (list, search, read, save, edit, share), `files` (read, write, share), `apps` (publish, share): `src/agent/agent-tools/workspace.ts#workspaceTools`, with share from `src/agent/agent-tools/control.ts#sharingTool`.
+  - `skills` (list, search, read, save, edit, share), `files` (read, write, share), `apps` (publish, share, and when `src/agent/agent-tools/workspace.ts#manageApp` is available, list, get, archive and restore): `src/agent/agent-tools/workspace.ts#workspaceTools`, with share from `src/agent/agent-tools/control.ts#sharingTool`.
   - `app_files` (list, read, edit, write, delete): `src/agent/agent-tools/app-files.ts#appFileTools`.
   - `auto_pilot` (review, waive, policy): `src/agent/agent-tools/auto-pilot.ts#autoPilotTools`.
   - `memory`, `history`: `src/agent/agent-tools/recall.ts#recallTools`.

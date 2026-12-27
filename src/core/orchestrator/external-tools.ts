@@ -20,7 +20,24 @@ export function externalTools(
     "attach",
     "history",
     "historyOpen",
-    ...(allowGuestActions ? ["publish", "cronCreate"] : []),
+    ...(allowGuestActions
+      ? [
+          "publish",
+          "manageApp",
+          "setAppPublic",
+          "shareArtifact",
+          "cronCreate",
+          "cronList",
+          "cronGet",
+          "cronRuns",
+          "cronPatch",
+          "cronNote",
+          "cronDelete",
+          "cronSetEnabled",
+          "cronRun",
+          "cronRetarget",
+        ]
+      : []),
     ...(connectors ? ["mcpTools", "callMcpTool", "mcpToolNeedsApproval"] : []),
   ]);
   return new Proxy(tools, {

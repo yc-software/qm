@@ -31,7 +31,7 @@ Example: the agent's cron tool calls `src/tools/primitives.ts#cronCreate`, which
 
 ## Can and can't
 
-- Only the in-process cron tool passes `allowGuestActions` (`src/tools/primitives.ts#allowGuestActions: true`). After verifying the current external run it can schedule text or agent tasks in the guest chat (`src/api/control-service.ts#capability.allowGuestActions`). HTTP callers still require an internal room.
+- Only the in-process cron and app tools pass `allowGuestActions` (`src/tools/primitives.ts#allowGuestActions: true`). They verify the current run before managing the caller’s crons in this guest conversation (`src/api/control-service.ts#ownsGuestCron`) or sharing their apps created here (`src/api/control-service.ts#inShareAudience`). HTTP callers still require an internal room.
 
 Server boot and request gate (`src/api/server.ts`)
 

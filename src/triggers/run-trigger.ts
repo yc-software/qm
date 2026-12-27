@@ -46,7 +46,7 @@ export interface TriggerDeps {
   identity: IdentityService;
   run: (req: TurnRequest, queue?: RunStore["enqueue"]) => Promise<TurnResult>;
   currentScopeMembers?: CurrentScopeMembers;
-  surfaceCache?: Pick<SurfaceCache, "isMember">;
+  surfaceCache?: Pick<SurfaceCache, "members">;
   managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members">;
   personas?: Pick<PersonaService, "role">;
   directory?: VisibilityDirectory & {
@@ -375,7 +375,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       return { authzFailed: true, ran: false, note: "Guest scheduling is disabled." };
     const chat = parseGenericChatRef(roomRef.split(":")[0]!, roomRef);
     if (!chat) return { authzFailed: true, ran: false, note: "Invalid guest chat." };
-    if (!(await deps.surfaceCache?.isMember(ownerRef, actorId, chat)))
+    if (!(await deps.surfaceCache?.members(ownerRef, chat))?.some((member) => samePerson(member, actorId)))
       return { authzFailed: true, ran: false, note: "Cannot confirm the owner in this guest chat." };
     conversation = { kind: "group", channelRef: ownerRef, threadRef, isPrivate: true };
     surfaceOrigin = {

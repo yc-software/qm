@@ -60,7 +60,7 @@ import type {
 } from "../connectors/background-exec-broker.ts";
 import type { MonitorBroker, BackgroundWatchResult, BackgroundUnwatchResult } from "../monitors/monitor-broker.ts";
 import { appEntrypoint, type DeployService, type DeployFile, type ExpectedApp } from "../deploy/deploy-service.ts";
-import { appUrlOf, isPublicApp } from "../deploy/deploy-store.ts";
+import { appSummary, appUrlOf, isPublicApp, ownsAppInScope } from "../deploy/deploy-store.ts";
 import { carriesGitMetadata } from "../deploy/deploy-fs.ts";
 import { approvalMemory, readApprovalPolicy } from "../auto-pilot/approval-policy.ts";
 import { createAutoPilot, type AutoPilot, type AutoPilotTurn } from "../auto-pilot/service.ts";
@@ -96,6 +96,7 @@ import {
 import type { McpToolDescriptor, McpToolService } from "../mcp/mcp-tool-service.ts";
 import type { ConnectorSource } from "../surfaces/contract.ts";
 import type {
+  ActionClaims,
   ControlService,
   CronCreateRequest,
   CronCreateResult,
@@ -291,6 +292,7 @@ export interface ToolContext extends SurfaceToolDeps {
   write(path: string, data: string, sandboxId?: string): Promise<void>;
   publish(input: PublishInput): Promise<PublishResult>;
   appFiles?: AppFiles;
+  manageApp?(action: "list" | "get" | "archive" | "restore", id?: string): Promise<unknown>;
   setAppPublic(id: string, isPublic: boolean): Promise<{ id: string; name?: string; public: boolean }>;
   createPlayground(input: { title: string; html: string }): Promise<PlaygroundArtifact>;
   memorySearch(
@@ -737,11 +739,25 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
   const runId = deps.runId;
 
   const signOff = inTurnSignOff(deps.authorizeCommand);
-  function controlOp<R>(
-    run: (control: ControlService, claims: CapabilityClaims) => Promise<R>,
+  async function checkGuestAction() {
+    if (!deps.allowGuestActions) return false;
+    if (!(await deps.allowGuestActions())) throw new Error("This guest turn is no longer active.");
+    return true;
+  }
+
+  async function guestApp(id: string) {
+    const app = await deps.deploy.getApp(id);
+    if (!app || !ownsAppInScope(app, deps.createdBy, writableScopeId))
+      throw new Error("Use your own app created in this chat.");
+    return app;
+  }
+
+  async function controlOp<R>(
+    run: (control: ControlService, claims: ActionClaims) => Promise<R>,
   ): Promise<R | ControlUnavailable> {
     if (!deps.control || !deps.controlClaims) return Promise.resolve(CONTROL_UNAVAILABLE);
-    return run(deps.control, deps.controlClaims);
+    const claims = deps.controlClaims;
+    return run(deps.control, (await checkGuestAction()) ? { ...claims, allowGuestActions: true } : claims);
   }
 
   async function assertInternalRoom(action: string): Promise<void> {
@@ -1180,9 +1196,13 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     },
 
     async publish(input: PublishInput): Promise<PublishResult> {
-      if (await deps.allowGuestActions?.()) {
-        if (!input.entrypoint || input.expected || input.renameFrom !== undefined || input.rollbackTo !== undefined)
-          throw new Error("Only new apps can be published in a guest chat.");
+      if (await checkGuestAction()) {
+        if (!input.name) throw new Error("Provide an app name so the app can be updated later.");
+        if (input.expected) {
+          const app = await guestApp(input.expected.id);
+          if (app.name !== (input.renameFrom ?? input.name)) throw new Error("Check the app name before updating.");
+        } else if (!input.entrypoint || input.renameFrom !== undefined || input.rollbackTo !== undefined)
+          throw new Error("Updating an app requires its current version from apps get.");
       } else await assertInternalRoom("publishing apps");
       if (input.share !== undefined || input.public !== undefined)
         throw new Error("publish does not accept sharing options; use apps action share to change access");
@@ -1267,10 +1287,34 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       };
     },
 
+    ...(deps.allowGuestActions
+      ? {
+          async manageApp(action: "list" | "get" | "archive" | "restore", id?: string) {
+            await checkGuestAction();
+            if (action === "list") return deps.deploy.listOwnedAppsInScope(deps.createdBy, writableScopeId);
+            if (!id) throw new Error("App ID or name required.");
+            const app = await guestApp(id);
+            if (action === "archive") {
+              await deps.deploy.archiveApp(app.id);
+              return { id: app.id, status: "archived" };
+            }
+            if (action === "restore") return appSummary(await deps.deploy.restoreApp(app.id, deps.createdBy));
+            const draft = (await deps.deploy.liveEditOf(app.id))?.draft;
+            return {
+              ...appSummary(app),
+              expected: { id: app.id, version: app.currentVersion, draftCommit: draft?.commit },
+            };
+          },
+        }
+      : {}),
+
     async setAppPublic(id: string, isPublic: boolean) {
-      if (deps.controlClaims && !carriesPersonAuthority(deps.controlClaims))
-        throw new Error("changing an app's public link needs its owner's authority");
-      await assertInternalRoom("changing an app's public link");
+      if (await checkGuestAction()) id = (await guestApp(id)).id;
+      else {
+        if (deps.controlClaims && !carriesPersonAuthority(deps.controlClaims))
+          throw new Error("changing an app's public link needs its owner's authority");
+        await assertInternalRoom("changing an app's public link");
+      }
       const actor = { createdBy: deps.createdBy, botActor: deps.botActor, signOff };
       const d = await deps.deploy.setAppPublic(id, isPublic, actor);
       return { id: d.id, ...(d.name ? { name: d.name } : {}), public: isPublicApp(d) };
@@ -1543,10 +1587,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       return deps.monitorBroker!.unwatch(monitorId);
     },
 
-    cronCreate: (req) =>
-      controlOp(async (c, cl) =>
-        c.createCron(deps.tenant, req, (await deps.allowGuestActions?.()) ? { ...cl, allowGuestActions: true } : cl),
-      ),
+    cronCreate: (req) => controlOp((c, cl) => c.createCron(deps.tenant, req, cl)),
     cronList: () => controlOp((c, cl) => c.listCrons(cl, deps.tenant)),
     cronGet: (id) => controlOp((c, cl) => c.getCron(id, cl)),
     cronRuns: (id, req) => controlOp((c, cl) => c.getCronRuns(id, req ?? {}, cl)),
