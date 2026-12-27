@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 const scripts = fileURLToPath(new URL("../skills-seed/harness/scripts/", import.meta.url));
 
@@ -42,7 +43,7 @@ test("the bridge restarts after a crash, replays its log after core was down and
   const server = createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
-    if (++calls <= 2) return res.writeHead(503).end("down");
+    if (++calls > 1 && calls <= 3) return res.writeHead(503).end("down");
     const body = JSON.parse(raw) as { events: Array<Record<string, unknown> & { seq: number }>; commandCursor: number };
     for (const e of body.events) received.set(e.seq, e);
     const request = [...received.values()].find((e) => e.kind === "permission_request");
@@ -52,7 +53,13 @@ test("the bridge restarts after a crash, replays its log after core was down and
       commands.push({ seq: 4, type: "stop" });
     const ackedSeq = Math.max(0, ...received.keys());
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ ackedSeq, commands: commands.filter((c) => (c.seq as number) > body.commandCursor) }));
+    res.end(
+      JSON.stringify({
+        harness: "claude-code",
+        ackedSeq,
+        commands: commands.filter((c) => (c.seq as number) > body.commandCursor),
+      }),
+    );
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const { port } = server.address() as { port: number };
@@ -64,7 +71,7 @@ test("the bridge restarts after a crash, replays its log after core was down and
     MODEL_GATEWAY_URL: "http://127.0.0.1:9",
   };
   const sync = `http://127.0.0.1:${port}/sync`;
-  execFileSync(
+  await promisify(execFile)(
     "node",
     [
       script,

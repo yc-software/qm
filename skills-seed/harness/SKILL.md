@@ -25,7 +25,7 @@ Two harnesses:
      --sync-url "$AGENT_API_URL<syncPath>" --token '<token>' <harness flags>
    node ~/.qm-harness/bin/bridge.mjs start --dir $D
    ```
-   `start` runs the bridge in the background, outliving your turn, and restarts it if it crashes; it stops by itself when the session ends.
+   `init` asks core which harness the session was created for. `start` runs the bridge in the background, outliving your turn, and restarts it if it crashes; it stops by itself when the session ends.
    - Claude Code flags: `--model-token '<modelToken>' --model <id> --small-model <id>`, picking models from `GET $MODEL_GATEWAY_URL/v1/models`; it never uses a personal key.
 3. Send the task as the first command (below). Write it like a brief to a capable colleague: goal, constraints, how to check the work.
 
@@ -61,4 +61,4 @@ An engineer with a shell on the computer can join the live session: `node ~/.qm-
 - The bridge keeps retrying core with backoff and replays every unacknowledged event when core comes back, so a core restart needs nothing from you.
 - If the bridge or the agent crashes, `start` restarts it: it resumes the session by its ID and replays its log. A crash mid-turn wakes you with an error; the turn and its pending requests are gone, so tell the agent to continue. If the computer restarted, run `start` again.
 - A `dropped` event lists messages the session stopped before running.
-- A session that ends with a `reason` (`start_failed`, `harness_mismatch` when the bridge runs a different harness than the session was created for, or an Antigravity one) carries a message saying what to fix; fix it and start a new session.
+- A session that ends with a `reason` (`start_failed`, or an Antigravity one) carries a message saying what to fix; fix it and start a new session.

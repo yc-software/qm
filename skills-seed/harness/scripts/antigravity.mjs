@@ -537,6 +537,10 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
     const account = await preflight();
     if (account.reason) return end(account.reason, { message: account.message });
     child = spawn(account.agy, ["acp"], { cwd: config.cwd, env: agyEnv(), stdio: ["pipe", "pipe", "inherit"] });
+    child.on("error", (error) => {
+      closing = true;
+      end("start_failed", { message: `agy acp couldn't start in ${config.cwd}: ${error.message}`, code: error.code });
+    });
     child.on("exit", (code, signal) => {
       if (closing) return;
       emit("error", {

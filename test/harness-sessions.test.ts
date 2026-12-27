@@ -59,11 +59,12 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
   const { harness, calls, deliveries, create } = setup();
   const s = await create();
   const events = [
-    { seq: 1, at: 1, kind: "started", harness: "claude-code", sessionId: "cc-1" },
+    { seq: 1, at: 1, kind: "started", sessionId: "cc-1" },
     { seq: 2, at: 2, kind: "progress", text: "Reading the test" },
     { seq: 3, at: 3, kind: "question", requestId: "r1", tool: "AskUserQuestion", questions: [] },
   ];
   assert.deepEqual(await harness.sync((await harness.get(s.id))!, { events, commandCursor: 0, wait: false }), {
+    harness: "claude-code",
     ackedSeq: 3,
     commands: [],
   });
@@ -104,7 +105,7 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
 });
 
 test("events after a gap wait for the missing ones, and an exit ends the session", async () => {
-  const { harness, create, calls } = setup();
+  const { harness, create } = setup();
   const s = await create();
   const gap = await harness.sync((await harness.get(s.id))!, {
     events: [{ seq: 2, at: 2, kind: "progress" }],
@@ -113,7 +114,7 @@ test("events after a gap wait for the missing ones, and an exit ends the session
   });
   assert.equal(gap?.ackedSeq, 0);
   const exited = [
-    { seq: 1, at: 1, kind: "started", harness: "claude-code" },
+    { seq: 1, at: 1, kind: "started" },
     { seq: 2, at: 2, kind: "exited" },
   ];
   assert.equal(
@@ -122,15 +123,6 @@ test("events after a gap wait for the missing ones, and an exit ends the session
   );
   assert.equal(await harness.command(s.id, { type: "send", text: "more", by: "U1" }), null);
   assert.deepEqual(await harness.list(scopeId("personal", "U1")), []);
-  const other = await create();
-  await harness.command(other.id, { type: "send", text: "go", by: "U1" });
-  const started = [{ seq: 1, at: 1, kind: "started", harness: "antigravity" }];
-  assert.equal(
-    await harness.sync((await harness.get(other.id))!, { events: started, commandCursor: 0, wait: false }),
-    null,
-  );
-  await until(() => JSON.stringify(calls).includes("harness_mismatch"));
-  assert.match(JSON.stringify(calls), /harness_mismatch/);
 });
 
 test("Antigravity starts only from the person's own 1:1, on a computer it owns, and never gets a model token", async (t) => {

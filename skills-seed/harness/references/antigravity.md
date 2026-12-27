@@ -11,7 +11,7 @@ Install with `bash <skill dir>/scripts/install.sh antigravity`, then run `node ~
 
 ## Session
 
-- `init` flags: `--harness antigravity`, optionally `--model "<name or id>"`, `--thought-level <level>` and `--resume <Antigravity session id>`. Leave `--model` off to keep the account's default; a model the account doesn't offer stops the session rather than falling back.
+- `init` flags, all optional: `--model "<name or id>"`, `--thought-level <level>` and `--resume <Antigravity session id>`. Leave `--model` off to keep the account's default; a model the account doesn't offer stops the session rather than falling back.
 - Plan and quota: `started` carries `plan` and `quota` (`remaining` is a fraction of each weekly or 5-hour window); `node ~/.qm-harness/bin/antigravity.mjs usage` reads it again. A quota error during a turn arrives as an `error` event with Google's message and `resetsAt` when given; tell the person when it resets rather than retrying.
 - Model, thinking level and mode: `started` and `options` events list what the account offers; change them with `set_option` (`model`, `thought_level`, `mode`). Antigravity runs only in `default`, `accept-edits` or `plan`; any other mode, such as `auto`, which runs commands without asking, is refused and reset to `default` at start.
 - `steer` goes into the running turn. Approvals are one-time only; a request offering no one-time approval is cancelled.

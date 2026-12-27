@@ -31,7 +31,6 @@ const {
   allowPositionals: true,
   options: {
     dir: { type: "string" },
-    harness: { type: "string", default: "claude-code" },
     cwd: { type: "string" },
     "sync-url": { type: "string" },
     token: { type: "string" },
@@ -74,11 +73,22 @@ const clip = (text, max = 600) => {
   return s.length > max ? `${s.slice(0, max)}…` : s;
 };
 
-async function init() {
-  const { harness } = flags;
+async function sessionHarness() {
+  const res = await fetch(flags["sync-url"], {
+    method: "POST",
+    headers: { authorization: `Bearer ${flags.token}`, "content-type": "application/json" },
+    body: JSON.stringify({ events: [], commandCursor: 0, wait: false }),
+  });
+  if (!res.ok) throw new Error(`core refused this session (${res.status}): ${await res.text()}`);
+  const { harness } = await res.json();
   if (!Object.hasOwn(HARNESSES, harness))
-    throw new Error(`--harness must be one of ${Object.keys(HARNESSES).join(", ")}`);
+    throw new Error(`core created this session for ${harness}, which this bridge can't run`);
+  return harness;
+}
+
+async function init() {
   if (!flags["sync-url"] || !flags.token) throw new Error("init needs --sync-url and --token");
+  const harness = await sessionHarness();
   const { driverConfig } = await HARNESSES[harness].load();
   const { config: own, files = {} } = driverConfig(flags, paths);
   const config = {

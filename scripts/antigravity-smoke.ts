@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 type Event = Record<string, unknown> & { seq: number; kind: string };
 
@@ -53,7 +54,7 @@ const server = createServer(async (req, res) => {
   const fresh = () => commands.filter((c) => (c.seq as number) > body.commandCursor);
   for (let i = 0; body.wait && i < 40 && !fresh().length; i++) await new Promise((r) => setTimeout(r, 50));
   res.writeHead(200, { "content-type": "application/json" });
-  res.end(JSON.stringify({ ackedSeq: Math.max(0, ...received.keys()), commands: fresh() }));
+  res.end(JSON.stringify({ harness: "antigravity", ackedSeq: Math.max(0, ...received.keys()), commands: fresh() }));
 });
 await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
 const syncUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}/sync`;
@@ -87,7 +88,18 @@ function agyEnvNames(): string[] | null {
 }
 
 const dir = join(mkdtempSync(join(tmpdir(), "antigravity-smoke-bridge-")), "session");
-node("init", "--harness", "antigravity", "--dir", dir, "--cwd", repo, "--sync-url", syncUrl, "--token", "smoke");
+await promisify(execFile)("node", [
+  bridge,
+  "init",
+  "--dir",
+  dir,
+  "--cwd",
+  repo,
+  "--sync-url",
+  syncUrl,
+  "--token",
+  "smoke",
+]);
 node("start", "--dir", dir);
 try {
   const started = await until("start", () => after(0, (e) => e.kind === "started"));

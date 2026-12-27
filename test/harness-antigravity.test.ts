@@ -35,7 +35,7 @@ async function rig(settings: Record<string, unknown> | null = { useG1Credits: fa
     const fresh = () => commands.filter((c) => (c.seq as number) > body.commandCursor);
     for (let i = 0; body.wait && i < 20 && !fresh().length; i++) await new Promise((r) => setTimeout(r, 25));
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ ackedSeq: Math.max(0, ...received.keys()), commands: fresh() }));
+    res.end(JSON.stringify({ harness: "antigravity", ackedSeq: Math.max(0, ...received.keys()), commands: fresh() }));
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const { port } = server.address() as { port: number };
@@ -53,10 +53,7 @@ async function rig(settings: Record<string, unknown> | null = { useG1Credits: fa
   };
   const dir = join(root, "state");
   const init = (...extra: string[]) =>
-    execFileSync("node", [bridge, "init", "--harness", "antigravity", "--dir", dir, "--cwd", root, ...extra], {
-      env,
-      encoding: "utf8",
-    });
+    promisify(execFile)("node", [bridge, "init", "--dir", dir, "--cwd", root, ...extra], { env });
   const sync = `http://127.0.0.1:${port}/sync`;
   const events = () => [...received.values()].sort((a, b) => a.seq - b.seq);
   const find = (kind: string, from = 0) => events().find((e) => e.kind === kind && e.seq > from);
@@ -66,12 +63,12 @@ async function rig(settings: Record<string, unknown> | null = { useG1Credits: fa
     return check();
   };
   const send = (command: Record<string, unknown>) => commands.push({ seq: commands.length + 1, by: "U1", ...command });
-  const run = (...extra: string[]) => {
-    init("--sync-url", sync, "--token", "t", ...extra);
+  const run = async (...extra: string[]) => {
+    await init("--sync-url", sync, "--token", "t", ...extra);
     return promisify(execFile)("node", [bridge, "run", "--dir", dir], { env, timeout: 20_000 });
   };
-  const start = (...extra: string[]) => {
-    init("--sync-url", sync, "--token", "t", ...extra);
+  const start = async (...extra: string[]) => {
+    await init("--sync-url", sync, "--token", "t", ...extra);
     execFileSync("node", [bridge, "start", "--dir", dir], { env });
   };
   const prompts = () => readFileSync(join(agyState, "prompts.log"), "utf8").trim().split("\n");
@@ -80,7 +77,7 @@ async function rig(settings: Record<string, unknown> | null = { useG1Credits: fa
 
 test("Antigravity runs a turn on the person's subscription, with no company or API-key credentials reaching agy", async () => {
   const r = await rig();
-  r.start("--model", "Gemini Carbon");
+  await r.start("--model", "Gemini Carbon");
   r.send({ type: "send", text: "hello" });
   const request = (await r.until(() => r.find("permission_request"))) as Event;
   assert.deepEqual(
@@ -141,7 +138,7 @@ test("Antigravity runs a turn on the person's subscription, with no company or A
 
 test("a crash mid-turn resumes the same session without re-running the prompt, and quota and overage changes stop work", async () => {
   const r = await rig();
-  r.start();
+  await r.start();
   r.send({ type: "set_option", option: "model", value: "Gemini Carbon" });
   await r.until(() => r.find("options"));
   r.send({ type: "set_option", option: "model", value: "Gemini Carbon" });
