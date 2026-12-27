@@ -12,6 +12,7 @@ import {
   watchRun,
   watchSessionState,
 } from "../core-bridge.ts";
+import type { ComposerSubmission } from "../composer.ts";
 import { api } from "../core-fetch.ts";
 import { reportHandledError } from "../browser-errors.ts";
 import { errMessage } from "../../../chassis/src/errors.ts";
@@ -46,6 +47,7 @@ export interface VoiceCallOptions {
   threadRef: string;
   scopeId?: string | null;
   sessionId?: () => string | null;
+  selection?: () => ComposerSubmission | undefined;
   onChange: () => void;
 }
 
@@ -280,11 +282,19 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     submitting += 1;
     changed();
     try {
+      const picked = opts.selection?.();
       const submission = await submitTurn<Submission>(
         threadRef,
         text,
-        { fastMode: true, scopeId, spoken: true },
+        {
+          fastMode: picked?.fastMode ?? true,
+          effortLevel: picked?.thinkingLevel,
+          modelAccount: picked?.modelAccount,
+          scopeId,
+          spoken: true,
+        },
         key,
+        picked?.model,
       ).finally(() => {
         if (isCurrent(current)) submitting -= 1;
       });
@@ -319,6 +329,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
         scopeId,
         remark,
         spoken: true,
+        modelAccount: opts.selection?.()?.modelAccount,
       });
       if (!isCurrent(current)) return;
       if (outcome.ok && outcome.queuedRunId) {

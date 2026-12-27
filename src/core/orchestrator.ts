@@ -925,6 +925,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             const mergedPeople = [...new Set([...heldPeople, ...heldNames])].sort();
             const heldId = inputApprovalId(session.id, {
               ...held,
+              modelAccount: undefined,
               origin: { ...held.origin, id: undefined },
               ...(mergedPeople.length ? { people: mergedPeople } : {}),
             });
@@ -2654,7 +2655,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           (keys ? personalModelId(requested, keys) : requested) === routed;
         const requestedModel = input.model ?? purposeDefault?.modelId;
         let { userProviderKeys, userModelOverride, personalAuth, authLabel } = await initialRuntimeAuth;
-        Object.assign(currentModelRequestContext(), { personalKeys: userProviderKeys });
+        Object.assign(currentModelRequestContext(), { modelAccount, personalKeys: userProviderKeys });
         if (
           humanInput &&
           (usesModelPicker(input) || purposeDefault) &&

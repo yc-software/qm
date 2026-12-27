@@ -2163,9 +2163,9 @@ export function buildApp(
     modelRoutes,
   };
   const personalAuthorization = async () => {
-    const { actorId, personalKeys } = currentModelRequestContext();
+    const { actorId, modelAccount, personalKeys } = currentModelRequestContext();
     return personalKeys && actorId
-      ? (await personalRuntimeAccess({ deps: runtimeDeps }, actorId))?.authorize
+      ? (await personalRuntimeAccess({ deps: runtimeDeps }, actorId, modelAccount))?.authorize
       : undefined;
   };
   const sessionMailbox = createSessionMailbox(artifactMap<SessionMessage>("session_mailbox", ["recipientId", "wake"]));

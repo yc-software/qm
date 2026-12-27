@@ -9,6 +9,7 @@ import {
   type RuntimeDeps,
 } from "../api/runtime-config.ts";
 import { carriesPersonAuthority } from "../api/artifact-share.ts";
+import { currentModelRequestContext } from "../model/request-context.ts";
 import { parseScopeId } from "../types.ts";
 import { supportedEffortLevel } from "../model/pi-models.ts";
 
@@ -31,7 +32,9 @@ export function createRuntimeService(deps: RuntimeDeps, app: Pick<App, "authoriz
     purpose ??= cronFire ? "cron" : undefined;
     const [offered, personal] = await Promise.all([
       runtimeConfigBody({ deps }, claims.scopeId, individualAuth ? authorizeChoice : undefined, purpose, defaults),
-      individualAuth ? personalRuntimeAccess({ deps }, claims.actorId) : undefined,
+      individualAuth
+        ? personalRuntimeAccess({ deps }, claims.actorId, currentModelRequestContext().modelAccount)
+        : undefined,
     ]);
     const snapshot = personal ? withPersonalSources(offered, personal.route) : offered;
     if (request.action === "get")

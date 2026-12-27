@@ -6,7 +6,7 @@ import { api, ApiError, NetworkError, webFetch, withBase } from "./core-fetch.ts
 import { streamedAnswer } from "./timeline.ts";
 import { fetchServerSentEvents } from "@tanstack/ai-client";
 import { postCallText, postResultOk } from "./surface-post.ts";
-import type { RuntimeChange, RuntimeConfig } from "./runtime-config-cache.ts";
+import type { ModelAccount, RuntimeChange, RuntimeConfig } from "./runtime-config-cache.ts";
 import type { ChatBrowseStatus } from "./session-list.ts";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { Attachment } from "@earendil-works/pi-web-ui";
@@ -639,6 +639,7 @@ export interface RunPoll {
   finishedAt?: number | null;
 }
 export interface TurnOptions {
+  modelAccount?: ModelAccount;
   effortLevel?: string;
   fastMode?: boolean;
   scopeId?: string | null;
@@ -1010,6 +1011,7 @@ export interface SteerContext {
   channelName?: string | null;
   remark?: boolean;
   spoken?: boolean;
+  modelAccount?: ModelAccount;
 }
 
 export async function signalLiveRun(
@@ -1029,6 +1031,7 @@ export async function signalLiveRun(
           ...(context.channelName ? { channelName: context.channelName } : {}),
           ...(context.remark ? { remark: true } : {}),
           ...(context.spoken ? { spoken: true } : {}),
+          ...(context.modelAccount ? { modelAccount: context.modelAccount } : {}),
         }
       : {};
   try {
@@ -1291,6 +1294,7 @@ function turnRequestBody(
     threadRef,
     ...(thinkingLevel && model ? { model, thinkingLevel } : {}),
     ...(typeof turnOptions.fastMode === "boolean" ? { fastMode: turnOptions.fastMode } : {}),
+    ...(turnOptions.modelAccount ? { modelAccount: turnOptions.modelAccount } : {}),
     ...(timezone ? { timezone } : {}),
     ...(turnOptions.scopeId ? { scopeId: turnOptions.scopeId } : {}),
     ...(turnOptions.channelName ? { channelName: turnOptions.channelName } : {}),
@@ -1308,13 +1312,14 @@ export function submitTurn<T>(
   text: string,
   options: TurnOptions,
   idempotencyKey: string,
+  model?: string,
 ): Promise<T> {
-  return postTurn<T>(turnRequestBody(threadRef, text, undefined, () => options, { idempotencyKey }));
+  return postTurn<T>(turnRequestBody(threadRef, text, model, () => options, { idempotencyKey }));
 }
 
 export async function fireTurn(threadRef: string, text: string, selection: ComposerSubmission): Promise<void> {
-  const { model, thinkingLevel, fastMode, attachments } = selection;
-  const turn = turnRequestBody(threadRef, text, model, () => ({ effortLevel: thinkingLevel, fastMode }), {
+  const { model, thinkingLevel, fastMode, modelAccount, attachments } = selection;
+  const turn = turnRequestBody(threadRef, text, model, () => ({ effortLevel: thinkingLevel, fastMode, modelAccount }), {
     idempotencyKey: mintSendKey(),
     attachments,
   });

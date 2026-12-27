@@ -168,6 +168,7 @@ export interface ComposerSurface {
   resizeComposer(): void;
   currentModelOption(): ModelOption | undefined;
   followsDefault(): boolean;
+  pickedAccount(): import("./runtime-config-cache.ts").ModelAccount | undefined;
   followScopeDefault(agent: Agent): Promise<void>;
   carryModelPick(fromThreadRef: string | null, toThreadRef: string): void;
   refreshRuntimeSelection(scopeId: string | null, agent?: Agent, refresh?: boolean): Promise<void>;

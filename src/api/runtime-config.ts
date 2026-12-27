@@ -2,7 +2,7 @@ import { errMessage, reportFailureAs, swallow } from "../util/errors.ts";
 import { GENERIC_FAILURE_CLAUSE } from "../../plugins/chassis/src/failure-copy.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { NonRetryableTurnError } from "../core/turn-error.ts";
-import type { TurnRuntimePurpose } from "../resolution/config-store.ts";
+import type { ModelAccount, TurnRuntimePurpose } from "../resolution/config-store.ts";
 import { usesModelPicker } from "../core/turn-options.ts";
 import { resolveRuntimeChoice, storedChoice } from "../agent/runtime-choice.ts";
 import { resolveIndividualAuthRouting, type IndividualAuthRouting } from "../core/individual-auth-routing.ts";
@@ -72,8 +72,8 @@ export async function withAppEditRuntime<T extends { models: string[] }>(
   return body;
 }
 
-export async function personalRuntimeAccess(ctx: { deps: RuntimeDeps }, actorId: string) {
-  const account = await ctx.deps.config?.getModelAccountDurable(actorId);
+export async function personalRuntimeAccess(ctx: { deps: RuntimeDeps }, actorId: string, chosen?: ModelAccount) {
+  const account = chosen ?? (await ctx.deps.config?.getModelAccountDurable(actorId));
   const store = ctx.deps.userModelCredentials;
   if (!store || !account || account === "company") return undefined;
   const [anthropic, openai] = await Promise.all([
@@ -105,8 +105,35 @@ export function withPersonalSources<T extends { modelCatalog: Record<string, obj
   return { ...snapshot, modelCatalog };
 }
 
-export async function userRuntimeConfigBody(ctx: { deps: RuntimeDeps }, scope: ScopeId, actorId: string) {
-  const access = await personalRuntimeAccess(ctx, actorId);
+export async function pickerRuntimeConfigBody(ctx: { deps: RuntimeDeps }, scope: ScopeId, actorId: string) {
+  const [account = "company", required, connections = []] = await Promise.all([
+    ctx.deps.config?.getModelAccountDurable(actorId),
+    ctx.deps.config?.getIndividualModelAuthDurable(),
+    ctx.deps.userModelCredentials?.connections(actorId),
+  ]);
+  const others = [
+    ...(account === "company" || required ? [] : ["company" as const]),
+    ...(["anthropic", "openai"] as const).filter(
+      (name) => account !== "personal" && account !== name && connections.some(({ provider }) => provider === name),
+    ),
+  ];
+  const [body, ...otherAccounts] = await Promise.all([
+    userRuntimeConfigBody(ctx, scope, actorId, account),
+    ...others.map(async (other) => {
+      const { models, modelCatalog } = await userRuntimeConfigBody(ctx, scope, actorId, other);
+      return { account: other, models, modelCatalog };
+    }),
+  ]);
+  return { ...body, account, otherAccounts };
+}
+
+export async function userRuntimeConfigBody(
+  ctx: { deps: RuntimeDeps },
+  scope: ScopeId,
+  actorId: string,
+  account?: ModelAccount,
+) {
+  const access = await personalRuntimeAccess(ctx, actorId, account);
   if (!access) return runtimeConfigBody(ctx, scope);
   const snapshot = withPersonalSources(await runtimeConfigBody(ctx, scope, access.authorize), access.route);
   const route = access.route(snapshot.effective.modelId);
@@ -306,7 +333,7 @@ export async function turnModelRefusal(
   deps: AppDeps,
   req: TurnRequest,
   actorId: string,
-  individualAuth: boolean,
+  personalAccount: ModelAccount | undefined,
   purpose: TurnRuntimePurpose | undefined,
 ): Promise<string | null> {
   const org = orgScope();
@@ -321,9 +348,9 @@ export async function turnModelRefusal(
     if (error) return error;
   }
   if (!usesModelPicker(req)) return null;
-  if (individualAuth) {
+  if (personalAccount) {
     if (!req.model) return null;
-    const available = await userRuntimeConfigBody({ deps }, scope, actorId);
+    const available = await userRuntimeConfigBody({ deps }, scope, actorId, personalAccount);
     if (!available.models.includes(req.model)) return "Your connected AI account cannot serve this model.";
     return validateWebTurnModelOptions(req, available.models);
   }
