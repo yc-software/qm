@@ -34,8 +34,38 @@ import "./onboarding-slack";
 import "./slack-account";
 import "./welcome-about";
 import { firstName } from "./welcome-about-scenes";
+import { brandName } from "./ui";
 
-const HARNESS = "QM, your agent harness.";
+async function fetchPages<T>(
+  url: (cursor: string) => string,
+  signal: AbortSignal,
+  failed: string,
+  stuck: string,
+  onPage?: (items: T[]) => Promise<void>,
+): Promise<T[]> {
+  const items: T[] = [];
+  const seen = new Set<string>();
+  let cursor = "";
+  do {
+    if (seen.has(cursor)) throw new Error(stuck);
+    seen.add(cursor);
+    const response = await fetch(url(cursor), { signal });
+    const result = await response.json();
+    if (!response.ok || !Array.isArray(result.items)) throw new Error(result.message ?? failed);
+    items.push(...result.items);
+    cursor = typeof result.nextCursor === "string" ? result.nextCursor : "";
+    if (cursor) await onPage?.(items);
+  } while (cursor);
+  return items;
+}
+
+function rankServices(items: Array<Omit<ConnectionService, "popularity">>): ConnectionService[] {
+  const services: ConnectionService[] = [];
+  for (const item of items)
+    if (item.id !== "slack" && !services.some((service) => service.id === item.id))
+      services.push({ ...item, popularity: 100000 - services.length });
+  return services;
+}
 
 export class OnboardingWelcome extends LitElement {
   static properties = {
@@ -251,7 +281,7 @@ export class OnboardingWelcome extends LitElement {
     }
   }
   private confirmDisconnect(account: ConnectedAccount, name: string): void {
-    if (window.confirm(`Disconnect ${name}? QM will lose access to it until you connect it again.`))
+    if (window.confirm(`Disconnect ${name}? ${brandName()} will lose access to it until you connect it again.`))
       void this.disconnect(account, name);
   }
   private accountRows(accounts: ConnectedAccount[]): TemplateResult {
@@ -325,21 +355,12 @@ export class OnboardingWelcome extends LitElement {
     const controller = (this.connectionsController = new AbortController());
     this.connectionError = "";
     try {
-      const accounts: ConnectedAccount[] = [];
-      const seen = new Set<string>();
-      let cursor = "";
-      do {
-        if (seen.has(cursor) || seen.size >= 100) throw new Error("Could not finish checking connected apps.");
-        seen.add(cursor);
-        const response = await fetch(`${this.base}api/composio/connections?${new URLSearchParams({ cursor })}`, {
-          signal: controller.signal,
-        });
-        const result = await response.json();
-        if (!response.ok || !Array.isArray(result.items))
-          throw new Error("Could not check connected apps. Please try again.");
-        accounts.push(...result.items);
-        cursor = typeof result.nextCursor === "string" ? result.nextCursor : "";
-      } while (cursor);
+      const accounts = await fetchPages<ConnectedAccount>(
+        (cursor) => `${this.base}api/composio/connections?${new URLSearchParams({ cursor })}`,
+        controller.signal,
+        "Could not check connected apps. Please try again.",
+        "Could not finish checking connected apps.",
+      );
       if (!this.isConnected || controller.signal.aborted) return;
       this.connections = accounts;
       this.connectionsChecked = true;
@@ -394,28 +415,17 @@ export class OnboardingWelcome extends LitElement {
       await this.updateComplete;
       this.drawPicker();
     };
-    const load = async (toolkit: string): Promise<ConnectionService[]> => {
-      const services: ConnectionService[] = [];
-      const cursors = new Set<string>();
-      let cursor = "";
-      do {
-        if (cursors.has(cursor)) throw new Error("Could not finish loading apps. Please try again.");
-        cursors.add(cursor);
-        const query = new URLSearchParams({ cursor, ...(toolkit ? { toolkit } : {}) });
-        const response = await fetch(`${this.base}api/composio/toolkits?${query}`, { signal: controller.signal });
-        const result = await response.json();
-        if (!response.ok)
-          throw new Error(result.message ?? "App connections are unavailable right now. Please try again.");
-        for (const item of result.items as Array<Omit<ConnectionService, "popularity">>) {
-          if (item.id !== "slack" && !services.some((service) => service.id === item.id))
-            services.push({ ...item, popularity: 100000 - services.length });
-        }
-        cursor = typeof result.nextCursor === "string" ? result.nextCursor : "";
-        if (cursors.size > 100) throw new Error("Could not finish loading apps. Please try again.");
-        if (!toolkit && cursor) await show(services);
-      } while (cursor);
-      return services;
-    };
+    const load = async (toolkit: string): Promise<ConnectionService[]> =>
+      rankServices(
+        await fetchPages<Omit<ConnectionService, "popularity">>(
+          (cursor) =>
+            `${this.base}api/composio/toolkits?${new URLSearchParams({ cursor, ...(toolkit ? { toolkit } : {}) })}`,
+          controller.signal,
+          "App connections are unavailable right now. Please try again.",
+          "Could not finish loading apps. Please try again.",
+          toolkit ? undefined : (items) => show(rankServices(items)),
+        ),
+      );
     try {
       const asked = this.widget === "apps" ? this.toolkit : "";
       let services = asked ? await load(asked) : [];
@@ -512,7 +522,7 @@ export class OnboardingWelcome extends LitElement {
     );
     return html`<div class="welcome-hero welcome-beat" style="--welcome-delay:0ms">
         ${greeting ? html`<p>${greeting}</p>` : nothing}
-        <h1>Meet QM, your AI coworker</h1>
+        <h1>Meet ${brandName()}, your AI coworker</h1>
         <p class="welcome-what">
           <button type="button" class="welcome-more-ideas" @click=${() => void this.showAbout(true)}>
             What is this?
@@ -543,7 +553,9 @@ export class OnboardingWelcome extends LitElement {
   private standardIntro(greeting: string) {
     const purpose = `Use it to research customers, build tools, and automate the everyday work of running ${this.me?.companyName?.trim() || "your company"}.`;
     return html`${greeting ? html`<h1 class="welcome-beat" style="--welcome-delay:0ms">${greeting}</h1>` : nothing}
-      <p class="welcome-beat" style="--welcome-delay:400ms">Welcome to ${HARNESS} ${purpose}</p>
+      <p class="welcome-beat" style="--welcome-delay:400ms">
+        Welcome to ${brandName()}, your agent harness. ${purpose}
+      </p>
       <p class="welcome-beat" style="--welcome-delay:700ms">The easiest way to get up and running:</p>`;
   }
   protected render() {

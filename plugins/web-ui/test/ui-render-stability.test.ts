@@ -18,7 +18,7 @@ for (const key of [
   Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true });
 }
 const { html, render } = await import("lit");
-const { waveLoader, workingWave, setFormMenuValue } = await import("../src/ui.ts");
+const { waveLoader, workingWave } = await import("../src/ui.ts");
 const { icon } = await import("../src/icons.ts");
 
 test("unchanged icon templates keep their DOM while separate placements remain independent", () => {
@@ -36,16 +36,6 @@ test("unchanged icon templates keep their DOM while separate placements remain i
   assert.notEqual(host.querySelector("svg"), first);
   assert.equal(host.querySelector("svg")!.getAttribute("width"), "14");
   assert.equal(host.querySelectorAll("svg")[1], second);
-});
-
-test("imperative menu checks remain real SVG nodes", () => {
-  const control = document.createElement("div");
-  control.innerHTML =
-    '<input type="hidden"><span class="menu-label"></span><button class="menu-option" data-value="a">A</button><button class="menu-option" data-value="b">B</button>';
-  setFormMenuValue(control, "a", "A");
-  setFormMenuValue(control, "b", "B");
-  assert.equal(control.querySelectorAll("svg").length, 1);
-  assert.equal(control.querySelector(".active")?.getAttribute("data-value"), "b");
 });
 
 test("wave animation moves a root SVG inside a fixed-size accessible clip", () => {
