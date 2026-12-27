@@ -189,13 +189,7 @@ export function createRecorder(ref: ToolContextRef) {
       const provenance =
         screenAs?.provenance ??
         toolResultProvenance(originalTool, typeof summary.action === "string" ? summary.action : undefined);
-      const screenExempt =
-        isPolicyNotice(summary) ||
-        coreAuthored ||
-        (summary.action === "post" &&
-          summary.ok === true &&
-          result === "[sent]" &&
-          ret.content.every((c) => c.type === "text"));
+      const screenExempt = isPolicyNotice(summary) || coreAuthored;
       const hasContent = result.trim().length > 0 || ret.content.some((c) => c.type !== "text");
       if (ref.screenToolResult && !screenExempt && hasContent) {
         const screen = await ref
