@@ -1,5 +1,15 @@
+import { channelPair, publicRoom, storeChannels } from "./support/directory-fixtures.ts";
+import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import type { AddressInfo } from "node:net";
+import { mintCapabilityToken } from "../src/auth/capability-token.ts";
+import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
+import { createServer } from "../src/api/server.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
+import { testConfig } from "./support/test-config.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
+import { personalScope, type ScopeId } from "../src/types.ts";
 import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createHarnessSessions, type HarnessSession } from "../src/harness/harness-sessions.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
@@ -54,6 +64,7 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
     { seq: 3, at: 3, kind: "question", requestId: "r1", tool: "AskUserQuestion", questions: [] },
   ];
   assert.deepEqual(await harness.sync((await harness.get(s.id))!, { events, commandCursor: 0, wait: false }), {
+    harness: "claude-code",
     ackedSeq: 3,
     commands: [],
   });
@@ -112,6 +123,77 @@ test("events after a gap wait for the missing ones, and an exit ends the session
   );
   assert.equal(await harness.command(s.id, { type: "send", text: "more", by: "U1" }), null);
   assert.deepEqual(await harness.list(scopeId("personal", "U1")), []);
+});
+
+test("Antigravity starts only from the person's own 1:1, on a computer it owns, and never gets a model token", async (t) => {
+  const SECRET = "synthetic-harness-route-signing-key";
+  const built = buildApp(testConfig({ signingSecret: SECRET }));
+  await storeChannels(built.directory, [publicRoom("C1", "room")], [channelPair("C1", "U1")]);
+  const mine = await built.sandboxResources.create("U1", personalScope("U1"), "sprites", "mine");
+  await built.sandboxResources.setDefault("U1", personalScope("U1"), mine.id);
+  const room = await built.sandboxResources.create("U1", "channel:C1", "sprites", "room");
+  await built.sandboxResources.setDefault("U1", "channel:C1", room.id);
+  const server = createServer(built.app, {
+    ...testCore(built),
+    replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+    signingSecret: SECRET,
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  t.after(async () => {
+    await new Promise<void>((r) => server.close(() => r()));
+    built.scheduler.stop();
+    await built.runtime.stop();
+  });
+  const create = async (scope: ScopeId, body: Record<string, unknown>, claims = {}, path = "/v1/harness-sessions") => {
+    const token = await mintCapabilityToken(
+      {
+        actorId: "U1",
+        scopeId: scope,
+        audienceScopeId: scope,
+        internalAudience: true,
+        personAuthority: true,
+        threadRef: "thread-1",
+        exp: Date.now() + 600_000,
+        ...claims,
+      },
+      SECRET,
+    );
+    const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`, {
+      method: "POST",
+      headers: { "x-agent-capability": token, "content-type": "application/json" },
+      body: JSON.stringify(path.endsWith("/commands") ? body : { purpose: "fix the test", ...body }),
+    });
+    const reply = (await res.json()) as { session?: HarnessSession; modelToken?: string; error?: string };
+    return { status: res.status, ...reply };
+  };
+
+  const own = await create(personalScope("U1"), { harness: "antigravity" });
+  assert.equal(own.status, 201);
+  assert.equal(own.session?.harness, "antigravity");
+  assert.equal(own.modelToken, undefined);
+  const commands = `/v1/harness-sessions/${own.session!.id}/commands`;
+  const prompt = { type: "send", text: "go" };
+  assert.equal(
+    (await create(personalScope("U1"), prompt, { personAuthority: false }, commands)).error,
+    "personal_conversation_required",
+  );
+  assert.equal((await create(personalScope("U1"), prompt, {}, commands)).status, 201);
+  assert.equal(
+    (await create(personalScope("U1"), { harness: "antigravity" }, { internalAudience: false })).error,
+    "internal_audience_required",
+  );
+  assert.equal((await create("channel:C1", { harness: "antigravity" })).error, "personal_conversation_required");
+  assert.equal(
+    (await create(personalScope("U1"), { harness: "antigravity" }, { personAuthority: false })).error,
+    "personal_conversation_required",
+  );
+  assert.equal(
+    (await create(personalScope("U1"), { harness: "antigravity", sandboxId: room.id })).error,
+    "personal_computer_required",
+  );
+  const claude = await create("channel:C1", {});
+  assert.equal(claude.status, 201);
+  assert.equal(typeof claude.modelToken, "string");
 });
 
 test("the sweep fires a wake a crash left unfired and drops ended and never-started sessions", async () => {

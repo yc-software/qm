@@ -13,13 +13,16 @@ import {
 import { createServer, connect } from "node:net";
 import { join, resolve } from "node:path";
 import { createInterface, emitKeypressEvents } from "node:readline";
-import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
 const TYPING_HOLD_MS = 15_000;
 const SYNC_BATCH = 200;
 const RESTART_MAX_MS = 60_000;
+const HARNESSES = {
+  "claude-code": { name: "Claude Code", load: () => import("./claude-code.mjs") },
+  antigravity: { name: "Antigravity", load: () => import("./antigravity.mjs") },
+};
 
 const {
   positionals: [verb],
@@ -34,6 +37,8 @@ const {
     "model-token": { type: "string" },
     model: { type: "string" },
     "small-model": { type: "string" },
+    "thought-level": { type: "string" },
+    resume: { type: "string" },
     after: { type: "string", default: "0" },
     json: { type: "boolean", default: false },
   },
@@ -68,29 +73,48 @@ const clip = (text, max = 600) => {
   return s.length > max ? `${s.slice(0, max)}…` : s;
 };
 
-function init() {
-  const { MODEL_GATEWAY_URL } = process.env;
-  if (!flags["sync-url"] || !flags.token || !flags["model-token"] || !flags.model || !flags["small-model"])
-    throw new Error("init needs --sync-url, --token, --model-token, --model and --small-model");
-  if (!MODEL_GATEWAY_URL) throw new Error("init needs MODEL_GATEWAY_URL: Claude Code runs on the company's models");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeJson(paths.config, {
+async function sessionHarness() {
+  const res = await fetch(flags["sync-url"], {
+    method: "POST",
+    headers: { authorization: `Bearer ${flags.token}`, "content-type": "application/json" },
+    body: JSON.stringify({ events: [], commandCursor: 0, wait: false }),
+  });
+  if (!res.ok) throw new Error(`core refused this session (${res.status}): ${await res.text()}`);
+  const { harness } = await res.json();
+  if (!Object.hasOwn(HARNESSES, harness))
+    throw new Error(`core created this session for ${harness}, which this bridge can't run`);
+  return harness;
+}
+
+async function init() {
+  if (!flags["sync-url"] || !flags.token) throw new Error("init needs --sync-url and --token");
+  const harness = await sessionHarness();
+  const { driverConfig } = await HARNESSES[harness].load();
+  const { config: own, files = {} } = driverConfig(flags, paths);
+  const config = {
+    harness,
     syncUrl: flags["sync-url"],
     token: flags.token,
     cwd: resolve(flags.cwd ?? process.cwd()),
-    model: flags.model,
-    smallModel: flags["small-model"],
-    modelBaseUrl: MODEL_GATEWAY_URL,
-  });
-  writeFileSync(paths.modelToken, flags["model-token"], { mode: 0o600 });
-  if (!existsSync(paths.state)) writeJson(paths.state, { ackedSeq: 0, commandCursor: 0 });
+    ...own,
+  };
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeJson(paths.config, config);
+  for (const [path, contents] of Object.entries(files)) writeFileSync(path, contents, { mode: 0o600 });
+  if (!existsSync(paths.state))
+    writeJson(paths.state, { ackedSeq: 0, commandCursor: 0, ...(flags.resume && { nativeSessionId: flags.resume }) });
   console.log(`initialized ${dir}`);
 }
 
+function harnessOf(config) {
+  if (Object.hasOwn(HARNESSES, config.harness)) return config.harness;
+  throw new Error(`unknown harness ${config.harness} in ${paths.config}; run init again`);
+}
+
 async function run() {
-  const { query } = await import("@anthropic-ai/claude-agent-sdk");
   const config = readJson(paths.config, null);
   if (!config) throw new Error(`no config in ${dir}; run init first`);
+  const harness = harnessOf(config);
   const state = readJson(paths.state, { ackedSeq: 0, commandCursor: 0 });
   const saveState = () => writeJson(paths.state, state);
   let nextSeq = (readEvents().at(-1)?.seq ?? 0) + 1;
@@ -107,138 +131,26 @@ async function run() {
     return event;
   }
 
-  const inbox = [];
-  let inboxWaiter;
-  function push(text, from) {
-    inbox.push({
-      type: "user",
-      session_id: state.nativeSessionId ?? "",
-      parent_tool_use_id: null,
-      message: { role: "user", content: text },
-    });
-    emit("input", { from, text });
-    inboxWaiter?.();
-  }
-  async function* input() {
-    for (;;) {
-      while (inbox.length) yield inbox.shift();
-      await new Promise((r) => (inboxWaiter = r));
-      inboxWaiter = undefined;
-    }
-  }
-
-  const pending = new Map();
   let typingAt = 0;
   let held = [];
   let stopped = false;
-  let q;
-  let announced;
   let handedOff = false;
 
-  function canUseTool(toolName, toolInput, { signal, decisionReason, title, blockedPath }) {
-    const requestId = randomUUID();
-    const isQuestion = toolName === "AskUserQuestion";
-    emit(isQuestion ? "question" : "permission_request", {
-      requestId,
-      tool: toolName,
-      ...(isQuestion
-        ? { questions: toolInput.questions }
-        : {
-            input: toolInput,
-            ...(title && { title }),
-            ...(decisionReason && { reason: decisionReason }),
-            ...(blockedPath && { blockedPath }),
-          }),
-    });
-    return new Promise((resolveDecision) => {
-      pending.set(requestId, { toolName, toolInput, resolve: resolveDecision });
-      signal.addEventListener("abort", () => {
-        if (!pending.delete(requestId)) return;
-        emit("request_cancelled", { requestId });
-        resolveDecision({ behavior: "deny", message: "Cancelled." });
-      });
-    });
+  function end(reason, data = {}) {
+    if (stopped) return;
+    stopped = true;
+    emit("exited", { reason, ...data });
   }
-
-  function answer(cmd) {
-    const req = pending.get(cmd.requestId);
-    if (!req) {
-      if (cmd.message) push(cmd.message, "qm");
-      return;
-    }
-    pending.delete(cmd.requestId);
-    if (req.toolName === "AskUserQuestion") {
-      const answers = cmd.answers ?? {};
-      if (!Object.keys(answers).length && cmd.message)
-        for (const q of req.toolInput.questions ?? []) answers[q.question] = cmd.message;
-      req.resolve({ behavior: "allow", updatedInput: { ...req.toolInput, answers } });
-    } else if (cmd.behavior === "allow") {
-      req.resolve({ behavior: "allow", updatedInput: cmd.updatedInput ?? req.toolInput });
-    } else {
-      req.resolve({ behavior: "deny", message: cmd.message || "Denied by the operator." });
-    }
-    emit("answered", { requestId: cmd.requestId, behavior: cmd.behavior ?? "allow" });
+  function deliver(text, from, steer = false) {
+    const message = steer ? `[Steering from ${from}] ${text}` : text;
+    driver.send(message, { steer });
+    emit("input", { from, text: message });
   }
-
-  function start() {
-    const { ANTHROPIC_API_KEY: _key, ANTHROPIC_AUTH_TOKEN: _token, ...inherited } = process.env;
-    const env = {
-      ...inherited,
-      ANTHROPIC_BASE_URL: config.modelBaseUrl,
-      ANTHROPIC_DEFAULT_HAIKU_MODEL: config.smallModel,
-      ANTHROPIC_SMALL_FAST_MODEL: config.smallModel,
-      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-    };
-    q = query({
-      prompt: input(),
-      options: {
-        cwd: config.cwd,
-        model: config.model,
-        settings: { apiKeyHelper: `cat '${paths.modelToken}'` },
-        ...(state.nativeSessionId && { resume: state.nativeSessionId }),
-        settingSources: ["user", "project", "local"],
-        canUseTool,
-        env,
-        stderr: (line) => process.stderr.write(line),
-      },
-    });
-    void consume(q);
-  }
-
-  async function consume(current) {
-    let progressAt = 0;
-    try {
-      for await (const m of current) {
-        if (m.type === "system" && m.subtype === "init" && m.session_id !== announced) {
-          announced = m.session_id;
-          const resumed = state.nativeSessionId === m.session_id;
-          state.nativeSessionId = m.session_id;
-          saveState();
-          emit("started", { harness: "claude-code", sessionId: m.session_id, model: m.model, cwd: m.cwd, resumed });
-        } else if (m.type === "assistant") {
-          for (const block of m.message.content ?? []) {
-            if (block.type === "text" && block.text.trim()) emit("progress", { text: block.text });
-            if (block.type === "tool_use") emit("progress", { tool: block.name, input: block.input });
-          }
-          progressAt = Date.now();
-        } else if (m.type === "result") {
-          emit("turn_done", {
-            subtype: m.subtype,
-            result: m.result ?? "",
-            turns: m.num_turns,
-            costUsd: m.total_cost_usd,
-            durationMs: m.duration_ms,
-            sinceProgressMs: Date.now() - progressAt,
-          });
-        }
-      }
-      if (!stopped && !handedOff) emit("error", { message: "Claude Code ended the session unexpectedly." });
-    } catch (error) {
-      if (!stopped && !handedOff) emit("error", { message: String(error?.stack ?? error) });
-    }
-  }
+  const { createDriver } = await HARNESSES[harness].load();
+  const driver = createDriver({ config, state, saveState, emit, end, deliver, paths });
 
   async function apply(cmd, from = "qm") {
+    const by = cmd.by ?? from;
     if (cmd.type === "send" || cmd.type === "steer") {
       if (from === "qm" && (Date.now() - typingAt < TYPING_HOLD_MS || handedOff)) {
         held.push(cmd);
@@ -248,22 +160,18 @@ async function run() {
         });
         return;
       }
-      push(cmd.type === "steer" ? `[Steering from ${cmd.by ?? from}] ${cmd.text}` : cmd.text, cmd.by ?? from);
+      deliver(cmd.text, by, cmd.type === "steer");
     } else if (cmd.type === "interrupt") {
-      await q?.interrupt();
-      emit("interrupted", { by: cmd.by ?? from });
-      if (cmd.text) push(cmd.text, cmd.by ?? from);
-    } else if (cmd.type === "answer") answer(cmd);
-    else if (cmd.type === "set_mode") await q?.setPermissionMode(cmd.mode);
+      await driver.interrupt();
+      emit("interrupted", { by });
+      if (cmd.text) deliver(cmd.text, by);
+    } else if (cmd.type === "answer") {
+      if (!driver.answer(cmd) && cmd.message) deliver(cmd.message, "qm");
+    } else if (cmd.type === "set_option") await driver.setOption(cmd.option, cmd.value);
     else if (cmd.type === "stop") {
-      stopped = true;
-      for (const [id, req] of pending) {
-        pending.delete(id);
-        req.resolve({ behavior: "deny", message: "Session stopped." });
-      }
-      emit("exited", { reason: cmd.reason ?? "stopped" });
-      q?.close();
-    }
+      end(cmd.reason ?? "stopped");
+      await driver.stop();
+    } else emit("error", { message: `The bridge doesn't know the ${cmd.type} command.` });
   }
 
   function flushHeld() {
@@ -319,26 +227,24 @@ async function run() {
       watchers.delete(socket);
       emit("human_detached", {});
     });
-    createInterface({ input: socket }).on("line", (line) => {
+    createInterface({ input: socket }).on("line", async (line) => {
       const msg = JSON.parse(line);
       if (msg.typing) typingAt = Date.now();
       if (msg.send) {
         typingAt = Date.now();
-        push(msg.send, "engineer");
+        deliver(msg.send, "engineer");
       }
       if (msg.interrupt) void apply({ type: "interrupt", by: "engineer" }, "engineer");
       if (msg.answer) void apply({ type: "answer", ...msg.answer, by: "engineer" }, "engineer");
       if (msg.handoff) {
         handedOff = true;
-        q?.close();
+        const resumeWith = await driver.handoff();
         emit("handed_off", { sessionId: state.nativeSessionId, cwd: config.cwd });
-        socket.write(
-          `${JSON.stringify({ resumeWith: `cd '${config.cwd}' && claude --resume ${state.nativeSessionId}` })}\n`,
-        );
+        socket.write(`${JSON.stringify({ resumeWith })}\n`);
       }
       if (msg.takeback) {
         handedOff = false;
-        start();
+        await driver.start();
         emit("taken_back", {});
       }
     });
@@ -346,7 +252,7 @@ async function run() {
   rmSync(paths.socket, { force: true });
   server.listen(paths.socket);
   process.on("SIGTERM", () => {
-    q?.close();
+    driver.close();
     server.close();
     process.exit(0);
   });
@@ -354,12 +260,22 @@ async function run() {
   const lastTurn = readEvents().findLast((e) => ["input", "turn_done", "exited"].includes(e.kind));
   if (lastTurn?.kind === "input")
     emit("error", {
-      message:
-        "The bridge restarted while Claude Code was working; that turn was cut short and its pending requests are gone. Send it a message to continue.",
+      message: `The bridge restarted while ${HARNESSES[harness].name} was working; that turn was cut short and its pending requests are gone. Send it a message to continue.`,
     });
-  start();
+  try {
+    await driver.start();
+  } catch (error) {
+    end("start_failed", {
+      message: `${HARNESSES[harness].name} couldn't start: ${error?.message ?? error}`,
+      ...(error?.code !== undefined && { code: error.code }),
+      ...(error?.data !== undefined && { data: error.data }),
+      ...(error?.stack && { stack: error.stack }),
+    });
+    driver.close();
+  }
   await syncLoop();
   server.close();
+  driver.close();
   process.exit(0);
 }
 
@@ -409,11 +325,12 @@ async function supervise() {
 function attach() {
   const socket = connect(paths.socket);
   const config = readJson(paths.config, {});
+  const { name } = HARNESSES[harnessOf(config)];
   console.log(
-    `Attached to the harness in ${config.cwd}. Type to talk to Claude Code; QM holds its messages while you type.`,
+    `Attached to the harness in ${config.cwd}. Type to talk to ${name}; QM holds its messages while you type.`,
   );
   console.log(
-    "Commands: /interrupt, /allow <requestId>, /deny <requestId> [why], /handoff (drive it in the claude CLI), /takeback, /quit",
+    "Commands: /interrupt, /allow <requestId>, /deny <requestId> [why], /handoff (drive it in its own CLI), /takeback, /quit",
   );
   for (const e of readEvents().slice(-15)) console.log(render(e));
   const rl = createInterface({ input: process.stdin, output: process.stdout, prompt: "> " });

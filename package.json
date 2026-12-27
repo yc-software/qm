@@ -37,6 +37,7 @@
     "smoke:pi": "node scripts/pi-smoke.ts",
     "smoke:monitor": "node scripts/monitor-smoke.ts",
     "smoke:git-cli": "node scripts/git-cli-smoke.ts",
+    "smoke:antigravity": "node scripts/antigravity-smoke.ts",
     "smoke:google-oauth": "node scripts/google-oauth-smoke.ts",
     "smoke:service-cred": "node scripts/service-credential-livetest.ts",
     "db:schema": "node scripts/db-schema.ts",
@@ -156,6 +157,7 @@
     "semver": "7.8.6"
   },
   "devDependencies": {
+    "@agentclientprotocol/sdk": "2.15.0",
     "@eslint/js": "^10.0.1",
     "@types/node": "^24.0.0",
     "@types/pg": "^8.23.1",
