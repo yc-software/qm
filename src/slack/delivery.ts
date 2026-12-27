@@ -663,12 +663,10 @@ export async function postWithVerify(
       lastErr = err;
       const code = (err as { code?: string }).code;
       if (code === "slack_webapi_platform_error" || slackRetryAfterMs(err) !== undefined) throw err;
-      let found: { ts: string; channel: string } | undefined;
-      try {
-        found = await findPostedByKey(client, args, idempotencyKey, verifyOldest);
-      } catch {
+      const found = await findPostedByKey(client, args, idempotencyKey, verifyOldest).catch((verifyErr: unknown) => {
+        reportFailure("slack: verify after failed post", verifyErr);
         throw err;
-      }
+      });
       if (found) return found;
     }
   }

@@ -438,9 +438,10 @@ export function createSlackDeliverer(deps: {
               !requester ||
               d.idempotencyKey !== approvalDeliveryKey(d.destination.commandApprovalId, commandApproval))
           )
-            return undefined;
+            return void console.warn(`[slack-plugin] delivery ${d.id} dropped: approval gone or superseded`);
           const recipient = requester ? await slackUserIdFor(client, d.destination.target) : d.destination.target;
-          if (requester && ![d.destination.target, recipient].some((id) => samePerson(requester, id))) return undefined;
+          if (requester && ![d.destination.target, recipient].some((id) => samePerson(requester, id)))
+            return void console.warn(`[slack-plugin] delivery ${d.id} dropped: recipient is not the requester`);
           let card: { text: string; blocks: Array<Record<string, unknown>> } | null = null;
           if (d.destination.deploymentAccess) card = deployAccessMessage(d.destination.deploymentAccess, d.text);
           if (commandApproval) {
