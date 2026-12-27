@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import type { App } from "../src/api/app-types.ts";
 import type { CachedMessage, IngestEvent, ReadMessagesOpts } from "../src/surface-cache/types.ts";
 import { normalizeDiscordDeletionEvent, type DiscordNormalizationDeps } from "../src/surfaces/discord/events.ts";
-import type { GenericChatClient } from "../src/surfaces/generic-chat/client.ts";
+import { createDiscordClient } from "../src/surfaces/discord/client.ts";
 import { createGenericChatInbound } from "../src/surfaces/generic-chat/inbound.ts";
 import type { Destination } from "../src/types.ts";
 import { TEST_TENANT } from "./support/test-tenant-id.ts";
@@ -27,7 +27,7 @@ function harness(rows: CachedMessage[]) {
   const turns: unknown[] = [];
   const inbound = createGenericChatInbound({
     accountTenant: async () => TEST_TENANT,
-    client: { surface: "discord", nativeFiles: true } as unknown as GenericChatClient,
+    client: createDiscordClient(() => undefined),
     stageBlob: async () => ({ blobId: "b" }),
     app: {
       ingestSurfaceEvents: async (events: IngestEvent[]) => (ingested.push(events), { upserted: events.length }),
