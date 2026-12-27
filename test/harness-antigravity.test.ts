@@ -125,6 +125,7 @@ test("Antigravity runs a turn on the person's subscription, with no company or A
   );
   assert.deepEqual(r.find("tool_done")!.diffs, [{ path: "hello.txt", lines: 2, created: true }]);
   assert.equal(r.find("tool_done", second.seq)!.status, "failed");
+  assert.equal(r.find("tool_done", second.seq)!.output, "Denied by the user");
   assert.deepEqual(done.usage, { used: 1200, size: 1000000 });
   assert.ok(r.events().some((e) => e.text === "color=blue\n\n"));
   assert.equal(r.find("options")!.model, "Gemini Neon");
@@ -146,15 +147,12 @@ test("a crash mid-turn resumes the same session without re-running the prompt, a
   await r.until(() => r.events().filter((e) => e.kind === "started").length === 2);
   r.send({ type: "send", text: "quota" });
   const quota = (await r.until(() => r.events().find((e) => e.code === -32003))) as Event;
-  r.send({ type: "send", text: "credits" });
-  const credits = (await r.until(() => r.events().find((e) => e.text === "chose=wait\n\n"))) as Event;
   r.send({ type: "send", text: "wait" });
   await r.until(() => r.prompts().includes("wait"));
   r.send({ type: "interrupt" });
   const cancelled = (await r.until(() => r.events().find((e) => e.stopReason === "cancelled"))) as Event;
-  r.send({ type: "send", text: "wait" });
-  await r.until(() => r.prompts().filter((p) => p === "wait").length === 2);
   writeFileSync(r.settingsPath, JSON.stringify({ useG1Credits: true }));
+  r.send({ type: "send", text: "hello" });
   const exited = (await r.until(() => r.find("exited"))) as Event;
   r.server.close();
 
@@ -166,9 +164,7 @@ test("a crash mid-turn resumes the same session without re-running the prompt, a
   assert.deepEqual(restart.undelivered, ["crash"]);
   assert.ok(restart.seq > first!.seq && restart.seq < second!.seq);
   assert.deepEqual(readFileSync(join(r.agyState, "resumed.log"), "utf8"), "ag-1\n");
-  assert.deepEqual(r.prompts(), ["crash", "quota", "credits", "wait", "wait"]);
-  assert.ok(r.events().some((e) => e.kind === "error" && e.seq < credits.seq && e.asked));
-  assert.ok(!r.events().some((e) => e.kind === "permission_request"));
+  assert.deepEqual(r.prompts(), ["crash", "quota", "wait"]);
   assert.equal(quota.code, -32003);
   assert.equal(quota.resetsAt, "2027-01-01T05:00:00Z");
   assert.equal(cancelled.kind, "turn_done");

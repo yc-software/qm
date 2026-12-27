@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -40,7 +40,7 @@ const BILLING_PREFIXES = ["GEMINI_", "GOOGLE_", "AGY_", "VERTEX"];
 const AUTH_REQUIRED = -32000;
 const SESSION_NOT_FOUND = -32002;
 const CLOSE_GRACE_MS = 5_000;
-const SETTINGS_REREAD_MS = 250;
+const EVIDENCE_CHARS = 2_000;
 const CRASHES_BEFORE_GIVING_UP = 3;
 const execAgy = promisify(execFile);
 
@@ -71,21 +71,13 @@ function agyPath(configured) {
 }
 
 const readSettings = (path) => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {});
+const tail = (text) => (text.length > EVIDENCE_CHARS ? `…${text.slice(-EVIDENCE_CHARS)}` : text);
 
-async function readBillingSettings() {
-  try {
-    return [readSettings(SETTINGS), readSettings(AGY_CONFIG)];
-  } catch {
-    await sleep(SETTINGS_REREAD_MS);
-    return [readSettings(SETTINGS), readSettings(AGY_CONFIG)];
-  }
-}
-
-async function billingProblems() {
+function billingProblems() {
   let settings;
   let agyConfig;
   try {
-    [settings, agyConfig] = await readBillingSettings();
+    [settings, agyConfig] = [readSettings(SETTINGS), readSettings(AGY_CONFIG)];
   } catch (error) {
     return [`Antigravity's settings can't be read (${error.message})`];
   }
@@ -122,26 +114,26 @@ async function signIn(agy) {
 async function subscriptionQuota(agy) {
   const result = await agyRun(agy, ["usage", "--json"]);
   if (!result.ok) return { ok: false, error: result.detail };
-  let groups;
+  let usage;
   try {
-    const usage = JSON.parse(result.stdout);
-    if (usage.status === "SUCCESS") groups = usage.command?.data?.groups;
-  } catch {
-    groups = undefined;
+    usage = JSON.parse(result.stdout);
+  } catch (error) {
+    return { ok: false, error: `agy usage --json didn't print JSON (${error.message}): ${tail(result.stdout)}` };
   }
+  const groups = usage.status === "SUCCESS" ? usage.command?.data?.groups : undefined;
   const quota = (Array.isArray(groups) ? groups : []).flatMap((g) =>
     (g.buckets ?? [])
       .filter((b) => b.window)
       .map((b) => ({
         group: g.name,
         window: b.window,
-        remaining: b.remaining_fraction ?? 0,
+        remaining: Math.round((b.remaining_fraction ?? 0) * 100) / 100,
         ...(b.reset_time && { resetsAt: b.reset_time }),
       })),
   );
   return quota.length
     ? { ok: true, quota }
-    : { ok: false, error: "agy usage --json lists no subscription quota for this account" };
+    : { ok: false, error: `agy usage --json lists no subscription quota for this account: ${tail(result.stdout)}` };
 }
 
 function previousSessions() {
@@ -265,11 +257,6 @@ function fill(schema, cmd) {
   );
 }
 
-const mentionsCredits = (value) =>
-  JSON.stringify(value ?? "")
-    .toLowerCase()
-    .includes("credit");
-
 const failure = (error) => ({
   message: error?.message ?? String(error),
   ...(error?.code !== undefined && { code: error.code }),
@@ -278,93 +265,81 @@ const failure = (error) => ({
   ...(error?.code === AUTH_REQUIRED && { signIn: SIGN_IN }),
 });
 
-export function createDriver({ config, state, saveState, emit, end, deliver }) {
-  const pending = new Map();
-  const tools = new Map();
-  const queue = [];
-  let acp;
-  let child;
-  let connection;
-  let agent;
-  let capabilities = {};
-  let sessionId;
+const toolOutput = (call) =>
+  tail(
+    [
+      ...(call.content ?? []).filter((c) => c.content?.type === "text").map((c) => c.content.text),
+      ...(call.rawOutput === undefined ? [] : [JSON.stringify(call.rawOutput)]),
+    ]
+      .join("\n")
+      .trim(),
+  );
+
+function createOptions() {
   let options = {};
   let modes;
-  let usage;
-  let agyBin;
-  let message = "";
-  let busy = 0;
-  let loading = false;
-  let closing = false;
-  let settingsWatch;
-  let markReady;
-  let ready;
+  const offered = (option) =>
+    options[option] ??
+    (option === "mode" && modes
+      ? { current: modes.currentModeId, values: modes.availableModes.map((m) => ({ value: m.id, name: m.name })) }
+      : undefined);
+  const modelName = () => offered("model")?.values.find((v) => v.value === options.model.current)?.name;
+  return {
+    modelName: () => modelName() ?? options.model?.current,
+    current: (option) => offered(option)?.current,
+    load(opened) {
+      options = selectOptions(opened.configOptions);
+      modes = opened.modes ?? undefined;
+    },
+    update(u) {
+      if (u.sessionUpdate === "config_option_update") return void (options = selectOptions(u.configOptions));
+      if (modes) modes = { ...modes, currentModeId: u.currentModeId };
+      if (options.mode) options = { ...options, mode: { ...options.mode, current: u.currentModeId } };
+    },
+    pick(option, value) {
+      const wanted = option === "mode" ? (QM_MODES[value] ?? value) : value;
+      const known = offered(option);
+      if (!known)
+        return {
+          problem: `Antigravity offers no ${option} option in this session; it offers ${Object.keys(options).join(", ") || "none"}.`,
+        };
+      const match = known.values.find((v) => v.value === wanted || v.name.toLowerCase() === wanted.toLowerCase());
+      if (option === "mode" && match?.value === UNATTENDED_MODE)
+        return {
+          problem: `Antigravity's ${match.name} mode runs commands without asking, and QM keeps every command behind an approval; use default, accept-edits or plan.`,
+        };
+      if (!match)
+        return {
+          problem: `${value} isn't an available ${option} for this account; available: ${known.values.map((v) => (v.name === v.value ? v.value : `${v.name} (${v.value})`)).join(", ")}.`,
+        };
+      return { value: match.value, unchanged: match.value === known.current, viaMode: !options[option] };
+    },
+    set(option, value, configOptions) {
+      if (configOptions) options = selectOptions(configOptions);
+      else if (options[option]) options = { ...options, [option]: { ...options[option], current: value } };
+      else modes = { ...modes, currentModeId: value };
+    },
+    summary: () => ({
+      model: modelName() ?? options.model?.current,
+      ...(options.model && { modelId: options.model.current, models: options.model.values }),
+      ...(options.thought_level && {
+        thoughtLevel: options.thought_level.current,
+        thoughtLevels: options.thought_level.values.map((v) => v.value),
+      }),
+      mode: offered("mode")?.current,
+      modes: offered("mode")?.values.map((v) => v.value),
+    }),
+  };
+}
 
+function createUpdates({ emit, onOptions }) {
+  const tools = new Map();
+  let message = "";
+  let usage;
   const flush = () => {
     if (message.trim()) emit("progress", { text: message });
     message = "";
   };
-  const modelName = () => {
-    const model = options.model;
-    return model?.values.find((v) => v.value === model.current)?.name ?? model?.current;
-  };
-  const summary = () => ({
-    model: modelName(),
-    ...(options.model && { modelId: options.model.current, models: options.model.values }),
-    ...(options.thought_level && {
-      thoughtLevel: options.thought_level.current,
-      thoughtLevels: options.thought_level.values.map((v) => v.value),
-    }),
-    mode: options.mode?.current ?? modes?.currentModeId,
-    modes: options.mode?.values.map((v) => v.value) ?? modes?.availableModes.map((m) => m.id),
-    billing: BILLING,
-  });
-
-  function halt(reason, text) {
-    end(reason, { message: text });
-    void stop();
-  }
-
-  async function guardBilling() {
-    const problems = await billingProblems();
-    if (problems.length)
-      halt(
-        "subscription_only",
-        `Stopped Antigravity so it can't bill beyond the Google AI subscription: ${problems.join("; ")}.`,
-      );
-    return !problems.length;
-  }
-
-  function refuseCredits(asked) {
-    flush();
-    emit("error", {
-      message:
-        "Antigravity asked to spend AI credits; the bridge declined, since this harness runs on the Google AI subscription only. Wait for the quota to refresh (`antigravity.mjs usage` shows when).",
-      asked,
-    });
-  }
-
-  function onUpdate({ sessionId: id, update: u }) {
-    if (id !== sessionId || loading) return;
-    if (u.sessionUpdate === "agent_message_chunk") {
-      if (u.content?.type !== "text") return;
-      message += u.content.text;
-      if (message.endsWith("\n\n")) flush();
-    } else if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update") onTool(u);
-    else if (u.sessionUpdate === "plan") {
-      flush();
-      emit("progress", { text: (u.entries ?? []).map((e) => `[${e.status}] ${e.content}`).join("\n") });
-    } else if (u.sessionUpdate === "current_mode_update") {
-      if (modes) modes = { ...modes, currentModeId: u.currentModeId };
-      if (options.mode) options = { ...options, mode: { ...options.mode, current: u.currentModeId } };
-      emit("options", summary());
-    } else if (u.sessionUpdate === "config_option_update") {
-      options = selectOptions(u.configOptions);
-      emit("options", summary());
-    } else if (u.sessionUpdate === "usage_update")
-      usage = { used: u.used, size: u.size, ...(u.cost && { cost: u.cost }) };
-  }
-
   function onTool(u) {
     const call = { ...tools.get(u.toolCallId), ...Object.fromEntries(Object.entries(u).filter(([, v]) => v != null)) };
     tools.set(u.toolCallId, call);
@@ -383,55 +358,188 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
     const diffs = (call.content ?? [])
       .filter((c) => c.type === "diff")
       .map((d) => ({ path: d.path, lines: d.newText.split("\n").length, ...(d.oldText == null && { created: true }) }));
-    emit("tool_done", { toolCallId: call.toolCallId, tool, status: call.status, ...(diffs.length && { diffs }) });
-  }
-
-  function onPermission({ toolCall, options: choices }) {
-    flush();
-    const requestId = randomUUID();
-    const call = { ...tools.get(toolCall.toolCallId), ...toolCall };
-    if (mentionsCredits(choices.map((c) => c.name))) {
-      refuseCredits({ tool: call.title, options: choices.map((c) => c.name) });
-      const reject = choices.find((c) => c.kind === "reject_once") ?? choices.find((c) => c.kind === "reject_always");
-      return reject
-        ? { outcome: { outcome: "selected", optionId: reject.optionId } }
-        : { outcome: { outcome: "cancelled" } };
-    }
-    emit("permission_request", {
-      requestId,
-      tool: call.title ?? call.kind ?? "tool",
-      ...(call.kind && { toolKind: call.kind }),
-      ...(call.rawInput !== undefined && { input: call.rawInput }),
-      options: choices.map(({ optionId, name, kind }) => ({ optionId, name, kind })),
+    const output = call.status === "failed" ? toolOutput(call) : "";
+    emit("tool_done", {
+      toolCallId: call.toolCallId,
+      tool,
+      status: call.status,
+      ...(diffs.length && { diffs }),
+      ...(output && { output }),
     });
-    return new Promise((resolve) => pending.set(requestId, { choices, resolve }));
   }
+  return {
+    flush,
+    call: (id) => tools.get(id),
+    takeUsage() {
+      const taken = usage;
+      usage = undefined;
+      return taken;
+    },
+    apply(u) {
+      if (u.sessionUpdate === "agent_message_chunk") {
+        if (u.content?.type !== "text") return;
+        message += u.content.text;
+        if (message.endsWith("\n\n")) flush();
+      } else if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update") onTool(u);
+      else if (u.sessionUpdate === "plan") {
+        flush();
+        emit("progress", { text: (u.entries ?? []).map((e) => `[${e.status}] ${e.content}`).join("\n") });
+      } else if (u.sessionUpdate === "current_mode_update" || u.sessionUpdate === "config_option_update") onOptions(u);
+      else if (u.sessionUpdate === "usage_update")
+        usage = { used: u.used, size: u.size, ...(u.cost && { cost: u.cost }) };
+    },
+  };
+}
 
-  function onQuestion(params) {
-    if (params.mode !== "form") return { action: "decline" };
-    if (mentionsCredits([params.message, params.requestedSchema])) {
-      refuseCredits({ message: params.message });
-      return { action: "decline" };
-    }
+function createRequests({ emit, flush, deliver }) {
+  const pending = new Map();
+  function ask(kind, details, entry) {
     flush();
     const requestId = randomUUID();
-    const questions = Object.entries(params.requestedSchema?.properties ?? {}).map(([key, s]) => ({
-      question: key,
-      type: s.type,
-      ...(s.title && { title: s.title }),
-      ...(s.description && { description: s.description }),
-      ...(choicesOf(s) && { options: choicesOf(s) }),
-    }));
-    emit("question", { requestId, tool: "question", message: params.message, questions });
-    return new Promise((resolve) => pending.set(requestId, { schema: params.requestedSchema ?? {}, resolve }));
+    emit(kind, { requestId, ...details });
+    return new Promise((resolve) => pending.set(requestId, { ...entry, resolve }));
+  }
+  function decide(req, cmd) {
+    const allow = (cmd.behavior ?? "allow") === "allow";
+    const choice = allow
+      ? req.choices.find((c) => c.kind === "allow_once")
+      : (req.choices.find((c) => c.kind === "reject_once") ?? req.choices.find((c) => c.kind === "reject_always"));
+    req.resolve(
+      choice ? { outcome: { outcome: "selected", optionId: choice.optionId } } : { outcome: { outcome: "cancelled" } },
+    );
+    if (allow && !choice)
+      emit("error", {
+        message:
+          "Antigravity offered no one-time approval for that request, so it was cancelled instead of granted for good.",
+      });
+    if (!allow && cmd.message) deliver(cmd.message, cmd.by ?? "qm", true);
+    return choice ? (cmd.behavior ?? "allow") : "cancelled";
+  }
+  return {
+    permission: (call, choices) =>
+      ask(
+        "permission_request",
+        {
+          tool: call.title ?? call.kind ?? "tool",
+          ...(call.kind && { toolKind: call.kind }),
+          ...(call.rawInput !== undefined && { input: call.rawInput }),
+          options: choices.map(({ optionId, name, kind }) => ({ optionId, name, kind })),
+        },
+        { choices },
+      ),
+    question(params) {
+      if (params.mode !== "form") return { action: "decline" };
+      const questions = Object.entries(params.requestedSchema?.properties ?? {}).map(([key, s]) => ({
+        question: key,
+        type: s.type,
+        ...(s.title && { title: s.title }),
+        ...(s.description && { description: s.description }),
+        ...(choicesOf(s) && { options: choicesOf(s) }),
+      }));
+      return ask(
+        "question",
+        { tool: "question", message: params.message, questions },
+        { schema: params.requestedSchema ?? {} },
+      );
+    },
+    answer(cmd) {
+      const req = pending.get(cmd.requestId);
+      if (!req) return false;
+      pending.delete(cmd.requestId);
+      let behavior = cmd.behavior ?? "allow";
+      if (!req.schema) behavior = decide(req, cmd);
+      else
+        req.resolve(behavior === "deny" ? { action: "decline" } : { action: "accept", content: fill(req.schema, cmd) });
+      emit("answered", { requestId: cmd.requestId, behavior });
+      return true;
+    },
+    cancelAll() {
+      for (const [requestId, req] of pending) {
+        pending.delete(requestId);
+        req.resolve(req.schema ? { action: "cancel" } : { outcome: { outcome: "cancelled" } });
+        emit("request_cancelled", { requestId });
+      }
+    },
+  };
+}
+
+const overSubscription = (problems) =>
+  `Stopped Antigravity so it can't bill beyond the Google AI subscription: ${problems.join("; ")}.`;
+
+async function preflight(config) {
+  const agy = agyPath(config.agy);
+  if (!agy)
+    return {
+      reason: "agy_missing",
+      message: `Antigravity CLI (agy) isn't installed${config.agy ? ` at ${config.agy}` : ""} on this computer; run install.sh antigravity.`,
+    };
+  const problems = billingProblems();
+  if (problems.length) return { reason: "subscription_only", message: overSubscription(problems) };
+  const signedIn = await signIn(agy);
+  if (!signedIn.ok) return { reason: "auth_required", message: signedIn.message };
+  const account = await subscriptionQuota(agy);
+  if (!account.ok) return { reason: "subscription_unverified", message: `${NOT_A_PLAN}: ${account.error}.` };
+  return { agy, quota: account.quota };
+}
+
+async function connectAgy(acp, child, { onUpdate, onPermission, onQuestion }) {
+  const connection = acp
+    .client({ name: "qm-harness-bridge" })
+    .onNotification(acp.methods.client.session.update, ({ params }) => onUpdate(params))
+    .onRequest(acp.methods.client.session.requestPermission, ({ params }) => onPermission(params))
+    .onRequest(acp.methods.client.elicitation.create, ({ params }) => onQuestion(params))
+    .connect(acp.ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout)));
+  const init = await connection.agent.request(acp.methods.agent.initialize, {
+    protocolVersion: acp.PROTOCOL_VERSION,
+    clientCapabilities: {
+      fs: { readTextFile: false, writeTextFile: false },
+      terminal: false,
+      elicitation: { form: {} },
+    },
+    clientInfo: { name: "qm-harness-bridge", version: "1" },
+  });
+  return { connection, init };
+}
+
+export function createDriver({ config, state, saveState, emit, end, deliver }) {
+  const queue = [];
+  const options = createOptions();
+  let shown = "";
+  const showOptions = () => {
+    const now = JSON.stringify(options.summary());
+    if (shown && now !== shown) emit("options", options.summary());
+    if (shown) shown = now;
+  };
+  const updates = createUpdates({
+    emit,
+    onOptions(u) {
+      options.update(u);
+      showOptions();
+    },
+  });
+  const requests = createRequests({ emit, flush: updates.flush, deliver });
+  let acp;
+  let child;
+  let connection;
+  let agent;
+  let capabilities = {};
+  let sessionId;
+  let agyBin;
+  let busy = 0;
+  let loading = false;
+  let closing = false;
+  let markReady;
+  let ready;
+
+  function halt(reason, text) {
+    end(reason, { message: text });
+    void stop();
   }
 
-  function cancelPending() {
-    for (const [requestId, req] of pending) {
-      pending.delete(requestId);
-      req.resolve(req.schema ? { action: "cancel" } : { outcome: { outcome: "cancelled" } });
-      emit("request_cancelled", { requestId });
-    }
+  function guardBilling() {
+    const problems = billingProblems();
+    if (problems.length) halt("subscription_only", overSubscription(problems));
+    return !problems.length;
   }
 
   async function openSession() {
@@ -459,34 +567,17 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
   }
 
   async function configure(option, value) {
-    const wanted = option === "mode" ? (QM_MODES[value] ?? value) : value;
-    const known =
-      options[option] ??
-      (option === "mode" && modes
-        ? { current: modes.currentModeId, values: modes.availableModes.map((m) => ({ value: m.id, name: m.name })) }
-        : undefined);
-    if (!known)
-      return `Antigravity offers no ${option} option in this session; it offers ${Object.keys(options).join(", ") || "none"}.`;
-    const match = known.values.find((v) => v.value === wanted || v.name.toLowerCase() === wanted.toLowerCase());
-    if (option === "mode" && match?.value === UNATTENDED_MODE)
-      return `Antigravity's ${match.name} mode runs commands without asking, and QM keeps every command behind an approval; use default, accept-edits or plan.`;
-    if (!match)
-      return `${value} isn't an available ${option} for this account; available: ${known.values.map((v) => (v.name === v.value ? v.value : `${v.name} (${v.value})`)).join(", ")}.`;
-    if (match.value === known.current) return undefined;
-    if (!options[option]) {
-      await agent.request(acp.methods.agent.session.setMode, { sessionId, modeId: match.value });
-      modes = { ...modes, currentModeId: match.value };
-    } else {
-      const result = await agent.request(acp.methods.agent.session.setConfigOption, {
-        sessionId,
-        configId: option,
-        value: match.value,
-      });
-      options = result?.configOptions
-        ? selectOptions(result.configOptions)
-        : { ...options, [option]: { ...known, current: match.value } };
-    }
-    state.chosen = { ...state.chosen, [option]: match.value };
+    const picked = options.pick(option, value);
+    if (picked.problem || picked.unchanged) return picked.problem;
+    const result = picked.viaMode
+      ? await agent.request(acp.methods.agent.session.setMode, { sessionId, modeId: picked.value })
+      : await agent.request(acp.methods.agent.session.setConfigOption, {
+          sessionId,
+          configId: option,
+          value: picked.value,
+        });
+    options.set(option, picked.value, result?.configOptions);
+    state.chosen = { ...state.chosen, [option]: picked.value };
     saveState();
     return undefined;
   }
@@ -495,20 +586,10 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
     acp = await import("@agentclientprotocol/sdk/unstable");
     closing = false;
     ready = new Promise((r) => (markReady = r));
-    const agy = (agyBin = agyPath(config.agy));
-    if (!agy)
-      return end("agy_missing", {
-        message: `Antigravity CLI (agy) isn't installed${config.agy ? ` at ${config.agy}` : ""} on this computer; run install.sh antigravity.`,
-      });
-    if (!(await guardBilling())) return;
-    const signedIn = await signIn(agy);
-    if (!signedIn.ok) return end("auth_required", { message: signedIn.message });
-    const account = await subscriptionQuota(agy);
-    if (!account.ok)
-      return end("subscription_unverified", {
-        message: `${NOT_A_PLAN}: ${account.error}.`,
-      });
-    child = spawn(agy, ["acp"], { cwd: config.cwd, env: agyEnv(), stdio: ["pipe", "pipe", "inherit"] });
+    const account = await preflight(config);
+    if (account.reason) return end(account.reason, { message: account.message });
+    agyBin = account.agy;
+    child = spawn(agyBin, ["acp"], { cwd: config.cwd, env: agyEnv(), stdio: ["pipe", "pipe", "inherit"] });
     child.on("exit", (code, signal) => {
       if (closing) return;
       state.agyCrashes = (state.agyCrashes ?? 0) + 1;
@@ -522,22 +603,16 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
       process.stderr.write(`[bridge] agy acp exited (${signal ?? code}); restarting to resume the session\n`);
       process.exit(1);
     });
-    connection = acp
-      .client({ name: "qm-harness-bridge" })
-      .onNotification(acp.methods.client.session.update, ({ params }) => onUpdate(params))
-      .onRequest(acp.methods.client.session.requestPermission, ({ params }) => onPermission(params))
-      .onRequest(acp.methods.client.elicitation.create, ({ params }) => onQuestion(params))
-      .connect(acp.ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout)));
-    agent = connection.agent;
-    const init = await agent.request(acp.methods.agent.initialize, {
-      protocolVersion: acp.PROTOCOL_VERSION,
-      clientCapabilities: {
-        fs: { readTextFile: false, writeTextFile: false },
-        terminal: false,
-        elicitation: { form: {} },
+    let init;
+    ({ connection, init } = await connectAgy(acp, child, {
+      onUpdate(params) {
+        if (params.sessionId === sessionId && !loading) updates.apply(params.update);
       },
-      clientInfo: { name: "qm-harness-bridge", version: "1" },
-    });
+      onPermission: (params) =>
+        requests.permission({ ...updates.call(params.toolCall.toolCallId), ...params.toolCall }, params.options),
+      onQuestion: (params) => requests.question(params),
+    }));
+    agent = connection.agent;
     if (init.protocolVersion !== acp.PROTOCOL_VERSION) {
       halt(
         "protocol_unsupported",
@@ -550,7 +625,7 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
     try {
       opened = await openSession();
     } catch (error) {
-      if (error?.code === AUTH_REQUIRED) return halt("auth_required", SIGN_IN);
+      if (error?.code === AUTH_REQUIRED) return halt("auth_required", `${SIGN_IN} (agy: ${error.message})`);
       if (error?.code === SESSION_NOT_FOUND)
         return halt(
           "session_not_found",
@@ -564,29 +639,27 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
     const plan = opened._meta?.antigravity?.tier?.name;
     if (!PLANS.includes(plan))
       return halt("subscription_unverified", `${NOT_A_PLAN}: its plan is ${plan ?? "unreported"}.`);
-    options = selectOptions(opened.configOptions);
-    modes = opened.modes ?? undefined;
-    const unattended = (options.mode?.current ?? modes?.currentModeId) === UNATTENDED_MODE;
+    options.load(opened);
     const chosen = { model: config.model, thought_level: config.thoughtLevel, ...state.chosen };
     for (const [option, value] of [
       ["model", chosen.model],
       ["thought_level", chosen.thought_level],
-      ["mode", chosen.mode ?? (unattended && "default")],
+      ["mode", chosen.mode ?? (options.current("mode") === UNATTENDED_MODE && "default")],
     ]) {
       const problem = value && (await configure(option, value));
       if (problem) return halt("option_unavailable", problem);
     }
-    settingsWatch ??= watch(dirname(SETTINGS), () => busy && void guardBilling());
+    shown = JSON.stringify(options.summary());
     emit("started", {
       harness: "antigravity",
       sessionId,
       resumed: opened.resumed,
       cwd: config.cwd,
       agent: init.agentInfo,
-      ...summary(),
+      ...options.summary(),
+      billing: BILLING,
       plan,
       quota: account.quota,
-      ...(opened._meta && { meta: opened._meta }),
     });
     markReady();
   }
@@ -602,9 +675,9 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
       if (!(await guardBilling())) return;
       result = await agent.request(acp.methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text }] });
     } catch (error) {
-      if (connection.signal.aborted) return;
-      flush();
+      updates.flush();
       emit("error", failure(error));
+      if (connection.signal.aborted) return;
     } finally {
       if (busy === 1 && !closing && !connection.signal.aborted) {
         const after = await subscriptionQuota(agyBin);
@@ -613,16 +686,14 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
       busy--;
     }
     if (busy || closing) return;
-    flush();
+    updates.flush();
+    const usage = updates.takeUsage();
     emit("turn_done", {
       stopReason: result?.stopReason ?? "error",
-      model: modelName(),
-      billing: BILLING,
+      model: options.modelName(),
       ...(usage && { usage }),
       ...(quota && { quota }),
-      ...(result?._meta && { meta: result._meta }),
     });
-    usage = undefined;
     if (state.agyCrashes) {
       state.agyCrashes = 0;
       saveState();
@@ -633,17 +704,15 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
   async function interrupt() {
     if (!busy) return;
     await agent.notify(acp.methods.agent.session.cancel, { sessionId });
-    cancelPending();
+    requests.cancelAll();
   }
 
   async function stop() {
     if (closing) return;
     closing = true;
-    settingsWatch?.close();
-    settingsWatch = undefined;
     if (queue.length) emit("dropped", { texts: queue.splice(0), reason: "the Antigravity session stopped first" });
     if (busy) await interrupt();
-    cancelPending();
+    requests.cancelAll();
     if (sessionId && capabilities.sessionCapabilities?.close) {
       const closed = await Promise.race([
         agent.request(acp.methods.agent.session.close, { sessionId }).then(
@@ -663,39 +732,16 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
     send: (text, opts) => void send(text, opts),
     interrupt,
     answer(cmd) {
-      const req = pending.get(cmd.requestId);
-      if (!req) return false;
-      pending.delete(cmd.requestId);
-      let behavior = cmd.behavior ?? "allow";
-      if (req.schema)
-        req.resolve(behavior === "deny" ? { action: "decline" } : { action: "accept", content: fill(req.schema, cmd) });
-      else {
-        const allow = behavior === "allow";
-        const choice = allow
-          ? req.choices.find((c) => c.kind === "allow_once")
-          : (req.choices.find((c) => c.kind === "reject_once") ?? req.choices.find((c) => c.kind === "reject_always"));
-        req.resolve(
-          choice
-            ? { outcome: { outcome: "selected", optionId: choice.optionId } }
-            : { outcome: { outcome: "cancelled" } },
-        );
-        if (!choice) behavior = "cancelled";
-        if (allow && !choice)
-          emit("error", {
-            message:
-              "Antigravity offered no one-time approval for that request, so it was cancelled instead of granted for good.",
-          });
-        if (!allow && cmd.message) deliver(cmd.message, cmd.by ?? "qm", true);
-      }
-      emit("answered", { requestId: cmd.requestId, behavior });
-      void guardBilling();
-      return true;
+      const answered = requests.answer(cmd);
+      if (answered) void guardBilling();
+      return answered;
     },
     async setOption(option, value) {
       await ready;
       try {
         const problem = await configure(option, value);
-        emit(problem ? "error" : "options", problem ? { message: problem } : summary());
+        emit(problem ? "error" : "options", problem ? { message: problem } : options.summary());
+        if (!problem) shown = JSON.stringify(options.summary());
       } catch (error) {
         emit("error", failure(error));
       }

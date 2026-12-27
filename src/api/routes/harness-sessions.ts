@@ -43,10 +43,10 @@ async function create(ctx: ApiCtx) {
   if (!parsed.success) return sendJson(res, 400, { error: "bad_request", message: parsed.error.message });
   const { sandboxId, harness } = parsed.data;
   const { name, billing, companyModels } = HARNESSES[harness];
-  if (companyModels && !capability.internalAudience)
+  if (!capability.internalAudience)
     return sendJson(res, 403, {
-      error: "model_access_required",
-      message: `${name} runs on the company's models, which this conversation cannot use`,
+      error: "internal_audience_required",
+      message: `${name} sessions start only from all-internal conversations`,
     });
   if (!companyModels && (capability.botActor || capability.scopeId !== personalScope(capability.actorId)))
     return sendJson(res, 403, {

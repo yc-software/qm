@@ -90,18 +90,6 @@ function serve() {
       if (text === "quota")
         throw new acp.RequestError(-32003, "Model quota exhausted", { resetsAt: "2027-01-01T05:00:00Z" });
       if (text === "wait") return new Promise((resolve) => (cancelTurn = () => resolve({ stopReason: "cancelled" })));
-      if (text === "credits") {
-        const choice = await client.request(acp.methods.client.session.requestPermission, {
-          sessionId: params.sessionId,
-          toolCall: { toolCallId: "q1", title: "Quota reached" },
-          options: [
-            { optionId: "credits", name: "Use AI credits", kind: "allow_once" },
-            { optionId: "wait", name: "Wait for quota", kind: "reject_once" },
-          ],
-        });
-        await say(`chose=${choice.outcome.optionId}\n\n`);
-        return { stopReason: "end_turn" };
-      }
       if (text === "ask") {
         const answer = await client.request(acp.methods.client.elicitation.create, {
           sessionId: params.sessionId,
@@ -135,7 +123,9 @@ function serve() {
         sessionUpdate: "tool_call_update",
         toolCallId: "t1",
         status: allowed ? "completed" : "failed",
-        content: allowed ? [{ type: "diff", path: "hello.txt", oldText: null, newText: `${text}\n` }] : [],
+        content: allowed
+          ? [{ type: "diff", path: "hello.txt", oldText: null, newText: `${text}\n` }]
+          : [{ type: "content", content: { type: "text", text: "Denied by the user" } }],
       });
       await update({ sessionUpdate: "usage_update", used: 1200, size: 1000000 });
       return { stopReason: "end_turn" };

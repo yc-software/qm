@@ -97,11 +97,15 @@ async function init() {
   console.log(`initialized ${dir}`);
 }
 
+function harnessOf(config) {
+  if (Object.hasOwn(HARNESSES, config.harness)) return config.harness;
+  throw new Error(`unknown harness ${config.harness} in ${paths.config}; run init again`);
+}
+
 async function run() {
   const config = readJson(paths.config, null);
   if (!config) throw new Error(`no config in ${dir}; run init first`);
-  const harness = config.harness ?? "claude-code";
-  if (!Object.hasOwn(HARNESSES, harness)) throw new Error(`unknown harness ${harness} in ${paths.config}`);
+  const harness = harnessOf(config);
   const state = readJson(paths.state, { ackedSeq: 0, commandCursor: 0 });
   const saveState = () => writeJson(paths.state, state);
   let nextSeq = (readEvents().at(-1)?.seq ?? 0) + 1;
@@ -257,7 +261,12 @@ async function run() {
   try {
     await driver.start();
   } catch (error) {
-    end("start_failed", { message: `${HARNESSES[harness].name} couldn't start: ${error?.message ?? error}` });
+    end("start_failed", {
+      message: `${HARNESSES[harness].name} couldn't start: ${error?.message ?? error}`,
+      ...(error?.code !== undefined && { code: error.code }),
+      ...(error?.data !== undefined && { data: error.data }),
+      ...(error?.stack && { stack: error.stack }),
+    });
     driver.close();
   }
   await syncLoop();
@@ -312,7 +321,7 @@ async function supervise() {
 function attach() {
   const socket = connect(paths.socket);
   const config = readJson(paths.config, {});
-  const { name } = HARNESSES[config.harness ?? "claude-code"];
+  const { name } = HARNESSES[harnessOf(config)];
   console.log(
     `Attached to the harness in ${config.cwd}. Type to talk to ${name}; QM holds its messages while you type.`,
   );

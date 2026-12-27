@@ -170,6 +170,10 @@ test("Antigravity starts only from the person's own 1:1, on a computer it owns, 
   assert.equal(own.status, 201);
   assert.equal(own.session?.harness, "antigravity");
   assert.equal(own.modelToken, undefined);
+  assert.equal(
+    (await create(personalScope("U1"), { harness: "antigravity" }, { internalAudience: false })).error,
+    "internal_audience_required",
+  );
   assert.equal((await create("channel:C1", { harness: "antigravity" })).error, "personal_conversation_required");
   assert.equal(
     (await create(personalScope("U1"), { harness: "antigravity" }, { botActor: true })).error,

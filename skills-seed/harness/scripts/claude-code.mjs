@@ -11,6 +11,28 @@ export function driverConfig(flags, paths) {
   };
 }
 
+function claudeEnv(config) {
+  const { ANTHROPIC_API_KEY: _key, ANTHROPIC_AUTH_TOKEN: _token, ...inherited } = process.env;
+  return {
+    ...inherited,
+    ANTHROPIC_BASE_URL: config.modelBaseUrl,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: config.smallModel,
+    ANTHROPIC_SMALL_FAST_MODEL: config.smallModel,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+  };
+}
+
+function decision(req, cmd) {
+  if (req.toolName === "AskUserQuestion") {
+    const answers = cmd.answers ?? {};
+    if (!Object.keys(answers).length && cmd.message)
+      for (const q of req.toolInput.questions ?? []) answers[q.question] = cmd.message;
+    return { behavior: "allow", updatedInput: { ...req.toolInput, answers } };
+  }
+  if (cmd.behavior === "allow") return { behavior: "allow", updatedInput: cmd.updatedInput ?? req.toolInput };
+  return { behavior: "deny", message: cmd.message || "Denied by the operator." };
+}
+
 export function createDriver({ config, state, saveState, emit, paths }) {
   const inbox = [];
   let inboxWaiter;
@@ -56,14 +78,6 @@ export function createDriver({ config, state, saveState, emit, paths }) {
   async function start() {
     const { query } = await import("@anthropic-ai/claude-agent-sdk");
     handedOff = false;
-    const { ANTHROPIC_API_KEY: _key, ANTHROPIC_AUTH_TOKEN: _token, ...inherited } = process.env;
-    const env = {
-      ...inherited,
-      ANTHROPIC_BASE_URL: config.modelBaseUrl,
-      ANTHROPIC_DEFAULT_HAIKU_MODEL: config.smallModel,
-      ANTHROPIC_SMALL_FAST_MODEL: config.smallModel,
-      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-    };
     q = query({
       prompt: input(),
       options: {
@@ -73,7 +87,7 @@ export function createDriver({ config, state, saveState, emit, paths }) {
         ...(state.nativeSessionId && { resume: state.nativeSessionId }),
         settingSources: ["user", "project", "local"],
         canUseTool,
-        env,
+        env: claudeEnv(config),
         stderr: (line) => process.stderr.write(line),
       },
     });
@@ -131,16 +145,7 @@ export function createDriver({ config, state, saveState, emit, paths }) {
       const req = pending.get(cmd.requestId);
       if (!req) return false;
       pending.delete(cmd.requestId);
-      if (req.toolName === "AskUserQuestion") {
-        const answers = cmd.answers ?? {};
-        if (!Object.keys(answers).length && cmd.message)
-          for (const q of req.toolInput.questions ?? []) answers[q.question] = cmd.message;
-        req.resolve({ behavior: "allow", updatedInput: { ...req.toolInput, answers } });
-      } else if (cmd.behavior === "allow") {
-        req.resolve({ behavior: "allow", updatedInput: cmd.updatedInput ?? req.toolInput });
-      } else {
-        req.resolve({ behavior: "deny", message: cmd.message || "Denied by the operator." });
-      }
+      req.resolve(decision(req, cmd));
       emit("answered", { requestId: cmd.requestId, behavior: cmd.behavior ?? "allow" });
       return true;
     },
