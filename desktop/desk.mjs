@@ -70,7 +70,7 @@ function start() {
   return proc;
 }
 
-function request(cmd, owner, deadline = Date.now() + 45_000) {
+function request(cmd, owner, deadline = Infinity) {
   const expiresAt = Math.min(deadline, Date.now() + 45_000);
   const submitted = generation;
   const run = async () => {
@@ -97,7 +97,6 @@ function request(cmd, owner, deadline = Date.now() + 45_000) {
       );
       pending = {
         id,
-        owner,
         finish: (reply) => {
           clearTimeout(timer);
           pending = undefined;
@@ -112,22 +111,30 @@ function request(cmd, owner, deadline = Date.now() + 45_000) {
   return result;
 }
 
-export function watchMicrophone(onApps, onFailure) {
-  const proc = spawn(binary, ["microphone"], { stdio: ["ignore", "pipe", "pipe"] });
-  let stopped = false;
+function spawnLines(args, stdin, onLine, onEnd) {
+  const proc = spawn(binary, args, { stdio: [stdin, "pipe", "pipe"] });
   let lastStderr = "";
   proc.stderr.on("data", (chunk) => (lastStderr = String(chunk)));
-  proc.on("error", (error) => onFailure(error.message));
-  proc.on("exit", (code, signal) => {
-    if (!stopped) onFailure(lastStderr.trim() || `desk microphone exited with ${code ?? signal}`);
-  });
+  proc.on("error", (error) => onEnd(error.message));
+  proc.on("exit", (code, signal) => onEnd(`desk ${args[0]} exited with ${code ?? signal}`, lastStderr.trim()));
   createInterface({ input: proc.stdout }).on("line", (line) => {
     try {
-      onApps(JSON.parse(line).apps);
+      onLine(JSON.parse(line));
     } catch (error) {
-      onFailure(`Unreadable desk microphone line: ${error.message}`);
+      onLine(undefined, `Unreadable desk ${args[0]} line: ${error.message}`);
     }
   });
+  return proc;
+}
+
+export function watchMicrophone(onApps, onFailure) {
+  let stopped = false;
+  const proc = spawnLines(
+    ["microphone"],
+    "ignore",
+    (reply, unreadable) => (unreadable ? onFailure(unreadable) : onApps(reply.apps)),
+    (problem, stderr) => stopped || onFailure(stderr || problem),
+  );
   return () => {
     stopped = true;
     proc.kill("SIGTERM");
@@ -135,30 +142,23 @@ export function watchMicrophone(onApps, onFailure) {
 }
 
 export function startWhisper(models) {
-  const proc = spawn(binary, ["whisper", ...models], { stdio: ["pipe", "pipe", "pipe"] });
   const waiting = [];
-  let lastStderr = "";
   let failure;
-  const end = (problem) => {
-    failure ??= problem;
-    for (const reply of waiting.splice(0)) reply.reject(new Error(failure));
-  };
-  proc.stderr.on("data", (chunk) => (lastStderr = String(chunk)));
-  proc.stdin.on("error", (error) => console.error("desk whisper input failed", error));
-  proc.on("error", (error) => end(error.message));
-  proc.on("exit", (code, signal) =>
-    end(`desk whisper exited with ${code ?? signal}${lastStderr.trim() ? `: ${lastStderr.trim()}` : ""}`),
+  const proc = spawnLines(
+    ["whisper", ...models],
+    "pipe",
+    (line, unreadable) => {
+      const reply = waiting.shift();
+      if (unreadable) reply?.reject(new Error(unreadable));
+      else if (line?.error) reply?.reject(Object.assign(new Error(line.error), { segmentOnly: true }));
+      else reply?.resolve(line?.text);
+    },
+    (problem, stderr) => {
+      failure ??= stderr ? `${problem}: ${stderr}` : problem;
+      for (const reply of waiting.splice(0)) reply.reject(new Error(failure));
+    },
   );
-  createInterface({ input: proc.stdout }).on("line", (line) => {
-    const reply = waiting.shift();
-    try {
-      const { text, error } = JSON.parse(line);
-      if (error) reply?.reject(Object.assign(new Error(error), { segmentOnly: true }));
-      else reply?.resolve(text);
-    } catch (error) {
-      reply?.reject(new Error(`Unreadable desk whisper line: ${error.message}`));
-    }
-  });
+  proc.stdin.on("error", (error) => console.error("desk whisper input failed", error));
   return {
     transcribe(pcm, prompt) {
       if (failure) return Promise.reject(new Error(failure));
