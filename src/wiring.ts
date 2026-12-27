@@ -92,6 +92,7 @@ import { createAwsRoleBroker, type AwsRoleBroker } from "./auth/aws-role-broker.
 import type { SessionShare, SessionShareStore } from "./sessions/session-share.ts";
 import { createModelOverlayStore } from "./model/model-overlay-store.ts";
 import { mkdirSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import type { StagedEnvelope } from "./slack/envelope-staging.ts";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
@@ -2871,6 +2872,9 @@ export function buildApp(
     trigger: triggerDeps,
     deliveries,
     commandBus: createPostgresNotifyBus<{ id: string }>(databaseUrl, "qm_harness_command", "harness commands"),
+    eventBus: createPostgresNotifyBus<{ id: string }>(databaseUrl, "qm_harness_event", "harness events"),
+    busy: async (threadRef) => (await runs.inFlightForThread(threadRef)).length > 0,
+    bridgeSource: () => readFile(join(config.skillsSeedDir, "harness/scripts/bridge.mjs"), "utf8"),
   });
   orchestratorDeps.harness = harness;
   const harnessWakeSweeper = createSweeper(
@@ -2878,7 +2882,7 @@ export function buildApp(
       advisoryLock.tryWithLock("harness-wake-redrive", () =>
         claimThenBind(harnessStore.claimTenants, () => harness.sweep()),
       ),
-    60_000,
+    15_000,
     { label: "harness-wakes" },
   );
   const continueApproval = createApprovalContinuation({ ...triggerDeps, approvals });

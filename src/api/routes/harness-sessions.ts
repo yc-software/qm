@@ -1,7 +1,11 @@
 import { z } from "zod";
 import { HARNESS_BRIDGE_AUD, mintCapabilityToken, SANDBOX_MODEL_AUD } from "../../auth/capability-token.ts";
 import { samePerson } from "../../directory/person.ts";
-import { HARNESS_COMMAND_TYPES } from "../../harness/harness-sessions.ts";
+import {
+  HARNESS_COMMAND_TYPES,
+  HARNESS_PERMISSION_MODES,
+  HARNESS_WAIT_MAX_SECONDS,
+} from "../../harness/harness-sessions.ts";
 import { SandboxAccessError } from "../../sandbox/sandbox-resources.ts";
 import { sendJson } from "../http.ts";
 import { audit } from "./shared.ts";
@@ -9,10 +13,18 @@ import type { ApiCtx, Route } from "./route.ts";
 
 const SYNC_PATH = "/v1/harness-sessions/sync";
 
+const launchFields = {
+  cwd: z.string().min(1),
+  model: z.string().min(1),
+  smallModel: z.string().min(1),
+  permissionMode: z.enum(HARNESS_PERMISSION_MODES).default("bypassPermissions"),
+};
+
 const createBody = z.strictObject({
   purpose: z.string().trim().min(1),
   harness: z.literal("claude-code").default("claude-code"),
   sandboxId: z.string().min(1).optional(),
+  ...launchFields,
 });
 
 const commandBody = z.strictObject({
@@ -22,8 +34,15 @@ const commandBody = z.strictObject({
   behavior: z.enum(["allow", "deny"]).optional(),
   message: z.string().optional(),
   answers: z.record(z.string(), z.string()).optional(),
-  mode: z.enum(["default", "acceptEdits", "plan"]).optional(),
+  mode: z.enum(HARNESS_PERMISSION_MODES).optional(),
   reason: z.string().optional(),
+});
+
+const launchQuery = z.strictObject(launchFields);
+
+const waitBody = z.strictObject({
+  after: z.number().int().min(0).optional(),
+  timeoutSeconds: z.number().int().min(0).max(HARNESS_WAIT_MAX_SECONDS).default(HARNESS_WAIT_MAX_SECONDS),
 });
 
 const event = z.looseObject({ seq: z.number().int().positive(), at: z.number(), kind: z.string().min(1) });
@@ -43,7 +62,7 @@ async function create(ctx: ApiCtx) {
     });
   const parsed = createBody.safeParse(ctx.body);
   if (!parsed.success) return sendJson(res, 400, { error: "bad_request", message: parsed.error.message });
-  const { sandboxId } = parsed.data;
+  const { sandboxId, cwd, model, smallModel, permissionMode, ...fields } = parsed.data;
   const computer = await (
     sandboxId
       ? deps.sandboxResources.access(capability.actorId, sandboxId)
@@ -64,17 +83,43 @@ async function create(ctx: ApiCtx) {
     ...(capability.botActor ? { botActor: true } : {}),
     ...(capability.destination ? { destination: capability.destination } : {}),
     threadRef: capability.threadRef,
-    ...parsed.data,
+    ...fields,
     sandboxId: computer.id,
   });
+  audit(ctx, {
+    principalId: capability.actorId,
+    action: "harness.create",
+    resource: session.id,
+    scopeLabel: capability.scopeId,
+  });
+  const query = new URLSearchParams({ cwd, model, smallModel, permissionMode });
+  const launchPath = `/v1/harness-sessions/${session.id}/launch?${query}`;
+  return sendJson(res, 201, {
+    session,
+    launch: `curl -fsS -H "x-agent-capability: $AGENT_API_TOKEN" "$AGENT_API_URL${launchPath}" | bash`,
+  });
+}
+
+async function launch(ctx: ApiCtx) {
+  const session = await owned(ctx);
+  if (!session) return;
+  const { capability, deps, res } = ctx;
+  const parsed = launchQuery.safeParse(Object.fromEntries(ctx.url.searchParams));
+  if (!parsed.success) return sendJson(res, 400, { error: "bad_request", message: parsed.error.message });
+  if (!session.enabled) return sendJson(res, 409, { error: "session_ended" });
+  if (!capability!.internalAudience || !samePerson(session.owner, capability!.actorId))
+    return sendJson(res, 403, {
+      error: "forbidden",
+      message: "only the conversation that created this session can launch it",
+    });
   const sessionToken = (aud: string) =>
     mintCapabilityToken(
       {
-        actorId: capability.actorId,
-        scopeId: capability.scopeId,
-        ...(capability.botActor ? { botActor: true } : {}),
-        ...(capability.internalAudience ? { internalAudience: true } : {}),
-        ...(capability.personAuthority ? { personAuthority: true } : {}),
+        actorId: capability!.actorId,
+        scopeId: capability!.scopeId,
+        ...(capability!.botActor ? { botActor: true } : {}),
+        ...(capability!.internalAudience ? { internalAudience: true } : {}),
+        ...(capability!.personAuthority ? { personAuthority: true } : {}),
         aud,
         harness: session.id,
         exp: 0,
@@ -82,15 +127,19 @@ async function create(ctx: ApiCtx) {
       ctx.capabilityKeys![0]!,
       deps.capabilityTokenCompression,
     );
-  const token = await sessionToken(HARNESS_BRIDGE_AUD);
-  const modelToken = await sessionToken(SANDBOX_MODEL_AUD);
-  audit(ctx, {
-    principalId: capability.actorId,
-    action: "harness.create",
-    resource: session.id,
-    scopeLabel: capability.scopeId,
+  const script = await deps.harness.launchScript(session, {
+    ...parsed.data,
+    token: await sessionToken(HARNESS_BRIDGE_AUD),
+    modelToken: await sessionToken(SANDBOX_MODEL_AUD),
   });
-  return sendJson(res, 201, { session, token, modelToken, syncPath: SYNC_PATH });
+  audit(ctx, {
+    principalId: capability!.actorId,
+    action: "harness.launch",
+    resource: session.id,
+    scopeLabel: capability!.scopeId,
+  });
+  res.writeHead(200, { "content-type": "text/x-shellscript; charset=utf-8", "cache-control": "no-store" });
+  res.end(script);
 }
 
 async function owned(ctx: ApiCtx) {
@@ -122,6 +171,15 @@ async function command(ctx: ApiCtx) {
   return sendJson(ctx.res, 201, { command: added });
 }
 
+async function wait(ctx: ApiCtx) {
+  const session = await owned(ctx);
+  if (!session) return;
+  const parsed = waitBody.safeParse(ctx.body ?? {});
+  if (!parsed.success) return sendJson(ctx.res, 400, { error: "bad_request", message: parsed.error.message });
+  const result = await ctx.deps.harness.wait(session.id, parsed.data.after, parsed.data.timeoutSeconds * 1000);
+  return result ? sendJson(ctx.res, 200, result) : sendJson(ctx.res, 410, { error: "gone" });
+}
+
 async function sync(ctx: ApiCtx) {
   const { capability, deps, res } = ctx;
   const id = capability?.harness;
@@ -141,4 +199,6 @@ export const harnessSessionRoutes: ReadonlyArray<Route<ApiCtx>> = [
   { method: "GET", path: "/v1/harness-sessions", auth: "either", handle: list },
   { method: "GET", path: "/v1/harness-sessions/:id", auth: "either", handle: read },
   { method: "POST", path: "/v1/harness-sessions/:id/commands", auth: "either", handle: command },
+  { method: "GET", path: "/v1/harness-sessions/:id/launch", auth: "either", handle: launch },
+  { method: "POST", path: "/v1/harness-sessions/:id/wait", auth: "either", handle: wait },
 ];
