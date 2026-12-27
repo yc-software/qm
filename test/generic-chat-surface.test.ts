@@ -498,7 +498,12 @@ for (const [allowGuestActions, scoped] of [
       await runNowSettled(built.scheduler, result.cron.id);
       await settle(async () => genericChat.shown().some((m) => m.body === text && m.thread_id === "1402"));
       assert.equal((await tools.cronCreate({ schedule, text, recipient: "eve" })).ok, false);
-      assert.equal((await tools.cronCreate({ schedule, action: "review" })).ok, false);
+      const task = await tools.cronCreate({ schedule, action: "review the launch" });
+      assert.ok(task.ok, JSON.stringify(task));
+      await runNowSettled(built.scheduler, task.cron.id);
+      await settle(async () =>
+        genericChat.shown().some((m) => m.body.includes("review the launch") && m.thread_id === "1402"),
+      );
       assert.throws(() => tools.setAppPublic("review", true), /guests/);
       await assert.rejects(tools.publish({ name: "review", rollbackTo: 1 }), /new apps/);
     } finally {

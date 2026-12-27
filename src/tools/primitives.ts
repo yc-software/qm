@@ -610,7 +610,7 @@ export interface ToolContextDeps {
   control?: ControlService;
   controlClaims?: CapabilityClaims;
   inInternalRoom?: () => Promise<boolean>;
-  allowGuestActions?: boolean;
+  allowGuestActions?: () => Promise<boolean>;
   webhookPublicUrl?: string;
   surface?: SurfaceToolDeps;
   attach?: AttachFiles;
@@ -1180,7 +1180,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     },
 
     async publish(input: PublishInput): Promise<PublishResult> {
-      if (deps.allowGuestActions) {
+      if (await deps.allowGuestActions?.()) {
         if (!input.entrypoint || input.expected || input.renameFrom !== undefined || input.rollbackTo !== undefined)
           throw new Error("Only new apps can be published in a guest chat.");
       } else await assertInternalRoom("publishing apps");
@@ -1544,8 +1544,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     },
 
     cronCreate: (req) =>
-      controlOp((c, cl) =>
-        c.createCron(deps.tenant, req, deps.allowGuestActions ? { ...cl, allowGuestActions: true } : cl),
+      controlOp(async (c, cl) =>
+        c.createCron(deps.tenant, req, (await deps.allowGuestActions?.()) ? { ...cl, allowGuestActions: true } : cl),
       ),
     cronList: () => controlOp((c, cl) => c.listCrons(cl, deps.tenant)),
     cronGet: (id) => controlOp((c, cl) => c.getCron(id, cl)),

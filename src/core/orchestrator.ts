@@ -1254,7 +1254,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           "\n\nThis conversation has an external Slack audience. Answer and run code here using only the explicitly provided shared service credentials. Personal memory, files, keychains, connected apps, organization data and administrative tools are unavailable. When personal access is needed, say briefly that you are continuing privately, and include [[continue-private: task]] in your final answer. The continuation goes only to the authenticated requester; never put private results in this channel.";
       if (allowGuestActions)
         systemPrompt +=
-          "\nYou can publish new private apps here and schedule messages to this thread with cron create using the text field.";
+          "\nYou can publish new private apps here and schedule tasks or reminders in this chat with cron create.";
       const turnContextBlocks: SystemContextBlocks = {};
       if (typeof personaTurn === "string") turnContextBlocks["Personas"] = `## Personas\n${personaTurn}`;
       const turnEvents: string[] = [];
@@ -1674,23 +1674,20 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       let toolCalls = 0;
       const commandPolicy = resolution.commandPolicy;
       const layerCommandRules = [...deps.deploymentLayer.commandRules];
-      const turnSandboxResources = external
-        ? deps.sandboxResources?.forTurn({
+      const isCurrentExternalRun = async () =>
+        !!(await currentExternalSlackRun(
+          {
             actorId: actor.id,
             scopeId,
-            isCurrent: async () =>
-              !!(await currentExternalSlackRun(
-                {
-                  actorId: actor.id,
-                  scopeId,
-                  runId: input.runId,
-                  runLeaseToken: input.runLeaseToken,
-                  runAttempt: input.attempt,
-                  threadRef: conversation.threadRef,
-                },
-                deps,
-              )),
-          })
+            runId: input.runId,
+            runLeaseToken: input.runLeaseToken,
+            runAttempt: input.attempt,
+            threadRef: conversation.threadRef,
+          },
+          deps,
+        ));
+      const turnSandboxResources = external
+        ? deps.sandboxResources?.forTurn({ actorId: actor.id, scopeId, isCurrent: isCurrentExternalRun })
         : deps.sandboxResources;
       const providerProfiles = turnSandboxResources?.profiles() ?? [];
       turnContextBlocks["Sandboxes"] = turnSandboxResources
@@ -2182,7 +2179,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
           config: deps.config,
           ...(inInternalRoom ? { inInternalRoom } : {}),
-          allowGuestActions,
+          ...(allowGuestActions ? { allowGuestActions: isCurrentExternalRun } : {}),
           ...(deps.control && controlClaims ? { control: deps.control, controlClaims } : {}),
           ...(deps.apiBaseUrl && connectorEnv.AGENT_API_TOKEN
             ? {

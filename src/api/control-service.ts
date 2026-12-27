@@ -526,29 +526,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const tenantId = explicitTenantId(tenant);
       if (capability.tenant !== undefined && capability.tenant !== tenantId)
         return { ok: false, code: "forbidden", message: "cron capability tenant mismatch" };
-      if (capability.allowGuestActions) {
-        if (
-          !capability.externalSlack ||
-          !capability.actAsActor ||
-          !capability.destination ||
-          capability.destination.audienceScopeId !== capability.scopeId ||
-          req.text === undefined ||
-          req.action !== undefined ||
-          req.script ||
-          req.watchKey !== undefined ||
-          req.recipient !== undefined ||
-          req.channel !== undefined ||
-          req.participants !== undefined ||
-          req.scope !== undefined ||
-          req.persona ||
-          (req.destinationKey !== undefined && req.destinationKey !== capability.defaultDestinationKey)
-        )
-          return {
-            ok: false,
-            code: "forbidden",
-            message: "Guest chats can schedule only exact text to this conversation.",
-          };
-      } else if (!(await inInternalRoom(capability)))
+      if (!capability.allowGuestActions && !(await inInternalRoom(capability)))
         return { ok: false, code: "forbidden", message: "creating a cron requires an all-internal conversation" };
       if (req.action === undefined && req.text === undefined) {
         return { ok: false, code: "bad_request", message: "task (what to do) or text (exact text to send) required" };
@@ -585,10 +563,13 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       let resolvedChannel: { channelId: string; name: string } | undefined;
       let resolvedGroup: { groupId: string } | undefined;
 
+      const reachTarget = req.recipient !== undefined || req.channel !== undefined || hasParticipants;
+      if (capability.allowGuestActions && (wantsPersonal || reachTarget || req.persona))
+        return { ok: false, code: "forbidden", message: "Schedule in this guest conversation." };
       if (wantsPersonal) {
         destination = principalDestination(capability.actorId, capability.actorId);
         ownerScopeId = destination.audienceScopeId ?? ownerScopeId;
-      } else if (req.recipient !== undefined || req.channel !== undefined || hasParticipants) {
+      } else if (reachTarget) {
         const r = await app.resolveReachTarget(
           {
             ...(req.recipient !== undefined ? { recipient: req.recipient } : {}),

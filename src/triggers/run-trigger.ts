@@ -30,7 +30,7 @@ import {
 import { isWebThread, type SessionStore } from "../sessions/session-store.ts";
 import { chatContainer, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
-import { guestRef, inGuestNamespace, withoutGuestNamespace } from "../resolution/guest-audience.ts";
+import { inGuestNamespace, withoutGuestNamespace } from "../resolution/guest-audience.ts";
 import { tenantSettings } from "../tenants/settings.ts";
 import { WAKE_TRIGGERS } from "./provenance.ts";
 
@@ -420,7 +420,22 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       deps.currentScopeMembers !== undefined,
     );
   }
+  let surfaceOrigin: TurnRequest["surfaceOrigin"];
   const guestGroup = ownerKind === "group" && inGuestNamespace(ownerRef);
+  if (guestGroup) {
+    if (spec.surface !== "cron" || runsAsScope || !tenantSettings().allowGuestActions)
+      return { authzFailed: true, ran: false, note: "Guest scheduling is disabled." };
+    const ref = withoutGuestNamespace(ownerRef);
+    const chat = parseGenericChatRef(ref.split(":")[0]!, ref);
+    if (!chat) return { authzFailed: true, ran: false, note: "Invalid guest chat." };
+    surfaceOrigin = {
+      author: { surface: chat.surface, account: chat.account },
+      workspace: chat.account,
+      audience: "external",
+      guests: true,
+      access: { companyDomains: [], companyTeamIds: [], serviceCredentials: [] },
+    };
+  }
   const destinationIsHome = destinationIsHomeScope(
     ownerKind,
     guestGroup ? withoutGuestNamespace(ownerRef) : ownerRef,
@@ -430,15 +445,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
   let deliverable = true;
   if (spec.destination) {
     if (guestGroup) {
-      deliverable =
-        spec.surface === "cron" &&
-        spec.message !== undefined &&
-        !runsAsScope &&
-        tenantSettings().allowGuestActions === true &&
-        homeAccess.ok &&
-        spec.destination.audienceScopeId === spec.ownerScopeId &&
-        destinationIsHome &&
-        (await deps.sessions?.getByThread?.(guestRef(spec.destination.target)))?.scopeId === spec.ownerScopeId;
+      deliverable = homeAccess.ok && destinationIsHome;
     } else if (roomAccess) {
       deliverable =
         homeAccess.ok &&
@@ -506,6 +513,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
     }
     const res = await deps.run({
       surface: spec.surface,
+      ...(surfaceOrigin ? { surfaceOrigin } : {}),
       actor: { externalId: actorId },
       conversation,
       text: typeof spec.input === "string" ? spec.input : spec.input(roster),
