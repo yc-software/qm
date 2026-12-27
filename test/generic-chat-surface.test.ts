@@ -509,6 +509,7 @@ for (const [allowGuestActions, scoped] of [
         genericChat.shown().some((m) => String(m.body).includes("review the launch") && m.thread_id === "1402"),
       );
       const [fire] = (await built.crons.listFires(task.cron.id)).runs;
+      assert.ok(fire!.threadRef.startsWith(`cron:${task.cron.id}:fire:`));
       const [run] = await built.runs.list({ threadRef: fire!.threadRef });
       const origin = run?.request.surfaceOrigin;
       assert.ok(origin?.audience === "external" && origin.guests);
@@ -516,12 +517,15 @@ for (const [allowGuestActions, scoped] of [
       const update = event({ protocol: 2, eventId: "ev-left", messageId: "1403", bot: true });
       update.chat.members = ask.chat.members.filter((member) => member.id !== "5");
       assert.equal((await built.crons.get(task.cron.id))?.enabled, true);
-      const observedAt = Math.floor(Date.now() / 1000);
+      const observedAt = Math.floor(Date.now() / 1000) + 1;
+      const replay = { ...update, event_id: "ev-replay", chat: ask.chat };
+      if (scoped) await deliver(replay, observedAt);
       await deliver(
         { ...update, type: "reaction.added", reaction: { name: "eyes", user: update.chat.members[0] } },
         observedAt,
       );
-      await deliver({ ...update, event_id: "ev-old", chat: ask.chat }, observedAt - 1);
+      if (!scoped) await deliver(replay, observedAt);
+      await deliver({ ...replay, event_id: "ev-old" }, observedAt - 1);
       await runNowSettled(built.scheduler, task.cron.id);
       assert.equal((await built.crons.listFires(task.cron.id, { limit: 1 })).runs[0]?.status, "refused");
       assert.throws(() => tools.setAppPublic("review", true), /guests/);

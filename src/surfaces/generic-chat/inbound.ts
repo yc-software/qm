@@ -66,7 +66,7 @@ export function createGenericChatInbound(deps: {
   stageBlob: (bytes: Uint8Array) => Promise<{ blobId: string }>;
   storageFetch?: AddressFetch;
   app: InboundApp;
-  surfaceCache: Pick<SurfaceCache, "readMessages"> & Partial<Pick<SurfaceCache, "updateMembers">>;
+  surfaceCache: Pick<SurfaceCache, "readMessages"> & Partial<Pick<SurfaceCache, "observeGuestMembers">>;
   isInternalEmail: (email: string, vouchedByHost: boolean) => Promise<boolean>;
   unansweredReply: (result: TurnResult, destination: Destination, idempotencyKey: string) => Promise<void>;
   guestReply: (destination: Destination, idempotencyKey: string) => Promise<void>;
@@ -185,45 +185,47 @@ export function createGenericChatInbound(deps: {
       ((actorEmail && actorEmail !== listedEmail) ||
         (actorUser.bot !== undefined && Boolean(listed.bot) !== actorUser.bot)),
     );
-    let humans: ActorAssertion[];
+    const openGroup = deps.client.groupsAreExternal === true && chat.kind === "group";
     let unlistedGuest = false;
+    async function recordGroup(humans: ActorAssertion[]) {
+      if (chat.kind !== "group") return;
+      const container = containerOf(event);
+      const internal = humans.filter((person) => !person.isExternalGuest).map((person) => person.externalId);
+      const known =
+        !openGroup && !unlistedGuest && !actorConflict && internal.length > 0 && internal.length === humans.length;
+      const [persisted] = await Promise.all([
+        known && !listed ? undefined : deps.registerGroup(tenant, container, known ? internal : undefined, observedAt),
+        !openGroup &&
+          cache.observeGuestMembers?.(tenant, guestRef(container), internal, observedAt, {
+            surface,
+            account: event.account,
+          }),
+      ]);
+      return known && persisted === false;
+    }
+    let humans: ActorAssertion[];
     try {
       humans = await Promise.all(members.map(classifyHuman));
       if (!listed && !actorUser.bot) unlistedGuest = (await classifyHuman(actorUser)).isExternalGuest === true;
     } catch (error) {
-      if (chat.kind === "group")
-        await deps
-          .registerGroup(tenant, containerOf(event), undefined, observedAt)
-          .catch((e) => swallow("generic-chat: invalidate group on classification failure", e));
+      await recordGroup([]).catch((e) => swallow("generic-chat: invalidate group on classification failure", e));
       throw error;
     }
-    const openGroup = deps.client.groupsAreExternal === true && chat.kind === "group";
     const guests = humans.filter((p) => p.isExternalGuest).length;
     const guestsWelcome = event.protocol === 2 && chat.kind === "group";
-    const memberIds = humans.map((p) => p.externalId);
-    const trackMembers = chat.kind === "group" && !openGroup;
-    if (trackMembers && ("reaction" in event || "action" in event || !listed || actorConflict))
-      await cache.updateMembers?.(tenant, containerOf(event), memberIds, observedAt, { surface });
-    if (chat.kind === "group" && (openGroup || guests > 0 || unlistedGuest || actorConflict || humans.length === 0))
-      await deps.registerGroup(tenant, containerOf(event), undefined, observedAt);
+    const stale = await recordGroup(humans);
     if ((guests && !guestsWelcome) || !listed || actorConflict) {
       console.log(
         `[${surface}] ignoring chat ${chat.id}: ${guests} member(s) not vouched for as internal, author listed: ${Boolean(listed)}`,
       );
       return { ignored: "unvouched_participants" } as const;
     }
-    if (chat.kind === "group" && !openGroup && !guests && humans.length > 0) {
-      const persisted = await deps.registerGroup(tenant, containerOf(event), memberIds, observedAt);
-      if (persisted === false) {
-        console.log(
-          `[generic-chat] ignoring chat ${chat.id}: group roster observation is older than stored membership`,
-        );
-        return { ignored: "stale_roster" } as const;
-      }
+    if (stale) {
+      console.log(`[generic-chat] ignoring chat ${chat.id}: group roster observation is older than stored membership`);
+      return { ignored: "stale_roster" } as const;
     }
     const actor = listed.bot ? genericChatPrincipal(surface, listed, false) : humans[members.indexOf(listed)]!;
-    const roster = { members: memberIds, ...(trackMembers ? { membersObservedAt: observedAt } : {}) };
-    return { humans, roster, listed, actor, guests: guests > 0, external: openGroup || guests > 0, openGroup };
+    return { humans, listed, actor, guests: guests > 0, external: openGroup || guests > 0, openGroup };
   }
 
   function turnFrame(
@@ -374,7 +376,7 @@ export function createGenericChatInbound(deps: {
           handled: true,
           deleted: true,
           createdAt: known?.createdAt ?? Date.parse(message.created_at),
-          ...who.roster,
+          members: who.humans.map((p) => p.externalId),
           ...(chat.name ? { containerName: chat.name } : {}),
           kind: chat.kind,
         },
@@ -388,7 +390,7 @@ export function createGenericChatInbound(deps: {
     const { message, chat } = event;
     const who = await participants(tenant, event, message.user, observedAt);
     if ("ignored" in who) return { status: 200, body: { ok: true, ignored: who.ignored } };
-    const { listed, actor: author, guests, external } = who;
+    const { humans, listed, actor: author, guests, external } = who;
     const bot = listed.bot === true;
     const thread = event.thread_id ?? undefined;
     const container = containerOf(event);
@@ -425,7 +427,7 @@ export function createGenericChatInbound(deps: {
           ...(followed !== undefined ? { ambientClaimed: true } : {}),
           ...(event.type === "message.updated" ? { editedAt: now() } : {}),
           createdAt: own?.createdAt ?? Date.parse(message.created_at),
-          ...who.roster,
+          members: humans.map((p) => p.externalId),
           ...(chat.name ? { containerName: chat.name } : {}),
           kind: chat.kind,
         },

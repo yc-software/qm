@@ -2,8 +2,7 @@ import { cronTriggerAuthority } from "./authority.ts";
 import { runtimeForFire, type RuntimeCheck } from "./runtime.ts";
 import { WorkAdmissionClosed, type AdmittedWork } from "../util/admitted-work.ts";
 import { randomUUID } from "node:crypto";
-import { inGuestNamespace } from "../resolution/guest-audience.ts";
-import { parseScopeId, wornOn, type TurnRequest, type TurnResult } from "../types.ts";
+import { wornOn, type TurnRequest, type TurnResult } from "../types.ts";
 import type { Cron, CronFireLogEntry, CronFireNote, CronOrigin, CronScript } from "../triggers/types.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import { fireReporting, isBangCommand, watchInstructions, watchSession } from "./watch.ts";
@@ -142,13 +141,8 @@ function fireNoteLine(note: CronFireNote | undefined): string[] {
   ];
 }
 
-function cronThreadRef(cron: ScriptTrialCron, thread: string): string {
-  const { kind, ref } = parseScopeId(cron.ownerScopeId);
-  return kind === "group" && inGuestNamespace(ref) ? `${ref}:${thread}` : thread;
-}
-
-function cronFireThreadRef(cron: Cron, fireKey: string): string {
-  return cronThreadRef(cron, `cron:${cron.id}:fire:${hashId([fireKey], 12)}`);
+function cronFireThreadRef(cronId: string, fireKey: string): string {
+  return `cron:${cronId}:fire:${hashId([fireKey], 12)}`;
 }
 
 const CRON_MENTION_ROSTER_MAX = 40;
@@ -247,10 +241,10 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   }
 
   type FireOutcome = Omit<CronFireLogEntry, "fireKey" | "threadRef" | "firedAt" | "endedAt" | "scheduledAt">;
-  function recordEnded(cron: Cron, fireKey: string, t: number, scheduledAt: number | undefined, o: FireOutcome) {
-    return deps.crons.recordFire(cron.id, {
+  function recordEnded(cronId: string, fireKey: string, t: number, scheduledAt: number | undefined, o: FireOutcome) {
+    return deps.crons.recordFire(cronId, {
       fireKey,
-      threadRef: cronFireThreadRef(cron, fireKey),
+      threadRef: cronFireThreadRef(cronId, fireKey),
       firedAt: t,
       endedAt: now(),
       ...(scheduledAt !== undefined ? { scheduledAt } : {}),
@@ -261,7 +255,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   async function fire(cron: Cron, t: number, fireKey: string, scheduledAt?: number): Promise<FireResult> {
     const current = await deps.crons.get(cron.id);
     if (!cronEnabled(current)) {
-      await recordEnded(cron, fireKey, t, undefined, { status: "silent", note: "Cron is no longer enabled" });
+      await recordEnded(cron.id, fireKey, t, undefined, { status: "silent", note: "Cron is no longer enabled" });
       return { authzFailed: true };
     }
     if (scheduledAt !== undefined && finalWatchSlot(current, t) && nextSlot(current) !== scheduledAt)
@@ -271,7 +265,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         ? await deps.skipFire?.(current).catch(reportFailureAs(`scheduler: skip check for cron ${cron.id}`, undefined))
         : undefined;
     if (skipped) {
-      await recordEnded(cron, fireKey, t, scheduledAt, { status: "silent", note: skipped });
+      await recordEnded(cron.id, fireKey, t, scheduledAt, { status: "silent", note: skipped });
       return { authzFailed: false };
     }
     return fireEnabled(current, t, fireKey, scheduledAt);
@@ -279,7 +273,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
 
   async function fireEnabled(cron: Cron, t: number, fireKey: string, scheduledAt?: number): Promise<FireResult> {
     const retire = isOneShotSchedule(cron.schedule) || (scheduledAt !== undefined && finalWatchSlot(cron, t));
-    const threadRef = cronFireThreadRef(cron, fireKey);
+    const threadRef = cronFireThreadRef(cron.id, fireKey);
     const runningEntry: CronFireLogEntry = {
       fireKey,
       threadRef,
@@ -302,7 +296,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         }
       if (result.inFlight) return { authzFailed: false, inFlight: true };
       if (!result.duplicate) {
-        await recordEnded(cron, fireKey, t, scheduledAt, {
+        await recordEnded(cron.id, fireKey, t, scheduledAt, {
           status: result.status ?? "ok",
           ...(result.note ? { note: truncate(result.note, CRON_FIRE_REPLY_MAX_CHARS) } : {}),
         });
@@ -365,14 +359,14 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       );
     } catch (e) {
       if (e instanceof TransientTurnFailure) throw e;
-      await recordEnded(cron, fireKey, t, scheduledAt, {
+      await recordEnded(cron.id, fireKey, t, scheduledAt, {
         status: "failed",
         note: truncate(errMessage(e), CRON_FIRE_REPLY_MAX_CHARS),
       });
       throw e;
     }
     if (outcome.ran || outcome.authzFailed) {
-      await recordEnded(cron, fireKey, t, scheduledAt, {
+      await recordEnded(cron.id, fireKey, t, scheduledAt, {
         status: outcome.status ?? (outcome.authzFailed ? "refused" : "ok"),
         ...(outcome.note ? { note: truncate(outcome.note, CRON_FIRE_REPLY_MAX_CHARS) } : {}),
         ...(outcome.reply !== undefined ? { reply: cronFireLogReply(outcome.reply) } : {}),
@@ -653,7 +647,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           const fireKey = `cron:${cron.id}:manual:${randomUUID()}`;
           const begin = await deps.crons.beginFire(
             cronId,
-            { fireKey, threadRef: cronFireThreadRef(cron, fireKey), firedAt: t, status: "running" },
+            { fireKey, threadRef: cronFireThreadRef(cron.id, fireKey), firedAt: t, status: "running" },
             { exclusive: true },
           );
           if (!begin.begun) {
@@ -682,14 +676,12 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     },
     async trialScript(cron, script) {
       let result: TurnResult | undefined;
-      const fireKey = `cron:trial-${randomUUID()}`;
       const outcome = await runTrigger(
         { ...triggerDeps, run: async (req) => (result = await deps.run(req)) },
         {
           ...cronTriggerAuthority(cron),
           input: script.command,
-          fireKey,
-          threadRef: cronThreadRef(cron, fireKey),
+          fireKey: `cron:trial-${randomUUID()}`,
           surface: "cron",
           cronScript: script,
           cronScriptTrial: true,
