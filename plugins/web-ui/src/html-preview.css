@@ -36,7 +36,10 @@
   list-style: none;
   cursor: default;
   color: var(--muted-foreground);
-  font-size: max(min(12px, calc(var(--chat-font-size) - 1px)), calc((var(--chat-font-size) - 1px) * var(--text-scale)));
+  font-size: calc(
+    max(min(12px, calc(var(--chat-font-size) - 1px)), calc((var(--chat-font-size) - 1px) * var(--text-scale))) *
+      var(--font-boost)
+  );
 }
 .file-html-bar::-webkit-details-marker {
   display: none;

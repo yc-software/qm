@@ -75,7 +75,7 @@
 .welcome-about .ava.qm {
   position: relative;
   background: var(--brand-accent);
-  font-size: calc(var(--s, 28px) * 0.36);
+  font-size: calc(var(--s, 28px) * 0.36 * var(--font-boost));
 }
 .welcome-about .ava .brand-mark {
   position: absolute;
@@ -109,7 +109,7 @@
   border-radius: 22%;
   color: rgb(255, 255, 255);
   font-weight: 700;
-  font-size: calc(var(--s, 28px) * 0.46);
+  font-size: calc(var(--s, 28px) * 0.46 * var(--font-boost));
   line-height: 1;
   font-style: normal;
 }
@@ -208,12 +208,12 @@
   font-weight: 800;
 }
 .welcome-about .sl-h time {
-  font-size: 11px;
+  font-size: var(--type-11);
   color: var(--sl-muted);
 }
 .welcome-about .sl-app {
   font-style: normal;
-  font-size: 9px;
+  font-size: var(--type-9);
   font-weight: 700;
   line-height: 13px;
   padding: 0 3px;
@@ -254,7 +254,7 @@
 }
 .welcome-about .sl-card small {
   display: block;
-  font-size: 11.5px;
+  font-size: var(--type-11-5);
   color: var(--sl-muted);
 }
 .welcome-about .sl-card .sl-btn {
@@ -265,7 +265,7 @@
   border: 1px solid var(--sl-border-strong);
   border-radius: 6px;
   padding: 2px 9px;
-  font-size: 12px;
+  font-size: var(--type-12);
   font-weight: 700;
   background: var(--sl-bg);
   white-space: nowrap;
@@ -299,7 +299,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: var(--type-11);
   color: var(--muted-foreground);
 }
 .welcome-about .wb-head .people {
@@ -316,7 +316,7 @@
   position: absolute;
   right: calc(100% + 12px);
   white-space: nowrap;
-  font-size: 11px;
+  font-size: var(--type-11);
   color: var(--muted-foreground);
 }
 .welcome-about .wb-body {
@@ -351,7 +351,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 10.5px;
+  font-size: var(--type-10-5);
   color: var(--muted-foreground);
 }
 .welcome-about .bubble {
@@ -369,7 +369,7 @@
   padding: 3px 9px;
   border: 1px solid var(--border);
   border-radius: 999px;
-  font-size: 12px;
+  font-size: var(--type-12);
   white-space: nowrap;
 }
 .welcome-about .wb-work {
@@ -383,7 +383,7 @@
   height: 17px;
   flex: 0 0 auto;
   padding: 0 16px;
-  font-size: 11px;
+  font-size: var(--type-11);
   color: var(--muted-foreground);
 }
 .welcome-about .wb-comp {
@@ -404,7 +404,7 @@
   min-width: 0;
 }
 .welcome-about .wb-comp .model {
-  font-size: 10.5px;
+  font-size: var(--type-10-5);
   color: var(--muted-foreground);
   white-space: nowrap;
 }
@@ -423,7 +423,7 @@
   border: 1px solid var(--border);
   border-radius: 9px;
   overflow: hidden;
-  font-size: 12px;
+  font-size: var(--type-12);
 }
 .welcome-about .mini-table .tr {
   display: grid;
@@ -437,7 +437,7 @@
   border-top: 0;
   background: var(--sidebar);
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(--type-11);
 }
 .welcome-about .mini-table .tr span:last-child {
   display: inline-flex;
@@ -490,7 +490,7 @@
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--background);
-  font-size: 10.5px;
+  font-size: var(--type-10-5);
   color: var(--muted-foreground);
   white-space: nowrap;
 }
@@ -530,7 +530,7 @@
   justify-content: flex-end;
   align-items: center;
   gap: 3px;
-  font-size: 10.5px;
+  font-size: var(--type-10-5);
   color: var(--muted-foreground);
 }
 .welcome-about .bars i {
@@ -553,7 +553,7 @@
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 5px 8px;
-  font-size: 11px;
+  font-size: var(--type-11);
   color: var(--muted-foreground);
 }
 .welcome-about .app-stats b {
@@ -592,7 +592,7 @@
   border: 1px solid var(--border);
   background: color-mix(in srgb, var(--secondary) 70%, var(--background));
   overflow: hidden;
-  font-size: 10.5px;
+  font-size: var(--type-10-5);
   line-height: 1.3;
 }
 .welcome-about .br-bar {
@@ -627,7 +627,7 @@
   align-items: center;
   gap: 7px;
   padding: 0 8px;
-  font-size: 11px;
+  font-size: var(--type-11);
   white-space: nowrap;
 }
 .welcome-about .md-hl {
@@ -691,7 +691,7 @@
   place-items: center;
   font-style: normal;
   font-weight: 600;
-  font-size: 9px;
+  font-size: var(--type-9);
   background: var(--secondary);
   color: var(--muted-foreground);
 }
@@ -706,7 +706,7 @@
 .welcome-about .dk-row span b {
   display: block;
   margin: 0;
-  font-size: 10.5px;
+  font-size: var(--type-10-5);
   font-weight: 600;
   color: var(--foreground);
   overflow: hidden;
@@ -753,7 +753,7 @@
   background: rgb(10, 102, 194);
   color: rgb(255, 255, 255);
   font-weight: 700;
-  font-size: 9.5px;
+  font-size: var(--type-9-5);
   line-height: 14px;
   text-align: center;
   letter-spacing: -0.02em;
@@ -772,7 +772,7 @@
 }
 .welcome-about .li-search em {
   font-style: normal;
-  font-size: 9.5px;
+  font-size: var(--type-9-5);
   color: rgb(25, 25, 25);
   white-space: nowrap;
   overflow: hidden;
@@ -799,7 +799,7 @@
   margin: 0;
   padding: 1px 6px;
   border-radius: 99px;
-  font-size: 8.5px;
+  font-size: var(--type-8-5);
   font-weight: 600;
   border: 1px solid rgb(140, 140, 140);
   color: rgb(94, 94, 94);
@@ -834,7 +834,7 @@
   display: grid;
   place-items: center;
   font-weight: 600;
-  font-size: 10px;
+  font-size: var(--type-10);
   color: rgb(255, 255, 255);
   background: rgb(122, 139, 152);
 }
@@ -848,7 +848,7 @@
 .welcome-about .li-who b {
   display: block;
   margin: 0;
-  font-size: 10.5px;
+  font-size: var(--type-10-5);
   font-weight: 600;
   color: rgb(25, 25, 25);
   white-space: nowrap;
@@ -861,7 +861,7 @@
 }
 .welcome-about .li-who span {
   display: block;
-  font-size: 9.5px;
+  font-size: var(--type-9-5);
   color: rgb(64, 64, 64);
   white-space: nowrap;
   overflow: hidden;
@@ -878,7 +878,7 @@
   border: 1px solid rgb(10, 102, 194);
   color: rgb(10, 102, 194);
   background: rgb(255, 255, 255);
-  font-size: 9.5px;
+  font-size: var(--type-9-5);
   font-weight: 600;
 }
 .welcome-about .li-btn u {
@@ -895,7 +895,7 @@
   border: 1px solid rgb(140, 140, 140);
   background: rgb(255, 255, 255);
   color: rgb(94, 94, 94);
-  font-size: 8.5px;
+  font-size: var(--type-8-5);
   animation: 6s infinite both about-li-pend;
 }
 .welcome-about .li-cur {
@@ -906,7 +906,7 @@
 }
 .welcome-about .dwin .wb-head {
   height: 36px;
-  font-size: 11.5px;
+  font-size: var(--type-11-5);
   gap: 5px;
 }
 .welcome-about .dwin .wb-head > b {
@@ -952,7 +952,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 10.5px;
+  font-size: var(--type-10-5);
   color: var(--foreground);
 }
 .welcome-about .dwin .wb-comp .model i {
@@ -1010,12 +1010,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--muted-foreground);
-  font-size: 11.5px;
+  font-size: var(--type-11-5);
 }
 .welcome-about .sw-row em {
   flex: 0 0 auto;
   font-style: normal;
-  font-size: 11.5px;
+  font-size: var(--type-11-5);
   color: var(--muted-foreground);
 }
 .welcome-about .sw-row.done em {
@@ -1041,7 +1041,7 @@
 .welcome-about .qdraft-b {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: 12px;
+  font-size: var(--type-12);
   line-height: 1.4;
 }
 .welcome-about .drafts + div {

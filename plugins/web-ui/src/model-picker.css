@@ -203,7 +203,7 @@
   border-radius: 999px;
   background: var(--secondary);
   color: var(--muted-foreground);
-  font-size: 9px;
+  font-size: var(--type-9);
   font-weight: 400;
   line-height: 13px;
 }
@@ -220,7 +220,7 @@
   align-items: baseline;
   gap: 6px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(--type-11);
   line-height: 14px;
   white-space: nowrap;
 }
@@ -336,7 +336,7 @@
   background: transparent;
   color: var(--muted-foreground);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--type-11);
   cursor: pointer;
   opacity: 0;
   pointer-events: none;
@@ -402,7 +402,7 @@
   border: 0;
   color: var(--muted-foreground);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--type-12);
   line-height: 18px;
   white-space: nowrap;
 }
@@ -523,7 +523,7 @@
   gap: 8px;
 }
 .loadout-submenu .loadout-meta {
-  font-size: 11px;
+  font-size: var(--type-11);
 }
 .loadout-submenu .menu-option-copy > span {
   overflow: hidden;
@@ -539,7 +539,7 @@
   align-self: center;
   margin-left: auto;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--type-12);
   opacity: 0;
 }
 .menu-option:hover .loadout-add-label,
@@ -589,7 +589,7 @@
   padding: 3px 8px 0;
   border-top: 1px solid var(--border);
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--type-12);
 }
 .loadout-foot-btn {
   display: inline-flex;

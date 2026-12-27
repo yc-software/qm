@@ -31,8 +31,11 @@ import {
   applyStoredTheme,
   CUSTOM_THEME_KEY,
   storedCustomTheme,
+  storedFontSize,
+  storeFontSize,
   storedTheme,
   THEME_KEY,
+  type FontSizeChoice,
   type ThemeChoice,
 } from "./theme";
 
@@ -43,6 +46,17 @@ const THEME_OPTIONS: Array<{ value: ThemeChoice; label: string; glyph: IconNode 
   { value: "dark", label: "Dark", glyph: Moon },
   { value: "system", label: "System", glyph: Monitor },
 ];
+
+const FONT_SIZE_OPTIONS: Array<{ value: FontSizeChoice; label: string }> = [
+  { value: "default", label: "Default" },
+  { value: "large", label: "Large" },
+  { value: "xlarge", label: "Extra large" },
+];
+
+function setFontSize(choice: FontSizeChoice): void {
+  storeFontSize(choice);
+  drawSettings();
+}
 
 let settingsHost: HTMLElement | null = null;
 let themeImportError: string | null = null;
@@ -122,6 +136,18 @@ function themeSwatches(palette: Palette): TemplateResult {
     <span class="theme-swatches" aria-hidden="true">
       ${swatches.map((color) => html`<span class="theme-swatch" style="background:${color}"></span>`)}
     </span>
+  `;
+}
+
+function fontSizeRow(): TemplateResult {
+  return html`
+    <div class="settings-row">
+      <div class="settings-row-copy">
+        <div class="settings-row-title">Font size</div>
+        <div class="settings-row-note">Scales text across the app in this browser.</div>
+      </div>
+      ${settingsChoice("Font size", FONT_SIZE_OPTIONS, storedFontSize(), setFontSize)}
+    </div>
   `;
 }
 
@@ -507,7 +533,7 @@ function generalPane(): TemplateResult {
     <div class="settings-general">
       ${titledSection("Plan", html`<qm-model-connect></qm-model-connect>`)}
       ${titledSection("Desktop", html`${notificationsSettingsRow()} ${desktopRow()}`)}
-      ${titledSection("Appearance", themeRow())}
+      ${titledSection("Appearance", html`${themeRow()}${fontSizeRow()}`)}
       ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()}`)}
       ${can("voice") ? titledSection("Voice", voiceRow()) : nothing}
       ${titledSection("Sidebar", html`${sidebarSurfaceRow()} ${sidebarGroupingRow()}`)}
