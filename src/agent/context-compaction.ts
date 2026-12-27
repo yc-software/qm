@@ -125,7 +125,7 @@ function alignedKeptStart(history: Item[], start: number): number {
     if (item.kind === "ToolCall" && item.callId) calls.set(item.callId, i);
   }
   let aligned = start;
-  for (let i = start; i < history.length; i++) {
+  for (let i = history.length - 1; i >= aligned; i--) {
     const item = history[i]!;
     if (item.kind !== "ToolResult" || !item.callId) continue;
     const call = calls.get(item.callId);

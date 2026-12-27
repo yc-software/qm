@@ -13,6 +13,7 @@ import {
   forModelContext,
   overBudgetFraction,
   planCompaction,
+  recentItemCountWithinBudget,
   compactedSinceLastTurn,
 } from "../src/agent/context-compaction.ts";
 import { countTokens } from "../src/util/tokens.ts";
@@ -320,6 +321,11 @@ test("planCompaction never splits a tool_call from its kept tool_result (no fabr
     mkItem(5, { kind: "ToolResult", callId: "c2", tool: "execute", text: "ok2" }),
     mkItem(6),
   ];
+  assert.equal(
+    recentItemCountWithinBudget(parallel, estimateHistoryTokens(parallel.slice(5))),
+    5,
+    "the budget window also keeps result c1's call c1 once result c1 is kept",
+  );
   const p = planCompaction(
     parallel,
     budgetWhoseKeepWindowFits(estimateHistoryTokens(parallel.slice(5))),
