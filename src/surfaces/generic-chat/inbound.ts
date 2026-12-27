@@ -4,7 +4,6 @@ import type { SurfaceContextQuery, SurfaceContextResult } from "../../reach/reac
 import type { ActorAssertion, Destination, TurnResult } from "../../types.ts";
 import type { SurfaceCache } from "../../surface-cache/surface-cache.ts";
 import type { Tenant } from "../../tenants/context.ts";
-import { tenantSettings } from "../../tenants/settings.ts";
 import { inTenant } from "../../tenants/claim.ts";
 import { errMessage, reportFailureAs, swallow } from "../../util/errors.ts";
 import type { AddressFetch } from "../../util/network.ts";
@@ -202,7 +201,7 @@ export function createGenericChatInbound(deps: {
     const guests = humans.filter((p) => p.isExternalGuest).length;
     const guestsWelcome = event.protocol === 2 && chat.kind === "group";
     const memberIds = humans.map((p) => p.externalId);
-    const trackMembers = chat.kind === "group" && !openGroup && tenantSettings().allowGuestActions;
+    const trackMembers = chat.kind === "group" && !openGroup;
     if (trackMembers && ("reaction" in event || "action" in event || !listed || actorConflict))
       await cache.updateMembers?.(tenant, containerOf(event), memberIds, observedAt, { surface });
     if (chat.kind === "group" && (openGroup || guests > 0 || unlistedGuest || actorConflict || humans.length === 0))

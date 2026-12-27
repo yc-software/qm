@@ -1,4 +1,3 @@
-import { tenantSettings } from "../../tenants/settings.ts";
 import type { App } from "../../api/app-types.ts";
 import { withoutGuestNamespace } from "../../resolution/guest-audience.ts";
 import type { IngestEvent } from "../../surface-cache/types.ts";
@@ -57,9 +56,7 @@ function ownEvent(client: GenericChatClient, where: GenericChatWhere, ts: string
     bot: true,
     handled: true,
     createdAt,
-    ...(where.kind === "group" && !client.groupsAreExternal && tenantSettings().allowGuestActions
-      ? { membersObservedAt: null }
-      : {}),
+    ...(where.kind === "group" && !client.groupsAreExternal ? { membersObservedAt: null } : {}),
   };
 }
 
