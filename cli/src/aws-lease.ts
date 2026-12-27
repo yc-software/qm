@@ -17,6 +17,8 @@ export function awsText(aws: AwsConfig, args: string[]): string {
   return capture(process.env.AWS_BIN ?? "aws", [...args, "--region", aws.region, "--output", "text"]).trim();
 }
 
+const conditionFailed = (error: unknown): boolean => errMessage(error).includes("ConditionalCheckFailedException");
+
 export function deployLocksTable(aws: AwsConfig): string {
   return aws.deploymentState?.table ?? `${aws.cluster}-deploy-locks`;
 }
@@ -44,7 +46,7 @@ export function acquireAwsLease(aws: AwsConfig, key = "deploy"): AwsLease {
       JSON.stringify({ ":now": { N: String(now) } }),
     ]);
   } catch (error) {
-    if (/ConditionalCheckFailedException/.test(errMessage(error))) {
+    if (conditionFailed(error)) {
       throw new CliError(
         `another QM operation holds the ${JSON.stringify(key)} lease in ${table}; it expires within ${LEASE_SECONDS / 60} minutes, or delete that item to release it manually`,
       );
@@ -88,7 +90,7 @@ function renewAwsLease(aws: AwsConfig, lease: AwsLease): void {
       JSON.stringify({ ":expiresAt": { N: String(now + LEASE_SECONDS) }, ":holder": { S: lease.holder } }),
     ]);
   } catch (error) {
-    if (/ConditionalCheckFailedException/.test(errMessage(error))) {
+    if (conditionFailed(error)) {
       clearInterval(lease.renewTimer);
       lease.renewTimer = undefined;
       warn(
@@ -119,7 +121,7 @@ export function releaseAwsLease(aws: AwsConfig, lease: AwsLease): void {
       JSON.stringify({ ":holder": { S: lease.holder } }),
     ]);
   } catch (error) {
-    warn(`could not release AWS lease: ${(error as Error).message}`);
+    warn(`could not release AWS lease: ${errMessage(error)}`);
   }
 }
 
