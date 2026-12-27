@@ -19,12 +19,14 @@ let next = 1;
 let generation = 0;
 let retiring = Promise.resolve();
 
+const failed = (message) => ({ type: "error", code: "action_failed", message });
+
 function stop(message = "Desktop computer access ended") {
   activeOwner = undefined;
   generation++;
   const proc = child;
   child = undefined;
-  pending?.finish({ type: "error", code: "action_failed", message, action: null });
+  pending?.finish({ ...failed(message), action: null });
   if (proc && proc.exitCode === null && proc.signalCode === null) {
     retiring = new Promise((resolve) => {
       const kill = setTimeout(() => proc.kill("SIGKILL"), 1000);
@@ -77,17 +79,11 @@ function request(cmd, owner, deadline = Infinity) {
     await retiring;
     return new Promise((resolve) => {
       if (submitted !== generation || Date.now() >= expiresAt)
-        return resolve({
-          type: "error",
-          code: "action_failed",
-          message: "Desktop access ended before this action began",
-        });
+        return resolve(failed("Desktop access ended before this action began"));
       if (activeOwner !== undefined && activeOwner !== owner)
-        return resolve({
-          type: "error",
-          code: "action_failed",
-          message: "Another desktop turn is using computer access. Wait for it to finish, then observe before acting.",
-        });
+        return resolve(
+          failed("Another desktop turn is using computer access. Wait for it to finish, then observe before acting."),
+        );
       activeOwner = owner;
       const proc = start();
       const id = next++;
