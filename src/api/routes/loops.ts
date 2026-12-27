@@ -337,7 +337,7 @@ async function getLoop(ctx: ApiCtx): Promise<void> {
       ctx.capability
         ? {
             ...item,
-            ...(item.sourcePayload ? { sourcePayload: agentSourcePayload(item.sourcePayload, item.source) } : {}),
+            ...(item.sourcePayload ? { sourcePayload: agentSourcePayload(item.sourcePayload) } : {}),
           }
         : item,
     ),
