@@ -495,9 +495,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
           if (e.key === "ArrowDown" || e.key === "ArrowUp") {
             e.preventDefault();
             closeFormMenus();
-            cancelLoadoutClose();
-            loadoutSection = null;
-            loadoutSectionHovered = false;
+            resetSection();
             composerState.openMenu = "loadout";
             bindings.redraw();
             placeLoadout();
@@ -507,9 +505,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
         @click=${(e: Event) => {
           e.stopPropagation();
           closeFormMenus();
-          cancelLoadoutClose();
-          loadoutSection = null;
-          loadoutSectionHovered = false;
+          resetSection();
           composerState.menuQuery = "";
           composerState.openMenu = open ? null : "loadout";
           bindings.redraw();
@@ -557,22 +553,9 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
                           data-loadout-section="add"
                           aria-haspopup="menu"
                           aria-expanded=${loadoutSection === "add" ? "true" : "false"}
-                          @mouseenter=${() => {
-                            if (isPhone()) return;
-                            loadoutSectionHovered = true;
-                            openLoadoutSection("add");
-                          }}
-                          @keydown=${(e: KeyboardEvent) => {
-                            if (e.key === "ArrowRight") {
-                              e.preventDefault();
-                              loadoutSectionHovered = false;
-                              openLoadoutSection("add", true);
-                            }
-                          }}
-                          @click=${(e: MouseEvent) => {
-                            loadoutSectionHovered = e.detail !== 0 && !isPhone();
-                            openLoadoutSection("add", e.detail === 0);
-                          }}
+                          @mouseenter=${() => hoverSection("add")}
+                          @keydown=${(e: KeyboardEvent) => keySection("add", e)}
+                          @click=${(e: MouseEvent) => clickSection("add", e)}
                         >
                           <span class="loadout-icon" aria-hidden="true">${icon(Plus, 16)}</span><span>Add models</span
                           ><span class="loadout-end">${icon(ChevronRight, 14)}</span>
@@ -591,22 +574,9 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
                             data-loadout-section="effort"
                             aria-haspopup="menu"
                             aria-expanded=${loadoutSection === "effort" ? "true" : "false"}
-                            @mouseenter=${() => {
-                              if (isPhone()) return;
-                              loadoutSectionHovered = true;
-                              openLoadoutSection("effort");
-                            }}
-                            @keydown=${(e: KeyboardEvent) => {
-                              if (e.key === "ArrowRight") {
-                                e.preventDefault();
-                                loadoutSectionHovered = false;
-                                openLoadoutSection("effort", true);
-                              }
-                            }}
-                            @click=${(e: MouseEvent) => {
-                              loadoutSectionHovered = e.detail !== 0 && !isPhone();
-                              openLoadoutSection("effort", e.detail === 0);
-                            }}
+                            @mouseenter=${() => hoverSection("effort")}
+                            @keydown=${(e: KeyboardEvent) => keySection("effort", e)}
+                            @click=${(e: MouseEvent) => clickSection("effort", e)}
                           >
                             <span class="loadout-setting-label">Effort</span
                             ><span class="loadout-setting-value"
@@ -749,6 +719,24 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
     cancelLoadoutClose();
     loadoutSection = null;
     loadoutSectionHovered = false;
+  }
+
+  function hoverSection(section: "add" | "effort"): void {
+    if (isPhone()) return;
+    loadoutSectionHovered = true;
+    openLoadoutSection(section);
+  }
+
+  function keySection(section: "add" | "effort", e: KeyboardEvent): void {
+    if (e.key !== "ArrowRight") return;
+    e.preventDefault();
+    loadoutSectionHovered = false;
+    openLoadoutSection(section, true);
+  }
+
+  function clickSection(section: "add" | "effort", e: MouseEvent): void {
+    loadoutSectionHovered = e.detail !== 0 && !isPhone();
+    openLoadoutSection(section, e.detail === 0);
   }
 
   function dismissSelection(): void {
