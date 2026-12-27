@@ -13,8 +13,6 @@ import { delegatedAuthorization } from "../sessions/session-syscalls.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 
-export { describeMerge };
-
 type Refusal = { refusal: { error: string; message: string } };
 export type ConsentCheck = (current: ReviewedTarget) => Promise<true | Refusal>;
 
