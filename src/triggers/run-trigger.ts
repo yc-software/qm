@@ -434,7 +434,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
         spec.surface === "cron" &&
         spec.message !== undefined &&
         !runsAsScope &&
-        tenantSettings().allowScopedGuestActions === true &&
+        tenantSettings().allowGuestActions === true &&
         homeAccess.ok &&
         spec.destination.audienceScopeId === spec.ownerScopeId &&
         destinationIsHome &&

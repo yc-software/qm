@@ -172,7 +172,7 @@ export interface ControlService {
   createCron(
     tenant: Tenant,
     req: CronCreateRequest,
-    claims: CapabilityClaims & { scopedGuestActions?: true },
+    claims: CapabilityClaims & { allowGuestActions?: true },
     enrollment?: { watchCreatedAt: number; watchedHeadSha?: string },
   ): Promise<CronCreateResult>;
   listCrons(claims: CapabilityClaims, tenant: Tenant): Promise<{ crons: Cron[]; visible: VisibleCron[] }>;
@@ -526,7 +526,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const tenantId = explicitTenantId(tenant);
       if (capability.tenant !== undefined && capability.tenant !== tenantId)
         return { ok: false, code: "forbidden", message: "cron capability tenant mismatch" };
-      if (capability.scopedGuestActions) {
+      if (capability.allowGuestActions) {
         if (
           !capability.externalSlack ||
           !capability.actAsActor ||

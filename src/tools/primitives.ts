@@ -610,7 +610,7 @@ export interface ToolContextDeps {
   control?: ControlService;
   controlClaims?: CapabilityClaims;
   inInternalRoom?: () => Promise<boolean>;
-  scopedGuestActions?: boolean;
+  allowGuestActions?: boolean;
   webhookPublicUrl?: string;
   surface?: SurfaceToolDeps;
   attach?: AttachFiles;
@@ -1180,7 +1180,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     },
 
     async publish(input: PublishInput): Promise<PublishResult> {
-      if (deps.scopedGuestActions) {
+      if (deps.allowGuestActions) {
         if (!input.entrypoint || input.expected || input.renameFrom !== undefined || input.rollbackTo !== undefined)
           throw new Error("Only new apps can be published in a guest chat.");
       } else await assertInternalRoom("publishing apps");
@@ -1216,7 +1216,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           `auto-pilot: this app content (${reviewed.id}) has no review recorded by QM. Read the auto-pilot skill, run its review on this directory and publish again once it is clean.`,
         );
       const authEnv =
-        effectiveEntrypoint && !deps.scopedGuestActions
+        effectiveEntrypoint && !deps.allowGuestActions
           ? Object.assign(
               {},
               ...(deps.layerAuth?.splitEnvTemplates ?? []).map((template) =>
@@ -1545,7 +1545,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
 
     cronCreate: (req) =>
       controlOp((c, cl) =>
-        c.createCron(deps.tenant, req, deps.scopedGuestActions ? { ...cl, scopedGuestActions: true } : cl),
+        c.createCron(deps.tenant, req, deps.allowGuestActions ? { ...cl, allowGuestActions: true } : cl),
       ),
     cronList: () => controlOp((c, cl) => c.listCrons(cl, deps.tenant)),
     cronGet: (id) => controlOp((c, cl) => c.getCron(id, cl)),

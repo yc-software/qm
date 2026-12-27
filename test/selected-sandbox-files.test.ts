@@ -110,7 +110,7 @@ test("an opted-in guest chat can create an owner-only app without deployment cre
   const h = agent({
     access: plan("sb1", conversation),
     extra: {
-      scopedGuestActions: true,
+      allowGuestActions: true,
       layerAuth: { credentialPaths: [], splitEnvTemplates: [{ TEST_KEY: "private" }] },
       inInternalRoom: async () => false,
       writableScopeId: scopeId("group", "guests:room"),

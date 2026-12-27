@@ -27,8 +27,6 @@ In the order `handleTurn` calls them, unless another caller is named.
 
 ## Can and can't
 
-- `src/core/orchestrator/external-tools.ts#scopedGuestActions` adds only `publish` and `cronCreate` to the guest tool list. The ordinary connector and sandbox checks still apply.
-
 Approvals:
 
 - Can: approve once, for the session, or always. A "session" or "always" approval of a record that carries a `grant` writes a `CommandApprovalGrant`; later turns load it in `src/core/orchestrator/approvals.ts#createApprovalLedger` while the scope's `approvalGrantModes` still allows that mode.
@@ -74,7 +72,7 @@ Sandboxes and tools:
 - Can't: use a default computer owned by another scope on an external turn (`src/core/orchestrator/sandboxes.ts#openScoped`).
 - A resource in another scope gets only `AGENT_API_URL` and, under `reviewGate`, the review-gate variables and `AUTO_PILOT_REVIEW_TOKEN`; it never gets `AGENT_API_TOKEN` or the turn's other env. Its egress token is minted for that resource's policy (`src/core/orchestrator/sandboxes.ts#crossScopeEnv`).
 - Scratch computers are destroyed when the turn's pool is released, with three tries; a failure is audited, recorded and rethrown from `reclaimBox` (`src/core/orchestrator/sandboxes.ts#releasePool`).
-- On an external turn the tool context is a deny-by-default proxy. Allowed: `attach`, `history`, `historyOpen`, connector tools when the turn has them, `execute` on the default computer or an authorized `sandboxId`, `sandboxResources`, and `computerStatus` without an id. Scratch execution is denied and `scratchAvailable` reads `false` (`src/core/orchestrator/external-tools.ts#allowed`, `src/core/orchestrator/external-tools.ts#scratchAvailable`).
+- On an external turn the tool context is a deny-by-default proxy. Allowed: `attach`, `history`, `historyOpen`, connector tools when the turn has them, `publish` and `cronCreate` when guest actions are enabled (`src/core/orchestrator/external-tools.ts#allowGuestActions`), `execute` on the default computer or an authorized `sandboxId`, `sandboxResources`, and `computerStatus` without an id. Scratch execution is denied and `scratchAvailable` reads `false` (`src/core/orchestrator/external-tools.ts#allowed`, `src/core/orchestrator/external-tools.ts#scratchAvailable`).
 - Background jobs require `deps.processes` and a sandbox that supports process sessions; job watches also require `deps.monitors` (`src/core/orchestrator/turn-tools.ts#supportsProcessSessions`).
 - Attach is counted across the turn against `src/core/attachments.ts#MAX_OUTBOUND_FILES` (per-call limits: `src/core/INDEX.md`). Text-only and no-files surfaces refuse, and a `strictReadOnly` turn has no `attach` at all (`src/core/orchestrator.ts#attachStaging.attach`).
 - Files registered in a turn are owned by the actor's personal scope, or by the conversation scope when external, and are read-granted to the default publish audience plus the conversation scope for a group or DM (`src/core/orchestrator/turn-tools.ts#fileOwnerScopeId`).

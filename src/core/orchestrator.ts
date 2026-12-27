@@ -997,14 +997,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const mcpSource = external ? surfaceOrigin.connectorSource : undefined;
       const connectorAccess = !external || mcpSource !== undefined;
       const connectorTurn = connectorAccess && !appEdit;
-      const scopedGuestActions =
+      const allowGuestActions =
         external &&
         surfaceOrigin.guests === true &&
-        !!mcpSource &&
         humanInput &&
         actAsActor &&
         !strictReadOnly &&
-        tenantSettings().allowScopedGuestActions === true;
+        tenantSettings().allowGuestActions === true;
       const listConnectorTools = () =>
         connectorTurn
           ? deps.mcp.toolDefsFor(actor.id, audienceScopeId, { actAsActor, botActor: input.botActor, source: mcpSource })
@@ -1253,7 +1252,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       else if (external)
         systemPrompt +=
           "\n\nThis conversation has an external Slack audience. Answer and run code here using only the explicitly provided shared service credentials. Personal memory, files, keychains, connected apps, organization data and administrative tools are unavailable. When personal access is needed, say briefly that you are continuing privately, and include [[continue-private: task]] in your final answer. The continuation goes only to the authenticated requester; never put private results in this channel.";
-      if (scopedGuestActions)
+      if (allowGuestActions)
         systemPrompt +=
           "\nYou can publish new private apps here and schedule messages to this thread with cron create using the text field.";
       const turnContextBlocks: SystemContextBlocks = {};
@@ -2183,7 +2182,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
           config: deps.config,
           ...(inInternalRoom ? { inInternalRoom } : {}),
-          scopedGuestActions,
+          allowGuestActions,
           ...(deps.control && controlClaims ? { control: deps.control, controlClaims } : {}),
           ...(deps.apiBaseUrl && connectorEnv.AGENT_API_TOKEN
             ? {
@@ -2241,7 +2240,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         }
         const externalDenial = external && surfaceOrigin.guests ? GUEST_CHAT_DENIAL : undefined;
         const tools = external
-          ? externalTools(baseTools, accessResource, externalDenial, connectorTurn, scopedGuestActions)
+          ? externalTools(baseTools, accessResource, externalDenial, connectorTurn, allowGuestActions)
           : baseTools;
         if (input.shutdown?.aborted)
           return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };

@@ -165,11 +165,11 @@ function signed(payload: unknown, at = Math.floor(Date.now() / 1000)) {
   return [ts, signGenericChat(SECRET, ts, raw), raw] as const;
 }
 
-async function genericChatApp({ webContinuation = false, allowScopedGuestActions = false } = {}) {
+async function genericChatApp({ webContinuation = false, allowGuestActions = false } = {}) {
   const genericChat = await fakeGenericChat();
   const config = testConfig({
     dataDir: mkdtempSync(join(tmpdir(), "generic-chat-surface-")),
-    ...(allowScopedGuestActions ? { signingSecret: SECRET, apiBaseUrl: genericChat.url } : {}),
+    ...(allowGuestActions ? { signingSecret: SECRET, apiBaseUrl: genericChat.url } : {}),
     genericChat: { url: genericChat.url, secret: SECRET, issuer: ISSUER, webContinuation },
     emailAuthDomain: "example.com",
   });
@@ -178,8 +178,8 @@ async function genericChatApp({ webContinuation = false, allowScopedGuestActions
     ISSUER,
     TEST_TENANT,
   ]);
-  if (allowScopedGuestActions)
-    await owner.q("UPDATE tenants SET settings = $1 WHERE id = $2", [{ allowScopedGuestActions }, TEST_TENANT]);
+  if (allowGuestActions)
+    await owner.q("UPDATE tenants SET settings = $1 WHERE id = $2", [{ allowGuestActions }, TEST_TENANT]);
   await owner.close();
   const built = buildApp(config);
   built.runtime.start();
@@ -471,13 +471,14 @@ onBothProtocols(FOLLOWED, async (version) => {
   }
 });
 
-for (const [allowScopedGuestActions, scoped] of [
+for (const [allowGuestActions, scoped] of [
+  [false, false],
   [false, true],
   [true, false],
   [true, true],
 ] as const) {
-  test(`guest chat actions with opt-in ${allowScopedGuestActions} and host selection ${scoped}`, async () => {
-    const { built, genericChat, deliver } = await genericChatApp({ allowScopedGuestActions });
+  test(`guest chat actions with opt-in ${allowGuestActions} and host selection ${scoped}`, async () => {
+    const { built, genericChat, deliver } = await genericChatApp({ allowGuestActions });
     try {
       const ask = event({ protocol: 2, body: "!hold actions", mentions: true, messageId: "1402" });
       ask.chat.members.push({ id: "77", email: "eve@elsewhere.test", name: "Eve Guest" });
@@ -486,7 +487,7 @@ for (const [allowScopedGuestActions, scoped] of [
       const { tools } = mockHeldTurns.get("actions")!;
       const schedule = { firstFireAt: Date.now() + 300000 };
       const text = "time to review";
-      if (!scoped || !allowScopedGuestActions) {
+      if (!allowGuestActions) {
         assert.throws(() => tools.publish({ entrypoint: "node server.js" }), /guests/);
         assert.throws(() => tools.cronCreate({ schedule, text }), /guests/);
         return;
