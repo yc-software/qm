@@ -61,4 +61,4 @@ An engineer with a shell on the computer can join the live session: `node ~/.qm-
 - The bridge keeps retrying core with backoff and replays every unacknowledged event when core comes back, so a core restart needs nothing from you.
 - If the bridge or the agent crashes, `start` restarts it: it resumes the session by its ID and replays its log. A crash mid-turn wakes you with an error; the turn and its pending requests are gone, so tell the agent to continue. If the computer restarted, run `start` again.
 - A `dropped` event lists messages the session stopped before running.
-- A session that ends with a `reason` (`start_failed`, or an Antigravity one) carries a message saying what to fix; fix it and start a new session.
+- A session that ends with a `reason` (`start_failed`, `harness_mismatch` when the bridge runs a different harness than the session was created for, or an Antigravity one) carries a message saying what to fix; fix it and start a new session.

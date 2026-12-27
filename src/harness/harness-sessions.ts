@@ -127,6 +127,7 @@ function fold(session: HarnessSession, events: HarnessEvent[], at: number): Harn
     sinceWake: [...session.sinceWake],
     wakes: [...session.wakes],
   };
+  let wrongHarness: HarnessEvent | undefined;
   for (const e of events) {
     next.ackedSeq = e.seq;
     next.lastEventAt = e.at;
@@ -135,6 +136,7 @@ function fold(session: HarnessSession, events: HarnessEvent[], at: number): Harn
     if (e.kind === "started") {
       next.state = "working";
       if (typeof e.sessionId === "string") next.nativeSessionId = e.sessionId;
+      if (e.harness !== session.harness) wrongHarness = e;
     } else if (e.kind === "progress") {
       next.state = "working";
       next.lastProgress = typeof e.text === "string" ? e.text : `${String(e.tool)} ${String(e.input ?? "")}`;
@@ -149,8 +151,15 @@ function fold(session: HarnessSession, events: HarnessEvent[], at: number): Harn
     if (e.kind === "answered" || e.kind === "request_cancelled")
       next.pending = next.pending.filter((p) => p.requestId !== e.requestId);
   }
+  if (wrongHarness) {
+    const reason = "harness_mismatch";
+    const message = `The bridge started ${String(wrongHarness.harness)}, but this session was created for ${session.harness}, so core ended it. Create a session for the harness you mean to run.`;
+    next.sinceWake = wakeTail([...next.sinceWake, { seq: next.ackedSeq, at, kind: "exited", reason, message }]);
+    next.state = "exited";
+    next.enabled = false;
+  }
   if (next.pending.length && next.state !== "exited") next.state = "waiting";
-  if (events.some((e) => WAKE_KINDS.has(e.kind))) {
+  if (wrongHarness || events.some((e) => WAKE_KINDS.has(e.kind))) {
     next.wakes.push({ seq: next.ackedSeq, at, from: next.sinceWakeFrom, events: next.sinceWake });
     next.sinceWake = [];
     next.sinceWakeFrom = next.ackedSeq + 1;
@@ -340,13 +349,14 @@ export function createHarnessSessions(deps: {
         return { ...fold(s, fresh, now()), commands: s.commands.filter((c) => c.seq > body.commandCursor) };
       });
       if (!synced) return null;
+      const ended = !synced.enabled && fresh.some((e) => e.kind === "started" && e.harness !== synced.harness);
       for (const wake of synced.wakes.slice(wakesBefore))
         void fire(synced, wake).catch(reportFailureAs("harness: wake", undefined, `harness=${id}`));
       if (fresh.length)
         await postStatus(synced, synced.wakes.length > wakesBefore).catch(
           reportFailureAs("harness: status", undefined, `harness=${id}`),
         );
-      return { ackedSeq: synced.ackedSeq, commands: synced.commands };
+      return ended ? null : { ackedSeq: synced.ackedSeq, commands: synced.commands };
     },
     async sweep(): Promise<void> {
       const stale = (w: HarnessWake) => now() - w.at > WAKE_REDRIVE_MS;
