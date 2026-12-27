@@ -713,11 +713,9 @@ async function reload(body: Record<string, unknown>): Promise<Record<string, unk
       log,
     });
     const dryEnvSha = computeEnvSha(assembled.env);
-    const allHealthy =
-      children.size === CHILD_ORDER.length && [...children.values()].every((c) => c.state === "healthy");
     return {
       ok: true,
-      noop: dryEnvSha === currentEnvSha && allHealthy,
+      noop: dryEnvSha === currentEnvSha && allChildrenHealthy(),
       envSha: dryEnvSha,
       gitSha: gitHead(worktree),
       bootId,
@@ -727,11 +725,7 @@ async function reload(body: Record<string, unknown>): Promise<Record<string, unk
   const inputs = await prepare(newSpec);
   const newEnvSha = computeEnvSha(inputs.baseEnv);
   const newGitSha = gitHead(worktree);
-  const noopEligible =
-    newEnvSha === currentEnvSha &&
-    children.size === CHILD_ORDER.length &&
-    [...children.values()].every((c) => c.state === "healthy");
-  if (!force && noopEligible) {
+  if (!force && newEnvSha === currentEnvSha && allChildrenHealthy()) {
     await discardTunnel(inputs.tunnelPid);
     return {
       ok: true,
@@ -826,10 +820,12 @@ function bootState(): "booting" | "live" | "degraded" | "down" {
   return bootResult?.ok ? liveOrDegraded() : "down";
 }
 
+function allChildrenHealthy(): boolean {
+  return children.size === CHILD_ORDER.length && [...children.values()].every((c) => c.state === "healthy");
+}
+
 function liveOrDegraded(): "live" | "degraded" {
-  const allHealthy = children.size > 0 && [...children.values()].every((c) => c.state === "healthy");
-  const conns = lastSlackHealth?.numConnections ?? 1;
-  return allHealthy && conns <= 1 ? "live" : "degraded";
+  return allChildrenHealthy() && (lastSlackHealth?.numConnections ?? 1) <= 1 ? "live" : "degraded";
 }
 
 process.on("SIGTERM", () => void shutdownSelf(true));
