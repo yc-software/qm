@@ -101,7 +101,7 @@ Model, history, replies:
 ## Already here, don't rebuild
 
 - Idempotent delivery keys for one turn: `src/core/orchestrator/turn-helpers.ts#turnPostKeys`. Counting which surface posts a partial turn already made: `src/core/orchestrator/turn-helpers.ts#surfaceEnqueues`.
-- Turning an input back into a storable `TurnRequest`: `src/core/orchestrator/turn-helpers.ts#replayableRequest`.
+- Turning an input back into a storable `TurnRequest`: `src/core/orchestrator/turn-helpers.ts#replayableRequest`. It keeps `modelAccount`, so a replay stays on the account the message was sent on.
 - Screening long text in chunks with a single combined verdict: `src/core/orchestrator/security-screen.ts#screenChunks`.
 - Keeping the system prompt stable and sending only the difference: `src/core/orchestrator/prompt-snapshot.ts#systemPromptSnapshot`.
 - "Say it only when it changed since it was last shown": `src/core/orchestrator/prompt-blocks.ts#membershipEvent`, `src/core/orchestrator/prompt-blocks.ts#guidanceUpdateEvent`, `src/core/orchestrator/prompt-blocks.ts#clientSurfaceEvent`, `src/core/orchestrator/prompt-blocks.ts#conversationHeaderEvent`, `src/core/orchestrator/app-source.ts#appSourceShown`. All but the header use `src/agent/context-snapshot.ts#retainedSnapshot`.
