@@ -128,6 +128,12 @@ async function read(ctx: ApiCtx) {
 async function command(ctx: ApiCtx) {
   const session = await owned(ctx);
   if (!session) return;
+  const { name, billing, companyModels } = HARNESSES[session.harness];
+  if (!companyModels && ctx.capability!.botActor)
+    return sendJson(ctx.res, 403, {
+      error: "personal_conversation_required",
+      message: `${name} runs on the person's own ${billing}, so only their own turns can drive it`,
+    });
   const parsed = commandBody.safeParse(ctx.body);
   if (!parsed.success) return sendJson(ctx.res, 400, { error: "bad_request", message: parsed.error.message });
   const added = await ctx.deps.harness.command(session.id, { ...parsed.data, by: ctx.capability!.actorId });

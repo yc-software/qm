@@ -83,7 +83,7 @@ function agyEnvNames(): string[] | null {
       continue;
     }
   }
-  return [];
+  throw new Error("no running agy acp process to check the environment of");
 }
 
 const dir = join(mkdtempSync(join(tmpdir(), "antigravity-smoke-bridge-")), "session");
@@ -134,7 +134,7 @@ try {
   console.log(
     `turn: ${JSON.stringify({ stopReason: finished.stopReason, model: finished.model, usage: finished.usage })}`,
   );
-  console.log(`quota after: ${JSON.stringify(finished.quota)}`);
+  console.log(`quota after: ${JSON.stringify((JSON.parse(agyVerb("doctor").stdout) as typeof report).quota)}`);
   assert.ok(existsSync(join(repo, "add.mjs")) && existsSync(join(repo, "add.test.mjs")), "files missing");
   execFileSync("node", ["--test"], { cwd: repo, stdio: "inherit" });
 

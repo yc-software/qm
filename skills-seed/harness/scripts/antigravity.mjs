@@ -386,7 +386,12 @@ function createRequests({ emit, flush, deliver }) {
         { choices },
       ),
     question(params) {
-      if (params.mode !== "form") return { action: "decline" };
+      if (params.mode !== "form") {
+        emit("error", {
+          message: `Antigravity sent a ${params.mode} request; the bridge answers only form requests, so it declined it.`,
+        });
+        return { action: "decline" };
+      }
       const questions = Object.entries(params.requestedSchema?.properties ?? {}).map(([key, s]) => ({
         question: key,
         type: s.type,
@@ -573,7 +578,10 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
     saveState();
     const plan = opened._meta?.antigravity?.tier?.name;
     if (!PLANS.includes(plan))
-      return halt("subscription_unverified", `${NOT_A_PLAN}: its plan is ${plan ?? "unreported"}.`);
+      return halt(
+        "subscription_unverified",
+        `${NOT_A_PLAN}: its plan is ${plan ?? `unreported (session _meta: ${JSON.stringify(opened._meta ?? null)})`}.`,
+      );
     options.load(opened.configOptions);
     const chosen = { model: config.model, thought_level: config.thoughtLevel, ...state.chosen };
     for (const [option, value] of [
@@ -665,8 +673,8 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
       await ready;
       try {
         const problem = await configure(option, value);
-        emit(problem ? "error" : "options", problem ? { message: problem } : options.summary());
-        if (!problem) shown = JSON.stringify(options.summary());
+        if (problem) emit("error", { message: problem });
+        else showOptions();
       } catch (error) {
         emit("error", failure(error));
       }

@@ -143,7 +143,7 @@ test("Antigravity starts only from the person's own 1:1, on a computer it owns, 
     built.scheduler.stop();
     await built.runtime.stop();
   });
-  const create = async (scope: ScopeId, body: Record<string, unknown>, claims = {}) => {
+  const create = async (scope: ScopeId, body: Record<string, unknown>, claims = {}, path = "/v1/harness-sessions") => {
     const token = await mintCapabilityToken(
       {
         actorId: "U1",
@@ -157,10 +157,10 @@ test("Antigravity starts only from the person's own 1:1, on a computer it owns, 
       },
       SECRET,
     );
-    const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/harness-sessions`, {
+    const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`, {
       method: "POST",
       headers: { "x-agent-capability": token, "content-type": "application/json" },
-      body: JSON.stringify({ purpose: "fix the test", ...body }),
+      body: JSON.stringify(path.endsWith("/commands") ? body : { purpose: "fix the test", ...body }),
     });
     const reply = (await res.json()) as { session?: HarnessSession; modelToken?: string; error?: string };
     return { status: res.status, ...reply };
@@ -170,6 +170,13 @@ test("Antigravity starts only from the person's own 1:1, on a computer it owns, 
   assert.equal(own.status, 201);
   assert.equal(own.session?.harness, "antigravity");
   assert.equal(own.modelToken, undefined);
+  const commands = `/v1/harness-sessions/${own.session!.id}/commands`;
+  const prompt = { type: "send", text: "go" };
+  assert.equal(
+    (await create(personalScope("U1"), prompt, { botActor: true }, commands)).error,
+    "personal_conversation_required",
+  );
+  assert.equal((await create(personalScope("U1"), prompt, {}, commands)).status, 201);
   assert.equal(
     (await create(personalScope("U1"), { harness: "antigravity" }, { internalAudience: false })).error,
     "internal_audience_required",
