@@ -468,26 +468,38 @@ test("a refusal fallback prices each step on its actual model and tier", async (
   assertUsd(rows[1]!.usage!.costUsd, 0.15);
 });
 
-test("a refusal fallback records where each step was billed", async () => {
-  const { rows } = await runTurn(
-    "refusal-fallback-billing",
-    "claude-sonnet-5",
-    false,
-    (_payload, index) =>
-      index === 0
-        ? anthropicReply("", ANTHROPIC_WIRE_USAGE, "refusal")
-        : anthropicReply("recovered", ANTHROPIC_WIRE_USAGE),
-    true,
-    { resolveFallbackRuntime: () => ({ modelId: "claude-opus-5" }) },
-  );
-  assert.deepEqual(
-    rows.map((r) => [r.model, r.transport?.billing, r.transport?.provider]),
-    [
-      ["claude-sonnet-5", "model_gateway", "anthropic"],
-      ["claude-opus-5", "org_key", "anthropic"],
-    ],
-  );
-});
+for (const [fallback, sent, billing] of [
+  ["claude-opus-5", "claude-opus-5", "org_key"],
+  ["claude-fable-5-2", "anthropic/claude-fable-5-2", "model_gateway"],
+] as const) {
+  test(`a refusal fallback to ${fallback} records the ${billing} payer its request reached, even once the org saves its own key`, async () => {
+    let refused = false;
+    const { rows, payloads } = await runTurn(
+      `refusal-fallback-billing-${fallback}`,
+      "claude-sonnet-5",
+      false,
+      (_payload, index) => {
+        refused = true;
+        return index === 0
+          ? anthropicReply("", ANTHROPIC_WIRE_USAGE, "refusal")
+          : anthropicReply("recovered", ANTHROPIC_WIRE_USAGE);
+      },
+      true,
+      {
+        resolveFallbackRuntime: () => ({ modelId: fallback }),
+        ownProviders: async () => new Set(refused ? ["anthropic"] : []),
+      },
+    );
+    assert.equal(payloads[1]?.model, sent);
+    assert.deepEqual(
+      rows.map((r) => [r.model, r.transport?.billing, r.transport?.provider]),
+      [
+        ["claude-sonnet-5", "model_gateway", "anthropic"],
+        [fallback, billing, "anthropic"],
+      ],
+    );
+  });
+}
 
 for (const gateway of [true, false]) {
   test(`Ultrafast prices a successful turn exactly once through ${gateway ? "gateway" : "direct"}`, async () => {

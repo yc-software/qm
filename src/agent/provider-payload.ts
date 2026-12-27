@@ -164,8 +164,8 @@ export function promptEnvelopeWithoutHistory(payload: unknown): unknown {
 }
 
 export function billedTransport(model: unknown, billing: ModelBilling): LlmTransportMeta {
-  const provider = isRecord(model) && typeof model.provider === "string" ? model.provider : undefined;
-  return { billing, ...(provider ? { provider } : {}) };
+  const provider = isRecord(model) ? (model.upstreamProvider ?? model.provider) : undefined;
+  return { billing, ...(typeof provider === "string" ? { provider } : {}) };
 }
 
 export function transportFromModel(model: unknown, billing?: ModelBilling): LlmTransportMeta | undefined {

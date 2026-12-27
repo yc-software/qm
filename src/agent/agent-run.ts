@@ -61,6 +61,7 @@ import {
 } from "../model/provider-endpoints.ts";
 import {
   createModelRoutes,
+  modelBilling,
   routeLabel,
   type ModelBilling,
   type ModelRoute,
@@ -395,7 +396,6 @@ export function createAgent(opts?: AgentOptions): Agent {
     }
 
     const applyDocumentInputs = createTurnDocumentInputs();
-    ref.billing = route.billing;
     session.agent.onPayload = async (payload, model) => {
       ref.modelCalls = (ref.modelCalls ?? 0) + 1;
       ref.onModelRequest?.();
@@ -405,7 +405,9 @@ export function createAgent(opts?: AgentOptions): Agent {
       ref.firstTokenPhase = startPhase("model.first_token");
       applyFastSpeed(payload, ref.fast, (model as { api?: string } | undefined)?.api);
       applyReasoningMode(payload, model as Model<Api>, ref.effortLevel);
-      const capturedPayload = ref.llmCapture ? sanitizeLlmPayload(payload, model, ref.billing) : undefined;
+      const gateway = modelGatewayRequest(route.gateway, model as Model<Api>);
+      const billing = modelBilling(!!gateway, route.billing === "personal_account");
+      const capturedPayload = ref.llmCapture ? sanitizeLlmPayload(payload, model, billing) : undefined;
       let finalPayload = await applyDocumentInputs(
         payload,
         model as DocumentModel,
@@ -421,7 +423,6 @@ export function createAgent(opts?: AgentOptions): Agent {
         );
       }
       try {
-        const gateway = modelGatewayRequest(route.gateway, model as Model<Api>);
         finalPayload = trimPayloadToByteBudget(finalPayload, gateway ? 9_000_000 : undefined);
       } catch (e) {
         swallow("pi: request byte budget", e);
@@ -755,7 +756,6 @@ export function createAgent(opts?: AgentOptions): Agent {
               withRequestHeaders(fallback.model, fallback.billing !== "model_gateway", wantFast),
             );
             entry.ref.fast = wantFast;
-            entry.ref.billing = fallback.billing;
             entry.ref.effortLevel =
               fallback.runtime.effortLevel ??
               turn.runtime?.effortLevel ??

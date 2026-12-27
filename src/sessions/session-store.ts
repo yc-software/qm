@@ -112,6 +112,8 @@ export interface SpendRow {
   scopeId: ScopeId;
   origin: SessionOrigin;
   cronId: string | null;
+  billing: ModelBilling | null;
+  provider: string | null;
   calls: number;
   costUsd: number;
   input: number;

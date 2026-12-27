@@ -19,6 +19,8 @@ const WED = 20355;
 const row = (over: Partial<SpendRow> & Pick<SpendRow, "day" | "scopeId" | "origin">): SpendRow => ({
   model: null,
   cronId: null,
+  billing: null,
+  provider: null,
   calls: 1,
   costUsd: 0,
   input: 0,

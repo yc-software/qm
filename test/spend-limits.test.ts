@@ -30,6 +30,8 @@ const row = (scopeId: string, day: number, costUsd: number): SpendRow => ({
   scopeId: scopeId as ScopeId,
   origin: "conversation",
   cronId: null,
+  billing: null,
+  provider: null,
   calls: 1,
   costUsd,
   input: 0,
