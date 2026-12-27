@@ -198,7 +198,6 @@ test("/v1/admin/users/:principalId: per-user detail counts personal conversation
     const fail = () => {
       throw new Error("User detail must not load org history or artifact lists");
     };
-    t.mock.method(s.built.sessions, "listParticipants", fail);
     t.mock.method(s.built.sessions, "scopeSessionSummaries", fail);
     t.mock.method(s.built.files, "listOwnedByScopes", fail);
     t.mock.method(s.built.app, "listCrons", fail);

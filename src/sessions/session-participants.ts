@@ -7,7 +7,6 @@ import { jsonbStringify } from "../util/text.ts";
 import { canonicalScopeId, personalScope, type ScopeId, type Session } from "../types.ts";
 import { mainChatThreadRef, PERSONAL_BOT, SHARED_BOT } from "../../plugins/chassis/src/main-chat.ts";
 import type {
-  Participant,
   ParticipantPage,
   ParticipantPageQuery,
   ParticipantScope,
@@ -112,7 +111,6 @@ export function createSessionParticipants(
   | "pinSession"
   | "unpinSession"
   | "listPinnedSessions"
-  | "listParticipants"
   | "distinctParticipants"
   | "participantsOf"
   | "participantsOfMany"
@@ -342,34 +340,22 @@ export function createSessionParticipants(
     removeParticipants: deleteParticipants,
 
     async updateParticipantView(sessionId, principalId, patch): Promise<void> {
-      if (patch.title !== undefined) {
-        await q(`UPDATE participants SET title = $3 WHERE session_id = $1 AND ${inRoster("principal_id", "$2")}`, [
-          sessionId,
-          rosterIds(principalId),
-          patch.title,
-        ]);
-      }
-      if (patch.archived !== undefined) {
-        await q(`UPDATE participants SET archived = $3 WHERE session_id = $1 AND ${inRoster("principal_id", "$2")}`, [
-          sessionId,
-          rosterIds(principalId),
-          patch.archived,
-        ]);
-      }
-      if (patch.color !== undefined) {
-        await q(`UPDATE participants SET color = $3 WHERE session_id = $1 AND ${inRoster("principal_id", "$2")}`, [
-          sessionId,
-          rosterIds(principalId),
-          patch.color,
-        ]);
-      }
-      if (patch.readAt !== undefined) {
-        await q(`UPDATE participants SET read_at = $3 WHERE session_id = $1 AND ${inRoster("principal_id", "$2")}`, [
-          sessionId,
-          rosterIds(principalId),
-          patch.readAt,
-        ]);
-      }
+      const params: unknown[] = [sessionId, rosterIds(principalId)];
+      const sets = (
+        [
+          ["title", patch.title],
+          ["archived", patch.archived],
+          ["color", patch.color],
+          ["read_at", patch.readAt],
+        ] as const
+      )
+        .filter(([, value]) => value !== undefined)
+        .map(([column, value]) => `${column} = $${params.push(value)}`);
+      if (!sets.length) return;
+      await q(
+        `UPDATE participants SET ${sets.join(", ")} WHERE session_id = $1 AND ${inRoster("principal_id", "$2")}`,
+        params,
+      );
     },
 
     async pinSession(tenant, scope, sessionId, pinnedBy): Promise<boolean> {
@@ -423,11 +409,6 @@ export function createSessionParticipants(
         else byScope.set(scope, [session]);
       }
       return byScope;
-    },
-
-    async listParticipants(): Promise<Participant[]> {
-      const rows = await q("SELECT session_id, principal_id FROM participants");
-      return rows.map((r) => ({ sessionId: r.session_id as string, principalId: r.principal_id as string }));
     },
 
     async distinctParticipants(only): Promise<string[]> {

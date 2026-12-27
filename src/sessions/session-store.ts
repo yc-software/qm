@@ -159,11 +159,6 @@ export interface NewLlmRequest {
   transport?: LlmTransportMeta | null;
 }
 
-export interface Participant {
-  sessionId: string;
-  principalId: string;
-}
-
 export type SessionOrigin = "conversation" | "cron" | "webhook" | "monitor" | "loop" | "swarm";
 
 const ORIGINS = "(cron|webhook|monitor|loop|swarm)";
@@ -643,8 +638,6 @@ export interface SessionStore {
   spendReport?(range: { from: number; to: number }): Promise<{ rows: SpendRow[]; asOf?: number }>;
 
   refreshSpendRollup?(): Promise<void>;
-
-  listParticipants(): Promise<Participant[]>;
 
   distinctParticipants(only?: { tenant: Tenant; ids: readonly string[] }): Promise<string[]>;
 

@@ -130,8 +130,7 @@ async function orgMember(ctx: ApiCtx, email: string, uninvited: boolean): Promis
   if ((deps.emailAuthPrincipals ?? []).some((principal) => samePerson(principal, email))) return true;
   if (!uninvited) return false;
   if (await deps.directory.get(email)) return true;
-  const participants = await deps.sessions.listParticipants();
-  return participants.some((participant) => samePerson(participant.principalId, email));
+  return (await deps.sessions.distinctParticipants()).some((principalId) => samePerson(principalId, email));
 }
 
 function auditRevoked(ctx: ApiCtx, actorId: string, principalId: string, scope: ScopeId, revoked: AdminGrant[]): void {
