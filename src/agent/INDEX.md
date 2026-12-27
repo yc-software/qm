@@ -72,7 +72,7 @@ Goals (`src/agent/goal.ts#enforceGoal`):
 Compaction (`src/agent/context-compaction.ts#planCompaction`):
 
 - `src/agent/context-compaction.ts#forModelContext` is the model's view: the latest summary plus items after its `throughSeq`, without `Error` items, Slack reply receipts, retracted steps, and reasoning or narration that has no step metadata.
-- `planCompaction` moves the cut earlier so a kept `ToolResult` keeps its `ToolCall`, and reuses the latest summary when it and everything after it fit the reuse budget.
+- `planCompaction` reuses the latest summary when it and everything after it fit the reuse budget. Both it and the token-budget window (`src/agent/context-compaction.ts#recentItemCountWithinBudget`) move the cut earlier so a kept `ToolResult` keeps its `ToolCall`.
 - A summary must be non-empty and at most 15,000 characters (`src/agent/context-compaction.ts#validateCompactSummary`). Thresholds: `src/agent/context-compaction.ts#COMPACT_SOFT_FRACTION`, `src/agent/context-compaction.ts#COMPACT_HARD_FRACTION` (applied in `src/core/orchestrator/INDEX.md`). Keep percent: 1 to 69, default 40 (`src/agent/context-compaction.ts#COMPACT_KEEP_PERCENT`).
 
 Runtime:
