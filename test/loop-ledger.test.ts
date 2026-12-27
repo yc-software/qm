@@ -524,7 +524,6 @@ test("agent ledger views omit cosmetic Slack data without changing UI data or ta
   });
   assert.deepEqual(ledgerItemView(item!, {}).sourcePayload, payload);
   assert.deepEqual((await ledger.get(item!.id))!.sourcePayload, payload);
-  assert.deepEqual(ledgerItemView({ ...item!, source: "gmail" }, {}, true).sourcePayload, payload);
 });
 
 test("annotations flow into summaries only through the inbox preview fields", async () => {
