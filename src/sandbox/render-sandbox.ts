@@ -58,6 +58,7 @@ const ACTIVITY_GRACE_MS = 3 * ACTIVITY_TOUCH_MS;
 const RESTARTED_MESSAGE =
   "This Render computer was restarted or stopped while the command ran; its file changes may be lost, so check before running it again";
 const DELETED_MESSAGE = "This Render computer was deleted while the command ran";
+const STOPPED_MESSAGE = "This Render computer has stopped; the next turn restores it from its last checkpoint";
 const FENCE = { stopped: true, stopping: true } as const;
 const UNFENCE = { stopped: undefined, stopping: undefined };
 const RESUMABLE = new Set(["running", "suspending", "suspended", "resuming"]);
@@ -198,8 +199,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
       );
     if (!stored) throw new Error(`Render sandbox is not provisioned: ${name}`);
     if (stored.stopping) throw new Error("This Render computer is being restarted or stopped; try again in a moment");
-    if (stored.stopped)
-      throw new Error("This Render computer has stopped; the next turn restores it from its last checkpoint");
+    if (stored.stopped) throw new Error(STOPPED_MESSAGE);
     return stored.sandboxId;
   };
   const settle = async (name: string, sandboxId: string): Promise<string | undefined> => {
@@ -238,9 +238,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
       .catch(swallowAs("render-sandbox: mark stopped sandbox", undefined));
     if (current && (current.sandboxId !== sandboxId || current.stopping))
       throw new Error(RESTARTED_MESSAGE, { cause: error });
-    throw new Error("This Render computer has stopped; the next turn restores it from its last checkpoint", {
-      cause: error,
-    });
+    throw new Error(STOPPED_MESSAGE, { cause: error });
   };
   const exec = async (name: string, script: string, timeoutSec: number): Promise<ExecResult> => {
     const sandboxId = await idFor(name, true);

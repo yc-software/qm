@@ -596,12 +596,6 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
           preservationState: "running",
           preservationError: undefined,
         });
-        reportError(
-          "agent_computer",
-          "checkpoint_restored",
-          `session ${stored.sessionId}: restored checkpoint ${checkpointId} onto sandbox ${restored.sandboxId}`,
-          scopeId,
-        );
       });
     },
 
