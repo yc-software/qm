@@ -1,4 +1,5 @@
 import { html, nothing, type TemplateResult } from "lit";
+import { join } from "lit/directives/join.js";
 import { live } from "lit/directives/live.js";
 import { Check, ChevronDown, ChevronRight, Plus, Sparkles, Star, X, Zap } from "lucide";
 import { icon, modelMark } from "./icons.ts";
@@ -460,7 +461,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
       ? `${rule ? `The ${rule} rule` : "The agent"} ran this ${rule ? "turn" : "request"} on ${routedName}. Your setting is ${settingLabel}.`
       : "";
     const effortSuffix = choice ? effortText(composerState.effortLevel) : "";
-    const suffix = routed ? reason : [effortSuffix, choice?.source].filter(Boolean).join(" · ");
+    const suffix = routed ? [reason] : [effortSuffix, choice?.source].filter(Boolean);
     return html`<div
       class="menu-control loadout-control"
       data-align="left"
@@ -517,7 +518,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
         }}
       >
         <span class="menu-label">${routed ? routedName : settingLabel}</span>
-        ${suffix ? html`<span class="menu-suffix">${suffix}</span>` : nothing}
+        ${suffix.length ? html`<span class="menu-suffix">${join(suffix, " · ")}</span>` : nothing}
         ${ultrafastOn ? html`<span class="loadout-ultrafast-badge">${icon(Zap, 13)}</span>` : nothing}
         ${fastOn ? html`<span class="loadout-bolt">${icon(Zap, 13)}</span>` : nothing}${icon(ChevronDown, 13)}
       </button>
