@@ -376,7 +376,11 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       return { authzFailed: true, ran: false, note: "Guest scheduling is disabled." };
     const chat = parseGenericChatRef(GENERIC_CHAT, roomRef);
     if (chat?.kind !== "group") return { authzFailed: true, ran: false, note: "Invalid guest chat." };
-    if (!(await deps.surfaceCache?.members(ownerRef, chat))?.some((member) => samePerson(member, actorId)))
+    if (
+      !(await deps.surfaceCache?.members(roomRef, { surface: chat.surface }, "internal"))?.some((member) =>
+        samePerson(member, actorId),
+      )
+    )
       return { authzFailed: true, ran: false, note: "Cannot confirm the owner in this guest chat." };
     conversation = { kind: "group", channelRef: ownerRef, threadRef, isPrivate: true };
     surfaceOrigin = {
