@@ -139,21 +139,20 @@ function users(page: AdminPage, initial: any) {
       if (!lastGovernor(u)) return "";
       return u.admin?.role === "owner" ? "The last owner cannot be revoked." : "The last admin cannot be revoked.";
     };
+    const grantAction = (u: any) => ({
+      label: u.admin?.isAdmin ? "Revoke" : makeLabel,
+      danger: !!u.admin?.isAdmin,
+      disabled: busy || lastGovernor(u),
+      title: lastGovernorTitle(u),
+      run: () => admin(u),
+    });
     const ownerRowAction = (u: any) => {
       if (u.admin?.role === "org_admin") return "";
       if (u.offboarded || u.deactivated) {
         if (u.kind === "app") return "";
         return { action: { label: "Reactivate", disabled: busy, run: () => reactivateMember(u) } };
       }
-      const actions: any[] = [
-        {
-          label: u.admin?.isAdmin ? "Revoke" : makeLabel,
-          danger: !!u.admin?.isAdmin,
-          disabled: busy || lastGovernor(u),
-          title: lastGovernorTitle(u),
-          run: () => admin(u),
-        },
-      ];
+      const actions: any[] = [grantAction(u)];
       if (u.kind !== "app")
         actions.push({
           label: "Remove",
@@ -251,13 +250,7 @@ function users(page: AdminPage, initial: any) {
                   page.fullAdmin
                     ? {
                         actions: [
-                          {
-                            label: u.admin?.isAdmin ? "Revoke" : makeLabel,
-                            danger: !!u.admin?.isAdmin,
-                            disabled: busy || lastGovernor(u),
-                            title: lastGovernorTitle(u),
-                            run: () => admin(u),
-                          },
+                          grantAction(u),
                           ...(u.admin?.isAdmin
                             ? []
                             : [{ label: "Make developer", disabled: busy, run: () => admin(u, "developer") }]),

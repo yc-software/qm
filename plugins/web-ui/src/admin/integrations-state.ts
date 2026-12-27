@@ -282,21 +282,17 @@ export const emoji = {
   async load() {
     if (this.loaded) return;
     this.loaded = true;
-    try {
-      const result = await context.api("GET", "/api/slack-emoji");
-      if (result.ok) {
-        this.catalog = result.data.emoji || {};
-        this.standard = result.data.standard || [];
-      } else
-        this.error =
-          result.status === 404
-            ? "Slack isn't connected on this deployment, so no emoji can be listed. Set SLACK_BOT_TOKEN on the core service (or complete the Slack installation on this page); on deployments where the token lives with the Slack plugin, the catalog appears after the plugin next starts and publishes it."
-            : "Couldn't load emoji from Slack" +
-              (result.data?.message ? " (" + result.data.message + ")" : "") +
-              ". Check the bot token and try again.";
-    } catch {
-      this.error = "Couldn't reach the server to load emoji. Reload and try again.";
-    }
+    const result = await context.api("GET", "/api/slack-emoji");
+    if (result.ok) {
+      this.catalog = result.data.emoji || {};
+      this.standard = result.data.standard || [];
+    } else
+      this.error =
+        result.status === 404
+          ? "Slack isn't connected on this deployment, so no emoji can be listed. Set SLACK_BOT_TOKEN on the core service (or complete the Slack installation on this page); on deployments where the token lives with the Slack plugin, the catalog appears after the plugin next starts and publishes it."
+          : "Couldn't load emoji from Slack" +
+            (result.data?.message ? " (" + result.data.message + ")" : "") +
+            ". Check the bot token and try again.";
     states.get("ack-emoji")!.render();
   },
 };

@@ -25,16 +25,6 @@ export const OWNER_VIEWS = new Set([
   "onboarding",
 ]);
 
-const ADMIN_VIEWS = new Set([
-  ...ADMIN_SECTIONS.flatMap((section) => section.views),
-  "connections",
-  "my-spend",
-  "onboarding",
-  "user",
-  "ackemoji",
-  "keychain",
-]);
-
 export const VIEW_TITLE: Record<string, string> = {
   general: "General",
   connections: "My connections",
@@ -140,6 +130,8 @@ const pages = {
   crons: () => import("./artifacts.ts"),
   skills: () => import("./artifacts-skills.ts"),
 } as Record<string, () => Promise<AdminModule>>;
+
+const ADMIN_VIEWS = new Set([...Object.keys(pages), "connections"]);
 
 const loadAdminPage = (view: string) =>
   Promise.all([import("./entry.ts"), pages[view]!()]).then(([, module]) => module);

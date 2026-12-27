@@ -1,6 +1,6 @@
 import { html, nothing } from "lit";
 import { createModelPicker, type ModelCatalog } from "../model-picker.ts";
-import { runtimeModelOptions, type EffortLevel, type ModelOption } from "../model-options.ts";
+import { providerLabel, runtimeModelOptions, type EffortLevel, type ModelOption } from "../model-options.ts";
 import { fieldSelect } from "../ui.ts";
 import { loadoutActions, type LoadoutEntry } from "../composer-loadout.ts";
 import { BUDGET, COMPACTION, RECALL, states, type SettingsState } from "./settings.ts";
@@ -108,8 +108,6 @@ function runtimeRow(key: string, label: string, note: string, inheritLabel?: str
   return row(key, label, note, html`<span class="field-menu">${control.render(undefined, choice, s.saving)}</span>`);
 }
 
-const source = (model: Embedding) => (model.provider === "qm:gateway" ? "Model gateway" : "OpenAI");
-
 function recallRow() {
   const s = states.get(RECALL)!;
   if (!s.available) return nothing;
@@ -126,7 +124,7 @@ function recallRow() {
       disabled: s.saving,
       onChange: (value) => s.change("modelId", value),
       options: html`<option value="" ?selected=${!selected}>Off — newest facts (recency)</option>
-        ${models.map((model) => html`<option value=${model.id} ?selected=${model.id === selected}>${model.name} · ${source(model)}</option>`)}
+        ${models.map((model) => html`<option value=${model.id} ?selected=${model.id === selected}>${model.name} · ${providerLabel(model.id, model.name, model.provider)}</option>`)}
         ${missing ? html`<option value=${selected} selected>${selected} (unavailable)</option>` : nothing}`,
     }),
   );
