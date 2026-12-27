@@ -48,7 +48,7 @@ import {
   type TriggerBot,
 } from "../surface-cache/channel-policy-store.ts";
 import { isoFromTs } from "../util/message-tag.ts";
-import { errMessage, swallowAs } from "../util/errors.ts";
+import { errMessage, reportFailure, swallowAs } from "../util/errors.ts";
 import { adminSessionUrl } from "../util/admin-links.ts";
 import {
   itemsForRun,
@@ -91,7 +91,7 @@ async function waitForDeliverySettle(deliveries: Pick<DeliveryStore, "get">, id:
     try {
       d = await deliveries.get(id);
     } catch (err) {
-      console.error("%s", "[surface] delivery settle check failed:", (err as Error).message);
+      reportFailure("surface delivery settle check", err);
       return null;
     }
     if (d && (d.deliveredAt !== null || d.failedReason !== undefined)) return d;
@@ -769,15 +769,12 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
           return {
             ok: false,
             message:
-              "[live search runs as the asking person's own Slack login, and this turn has no connected one. " +
-              "Reading this conversation's history needs no personal login, so read it before concluding anything is missing; " +
-              "only if the message is elsewhere, and a person asked, point them at " +
+              "[live search needs the asking person's own Slack login and this turn has no connected one; " +
+              "this conversation's history is still readable. They can connect Slack at " +
               (deps.publicWebUrl
                 ? `${deps.publicWebUrl.replace(/\/$/, "")}/connect/slack/self-connect`
                 : "the web UI's Connectors page") +
-              " to connect their Slack (signing in there identifies them; no link needs minting) " +
-              "instead of concluding the message doesn't exist; " +
-              "on an autonomous turn just say what you couldn't search]",
+              "]",
           };
         if (result.note && !result.messages?.length) return { ok: false, message: result.note };
         return withCoverage({
