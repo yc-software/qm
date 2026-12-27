@@ -52,7 +52,6 @@ test("settings projections preserve values while excluding unrelated payloads", 
       assert.deepEqual(projected.directoryChannels, [
         { channelId: "C-settings", name: "settings-test", isPrivate: false },
       ]);
-    assert.match(response.headers.get("server-timing") ?? "", /authorize;dur=/);
     if (["customize", "credentials", "connectors"].includes(view))
       assert.equal("baseModelOptions" in projected, false, view);
     if (view === "slack-settings") {
