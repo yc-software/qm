@@ -383,22 +383,26 @@ export async function brokerCredentialCall(opts: {
   const method = (typeof body.method === "string" ? body.method : "GET").toUpperCase();
   const rawUrl = typeof body.url === "string" ? body.url : "";
 
-  const deny = (httpStatus: number, code: string, message: string, host: string): BrokerResult => {
+  const log = (status: "denied" | "error" | "ok", host: string, detail?: string, upstreamStatus?: number): void => {
     opts.usage?.record(tenant, {
       slug,
       host,
-      status: "denied",
+      status,
+      ...(upstreamStatus === undefined ? {} : { upstreamStatus }),
       scopeLabel: claims.scopeId,
       principalId: claims.actorId,
     });
     opts.audit?.({
       principalId: claims.actorId,
-      action: "credential.broker.denied",
+      action: `credential.broker.${status === "ok" ? "use" : status}`,
       resource: slug || "(none)",
       scopeLabel: claims.scopeId,
-      status: "denied",
-      detail: code,
+      status,
+      ...(detail === undefined ? {} : { detail }),
     });
+  };
+  const deny = (httpStatus: number, code: string, message: string, host: string): BrokerResult => {
+    log("denied", host, code);
     return { status: httpStatus, json: { error: code, message } };
   };
 
@@ -431,40 +435,11 @@ export async function brokerCredentialCall(opts: {
       resp = await fetchImpl(url.toString(), init);
     } catch (err) {
       if (err instanceof PrivateNetworkAddressError) return deny(403, "host_not_allowed", err.message, rec.host);
-      opts.usage?.record(tenant, {
-        slug,
-        host: rec.host,
-        status: "error",
-        scopeLabel: claims.scopeId,
-        principalId: claims.actorId,
-      });
-      opts.audit?.({
-        principalId: claims.actorId,
-        action: "credential.broker.error",
-        resource: slug,
-        scopeLabel: claims.scopeId,
-        status: "error",
-        detail: brokerAuditError(err, rec.secret),
-      });
+      log("error", rec.host, brokerAuditError(err, rec.secret));
       return UPSTREAM_UNREACHABLE;
     }
     const result = await relayedResult(resp);
-    opts.usage?.record(tenant, {
-      slug,
-      host: rec.host,
-      status: "ok",
-      upstreamStatus: resp.status,
-      scopeLabel: claims.scopeId,
-      principalId: claims.actorId,
-    });
-    opts.audit?.({
-      principalId: claims.actorId,
-      action: "credential.broker.use",
-      resource: slug,
-      scopeLabel: claims.scopeId,
-      status: "ok",
-      ...(claims.deployment ? { detail: `deployment:${claims.deployment}` } : {}),
-    });
+    log("ok", rec.host, claims.deployment ? `deployment:${claims.deployment}` : undefined, resp.status);
     return result;
   };
   const github: GitHubRequest = async (path, payload) => {
