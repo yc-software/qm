@@ -5,6 +5,7 @@ import { swallow } from "../util/errors.ts";
 import { isDeepStrictEqual } from "node:util";
 import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
+import { isPullKey } from "./pull-watch.ts";
 import { brokerChatRun, liveBrokerRun } from "./broker-chat-run.ts";
 import type { Run } from "../runs/run-store.ts";
 import type { chatBefore } from "./merge-chat.ts";
@@ -14,7 +15,8 @@ export function pullRef(target: Pick<MergeTarget, "owner" | "repo" | "number">) 
 }
 
 export function requestedPulls(requests: unknown) {
-  if (!Array.isArray(requests) || !requests.every((pr) => typeof pr === "string")) return undefined;
+  if (!Array.isArray(requests) || !requests.every((pr) => typeof pr === "string" && isPullKey(`github.com/${pr}`)))
+    return undefined;
   return new Set(requests.map((pr) => pr.toLowerCase()));
 }
 
@@ -28,8 +30,8 @@ export async function reassessScope(
   if (original.consent !== true || age < reassessAfterHours || original.age === age) return original;
   const fresh = await resolve();
   if (fresh.consent !== true) return fresh;
-  return original.basis === fresh.basis &&
-    isDeepStrictEqual(requestedPulls(original.requests), requestedPulls(fresh.requests))
+  if (original.basis !== fresh.basis) return { consent: "ask", reason: "the basis for merge approval changed" };
+  return isDeepStrictEqual(requestedPulls(original.requests), requestedPulls(fresh.requests))
     ? { ...original, age }
     : { consent: "ask", reason: "the requested PR set is no longer clear" };
 }

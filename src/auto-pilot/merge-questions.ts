@@ -76,6 +76,7 @@ export function createMergeQuestionStore(pg: PgPool) {
         const saved = await read();
         if (saved) return saved.verdict;
         const { consent, requests, basis, reason } = await resolve();
+        if (consent === undefined) return { reason };
         const verdict = { consent, requests, basis, reason, age };
         const [inserted] = await db.q(
           `INSERT INTO idempotency (tenant_id,id,json) VALUES ($1,$2,$3) ON CONFLICT (tenant_id,id) DO NOTHING RETURNING id`,
@@ -87,7 +88,7 @@ export function createMergeQuestionStore(pg: PgPool) {
       const result = lookup()
         .then(async (original) => {
           const checked = await reassessScope(original, age, resolve);
-          if (checked === original) return original;
+          if (checked === original || checked.consent === undefined) return checked;
           const { consent, requests, basis, reason } = checked;
           const verdict = { consent, requests, basis, reason, age };
           const [updated] = await pg

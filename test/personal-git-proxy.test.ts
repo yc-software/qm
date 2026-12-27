@@ -570,18 +570,23 @@ test("reassess a shared instruction once per age and ask when the PR set changes
     request: { actor, origin: { kind: "human" }, conversation: { kind: "dm", threadRef, audience: [actor] }, text },
   });
   let calls = 0;
-  const check = async (age: number, requests: string[]) =>
-    built.mergeQuestions!.scope(testTenant, run, "prior", null, "list", text, age, async () => {
+  const check = async (age: number, requests?: string[], basis = "request", chat = "list") =>
+    built.mergeQuestions!.scope(testTenant, run, "prior", null, chat, text, age, async () => {
       calls++;
-      return { consent: true, requests };
+      return requests ? { consent: true, requests, basis } : { reason: "unavailable" };
     });
   const original = ["example/app#1", "example/app#2"];
   assert.equal((await check(0, original)).consent, true);
+  assert.equal((await check(25)).reason, "unavailable");
   assert.equal((await check(25, ["EXAMPLE/app#2", original[0]!])).consent, true);
   assert.equal((await check(25, original)).consent, true);
   assert.equal((await check(26, [...original, "example/app#3"])).consent, "ask");
   assert.equal((await check(26, original)).consent, "ask");
-  assert.equal(calls, 3);
+  assert.equal(calls, 4);
+
+  const pinned = ["example/app#1"];
+  await check(0, pinned, "revision", "single");
+  assert.equal((await check(25, pinned, "answer", "single")).consent, "ask");
 });
 
 test("a split merge question keeps the scope stated before a long tool run", async () => {
@@ -656,6 +661,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   let readOnly = false;
   let questionRun = "question";
   let listQuestion = "";
+  const failures: ({ answer: string; model: string } | undefined)[] = [];
   let identified = ["acme/repo#1"];
   let beforeStatus = false;
   let capabilityReply = "";
@@ -866,6 +872,12 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     },
     autoPilotAsk: async (_system: string, prompt: string) => {
       judged.push(prompt);
+      if (failures.length) return failures.shift();
+      if (request.text === "merge both")
+        return {
+          answer: JSON.stringify({ consent: true, basis: "mixed", requests: ["acme/repo#1", "acme/repo#2"] }),
+          model: "m",
+        };
       if (request.text === "2 can merge")
         return { answer: JSON.stringify({ consent: true, basis: "request", requests: ["acme/repo#2"] }), model: "m" };
       if (prompt.includes("resolve the list"))
@@ -1362,18 +1374,25 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   pending = "";
   listQuestion = " Merge PR 1?";
   assert.equal((await run(prepare, { ...question, runId: questionRun })).status, 403);
-  for (const text of ["2 can merge", "yes"]) {
+  for (const text of ["2 can merge", "yes", "merge both"]) {
     request.text = text;
     for (const order of [
       [input, second],
       [second, input],
     ]) {
       turn++;
+      if (text === "merge both") {
+        failures.push(undefined, { answer: "invalid", model: "m" });
+        assert.equal((await run(input)).status, 403);
+        assert.equal((await run(second)).status, 403);
+      }
       const before: number = judged.length;
-      const expected = text === "yes" ? input : second;
-      for (const candidate of order) assert.equal((await run(candidate)).status, candidate === expected ? 200 : 403);
+      for (const candidate of order) {
+        const expected = text === "merge both" || candidate === (text === "yes" ? input : second);
+        assert.equal((await run(candidate)).status, expected ? 200 : 403);
+        if (expected) assert.equal(writes.pop()?.url, candidate.url);
+      }
       assert.equal(judged.length, before + 1);
-      assert.equal(writes.pop()?.url, expected.url);
     }
   }
 });
