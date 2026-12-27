@@ -142,6 +142,8 @@ test("a crash mid-turn resumes the same session without re-running the prompt, a
   r.start();
   r.send({ type: "set_option", option: "model", value: "Gemini Carbon" });
   await r.until(() => r.find("options"));
+  r.send({ type: "set_option", option: "model", value: "Gemini Carbon" });
+  await r.until(() => r.events().filter((e) => e.kind === "options").length === 2);
   r.send({ type: "send", text: "crash" });
   await r.until(() => r.events().filter((e) => e.kind === "started").length === 2);
   r.send({ type: "send", text: "quota" });

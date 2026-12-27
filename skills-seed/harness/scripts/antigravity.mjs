@@ -468,9 +468,13 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
   const queue = [];
   const options = createOptions();
   let shown = "";
-  const showOptions = () => {
+  let optionsShown = 0;
+  const showOptions = (always = false) => {
     const now = JSON.stringify(options.summary());
-    if (shown && now !== shown) emit("options", options.summary());
+    if (shown && (always || now !== shown)) {
+      emit("options", options.summary());
+      optionsShown++;
+    }
     if (shown) shown = now;
   };
   const updates = createUpdates({
@@ -671,10 +675,11 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
     },
     async setOption(option, value) {
       await ready;
+      const before = optionsShown;
       try {
         const problem = await configure(option, value);
         if (problem) emit("error", { message: problem });
-        else showOptions();
+        else showOptions(optionsShown === before);
       } catch (error) {
         emit("error", failure(error));
       }

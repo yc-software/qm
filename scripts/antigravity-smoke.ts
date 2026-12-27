@@ -74,7 +74,7 @@ function agyEnvNames(): string[] | null {
   if (!existsSync("/proc")) return null;
   for (const pid of readdirSync("/proc").filter((p) => Number(p) > 0)) {
     try {
-      const cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+      const cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean);
       if (cmdline.at(-2)?.endsWith("agy") && cmdline.at(-1) === "acp")
         return readFileSync(`/proc/${pid}/environ`, "utf8")
           .split("\0")
