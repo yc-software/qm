@@ -112,6 +112,7 @@ test("Antigravity runs a turn on the person's subscription, with no company or A
   assert.deepEqual(started.quota, quota);
   assert.equal(started.plan, "Google AI Ultra");
   assert.equal(started.mode, "default");
+  assert.deepEqual(started.modes, ["default", "accept-edits", "plan"]);
   assert.match(String(noAuto.message), /ask before running commands/);
   const turn = "input progress progress permission_request answered tool_done turn_done";
   assert.equal(

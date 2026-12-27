@@ -282,7 +282,7 @@ function createOptions() {
         thoughtLevels: options.thought_level.values.map((v) => v.value),
       }),
       mode: options.mode?.current,
-      modes: options.mode?.values.map((v) => v.value),
+      modes: options.mode?.values.map((v) => v.value).filter((v) => !unattended(v)),
     }),
   };
 }
