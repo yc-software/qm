@@ -67,15 +67,20 @@ describeTwoTenants("Microsoft Teams as a generic chat host", (db) => {
         .setExpirationTime("5m")
         .sign(privateKey);
     const dispatched: Json[] = [];
+    const observations: number[] = [];
     const lookups: string[] = [];
     const inbound = createTeamsInbound({
       client: {
-        members: async () => (lookups.push("roster"), [ada, guest]),
-        member: async (_chat, id) => (lookups.push(id), { ...ada, id, name: "Newcomer" }),
+        members: async () =>
+          lookups.push("roster") === 1 ? [ada, guest] : [ada, { ...ada, id: "29:new", name: "Newcomer" }],
       },
       app,
       keys,
-      dispatch: async (event) => (dispatched.push(event as Json), { status: 200, body: { ok: true } }),
+      dispatch: async (event, observedAt) => (
+        observations.push(observedAt),
+        dispatched.push(event as Json),
+        { status: 200, body: { ok: true } }
+      ),
     });
     const send = async (auth: string, body: object) =>
       (await inbound.handle(`Bearer ${auth}`, JSON.stringify(body))).status;
@@ -86,7 +91,13 @@ describeTwoTenants("Microsoft Teams as a generic chat host", (db) => {
       200,
     );
     assert.equal(await send(await token(APP), activity({ from: { id: "29:new", name: "Newcomer" } })), 200);
-    assert.deepEqual(lookups, ["roster", "29:new"]);
+    assert.deepEqual(lookups, ["roster", "roster"]);
+    assert.ok(observations[0]);
+    assert.equal(observations[1], observations[0]);
+    assert.deepEqual(
+      dispatched[2]!.chat.members.slice(0, 2).map((m: Json) => m.name),
+      ["Ada", "Newcomer"],
+    );
     assert.equal(await send(await token("someone-else"), activity()), 401);
     assert.equal(
       await send(

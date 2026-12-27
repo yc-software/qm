@@ -117,6 +117,9 @@ import type { VisibleCron } from "../api/app.ts";
 import { createPlaygroundArtifact, type PlaygroundArtifact } from "../playgrounds/playground.ts";
 import { DESKTOP_UNAVAILABLE_TEXT, type DesktopCall } from "../surfaces/desktop-calls.ts";
 
+export const APP_MANAGEMENT_ACTIONS = ["list", "get", "archive", "restore"] as const;
+type AppManagementAction = (typeof APP_MANAGEMENT_ACTIONS)[number];
+
 export interface PublishInput {
   expected?: ExpectedApp;
   dir?: string;
@@ -292,7 +295,7 @@ export interface ToolContext extends SurfaceToolDeps {
   write(path: string, data: string, sandboxId?: string): Promise<void>;
   publish(input: PublishInput): Promise<PublishResult>;
   appFiles?: AppFiles;
-  manageApp?(action: "list" | "get" | "archive" | "restore", id?: string): Promise<unknown>;
+  manageApp?(action: AppManagementAction, id?: string): Promise<unknown>;
   setAppPublic(id: string, isPublic: boolean): Promise<{ id: string; name?: string; public: boolean }>;
   createPlayground(input: { title: string; html: string }): Promise<PlaygroundArtifact>;
   memorySearch(
@@ -1230,11 +1233,15 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       if (effectiveEntrypoint && files.length === 0) {
         throw new Error(`publish: no files found under ${input.dir ?? "."} - nothing to deploy`);
       }
-      const reviewed = source && context.autoPilot && (await context.autoPilot.contentReviewed(files));
+      const reviewed =
+        source &&
+        context.autoPilot &&
+        (await context.autoPilot.contentReviewed(files, deps.allowGuestActions ? (input.dir ?? ".") : undefined));
       if (reviewed && !reviewed.reviewed)
         throw new Error(
           `auto-pilot: this app content (${reviewed.id}) has no review recorded by QM. Read the auto-pilot skill, run its review on this directory and publish again once it is clean.`,
         );
+      if (reviewed && deps.allowGuestActions) await checkGuestAction();
       const authEnv =
         effectiveEntrypoint && !deps.allowGuestActions
           ? Object.assign(
@@ -1289,7 +1296,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
 
     ...(deps.allowGuestActions
       ? {
-          async manageApp(action: "list" | "get" | "archive" | "restore", id?: string) {
+          async manageApp(action: AppManagementAction, id?: string) {
             await checkGuestAction();
             if (action === "list") return deps.deploy.listOwnedAppsInScope(deps.createdBy, writableScopeId);
             if (!id) throw new Error("App ID or name required.");

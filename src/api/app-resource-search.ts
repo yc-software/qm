@@ -27,14 +27,18 @@ export function createResourceSearchMethods(
       let manageable = new Set<string>();
       let crons: ReturnType<typeof cronVisibility> | undefined;
       let person: ReturnType<App["personMatcher"]> | undefined;
-      const canSee = async (kind: Exclude<ResourceKind, "apps">, row: ResourceCandidate): Promise<boolean> => {
+      const canSee = async (
+        kind: Exclude<ResourceKind, "apps">,
+        row: ResourceCandidate,
+        candidates: ResourceCandidate[],
+      ): Promise<boolean> => {
         switch (kind) {
           case "skills":
             if (manageable.has(row.id)) return true;
             if (row.status !== "published") return false;
             return visibleSkills.has(row.id);
           case "crons":
-            crons ??= cronVisibility(deps, helpers, principalId);
+            crons ??= cronVisibility(deps, helpers, principalId, candidates);
             return (await crons).canSee(row);
           case "webhooks":
             person ??= app.personMatcher(principalId);
@@ -59,7 +63,7 @@ export function createResourceSearchMethods(
           const allowed =
             kind === "apps"
               ? appPermissions.slice(i, i + 20).map((permission) => permission !== null)
-              : await Promise.all(batch.map((row) => canSee(kind, row)));
+              : await Promise.all(batch.map((row) => canSee(kind, row, rows)));
           for (const [j, row] of batch.entries()) {
             if (allowed[j]) hits.push(resourceHit(kind, row, query));
             if (hits.length === 8) {

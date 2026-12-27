@@ -691,7 +691,11 @@ export interface App {
   getCron(id: string): Promise<Cron | null>;
   listCrons(ids?: readonly string[]): Promise<Cron[]>;
   scopedCrons(scope: ScopeId, id?: string): Promise<Cron[]>;
-  listCronsForViewer(principalId: string): Promise<{ owned: VisibleCron[]; visible: VisibleCron[] }>;
+  visibleCronForViewer(principalId: string, cron: Cron, capability?: CapabilityClaims): Promise<boolean>;
+  listCronsForViewer(
+    principalId: string,
+    capability?: CapabilityClaims,
+  ): Promise<{ owned: VisibleCron[]; visible: VisibleCron[] }>;
   shareCron(id: string, recipient: string, by: string): Promise<{ copy: Cron; existed: boolean; note?: string }>;
   cronOrigin(cron: Cron): Promise<CronOrigin>;
   cronCopies(id: string): Promise<CronCopy[]>;

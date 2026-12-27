@@ -1,3 +1,7 @@
+import { cronRef, encodeRef } from "../acl/resource-ref.ts";
+import { inGuestNamespace } from "../resolution/guest-audience.ts";
+import type { CapabilityClaims } from "../auth/capability-token.ts";
+import { selfReadAudience } from "../auth/self-read-audience.ts";
 import { escapeSlackText } from "../slack/mrkdwn.ts";
 import { loopAdministration } from "./loop-administration.ts";
 import { cronAdministration } from "./cron-administration.ts";
@@ -44,7 +48,13 @@ import { CONTEXT_REQUEST_EXPIRY_MS } from "./app-types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 import type { AmbientHelpers } from "./app-ambient.ts";
 
-export async function cronVisibility(deps: AppDeps, h: AppHelpers, principalId: string) {
+export async function cronVisibility(
+  deps: AppDeps,
+  h: AppHelpers,
+  principalId: string,
+  candidates: readonly Pick<Cron, "ownerScopeId" | "id">[],
+  capability?: CapabilityClaims,
+) {
   const viewerKeys = personKeys(
     await deps.directory.get(principalId).catch(reportFailureAs("cron visibility: viewer lookup", null)),
     principalId,
@@ -61,6 +71,13 @@ export async function cronVisibility(deps: AppDeps, h: AppHelpers, principalId: 
   }
   const personas = await deps.personas?.list(principalId);
   if (personas?.status === "ok") for (const p of personas.value) scopeNames.set(scopeId("persona", p.id), p.name);
+  const guestCrons = (selfReadAudience(capability, principalId).inOwnPrivate ? candidates : [])
+    .filter((c) => {
+      const { kind, ref } = parseScopeId(c.ownerScopeId);
+      return kind === "group" && inGuestNamespace(ref);
+    })
+    .map((c) => ({ ownerScopeId: c.ownerScopeId, ref: encodeRef(cronRef(c.id)) }));
+  const shared = new Set((await h.artifactGrants(guestCrons, principalId)).map((grant) => grant.ref));
   const allowed = (ownerScopeId: ScopeId): boolean => {
     const { kind, ref } = parseScopeId(ownerScopeId);
     if (kind === "group" && deps.managedGroups.recognizes(ref)) return scopeNames.has(ownerScopeId);
@@ -70,9 +87,10 @@ export async function cronVisibility(deps: AppDeps, h: AppHelpers, principalId: 
   return {
     viewersOwn,
     scopeNames,
-    canSee: (c: Pick<Cron, "ownerScopeId" | "owner" | "destination">): boolean =>
+    canSee: (c: Pick<Cron, "id" | "ownerScopeId" | "owner" | "destination">): boolean =>
       allowed(c.ownerScopeId) &&
       (viewersOwn(c.owner) ||
+        shared.has(encodeRef(cronRef(c.id))) ||
         scopeNames.has(c.ownerScopeId) ||
         (c.destination?.type === "principal" && viewersOwn(c.destination.target))),
   };
@@ -91,6 +109,7 @@ export function createMessagingMethods(
   | "listCrons"
   | "scopedCrons"
   | "listCronsForViewer"
+  | "visibleCronForViewer"
   | "updateCron"
   | "deleteCron"
   | "setCronEnabled"
@@ -259,9 +278,13 @@ export function createMessagingMethods(
       const cron = await deps.crons.get(id);
       return cron && includes(cron.ownerScopeId) ? [cron] : [];
     },
-    async listCronsForViewer(principalId) {
+    async visibleCronForViewer(principalId, cron, capability) {
+      const { viewersOwn, canSee } = await cronVisibility(deps, h, principalId, [cron], capability);
+      return !viewersOwn(cron.owner) && canSee(cron);
+    },
+    async listCronsForViewer(principalId, capability) {
       const all = await deps.crons.list();
-      const { viewersOwn, scopeNames, canSee } = await cronVisibility(deps, h, principalId);
+      const { viewersOwn, scopeNames, canSee } = await cronVisibility(deps, h, principalId, all, capability);
       const sharing = withSharing(all);
       const owned = all.filter((c) => viewersOwn(c.owner) && canSee(c)).map(sharing);
       const visible = all

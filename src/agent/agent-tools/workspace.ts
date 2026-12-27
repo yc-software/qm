@@ -1,6 +1,6 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { PublishInput, PublishAudienceDescriptor } from "../../tools/primitives.ts";
+import { APP_MANAGEMENT_ACTIONS, type PublishInput, type PublishAudienceDescriptor } from "../../tools/primitives.ts";
 import { errMessage } from "../../util/errors.ts";
 import { LIVE_EDIT_PUBLISH_DELAY_MS, type LiveEditSaved } from "../../deploy/live-edits.ts";
 import { isObj } from "../../util/objects.ts";
@@ -329,7 +329,7 @@ export function workspaceTools(kit: ToolKit) {
     description:
       "Your apps from this chat. Get returns expected for publish updates. Archive stops an app until restored.",
     parameters: Type.Object({
-      action: Type.Union([Type.Literal("list"), Type.Literal("get"), Type.Literal("archive"), Type.Literal("restore")]),
+      action: Type.Union(APP_MANAGEMENT_ACTIONS.map((action) => Type.Literal(action))),
       id: Type.Optional(Type.String({ description: "App ID or handle, required except for list." })),
     }),
     async execute(callId, { action, id }) {

@@ -27,7 +27,7 @@ Example: a person writes while a turn is running. The run signal poll calls `src
 
 ## Can and can't
 
-In an opted-in guest chat, `src/agent/agent-tools.ts#ref.current?.manageApp` adds list, get, archive and restore to apps.
+In an opted-in guest chat, `src/agent/agent-tools.ts#ref.current?.manageApp` adds the operations in `src/tools/primitives.ts#APP_MANAGEMENT_ACTIONS` to apps.
 
 Tools the model gets (`src/agent/agent-tools.ts#createAgentTools`, decided once per turn):
 

@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { samePerson } from "../directory/person.ts";
 import { isPullKey } from "../auto-pilot/pull-watch.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 import { canReconfigureCron } from "../../plugins/chassis/src/cron.ts";
@@ -60,6 +59,7 @@ import {
   administersCron,
   canAdministerCron,
   cronTaskRewrite,
+  ownsGuestCron,
   cronTrialAudience,
   ownsCron,
   retiresCron,
@@ -169,10 +169,6 @@ export type ControlOk<T> = { ok: true } & T;
 export type ControlErr<C extends string> = { ok: false; code: C; message: string };
 
 export type ActionClaims = CapabilityClaims & { allowGuestActions?: true };
-
-function ownsGuestCron(cron: Cron, capability: ActionClaims) {
-  return cron.ownerScopeId === capability.scopeId && samePerson(cron.owner, capability.actorId);
-}
 
 export interface ControlService {
   inInternalRoom(claims: CapabilityClaims): Promise<boolean>;
@@ -712,7 +708,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         return { crons: crons.filter((cron) => ownsGuestCron(cron, capability)), visible: [] };
       }
       if (!(await inInternalRoom(capability))) return { crons: [], visible: [] };
-      const { visible } = await app.listCronsForViewer(capability.actorId);
+      const { visible } = await app.listCronsForViewer(capability.actorId, capability);
       const all = await app.listCrons();
       const admits = await app.cronAdministration(tenant, capability, all);
       const administered = all.filter((_, i) => admits[i]).map(withSharing(all));
@@ -737,8 +733,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           );
         return { ok: true, cron: await app.cronSharing(cron), ...(watchHere ? { watchHere: true } : {}) };
       }
-      const { visible } = await app.listCronsForViewer(capability.actorId);
-      if (visible.some((c) => c.id === id)) return { ok: true, cron };
+      if (await app.visibleCronForViewer(capability.actorId, cron, capability)) return { ok: true, cron };
       return { ok: false, code: "forbidden", message: "not your cron" };
     },
 
@@ -766,7 +761,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const before = auth.cron;
       const patch = patchFromCronPatchRequest(before, req, capability);
       if ("ok" in patch) return patch;
-      if (req.script !== undefined && !(await ownsCron(app, before, capability.actorId)))
+      if (req.script !== undefined && !(await ownsCron(app, before, capability)))
         return { ok: false, code: "forbidden", message: "only the cron's owner can change its script" };
       if (req.script) {
         const script = cronScriptFrom(req.script, before, req);

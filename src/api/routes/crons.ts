@@ -96,8 +96,7 @@ async function gateSourceCronRead(ctx: ApiCtx, id: string): Promise<Cron | null>
   }
   const principalId = url.searchParams.get("principalId");
   if (principalId && (await administersCron(app, cron, { actorId: principalId }))) return cron;
-  if (principalId && (await app.listCronsForViewer(principalId)).visible.some((candidate) => candidate.id === id))
-    return cron;
+  if (principalId && (await app.visibleCronForViewer(principalId, cron))) return cron;
   sendJson(res, 404, { error: "not_found" });
   return null;
 }

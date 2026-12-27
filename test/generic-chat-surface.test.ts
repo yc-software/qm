@@ -1,3 +1,5 @@
+import { createControlService } from "../src/api/control-service.ts";
+import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { storeMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
@@ -577,6 +579,46 @@ for (const [allowGuestActions, scoped] of [
     }
   });
 }
+
+test("guest task edits preserve the owner's script and personal read grants can be revoked", async () => {
+  const { built, genericChat, deliver } = await genericChatApp({ allowGuestActions: true });
+  const owner = "ada@example.com";
+  const reader = "grace@example.com";
+  try {
+    await storeMembers(built.directory, [testMember(owner), testMember(reader)]);
+    const ask = event({ protocol: 2, body: "!hold manage", mentions: true });
+    ask.chat.members.push({ id: "77", name: "Guest", email: "eve@elsewhere.test" });
+    await deliver(ask);
+    await settle(async () => !!mockHeldTurns.get("manage"));
+    const { tools } = mockHeldTurns.get("manage")!;
+    await selectDefaultSandbox(built, owner, scopeId("group", "guests:" + CONTAINER));
+    const created = await tools.cronCreate({
+      action: "check rows",
+      schedule: { everyMs: 3600000 },
+      script: { command: "true" },
+    });
+    assert.ok(created.ok, JSON.stringify(created));
+    const { id } = created.cron;
+    const script = { command: "echo 1" };
+    assert.ok((await tools.cronPatch(id, { script })).ok);
+    assert.ok((await tools.cronPatch(id, { action: "check other rows" })).ok);
+    assert.deepEqual((await built.crons.get(id))?.script, script);
+    const control = createControlService(built.app, built.scheduler);
+    const scope = scopeId("personal", reader);
+    const dm = { actorId: reader, scopeId: scope, audienceScopeId: scope, internalAudience: true, exp: 9e15 };
+    const share = { type: "cron" as const, id, scope };
+    assert.ok((await tools.shareArtifact(share)).ok);
+    assert.ok((await built.app.listCronsForViewer(reader)).visible.some((c) => c.id === id));
+    assert.ok((await control.getCron(id, dm)).ok);
+    assert.equal((await control.patchCron(id, { title: "changed" }, dm)).ok, false);
+    assert.ok((await tools.shareArtifact({ ...share, permission: "none" })).ok);
+    assert.equal((await control.getCron(id, dm)).ok, false);
+  } finally {
+    mockHeldTurns.release("manage");
+    await settle(async () => genericChat.shown().some((m) => m.body === "released manage"));
+    await genericChat.close();
+  }
+});
 
 test("a post into another message's thread keeps the chat id", async () => {
   const { genericChat, deliver } = await genericChatApp();

@@ -95,11 +95,13 @@ Ando:
 - Needs the tenant setting `ando`: `apiKey` for calls, `senderKey` for inbound. Without it calls fail with 404 and events with 401 (`src/surfaces/ando/client.ts#no Ando agent configured`, `src/surfaces/ando/inbound.ts#wrong sender key`).
 - Handles `message.created`, `message.updated`, `miniapp.action.invoked`, `message.reaction.created` and `message.reaction.deleted`. It ignores other event types, the agent's own messages and chats shared with another organization (`src/surfaces/ando/inbound.ts#shared with another organization`). A button press counts only on a card this agent posted (`src/surfaces/ando/inbound.ts#not this agent`).
 - Can upload files (`src/surfaces/ando/client.ts#async function attach`), post button cards (`src/surfaces/ando/client.ts#cardDefinition`), and turn a typed `@Display Name` into an Ando mention when a member with that display name is found (`src/surfaces/ando/client.ts#function mentioning`).
+- Ando passes the same observation time to every event from a single webhook, including backfill (`src/surfaces/ando/inbound.ts#observedAt`).
 - A mention wake in a group chat is preceded by the thread root and recent replies as backfill events (`src/surfaces/ando/inbound.ts#threadSoFar`).
 
 Teams:
 
 - Needs the tenant setting `teams`. Inbound requires a JWT for the bot's app id whose `serviceurl` claim matches the activity, and the activity's Microsoft tenant must be the bot's (`src/surfaces/teams/inbound.ts#jwtVerify`, `src/surfaces/teams/inbound.ts#belongs to Microsoft tenant`).
+- Teams caches each roster with its original fetch time per tenant and conversation. A missing sender triggers a full roster refresh (`src/surfaces/teams/inbound.ts#roster`).
 - No files: the host is declared `noFiles`, which wiring passes to the Teams surface, so the surface tools refuse files there; inbound events always carry an empty file list, and the client has no `fileUrl` (`src/surfaces/teams/client.ts#noFiles: true`, `src/surfaces/teams/inbound.ts#files: []`).
 - Reactions: only the 11 emoji in `src/surfaces/teams/client.ts#const REACTIONS`; any other throws `UnknownGenericChatReaction`.
 - A message is split at 9,000 characters and buttons ride on the last part as an Adaptive Card (`src/surfaces/teams/client.ts#MESSAGE_CHARS`). Threads exist only in channels (`src/surfaces/teams/client.ts#function threadTarget`). Typing can be shown, not cleared (`src/surfaces/teams/client.ts#if (!state.typing) return {}`).

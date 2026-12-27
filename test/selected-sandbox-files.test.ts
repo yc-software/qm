@@ -1,3 +1,4 @@
+import { externalTools } from "../src/core/orchestrator/external-tools.ts";
 import { createAgentTools } from "../src/agent/agent-tools.ts";
 import { call, textOut } from "./support/agent-tools-fixtures.ts";
 import { testDeployService } from "./support/deploy-service.ts";
@@ -122,6 +123,40 @@ test("an opted-in guest chat can create an owner-only app without deployment cre
   const app = await h.ctx.publish({ dir: "app", name: "site", entrypoint: "node server.js", sandboxId: "sb1" });
   assert.equal(app.audience?.kind, "owner");
   assert.equal(h.deployed[0]?.stampEnv, undefined);
+});
+
+test("guest publish reviews the exact files before deploying without exposing other auto-pilot actions", async () => {
+  const here = scopeId("group", "guests:room");
+  let accept = false;
+  const h = agent({
+    access: plan("sb1", here),
+    extra: {
+      writableScopeId: here,
+      allowGuestActions: async () => true,
+      autoPilot: {
+        store: { get: async () => null, put: async () => {}, update: async () => null },
+        ask: async (_system, prompt) => {
+          assert.match(prompt, /listen\(\)/);
+          return {
+            answer: JSON.stringify(
+              accept
+                ? { verdict: "accept", findings: [] }
+                : { verdict: "request-changes", findings: [{ why: "missing route" }] },
+            ),
+            model: "test",
+          };
+        },
+      },
+    },
+  });
+  const tools = externalTools(h.ctx, undefined, undefined, false, true);
+  assert.equal(tools.autoPilot, undefined);
+  const publish = () => tools.publish({ dir: "app", name: "site", entrypoint: "node server.js", sandboxId: "sb1" });
+  await assert.rejects(publish(), /missing route/);
+  assert.equal(h.deployed.length, 0);
+  accept = true;
+  assert.equal((await publish()).name, "site");
+  assert.equal(h.deployed.length, 1);
 });
 
 test("manage an app only from its guest chat as its owner", async () => {

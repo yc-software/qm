@@ -81,7 +81,7 @@ type Chat = { id: string; kind: string; name?: string; members: GenericChatUser[
 export function createAndoInbound(deps: {
   client: Pick<AndoClient, "message" | "readers" | "directChat" | "card">;
   app: Pick<App, "tenantFor">;
-  dispatch: (event: unknown) => Promise<Reply>;
+  dispatch: (event: unknown, observedAt: number) => Promise<Reply>;
 }) {
   async function chatOf(conversationId: string, self: string): Promise<Chat | null> {
     const { conversation, members: listed } = await deps.client.readers(conversationId);
@@ -298,6 +298,7 @@ export function createAndoInbound(deps: {
       );
       return unauthorized;
     }
+    const observedAt = Date.now();
     const outcome = await inTenant(tenant, async (): Promise<Reply | object[]> => {
       const senderKey = tenantSettings().ando?.senderKey;
       const presented = authorization?.startsWith(BEARER) ? authorization.slice(BEARER.length) : "";
@@ -323,7 +324,7 @@ export function createAndoInbound(deps: {
     if (!Array.isArray(outcome)) return outcome;
     let reply: Reply = { status: 200, body: { ok: true, ignored: "event" } };
     for (const generic of outcome) {
-      reply = await deps.dispatch(generic);
+      reply = await deps.dispatch(generic, observedAt);
       if (reply.status >= 400) return reply;
     }
     return reply;

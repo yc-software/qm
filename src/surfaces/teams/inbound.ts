@@ -61,13 +61,16 @@ function actionId(value: unknown): string | undefined {
 }
 
 export function createTeamsInbound(deps: {
-  client: Pick<TeamsClient, "members" | "member">;
+  client: Pick<TeamsClient, "members">;
   app: Pick<App, "tenantFor">;
-  dispatch: (event: unknown) => Promise<Reply>;
+  dispatch: (event: unknown, observedAt: number) => Promise<Reply>;
   keys?: JWTVerifyGetKey;
 }) {
   const keys = deps.keys ?? createRemoteJWKSet(new URL("keys", PUBLIC.openIdMetadataUrl));
-  const rosters = new LRUCache<string, TeamsChannelAccount[]>({ max: 1_000, ttl: ROSTER_TTL_MS });
+  const rosters = new LRUCache<string, { members: TeamsChannelAccount[]; observedAt: number }>({
+    max: 1_000,
+    ttl: ROSTER_TTL_MS,
+  });
 
   async function refusal(authorization: string | undefined, bot: TeamsBot, activity: Activity) {
     const token = authorization?.startsWith("Bearer ") ? authorization.slice("Bearer ".length) : undefined;
@@ -87,15 +90,14 @@ export function createTeamsInbound(deps: {
     }
   }
 
-  async function roster(conversationId: string, authorId: string): Promise<TeamsChannelAccount[]> {
-    const cached = rosters.get(conversationId);
-    if (!cached) {
-      const fresh = await deps.client.members(conversationId);
-      rosters.set(conversationId, fresh);
-      return fresh;
-    }
-    if (!cached.some((m) => m.id === authorId)) cached.push(await deps.client.member(conversationId, authorId));
-    return cached;
+  async function roster(tenantId: string, conversationId: string, authorId: string) {
+    const key = JSON.stringify([tenantId, conversationId]);
+    const cached = rosters.get(key);
+    if (cached?.members.some((member) => member.id === authorId)) return cached;
+    const observedAt = Date.now();
+    const fresh = { observedAt, members: await deps.client.members(conversationId) };
+    if ((rosters.get(key)?.observedAt ?? 0) <= observedAt) rosters.set(key, fresh);
+    return fresh;
   }
 
   function person(m: TeamsChannelAccount, bot: TeamsBot): GenericChatUser {
@@ -108,12 +110,13 @@ export function createTeamsInbound(deps: {
     };
   }
 
-  async function toEvent(activity: Activity, bot: TeamsBot, tenantId: string): Promise<object | null> {
+  async function toEvent(activity: Activity, bot: TeamsBot, tenantId: string) {
     const type = activity.conversation.conversationType;
     if (!isTeamsChatType(type)) return null;
     const [conversationId = activity.conversation.id, root] = activity.conversation.id.split(THREAD_MARKER);
     const self = { id: encodeTeamsUser(activity.recipient.id), name: activity.recipient.name ?? "", bot: true };
-    const members = (await roster(conversationId, activity.from.id)).map((m) => person(m, bot));
+    const snapshot = await roster(tenantId, conversationId, activity.from.id);
+    const members = snapshot.members.map((m) => person(m, bot));
     const author = members.find((m) => m.id === encodeTeamsUser(activity.from.id)) ?? {
       id: encodeTeamsUser(activity.from.id),
       ...(activity.from.name ? { name: activity.from.name } : {}),
@@ -131,6 +134,7 @@ export function createTeamsInbound(deps: {
       },
       thread_id: type === "channel" && root && root !== messageId ? root : null,
     };
+    const wrap = (event: object) => ({ event, observedAt: snapshot.observedAt });
     const createdAt = activity.timestamp ?? new Date().toISOString();
     const posted = (body: string, user: GenericChatUser, mentions = false) => ({
       id: messageId,
@@ -146,24 +150,29 @@ export function createTeamsInbound(deps: {
       case "message": {
         const clicked = actionId(activity.value);
         if (clicked)
-          return { ...base, type: "action.invoked", message: posted("", self), action: { id: clicked, user: author } };
-        return { ...base, type: "message.created", message: posted(messageText(activity), author, mentioned) };
+          return wrap({
+            ...base,
+            type: "action.invoked",
+            message: posted("", self),
+            action: { id: clicked, user: author },
+          });
+        return wrap({ ...base, type: "message.created", message: posted(messageText(activity), author, mentioned) });
       }
       case "messageUpdate":
-        return { ...base, type: "message.updated", message: posted(messageText(activity), author, mentioned) };
+        return wrap({ ...base, type: "message.updated", message: posted(messageText(activity), author, mentioned) });
       case "messageDelete":
-        return { ...base, type: "message.deleted", message: posted("", author) };
+        return wrap({ ...base, type: "message.deleted", message: posted("", author) });
       case "messageReaction": {
         const added = activity.reactionsAdded?.[0];
         const removed = activity.reactionsRemoved?.[0];
         const reaction = added ?? removed;
         if (!reaction) return null;
-        return {
+        return wrap({
           ...base,
           type: added ? "reaction.added" : "reaction.removed",
           message: posted("", { id: "unknown" }),
           reaction: { name: reaction.type, user: author },
-        };
+        });
       }
       default:
         return null;
@@ -190,7 +199,7 @@ export function createTeamsInbound(deps: {
       console.log(`[teams] ignoring an activity for Microsoft tenant ${tenantId}: no serving workspace is bound to it`);
       return { status: 404, body: { error: "unknown_account" } };
     }
-    const outcome = await inTenant(tenant, async (): Promise<Reply | object | null> => {
+    const outcome = await inTenant(tenant, async () => {
       const bot = tenantSettings().teams;
       let refused = bot ? undefined : "this workspace has no Teams bot";
       if (bot && bot.tenantId !== tenantId) refused = `the workspace's bot belongs to Microsoft tenant ${bot.tenantId}`;
@@ -208,7 +217,7 @@ export function createTeamsInbound(deps: {
       return { status: 200, body: { ok: true, ignored: "activity" } };
     }
     if ("status" in outcome) return outcome as Reply;
-    return deps.dispatch(outcome);
+    return deps.dispatch(outcome.event, outcome.observedAt);
   }
 
   return { handle };

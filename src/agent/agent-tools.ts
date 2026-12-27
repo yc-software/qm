@@ -6,7 +6,7 @@ import { type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { type Config } from "../config.ts";
 import type { ApprovalGrantOffer, ToolApproval, ClientToolDeclaration, ScopeId } from "../types.ts";
 import type { Item, NewItem } from "../sessions/items.ts";
-import type { ToolContext } from "../tools/primitives.ts";
+import { APP_MANAGEMENT_ACTIONS, type ToolContext } from "../tools/primitives.ts";
 import { type Phase } from "../../plugins/chassis/src/error-reporting.ts";
 import type { McpToolDescriptor } from "../mcp/mcp-tool-service.ts";
 import { type GoalGovernor, type GoalInbox, type GoalRecord } from "./goal.ts";
@@ -205,7 +205,9 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
     }),
     resourceTool("apps", {
       publish,
-      ...(ref.current?.manageApp ? { list: manageApp, get: manageApp, archive: manageApp, restore: manageApp } : {}),
+      ...(ref.current?.manageApp
+        ? Object.fromEntries(APP_MANAGEMENT_ACTIONS.map((action) => [action, manageApp]))
+        : {}),
       ...(controlTools ? { share: sharingTool("deploy") } : {}),
     }),
     ...(ref.current?.appFiles ? [resourceTool("app_files", appFileTools(kit))] : []),
