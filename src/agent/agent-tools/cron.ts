@@ -473,5 +473,8 @@ export function cronTools(kit: ToolKit) {
     },
   });
 
+  if (ref.current?.guestActions)
+    cron.description =
+      "Manage only your tasks created in this guest chat. Confirm timing before creating. Use a short title and either text for a reminder or task for instructions to run later. Use schedule.firstFireAt for one run or cron and timezone for recurring work. Delivery stays here. Tasks can use only the connector selected by the host at creation, subject to its current permissions. No personal credentials, private files, admin access or sharing. Scripts run once for real when set. Patch enabled to pause or resume.";
   return { cron };
 }

@@ -100,6 +100,8 @@ import {
 } from "./turn-origin.ts";
 import { resolveTurnFastMode, turnRuntimePurpose, usesModelPicker } from "./turn-options.ts";
 import { orgId } from "../config.ts";
+import { tenantSettings } from "../tenants/settings.ts";
+import { GENERIC_CHAT } from "../surfaces/generic-chat/protocol.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
 import { deriveTurnOutcome } from "./turn-outcome.ts";
 import { applyPromptVars, loadProtocolFile, type PromptVars } from "../resolution/prompt-vars.ts";
@@ -996,6 +998,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const mcpSource = surfaceOrigin?.connectorSource;
       const connectorAccess = !external || mcpSource !== undefined;
       const connectorTurn = connectorAccess && !appEdit;
+      const allowGuestActions =
+        external &&
+        surfaceOrigin.guests === true &&
+        input.surface === GENERIC_CHAT &&
+        humanInput &&
+        actAsActor &&
+        !strictReadOnly &&
+        tenantSettings().allowGuestActions === true;
       const listConnectorTools = () =>
         connectorTurn
           ? deps.mcp.toolDefsFor(actor.id, audienceScopeId, { actAsActor, botActor: input.botActor, source: mcpSource })
@@ -1244,6 +1254,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       else if (external)
         systemPrompt +=
           "\n\nThis conversation has an external Slack audience. Answer and run code here using only the explicitly provided shared service credentials. Personal memory, files, keychains, connected apps, organization data and administrative tools are unavailable. When personal access is needed, say briefly that you are continuing privately, and include [[continue-private: task]] in your final answer. The continuation goes only to the authenticated requester; never put private results in this channel.";
+      if (allowGuestActions)
+        systemPrompt +=
+          "\nManage and share only your own apps created here. Manage only your own tasks from this chat and deliver them here.";
       const turnContextBlocks: SystemContextBlocks = {};
       if (typeof personaTurn === "string") turnContextBlocks["Personas"] = `## Personas\n${personaTurn}`;
       const turnEvents: string[] = [];
@@ -1663,23 +1676,20 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       let toolCalls = 0;
       const commandPolicy = resolution.commandPolicy;
       const layerCommandRules = [...deps.deploymentLayer.commandRules];
-      const turnSandboxResources = external
-        ? deps.sandboxResources?.forTurn({
+      const isCurrentExternalRun = async () =>
+        !!(await currentExternalSlackRun(
+          {
             actorId: actor.id,
             scopeId,
-            isCurrent: async () =>
-              !!(await currentExternalSlackRun(
-                {
-                  actorId: actor.id,
-                  scopeId,
-                  runId: input.runId,
-                  runLeaseToken: input.runLeaseToken,
-                  runAttempt: input.attempt,
-                  threadRef: conversation.threadRef,
-                },
-                deps,
-              )),
-          })
+            runId: input.runId,
+            runLeaseToken: input.runLeaseToken,
+            runAttempt: input.attempt,
+            threadRef: conversation.threadRef,
+          },
+          deps,
+        ));
+      const turnSandboxResources = external
+        ? deps.sandboxResources?.forTurn({ actorId: actor.id, scopeId, isCurrent: isCurrentExternalRun })
         : deps.sandboxResources;
       const providerProfiles = turnSandboxResources?.profiles() ?? [];
       turnContextBlocks["Sandboxes"] = turnSandboxResources
@@ -2171,6 +2181,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
           config: deps.config,
           ...(inInternalRoom ? { inInternalRoom } : {}),
+          ...(allowGuestActions ? { allowGuestActions: isCurrentExternalRun } : {}),
           ...(deps.control && controlClaims ? { control: deps.control, controlClaims } : {}),
           ...(deps.apiBaseUrl && connectorEnv.AGENT_API_TOKEN
             ? {
@@ -2227,7 +2238,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             editSideChatSource(sideChatDeps, storedSession.id, actor.id, oldText, newText);
         }
         const externalDenial = external && surfaceOrigin.guests ? GUEST_CHAT_DENIAL : undefined;
-        const tools = external ? externalTools(baseTools, accessResource, externalDenial, connectorTurn) : baseTools;
+        const tools = external
+          ? externalTools(baseTools, accessResource, externalDenial, connectorTurn, allowGuestActions)
+          : baseTools;
         if (input.shutdown?.aborted)
           return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };
         const script =

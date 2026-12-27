@@ -1,3 +1,4 @@
+import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { storeMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
@@ -165,10 +166,11 @@ function signed(payload: unknown, at = Math.floor(Date.now() / 1000)) {
   return [ts, signGenericChat(SECRET, ts, raw), raw] as const;
 }
 
-async function genericChatApp(webContinuation = false) {
+async function genericChatApp({ webContinuation = false, allowGuestActions = false } = {}) {
   const genericChat = await fakeGenericChat();
   const config = testConfig({
     dataDir: mkdtempSync(join(tmpdir(), "generic-chat-surface-")),
+    ...(allowGuestActions ? { signingSecret: SECRET, apiBaseUrl: genericChat.url } : {}),
     genericChat: { url: genericChat.url, secret: SECRET, issuer: ISSUER, webContinuation },
     emailAuthDomain: "example.com",
   });
@@ -177,6 +179,8 @@ async function genericChatApp(webContinuation = false) {
     ISSUER,
     TEST_TENANT,
   ]);
+  if (allowGuestActions)
+    await owner.q("UPDATE tenants SET settings = $1 WHERE id = $2", [{ allowGuestActions }, TEST_TENANT]);
   await owner.close();
   const built = buildApp(config);
   built.runtime.start();
@@ -346,7 +350,7 @@ test("a protocol 2 group chat with a guest answers its team in a separate extern
 test("an internal chat uses only the host-scoped connector and sends its source", (t) => scopedConnector(t, false));
 test("a guest chat uses only the host-scoped connector and sends its source", (t) => scopedConnector(t, true));
 async function scopedConnector(t: TestContext, guest: boolean) {
-  const { built, genericChat, deliver } = await genericChatApp();
+  const { built, genericChat, deliver } = await genericChatApp({ allowGuestActions: guest });
   const remote = await startMcpTestServer(t, { stateless: true, json: true });
   configurePublicFetch(new Set([new URL(remote.url).origin]), () => false);
   try {
@@ -367,14 +371,35 @@ async function scopedConnector(t: TestContext, guest: boolean) {
       const ephemeral = createAgentTools({ current: tools }, { ephemeral: true });
       assert.ok(!ephemeral.some((tool) => tool.name === "execute"));
     }
-    const listed = async () => (await tools.mcpTools())?.map((tool) => tool.name);
-    assert.deepEqual(await listed(), []);
+    assert.deepEqual(await tools.mcpTools(), []);
     for (const id of ["records", "other"]) await built.mcpServers.merge(id, { attestAudience: "guests" });
-    assert.deepEqual(await listed(), ["records"]);
-    await assert.rejects(tools.callMcpTool("other", { operation: "invoke", tool: "query" }));
-    assert.equal(await tools.callMcpTool("records", { operation: "invoke", tool: "query" }), "ran query");
-    const call = remote.requests.find((r) => r.rpc === "tools/call");
-    assert.deepEqual([call?.actor, call?.source], ["ada@example.com", "7001/88/1401"]);
+    async function verifyConnector(context: typeof tools) {
+      assert.deepEqual(
+        (await context.mcpTools())?.map((tool) => tool.name),
+        ["records"],
+      );
+      await assert.rejects(context.callMcpTool("other", { operation: "invoke", tool: "query" }));
+      const start = remote.requests.length;
+      assert.equal(await context.callMcpTool("records", { operation: "invoke", tool: "query" }), "ran query");
+      const call = remote.requests.slice(start).find((r) => r.rpc === "tools/call");
+      assert.deepEqual([call?.actor, call?.source], ["ada@example.com", "7001/88/1401"]);
+    }
+    await verifyConnector(tools);
+    if (guest) {
+      const result = await tools.cronCreate({ action: "!hold scheduled", schedule: { everyMs: 300000 } });
+      assert.ok(result.ok);
+      assert.ok((await tools.cronNote(result.cron.id, "Reviewed row 42")).ok);
+      const fired = runNowSettled(built.scheduler, result.cron.id);
+      try {
+        await settle(async () => !!mockHeldTurns.get("scheduled"));
+        const turn = mockHeldTurns.get("scheduled")!;
+        assert.match(turn.input, /Reviewed row 42/);
+        await verifyConnector(turn.tools);
+      } finally {
+        mockHeldTurns.release("scheduled");
+        await fired;
+      }
+    }
   } finally {
     configurePublicFetch(new Set());
     mockHeldTurns.release("scoped");
@@ -468,6 +493,173 @@ onBothProtocols(FOLLOWED, async (version) => {
     const aside = mirrored.find((m) => m.text === "sounds good, see you at lunch");
     assert.deepEqual([aside?.handled ?? false, aside?.ambientClaimed ?? false], [false, true]);
   } finally {
+    await genericChat.close();
+  }
+});
+
+for (const [allowGuestActions, scoped] of [
+  [false, false],
+  [false, true],
+  [true, false],
+  [true, true],
+] as const) {
+  test(`guest chat actions with opt-in ${allowGuestActions} and host selection ${scoped}`, async () => {
+    const { built, genericChat, deliver } = await genericChatApp({ allowGuestActions });
+    try {
+      const ask = event({ protocol: 2, body: "!hold actions", mentions: true, messageId: "1402" });
+      ask.chat.members.push({ id: "77", email: "eve@elsewhere.test", name: "Eve Guest" });
+      if (scoped && allowGuestActions)
+        await built.principalLinks.link({
+          principalId: "ada@example.com",
+          canonicalId: "web-person",
+          evidence: "test: verified sign-in",
+          linkedBy: "web-person",
+        });
+      await deliver(scoped ? { ...ask, message: { ...ask.message, scoped_connector: "records" } } : ask);
+      await settle(async () => !!mockHeldTurns.get("actions"));
+      const { tools } = mockHeldTurns.get("actions")!;
+      const schedule = { everyMs: 300000 };
+      const text = "time to review";
+      if (!allowGuestActions) {
+        assert.throws(() => tools.read("report.txt"), /guests/);
+        assert.throws(() => tools.listSkills(), /guests/);
+        assert.throws(() => tools.backgroundList(), /guests/);
+        assert.throws(() => tools.publish({ entrypoint: "node server.js" }), /guests/);
+        assert.throws(() => tools.cronCreate({ schedule, text }), /guests/);
+        assert.throws(() => tools.cronList(), /guests/);
+        assert.throws(() => tools.setAppPublic("review", true), /guests/);
+        return;
+      }
+      await assert.rejects(tools.execute("pwd", { scratch: true }), /guests/);
+      const result = await tools.cronCreate({ schedule, text });
+      assert.ok(result.ok, JSON.stringify(result));
+      await runNowSettled(built.scheduler, result.cron.id);
+      await settle(async () => genericChat.shown().some((m) => m.body === text && m.thread_id === "1402"));
+      const id = result.cron.id;
+      const { owner, ownerScopeId } = result.cron;
+      for (const [actor, scope] of [
+        ["grace@example.com", ownerScopeId],
+        [owner, scopeId("personal", owner)],
+      ] as const) {
+        const other = await built.crons.create({
+          owner: actor,
+          createdBy: actor,
+          ownerScopeId: scope,
+          schedule,
+          message: "private",
+        });
+        assert.equal((await tools.cronGet(other.id)).ok, false);
+        assert.equal((await tools.cronDelete(other.id)).ok, false);
+      }
+      const list = await tools.cronList();
+      assert.ok("crons" in list);
+      assert.deepEqual(
+        list.crons.map((c) => c.id),
+        [id],
+      );
+      assert.ok((await tools.cronGet(id)).ok);
+      assert.ok((await tools.cronRuns(id)).ok);
+      assert.ok((await tools.cronPatch(id, { text: "new reminder" })).ok);
+      assert.equal((await built.crons.get(id))?.message, "new reminder");
+      assert.ok((await tools.cronSetEnabled(id, false)).ok);
+      assert.equal((await built.crons.get(id))?.enabled, false);
+      assert.ok((await tools.cronSetEnabled(id, true)).ok);
+      assert.ok((await tools.cronDelete(id)).ok);
+      assert.equal((await tools.cronGet(id)).ok, false);
+      assert.equal((await tools.cronCreate({ schedule, text, recipient: "eve" })).ok, false);
+      const task = await tools.cronCreate({ schedule, action: "review the launch" });
+      assert.ok(task.ok, JSON.stringify(task));
+      await runNowSettled(built.scheduler, task.cron.id);
+      await settle(async () =>
+        genericChat.shown().some((m) => String(m.body).includes("review the launch") && m.thread_id === "1402"),
+      );
+      const [fire] = (await built.crons.listFires(task.cron.id)).runs;
+      assert.ok(fire!.threadRef.startsWith(`cron:${task.cron.id}:fire:`));
+      const [run] = await built.runs.list({ threadRef: fire!.threadRef });
+      const origin = run?.request.surfaceOrigin;
+      assert.ok(origin?.audience === "external" && origin.guests);
+      assert.deepEqual(
+        origin.connectorSource,
+        scoped ? { connector: "records", account: "7001", chatId: "88", messageId: "1402" } : undefined,
+      );
+      const update = event({ protocol: 2, eventId: "ev-left", messageId: "1403", bot: true });
+      update.chat.members = ask.chat.members.filter((member) => member.id !== "5");
+      assert.equal((await built.crons.get(task.cron.id))?.enabled, true);
+      const observedAt = Math.floor(Date.now() / 1000) + 1;
+      const replay = { ...update, event_id: "ev-replay", chat: ask.chat };
+      if (scoped) await deliver(replay, observedAt);
+      await deliver(
+        { ...update, type: "reaction.added", reaction: { name: "eyes", user: update.chat.members[0] } },
+        observedAt,
+      );
+      if (!scoped) await deliver(replay, observedAt);
+      await deliver({ ...replay, event_id: "ev-old" }, observedAt - 1);
+      await runNowSettled(built.scheduler, task.cron.id);
+      assert.equal((await built.crons.listFires(task.cron.id, { limit: 1 })).runs[0]?.status, "refused");
+      await assert.rejects(tools.setAppPublic("other", true), /your own app created in this chat/);
+      assert.equal((await tools.shareArtifact({ type: "cron", id, scope: "org" })).ok, false);
+    } finally {
+      mockHeldTurns.release("actions");
+      await settle(async () => genericChat.shown().some((m) => m.body === "released actions"));
+      await genericChat.close();
+    }
+  });
+}
+
+test("guest chats use local tools, preserve task scripts and only offer app sharing", async () => {
+  const { built, genericChat, deliver } = await genericChatApp({ allowGuestActions: true });
+  const owner = "ada@example.com";
+  try {
+    await storeMembers(built.directory, [testMember(owner)]);
+    const ask = event({ protocol: 2, body: "!hold manage", mentions: true });
+    ask.chat.members.push({ id: "77", name: "Guest", email: "eve@elsewhere.test" });
+    await deliver(ask);
+    await settle(async () => !!mockHeldTurns.get("manage"));
+    const { tools } = mockHeldTurns.get("manage")!;
+    const here = scopeId("group", "guests:" + CONTAINER);
+    await selectDefaultSandbox(built, owner, here);
+    await tools.write("report.txt", "ready");
+    assert.equal((await tools.read("report.txt")).content, "ready");
+    const job = await tools.backgroundStart("printf ready", { purpose: "Check job output" });
+    const output = await tools.backgroundPoll(job.processId, { waitSeconds: 5 });
+    assert.match(job.output + output.chunks, /ready/);
+    for (const [scope, name] of [
+      [here, "chat-report"],
+      [scopeId("org", "default-org"), "org-report"],
+    ] as const) {
+      const skill = await built.skills.create({
+        scopeId: scope,
+        createdBy: owner,
+        manifest: { name, description: name, body: "Summarize the report.", requiredCapabilities: [] },
+      });
+      await built.skills.review(skill.id, owner, []);
+      await built.skills.publish(skill.id);
+    }
+    assert.deepEqual(
+      (await tools.listSkills()).skills.map((skill) => skill.name),
+      ["chat-report"],
+    );
+    assert.match((await tools.skill("chat-report")).content ?? "", /Summarize the report/);
+    assert.equal((await tools.skill("org-report")).content, null);
+    const created = await tools.cronCreate({
+      action: "check rows",
+      schedule: { everyMs: 3600000 },
+      script: { command: "true" },
+    });
+    assert.ok(created.ok, JSON.stringify(created));
+    const { id } = created.cron;
+    const script = { command: "echo 1" };
+    assert.ok((await tools.cronPatch(id, { script })).ok);
+    assert.ok((await tools.cronPatch(id, { action: "check other rows" })).ok);
+    assert.deepEqual((await built.crons.get(id))?.script, script);
+    const definitions = createAgentTools({ current: tools }, { controlTools: true });
+    for (const name of ["apps", "cron"]) {
+      const tool = definitions.find((t) => t.name === name)!;
+      assert.equal(Check(tool.parameters, { action: "share", id, toScope: "org" }), name === "apps");
+    }
+  } finally {
+    mockHeldTurns.release("manage");
+    await settle(async () => genericChat.shown().some((m) => m.body === "released manage"));
     await genericChat.close();
   }
 });
@@ -1537,7 +1729,7 @@ test("a person's reaction to the agent's message starts one turn, while the agen
 
 for (const enabled of [false, true]) {
   test(`the normal composer continues a private linked chat only when enabled (${enabled})`, async () => {
-    const { built, genericChat, deliver } = await genericChatApp(enabled);
+    const { built, genericChat, deliver } = await genericChatApp({ webContinuation: enabled });
     const server = createApiServer(built.app, { ...built, ...browserSessionDeps, signingSecret: SECRET });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     try {

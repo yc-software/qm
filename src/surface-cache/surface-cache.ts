@@ -748,6 +748,20 @@ export function createPostgresSurfaceCache(
       return (rows[0]?.members as string[] | undefined) ?? [];
     },
 
+    async observeGuestMembers(tenant, container, members, observedAt, key) {
+      await pg.forTenant(tenant).q(
+        `INSERT INTO channel_state(tenant_id, org_id, container, members, updated_at, surface, account)
+         VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)
+         ON CONFLICT (tenant_id, org_id, surface, account, container) DO UPDATE SET
+           members = CASE WHEN EXCLUDED.updated_at > channel_state.updated_at THEN EXCLUDED.members
+                          ELSE to_jsonb(ARRAY(SELECT jsonb_array_elements_text(channel_state.members)
+                                              INTERSECT SELECT jsonb_array_elements_text(EXCLUDED.members))) END,
+           updated_at = EXCLUDED.updated_at
+         WHERE EXCLUDED.updated_at >= channel_state.updated_at`,
+        [tenant.id, orgId, container, JSON.stringify(members), observedAt, ...keyOf(key)],
+      );
+    },
+
     async isMember(container, principalId, key) {
       const rows = await q(
         "SELECT 1 FROM channel_state WHERE org_id = $1 AND container = $2 AND members ? $3 AND surface = $4 AND account = $5",

@@ -19,6 +19,8 @@ A tenant is one workspace's partition of the database: a row in `tenants` with a
 
 ## Can and can't
 
+- `allowGuestActions` is an optional boolean for apps, app sharing and tasks in signed partner guest chats, off by default (`src/tenants/settings.ts#allowGuestActions`). Set it with `qm tenant settings set <tenant> allowGuestActions true` after upgrading every reader of the strict settings schema. Clear it before rolling back.
+
 - Binding rules (id shape, token minting, `pinTenant`) are in `plugins/chassis/INDEX.md` (Can and can't).
 - A `Tenant` token can be used with no tenant bound or with its own tenant bound; inside another tenant's binding `explicitTenantId` throws (`plugins/chassis/src/tenant.ts#used an explicit token for tenant`).
 - The boot tenant exists only when `tenants` held exactly one row at process start (`db/schema.sql#qm_boot_tenant`). It is read once; rows added later do not change `bootTenant()` until restart.

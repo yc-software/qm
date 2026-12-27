@@ -11,12 +11,13 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
 - Tool names the model sees, by factory:
   - `execute`, `sandbox`, `background`: `src/agent/agent-tools/computer.ts#computerTools`.
   - `code` (read, edit, write, grep, find): `src/agent/agent-tools/code.ts#codeTools`.
-  - `skills` (list, search, read, save, edit, share), `files` (read, write, share), `apps` (publish, share): `src/agent/agent-tools/workspace.ts#workspaceTools`, with share from `src/agent/agent-tools/control.ts#sharingTool`.
+  - `skills` (list, search, read, save, edit, share), `files` (read, write, share), `apps` (publish, share, and when `src/agent/agent-tools/workspace.ts#manageApp` is available via `src/tools/primitives.ts#APP_MANAGEMENT_ACTIONS`, list, get, archive and restore): `src/agent/agent-tools/workspace.ts#workspaceTools`, with share from `src/agent/agent-tools/control.ts#sharingTool`.
   - `app_files` (list, read, edit, write, delete): `src/agent/agent-tools/app-files.ts#appFileTools`.
   - `auto_pilot` (review, waive, policy): `src/agent/agent-tools/auto-pilot.ts#autoPilotTools`.
   - `memory`, `history`: `src/agent/agent-tools/recall.ts#recallTools`.
   - `subagents`, `sessions`: `src/agent/agent-tools/sessions.ts#sessionTools`.
-  - `cron` (plus a share action from `sharingTool`): `src/agent/agent-tools/cron.ts#cronTools`. `webhook`, `admin`, `guidance`: `src/agent/agent-tools/control.ts#controlPlaneTools`.
+  - Guest chats with actions enabled offer app grants and public links without transfers and use the guest scheduling description (`src/agent/agent-tools/cron.ts#ref.current?.guestActions`).
+  - `cron` (plus a share action from `sharingTool` elsewhere): `src/agent/agent-tools/cron.ts#cronTools`. `webhook`, `admin`, `guidance`: `src/agent/agent-tools/control.ts#controlPlaneTools`.
   - The surface tool, named `opts.surfaceName` (default `slack`): `src/agent/agent-tools/surface.ts#surfaceTool`.
   - `card`: `src/agent/agent-tools/card.ts#cardTool`.
   - `goal` (create, get, update): `src/agent/agent-tools/goal.ts#goalTools`.

@@ -26,6 +26,7 @@ function isCreateCron(b: unknown): b is CreateCronInput {
   return (
     isObj(b) &&
     isCronRuntime(b.runtime) &&
+    b.connectorSource === undefined &&
     b.watchCreatedAt === undefined &&
     b.distinctFromWatchIds === undefined &&
     b.watchKey === undefined &&

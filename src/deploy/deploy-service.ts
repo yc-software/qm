@@ -139,6 +139,7 @@ export interface DeployService {
   setAppSeedHash(id: string, seedHash: string): Promise<void>;
   appUrl?(d: PublishedApp): string | undefined;
   listApps(): Promise<PublishedApp[]>;
+  listOwnedAppsInScope: DeployStore["listOwnedAppsInScope"];
   rollbackApp(id: string, version: number, options?: { alwaysOn?: boolean; actor?: string }): Promise<void>;
   archiveApp(id: string): Promise<void>;
   restoreApp(id: string, actorId?: string): Promise<PublishedApp>;
@@ -745,6 +746,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     seededApp: (createdBy, seed) => deps.deployStore.findSeeded(createdBy, seed),
     setAppSeedHash: (id, seedHash) => deps.deployStore.setSeedHash(id, seedHash),
 
+    listOwnedAppsInScope: deps.deployStore.listOwnedAppsInScope,
     listApps() {
       return deps.deployStore.list();
     },

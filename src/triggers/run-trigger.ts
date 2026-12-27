@@ -7,7 +7,8 @@ import type {
   TurnRequest,
   TurnResult,
 } from "../types.ts";
-import type { CronScript } from "./types.ts";
+import type { Cron, CronScript } from "./types.ts";
+import type { SurfaceCache } from "../surface-cache/types.ts";
 import type { RunStore } from "../runs/run-store.ts";
 import { actingScope, actsAsScope, isSystemActor, parseScopeId, wornOn } from "../types.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
@@ -28,8 +29,10 @@ import {
   type ManagedGroupDirectory,
 } from "../resolution/scope-membership.ts";
 import { isWebThread, type SessionStore } from "../sessions/session-store.ts";
-import { chatContainer, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
+import { GENERIC_CHAT, chatContainer, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
+import { guestAudience, inGuestNamespace, withoutGuestNamespace } from "../resolution/guest-audience.ts";
+import { tenantSettings } from "../tenants/settings.ts";
 import { WAKE_TRIGGERS } from "./provenance.ts";
 
 const MEMBERSHIP_SKIP_NOTE = "the acting person is no longer a member of this trigger's home scope — run skipped";
@@ -43,6 +46,7 @@ export interface TriggerDeps {
   identity: IdentityService;
   run: (req: TurnRequest, queue?: RunStore["enqueue"]) => Promise<TurnResult>;
   currentScopeMembers?: CurrentScopeMembers;
+  surfaceCache?: Pick<SurfaceCache, "members">;
   managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members">;
   personas?: Pick<PersonaService, "role">;
   directory?: VisibilityDirectory & {
@@ -84,6 +88,7 @@ export interface TriggerSpec extends Pick<
   message?: string;
   threadRef?: string;
   personaId?: string;
+  connectorSource?: Cron["connectorSource"];
   cronScript?: CronScript;
   cronScriptTrial?: boolean;
   shadow?: boolean;
@@ -363,7 +368,26 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
   let conversation: TurnRequest["conversation"] = { kind: "dm", threadRef };
   let roster: DirectoryMember[] | undefined = roomAccess?.roster;
   let isPrivate: boolean | undefined;
-  if (isRoom && roomAccess?.allowed !== false) {
+  let surfaceOrigin: TurnRequest["surfaceOrigin"];
+  const guestGroup = ownerKind === "group" && inGuestNamespace(ownerRef);
+  const roomRef = guestGroup ? withoutGuestNamespace(ownerRef) : ownerRef;
+  if (guestGroup) {
+    if (spec.surface !== "cron" || runsAsScope || !tenantSettings().allowGuestActions)
+      return { authzFailed: true, ran: false, note: "Guest scheduling is disabled." };
+    const chat = parseGenericChatRef(GENERIC_CHAT, roomRef);
+    if (chat?.kind !== "group") return { authzFailed: true, ran: false, note: "Invalid guest chat." };
+    if (!(await deps.surfaceCache?.members(ownerRef, chat))?.some((member) => samePerson(member, actorId)))
+      return { authzFailed: true, ran: false, note: "Cannot confirm the owner in this guest chat." };
+    conversation = { kind: "group", channelRef: ownerRef, threadRef, isPrivate: true };
+    surfaceOrigin = {
+      author: { surface: chat.surface, account: chat.account },
+      workspace: chat.account,
+      ...guestAudience(),
+      ...(spec.connectorSource
+        ? { connectorSource: { ...spec.connectorSource, account: chat.account, chatId: chat.chat } }
+        : {}),
+    };
+  } else if (isRoom && roomAccess?.allowed !== false) {
     [currentMembers, roster, isPrivate] = await Promise.all([
       currentMembers === undefined ? deps.currentScopeMembers?.(spec.ownerScopeId) : Promise.resolve(currentMembers),
       roomAccess
@@ -398,7 +422,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
   let homeAccess: { ok: boolean; note?: string };
   if (roomAccess) {
     homeAccess = roomAccess.allowed ? { ok: true } : { ok: false, note: ROOM_ROSTER_SKIP_NOTE };
-  } else if (runsAsScope || ownerIsMember || ownerKind === "persona") {
+  } else if (guestGroup || runsAsScope || ownerIsMember || ownerKind === "persona") {
     homeAccess = { ok: true };
   } else if (ownerIsMember === false) {
     homeAccess = { ok: false, note: MEMBERSHIP_SKIP_NOTE };
@@ -418,10 +442,12 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       deps.currentScopeMembers !== undefined,
     );
   }
-  const destinationIsHome = destinationIsHomeScope(ownerKind, ownerRef, spec.ownerScopeId, spec.destination);
+  const destinationIsHome = destinationIsHomeScope(ownerKind, roomRef, spec.ownerScopeId, spec.destination);
   let deliverable = true;
   if (spec.destination) {
-    if (roomAccess) {
+    if (guestGroup) {
+      deliverable = homeAccess.ok && destinationIsHome;
+    } else if (roomAccess) {
       deliverable =
         homeAccess.ok &&
         (destinationIsHome ||
@@ -488,6 +514,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
     }
     const res = await deps.run({
       surface: spec.surface,
+      ...(surfaceOrigin ? { surfaceOrigin } : {}),
       actor: { externalId: actorId },
       conversation,
       text: typeof spec.input === "string" ? spec.input : spec.input(roster),

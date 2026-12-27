@@ -47,6 +47,7 @@ export class WatchConflict extends Error {
 }
 
 export interface CreateCronInput extends CreateTriggerInput {
+  connectorSource?: Cron["connectorSource"];
   watchCreatedAt?: number;
   watchedHeadSha?: string;
   watchKey?: string;
@@ -216,6 +217,7 @@ export function createCronStore(
               contentPart(input.action),
               contentPart(input.message),
               contentPart(input.destination),
+              ...(input.connectorSource ? [contentPart(input.connectorSource)] : []),
               contentPart(title),
               ...(input.loopId !== undefined ? [contentPart(input.loopId)] : []),
               ...(input.runtime ? [contentPart(input.runtime)] : []),
@@ -224,6 +226,7 @@ export function createCronStore(
             ]);
       const cron = await createDeduped<Cron>(backing, contentId, (id) => ({
         ...buildTriggerBase(input, id, input.watchCreatedAt ?? now),
+        ...(input.connectorSource ? { connectorSource: input.connectorSource } : {}),
         ...(key !== undefined ? { watchKey: key } : {}),
         ...(input.watchSubmitSha !== undefined ? { watchSubmitSha: input.watchSubmitSha } : {}),
         ...(input.watchedHeadSha !== undefined ? { watchedHeadSha: input.watchedHeadSha } : {}),

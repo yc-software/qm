@@ -7,6 +7,7 @@ A published app is a set of files plus an entrypoint command that must listen on
 ## Entry points
 
 - `src/deploy/deploy-service.ts#createDeployService`: built once in `src/wiring.ts#createDeployService({`. The API layer reaches it through delegating methods in `src/api/app-published-apps.ts#createAppMethods`.
+- `src/deploy/deploy-store.ts#listOwnedAppsInScope` selects summaries for one owner and creation scope without version histories. Management uses `src/deploy/deploy-store.ts#ownsAppInScope` for the same check.
 - `src/deploy/deploy-service.ts#deployOrUpdate`: create, update, rename (`renameFrom`) or roll back (`rollbackTo`) by app name; the model's publish path.
 - `deploy` and `redeploy` on the same service: create and update with no `expected` check; used by `src/deploy/seeded-apps.ts#ensureSeededApp` and exposed through `createAppMethods`.
 - `src/deploy/deploy-service.ts#pushGit`: wraps one `git-receive-pack` run, then publishes the commit at `refs/heads/current`. Called by `src/api/app-published-apps.ts#runAppGitPush` for `src/api/routes/apps.ts#serveAppGit`.
