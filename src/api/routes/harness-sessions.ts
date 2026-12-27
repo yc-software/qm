@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { HARNESS_BRIDGE_AUD, mintCapabilityToken, SANDBOX_MODEL_AUD } from "../../auth/capability-token.ts";
 import { samePerson } from "../../directory/person.ts";
-import { HARNESS_COMMAND_TYPES } from "../../harness/harness-sessions.ts";
+import { HARNESS_COMMAND_TYPES, HARNESS_KINDS, HARNESSES } from "../../harness/harness-sessions.ts";
 import { SandboxAccessError } from "../../sandbox/sandbox-resources.ts";
+import { personalScope } from "../../types.ts";
 import { sendJson } from "../http.ts";
 import { audit } from "./shared.ts";
 import type { ApiCtx, Route } from "./route.ts";
@@ -11,7 +12,7 @@ const SYNC_PATH = "/v1/harness-sessions/sync";
 
 const createBody = z.strictObject({
   purpose: z.string().trim().min(1),
-  harness: z.literal("claude-code").default("claude-code"),
+  harness: z.enum(HARNESS_KINDS).default("claude-code"),
   sandboxId: z.string().min(1).optional(),
 });
 
@@ -23,6 +24,8 @@ const commandBody = z.strictObject({
   message: z.string().optional(),
   answers: z.record(z.string(), z.string()).optional(),
   mode: z.enum(["default", "acceptEdits", "plan"]).optional(),
+  option: z.string().min(1).optional(),
+  value: z.string().min(1).optional(),
   reason: z.string().optional(),
 });
 
@@ -36,14 +39,20 @@ const syncBody = z.strictObject({
 async function create(ctx: ApiCtx) {
   const { capability, deps, res } = ctx;
   if (!capability?.threadRef) return sendJson(res, 403, { error: "conversation_token_required" });
-  if (!capability.internalAudience)
-    return sendJson(res, 403, {
-      error: "model_access_required",
-      message: "Claude Code runs on the company's models, which this conversation cannot use",
-    });
   const parsed = createBody.safeParse(ctx.body);
   if (!parsed.success) return sendJson(res, 400, { error: "bad_request", message: parsed.error.message });
-  const { sandboxId } = parsed.data;
+  const { sandboxId, harness } = parsed.data;
+  const { name, billing, companyModels } = HARNESSES[harness];
+  if (companyModels && !capability.internalAudience)
+    return sendJson(res, 403, {
+      error: "model_access_required",
+      message: `${name} runs on the company's models, which this conversation cannot use`,
+    });
+  if (!companyModels && (capability.botActor || capability.scopeId !== personalScope(capability.actorId)))
+    return sendJson(res, 403, {
+      error: "personal_conversation_required",
+      message: `${name} runs on the person's own ${billing}, so it starts only from their own 1:1 conversation`,
+    });
   const computer = await (
     sandboxId
       ? deps.sandboxResources.access(capability.actorId, sandboxId)
@@ -56,6 +65,11 @@ async function create(ctx: ApiCtx) {
     return sendJson(res, 400, {
       error: "unknown_computer",
       message: computer?.message ?? "this conversation has no default computer; pass sandboxId",
+    });
+  if (!companyModels && computer.ownerScopeId !== capability.scopeId)
+    return sendJson(res, 403, {
+      error: "personal_computer_required",
+      message: `${name} keeps the person's own sign-in on its computer, so it runs only on one of their own`,
     });
   const session = await deps.harness.create({
     owner: capability.actorId,
@@ -83,14 +97,14 @@ async function create(ctx: ApiCtx) {
       deps.capabilityTokenCompression,
     );
   const token = await sessionToken(HARNESS_BRIDGE_AUD);
-  const modelToken = await sessionToken(SANDBOX_MODEL_AUD);
+  const modelToken = companyModels ? await sessionToken(SANDBOX_MODEL_AUD) : undefined;
   audit(ctx, {
     principalId: capability.actorId,
     action: "harness.create",
     resource: session.id,
     scopeLabel: capability.scopeId,
   });
-  return sendJson(res, 201, { session, token, modelToken, syncPath: SYNC_PATH });
+  return sendJson(res, 201, { session, token, ...(modelToken ? { modelToken } : {}), syncPath: SYNC_PATH });
 }
 
 async function owned(ctx: ApiCtx) {

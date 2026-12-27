@@ -42,13 +42,13 @@ const GRANT_ROUTES: AgentApiRoute[] = [
 
 const FAMILIES: AgentApiFamily[] = [
   {
-    guidance: "Read the harness skill before driving Claude Code.",
+    guidance: "Read the harness skill before driving Claude Code or Antigravity.",
     routes: [
       {
         method: "POST",
         path: "/v1/harness-sessions",
         summary:
-          "{purpose, sandboxId?} records a Claude Code session driven from this conversation; returns the session, a bridge token and syncPath for the bridge on the computer. Its questions, permission requests, finished turns, errors and exit wake this conversation.",
+          "{purpose, harness?: claude-code|antigravity, sandboxId?} records a coding-agent session driven from this conversation; returns the session, a bridge token and syncPath for the bridge on the computer (plus a modelToken for Claude Code). Antigravity runs on the person's own Google AI subscription, only from their 1:1 conversation and on their own computer. Its questions, permission requests, finished turns, errors and exit wake this conversation.",
       },
       { method: "GET", path: "/v1/harness-sessions", summary: "this scope's live harness sessions" },
       {
@@ -60,7 +60,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/harness-sessions/:id/commands",
         summary:
-          "{type: send|steer|interrupt|answer|set_mode|stop, text?, requestId?, behavior?: allow|deny, message?, answers?, mode?} queues a command for the bridge",
+          "{type: send|steer|interrupt|answer|set_mode|set_option|stop, text?, requestId?, behavior?: allow|deny, message?, answers?, mode?, option?, value?} queues a command for the bridge",
       },
     ],
   },

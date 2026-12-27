@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const bridge = fileURLToPath(new URL("../skills-seed/harness/scripts/bridge.mjs", import.meta.url));
+const scripts = fileURLToPath(new URL("../skills-seed/harness/scripts/", import.meta.url));
 
 const stubSdk = `import { existsSync, writeFileSync } from "node:fs";
 export function query({ prompt, options }) {
@@ -26,7 +26,7 @@ test("the bridge restarts after a crash, replays its log after core was down and
   const root = mkdtempSync(join(tmpdir(), "harness-bridge-"));
   const sdk = join(root, "bin/node_modules/@anthropic-ai/claude-agent-sdk");
   mkdirSync(sdk, { recursive: true });
-  copyFileSync(bridge, join(root, "bin/bridge.mjs"));
+  for (const file of ["bridge.mjs", "claude-code.mjs"]) copyFileSync(join(scripts, file), join(root, "bin", file));
   writeFileSync(
     join(sdk, "package.json"),
     '{"name":"@anthropic-ai/claude-agent-sdk","type":"module","main":"index.mjs"}',
