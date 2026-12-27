@@ -417,23 +417,19 @@ async function runJob(
     throw new CliError(`Render returned an invalid ${label} job for ${service.id}; inspect its jobs before retrying`);
   if (report) step(`${service.name}: ${label} job ${job.id}`);
   const path = `/services/${service.id}/jobs/${job.id}`;
-  const deadline = Date.now() + 20 * 60_000;
   let current = job;
   try {
-    for (;;) {
-      if (Date.now() >= deadline) throw new CliError("did not finish within 20 minutes");
+    const check = async (): Promise<boolean> => {
       const received = await request<RenderJob>(path);
       if (received.id !== job.id || received.serviceId !== service.id)
         throw new CliError("Render returned a job from another service");
       current = received;
-      if (current.status === "succeeded") {
-        if (report) ok(`${service.name}: ${label} passed`);
-        return;
-      }
-      if (current.status !== "pending" && current.status !== "running")
+      if (current.status !== "succeeded" && current.status !== "pending" && current.status !== "running")
         throw new CliError(`ended with ${current.status}`);
-      await sleep(Math.min(3_000, deadline - Date.now()));
-    }
+      return current.status === "succeeded";
+    };
+    await poll(service.name, check, () => current.status);
+    if (report) ok(`${service.name}: ${label} passed`);
   } catch (error) {
     let message = errMessage(error);
     if (current.status !== "succeeded" && current.status !== "failed" && current.status !== "canceled") {
