@@ -51,6 +51,7 @@ function serve() {
       options: options.map(([value, name]) => ({ value, name })),
     }));
   let cancelTurn = () => {};
+  let asking = false;
   const authed = () => {
     if (!has("signed-in")) throw new acp.RequestError(-32000, "Authentication required");
   };
@@ -79,6 +80,7 @@ function serve() {
     .onNotification(acp.methods.agent.session.cancel, () => cancelTurn())
     .onRequest(acp.methods.agent.session.prompt, async ({ params, client }) => {
       const text = params.prompt[0].text;
+      if (asking) throw new acp.RequestError(-32603, "the running prompt is waiting for a permission answer");
       appendFileSync(join(state, "prompts.log"), `${text}\n`);
       const update = (u) =>
         client.notify(acp.methods.client.session.update, { sessionId: params.sessionId, update: u });
@@ -109,6 +111,7 @@ function serve() {
         kind: "edit",
         status: "pending",
       });
+      asking = true;
       const decision = await client.request(acp.methods.client.session.requestPermission, {
         sessionId: params.sessionId,
         toolCall: { toolCallId: "t1", title: "Write hello.txt", kind: "edit" },
@@ -118,6 +121,7 @@ function serve() {
           { optionId: "no", name: "Deny", kind: "reject_once" },
         ],
       });
+      asking = false;
       const allowed = decision.outcome.outcome === "selected" && decision.outcome.optionId === "yes";
       await update({
         sessionUpdate: "tool_call_update",

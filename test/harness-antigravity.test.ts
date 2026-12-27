@@ -92,7 +92,7 @@ test("Antigravity runs a turn on the person's subscription, with no company or A
   await r.until(() => r.find("turn_done", question.seq));
   r.send({ type: "send", text: "again" });
   const second = (await r.until(() => r.find("permission_request", question.seq))) as Event;
-  r.send({ type: "answer", requestId: second.requestId, behavior: "deny" });
+  r.send({ type: "answer", requestId: second.requestId, behavior: "deny", message: "wait" });
   await r.until(() => r.find("turn_done", second.seq));
   r.send({ type: "set_option", option: "model", value: "gemini-neon" });
   await r.until(() => r.find("options"));
@@ -120,7 +120,7 @@ test("Antigravity runs a turn on the person's subscription, with no company or A
       .events()
       .map((e) => e.kind)
       .join(" "),
-    `started ${turn} input question answered progress turn_done ${turn} options error exited`,
+    `started ${turn} input question answered progress turn_done ${turn.replace("answered", "answered input")} options error exited`,
   );
   assert.deepEqual(r.find("tool_done")!.diffs, [{ path: "hello.txt", lines: 2, created: true }]);
   assert.equal(r.find("tool_done", second.seq)!.status, "failed");
@@ -128,7 +128,7 @@ test("Antigravity runs a turn on the person's subscription, with no company or A
   assert.deepEqual(done.usage, { used: 1200, size: 1000000 });
   assert.ok(r.events().some((e) => e.text === "color=blue\n\n"));
   assert.equal(r.find("options")!.model, "Gemini Neon");
-  assert.deepEqual(r.prompts(), ["hello", "ask", "again"]);
+  assert.deepEqual(r.prompts(), ["hello", "ask", "again", "wait"]);
   const agyEnv = JSON.parse(readFileSync(join(r.agyState, "env.json"), "utf8")) as string[];
   for (const name of ["GEMINI_API_KEY", "GOOGLE_CLOUD_PROJECT", "MODEL_GATEWAY_TOKEN", "AGENT_API_TOKEN"])
     assert.ok(!agyEnv.includes(name), name);

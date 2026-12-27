@@ -367,7 +367,6 @@ function createRequests({ emit, flush, deliver }) {
         message:
           "Antigravity offered no one-time approval for that request, so it was cancelled instead of granted for good.",
       });
-    if (!allow && cmd.message) deliver(cmd.message, cmd.by ?? "qm", true);
     return choice ? (cmd.behavior ?? "allow") : "cancelled";
   }
   return {
@@ -411,6 +410,7 @@ function createRequests({ emit, flush, deliver }) {
       else
         req.resolve(behavior === "deny" ? { action: "decline" } : { action: "accept", content: fill(req.schema, cmd) });
       emit("answered", { requestId: cmd.requestId, behavior });
+      if (!req.schema && cmd.behavior === "deny" && cmd.message) deliver(cmd.message, cmd.by ?? "qm");
       return true;
     },
     cancelAll() {
