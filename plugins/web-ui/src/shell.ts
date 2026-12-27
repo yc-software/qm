@@ -50,7 +50,7 @@ import { beginNavigation, cancelNavigation, endNavigation, navigationInFlight } 
 import { icon } from "./icons";
 import { isPhone, markDesktopEmbed, onPhoneChange, trackVisualViewport } from "./viewport";
 import { markConnectorConnected } from "./chat";
-import { clearSkillsCache, resyncModelSelection } from "./composer";
+import { clearSkillsCache } from "./composer";
 import { allConversations, ensureDeliveryStream, mainConversation, onExitCanvas } from "./conversations";
 import { reloadIntoServedRelease } from "./stale-release";
 import { notificationPrompt, onNotificationStateChange, startNotifications } from "./notifications";
@@ -1378,7 +1378,6 @@ export async function boot(): Promise<void> {
   if (runtimeConfig) {
     seedRuntimeConfig(personalScope, runtimeConfig);
   }
-  resyncModelSelection();
   mountShell();
   renderList();
   shellMounted = true;
