@@ -22,6 +22,15 @@ export function externalTools(
     "historyOpen",
     ...(allowGuestActions
       ? [
+          "read",
+          "write",
+          "backgroundStart",
+          "backgroundPoll",
+          "backgroundStop",
+          "backgroundList",
+          "backgroundWrite",
+          "listSkills",
+          "skill",
           "publish",
           "guestActions",
           "manageApp",

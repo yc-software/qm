@@ -521,6 +521,9 @@ for (const [allowGuestActions, scoped] of [
       const schedule = { everyMs: 300000 };
       const text = "time to review";
       if (!allowGuestActions) {
+        assert.throws(() => tools.read("report.txt"), /guests/);
+        assert.throws(() => tools.listSkills(), /guests/);
+        assert.throws(() => tools.backgroundList(), /guests/);
         assert.throws(() => tools.publish({ entrypoint: "node server.js" }), /guests/);
         assert.throws(() => tools.cronCreate({ schedule, text }), /guests/);
         assert.throws(() => tools.cronList(), /guests/);
@@ -603,7 +606,7 @@ for (const [allowGuestActions, scoped] of [
   });
 }
 
-test("guest task edits preserve the owner's script and only apps offer sharing", async () => {
+test("guest chats use local tools, preserve task scripts and only offer app sharing", async () => {
   const { built, genericChat, deliver } = await genericChatApp({ allowGuestActions: true });
   const owner = "ada@example.com";
   try {
@@ -613,7 +616,31 @@ test("guest task edits preserve the owner's script and only apps offer sharing",
     await deliver(ask);
     await settle(async () => !!mockHeldTurns.get("manage"));
     const { tools } = mockHeldTurns.get("manage")!;
-    await selectDefaultSandbox(built, owner, scopeId("group", "guests:" + CONTAINER));
+    const here = scopeId("group", "guests:" + CONTAINER);
+    await selectDefaultSandbox(built, owner, here);
+    await tools.write("report.txt", "ready");
+    assert.equal((await tools.read("report.txt")).content, "ready");
+    const job = await tools.backgroundStart("printf ready", { purpose: "Check job output" });
+    const output = await tools.backgroundPoll(job.processId, { waitSeconds: 5 });
+    assert.match(job.output + output.chunks, /ready/);
+    for (const [scope, name] of [
+      [here, "chat-report"],
+      [scopeId("org", "default-org"), "org-report"],
+    ] as const) {
+      const skill = await built.skills.create({
+        scopeId: scope,
+        createdBy: owner,
+        manifest: { name, description: name, body: "Summarize the report.", requiredCapabilities: [] },
+      });
+      await built.skills.review(skill.id, owner, []);
+      await built.skills.publish(skill.id);
+    }
+    assert.deepEqual(
+      (await tools.listSkills()).skills.map((skill) => skill.name),
+      ["chat-report"],
+    );
+    assert.match((await tools.skill("chat-report")).content ?? "", /Summarize the report/);
+    assert.equal((await tools.skill("org-report")).content, null);
     const created = await tools.cronCreate({
       action: "check rows",
       schedule: { everyMs: 3600000 },
