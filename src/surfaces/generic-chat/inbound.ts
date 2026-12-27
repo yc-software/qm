@@ -252,12 +252,12 @@ export function createGenericChatInbound(deps: {
         author,
         workspace: event.account,
         ...(replyThread ? { replyThread } : {}),
+        ...(connectorSource ? { connectorSource } : {}),
         ...(external
           ? {
               audience: "external" as const,
               access: { companyDomains: [], companyTeamIds: [], serviceCredentials: [] },
               guests: true as const,
-              ...(connectorSource ? { connectorSource } : {}),
             }
           : { audience: "internal" as const }),
       },

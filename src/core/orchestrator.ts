@@ -993,7 +993,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         modeName = "mode-conversation";
       const editingApp = modeName === "mode-conversation" ? appEditSlug(conversation.threadRef, actor.id) : null;
       const appEdit = appEditTurnPolicy(editingApp !== null);
-      const mcpSource = external ? surfaceOrigin.connectorSource : undefined;
+      const mcpSource = surfaceOrigin?.connectorSource;
       const connectorAccess = !external || mcpSource !== undefined;
       const connectorTurn = connectorAccess && !appEdit;
       const listConnectorTools = () =>
