@@ -1,7 +1,7 @@
 import { storeMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -343,7 +343,9 @@ test("a protocol 2 group chat with a guest answers its team in a separate extern
   }
 });
 
-test("a guest chat message the host scopes to a connector gets only that connector, with its source on each call", async (t) => {
+test("an internal chat uses only the host-scoped connector and sends its source", (t) => scopedConnector(t, false));
+test("a guest chat uses only the host-scoped connector and sends its source", (t) => scopedConnector(t, true));
+async function scopedConnector(t: TestContext, guest: boolean) {
   const { built, genericChat, deliver } = await genericChatApp();
   const remote = await startMcpTestServer(t, { stateless: true, json: true });
   configurePublicFetch(new Set([new URL(remote.url).origin]), () => false);
@@ -352,17 +354,19 @@ test("a guest chat message the host scopes to a connector gets only that connect
     const flags = { catalog: true, attestActor: true, readOnly: true, enabled: true, updatedAt: Date.now() };
     for (const id of ["records", "other"]) await built.mcpServers.put({ ...server, ...flags, id, name: id });
     const ask = event({ protocol: 2, body: "!hold scoped", mentions: true, messageId: "1401" });
-    ask.chat.members.push({ id: "77", email: "eve@elsewhere.test", name: "Eve Guest" });
+    if (guest) ask.chat.members.push({ id: "77", email: "eve@elsewhere.test", name: "Eve Guest" });
     await deliver({ ...ask, message: { ...ask.message, scoped_connector: "records" } });
     await settle(async () => mockHeldTurns.get("scoped") !== undefined);
     const { tools } = mockHeldTurns.get("scoped")!;
-    const execute = createAgentTools({ current: tools }).find((tool) => tool.name === "execute")!;
-    const command = { command: "printf ready", purpose: "Check output" };
-    assert.equal(Check(execute.parameters, { ...command, scope: "scratch" }), false);
-    assert.equal(textOut(await callTool(execute, { ...command, scope: "scoped" })), "ready\n[exit 0]");
-    await assert.rejects(tools.execute(command.command, { scratch: true }), /guests/);
-    const ephemeral = createAgentTools({ current: tools }, { ephemeral: true });
-    assert.ok(!ephemeral.some((tool) => tool.name === "execute"));
+    if (guest) {
+      const execute = createAgentTools({ current: tools }).find((tool) => tool.name === "execute")!;
+      const command = { command: "printf ready", purpose: "Check output" };
+      assert.equal(Check(execute.parameters, { ...command, scope: "scratch" }), false);
+      assert.equal(textOut(await callTool(execute, { ...command, scope: "scoped" })), "ready\n[exit 0]");
+      await assert.rejects(tools.execute(command.command, { scratch: true }), /guests/);
+      const ephemeral = createAgentTools({ current: tools }, { ephemeral: true });
+      assert.ok(!ephemeral.some((tool) => tool.name === "execute"));
+    }
     const listed = async () => (await tools.mcpTools())?.map((tool) => tool.name);
     assert.deepEqual(await listed(), []);
     for (const id of ["records", "other"]) await built.mcpServers.merge(id, { attestAudience: "guests" });
@@ -376,7 +380,7 @@ test("a guest chat message the host scopes to a connector gets only that connect
     mockHeldTurns.release("scoped");
     await genericChat.close();
   }
-});
+}
 
 test("a guest joining a previously internal group invalidates directory_groups and roomAudience until guests leave", async () => {
   const { built, genericChat, deliver } = await genericChatApp();
