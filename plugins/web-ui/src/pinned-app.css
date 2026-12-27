@@ -90,36 +90,22 @@
 .pinned-app-row .pin-btn {
   margin: -4px -6px -4px 0;
 }
-.pinned-app-row:hover .pin-btn,
-.pinned-app-row:focus-within .pin-btn,
-.app-card:hover .pin-btn,
-.app-card:focus-within .pin-btn,
-.app-row:hover .pin-btn,
-.app-row:focus-within .pin-btn,
-.app-card .pin-btn.pinned,
-.app-row .pin-btn.pinned,
-.bot-chat-item:hover .pin-btn,
-.bot-chat-item:focus-within .pin-btn,
-.bot-chat-item .pin-btn.pinned,
-.context-session-item:hover .pin-btn,
-.context-session-item:focus-within .pin-btn,
-.context-session-item .pin-btn.pinned {
+:is(.pinned-app-row, .app-card, .app-row, .bot-chat-item, .context-session-item):is(:hover, :focus-within) .pin-btn {
   visibility: visible;
+}
+:is(.app-card, .app-row, .bot-chat-item, .context-session-item) .pin-btn.pinned {
+  visibility: visible;
+  color: var(--foreground);
 }
 .pin-btn:disabled {
   opacity: 0.45;
   cursor: wait;
 }
-.bot-chat-item .pin-btn.pinned,
-.context-session-item .pin-btn.pinned {
-  color: var(--foreground);
-}
 .context-session-item > .pin-btn {
   margin-right: 8px;
 }
 @media (hover: none) {
-  .bot-chat-item .pin-btn,
-  .context-session-item .pin-btn {
+  :is(.bot-chat-item, .context-session-item) .pin-btn {
     visibility: visible;
   }
 }
@@ -138,10 +124,6 @@
 }
 .app-card > .pin-btn:hover {
   background: var(--muted);
-}
-.app-card .pin-btn.pinned,
-.app-row .pin-btn.pinned {
-  color: var(--foreground);
 }
 .layout.sidebar-closed .pinned-app-row .pin-btn {
   display: none;

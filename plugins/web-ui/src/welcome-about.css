@@ -178,19 +178,17 @@
   color: var(--sl-fg);
 }
 .welcome-about .sl-msgs {
-  mask-image: linear-gradient(transparent, rgb(0, 0, 0) 14px);
   flex: 1 1 0%;
   min-height: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
-  gap: 9px;
-  padding: 6px 14px 4px;
+  gap: 13px;
+  padding: 18px 20px 12px;
 }
 .welcome-about .sl-msg {
   display: flex;
-  gap: 8px;
+  gap: 11px;
   align-items: flex-start;
 }
 .welcome-about .sl-b {
@@ -283,27 +281,34 @@
   flex-direction: column;
 }
 .welcome-about .wb-head {
-  height: 38px;
+  height: 36px;
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 5px;
   padding: 0 16px;
   border-bottom: 1px solid var(--border);
-  font-size: var(--font-13);
+  font-size: 11.5px;
 }
 .welcome-about .wb-head b {
-  font-weight: 600;
+  font-weight: 400;
+  color: var(--foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .welcome-about .wb-head .from {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  white-space: nowrap;
   font-size: 11px;
   color: var(--muted-foreground);
 }
 .welcome-about .wb-head .people {
   position: relative;
+  flex: 0 0 auto;
   margin-left: auto;
   display: flex;
   align-items: center;
@@ -390,28 +395,41 @@
   flex: 0 0 auto;
   margin: 1px 16px 12px;
   min-height: 42px;
-  padding: 8px 10px 8px 13px;
+  padding: 10px 9px 8px 12px;
   border: 1px solid var(--border);
-  border-radius: 13px;
-  box-shadow: rgba(0, 0, 0, 0.06) 0 1px 4px;
+  border-radius: 14px;
+  box-shadow: rgba(0, 0, 0, 0.07) 0 2px 10px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  font-size: var(--font-13-5);
+  gap: 9px 8px;
+  font-size: var(--font-12-5);
 }
 .welcome-about .wb-comp .txt {
-  flex: 1 1 0%;
+  flex: 0 0 100%;
   min-width: 0;
 }
+.welcome-about .wb-comp .clip {
+  display: inline-flex;
+  color: var(--foreground);
+}
 .welcome-about .wb-comp .model {
+  margin-right: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 10.5px;
-  color: var(--muted-foreground);
+  color: var(--foreground);
   white-space: nowrap;
+}
+.welcome-about .wb-comp .model i {
+  font-style: normal;
+  color: var(--muted-foreground);
 }
 .welcome-about .wb-comp .send {
   opacity: 0.45;
-  width: 22px;
-  height: 22px;
+  width: 23px;
+  height: 23px;
   border-radius: var(--radius-md);
   background: var(--cta);
   color: var(--cta-foreground);
@@ -471,7 +489,7 @@
   overflow: hidden;
   border-left: 1px solid var(--border);
   background: var(--sidebar);
-  --open-width: 238px;
+  --open-width: 210px;
   animation: about-open 700ms var(--ease) calc(var(--mark) * var(--about-speed)) both;
 }
 .welcome-about .wb-app-in {
@@ -649,21 +667,6 @@
 .welcome-about[data-focus="slack"] .dwin.web,
 .welcome-about[data-focus="web"] .dwin.slack {
   opacity: 0.55;
-}
-.welcome-about .dwin .wb-app {
-  --open-width: 210px;
-}
-.welcome-about .dwin .sl-msgs {
-  mask-image: none;
-  justify-content: flex-start;
-  gap: 13px;
-  padding: 18px 20px 12px;
-}
-.welcome-about .dwin .sl-msg {
-  gap: 11px;
-}
-.welcome-about .dwin .sl-msg .ava {
-  --s: 34px !important;
 }
 .welcome-about .ava.pale {
   color: rgb(43, 36, 64);
@@ -904,18 +907,6 @@
   top: 58px;
   animation: 6s infinite both about-li-cur;
 }
-.welcome-about .dwin .wb-head {
-  height: 36px;
-  font-size: 11.5px;
-  gap: 5px;
-}
-.welcome-about .dwin .wb-head > b {
-  font-weight: 400;
-  color: var(--foreground);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .welcome-about .rs-crumb {
   color: var(--muted-foreground);
   white-space: nowrap;
@@ -931,44 +922,6 @@
   font-weight: 500;
   letter-spacing: -0.01em;
   color: var(--foreground);
-}
-.welcome-about .dwin .wb-comp {
-  flex-wrap: wrap;
-  row-gap: 9px;
-  padding: 10px 9px 8px 12px;
-  border-radius: 14px;
-  box-shadow: rgba(0, 0, 0, 0.07) 0 2px 10px;
-  font-size: var(--font-12-5);
-}
-.welcome-about .dwin .wb-comp .txt {
-  flex: 0 0 100%;
-}
-.welcome-about .dwin .wb-comp .clip {
-  display: inline-flex;
-  color: var(--foreground);
-}
-.welcome-about .dwin .wb-comp .model {
-  margin-right: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 10.5px;
-  color: var(--foreground);
-}
-.welcome-about .dwin .wb-comp .model i {
-  font-style: normal;
-  color: var(--muted-foreground);
-}
-.welcome-about .dwin .wb-comp .send {
-  width: 23px;
-  height: 23px;
-}
-.welcome-about .dwin .wb-head .from {
-  white-space: nowrap;
-  flex: 0 0 auto;
-}
-.welcome-about .dwin .wb-head .people {
-  flex: 0 0 auto;
 }
 .welcome-about .sw {
   font-size: var(--font-12-5);
