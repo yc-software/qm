@@ -174,7 +174,7 @@ test("Antigravity starts only from the person's own 1:1, on a computer it owns, 
   const commands = `/v1/harness-sessions/${own.session!.id}/commands`;
   const prompt = { type: "send", text: "go" };
   assert.equal(
-    (await create(personalScope("U1"), prompt, { botActor: true }, commands)).error,
+    (await create(personalScope("U1"), prompt, { personAuthority: false }, commands)).error,
     "personal_conversation_required",
   );
   assert.equal((await create(personalScope("U1"), prompt, {}, commands)).status, 201);
@@ -184,7 +184,7 @@ test("Antigravity starts only from the person's own 1:1, on a computer it owns, 
   );
   assert.equal((await create("channel:C1", { harness: "antigravity" })).error, "personal_conversation_required");
   assert.equal(
-    (await create(personalScope("U1"), { harness: "antigravity" }, { botActor: true })).error,
+    (await create(personalScope("U1"), { harness: "antigravity" }, { personAuthority: false })).error,
     "personal_conversation_required",
   );
   assert.equal(

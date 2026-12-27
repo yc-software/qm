@@ -4,6 +4,7 @@ import { samePerson } from "../../directory/person.ts";
 import { HARNESS_COMMAND_TYPES, HARNESS_KINDS, HARNESSES } from "../../harness/harness-sessions.ts";
 import { SandboxAccessError } from "../../sandbox/sandbox-resources.ts";
 import { personalScope } from "../../types.ts";
+import { carriesPersonAuthority } from "../artifact-share.ts";
 import { sendJson } from "../http.ts";
 import { audit } from "./shared.ts";
 import type { ApiCtx, Route } from "./route.ts";
@@ -47,7 +48,10 @@ async function create(ctx: ApiCtx) {
       error: "internal_audience_required",
       message: `${name} sessions start only from all-internal conversations`,
     });
-  if (!companyModels && (capability.botActor || capability.scopeId !== personalScope(capability.actorId)))
+  if (
+    !companyModels &&
+    (!carriesPersonAuthority(capability) || capability.scopeId !== personalScope(capability.actorId))
+  )
     return sendJson(res, 403, {
       error: "personal_conversation_required",
       message: `${name} runs on the person's own ${billing}, so it starts only from their own 1:1 conversation`,
@@ -129,7 +133,7 @@ async function command(ctx: ApiCtx) {
   const session = await owned(ctx);
   if (!session) return;
   const { name, billing, companyModels } = HARNESSES[session.harness];
-  if (!companyModels && ctx.capability!.botActor)
+  if (!companyModels && !carriesPersonAuthority(ctx.capability!))
     return sendJson(ctx.res, 403, {
       error: "personal_conversation_required",
       message: `${name} runs on the person's own ${billing}, so only their own turns can drive it`,
