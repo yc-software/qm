@@ -35,6 +35,7 @@ test("font size setting scales the app and persists per browser", async (t) => {
   t.after(close);
   const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
   const settings = await vite.ssrLoadModule("/src/settings.ts");
+  const theme = await vite.ssrLoadModule("/src/theme.ts");
   appState.me = { user: "alice", personalScope: "personal:alice", org: "acme" };
   appState.currentView = "settings";
   appState.mainEl = document.querySelector("#app");
@@ -48,8 +49,15 @@ test("font size setting scales the app and persists per browser", async (t) => {
       .filter((el) => el.getAttribute("aria-checked") === "true")
       .map((el) => el.textContent?.trim());
 
-  settings.applyFontSize();
+  theme.applyStoredTheme();
   assert.equal(root.style.getPropertyValue("--font-boost"), "1");
+  win.localStorage.setItem("font-size", "large");
+  theme.applyStoredTheme();
+  assert.equal(root.style.getPropertyValue("--font-boost"), "1.15");
+  win.localStorage.removeItem("font-size");
+  theme.applyStoredTheme();
+  assert.equal(root.style.getPropertyValue("--font-boost"), "1");
+
   settings.renderSettings();
   assert.deepEqual(selected(), ["Default"]);
 
@@ -59,14 +67,15 @@ test("font size setting scales the app and persists per browser", async (t) => {
   settings.renderSettings();
   assert.deepEqual(selected(), ["Large"]);
 
-  settings.watchSystemTheme();
   win.localStorage.setItem("font-size", "xlarge");
   win.dispatchEvent(new win.StorageEvent("storage", { key: "font-size" }));
   assert.equal(root.style.getPropertyValue("--font-boost"), "1.3");
 
-  win.localStorage.setItem("font-size", "huge");
-  settings.applyFontSize();
-  assert.equal(root.style.getPropertyValue("--font-boost"), "1");
+  for (const invalid of ["huge", "constructor", "__proto__", "toString"]) {
+    win.localStorage.setItem("font-size", invalid);
+    theme.applyStoredTheme();
+    assert.equal(root.style.getPropertyValue("--font-boost"), "1");
+  }
 
   choice("Extra large").click();
   assert.equal(root.style.getPropertyValue("--font-boost"), "1.3");

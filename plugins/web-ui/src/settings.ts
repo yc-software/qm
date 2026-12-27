@@ -31,8 +31,11 @@ import {
   applyStoredTheme,
   CUSTOM_THEME_KEY,
   storedCustomTheme,
+  storedFontSize,
+  storeFontSize,
   storedTheme,
   THEME_KEY,
+  type FontSizeChoice,
   type ThemeChoice,
 } from "./theme";
 
@@ -44,37 +47,14 @@ const THEME_OPTIONS: Array<{ value: ThemeChoice; label: string; glyph: IconNode 
   { value: "system", label: "System", glyph: Monitor },
 ];
 
-export type FontSizeChoice = "default" | "large" | "xlarge";
-export const FONT_SIZE_KEY = "font-size";
-const FONT_SIZE_SCALES: Record<FontSizeChoice, number> = { default: 1, large: 1.15, xlarge: 1.3 };
 const FONT_SIZE_OPTIONS: Array<{ value: FontSizeChoice; label: string }> = [
   { value: "default", label: "Default" },
   { value: "large", label: "Large" },
   { value: "xlarge", label: "Extra large" },
 ];
 
-function storedFontSize(): FontSizeChoice {
-  try {
-    const stored = localStorage.getItem(FONT_SIZE_KEY);
-    if (stored && stored in FONT_SIZE_SCALES) return stored as FontSizeChoice;
-  } catch {
-    void 0;
-  }
-  return "default";
-}
-
-export function applyFontSize(): void {
-  document.documentElement.style.setProperty("--font-boost", String(FONT_SIZE_SCALES[storedFontSize()]));
-}
-
 function setFontSize(choice: FontSizeChoice): void {
-  try {
-    if (choice === "default") localStorage.removeItem(FONT_SIZE_KEY);
-    else localStorage.setItem(FONT_SIZE_KEY, choice);
-  } catch {
-    void 0;
-  }
-  applyFontSize();
+  storeFontSize(choice);
   drawSettings();
 }
 
@@ -143,7 +123,6 @@ export function watchSystemTheme(): void {
   answerEmbedder("qm:theme-request", publishTheme);
   window.addEventListener("storage", (event) => {
     if (event.key === null || event.key === THEME_KEY || event.key === CUSTOM_THEME_KEY) applyTheme();
-    if (event.key === null || event.key === FONT_SIZE_KEY) applyFontSize();
   });
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
     if (storedTheme() === "system") applyTheme();

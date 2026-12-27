@@ -67,13 +67,13 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 8px;
-  font-size: calc(13px * var(--font-boost));
+  font-size: var(--type-13);
   color: var(--muted-foreground);
 }
 .meeting-picker-hint {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: calc(13px * var(--font-boost));
+  font-size: var(--type-13);
 }
 .meeting-record-btn {
   gap: 8px;
@@ -103,7 +103,9 @@
   min-height: 0;
 }
 .meeting-note {
-  --meeting-text: max(min(12px, var(--chat-font-size)), calc(var(--chat-font-size) * var(--text-scale)));
+  --meeting-text: calc(
+    max(min(12px, var(--chat-font-size)), calc(var(--chat-font-size) * var(--text-scale))) * var(--font-boost)
+  );
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
   height: 100%;

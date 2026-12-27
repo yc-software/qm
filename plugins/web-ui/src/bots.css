@@ -106,7 +106,7 @@
   place-items: center;
   background: color-mix(in srgb, var(--foreground) 12%, var(--background));
   color: color-mix(in srgb, var(--foreground) 78%, var(--background));
-  font-size: clamp(9px, calc(var(--bot-size) * 0.2), 13px);
+  font-size: calc(clamp(9px, calc(var(--bot-size) * 0.2), 13px) * var(--font-boost));
   font-weight: 800;
   line-height: 1;
 }
@@ -893,7 +893,7 @@ button.bot-head-description:focus-visible svg {
 }
 .bot-inline-title {
   margin: 0 -8px 4px;
-  font-size: calc(28px * var(--font-boost));
+  font-size: var(--type-28);
   font-weight: 650;
   letter-spacing: -0.025em;
   line-height: 1.2;
@@ -1332,7 +1332,7 @@ textarea.bot-inline-instructions:focus {
   align-items: baseline;
   gap: 0 6px;
   color: var(--muted-foreground);
-  font-size: calc(12px * var(--font-boost));
+  font-size: var(--type-12);
   text-align: right;
 }
 @keyframes route-bot-in {

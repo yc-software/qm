@@ -10,6 +10,7 @@ import { markdown } from "./message-markdown";
 import { sharedImagePolicy } from "./shared-image-policy";
 import { installMarkdownSanitizer } from "./markdown-sanitize";
 import { brandName, brandMark, attachmentGallery, chipBadge, copyText } from "./ui";
+import { applyStoredTheme } from "./theme";
 import { icon } from "./icons";
 
 interface SharedTranscript {
@@ -27,6 +28,7 @@ function sharedInlineImage(mimeType: string): boolean {
 }
 
 installMarkdownSanitizer({ shared: true });
+applyStoredTheme();
 const transcript: SharedTranscript | null = JSON.parse(document.getElementById("shared-transcript")!.textContent!);
 const base = (import.meta as unknown as { env: { BASE_URL: string } }).env.BASE_URL;
 const imagePolicy = document.createElement("meta");
