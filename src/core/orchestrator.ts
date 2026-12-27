@@ -995,6 +995,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const editingApp = modeName === "mode-conversation" ? appEditSlug(conversation.threadRef, actor.id) : null;
       const appEdit = appEditTurnPolicy(editingApp !== null);
       const mcpSource = external ? surfaceOrigin.connectorSource : undefined;
+      const connectorAccess = !external || mcpSource !== undefined;
+      const connectorTurn = connectorAccess && !appEdit;
       const scopedGuestActions =
         external &&
         surfaceOrigin.guests === true &&
@@ -1003,8 +1005,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         actAsActor &&
         !strictReadOnly &&
         tenantSettings().allowScopedGuestActions === true;
-      const connectorAccess = !external || mcpSource !== undefined;
-      const connectorTurn = connectorAccess && !appEdit;
       const listConnectorTools = () =>
         connectorTurn
           ? deps.mcp.toolDefsFor(actor.id, audienceScopeId, { actAsActor, botActor: input.botActor, source: mcpSource })
