@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import { swallow } from "../util/errors.ts";
 import { isDeepStrictEqual } from "node:util";
 import type { ChangesAt, MergeTarget, ReviewedTarget } from "./merge-gate.ts";
 import { liveBrokerRun, brokerChatRun, originalChatReply } from "./broker-chat-run.ts";
@@ -64,21 +63,38 @@ async function judgeMergeConsent(
       prompt,
     );
     if (!judged) return { reason: "no model is available to read the reply" };
+    let decision: Record<string, unknown> = {};
+    const unreadable = "QM could not read a merge decision from the response";
+    const invalid = (rule: string, reason = rule) => {
+      const { basis, requests } = decision;
+      const model = /^[\w./:-]{1,100}$/.test(judged.model) ? judged.model : "unknown";
+      const known = basis === "request" || basis === "answer" || basis === "revision" || basis === "mixed";
+      console.warn("auto-pilot: invalid merge decision", {
+        model,
+        rule,
+        basis: known ? basis : "unknown",
+        count: Array.isArray(requests) ? requests.length : 0,
+      });
+      return { reason };
+    };
     try {
-      const { consent, requests, basis } = endingJson(judged.answer, "consent");
-      if (consent !== true && consent !== false && consent !== "ask") throw new Error("invalid consent decision");
+      decision = endingJson(judged.answer, "consent");
+      const { consent, requests, basis, disclosureApproved } = decision;
+      if (consent !== true && consent !== false && consent !== "ask")
+        return invalid("invalid consent decision", unreadable);
       if (!pending && consent === true) {
         const targets = requestedPulls(requests);
-        if (!targets?.size) return { reason: "missing or invalid requested PR set" };
+        if (!targets?.size) return invalid("missing or invalid requested PR set");
         const includesProposal = question && targets.has(pullRef(question).toLowerCase());
         if (basis === "request") {
-          if (includesProposal) return { reason: "the proposal needs an unambiguous answer" };
+          if (includesProposal) return invalid("the proposal needs an unambiguous answer");
         } else if (basis === "mixed") {
-          if (!includesProposal || question.disclosure || targets.size < 2) return { reason: "invalid joint approval" };
+          if (!includesProposal || targets.size < 2 || (question.disclosure && disclosureApproved !== true))
+            return invalid("invalid joint approval");
         } else if (basis === "answer" || basis === "revision") {
           if (!includesProposal || targets.size !== 1)
-            return { reason: "the visible question did not uniquely identify one PR" };
-        } else return { reason: "invalid approval basis" };
+            return invalid("the visible question did not uniquely identify one PR");
+        } else return invalid("invalid approval basis");
       }
       if (consent === false || (pending && consent !== true))
         return {
@@ -89,9 +105,8 @@ async function judgeMergeConsent(
         };
       if (consent === "ask") return { consent, reason: "the requested merge or its scope needs clarification" };
       return { consent, requests, basis };
-    } catch (err) {
-      swallow(`auto-pilot: malformed merge decision from ${judged.model}`, err);
-      return { reason: "QM could not read a merge decision from the response" };
+    } catch {
+      return invalid("malformed decision", unreadable);
     }
   };
   const { consent, reason, requests, basis } = pending ? await resolve() : await context.scope(resolve);

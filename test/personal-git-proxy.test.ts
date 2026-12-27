@@ -875,7 +875,12 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
       if (failures.length) return failures.shift();
       if (request.text === "merge both")
         return {
-          answer: JSON.stringify({ consent: true, basis: "mixed", requests: ["acme/repo#1", "acme/repo#2"] }),
+          answer: JSON.stringify({
+            consent: true,
+            basis: "mixed",
+            disclosureApproved: prompt.includes("Merge it? This would charge customer"),
+            requests: ["acme/repo#1", "acme/repo#2"],
+          }),
           model: "m",
         };
       if (request.text === "2 can merge")
@@ -1101,6 +1106,14 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.equal((await run(updated)).status, 403);
   assert.equal((await run({ ...updated, url: second.url })).status, 200);
   assert.equal(writes.pop()?.url, second.url);
+  turn++;
+  listQuestion = ` This would charge customer; proceed with that charge?${listQuestion}`;
+  request.text = "merge both";
+  for (const candidate of [updated, { ...updated, url: second.url }]) {
+    assert.equal((await run(candidate)).status, 200);
+    assert.equal(writes.pop()?.url, candidate.url);
+  }
+  turn++;
   listQuestion = "";
   questionRun = "question";
   request.text = "yes, only that revision";
