@@ -454,7 +454,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         threadRef: ctx.chat.state.threadRef!,
         scopeId: ctx.chat.state.scopeId,
         sessionId: () => ctx.chat.state.sessionId,
-        selection: () => (followsDefault() ? undefined : submission()),
+        modelAccount: pickedAccount,
         onChange,
       }),
   });

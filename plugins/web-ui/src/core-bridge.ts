@@ -1312,9 +1312,8 @@ export function submitTurn<T>(
   text: string,
   options: TurnOptions,
   idempotencyKey: string,
-  model?: string,
 ): Promise<T> {
-  return postTurn<T>(turnRequestBody(threadRef, text, model, () => options, { idempotencyKey }));
+  return postTurn<T>(turnRequestBody(threadRef, text, undefined, () => options, { idempotencyKey }));
 }
 
 export async function fireTurn(threadRef: string, text: string, selection: ComposerSubmission): Promise<void> {
