@@ -108,6 +108,13 @@ function bodyPrincipal(ctx: ApiCtx): string | null {
   return null;
 }
 
+function queryActor(ctx: ApiCtx, name: "viewer" | "principalId"): string | null {
+  const value = ctx.url.searchParams.get(name);
+  if (value) return value;
+  sendJson(ctx.res, 400, { error: "bad_request", message: `${name} required` });
+  return null;
+}
+
 async function sendFound(ctx: ApiCtx, out: Promise<object | null>): Promise<void> {
   const found = await out;
   return found ? sendJson(ctx.res, 200, found) : sendJson(ctx.res, 404, { error: "not_found" });
@@ -129,11 +136,9 @@ async function detachSession(ctx: ApiCtx): Promise<void> {
 }
 
 async function clearMainChat(ctx: ApiCtx): Promise<void> {
-  const { res, app, body } = ctx;
-  const principalId = (body as { principalId?: unknown }).principalId;
-  if (typeof principalId !== "string" || !principalId) {
-    return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-  }
+  const { res, app } = ctx;
+  const principalId = bodyPrincipal(ctx);
+  if (!principalId) return;
   const out = await app.clearMainChat(tenantOf(ctx), ctx.params.id!, principalId);
   if (!out) return sendJson(res, 404, { error: "not_found" });
   if (!out.cleared)
@@ -144,38 +149,26 @@ async function clearMainChat(ctx: ApiCtx): Promise<void> {
   return sendJson(res, 200, out);
 }
 
+function sendGoalOutcome(ctx: ApiCtx, out: object | null, busy: string, idle: string): void {
+  if (!out) return sendJson(ctx.res, 404, { error: "not_found" });
+  if (!("reason" in out)) return sendJson(ctx.res, 200, out);
+  return sendJson(ctx.res, 409, { error: out.reason, message: out.reason === "busy" ? busy : idle });
+}
+
 async function cancelSessionGoal(ctx: ApiCtx): Promise<void> {
-  const { res, app } = ctx;
   const principalId = bodyPrincipal(ctx);
   if (!principalId) return;
-  const out = await app.cancelSessionGoal(ctx.params.id!, principalId);
-  if (!out) return sendJson(res, 404, { error: "not_found" });
-  if (!out.cancelled)
-    return sendJson(res, 409, {
-      error: out.reason,
-      message:
-        out.reason === "busy"
-          ? "The conversation is still finishing a reply. Try again in a moment."
-          : "This conversation has no active or paused goal to cancel.",
-    });
-  return sendJson(res, 200, out);
+  const out = await ctx.app.cancelSessionGoal(ctx.params.id!, principalId);
+  const busy = "The conversation is still finishing a reply. Try again in a moment.";
+  return sendGoalOutcome(ctx, out, busy, "This conversation has no active or paused goal to cancel.");
 }
 
 async function resumeSessionGoal(ctx: ApiCtx): Promise<void> {
-  const { res, app } = ctx;
   const principalId = bodyPrincipal(ctx);
   if (!principalId) return;
-  const out = await app.resumeSessionGoal(ctx.params.id!, principalId);
-  if (!out) return sendJson(res, 404, { error: "not_found" });
-  if (!out.resumed)
-    return sendJson(res, 409, {
-      error: out.reason,
-      message:
-        out.reason === "busy"
-          ? "The conversation is still working on a reply. Try again when it finishes."
-          : "This conversation has no active or paused goal to resume.",
-    });
-  return sendJson(res, 200, out);
+  const out = await ctx.app.resumeSessionGoal(ctx.params.id!, principalId);
+  const busy = "The conversation is still working on a reply. Try again when it finishes.";
+  return sendGoalOutcome(ctx, out, busy, "This conversation has no active or paused goal to resume.");
 }
 
 async function spawnWebSession(ctx: ApiCtx): Promise<void> {
@@ -325,8 +318,8 @@ async function webSession(
 async function getSession(ctx: ApiCtx): Promise<void> {
   const { res, app, url } = ctx;
   const id = ctx.params.id!;
-  const viewer = url.searchParams.get("viewer");
-  if (!viewer) return sendJson(res, 400, { error: "bad_request", message: "viewer required" });
+  const viewer = queryActor(ctx, "viewer");
+  if (!viewer) return;
   const window = transcriptWindow(url);
   if (!window) {
     return sendJson(res, 400, {
@@ -380,10 +373,10 @@ async function getAgentConversation(ctx: ApiCtx): Promise<void> {
 }
 
 async function getSessionItem(ctx: ApiCtx): Promise<void> {
-  const { res, app, url } = ctx;
+  const { res, app } = ctx;
   const id = ctx.params.id!;
-  const viewer = url.searchParams.get("viewer");
-  if (!viewer) return sendJson(res, 400, { error: "bad_request", message: "viewer required" });
+  const viewer = queryActor(ctx, "viewer");
+  if (!viewer) return;
   const seq = Number(ctx.params.seq);
   if (!Number.isInteger(seq) || seq < 0) {
     return sendJson(res, 400, { error: "bad_request", message: "seq must be a non-negative integer" });
@@ -394,10 +387,10 @@ async function getSessionItem(ctx: ApiCtx): Promise<void> {
 }
 
 async function listSessionApprovals(ctx: ApiCtx): Promise<void> {
-  const { res, app, url } = ctx;
+  const { res, app } = ctx;
   const id = ctx.params.id!;
-  const viewer = url.searchParams.get("viewer");
-  if (!viewer) return sendJson(res, 400, { error: "bad_request", message: "viewer required" });
+  const viewer = queryActor(ctx, "viewer");
+  if (!viewer) return;
   const cards = await cardsShownInSession(ctx, id, viewer);
   const carded = new Set(cards.map((card) => card.requestId));
   const raised = await app.listSessionApprovals(tenantOf(ctx), id, viewer);
@@ -405,10 +398,10 @@ async function listSessionApprovals(ctx: ApiCtx): Promise<void> {
 }
 
 async function getSessionBackground(ctx: ApiCtx): Promise<void> {
-  const { res, app, url } = ctx;
+  const { res, app } = ctx;
   const id = ctx.params.id!;
-  const viewer = url.searchParams.get("viewer");
-  if (!viewer) return sendJson(res, 400, { error: "bad_request", message: "viewer required" });
+  const viewer = queryActor(ctx, "viewer");
+  if (!viewer) return;
   const view = await app.sessionBackground(id, viewer);
   if (!view) return sendJson(res, 404, { error: "not_found" });
   return sendJson(res, 200, view);
@@ -418,8 +411,8 @@ async function getSessionBackgroundOutput(ctx: ApiCtx): Promise<void> {
   const { res, app, url } = ctx;
   const id = ctx.params.id!;
   const processId = ctx.params.pid!;
-  const viewer = url.searchParams.get("viewer");
-  if (!viewer) return sendJson(res, 400, { error: "bad_request", message: "viewer required" });
+  const viewer = queryActor(ctx, "viewer");
+  if (!viewer) return;
   const sinceCursor = Math.max(0, Number(url.searchParams.get("sinceCursor") ?? "0") || 0);
   const read = await app.readSessionBackgroundOutput(id, processId, viewer, sinceCursor);
   if (!read) return sendJson(res, 404, { error: "not_found" });
@@ -511,7 +504,10 @@ async function putScopePin(ctx: ApiCtx): Promise<void> {
   const viewer = scopePinViewer(ctx, principalId);
   const scope = (typeof b.scopeId === "string" ? b.scopeId.trim() : "") || ctx.capability?.scopeId || "";
   if (!viewer || !scope) return sendJson(ctx.res, 400, { error: "bad_request", message: "scopeId required" });
-  const result = await ctx.app.pinScopeSession(tenantOf(ctx), scope as ScopeId, ctx.params.id!, viewer);
+  return sendPinResult(ctx, await ctx.app.pinScopeSession(tenantOf(ctx), scope as ScopeId, ctx.params.id!, viewer));
+}
+
+function sendPinResult(ctx: ApiCtx, result: Awaited<ReturnType<ApiCtx["app"]["pinScopeSession"]>>): void {
   if (result.status === "ok") return sendJson(ctx.res, 200, result);
   if (result.status === "invalid") return sendJson(ctx.res, 400, { error: "bad_request", message: result.message });
   if (result.status === "forbidden") return sendJson(ctx.res, 403, { error: "forbidden" });
@@ -531,11 +527,7 @@ async function deleteScopePin(ctx: ApiCtx): Promise<void> {
     ctx.capability?.scopeId ||
     "";
   if (!viewer || !scope) return sendJson(ctx.res, 400, { error: "bad_request", message: "scope required" });
-  const result = await ctx.app.unpinScopeSession(tenantOf(ctx), scope as ScopeId, ctx.params.id!, viewer);
-  if (result.status === "ok") return sendJson(ctx.res, 200, result);
-  if (result.status === "invalid") return sendJson(ctx.res, 400, { error: "bad_request", message: result.message });
-  if (result.status === "forbidden") return sendJson(ctx.res, 403, { error: "forbidden" });
-  return sendJson(ctx.res, 404, { error: "not_found" });
+  return sendPinResult(ctx, await ctx.app.unpinScopeSession(tenantOf(ctx), scope as ScopeId, ctx.params.id!, viewer));
 }
 
 async function patchSession(ctx: ApiCtx): Promise<void> {
@@ -624,8 +616,8 @@ const DEFAULT_SESSION_PAGE = 50;
 
 async function listSessions(ctx: ApiCtx): Promise<void> {
   const { res, app, url } = ctx;
-  const principalId = url.searchParams.get("principalId");
-  if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
+  const principalId = queryActor(ctx, "principalId");
+  if (!principalId) return;
   if (url.searchParams.get("bot") === BOT_OVERVIEW) return listBotOverview(ctx, principalId);
   const n = Number(url.searchParams.get("limit") ?? DEFAULT_SESSION_PAGE);
   const before = parseSessionCursor(url.searchParams.get("before"));
@@ -698,9 +690,9 @@ async function expandSideChat(ctx: ApiCtx): Promise<void> {
 }
 
 async function listSessionChildren(ctx: ApiCtx): Promise<void> {
-  const { res, app, url, params } = ctx;
-  const principalId = url.searchParams.get("principalId");
-  if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
+  const { res, app, params } = ctx;
+  const principalId = queryActor(ctx, "principalId");
+  if (!principalId) return;
   const children = await app.sessionChildren(principalId, params.id!);
   if (!children) return sendJson(res, 404, { error: "not_found" });
   return sendJson(res, 200, { sessions: children });
@@ -748,8 +740,8 @@ async function searchOwnFacts(ctx: ApiCtx, principalId: string, query: string) {
 
 async function searchSessions(ctx: ApiCtx): Promise<void> {
   const { res, app, url } = ctx;
-  const principalId = url.searchParams.get("principalId");
-  if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
+  const principalId = queryActor(ctx, "principalId");
+  if (!principalId) return;
   const query = url.searchParams.get("q") ?? "";
   const limit = Math.max(0, Number(url.searchParams.get("limit"))) || undefined;
   const titlesOnly = url.searchParams.get("titles") === "1";
@@ -780,9 +772,9 @@ async function listContexts(ctx: ApiCtx): Promise<void> {
 
 async function listScopeResources(ctx: ApiCtx): Promise<void> {
   const { res, app, url } = ctx;
-  const principalId = url.searchParams.get("principalId");
+  const principalId = queryActor(ctx, "principalId");
+  if (!principalId) return;
   const scope = url.searchParams.get("scope");
-  if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
   if (!scope) return sendJson(res, 400, { error: "bad_request", message: "scope required" });
   const out = await app.listScopeResources(tenantOf(ctx), principalId, scope as ScopeId);
   if (!out) return sendJson(res, 404, { error: "not_found", message: "not a context you can see" });
@@ -1176,23 +1168,21 @@ async function listSkills(ctx: ApiCtx): Promise<void> {
   );
   const archived = archivedAll.filter((skill) => manageable.has(skill.id)).map((skill) => ({ skill, shadowed: [] }));
   const rows = [...visible, ...archived];
-  const skills = await Promise.all(
-    rows.map(async (r) => ({
-      id: r.skill.id,
-      name: r.skill.manifest.name,
-      description: r.skill.manifest.description,
-      scope: parseScopeId(r.skill.scopeId).kind ?? r.skill.scopeId,
-      scopeId: r.skill.scopeId,
-      shadowed: r.shadowed.length > 0,
-      status: r.skill.status,
-      version: r.skill.version,
-      source: r.skill.pack ? "pack" : "native",
-      pack: r.skill.pack,
-      assetCount: r.skill.manifest.files?.length ?? 0,
-      requiredCapabilities: r.skill.manifest.requiredCapabilities,
-      editable: manageable.has(r.skill.id),
-    })),
-  );
+  const skills = rows.map((r) => ({
+    id: r.skill.id,
+    name: r.skill.manifest.name,
+    description: r.skill.manifest.description,
+    scope: parseScopeId(r.skill.scopeId).kind ?? r.skill.scopeId,
+    scopeId: r.skill.scopeId,
+    shadowed: r.shadowed.length > 0,
+    status: r.skill.status,
+    version: r.skill.version,
+    source: r.skill.pack ? "pack" : "native",
+    pack: r.skill.pack,
+    assetCount: r.skill.manifest.files?.length ?? 0,
+    requiredCapabilities: r.skill.manifest.requiredCapabilities,
+    editable: manageable.has(r.skill.id),
+  }));
   return sendJson(res, 200, { skills });
 }
 
@@ -1322,27 +1312,14 @@ async function createSkill(ctx: ApiCtx): Promise<void> {
   const blocked = sharedSkillCreateBlock(capability);
   if (blocked) return sendJson(res, 403, { error: "forbidden", message: blocked });
 
-  let principalId: string;
-  let homeScope: ScopeId | undefined;
-  if (capability) {
-    principalId = capability.actorId;
-    homeScope = capability.scopeId;
-    if (typeof b.scopeId === "string" && b.scopeId !== homeScope) {
-      if (!(await app.managesScope(principalId, b.scopeId as ScopeId))) {
-        return sendJson(res, 403, { error: "forbidden", message: "you cannot create a skill in that context" });
-      }
-      homeScope = b.scopeId as ScopeId;
+  const principalId = capability ? capability.actorId : bodyPrincipal(ctx);
+  if (principalId === null) return;
+  let homeScope = capability?.scopeId;
+  if (typeof b.scopeId === "string" && b.scopeId !== (homeScope ?? makeScopeId("personal", principalId))) {
+    if (!(await app.managesScope(principalId, b.scopeId as ScopeId))) {
+      return sendJson(res, 403, { error: "forbidden", message: "you cannot create a skill in that context" });
     }
-  } else {
-    const bodyActor = bodyPrincipal(ctx);
-    if (!bodyActor) return;
-    principalId = bodyActor;
-    if (typeof b.scopeId === "string" && b.scopeId !== makeScopeId("personal", principalId)) {
-      if (!(await app.managesScope(principalId, b.scopeId as ScopeId))) {
-        return sendJson(res, 403, { error: "forbidden", message: "you cannot create a skill in that context" });
-      }
-      homeScope = b.scopeId as ScopeId;
-    }
+    homeScope = b.scopeId as ScopeId;
   }
   if (homeScope && !authorPublishesSkill(homeScope)) {
     return sendJson(res, 403, {
