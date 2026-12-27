@@ -336,8 +336,6 @@
   border-radius: 6px;
   background: transparent;
   color: var(--muted-foreground);
-  font: inherit;
-  font-size: 11px;
   cursor: pointer;
   opacity: 0;
   pointer-events: none;
