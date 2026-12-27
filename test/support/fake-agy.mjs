@@ -10,14 +10,22 @@ const [command] = process.argv.slice(2);
 
 if (command === "--version") console.log("9.9.9");
 else if (command === "login") process.exit(has("signed-in") ? 0 : 1);
-else if (command === "usage") console.log(JSON.stringify({ plan: "Google AI Ultra", quotas: [{ resetsIn: "5h" }] }));
-else if (command === "models") console.log("Gemini Carbon\nGemini Neon");
+else if (command === "usage") {
+  const buckets = (bucket) => (has("no-quota") ? [] : [bucket]);
+  const groups = [
+    { name: "Gemini Models", buckets: buckets({ window: "5h", reset_time: "2027-01-01T05:00:00Z" }) },
+    { name: "Claude and GPT models", buckets: buckets({ window: "weekly", remaining_fraction: 1 }) },
+  ];
+  console.log(JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups } } }));
+} else if (command === "models") console.log("Gemini Carbon\nGemini Neon");
 else if (command === "acp") serve();
 else process.exit(2);
 
 function serve() {
   writeFileSync(join(state, "env.json"), JSON.stringify(Object.keys(process.env)));
-  const current = { model: "gemini-neon", thought_level: "low", mode: "default" };
+  const current = { model: "gemini-neon", thought_level: "low", mode: "auto" };
+  const tier = has("team-plan") ? "Gemini Team" : "Google AI Ultra";
+  const _meta = { antigravity: { tier: { name: tier, id: "g1-ultra-tier" } } };
   const values = {
     model: [
       ["gemini-neon", "Gemini Neon"],
@@ -30,6 +38,7 @@ function serve() {
     mode: [
       ["default", "Default"],
       ["accept-edits", "Accept edits"],
+      ["auto", "Auto"],
       ["plan", "Plan"],
     ],
   };
@@ -54,13 +63,13 @@ function serve() {
     }))
     .onRequest(acp.methods.agent.session.new, () => {
       authed();
-      return { sessionId: "ag-1", configOptions: configOptions(), _meta: { antigravity: { tier: "ultra" } } };
+      return { sessionId: "ag-1", configOptions: configOptions(), _meta };
     })
     .onRequest(acp.methods.agent.session.resume, ({ params }) => {
       authed();
       if (params.sessionId !== "ag-1") throw new acp.RequestError(-32002, `Session not found: ${params.sessionId}`);
       appendFileSync(join(state, "resumed.log"), `${params.sessionId}\n`);
-      return { configOptions: configOptions() };
+      return { configOptions: configOptions(), _meta };
     })
     .onRequest(acp.methods.agent.session.setConfigOption, ({ params }) => {
       current[params.configId] = params.value;

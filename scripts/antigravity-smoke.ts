@@ -21,14 +21,14 @@ const report = JSON.parse(doctor.stdout) as {
   ready: boolean;
   next: string[];
   version?: string;
-  usage?: unknown;
+  quota?: unknown;
   models?: string[];
 };
 if (!report.ready) {
   console.error(`Antigravity isn't ready here:\n- ${report.next.join("\n- ")}\nFix these, then rerun.`);
   process.exit(1);
 }
-console.log(`agy ${report.version}; quota before: ${JSON.stringify(report.usage)}`);
+console.log(`agy ${report.version}; quota before: ${JSON.stringify(report.quota)}`);
 
 const repo = mkdtempSync(join(tmpdir(), "antigravity-smoke-"));
 execFileSync("git", ["init", "-q"], { cwd: repo });
@@ -124,6 +124,7 @@ try {
   const resumed = await until("resume", () => after(working.seq, (e) => e.kind === "started"));
   assert.equal(resumed.sessionId, started.sessionId);
   assert.equal(resumed.resumed, true);
+  assert.equal(resumed.model, chosen.model, "the resumed session lost the chosen model");
 
   send({
     type: "send",
@@ -133,12 +134,12 @@ try {
   console.log(
     `turn: ${JSON.stringify({ stopReason: finished.stopReason, model: finished.model, usage: finished.usage })}`,
   );
+  console.log(`quota after: ${JSON.stringify(finished.quota)}`);
   assert.ok(existsSync(join(repo, "add.mjs")) && existsSync(join(repo, "add.test.mjs")), "files missing");
   execFileSync("node", ["--test"], { cwd: repo, stdio: "inherit" });
 
   send({ type: "stop" });
   await until("exit", () => events().find((e) => e.kind === "exited"));
-  console.log(`quota after: ${agyVerb("usage").stdout.trim()}`);
   console.log(
     `PASS: Antigravity ${String(finished.model)} did the task in ${repo} on the Google AI subscription; overages were off and agy carried no company or API-key credentials.`,
   );

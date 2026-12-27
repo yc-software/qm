@@ -8,6 +8,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
 
 const BILLING = "Google AI subscription";
+const PLANS = ["Google AI Pro", "Google AI Ultra"];
+const NOT_A_PLAN =
+  "Antigravity runs only on a personal Google AI Pro or Ultra plan, and this account can't be confirmed as one";
+const UNATTENDED_MODE = "auto";
 const SETTINGS = join(homedir(), ".gemini", "antigravity-cli", "settings.json");
 const AGY_CONFIG = join(homedir(), ".gemini", "config", "config.json");
 const SIGN_IN =
@@ -115,14 +119,29 @@ async function signIn(agy) {
   return result.ok ? { ok: true } : { ok: false, message: `${SIGN_IN} (${result.detail})` };
 }
 
-async function accountUsage(agy) {
+async function subscriptionQuota(agy) {
   const result = await agyRun(agy, ["usage", "--json"]);
   if (!result.ok) return { ok: false, error: result.detail };
+  let groups;
   try {
-    return { ok: true, usage: JSON.parse(result.stdout) };
+    const usage = JSON.parse(result.stdout);
+    if (usage.status === "SUCCESS") groups = usage.command?.data?.groups;
   } catch {
-    return { ok: true, usage: result.stdout.trim() };
+    groups = undefined;
   }
+  const quota = (Array.isArray(groups) ? groups : []).flatMap((g) =>
+    (g.buckets ?? [])
+      .filter((b) => b.window)
+      .map((b) => ({
+        group: g.name,
+        window: b.window,
+        remaining: b.remaining_fraction ?? 0,
+        ...(b.reset_time && { resetsAt: b.reset_time }),
+      })),
+  );
+  return quota.length
+    ? { ok: true, quota }
+    : { ok: false, error: "agy usage --json lists no subscription quota for this account" };
 }
 
 function previousSessions() {
@@ -157,12 +176,12 @@ async function doctor(flags) {
     BILLING_PREFIXES.some((prefix) => name.startsWith(prefix)),
   );
   if (report.signedIn) {
-    const usage = await accountUsage(agy);
-    report.usage = usage.ok ? usage.usage : { error: usage.error };
-    if (!usage.ok) next.push("agy usage failed, so the account can't be confirmed as a subscription sign-in.");
+    const quota = await subscriptionQuota(agy);
+    report.quota = quota.ok ? quota.quota : { error: quota.error };
+    if (!quota.ok) next.push(`${NOT_A_PLAN}: ${quota.error}.`);
     const models = await agyRun(agy, ["models"]);
     report.models = models.ok ? models.stdout.trim().split("\n").filter(Boolean) : { error: models.detail };
-    report.ready = usage.ok && !report.subscriptionOnly.length;
+    report.ready = quota.ok && !report.subscriptionOnly.length;
   } else {
     if (agy) next.push(signedIn.message);
     report.ready = false;
@@ -272,6 +291,7 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
   let options = {};
   let modes;
   let usage;
+  let agyBin;
   let message = "";
   let busy = 0;
   let loading = false;
@@ -448,22 +468,26 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
     if (!known)
       return `Antigravity offers no ${option} option in this session; it offers ${Object.keys(options).join(", ") || "none"}.`;
     const match = known.values.find((v) => v.value === wanted || v.name.toLowerCase() === wanted.toLowerCase());
+    if (option === "mode" && match?.value === UNATTENDED_MODE)
+      return `Antigravity's ${match.name} mode runs commands without asking, and QM keeps every command behind an approval; use default, accept-edits or plan.`;
     if (!match)
       return `${value} isn't an available ${option} for this account; available: ${known.values.map((v) => (v.name === v.value ? v.value : `${v.name} (${v.value})`)).join(", ")}.`;
     if (match.value === known.current) return undefined;
     if (!options[option]) {
       await agent.request(acp.methods.agent.session.setMode, { sessionId, modeId: match.value });
       modes = { ...modes, currentModeId: match.value };
-      return undefined;
+    } else {
+      const result = await agent.request(acp.methods.agent.session.setConfigOption, {
+        sessionId,
+        configId: option,
+        value: match.value,
+      });
+      options = result?.configOptions
+        ? selectOptions(result.configOptions)
+        : { ...options, [option]: { ...known, current: match.value } };
     }
-    const result = await agent.request(acp.methods.agent.session.setConfigOption, {
-      sessionId,
-      configId: option,
-      value: match.value,
-    });
-    options = result?.configOptions
-      ? selectOptions(result.configOptions)
-      : { ...options, [option]: { ...known, current: match.value } };
+    state.chosen = { ...state.chosen, [option]: match.value };
+    saveState();
     return undefined;
   }
 
@@ -471,7 +495,7 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
     acp = await import("@agentclientprotocol/sdk/unstable");
     closing = false;
     ready = new Promise((r) => (markReady = r));
-    const agy = agyPath(config.agy);
+    const agy = (agyBin = agyPath(config.agy));
     if (!agy)
       return end("agy_missing", {
         message: `Antigravity CLI (agy) isn't installed${config.agy ? ` at ${config.agy}` : ""} on this computer; run install.sh antigravity.`,
@@ -479,10 +503,10 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
     if (!(await guardBilling())) return;
     const signedIn = await signIn(agy);
     if (!signedIn.ok) return end("auth_required", { message: signedIn.message });
-    const account = await accountUsage(agy);
+    const account = await subscriptionQuota(agy);
     if (!account.ok)
       return end("subscription_unverified", {
-        message: `\`agy usage\` failed (${account.error}). Antigravity reports quota only for subscription sign-ins, so the bridge won't start without it.`,
+        message: `${NOT_A_PLAN}: ${account.error}.`,
       });
     child = spawn(agy, ["acp"], { cwd: config.cwd, env: agyEnv(), stdio: ["pipe", "pipe", "inherit"] });
     child.on("exit", (code, signal) => {
@@ -537,11 +561,17 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
     sessionId = opened.sessionId;
     state.nativeSessionId = sessionId;
     saveState();
+    const plan = opened._meta?.antigravity?.tier?.name;
+    if (!PLANS.includes(plan))
+      return halt("subscription_unverified", `${NOT_A_PLAN}: its plan is ${plan ?? "unreported"}.`);
     options = selectOptions(opened.configOptions);
     modes = opened.modes ?? undefined;
+    const unattended = (options.mode?.current ?? modes?.currentModeId) === UNATTENDED_MODE;
+    const chosen = { model: config.model, thought_level: config.thoughtLevel, ...state.chosen };
     for (const [option, value] of [
-      ["model", config.model],
-      ["thought_level", config.thoughtLevel],
+      ["model", chosen.model],
+      ["thought_level", chosen.thought_level],
+      ["mode", chosen.mode ?? (unattended && "default")],
     ]) {
       const problem = value && (await configure(option, value));
       if (problem) return halt("option_unavailable", problem);
@@ -554,7 +584,8 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
       cwd: config.cwd,
       agent: init.agentInfo,
       ...summary(),
-      account: account.usage,
+      plan,
+      quota: account.quota,
       ...(opened._meta && { meta: opened._meta }),
     });
     markReady();
@@ -566,6 +597,7 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
     if (busy && !steer) return void queue.push(text);
     busy++;
     let result;
+    let quota;
     try {
       if (!(await guardBilling())) return;
       result = await agent.request(acp.methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text }] });
@@ -574,6 +606,10 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
       flush();
       emit("error", failure(error));
     } finally {
+      if (busy === 1 && !closing && !connection.signal.aborted) {
+        const after = await subscriptionQuota(agyBin);
+        if (after.ok) quota = after.quota;
+      }
       busy--;
     }
     if (busy || closing) return;
@@ -583,6 +619,7 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
       model: modelName(),
       billing: BILLING,
       ...(usage && { usage }),
+      ...(quota && { quota }),
       ...(result?._meta && { meta: result._meta }),
     });
     usage = undefined;

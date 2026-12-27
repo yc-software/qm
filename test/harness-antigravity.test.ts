@@ -97,6 +97,8 @@ test("Antigravity runs a turn on the person's subscription, with no company or A
   await r.until(() => r.find("turn_done", second.seq));
   r.send({ type: "set_option", option: "model", value: "gemini-neon" });
   await r.until(() => r.find("options"));
+  r.send({ type: "set_option", option: "mode", value: "auto" });
+  const noAuto = (await r.until(() => r.find("error"))) as Event;
   r.send({ type: "stop" });
   await r.until(() => r.find("exited") && !existsSync(join(r.dir, "supervisor.pid")));
   r.server.close();
@@ -104,15 +106,22 @@ test("Antigravity runs a turn on the person's subscription, with no company or A
   const started = r.find("started")!;
   assert.equal(started.model, "Gemini Carbon");
   assert.equal(started.billing, "Google AI subscription");
-  assert.deepEqual(started.account, { plan: "Google AI Ultra", quotas: [{ resetsIn: "5h" }] });
-  assert.deepEqual(started.meta, { antigravity: { tier: "ultra" } });
+  const quota = [
+    { group: "Gemini Models", window: "5h", remaining: 0, resetsAt: "2027-01-01T05:00:00Z" },
+    { group: "Claude and GPT models", window: "weekly", remaining: 1 },
+  ];
+  assert.deepEqual(started.quota, quota);
+  assert.deepEqual(done.quota, quota);
+  assert.equal(started.plan, "Google AI Ultra");
+  assert.equal(started.mode, "default");
+  assert.match(String(noAuto.message), /approval/);
   const turn = "input progress progress permission_request answered tool_done turn_done";
   assert.equal(
     r
       .events()
       .map((e) => e.kind)
       .join(" "),
-    `started ${turn} input question answered progress turn_done ${turn} options exited`,
+    `started ${turn} input question answered progress turn_done ${turn} options error exited`,
   );
   assert.deepEqual(r.find("tool_done")!.diffs, [{ path: "hello.txt", lines: 2, created: true }]);
   assert.equal(r.find("tool_done", second.seq)!.status, "failed");
@@ -131,6 +140,8 @@ test("Antigravity runs a turn on the person's subscription, with no company or A
 test("a crash mid-turn resumes the same session without re-running the prompt, and quota and overage changes stop work", async () => {
   const r = await rig();
   r.start();
+  r.send({ type: "set_option", option: "model", value: "Gemini Carbon" });
+  await r.until(() => r.find("options"));
   r.send({ type: "send", text: "crash" });
   await r.until(() => r.events().filter((e) => e.kind === "started").length === 2);
   r.send({ type: "send", text: "quota" });
@@ -149,6 +160,7 @@ test("a crash mid-turn resumes the same session without re-running the prompt, a
 
   const [first, second] = r.events().filter((e) => e.kind === "started");
   assert.equal(second!.sessionId, first!.sessionId);
+  assert.equal(second!.model, "Gemini Carbon");
   assert.equal(second!.resumed, true);
   const restart = r.events().find((e) => e.undelivered)!;
   assert.deepEqual(restart.undelivered, ["crash"]);
@@ -186,6 +198,8 @@ test("Antigravity fails closed before anything can bill outside the subscription
     ["API-key provider", () => {}, "subscription_only", { useG1Credits: false, modelProvider: "gemini" }],
     ["signed out", (r) => void execFileSync("rm", [join(r.agyState, "signed-in")]), "auth_required"],
     ["newer protocol", (r) => void writeFileSync(join(r.agyState, "protocol-2"), ""), "protocol_unsupported"],
+    ["Team plan", (r) => void writeFileSync(join(r.agyState, "team-plan"), ""), "subscription_unverified"],
+    ["no subscription quota", (r) => void writeFileSync(join(r.agyState, "no-quota"), ""), "subscription_unverified"],
     ["unknown session", () => ["--resume", "ag-404"], "session_not_found"],
     ["model not on the plan", () => ["--model", "Gemini Ultra 9"], "option_unavailable"],
   ];
