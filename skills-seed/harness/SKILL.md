@@ -32,14 +32,14 @@ Two harnesses:
 
 ## Antigravity setup
 
-Run `node ~/.qm-harness/bin/antigravity.mjs doctor` on the computer before the first session. It reports whether `agy` is installed and its version, sign-in state, what blocks subscription-only billing, quota left and reset times for each model group, the models the account offers, and earlier Antigravity sessions on that computer with their session ids. It exits 0 when ready.
+Run `node ~/.qm-harness/bin/antigravity.mjs doctor` on the computer before the first session. It reports whether `agy` is installed and its version, sign-in state, what blocks subscription-only billing, quota left and reset times for each model group and the models the account offers. It exits 0 when ready.
 
 - Not signed in: run `agy login --no-browser` as a background job (interactive-login skill), give the person the URL, and send their code to it. If they have a shell on the computer, they can run it themselves instead, so the code never passes through chat. `agy` keeps the sign-in in the OS keyring, or in a file under `~/.gemini` on a headless computer, so it lives on that computer for that person; sign out with `agy logout`. Start the bridge from a command with no credentials selected.
 - Overages not explicitly off: ask the person, then `node ~/.qm-harness/bin/antigravity.mjs subscription-only`, which sets only `useG1Credits` to false. Never turn overages on, add an API key or switch billing for them, and never accept an Antigravity prompt to use AI credits; the bridge checks the setting before every message and after every answer, and stops the session if it flips.
 - Usage: `node ~/.qm-harness/bin/antigravity.mjs usage` prints `agy usage --json`. A quota error during a turn arrives as an `error` event with Google's message and `resetsAt` when given; tell the person when it resets rather than retrying.
 - Plan and quota: `started` carries `plan` and `quota` (`remaining` is a fraction of each weekly or 5-hour window); `antigravity.mjs usage` reads it again.
-- Model, thinking level and mode: `started` and `options` events list what the account offers; change them with `set_option`. Antigravity's `auto` mode is refused, and reset to `default` at start, because it runs commands without asking.
-- Resume an earlier Antigravity session: create a new harness session and `init` it with `--resume <session id>` from `doctor` or an earlier `started` event.
+- Model, thinking level and mode: `started` and `options` events list what the account offers; change them with `set_option`. Antigravity runs only in `default`, `accept-edits` or `plan`; any other mode, such as `auto`, which runs commands without asking, is refused and reset to `default` at start.
+- Resume an earlier Antigravity session: create a new harness session and `init` it with `--resume <session id>` from an earlier `started` event.
 
 ## Commands
 
@@ -73,4 +73,4 @@ An engineer with a shell on the computer can join the live session: `node ~/.qm-
 - The bridge keeps retrying core with backoff and replays every unacknowledged event when core comes back, so a core restart needs nothing from you.
 - If the bridge or the agent crashes, `start` restarts it: it resumes the session by its ID and replays its log. A crash mid-turn wakes you with an error; the turn and its pending requests are gone, so tell the agent to continue. If the computer restarted, run `start` again.
 - A `dropped` event lists messages the session stopped before running.
-- A session that ends with a `reason` (`start_failed`, and for Antigravity `auth_required`, `subscription_only`, `subscription_unverified`, `agy_missing`, `agy_crashed`, `protocol_unsupported`, `session_not_found`, `option_unavailable`) carries a message saying what to fix; fix it and start a new session.
+- A session that ends with a `reason` (`start_failed`, and for Antigravity `auth_required`, `subscription_only`, `subscription_unverified`, `agy_missing`, `protocol_unsupported`, `session_not_found`, `option_unavailable`) carries a message saying what to fix; fix it and start a new session.

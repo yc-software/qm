@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -11,12 +11,12 @@ const BILLING = "Google AI subscription";
 const PLANS = ["Google AI Pro", "Google AI Ultra"];
 const NOT_A_PLAN =
   "Antigravity runs only on a personal Google AI Pro or Ultra plan, and this account can't be confirmed as one";
-const UNATTENDED_MODE = "auto";
 const SETTINGS = join(homedir(), ".gemini", "antigravity-cli", "settings.json");
 const AGY_CONFIG = join(homedir(), ".gemini", "config", "config.json");
 const SIGN_IN =
   "Antigravity isn't signed in on this computer. Sign in with the person's Google account: run `agy login --no-browser` there, open the URL it prints, and paste the code back.";
 const QM_MODES = { default: "default", acceptEdits: "accept-edits", plan: "plan" };
+const unattended = (mode) => mode !== undefined && !Object.values(QM_MODES).includes(mode);
 const PASSED_ENV = new Set([
   "PATH",
   "HOME",
@@ -41,7 +41,6 @@ const AUTH_REQUIRED = -32000;
 const SESSION_NOT_FOUND = -32002;
 const CLOSE_GRACE_MS = 5_000;
 const EVIDENCE_CHARS = 2_000;
-const CRASHES_BEFORE_GIVING_UP = 3;
 const execAgy = promisify(execFile);
 
 export function driverConfig(flags) {
@@ -136,18 +135,6 @@ async function subscriptionQuota(agy) {
     : { ok: false, error: `agy usage --json lists no subscription quota for this account: ${tail(result.stdout)}` };
 }
 
-function previousSessions() {
-  const root = join(homedir(), ".qm-harness");
-  if (!existsSync(root)) return [];
-  return readdirSync(root).flatMap((name) => {
-    const config = readSettings(join(root, name, "config.json"));
-    const state = readSettings(join(root, name, "state.json"));
-    if (config.harness !== "antigravity" || !state.nativeSessionId) return [];
-    const running = existsSync(join(root, name, "supervisor.pid"));
-    return [{ dir: join(root, name), cwd: config.cwd, sessionId: state.nativeSessionId, running }];
-  });
-}
-
 async function doctor(flags) {
   const agy = agyPath(flags.agy);
   const report = { installed: !!agy, agy, billing: BILLING };
@@ -179,7 +166,6 @@ async function doctor(flags) {
     if (agy) next.push(signedIn.message);
     report.ready = false;
   }
-  report.sessions = previousSessions();
   report.next = next;
   console.log(JSON.stringify(report, null, 2));
   return report.ready ? 0 : 1;
@@ -242,17 +228,6 @@ function fill(schema, cmd) {
       const raw = answered ?? (s.type === "boolean" ? undefined : cmd.message);
       if (raw === undefined) return [];
       if (s.type === "boolean") return [[key, ["true", "yes", "y"].includes(raw.trim().toLowerCase())]];
-      if (s.type === "number" || s.type === "integer") return [[key, Number(raw)]];
-      if (s.type === "array")
-        return [
-          [
-            key,
-            raw
-              .split(",")
-              .map((v) => v.trim())
-              .filter(Boolean),
-          ],
-        ];
       return [[key, raw]];
     }),
   );
@@ -278,57 +253,41 @@ const toolOutput = (call) =>
 
 function createOptions() {
   let options = {};
-  let modes;
-  const offered = (option) =>
-    options[option] ??
-    (option === "mode" && modes
-      ? { current: modes.currentModeId, values: modes.availableModes.map((m) => ({ value: m.id, name: m.name })) }
-      : undefined);
-  const modelName = () => offered("model")?.values.find((v) => v.value === options.model.current)?.name;
+  const modelName = () =>
+    options.model?.values.find((v) => v.value === options.model.current)?.name ?? options.model?.current;
   return {
-    modelName: () => modelName() ?? options.model?.current,
-    current: (option) => offered(option)?.current,
-    load(opened) {
-      options = selectOptions(opened.configOptions);
-      modes = opened.modes ?? undefined;
-    },
-    update(u) {
-      if (u.sessionUpdate === "config_option_update") return void (options = selectOptions(u.configOptions));
-      if (modes) modes = { ...modes, currentModeId: u.currentModeId };
-      if (options.mode) options = { ...options, mode: { ...options.mode, current: u.currentModeId } };
+    modelName,
+    current: (option) => options[option]?.current,
+    load(configOptions) {
+      options = selectOptions(configOptions);
     },
     pick(option, value) {
       const wanted = option === "mode" ? (QM_MODES[value] ?? value) : value;
-      const known = offered(option);
+      const known = options[option];
       if (!known)
         return {
           problem: `Antigravity offers no ${option} option in this session; it offers ${Object.keys(options).join(", ") || "none"}.`,
         };
       const match = known.values.find((v) => v.value === wanted || v.name.toLowerCase() === wanted.toLowerCase());
-      if (option === "mode" && match?.value === UNATTENDED_MODE)
+      if (option === "mode" && match && unattended(match.value))
         return {
-          problem: `Antigravity's ${match.name} mode runs commands without asking, and QM keeps every command behind an approval; use default, accept-edits or plan.`,
+          problem: `QM runs Antigravity only in modes that ask before running commands: ${Object.values(QM_MODES).join(", ")}.`,
         };
       if (!match)
         return {
           problem: `${value} isn't an available ${option} for this account; available: ${known.values.map((v) => (v.name === v.value ? v.value : `${v.name} (${v.value})`)).join(", ")}.`,
         };
-      return { value: match.value, unchanged: match.value === known.current, viaMode: !options[option] };
-    },
-    set(option, value, configOptions) {
-      if (configOptions) options = selectOptions(configOptions);
-      else if (options[option]) options = { ...options, [option]: { ...options[option], current: value } };
-      else modes = { ...modes, currentModeId: value };
+      return { value: match.value, unchanged: match.value === known.current };
     },
     summary: () => ({
-      model: modelName() ?? options.model?.current,
+      model: modelName(),
       ...(options.model && { modelId: options.model.current, models: options.model.values }),
       ...(options.thought_level && {
         thoughtLevel: options.thought_level.current,
         thoughtLevels: options.thought_level.values.map((v) => v.value),
       }),
-      mode: offered("mode")?.current,
-      modes: offered("mode")?.values.map((v) => v.value),
+      mode: options.mode?.current,
+      modes: options.mode?.values.map((v) => v.value),
     }),
   };
 }
@@ -385,7 +344,7 @@ function createUpdates({ emit, onOptions }) {
       else if (u.sessionUpdate === "plan") {
         flush();
         emit("progress", { text: (u.entries ?? []).map((e) => `[${e.status}] ${e.content}`).join("\n") });
-      } else if (u.sessionUpdate === "current_mode_update" || u.sessionUpdate === "config_option_update") onOptions(u);
+      } else if (u.sessionUpdate === "config_option_update") onOptions(u.configOptions);
       else if (u.sessionUpdate === "usage_update")
         usage = { used: u.used, size: u.size, ...(u.cost && { cost: u.cost }) };
     },
@@ -513,8 +472,8 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
   };
   const updates = createUpdates({
     emit,
-    onOptions(u) {
-      options.update(u);
+    onOptions(configOptions) {
+      options.load(configOptions);
       showOptions();
     },
   });
@@ -526,7 +485,6 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
   let capabilities = {};
   let sessionId;
   let busy = 0;
-  let loading = false;
   let closing = false;
   let markReady;
   let ready;
@@ -545,38 +503,24 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
   async function openSession() {
     const base = { cwd: config.cwd, mcpServers: [] };
     const id = state.nativeSessionId;
-    if (id && capabilities.sessionCapabilities?.resume)
+    if (id)
       return {
         ...(await agent.request(acp.methods.agent.session.resume, { sessionId: id, ...base })),
         sessionId: id,
         resumed: true,
       };
-    if (id && capabilities.loadSession) {
-      loading = true;
-      try {
-        return {
-          ...(await agent.request(acp.methods.agent.session.load, { sessionId: id, ...base })),
-          sessionId: id,
-          resumed: true,
-        };
-      } finally {
-        loading = false;
-      }
-    }
     return { ...(await agent.request(acp.methods.agent.session.new, base)), resumed: false };
   }
 
   async function configure(option, value) {
     const picked = options.pick(option, value);
     if (picked.problem || picked.unchanged) return picked.problem;
-    const result = picked.viaMode
-      ? await agent.request(acp.methods.agent.session.setMode, { sessionId, modeId: picked.value })
-      : await agent.request(acp.methods.agent.session.setConfigOption, {
-          sessionId,
-          configId: option,
-          value: picked.value,
-        });
-    options.set(option, picked.value, result?.configOptions);
+    const result = await agent.request(acp.methods.agent.session.setConfigOption, {
+      sessionId,
+      configId: option,
+      value: picked.value,
+    });
+    options.load(result.configOptions);
     state.chosen = { ...state.chosen, [option]: picked.value };
     saveState();
     return undefined;
@@ -591,21 +535,15 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
     child = spawn(account.agy, ["acp"], { cwd: config.cwd, env: agyEnv(), stdio: ["pipe", "pipe", "inherit"] });
     child.on("exit", (code, signal) => {
       if (closing) return;
-      state.agyCrashes = (state.agyCrashes ?? 0) + 1;
-      saveState();
-      if (state.agyCrashes >= CRASHES_BEFORE_GIVING_UP) {
-        closing = true;
-        return end("agy_crashed", {
-          message: `agy acp exited ${state.agyCrashes} times without finishing a turn (last: ${signal ?? code}); its logs are in ~/.gemini/antigravity-cli/log.`,
-        });
-      }
-      process.stderr.write(`[bridge] agy acp exited (${signal ?? code}); restarting to resume the session\n`);
+      emit("error", {
+        message: `agy acp exited (${signal ?? code}); the bridge restarts it and resumes the session. Its logs are in ~/.gemini/antigravity-cli/log.`,
+      });
       process.exit(1);
     });
     let init;
     ({ connection, init } = await connectAgy(acp, child, {
       onUpdate(params) {
-        if (params.sessionId === sessionId && !loading) updates.apply(params.update);
+        if (params.sessionId === sessionId) updates.apply(params.update);
       },
       onPermission: (params) =>
         requests.permission({ ...updates.call(params.toolCall.toolCallId), ...params.toolCall }, params.options),
@@ -638,12 +576,12 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
     const plan = opened._meta?.antigravity?.tier?.name;
     if (!PLANS.includes(plan))
       return halt("subscription_unverified", `${NOT_A_PLAN}: its plan is ${plan ?? "unreported"}.`);
-    options.load(opened);
+    options.load(opened.configOptions);
     const chosen = { model: config.model, thought_level: config.thoughtLevel, ...state.chosen };
     for (const [option, value] of [
       ["model", chosen.model],
       ["thought_level", chosen.thought_level],
-      ["mode", chosen.mode ?? (options.current("mode") === UNATTENDED_MODE && "default")],
+      ["mode", chosen.mode ?? (unattended(options.current("mode")) && "default")],
     ]) {
       const problem = value && (await configure(option, value));
       if (problem) return halt("option_unavailable", problem);
@@ -687,10 +625,6 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
       model: options.modelName(),
       ...(usage && { usage }),
     });
-    if (state.agyCrashes) {
-      state.agyCrashes = 0;
-      saveState();
-    }
     if (queue.length) void send(queue.shift());
   }
 

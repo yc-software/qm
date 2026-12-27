@@ -113,7 +113,7 @@ test("Antigravity runs a turn on the person's subscription, with no company or A
   assert.deepEqual(started.quota, quota);
   assert.equal(started.plan, "Google AI Ultra");
   assert.equal(started.mode, "default");
-  assert.match(String(noAuto.message), /approval/);
+  assert.match(String(noAuto.message), /ask before running commands/);
   const turn = "input progress progress permission_request answered tool_done turn_done";
   assert.equal(
     r
@@ -166,20 +166,6 @@ test("a crash mid-turn resumes the same session without re-running the prompt, a
   assert.equal(quota.resetsAt, "2027-01-01T05:00:00Z");
   assert.equal(cancelled.kind, "turn_done");
   assert.equal(exited.reason, "subscription_only");
-});
-
-test("an agy that keeps crashing ends the session instead of restarting forever", async () => {
-  const r = await rig();
-  writeFileSync(join(r.agyState, "always-crash"), "");
-  r.start();
-  for (let n = 1; n <= 3; n++) {
-    await r.until(() => r.events().filter((e) => e.kind === "started").length === n);
-    r.send({ type: "send", text: "crash" });
-  }
-  const exited = (await r.until(() => r.find("exited"))) as Event;
-  await r.until(() => !existsSync(join(r.dir, "supervisor.pid")));
-  r.server.close();
-  assert.equal(exited.reason, "agy_crashed");
 });
 
 test("Antigravity fails closed before anything can bill outside the subscription", async () => {

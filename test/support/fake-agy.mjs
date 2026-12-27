@@ -58,7 +58,7 @@ function serve() {
     .agent({ name: "fake-agy" })
     .onRequest(acp.methods.agent.initialize, () => ({
       protocolVersion: has("protocol-2") ? 2 : 1,
-      agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
+      agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } },
       agentInfo: { name: "Antigravity ACP Server", version: "9.9.9" },
     }))
     .onRequest(acp.methods.agent.session.new, () => {
@@ -83,7 +83,7 @@ function serve() {
       const update = (u) =>
         client.notify(acp.methods.client.session.update, { sessionId: params.sessionId, update: u });
       const say = (t) => update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: t } });
-      if (text === "crash" && (!has("crashed") || has("always-crash"))) {
+      if (text === "crash" && !has("crashed")) {
         writeFileSync(join(state, "crashed"), "");
         process.exit(1);
       }

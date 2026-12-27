@@ -162,7 +162,7 @@ async function run() {
     else if (cmd.type === "stop") {
       end(cmd.reason ?? "stopped");
       await driver.stop();
-    }
+    } else emit("error", { message: `The bridge doesn't know the ${cmd.type} command.` });
   }
 
   function flushHeld() {
