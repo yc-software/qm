@@ -314,6 +314,7 @@ function createUpdates({ emit, onOptions }) {
       .filter((c) => c.type === "diff")
       .map((d) => ({ path: d.path, lines: d.newText.split("\n").length, ...(d.oldText == null && { created: true }) }));
     const output = call.status === "failed" ? toolOutput(call) : "";
+    if (call.status === "completed" && !diffs.length) return;
     emit("tool_done", {
       toolCallId: call.toolCallId,
       tool,
@@ -377,7 +378,6 @@ function createRequests({ emit, flush, deliver }) {
           tool: call.title ?? call.kind ?? "tool",
           ...(call.kind && { toolKind: call.kind }),
           ...(call.rawInput !== undefined && { input: call.rawInput }),
-          options: choices.map(({ optionId, name, kind }) => ({ optionId, name, kind })),
         },
         { choices },
       ),

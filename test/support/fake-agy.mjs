@@ -104,6 +104,7 @@ function serve() {
       }
       await say("Writing ");
       await say(`${text}\n\n`);
+      await update({ sessionUpdate: "tool_call", toolCallId: "t0", title: "Read notes.txt", status: "completed" });
       await update({
         sessionUpdate: "tool_call",
         toolCallId: "t1",

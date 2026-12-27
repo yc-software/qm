@@ -80,10 +80,7 @@ test("Antigravity runs a turn on the person's subscription, with no company or A
   await r.start("--model", "Gemini Carbon");
   r.send({ type: "send", text: "hello" });
   const request = (await r.until(() => r.find("permission_request"))) as Event;
-  assert.deepEqual(
-    (request.options as Array<{ kind: string }>).map((o) => o.kind),
-    ["allow_once", "allow_always", "reject_once"],
-  );
+  assert.equal(request.options, undefined);
   r.send({ type: "answer", requestId: request.requestId, behavior: "allow" });
   const done = (await r.until(() => r.find("turn_done"))) as Event;
   r.send({ type: "send", text: "ask" });
@@ -114,7 +111,7 @@ test("Antigravity runs a turn on the person's subscription, with no company or A
   assert.equal(started.mode, "default");
   assert.deepEqual(started.modes, ["default", "accept-edits", "plan"]);
   assert.match(String(noAuto.message), /ask before running commands/);
-  const turn = "input progress progress permission_request answered tool_done turn_done";
+  const turn = "input progress progress progress permission_request answered tool_done turn_done";
   assert.equal(
     r
       .events()
