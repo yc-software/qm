@@ -20,7 +20,7 @@ import type { OrchestratorDeps } from "../core/orchestrator/types.ts";
 
 export interface TurnSkillsContext {
   tenant: Tenant;
-  deps: Pick<OrchestratorDeps, "sandbox" | "skills" | "skillBundles" | "errors">;
+  deps: Pick<OrchestratorDeps, "sandbox" | "skills" | "skillBundles" | "errors" | "supersededBuild">;
   scopeId: ScopeId;
   sessionId: string;
   turnSessionKey: string;
@@ -29,6 +29,18 @@ export interface TurnSkillsContext {
   provisionResource: (access: SandboxAccessPlan) => Promise<SandboxHandle>;
   provision: () => Promise<SandboxHandle>;
 }
+
+// A skill's files go under a directory named for its content, not just its id and version: built-in
+// skills keep id and version 1 across deploys, so a new build's copy would otherwise land on top of the
+// old one and leave files it dropped behind.
+const treeIdentity = (skill: { id: string; version: number; signature: string }) =>
+  hashId([skill.id, String(skill.version), skill.signature], 16);
+
+// A turn that began before a deploy finishes on the old build, whose built-in skills are the old copies
+// (deployment-layer skills are stored and refresh live, so they are not among these).
+const BUILT_IN = new Set(["system:skills-seed", "system:plugin-skills"]);
+const staleBuildNote = (id: string) =>
+  `\n\n---\nQM deployed a newer build while this turn was running, and this turn still runs on the older one, so this built-in skill may be out of date. The live build's copy: \`curl -fsS -H "x-agent-capability: $AGENT_API_TOKEN" "$AGENT_API_URL/v1/skills/${id}"\`. Its API routes are the live build's too.`;
 
 export function createTurnSkills(ctx: TurnSkillsContext) {
   const {
@@ -42,8 +54,7 @@ export function createTurnSkills(ctx: TurnSkillsContext) {
     provisionResource,
     provision,
   } = ctx;
-  const skillsRoot = (r: SkillResolution) =>
-    `${SKILLS_ROOT}/${turnSessionKey}/${hashId([r.skill!.id, String(r.skill!.version)], 16)}`;
+  const skillsRoot = (r: SkillResolution) => `${SKILLS_ROOT}/${turnSessionKey}/${treeIdentity(r.skill!)}`;
   const laidTrees = new Set<string>();
   const materializeSkillTree = async (handle: SandboxHandle, r: SkillResolution): Promise<void> => {
     const treeKey = `${handle.resourceId ?? handle.id}:${skillDir(skillsRoot(r), r)}`;
@@ -90,9 +101,10 @@ export function createTurnSkills(ctx: TurnSkillsContext) {
     if (file !== "SKILL.md" && asset === undefined) return missing;
     if (deps.skills)
       void deps.skills.recordUse(resolution.skill.id).catch((e) => swallow("orchestrator: skill recordUse", e));
+    const stale = file === "SKILL.md" && BUILT_IN.has(resolution.skill.createdBy) && !!deps.supersededBuild?.();
     const render = (root?: string) =>
       file === "SKILL.md"
-        ? renderSkillBody(resolution, root)
+        ? renderSkillBody(resolution, root) + (stale ? staleBuildNote(resolution.skill!.id) : "")
         : rehomeSkillPaths(resolution, asset!, root ?? skillsRoot(resolution));
     if (!shipsFiles) return { content: render(), sourceScopeId: resolution.skill.scopeId };
     const access = sandboxId !== undefined ? await accessResource(sandboxId) : undefined;
@@ -110,7 +122,7 @@ export function createTurnSkills(ctx: TurnSkillsContext) {
   };
   const pruneSkills = async (handle: SandboxHandle): Promise<void> => {
     const visible = (await visibleSkillsForTurn()).flatMap((r) => (r.skill ? [r.skill, ...r.shadowed] : []));
-    const keep = new Set(visible.map((skill) => hashId([skill.id, String(skill.version)], 16)));
+    const keep = new Set(visible.map(treeIdentity));
     const stale = new Set<string>();
     const listed = await deps.sandbox
       .listDir(handle, SKILLS_ROOT)

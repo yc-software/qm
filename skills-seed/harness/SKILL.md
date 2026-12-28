@@ -14,7 +14,9 @@ You stay the person's point of contact; Claude Code does the hands-on work on a 
    It prints the session id, installs the bridge, starts it in the background (it outlives your turn and restarts after a crash) and prints `connected to core` once core has heard from it; the status message then reads "connected". Core keeps the computer running while the session lives, and the bridge stops by itself when the session ends. If curl fails, run it again without `| bash` to see what core said.
 2. Send the task as the first command (below). Write it like a brief to a capable colleague: goal, constraints, how to check the work.
 
-Claude Code runs with permission checks skipped (`bypassPermissions`), as engineers usually run it, so it does not stop to ask before commands or edits. Its questions to you still come through. `set_mode` makes it ask before acting again.
+Claude Code runs with permission checks skipped (`bypassPermissions`), as engineers usually run it, so it does not stop to ask before commands or edits. Its questions (`AskUserQuestion`) still reach you as `question` events in every mode. `set_mode` makes it ask before acting again.
+
+Commits it makes have the computer's own git identity as committer, whatever it sets in the checkout, so pushes from a devbox are accepted. Tell it whom to name as author (`git commit --author="Name <email>"`).
 
 ## Commands
 
@@ -28,7 +30,7 @@ Claude Code runs with permission checks skipped (`bypassPermissions`), as engine
 - `{"type":"set_mode","mode":"acceptEdits"}` — `bypassPermissions`, `acceptEdits`, `default` or `plan`.
 - `{"type":"stop"}` — end the session. Its exit wakes no one.
 
-`GET /v1/harness-sessions/<id>` shows its state, pending requests and recent events; `GET /v1/harness-sessions` lists this conversation scope's live sessions. The full log is on the computer: `node ~/.qm-harness/bin/bridge.mjs log --dir ~/.qm-harness/<id>`.
+`GET /v1/harness-sessions/<id>` shows its state, pending requests, recent events and spend: `usage` totals cost (USD, an estimate) and tokens, and `turnUsage` lists each turn's; every `turn_done` event carries that turn's `usage` too. An ended session's record stays readable for 30 days after its computer is gone. `GET /v1/harness-sessions` lists this conversation scope's live sessions. The full log is on the computer: `node ~/.qm-harness/bin/bridge.mjs log --dir ~/.qm-harness/<id>`.
 
 ## Waiting for it
 

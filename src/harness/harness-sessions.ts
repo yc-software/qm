@@ -41,6 +41,9 @@ interface PendingRequest {
   event: HarnessEvent;
 }
 
+const USAGE_KEYS = ["costUsd", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"] as const;
+export type HarnessUsage = Record<(typeof USAGE_KEYS)[number], number>;
+
 interface HarnessWake {
   seq: number;
   at: number;
@@ -69,6 +72,9 @@ export interface HarnessSession extends TriggerBase {
   lastProgress?: string;
   warmedAt?: number;
   status?: { key: string; messageTs?: string; at: number };
+  usage?: HarnessUsage & { turns: number };
+  turnUsage?: Array<HarnessUsage & { seq: number; at: number }>;
+  endedAt?: number;
 }
 
 export type CreateHarnessSession = Pick<
@@ -92,6 +98,29 @@ export const HARNESS_WAIT_DEFAULT_SECONDS = 50;
 const WAKE_REDRIVE_MS = 5 * 60_000;
 const BRIDGE_START_MS = 60 * 60_000;
 const PROGRESS_INPUT_CHARS = 300;
+const ENDED_RETAIN_MS = 30 * 24 * 60 * 60_000;
+const TURN_USAGE_KEPT = 200;
+
+function turnUsage(e: HarnessEvent): HarnessUsage | null {
+  const raw = e.usage as Partial<Record<string, unknown>> | undefined;
+  if (!raw || typeof raw !== "object") return null;
+  const usage = {} as HarnessUsage;
+  for (const key of USAGE_KEYS) usage[key] = typeof raw[key] === "number" && raw[key] >= 0 ? raw[key] : 0;
+  return usage;
+}
+
+function addUsage(s: HarnessSession, e: HarnessEvent): void {
+  const turn = turnUsage(e);
+  if (!turn) return;
+  const total = {
+    ...(s.usage ?? { costUsd: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, turns: 0 }),
+  };
+  for (const key of USAGE_KEYS) total[key] += turn[key];
+  total.costUsd = Math.round(total.costUsd * 1e6) / 1e6;
+  total.turns += 1;
+  s.usage = total;
+  s.turnUsage = [...(s.turnUsage ?? []), { seq: e.seq, at: e.at, ...turn }].slice(-TURN_USAGE_KEPT);
+}
 
 function wakeTail(events: HarnessEvent[]): HarnessEvent[] {
   let size = 0;
@@ -148,8 +177,10 @@ function fold(session: HarnessSession, events: HarnessEvent[], at: number): Harn
     } else if (e.kind === "input" || e.kind === "answered") next.state = "working";
     else if (e.kind === "question" || e.kind === "permission_request")
       next.pending.push({ requestId: String(e.requestId), kind: e.kind, tool: String(e.tool), at: e.at, event: e });
-    else if (e.kind === "turn_done") next.state = "idle";
-    else if (e.kind === "exited") {
+    else if (e.kind === "turn_done") {
+      next.state = "idle";
+      addUsage(next, e);
+    } else if (e.kind === "exited") {
       next.state = "exited";
       next.enabled = false;
     }
@@ -227,8 +258,8 @@ function mergeWakes(wakes: HarnessWake[], firedAt: number): HarnessWake {
 }
 
 function waitView(s: HarnessSession) {
-  const { id, purpose, state, pending, ackedSeq, seenSeq, enabled } = s;
-  return { id, purpose, state, pending, ackedSeq, seenSeq, enabled };
+  const { id, purpose, state, pending, ackedSeq, seenSeq, enabled, usage } = s;
+  return { id, purpose, state, pending, ackedSeq, seenSeq, enabled, ...(usage ? { usage } : {}) };
 }
 
 export function createHarnessSessions(deps: {
@@ -248,8 +279,15 @@ export function createHarnessSessions(deps: {
   const now = deps.now ?? Date.now;
   const longPollMs = deps.longPollMs ?? LONG_POLL_MS;
 
+  // An ended session keeps a slim record (state, purpose, cost and tokens) for ENDED_RETAIN_MS, so its
+  // spend survives the computer being released; the sweep deletes it after that.
   async function dropIfDone(s: HarnessSession) {
-    if (!s.enabled && !s.wakes.length) await store.deleteIf(s.id, (c) => !c.enabled && !c.wakes.length);
+    if (s.enabled || s.wakes.length || s.endedAt) return;
+    await store.update(s.id, (c) =>
+      !c.enabled && !c.wakes.length && !c.endedAt
+        ? { ...c, endedAt: now(), commands: [], pending: [], sinceWake: [] }
+        : c,
+    );
   }
 
   async function fire(s: HarnessSession, wake: HarnessWake) {
@@ -445,10 +483,15 @@ export function createHarnessSessions(deps: {
       return { ackedSeq: synced.ackedSeq, commands: synced.commands };
     },
     async sweep(): Promise<void> {
-      const neverStarted = (s: HarnessSession) => s.state === "starting" && now() - s.createdAt > BRIDGE_START_MS;
+      const neverStarted = (s: HarnessSession) =>
+        s.enabled && s.state === "starting" && now() - s.createdAt > BRIDGE_START_MS;
       const cold = (s: HarnessSession) =>
         !!deps.sandbox && !!deps.warmEveryMs && s.enabled && now() - (s.warmedAt ?? s.createdAt) > deps.warmEveryMs;
       for (const [id, session] of await store.entries()) {
+        if (session.endedAt && now() - session.endedAt > ENDED_RETAIN_MS) {
+          await store.deleteIf(id, (c) => !!c.endedAt && now() - c.endedAt > ENDED_RETAIN_MS);
+          continue;
+        }
         if (neverStarted(session))
           await store.update(id, (s) =>
             neverStarted(s)
