@@ -189,7 +189,8 @@ test("extractReactions on a react-only reply yields empty text + the emoji", () 
 
 test("stripReactionDirectives hides complete AND half-typed directives from streamed partials", () => {
   assert.equal(stripReactionDirectives("hello [[react: eyes]] world"), "hello  world");
-  assert.equal(stripReactionDirectives("working on it [[react: ey"), "working on it ");
+  assert.equal(stripReactionDirectives("working on it [[react: ey"), "working on it");
+  assert.equal(stripReactionDirectives("use `[[react: eyes]]`"), "use `[[react: eyes]]`");
 });
 
 test("extractReactions leaves a directive-free reply byte-for-byte unchanged (no whitespace rewrite)", () => {

@@ -1,3 +1,4 @@
+import { clipText } from "./context-window.ts";
 import { extractDirectives } from "./reply-directives.ts";
 
 export interface ReactionTally {
@@ -38,14 +39,12 @@ export interface InboundReaction {
   reactions?: ReactionTally[];
 }
 
-const MAX_REACTION_QUOTE_CHARS = 280;
-
 export function buildReactionTurnText(evt: InboundReaction): string {
   let whose = "a";
   if (evt.onBotMessage) whose = "your";
   else if (evt.authorName) whose = `${evt.authorName}'s`;
-  const t = evt.messageText?.trim() ?? "";
-  const quote = t ? `: "${t.length > MAX_REACTION_QUOTE_CHARS ? `${t.slice(0, MAX_REACTION_QUOTE_CHARS)}…` : t}"` : "";
+  const t = clipText(evt.messageText ?? "", 280);
+  const quote = t ? `: "${t}"` : "";
   if (!evt.added) {
     return `[${evt.surfaceLabel} reaction] ${evt.reactorName} removed their :${evt.emoji}: reaction from ${whose} message${quote}.`;
   }
@@ -78,26 +77,15 @@ export function withinReactionBudget<T extends ReplyReaction>(reactions: readonl
 
 export function reactionInstruction(place: string, otherMessages: boolean): string {
   return (
-    `When a ${place}user explicitly asks you to add an emoji reaction, you MUST actually react by writing ` +
-    `the directive \`[[react: name1 name2]]\` somewhere in your reply, using ${place}emoji short-names ` +
-    "with NO colons (e.g. `[[react: eyes white_check_mark]]`). Do not satisfy an explicit reaction request by " +
-    "typing the emoji into your prose; an emoji in your text does nothing — only the directive adds a " +
-    `real ${place}reaction from the assistant reply. When the user names or describes the emoji in words, translate it to your best-guess ` +
-    'short-name rather than giving up — for example "react with a salute" → `[[react: saluting_face]]`, ' +
-    '"give me a thumbs up" → `[[react: +1]]`, "drop a 🎉 on this" → `[[react: tada]]`. The plugin strips ' +
-    "the directive from what the user sees and adds those reactions (up to 5) to the message you're " +
-    "answering, so a reply can be JUST the directive with no other text, or the directive alongside " +
-    "normal text. Unknown names are dropped silently, so pick the closest real short-name you can. " +
+    `To add a ${place}emoji reaction, write \`[[react: name1 name2]]\` in your reply with ${place}short-names ` +
+    "and no colons, e.g. `[[react: +1 tada]]`; emoji typed in prose do nothing. Map emoji described in words " +
+    "to the closest real short-name. The directive is hidden from the user and reacts to the message you're " +
+    "answering; a reply may be just the directive. " +
     (otherMessages
-      ? "By DEFAULT the reaction lands on the message you're replying to. To react to a DIFFERENT message " +
-        "instead — e.g. someone else's earlier message in this conversation — find it in the conversation " +
-        "above: each message carries a short id in brackets like `[~abc123]`. Append `@` and that exact id " +
-        'inside the directive: `[[react: saluting_face @ ~abc123]]`. For "react to Alice\'s last message", ' +
-        "find Alice's most recent line and copy its `[~id]`. Copy the id verbatim, including the leading `~`. " +
-        "One directive reacts to one message; use several directives to react to several messages. "
+      ? "To react to another message, append `@` and its bracketed id copied verbatim, e.g. " +
+        "`[[react: eyes @ ~abc123]]`; one directive per message. "
       : "") +
-    `Use this directive when the user's request is specifically to react, or when the best complete ${place}response is only ` +
-    "an acknowledgement reaction. Do not use it instead of answering a request that needs words."
+    `Use it when asked to react or when a reaction is the complete ${place}response, never instead of words a request needs.`
   );
 }
 
@@ -141,6 +129,5 @@ export function extractReactions(reply: string): { text: string; reactions: Repl
 }
 
 export function stripReactionDirectives(partial: string): string {
-  if (!partial) return partial ?? "";
-  return partial.replace(REACTION_DIRECTIVE, "").replace(TRAILING_OPEN_DIRECTIVE, "");
+  return extractReactions(partial).text;
 }
