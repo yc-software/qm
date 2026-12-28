@@ -144,8 +144,10 @@ export async function assertSpendRollupParity(
         cacheRead: 400,
         cacheWrite: 40,
       },
-    ] satisfies SpendRow[]
-  ).sort(byKey);
+    ] satisfies Omit<SpendRow, "billing" | "provider">[]
+  )
+    .map((r) => ({ ...r, billing: null, provider: null }))
+    .sort(byKey);
 
   assert.deepEqual(sorted, expected);
 

@@ -19,6 +19,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   "qm:gateway": "Gateway",
   anthropic: "Anthropic",
   openai: "OpenAI",
+  "openai-codex": "OpenAI Codex",
   openrouter: "OpenRouter",
   google: "Google",
   "arcee-ai": "Arcee AI",
@@ -31,10 +32,13 @@ function providerLabel(id: string, name: string, provider: string): string {
     const namedProvider = /^([^:]{2,40}):\s/.exec(name)?.[1]?.trim();
     if (namedProvider) return namedProvider;
   }
-  const key = provider === "openrouter" ? (id.split("/", 1)[0] ?? provider) : provider;
+  return providerName(provider === "openrouter" ? (id.split("/", 1)[0] ?? provider) : provider);
+}
+
+export function providerName(provider: string): string {
   return (
-    PROVIDER_LABELS[key] ??
-    key
+    PROVIDER_LABELS[provider] ??
+    provider
       .split(/[-_]/)
       .filter(Boolean)
       .map((part) => part[0]!.toUpperCase() + part.slice(1))

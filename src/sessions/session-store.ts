@@ -5,6 +5,7 @@ import type { Tenant } from "../tenants/context.ts";
 import type { PoolClient } from "../persistence/pg-pool.ts";
 import type { ScopeId, Session, SessionType, SpawnMeta } from "../types.ts";
 import type { GoalRecord } from "../agent/goal.ts";
+import type { ModelBilling } from "../model/model-route.ts";
 import type { FoundMeeting, Meeting, MeetingSearch, NewMeeting } from "./session-meetings.ts";
 import { isUserItem, placedSeq, ROOM_SOURCES_FIELD, type Item, type NewItem } from "./items.ts";
 import { plainMentions } from "./mention-text.ts";
@@ -111,6 +112,8 @@ export interface SpendRow {
   scopeId: ScopeId;
   origin: SessionOrigin;
   cronId: string | null;
+  billing: ModelBilling | null;
+  provider: string | null;
   calls: number;
   costUsd: number;
   input: number;
@@ -131,6 +134,8 @@ export interface LlmCallUsage {
 export interface LlmTransportMeta {
   modelId?: string;
   headers?: Record<string, string>;
+  billing?: ModelBilling;
+  provider?: string;
 }
 
 export interface LlmRequestRecord {
