@@ -4,7 +4,7 @@ import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { installPrincipalLinks } from "../src/directory/person.ts";
-import { createdInConversation } from "../src/auto-pilot/watch-created-pull.ts";
+import { createdInConversation } from "../src/auto-pilot/pull-origin.ts";
 import { chatBefore } from "../src/auto-pilot/merge-chat.ts";
 import { PARENT_INTERRUPT, USER_STOP } from "../src/sessions/session-syscalls.ts";
 import assert from "node:assert/strict";
