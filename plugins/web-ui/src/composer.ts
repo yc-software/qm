@@ -159,8 +159,8 @@ function carryModelPick(fromThreadRef: string | null, toThreadRef: string): void
 function persistPreference(key: string, value: string): void {
   try {
     localStorage.setItem(key, value);
-  } catch {
-    void 0;
+  } catch (error) {
+    reportHandledError("web:save_preference", error);
   }
 }
 
