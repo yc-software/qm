@@ -428,17 +428,19 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     const orders = policy?.orders;
     const sender = personLabel(input.actor.id, { displayName: input.actor.displayName });
     const surface = input.surface ?? "slack";
+    const ts = input.origin.kind === "human" ? (input.origin.messageTs ?? "") : "";
+    const earlier = ts ? await deps.sessions.getByThread(`${surface}:${container}:ambient:${ts}`) : null;
     return buildWakeEnvelope({
       reason: "addressed",
       surface,
       channel: container,
       at: new Date(),
-      why: `${sender} addressed you directly; they expect a response.`,
+      why: `${sender} addressed you directly; they expect a response.${earlier ? ` You already started on this message in session ${earlier.id}, before they edited it to mention you. Read that session with the \`sessions\` tool first. Its work may still be running and will post here, so do only what the edit changed, and stay silent if nothing did.` : ""}`,
       ...(orders ? { orders } : {}),
       recentMessages: [],
       addressedMessages: [
         {
-          ts: input.origin.kind === "human" ? (input.origin.messageTs ?? "") : "",
+          ts,
           ...(input.actor.displayName ? { authorName: input.actor.displayName } : {}),
           authorId: input.actor.id,
           ...(input.botActor ? { bot: true } : {}),
