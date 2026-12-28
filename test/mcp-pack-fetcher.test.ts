@@ -61,7 +61,10 @@ test("the MCP client lists skills and reads each SKILL.md over the skills extens
         skills: page.map((s) => ({
           uri: s.uri,
           frontmatter: { name: s.name },
-          resources: [{ uri: s.uri, digest: s.digest, size: s.size }],
+          resources: [
+            { uri: s.uri, digest: s.digest, size: s.size },
+            { uri: `${s.uri}.aux`, digest: "unused", size: -1 },
+          ],
         })),
         ...(message.params?.cursor ? {} : { nextCursor: "2" }),
       },

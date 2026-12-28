@@ -161,7 +161,7 @@ const skillsPageSchema = z.object({
       frontmatter: z.object({ name: z.string() }),
       resources: z.union([
         z.literal("dynamic"),
-        z.array(z.object({ uri: z.string(), digest: z.string(), size: z.number().int().nonnegative() })),
+        z.array(z.object({ uri: z.string(), digest: z.string(), size: z.number() })),
       ]),
     }),
   ),
@@ -208,6 +208,8 @@ async function listSkillEntries(client: Client, limits: McpSkillLimits, signal: 
       const file = Array.isArray(skill.resources) ? skill.resources.find((r) => r.uri === skill.uri) : undefined;
       if (!file)
         throw new Error(`mcp skills/list gave ${skill.uri} no digest for its SKILL.md, so it cannot be verified`);
+      if (!Number.isSafeInteger(file.size) || file.size < 0)
+        throw new Error("mcp skills/list requires a non-negative integer byte size for each SKILL.md");
       totalBytes += file.size;
       if (totalBytes > limits.maxTotalBytes)
         throw new McpSkillLimitError(
