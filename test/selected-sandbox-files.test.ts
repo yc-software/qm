@@ -1,3 +1,8 @@
+import { externalTools } from "../src/core/orchestrator/external-tools.ts";
+import { createAgentTools } from "../src/agent/agent-tools.ts";
+import { call, textOut } from "./support/agent-tools-fixtures.ts";
+import { testMap } from "./support/test-database.ts";
+import { testDeployService } from "./support/deploy-service.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -104,6 +109,85 @@ test("another conversation's computer can be read but not written", async () => 
   assert.equal((await h.ctx.read("notes.md", undefined, "sb2")).sourceScopeId, other);
   await assert.rejects(h.ctx.write("notes.md", "x", "sb2"), /owned by this conversation/);
   assert.equal(h.disks.get("selected")!.get("notes.md"), "selected copy");
+});
+
+test("an opted-in guest chat can create an owner-only app without deployment credentials", async () => {
+  const h = agent({
+    access: plan("sb1", conversation),
+    extra: {
+      allowGuestActions: async () => true,
+      layerAuth: { credentialPaths: [], splitEnvTemplates: [{ TEST_KEY: "private" }] },
+      inInternalRoom: async () => false,
+      writableScopeId: scopeId("group", "guests:room"),
+    },
+  });
+  const app = await h.ctx.publish({ dir: "app", name: "site", entrypoint: "node server.js", sandboxId: "sb1" });
+  assert.equal(app.audience?.kind, "owner");
+  assert.equal(h.deployed[0]?.stampEnv, undefined);
+});
+
+test("guest publish reviews the exact files before deploying without exposing other auto-pilot actions", async () => {
+  const here = scopeId("group", "guests:room");
+  let accept = false;
+  const h = agent({
+    access: plan("sb1", here),
+    extra: {
+      writableScopeId: here,
+      allowGuestActions: async () => true,
+      autoPilot: {
+        store: testMap(),
+        ask: async (_system, prompt) => {
+          assert.match(prompt, /listen\(\)/);
+          return {
+            answer: JSON.stringify(
+              accept
+                ? { verdict: "accept", findings: [] }
+                : { verdict: "request-changes", findings: [{ why: "missing route" }] },
+            ),
+            model: "test",
+          };
+        },
+      },
+    },
+  });
+  const tools = externalTools(h.ctx, undefined, undefined, false, true);
+  assert.equal(tools.autoPilot, undefined);
+  const publish = () => tools.publish({ dir: "app", name: "site", entrypoint: "node server.js", sandboxId: "sb1" });
+  await assert.rejects(publish(), /missing route/);
+  assert.equal(h.deployed.length, 0);
+  accept = true;
+  await assert.rejects(publish(), /missing route/);
+  h.disks.get("selected")!.set("app/server.js", "addRoute(); listen()");
+  assert.equal((await publish()).name, "site");
+  assert.equal(h.deployed.length, 1);
+});
+
+test("manage an app only from its guest chat as its owner", async () => {
+  const { deploy } = testDeployService();
+  const here = scopeId("group", "guests:room");
+  const caller = (createdBy: string, writableScopeId = here) =>
+    agent({
+      access: plan("sb1", here),
+      extra: { deploy, createdBy, writableScopeId, allowGuestActions: async () => true },
+    }).ctx;
+  const owner = caller("U1");
+  const apps = createAgentTools({ current: owner }).find((tool) => tool.name === "apps");
+  const publish = { dir: "app", entrypoint: "node server.js", name: "site", sandboxId: "sb1" };
+  await assert.rejects(owner.publish({ ...publish, name: undefined }), /app name/);
+  const { id } = await owner.publish(publish);
+  assert.deepEqual(await owner.manageApp!("list"), [{ id, name: "site", currentVersion: 1, status: "running" }]);
+  const { expected } = JSON.parse(textOut(await call(apps, { action: "get", id })));
+  assert.equal(expected.id, id);
+  assert.equal((await owner.publish({ ...publish, expected })).version, 2);
+  for (const other of [caller("U2"), caller("U1", scopeId("group", "guests:other"))]) {
+    assert.deepEqual(await other.manageApp!("list"), []);
+    await assert.rejects(other.manageApp!("archive", id), /your own app/);
+    await assert.rejects(other.publish({ ...publish, expected: { id, version: 2 } }), /your own app/);
+  }
+  await call(apps, { action: "archive", id });
+  assert.equal((await deploy.getApp(id))?.status, "archived");
+  await call(apps, { action: "restore", id });
+  assert.equal((await deploy.getApp(id))?.status, "running");
 });
 
 test("publish reads files from the selected sandbox while the app stays owned by its creator", async () => {

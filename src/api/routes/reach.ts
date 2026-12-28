@@ -9,6 +9,7 @@ import {
   BotComputerRefusedError,
   botMayUseComputers,
   defaultComputer,
+  capabilityComputerRefusal,
   SandboxAccessError,
   type SandboxResource,
 } from "../../sandbox/sandbox-resources.ts";
@@ -192,6 +193,8 @@ async function reachNow(ctx: ApiCtx): Promise<void> {
           (scope) => scope === capability.scopeId || scope === envScope,
           botMayUse,
         );
+        const refusal = capabilityComputerRefusal(resource, capability);
+        if (refusal) throw new SandboxAccessError(refusal);
       } catch (e) {
         if (!(e instanceof SandboxAccessError)) throw e;
         return sendJson(res, 403, {

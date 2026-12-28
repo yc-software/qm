@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { listSlots, readSlotFlag, slotFlagged, slotPorts } from "../lib/pool.ts";
@@ -176,7 +175,8 @@ export async function runDoctor(opts: { json: boolean; fix: boolean; store: stri
     }
   }
 
-  for (const lease of listLeases(opts.store)) {
+  const leases = listLeases(opts.store);
+  for (const lease of leases) {
     if (leaseStale(lease)) {
       checks.push({
         id: `stale-lease:${lease.slot}`,
@@ -198,9 +198,9 @@ export async function runDoctor(opts: { json: boolean; fix: boolean; store: stri
   }
 
   if (worktree) {
+    const leased = new Set(leases.map((l) => l.slot));
     for (const [slot, ports] of validSlots) {
-      const lease = listLeases(opts.store).find((l) => l.slot === slot);
-      if (lease) continue;
+      if (leased.has(slot)) continue;
       for (const [name, port] of Object.entries(ports)) {
         if (name === "supervisor" || name === "prodProxy" || name === "slackHealth") continue;
         const holders = portHolders(port);
@@ -225,16 +225,6 @@ export async function runDoctor(opts: { json: boolean; fix: boolean; store: stri
     detail: docker ? "docker daemon reachable" : "docker daemon unreachable (local Postgres + local sandbox need it)",
     remedy: docker ? undefined : "start Docker Desktop / colima",
   });
-  if (worktree) {
-    checks.push({
-      id: "local-sandbox-code",
-      ok: true,
-      severity: "info",
-      detail: existsSync(join(worktree, "src/sandbox/local-sandbox.ts"))
-        ? "worktree supports the local sandbox backend"
-        : "worktree predates the local sandbox backend (dev up will refuse; use --sandbox sprites)",
-    });
-  }
 
   const fixed: string[] = [];
   if (opts.fix) {

@@ -47,6 +47,7 @@ export class WatchConflict extends Error {
 }
 
 export interface CreateCronInput extends CreateTriggerInput {
+  connectorSource?: Cron["connectorSource"];
   watchCreatedAt?: number;
   watchedHeadSha?: string;
   watchKey?: string;
@@ -153,6 +154,12 @@ export function isDeferred(cron: Pick<Cron, "deferUntil">, now: number): boolean
   return cron.deferUntil !== undefined && now < cron.deferUntil;
 }
 
+function advanced(cron: Cron, scheduledAt: number, at: number): Cron {
+  const next = advanceNextFireAt(cron.schedule, isCalendarSchedule(cron.schedule) ? scheduledAt : at);
+  const { nextFireAt: _dropped, deferUntil: _cleared, ...rest } = cron;
+  return { ...rest, lastFiredAt: at, ...(next !== undefined ? { nextFireAt: next } : {}) };
+}
+
 function applyCronEdit(before: Cron, fields: Partial<Cron>, expected: CronPatch["expectedAuthority"]) {
   if (expected && (before.owner !== expected.owner || before.ownerScopeId !== expected.ownerScopeId))
     throw new Error("cron ownership changed during the edit");
@@ -210,6 +217,7 @@ export function createCronStore(
               contentPart(input.action),
               contentPart(input.message),
               contentPart(input.destination),
+              ...(input.connectorSource ? [contentPart(input.connectorSource)] : []),
               contentPart(title),
               ...(input.loopId !== undefined ? [contentPart(input.loopId)] : []),
               ...(input.runtime ? [contentPart(input.runtime)] : []),
@@ -218,6 +226,7 @@ export function createCronStore(
             ]);
       const cron = await createDeduped<Cron>(backing, contentId, (id) => ({
         ...buildTriggerBase(input, id, input.watchCreatedAt ?? now),
+        ...(input.connectorSource ? { connectorSource: input.connectorSource } : {}),
         ...(key !== undefined ? { watchKey: key } : {}),
         ...(input.watchSubmitSha !== undefined ? { watchSubmitSha: input.watchSubmitSha } : {}),
         ...(input.watchedHeadSha !== undefined ? { watchedHeadSha: input.watchedHeadSha } : {}),
@@ -359,15 +368,8 @@ export function createCronStore(
     async markFired(fired, at, scheduledAt) {
       await backing.update(fired.id, (cron) => {
         if (!isDeepStrictEqual(cron.schedule, fired.schedule)) return cron;
-        const advanceFrom = isCalendarSchedule(cron.schedule) ? (scheduledAt ?? at) : at;
-        const { deferUntil: _cleared, ...rest } = cron;
-        const nextFireAt = advanceNextFireAt(cron.schedule, advanceFrom);
-        return {
-          ...rest,
-          lastFiredAt: at,
-          nextFireAt,
-          ...(cron.watchKey && nextFireAt === undefined ? { enabled: false } : {}),
-        };
+        const next = advanced(cron, scheduledAt ?? at, at);
+        return cron.watchKey && next.nextFireAt === undefined ? { ...next, enabled: false } : next;
       });
     },
     async retireCompleted(fired) {
@@ -398,10 +400,7 @@ export function createCronStore(
         if (recoverNextFireAt(cron.schedule, cron.createdAt, cron.lastFiredAt, cron.nextFireAt) !== scheduledAt)
           return cron;
         claimed = true;
-        const advanceFrom = isCalendarSchedule(cron.schedule) ? scheduledAt : at;
-        const next = advanceNextFireAt(cron.schedule, advanceFrom);
-        const { nextFireAt: _dropped, deferUntil: _cleared, ...rest } = cron;
-        return { ...rest, lastFiredAt: at, ...(next !== undefined ? { nextFireAt: next } : {}) };
+        return advanced(cron, scheduledAt, at);
       };
       await backing.update(id, transform);
       return claimed;

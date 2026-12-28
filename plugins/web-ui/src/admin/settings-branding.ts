@@ -1,4 +1,5 @@
 import { html } from "lit";
+import { DEFAULT_GREETING } from "../shell-state.ts";
 import { inputRow, savedSection } from "./setting-controls.ts";
 import type { SettingsState } from "./settings.ts";
 
@@ -48,6 +49,7 @@ const fields = [
     40,
     "Acme Corp",
   ],
+  ["greeting", "branding-greeting", "Chat greeting", "The heading on a new, empty chat.", "420px", 0, DEFAULT_GREETING],
   [
     "supportSlackUrl",
     "branding-support-slack-url",

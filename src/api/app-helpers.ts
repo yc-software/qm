@@ -1395,6 +1395,9 @@ export function createAppHelpers(deps: AppDeps, app: App) {
               ? { ...base, approval, async: true }
               : {
                   ...base,
+                  ...(base.modelAccount === undefined && prior?.modelAccount !== undefined
+                    ? { modelAccount: prior.modelAccount }
+                    : {}),
                   ...(base.model === undefined && prior?.model !== undefined ? { model: prior.model } : {}),
                   ...(base.thinkingLevel === undefined && prior?.thinkingLevel !== undefined
                     ? { thinkingLevel: prior.thinkingLevel }

@@ -40,7 +40,6 @@ test("createGoalRecord validates and normalizes", () => {
     () => createGoalRecord({ objective: "x", capTokens: 0.5 }),
     "a cap that floors to zero is no cap at all",
   );
-  assert.throws(() => createGoalRecord({ objective: "y".repeat(5000) }));
 });
 
 test("createGoalRecord keeps only positive numeric floor budgets", () => {

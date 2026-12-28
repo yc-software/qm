@@ -199,16 +199,13 @@ struct NativeBackground: Decodable {
     let processId: String
     let command: String
     let startedAt: Double
-    let expiresAt: Double
     var id: String { processId }
   }
   struct Watch: Decodable, Identifiable {
     let id: String
-    let processId: String
     let command: String
     let pattern: String?
     let instructions: String?
-    let expiresAt: Double
   }
   struct Cron: Decodable, Identifiable {
     let id: String
@@ -365,12 +362,11 @@ struct NativeForkPoint: Identifiable {
       items.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
     var userSeqs: [Int] = []
     for entry in items {
-      let payload = entry
-      guard entry.presentationRole == "user", payload.isHidden != true,
+      guard entry.presentationRole == "user", entry.isHidden != true,
         let sequence = entry.seq
       else { continue }
-      let hasText = payload.text.map { !$0.isEmpty } ?? false
-      let hasAttachments = payload.body?.attachments.map { !$0.isEmpty } ?? false
+      let hasText = entry.text.map { !$0.isEmpty } ?? false
+      let hasAttachments = entry.body?.attachments.map { !$0.isEmpty } ?? false
       if hasText || hasAttachments { userSeqs.append(sequence) }
     }
 

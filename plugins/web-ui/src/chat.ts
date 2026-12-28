@@ -202,7 +202,7 @@ import { filePreviewKind } from "./file-open";
 import { audioPlayer, dataUrl, mediaFeed, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork, THINKING_STEP } from "./live-step";
 import { appState, botRailLayout, renderSidebarTop, syncUrlFromState } from "./shell";
-import { freshThreadRef } from "./shell-state";
+import { DEFAULT_GREETING, freshThreadRef } from "./shell-state";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
 import { openContextPage, sessionTopbarTpl } from "./session-scope";
 import { setPaneHeaderExtra } from "./pane-header-extras";
@@ -227,11 +227,10 @@ import {
 } from "./sessions";
 import {
   backgroundLabel,
-  clearWorking,
   conversationBackground,
   cronRowMeta,
   isAbandonedNewChat,
-  markWorking,
+  setWorking,
   chatSurfaceOf,
   watchActivityLabel,
 } from "./session-list";
@@ -300,27 +299,8 @@ interface SettledRowKey {
   tpl: TemplateResult | typeof nothing;
 }
 const settledRowCache = new WeakMap<object, SettledRowKey>();
-const CHAT_CTAS = [
-  "What can I help with?",
-  "Ahoy, what are we after?",
-  "What are we charting today?",
-  "Where shall we set sail?",
-  "What's the heading, captain?",
-];
-const CTA_INDEX_KEY = "web-ui:chat-cta";
 const INLINE_PAYLOAD_CHARS = 256_000;
 
-function nextChatCta(): string {
-  let index = 0;
-  try {
-    const stored = Number(localStorage.getItem(CTA_INDEX_KEY));
-    index = (Number.isInteger(stored) ? stored + 1 : 0) % CHAT_CTAS.length;
-    localStorage.setItem(CTA_INDEX_KEY, String(index));
-  } catch {
-    void 0;
-  }
-  return CHAT_CTAS[index]!;
-}
 const connectedConnectors = new Set<string>();
 const redrawHooks = new Set<() => void>();
 
@@ -362,8 +342,6 @@ export function createChatSurface(
     contextName: null as string | null,
     rememberedThreadRef: null as string | null,
     rememberedSessionId: null as string | null,
-    rememberedScopeId: null as string | null,
-    rememberedContextName: null as string | null,
     liveWork: null as WorkBlock | null,
     goal: null as GoalStripState | null,
     turnRuntime: null as TurnRuntime | null,
@@ -550,8 +528,6 @@ export function createChatSurface(
     }
   }
 
-  let ctaThreadRef: string | null | undefined;
-  let ctaText = CHAT_CTAS[0]!;
   let workTicker: ReturnType<typeof setInterval> | null = null;
   let liveWorkExpanded = false;
   let liveFoldOpened = false;
@@ -604,8 +580,6 @@ export function createChatSurface(
     teardownActiveChat();
     chatState.rememberedThreadRef = null;
     chatState.rememberedSessionId = null;
-    chatState.rememberedScopeId = null;
-    chatState.rememberedContextName = null;
     connectedConnectors.clear();
   }
 
@@ -666,7 +640,7 @@ export function createChatSurface(
   function preserveOutgoingWorkingDot(nextThreadRef: string | null): void {
     const live = liveTurnOf(chatState);
     if (!live || live === nextThreadRef) return;
-    sessionsState.list = markWorking(sessionsState.list, live);
+    sessionsState.list = setWorking(sessionsState.list, live, true);
   }
 
   function detachActiveChat(): void {
@@ -693,7 +667,7 @@ export function createChatSurface(
       hooks.onEvent?.(e);
       scheduleStreamDraw(agent);
       if (e.type === "agent_end" && !detachedAgents.has(agent))
-        sessionsState.list = clearWorking(sessionsState.list, threadRef);
+        sessionsState.list = setWorking(sessionsState.list, threadRef, false);
       const working = hooks.isWorking ? hooks.isWorking() : agent.state.isStreaming;
       if (working !== listedWorking || e.type === "agent_end") {
         listedWorking = working;
@@ -711,7 +685,7 @@ export function createChatSurface(
             reportHandledError("web:sessions_refresh", error);
           }
           if (!detachedAgents.has(agent)) {
-            sessionsState.list = clearWorking(sessionsState.list, threadRef);
+            sessionsState.list = setWorking(sessionsState.list, threadRef, false);
             renderList();
           }
           if (agent !== chatState.agent) return;
@@ -755,8 +729,6 @@ export function createChatSurface(
     chatState.inheritedLoaded = !session?.forkedFrom;
     chatState.rememberedThreadRef = ephemeral ? null : threadRef;
     chatState.rememberedSessionId = ephemeral ? null : sessionId;
-    chatState.rememberedScopeId = ephemeral ? null : scopeId;
-    chatState.rememberedContextName = ephemeral ? null : contextName;
     ctx.composer.state.draft = ephemeral ? "" : storedDraft(threadRef);
     syncLocation();
     chatState.transcriptAnchorSeq = null;
@@ -848,6 +820,7 @@ export function createChatSurface(
     return {
       effortLevel: ctx.composer.state.effortLevel,
       fastMode: ctx.composer.state.fastMode,
+      modelAccount: ctx.composer.pickedAccount(),
       ...target,
     };
   }
@@ -1167,6 +1140,19 @@ export function createChatSurface(
     chatState.loadedPage = chatState.sessionId ? { sessionId: chatState.sessionId, page } : null;
   }
 
+  function transcriptGuard(sessionId: string, agent: Agent): () => boolean {
+    const generation = ++transcriptRefreshGeneration;
+    const original = agent.state.messages;
+    const last = original.at(-1);
+    return () =>
+      generation === transcriptRefreshGeneration &&
+      sessionId === chatState.sessionId &&
+      agent === chatState.agent &&
+      !agent.state.isStreaming &&
+      agent.state.messages === original &&
+      original.at(-1) === last;
+  }
+
   function transcriptAnchor(): number | null {
     return chatState.transcriptAnchorSeq;
   }
@@ -1181,14 +1167,7 @@ export function createChatSurface(
       return Promise.resolve();
     const agent = chatState.agent;
     if (!agent || agent.state.isStreaming) return Promise.resolve();
-    const generation = ++transcriptRefreshGeneration;
-    const original = agent.state.messages;
-    const isCurrent = (): boolean =>
-      generation === transcriptRefreshGeneration &&
-      s.id === chatState.sessionId &&
-      agent === chatState.agent &&
-      !agent.state.isStreaming &&
-      agent.state.messages === original;
+    const isCurrent = transcriptGuard(s.id, agent);
     const refresh = (async () => {
       const messages = pageMessages(page);
       if (approvals) {
@@ -1205,16 +1184,9 @@ export function createChatSurface(
   async function replaceTranscriptFromItems(agent: Agent): Promise<void> {
     const sessionId = chatState.sessionId;
     if (!sessionId || agent !== chatState.agent || agent.state.isStreaming) return drawActiveChat(agent);
-    const generation = ++transcriptRefreshGeneration;
     const originalMessages = agent.state.messages;
     const last = originalMessages.at(-1) as AssistantWork | undefined;
-    const isCurrent = (): boolean =>
-      generation === transcriptRefreshGeneration &&
-      sessionId === chatState.sessionId &&
-      agent === chatState.agent &&
-      !agent.state.isStreaming &&
-      agent.state.messages === originalMessages &&
-      agent.state.messages.at(-1) === last;
+    const isCurrent = transcriptGuard(sessionId, agent);
     if (last?.stopReason === "error" && !last.interruptedRunId) return drawActiveChat(agent);
     try {
       if (last?.stopReason === "error" && last.interruptedRunId) {
@@ -1420,8 +1392,6 @@ export function createChatSurface(
     chatState.scopeId = match.scopeId;
     if (match.channelName) chatState.contextName = match.channelName;
     chatState.rememberedSessionId = match.id;
-    chatState.rememberedScopeId = chatState.scopeId;
-    chatState.rememberedContextName = chatState.contextName;
     syncLocation();
   }
 
@@ -1648,16 +1618,8 @@ export function createChatSurface(
     </div>`;
   }
 
-  function chatCta(): string {
-    if (chatState.threadRef !== ctaThreadRef) {
-      ctaThreadRef = chatState.threadRef;
-      ctaText = nextChatCta();
-    }
-    return ctaText;
-  }
-
   function emptyHeading(): TemplateResult {
-    const heading = html`<h1 class="chat-cta">${chatCta()}</h1>`;
+    const heading = html`<h1 class="chat-cta">${appState.me?.greeting ?? DEFAULT_GREETING}</h1>`;
     if (!chatState.fireAndForget) return heading;
     return html`<div class="ephemeral-empty">${heading} ${fireAndForgetHint()}</div>`;
   }
@@ -3144,13 +3106,6 @@ export function createChatSurface(
     void refreshSessions({ silent: true }).finally(() => drawActiveChat());
   }
 
-  const SUBAGENT_STATE_LABEL: Record<SubagentRow["state"], string> = {
-    working: "working",
-    waiting: "waiting",
-    done: "done",
-    failed: "failed",
-  };
-
   function subagentRowTpl(rootId: string, row: SubagentRow): TemplateResult {
     const now = Date.now();
     const elapsed = goalElapsedLabel(row.startedAt, row.endedAt ?? now);
@@ -3165,9 +3120,7 @@ export function createChatSurface(
             ? html`<span class="subagent-row-purpose" dir="auto">${row.session.purpose}</span>`
             : nothing
         }
-        <span class="subagent-row-meta"
-          >${row.state === "working" ? elapsed : `${SUBAGENT_STATE_LABEL[row.state]} · ${elapsed}`}</span
-        >
+        <span class="subagent-row-meta">${row.state === "working" ? elapsed : `${row.state} · ${elapsed}`}</span>
       </button>
       ${
         row.state === "failed"
@@ -3385,7 +3338,7 @@ export function createChatSurface(
       const active = activeToolRow(work);
       const call = toolBody(active?.call);
       const tool = active?.call?.tool ?? "";
-      const verb = active ? (TOOL_META[toolCategory(active.call?.tool ?? null, call)] ?? UNKNOWN_TOOL).active : null;
+      const verb = active ? toolMeta(active.call?.tool ?? null, call).active : null;
       return {
         icon: RefreshCw,
         label: verb ? `${verb} interrupted, resuming…` : "Interrupted, resuming…",
@@ -3409,7 +3362,7 @@ export function createChatSurface(
     const call = toolBody(row.call);
     const result = toolBody(row.result);
     const tool = rowTool(row) ?? "unknown";
-    const meta = TOOL_META[toolCategory(rowTool(row), rowArgs(row))] ?? UNKNOWN_TOOL;
+    const meta = toolMeta(rowTool(row), rowArgs(row));
     const secs = elapsedSeconds(row.call?.createdAt) || workSeconds(work);
     const posting = postSpeechText(row, true);
     if (posting) {
@@ -3492,10 +3445,7 @@ export function createChatSurface(
       const live = active && last && !work.stale && !work.pendingApprovals?.length;
       const oneStep = live && !stopping;
       let step = oneStep && preStepWork(chatState.liveWork) ? THINKING_STEP : null;
-      if (oneStep && !step)
-        step =
-          currentStep(liveSteps, work, (tool, payload) => TOOL_META[toolCategory(tool, payload)] ?? UNKNOWN_TOOL) ??
-          checkedReplyStep(liveRun.at(-2)?.[0]);
+      if (oneStep && !step) step = currentStep(liveSteps, work, toolMeta) ?? checkedReplyStep(liveRun.at(-2)?.[0]);
       let label = last ? workLabel(work) : "Worked";
       if (step) label = step.label;
       if (stopping && last) label = "Stopping…";
@@ -3672,6 +3622,8 @@ export function createChatSurface(
     },
   };
   const UNKNOWN_TOOL = { icon: Wrench, active: "Working", attempted: "Tried step" };
+  const toolMeta = (tool: string | null, payload: ToolPayload) =>
+    TOOL_META[toolCategory(tool, payload)] ?? UNKNOWN_TOOL;
 
   function toolName(tool: string): string {
     const parts = tool.split(/__|[/:.]/).filter(Boolean);
@@ -3865,8 +3817,8 @@ export function createChatSurface(
     const call = toolBody(row.call);
     const result = toolBody(row.result);
     const tool = rowTool(row) ?? "unknown";
-    const knownMeta = TOOL_META[toolCategory(tool, rowArgs(row))];
-    const meta = knownMeta ?? UNKNOWN_TOOL;
+    const meta = toolMeta(tool, rowArgs(row));
+    const knownMeta = meta !== UNKNOWN_TOOL;
     const name = toolName(tool) || "Tool";
     const kind = toolRowKind(row, status);
     let label = knownMeta ? meta.attempted : `Tried ${name}`;
@@ -4135,6 +4087,7 @@ export function createChatSurface(
           threadRef: chatState.threadRef,
           scopeId: chatState.scopeId,
           channelName: chatState.contextName,
+          modelAccount: ctx.composer.pickedAccount(),
         },
         queuedRunId,
       ),

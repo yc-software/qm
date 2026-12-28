@@ -90,14 +90,8 @@ test("teardown captures a provider checkpoint before pausing", async () => {
 
 test("restart rolls a paused session back to its checkpoint without resuming the old microVM", async () => {
   const store: DurableMap<StoredManagedAgentsSandbox> = testMap<StoredManagedAgentsSandbox>();
-  const restored: string[] = [];
-  sandbox = make({
-    snapshots: undefined,
-    store,
-    onError: (e: { code: string }) => {
-      if (e.code === "checkpoint_restored") restored.push(e.code);
-    },
-  });
+  const errors: string[] = [];
+  sandbox = make({ snapshots: undefined, store, onError: (e: { code: string }) => errors.push(e.code) });
   const h = await sandbox.provision(scope);
   await sandbox.teardown(h);
   const before = await store.get(scope);
@@ -115,7 +109,7 @@ test("restart rolls a paused session back to its checkpoint without resuming the
   assert.equal(fake.resumeCalls().length, resumes);
   assert.equal(fake.guestDisconnects().length, disconnects);
   assert.equal(fake.createdCount(scopeName()), 1);
-  assert.deepEqual(restored, ["checkpoint_restored"]);
+  assert.deepEqual(errors, []);
   const again = await sandbox.provision(scope);
   assert.equal(again.coldStart, false);
   assert.equal(fake.current(scopeName())?.sandboxId, after?.sandboxId);

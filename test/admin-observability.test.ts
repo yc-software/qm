@@ -1202,7 +1202,6 @@ test("admin governance reports the sandbox's actual egress enforcement capabilit
     backend: "sprites",
     declaredFidelity: "none",
     effectiveFidelity: "none",
-    fidelity: "none",
     active: false,
     reason: "backend_unsupported",
   });
@@ -1212,7 +1211,6 @@ test("admin governance reports the sandbox's actual egress enforcement capabilit
       backend: "sprites",
       declaredFidelity: "ip_port",
       effectiveFidelity: "ip_port",
-      fidelity: "ip_port",
       active: false,
       reason: "backend_unsupported",
     },
@@ -1222,7 +1220,6 @@ test("admin governance reports the sandbox's actual egress enforcement capabilit
     backend: "sprites",
     declaredFidelity: "domain",
     effectiveFidelity: "none",
-    fidelity: "none",
     active: false,
     reason: "control_plane_unconfigured",
   });
@@ -1230,7 +1227,6 @@ test("admin governance reports the sandbox's actual egress enforcement capabilit
     backend: "sprites",
     declaredFidelity: "domain",
     effectiveFidelity: "domain",
-    fidelity: "domain",
     active: true,
     reason: "ready",
   });

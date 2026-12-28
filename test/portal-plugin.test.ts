@@ -15,7 +15,7 @@ test("portal signs /d/ ingress with the principal as the canonical tail (core-ve
   const secret = "portal-source-auth-secret";
   const path = "/d/dep-1/assets/app.js?q=a+b%2Fc&n=1";
   const principal = "U00000001";
-  const headers = signedHeaders(secret, "GET", path, "", principal);
+  const headers = signedHeaders(secret, "GET", path, principal);
   const ts = Number(headers["x-timestamp"]);
   assert.equal(headers["x-signature"], signRequest(secret, ts, canonicalPayload("GET", path, principal)));
 });

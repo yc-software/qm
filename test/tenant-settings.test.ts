@@ -22,7 +22,7 @@ import { twoTenants, type TwoTenants } from "./support/two-tenants.ts";
 const ORG = scopeId("org", "test-org");
 
 describe("tenant settings schema", () => {
-  it("accepts the four keys and normalizes allowed emails", () => {
+  it("accepts identity, branding and gateway keys and normalizes allowed emails", () => {
     assert.deepEqual(
       tenantSettingsSchema.parse({
         oidcClient: { clientId: "client" },
@@ -180,14 +180,11 @@ describe("tenant settings and operator commands", () => {
       admins: [{ principal_id: "grace@example.com", scope_id: scopeId("org", orgId()), role: "org_admin" }],
     });
     assert.deepEqual(await members(db.tenants[0]), { directory: [], admins: [] });
-    const [lookup] = await db.owner.q("SELECT to_regprocedure('qm_tenants_for_email(text)') IS NOT NULL AS present");
-    if (lookup!.present) {
-      const found = await db.app.q("SELECT tenant_id::text AS id FROM qm_tenants_for_email($1)", ["grace@example.com"]);
-      assert.deepEqual(
-        found.map((r) => r.id),
-        [tenant],
-      );
-    }
+    const found = await db.app.q("SELECT tenant_id::text AS id FROM qm_tenants_for_email($1)", ["grace@example.com"]);
+    assert.deepEqual(
+      found.map((r) => r.id),
+      [tenant],
+    );
   });
 
   it("prints usage for unknown commands and flags", async () => {

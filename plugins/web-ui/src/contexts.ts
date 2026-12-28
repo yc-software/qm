@@ -464,16 +464,13 @@ function detailTpl(c: CoreContext): TemplateResult {
   `;
 }
 
+function resourcesEmpty(r: ScopeResourcesView): boolean {
+  return [r.files, r.webhooks, r.crons, r.apps, r.skills].every((list) => list.length === 0);
+}
+
 function scopeResourcesEmpty(scopeId: string): boolean {
   const r = contextsState.resourcesScope === scopeId ? contextsState.resources : null;
-  return Boolean(
-    r &&
-    r.files.length === 0 &&
-    r.webhooks.length === 0 &&
-    r.crons.length === 0 &&
-    r.apps.length === 0 &&
-    r.skills.length === 0,
-  );
+  return Boolean(r && resourcesEmpty(r));
 }
 
 function resourceSections(scopeId: string): TemplateResult | typeof nothing {
@@ -485,15 +482,7 @@ function resourceSections(scopeId: string): TemplateResult | typeof nothing {
       ? html`<div class="empty compact">Loading this context's files, webhooks, crons, apps and skills…</div>`
       : html``;
   }
-  if (
-    r.files.length === 0 &&
-    r.webhooks.length === 0 &&
-    r.crons.length === 0 &&
-    r.apps.length === 0 &&
-    r.skills.length === 0
-  ) {
-    return nothing;
-  }
+  if (resourcesEmpty(r)) return nothing;
   const manage = r.manageable;
   return html`
     ${r.files.length ? resourceGroup("Files", r.files.map(fileRow)) : nothing}

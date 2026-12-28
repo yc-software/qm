@@ -217,6 +217,10 @@ describe("group-DM (mpim) membership (addressed by participant set, §10)", () =
     assert.deepEqual(await d.resolveGroupByParticipants(["bo@example.com", "ada@example.com"], "slack"), {
       kind: "none",
     });
+    assert.deepEqual(await d.resolveGroupByParticipants(["bo@example.com", "ada@example.com"], "partner-chat"), {
+      kind: "one",
+      groupId: "partner-chat:1:group:9",
+    });
   });
 
   it("replaceGroups is a full per-org swap", async () => {
