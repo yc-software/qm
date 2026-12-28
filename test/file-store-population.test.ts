@@ -2,8 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { collectNamedOutbound, materializeInbound, type ArtifactRegistration } from "../src/core/attachments.ts";
 import { type FileArtifactStore } from "../src/files/file-artifact-store.ts";
-import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
-import { createMemoryBlobTransferStore } from "../src/persistence/blob-transfer.ts";
+import { createMemoryDurableByteStore, TRANSFER_KEYS } from "../src/files/durable-byte-store.ts";
 import { scopeId } from "../src/types.ts";
 import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
@@ -56,7 +55,13 @@ test("collectNamedOutbound registers an 'out' artifact at the registration owner
   const store = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
   const { sandbox } = memSandbox({ "flag.png": PNG });
 
-  const out = await collectNamedOutbound(sandbox, HANDLE, ["flag.png"], createMemoryBlobTransferStore(), reg(store));
+  const out = await collectNamedOutbound(
+    sandbox,
+    HANDLE,
+    ["flag.png"],
+    createMemoryDurableByteStore(TRANSFER_KEYS),
+    reg(store),
+  );
   assert.equal(out.attachments.length, 1, "the file is still delivered");
 
   const page = await store.listOwnedByScopes([owner]);
@@ -74,8 +79,20 @@ test("collectNamedOutbound is idempotent on re-run with the same seed (G6 requeu
   const store = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
   const { sandbox } = memSandbox({ "a.txt": "one", "b.txt": "two" });
 
-  await collectNamedOutbound(sandbox, HANDLE, ["a.txt", "b.txt"], createMemoryBlobTransferStore(), reg(store));
-  await collectNamedOutbound(sandbox, HANDLE, ["a.txt", "b.txt"], createMemoryBlobTransferStore(), reg(store));
+  await collectNamedOutbound(
+    sandbox,
+    HANDLE,
+    ["a.txt", "b.txt"],
+    createMemoryDurableByteStore(TRANSFER_KEYS),
+    reg(store),
+  );
+  await collectNamedOutbound(
+    sandbox,
+    HANDLE,
+    ["a.txt", "b.txt"],
+    createMemoryDurableByteStore(TRANSFER_KEYS),
+    reg(store),
+  );
   assert.equal((await store.listOwnedByScopes([owner])).files.length, 2, "two files, not four");
 });
 
@@ -92,7 +109,7 @@ test("a doc-store fault does NOT break delivery (best-effort registration)", asy
     sandbox,
     HANDLE,
     ["report.csv"],
-    createMemoryBlobTransferStore(),
+    createMemoryDurableByteStore(TRANSFER_KEYS),
     reg(throwing, { onError: (e) => errors.push(e) }),
   );
   assert.equal(out.attachments.length, 1, "delivery still succeeds despite the store fault");
@@ -101,8 +118,8 @@ test("a doc-store fault does NOT break delivery (best-effort registration)", asy
 
 test("materializeInbound registers an 'in' artifact, openable", async () => {
   const store = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
-  const transfer = createMemoryBlobTransferStore();
-  const { blobId } = await transfer.put(PNG);
+  const transfer = createMemoryDurableByteStore(TRANSFER_KEYS);
+  const { blobKey: blobId } = await transfer.put(PNG);
 
   const inb = await materializeInbound(
     [{ name: "shared.png", mimetype: "image/png", sizeBytes: PNG.length, blobId }],
@@ -128,13 +145,13 @@ test("materializeInbound registers an 'in' artifact, openable", async () => {
 });
 
 test("materializeInbound reports a file it could not save to Files instead of passing it on", async () => {
-  const transfer = createMemoryBlobTransferStore();
+  const transfer = createMemoryDurableByteStore(TRANSFER_KEYS);
   const throwing = {
     put: async () => {
       throw new Error("doc store down");
     },
   } as unknown as FileArtifactStore;
-  const { blobId } = await transfer.put(PNG);
+  const { blobKey: blobId } = await transfer.put(PNG);
   const errors: unknown[] = [];
   const failed = await materializeInbound(
     [{ name: "b.png", mimetype: "image/png", sizeBytes: PNG.length, blobId }],

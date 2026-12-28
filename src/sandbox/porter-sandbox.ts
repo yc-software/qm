@@ -25,7 +25,7 @@ import {
   ephemeralCredLinkPaths,
   type CredentialPathSpec,
 } from "../credentials/resident-paths.ts";
-import type { BlobTransferStore } from "../persistence/blob-transfer.ts";
+import type { DurableByteStore } from "../files/durable-byte-store.ts";
 import { runAbortable } from "./exec-kill.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import type {
@@ -61,7 +61,7 @@ export interface PorterSandboxOptions {
   ttlSec?: number;
   defaultTimeoutSec?: number;
   egressProxyUrl?: string;
-  blobTransfer?: BlobTransferStore;
+  blobTransfer?: DurableByteStore;
   signingSecret?: string;
   capabilitySecret?: string;
   apiBaseUrl?: string;

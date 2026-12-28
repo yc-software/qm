@@ -232,11 +232,7 @@ import { createMcpToolService, mcpServerAuth } from "./mcp/mcp-tool-service.ts";
 import { createMcpClient } from "./mcp/mcp-client.ts";
 import { createMcpPackFetcher } from "./skills/mcp-pack-fetcher.ts";
 import {
-  createLocalBlobTransferStore,
-  createS3BlobTransferStore,
-  type BlobTransferStore,
-} from "./persistence/blob-transfer.ts";
-import {
+  TRANSFER_KEYS,
   createLocalDurableByteStore,
   createS3DurableByteStore,
   type DurableByteStore,
@@ -567,7 +563,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   fireDropResolution?: (drop: DropResolution) => Promise<unknown>;
   memory: MemoryService;
   sandboxResources: SandboxResources;
-  blobTransfer: BlobTransferStore;
+  blobTransfer: DurableByteStore;
   fileUploads?: DirectFileUploads;
   featureFlags: FeatureFlagStore;
   decisions: DecisionStore;
@@ -852,15 +848,16 @@ export function buildApp(
 
   const s3 = config.s3Endpoint ? s3Client(config.s3Region, { endpoint: config.s3Endpoint }) : undefined;
   const s3Override = s3 ? { _client: s3 } : {};
-  const blobTransfer: BlobTransferStore =
+  const blobTransfer: DurableByteStore =
     config.transferStore === "s3" && config.s3Bucket
-      ? createS3BlobTransferStore({
+      ? createS3DurableByteStore({
           ...s3Override,
           bucket: config.s3Bucket,
           ...(config.s3Region ? { region: config.s3Region } : {}),
           ...(config.s3Prefix ? { prefix: config.s3Prefix } : {}),
+          keys: TRANSFER_KEYS,
         })
-      : createLocalBlobTransferStore(join(config.dataDir, "transfer"));
+      : createLocalDurableByteStore(config.dataDir, TRANSFER_KEYS);
   const byteBucket = config.snapshotStore === "s3" ? config.s3Bucket : undefined;
   const durableBytes = (s3Prefix: string, localDir: string): DurableByteStore =>
     byteBucket
@@ -3171,7 +3168,7 @@ export function buildApp(
     60_000,
     { label: "approval expiry", immediate: true },
   );
-  const blobSweeper = createSweeper(() => blobTransfer.sweep(BLOB_TTL_MS), 30 * 60_000);
+  const blobSweeper = createSweeper(() => blobTransfer.sweep?.(BLOB_TTL_MS), 30 * 60_000);
   const fileEditBlobSweeper = createSweeper(() => files.reclaimBlobs?.(), 60_000, { label: "file edit blobs" });
   const BLOB_TRANSFER_EXPIRY_DAYS = 1;
   void blobTransfer

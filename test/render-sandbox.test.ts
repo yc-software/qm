@@ -11,7 +11,7 @@ import {
   type StoredRenderNamespace,
   type StoredRenderScratch,
 } from "../src/sandbox/render-sandbox.ts";
-import { createLocalBlobTransferStore } from "../src/persistence/blob-transfer.ts";
+import { TRANSFER_KEYS, createLocalDurableByteStore } from "../src/files/durable-byte-store.ts";
 import { scopeId, type ScopeId } from "../src/types.ts";
 import { supportsAgentComputerExport, supportsProcessSessions } from "../src/sandbox/sandbox.ts";
 import { pollProcess } from "../src/sandbox/process-poll.ts";
@@ -37,7 +37,7 @@ function setup(
   const http = options.http ? serveFakeRenderApi(t, fake, options.intercept) : undefined;
   const client = http ? createSdkRenderClient({ apiKey: "render-test-key", workspaceId: "tea-test" }) : fake.client;
   const dir = mkdtempSync(join(tmpdir(), "render-ws-"));
-  const blobTransfer = createLocalBlobTransferStore(join(dir, "blobs"));
+  const blobTransfer = createLocalDurableByteStore(join(dir, "blobs"), TRANSFER_KEYS);
   const store = testMap<StoredRenderSandbox>();
   const scratchStore = testMap<StoredRenderScratch>();
   const cleanupStore = testMap<StoredRenderCleanup>();

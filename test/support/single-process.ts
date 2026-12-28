@@ -1,6 +1,6 @@
 import { createNoopAdvisoryLock } from "../../src/persistence/advisory-lock.ts";
 import { createNoopLeaderLease } from "../../src/persistence/leader-lease.ts";
-import { createMemoryBlobTransferStore } from "../../src/persistence/blob-transfer.ts";
+import { TRANSFER_KEYS, createMemoryDurableByteStore } from "../../src/files/durable-byte-store.ts";
 import type { CommandApprovalGrant, PendingApprovalRecord } from "../../src/types.ts";
 import type { PromptSnapshot } from "../../src/core/orchestrator/prompt-snapshot.ts";
 import { testMap, testUsers } from "./test-database.ts";
@@ -30,7 +30,7 @@ export const singleProcessDeps = () => ({
   ),
   approvalGrants: testMap<CommandApprovalGrant>(),
   promptSnapshots: testMap<PromptSnapshot>(),
-  blobTransfer: createMemoryBlobTransferStore(),
+  blobTransfer: createMemoryDurableByteStore(TRANSFER_KEYS),
   surfaces: testSurfaces(),
   users: testUsers(),
 });

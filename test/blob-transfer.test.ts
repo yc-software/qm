@@ -1,3 +1,4 @@
+import { buffer } from "node:stream/consumers";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
@@ -19,14 +20,15 @@ import {
 } from "@aws-sdk/client-s3";
 import {
   BlobHashMismatchError,
-  BlobTooLargeError,
-  collectBlob,
-  createLocalBlobTransferStore,
-  createMemoryBlobTransferStore,
-  createS3BlobTransferStore,
+  ByteSourceTooLargeError,
+  TRANSFER_KEYS,
+  createLocalDurableByteStore,
+  createMemoryDurableByteStore,
+  createS3DurableByteStore,
+  editBlobKey,
   S3_PART_BYTES,
-  type BlobTransferStore,
-} from "../src/persistence/blob-transfer.ts";
+  type DurableByteStore,
+} from "../src/files/durable-byte-store.ts";
 
 function fakeS3(now: () => number = () => Date.now(), hooks: { onAbort?: () => void } = {}) {
   const objects = new Map<string, { body: Buffer; lastModified: Date }>();
@@ -44,7 +46,8 @@ function fakeS3(now: () => number = () => Date.now(), hooks: { onAbort?: () => v
       }
       if (command instanceof UploadPartCommand) {
         const input = command.input;
-        const body = input.Body as Buffer;
+        if (!(input.Body instanceof Readable) && !Buffer.isBuffer(input.Body)) throw new Error("unexpected part body");
+        const body = Buffer.isBuffer(input.Body) ? input.Body : await buffer(input.Body);
         partSizes.push(body.length);
         const parts = uploads.get(input.UploadId as string);
         if (!parts) throw new Error("no such upload");
@@ -118,13 +121,14 @@ function fakeS3(now: () => number = () => Date.now(), hooks: { onAbort?: () => v
   };
 }
 
+const TENANT = "11111111-1111-4111-8111-111111111111";
 const localDir = (): string => mkdtempSync(join(tmpdir(), "blob-xfer-"));
-const stores = (): Array<[string, BlobTransferStore, string | null]> => {
+const stores = (): Array<[string, DurableByteStore, string | null]> => {
   const dir = localDir();
   return [
-    ["local-fs", createLocalBlobTransferStore(dir), dir],
-    ["memory", createMemoryBlobTransferStore(), null],
-    ["s3", createS3BlobTransferStore({ bucket: "b", _client: fakeS3().client }), null],
+    ["local-fs", createLocalDurableByteStore(dir, TRANSFER_KEYS), dir],
+    ["memory", createMemoryDurableByteStore(TRANSFER_KEYS), null],
+    ["s3", createS3DurableByteStore({ bucket: "b", keys: TRANSFER_KEYS, _client: fakeS3().client }), null],
   ];
 };
 
@@ -134,23 +138,23 @@ for (const [label, store, _dir] of stores()) {
     const info = await store.put(data);
     assert.equal(info.sizeBytes, data.length);
     assert.equal(info.sha256, createHash("sha256").update(data).digest("hex"));
-    const opened = await store.open(info.blobId);
+    const opened = await store.open(info.blobKey);
     assert.ok(opened);
     assert.equal(opened.sizeBytes, data.length);
-    assert.equal((await collectBlob(opened.stream)).toString("utf8"), "hello, world");
+    assert.equal((await buffer(opened.stream)).toString("utf8"), "hello, world");
   });
 
   test(`${label}: put a STREAM (multi-chunk) reassembles in order`, async () => {
     const chunks = ["alpha", "-", "beta", "-", "gamma"].map((s) => Buffer.from(s));
     const info = await store.put(Readable.from(chunks));
-    const opened = await store.open(info.blobId);
-    assert.equal((await collectBlob(opened!.stream)).toString("utf8"), "alpha-beta-gamma");
+    const opened = await store.open(info.blobKey);
+    assert.equal((await buffer(opened!.stream)).toString("utf8"), "alpha-beta-gamma");
   });
 
-  test(`${label}: maxBytes trips BlobTooLargeError mid-stream`, async () => {
+  test(`${label}: maxBytes trips ByteSourceTooLargeError mid-stream`, async () => {
     await assert.rejects(
       () => store.put(Buffer.alloc(1000), { maxBytes: 500 }),
-      (e) => e instanceof BlobTooLargeError,
+      (e) => e instanceof ByteSourceTooLargeError,
     );
   });
 
@@ -174,7 +178,7 @@ for (const [label, store, _dir] of stores()) {
   });
 
   test(`${label}: delete removes a staged blob`, async () => {
-    const { blobId } = await store.put(Buffer.from("ephemeral"));
+    const { blobKey: blobId } = await store.put(Buffer.from("ephemeral"));
     assert.ok(await store.open(blobId));
     await store.delete(blobId);
     assert.equal(await store.open(blobId), null);
@@ -183,46 +187,50 @@ for (const [label, store, _dir] of stores()) {
   test(`${label}: sweep(0) reclaims staged blobs`, async () => {
     await store.put(Buffer.from("a"));
     await store.put(Buffer.from("b"));
-    const removed = await store.sweep(0);
+    const removed = (await store.sweep?.(0)) ?? 0;
     assert.ok(removed >= 2);
   });
 }
 
 test("local-fs: a failed put (over cap) leaves no orphan blob file behind", async () => {
   const dir = localDir();
-  const store = createLocalBlobTransferStore(dir);
+  const store = createLocalDurableByteStore(dir, TRANSFER_KEYS);
   await assert.rejects(
     () => store.put(Buffer.alloc(1000), { maxBytes: 100 }),
-    (e) => e instanceof BlobTooLargeError,
+    (e) => e instanceof ByteSourceTooLargeError,
   );
-  const leftover = readdirSync(dir);
+  const leftover = readdirSync(join(dir, "transfer"));
   assert.deepEqual(leftover, []);
 });
 
 test("local-fs: a finalized blob is named by its id (no .part suffix lingering)", async () => {
   const dir = localDir();
-  const store = createLocalBlobTransferStore(dir);
-  const { blobId } = await store.put(Buffer.from("done"));
-  const names = readdirSync(dir);
+  const store = createLocalDurableByteStore(dir, TRANSFER_KEYS);
+  const { blobKey: blobId } = await store.put(Buffer.from("done"));
+  const names = readdirSync(join(dir, "transfer"));
   assert.deepEqual(names, [blobId]);
 });
 
 test("s3: blobs are keyed under '<prefix>transfer/<id>' (snapshot-bucket coexistence)", async () => {
   const { objects, client } = fakeS3();
-  const store = createS3BlobTransferStore({ bucket: "b", prefix: "core/", _client: client });
-  const { blobId } = await store.put(Buffer.from("payload"));
+  const store = createS3DurableByteStore({ bucket: "b", keys: TRANSFER_KEYS, prefix: "core/", _client: client });
+  const { blobKey: blobId } = await store.put(Buffer.from("payload"));
   assert.deepEqual([...objects.keys()], [`core/transfer/${blobId}`]);
 });
 
 test("s3: open returns null for a missing object (NoSuchKey is not an error)", async () => {
-  const store = createS3BlobTransferStore({ bucket: "b", _client: fakeS3().client });
+  const store = createS3DurableByteStore({ bucket: "b", keys: TRANSFER_KEYS, _client: fakeS3().client });
   assert.equal(await store.open("ffffffffffffffffffffffffffffffff"), null);
 });
 
 test("s3: open THROWS on a transient error (does NOT masquerade a 5xx/throttle as absent)", async () => {
   const boom = new Error("ServiceUnavailable") as Error & { $metadata: { httpStatusCode: number } };
   boom.$metadata = { httpStatusCode: 503 };
-  const store = createS3BlobTransferStore({ bucket: "b", _client: { send: async () => Promise.reject(boom) } });
+  const store = createS3DurableByteStore({
+    bucket: "b",
+    keys: TRANSFER_KEYS,
+    _client: { send: async () => Promise.reject(boom) },
+  });
   await assert.rejects(() => store.open("ffffffffffffffffffffffffffffffff"), /ServiceUnavailable/);
 });
 
@@ -230,12 +238,12 @@ test("local-fs: open THROWS on a non-ENOENT stat error (ENOTDIR), not a false 40
   const dir = localDir();
   const fileAsDir = join(dir, "not-a-dir");
   writeFileSync(fileAsDir, "i am a file");
-  const broken = createLocalBlobTransferStore(fileAsDir);
+  const broken = createLocalDurableByteStore(fileAsDir, TRANSFER_KEYS);
   await assert.rejects(
     () => broken.open("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
     (e: NodeJS.ErrnoException) => e.code === "ENOTDIR",
   );
-  const ok = createLocalBlobTransferStore(dir);
+  const ok = createLocalDurableByteStore(dir, TRANSFER_KEYS);
   assert.equal(await ok.open("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), null);
 });
 
@@ -243,7 +251,7 @@ test("s3: a malformed blobId never touches S3 (anti-traversal guard)", async () 
   let sends = 0;
   const { client } = fakeS3();
   const guarded = { send: (c: unknown) => (sends++, client.send(c)) };
-  const store = createS3BlobTransferStore({ bucket: "b", _client: guarded });
+  const store = createS3DurableByteStore({ bucket: "b", keys: TRANSFER_KEYS, _client: guarded });
   assert.equal(await store.open("../etc/passwd"), null);
   await store.delete("../etc/passwd");
   assert.equal(sends, 0);
@@ -253,20 +261,20 @@ test("s3: sweep deletes only blobs older than the cutoff, by LastModified", asyn
   const realNow = Date.now();
   let clock = realNow - 60_000;
   const { objects, client } = fakeS3(() => clock);
-  const store = createS3BlobTransferStore({ bucket: "b", _client: client });
+  const store = createS3DurableByteStore({ bucket: "b", keys: TRANSFER_KEYS, _client: client });
   const old = await store.put(Buffer.from("stale"));
   clock = realNow;
   const fresh = await store.put(Buffer.from("fresh"));
-  const removed = await store.sweep(5_000);
+  const removed = await store.sweep?.(5_000);
   assert.equal(removed, 1);
-  assert.equal(await store.open(old.blobId), null);
-  assert.ok(await store.open(fresh.blobId));
-  assert.deepEqual([...objects.keys()], [`transfer/${fresh.blobId}`]);
+  assert.equal(await store.open(old.blobKey), null);
+  assert.ok(await store.open(fresh.blobKey));
+  assert.deepEqual([...objects.keys()], [`transfer/${fresh.blobKey}`]);
 });
 
 test("s3 ensureExpiry installs a transfer-prefix lifecycle rule on a bucket with no existing config", async () => {
   const fake = fakeS3();
-  const store = createS3BlobTransferStore({ bucket: "b", _client: fake.client });
+  const store = createS3DurableByteStore({ bucket: "b", keys: TRANSFER_KEYS, _client: fake.client });
   const installed = await store.ensureExpiry!(1);
   assert.equal(installed, true);
   const cfg = fake.getLifecycle();
@@ -287,7 +295,7 @@ test("s3 ensureExpiry preserves unrelated rules and replaces only its own (idemp
       { ID: "qm-transfer-expiry", Status: "Enabled", Expiration: { Days: 9 } },
     ],
   });
-  const store = createS3BlobTransferStore({ bucket: "b", _client: fake.client });
+  const store = createS3DurableByteStore({ bucket: "b", keys: TRANSFER_KEYS, _client: fake.client });
   await store.ensureExpiry!(2);
   const rules = fake.getLifecycle()!.Rules;
   assert.ok(
@@ -300,13 +308,13 @@ test("s3 ensureExpiry preserves unrelated rules and replaces only its own (idemp
 });
 
 test("local + memory stores do not implement ensureExpiry (they stay on the in-process sweep)", () => {
-  assert.equal(createLocalBlobTransferStore(localDir()).ensureExpiry, undefined);
-  assert.equal(createMemoryBlobTransferStore().ensureExpiry, undefined);
+  assert.equal(createLocalDurableByteStore(localDir(), TRANSFER_KEYS).ensureExpiry, undefined);
+  assert.equal(createMemoryDurableByteStore(TRANSFER_KEYS).ensureExpiry, undefined);
 });
 
 test("s3: parts are carved to exactly one part regardless of how the source chunks it", async () => {
   const f = fakeS3();
-  const store = createS3BlobTransferStore({ bucket: "b", _client: f.client });
+  const store = createS3DurableByteStore({ bucket: "b", keys: TRANSFER_KEYS, _client: f.client });
   const ragged = [
     Buffer.alloc(S3_PART_BYTES - 1, 0x61),
     Buffer.alloc(S3_PART_BYTES - 1, 0x62),
@@ -327,26 +335,57 @@ test("s3: parts are carved to exactly one part regardless of how the source chun
     "every non-final part is EXACTLY one part — the memory bound is on the part, not the trigger",
   );
   assert.ok(f.partSizes.at(-1)! <= S3_PART_BYTES, "the remainder is the last part");
-  const opened = await store.open(info.blobId);
-  assert.ok(Buffer.from(await collectBlob(opened!.stream)).equals(body), "reassembles in order");
+  const opened = await store.open(info.blobKey);
+  assert.ok(Buffer.from(await buffer(opened!.stream)).equals(body), "reassembles in order");
+});
+
+test("s3: a transfer put uploads each full part before the source sends the next one", async () => {
+  const f = fakeS3();
+  const store = createS3DurableByteStore({ bucket: "b", keys: TRANSFER_KEYS, _client: f.client });
+  const uploadedSoFar: number[] = [];
+  async function* source() {
+    yield Buffer.alloc(S3_PART_BYTES + 1, 0x61);
+    uploadedSoFar.push(f.partSizes.length);
+    yield Buffer.alloc(S3_PART_BYTES, 0x62);
+    uploadedSoFar.push(f.partSizes.length);
+    yield Buffer.from("tail");
+  }
+  await store.put(source());
+  assert.deepEqual(uploadedSoFar, [1, 2]);
+});
+
+test("s3: file and transfer stores sharing a bucket and prefix keep to their own keys", async () => {
+  const f = fakeS3(() => Date.now() - 60_000);
+  const shared = { bucket: "b", prefix: "core/", _client: f.client };
+  const files = createS3DurableByteStore(shared);
+  const transfer = createS3DurableByteStore({ ...shared, keys: TRANSFER_KEYS });
+  const kept = await files.put(Buffer.from("durable"));
+  const staged = await transfer.put(Buffer.from("staged"));
+  assert.deepEqual([...f.objects.keys()], [`core/${kept.blobKey}`, `core/transfer/${staged.blobKey}`]);
+  assert.equal(await transfer.open(kept.blobKey), null);
+  assert.equal(await files.open(staged.blobKey), null);
+  await assert.rejects(transfer.put(Buffer.from("x"), { blobKey: editBlobKey(TENANT) }), /invalid edit blob key/);
+  assert.deepEqual([files.sweep, files.ensureExpiry, transfer.abortAbandonedEdits], [undefined, undefined, undefined]);
+  assert.equal(await transfer.sweep?.(0), 1);
+  assert.deepEqual([...f.objects.keys()], [`core/${kept.blobKey}`]);
 });
 
 test("s3: a body of EXACTLY one part stays a single PutObject (no multipart upload opened)", async () => {
   const f = fakeS3();
-  const store = createS3BlobTransferStore({ bucket: "b", _client: f.client });
+  const store = createS3DurableByteStore({ bucket: "b", keys: TRANSFER_KEYS, _client: f.client });
   const info = await store.put(Buffer.alloc(S3_PART_BYTES, 0x65));
   assert.equal(f.partSizes.length, 0, "exactly one part is still one part — no Create/Upload/Complete");
-  const opened = await store.open(info.blobId);
-  assert.equal((await collectBlob(opened!.stream)).length, S3_PART_BYTES);
+  const opened = await store.open(info.blobKey);
+  assert.equal((await buffer(opened!.stream)).length, S3_PART_BYTES);
 });
 
 test("s3: maxBytes tripped mid-multipart aborts the upload instead of stranding parts", async () => {
   const f = fakeS3();
-  const store = createS3BlobTransferStore({ bucket: "b", _client: f.client });
+  const store = createS3DurableByteStore({ bucket: "b", keys: TRANSFER_KEYS, _client: f.client });
   const chunk = Buffer.alloc(S3_PART_BYTES, 0x62);
   await assert.rejects(
     () => store.put(Readable.from([chunk, chunk, chunk]), { maxBytes: 2 * S3_PART_BYTES + 10 }),
-    (e) => e instanceof BlobTooLargeError,
+    (e) => e instanceof ByteSourceTooLargeError,
   );
   assert.equal(f.aborted.length, 1, "the started multipart upload was aborted");
   assert.equal(f.liveUploads.size, 0, "no parts left billing in the bucket");
@@ -355,7 +394,7 @@ test("s3: maxBytes tripped mid-multipart aborts the upload instead of stranding 
 
 test("s3: a wrong expectedSha256 on a multipart body deletes the object it already wrote", async () => {
   const f = fakeS3();
-  const store = createS3BlobTransferStore({ bucket: "b", _client: f.client });
+  const store = createS3DurableByteStore({ bucket: "b", keys: TRANSFER_KEYS, _client: f.client });
   const chunk = Buffer.alloc(S3_PART_BYTES, 0x63);
   await assert.rejects(
     () => store.put(Readable.from([chunk, Buffer.from("x")]), { expectedSha256: "0".repeat(64) }),
@@ -370,7 +409,7 @@ test("s3: a failed abort is reported, never silently swallowed (parts would bill
       throw new Error("AccessDenied: s3:AbortMultipartUpload");
     },
   });
-  const store = createS3BlobTransferStore({ bucket: "b", _client: f.client });
+  const store = createS3DurableByteStore({ bucket: "b", keys: TRANSFER_KEYS, _client: f.client });
   const chunk = Buffer.alloc(S3_PART_BYTES, 0x64);
   const warnings: string[] = [];
   const realWarn = console.warn;
@@ -378,7 +417,7 @@ test("s3: a failed abort is reported, never silently swallowed (parts would bill
   try {
     await assert.rejects(
       () => store.put(Readable.from([chunk, chunk, chunk]), { maxBytes: 2 * S3_PART_BYTES + 10 }),
-      (e) => e instanceof BlobTooLargeError,
+      (e) => e instanceof ByteSourceTooLargeError,
       "the original failure still surfaces, not the abort failure",
     );
   } finally {
@@ -392,7 +431,7 @@ test("s3: a failed abort is reported, never silently swallowed (parts would bill
 
 test("s3: ensureExpiry also reaps incomplete multipart uploads (invisible to ListObjects)", async () => {
   const f = fakeS3();
-  const store = createS3BlobTransferStore({ bucket: "b", _client: f.client });
+  const store = createS3DurableByteStore({ bucket: "b", keys: TRANSFER_KEYS, _client: f.client });
   await store.ensureExpiry!(3);
   const rule = f.getLifecycle()!.Rules.find((r) => r.ID === "qm-transfer-expiry")!;
   assert.deepEqual(rule.Expiration, { Days: 3 });

@@ -242,7 +242,7 @@ test("members open files attached in the chat, before and after it was shared", 
   const { built, session } = await chatWith("shared-chat-files-");
   const attach = async (who: string, conversation: typeof solo | typeof shared, name: string) => {
     const blob = await built.blobTransfer.put(Buffer.from(name));
-    const attachments = [{ name, mimetype: "text/plain", sizeBytes: blob.sizeBytes, blobId: blob.blobId }];
+    const attachments = [{ name, mimetype: "text/plain", sizeBytes: blob.sizeBytes, blobId: blob.blobKey }];
     assert.equal(
       (await built.app.turn({ surface: "web", actor: { externalId: who }, conversation, text: name, attachments }))
         .status,

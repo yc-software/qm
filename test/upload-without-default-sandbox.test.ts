@@ -24,7 +24,7 @@ test("an upload in a scope without a default sandbox still reaches the agent", a
   const upload = await built.app.turn({
     ...request,
     text: "Please read this document",
-    attachments: [{ name: "sample.txt", mimetype: "text/plain", sizeBytes: blob.sizeBytes, blobId: blob.blobId }],
+    attachments: [{ name: "sample.txt", mimetype: "text/plain", sizeBytes: blob.sizeBytes, blobId: blob.blobKey }],
   });
   assert.equal(upload.status, "ok", upload.status === "ok" ? undefined : upload.reason);
   assert.ok((await built.sessions.listLlmRequests(sessionId)).length > before);

@@ -1,4 +1,4 @@
-import { BlobTooLargeError } from "../persistence/blob-transfer.ts";
+import { ByteSourceTooLargeError } from "../files/durable-byte-store.ts";
 import { MAX_ATTACHMENT_BYTES, MAX_INBOUND_FILES } from "../core/attachments.ts";
 import type { IncomingAttachment, OutgoingAttachment } from "../types.ts";
 import { errMessage, errText } from "../util/errors.ts";
@@ -115,7 +115,9 @@ export async function processInboundFiles<F extends InboundFile>(
       attachments.push(attachmentFromBytes(f, bytes, blobId, author));
     } catch (err) {
       const detail =
-        err instanceof BlobTooLargeError ? "that request was too large — try fewer or smaller files" : errText(err);
+        err instanceof ByteSourceTooLargeError
+          ? "that request was too large — try fewer or smaller files"
+          : errText(err);
       unreadable(f, label, `I couldn't read "${label}"${unreadableHint} (${detail})`, errMessage(err));
     }
   }

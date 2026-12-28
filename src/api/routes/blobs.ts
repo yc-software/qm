@@ -1,15 +1,14 @@
 import { finished, PassThrough, type Readable } from "node:stream";
 import { verifyBlobTransferCapability } from "../../auth/capability-token.ts";
 import { verifySurfaceAccessOrReject } from "./context.ts";
-import { ByteSourceTooLargeError } from "../../files/durable-byte-store.ts";
-import type { ScopeId } from "../../types.ts";
 import {
-  type BlobInfo,
   BlobHashMismatchError,
-  BlobTooLargeError,
+  ByteSourceTooLargeError,
   MAX_BLOB_BYTES,
   MAX_STAGE_BLOB_BYTES,
-} from "../../persistence/blob-transfer.ts";
+  type PutBytesResult,
+} from "../../files/durable-byte-store.ts";
+import type { ScopeId } from "../../types.ts";
 import { CAPABILITY_HEADER } from "../contract.ts";
 import { tenantOf, usesBrowserSession } from "./route.ts";
 import { withCleanup } from "../../util/errors.ts";
@@ -98,10 +97,10 @@ async function putBlob(ctx: BaseCtx): Promise<void> {
     authz.via === "capability" ? MAX_STAGE_BLOB_BYTES : MAX_BLOB_BYTES,
     declaredSha,
   );
-  if (info) return sendJson(res, 200, { blobId: info.blobId, sizeBytes: info.sizeBytes });
+  if (info) return sendJson(res, 200, { blobId: info.blobKey, sizeBytes: info.sizeBytes });
 }
 
-async function stageRequestBlob(ctx: BaseCtx, maxBytes: number, sha256: string): Promise<BlobInfo | null> {
+async function stageRequestBlob(ctx: BaseCtx, maxBytes: number, sha256: string): Promise<PutBytesResult | null> {
   const { req, res, deps } = ctx;
   extendBodyDeadline(req, STAGE_UPLOAD_DEADLINE_MS);
   const body = new PassThrough();
@@ -112,7 +111,7 @@ async function stageRequestBlob(ctx: BaseCtx, maxBytes: number, sha256: string):
   } catch (e) {
     req.unpipe(body);
     req.resume();
-    if (e instanceof BlobTooLargeError) sendJson(res, 413, { error: "payload_too_large", message: e.message });
+    if (e instanceof ByteSourceTooLargeError) sendJson(res, 413, { error: "payload_too_large", message: e.message });
     else if (e instanceof BlobHashMismatchError) sendJson(res, 400, { error: "hash_mismatch", message: e.message });
     else throw e;
     return null;
@@ -140,14 +139,14 @@ function browserUploadSha(ctx: ApiCtx): string | null {
   return null;
 }
 
-export async function stageBrowserUpload(ctx: ApiCtx): Promise<BlobInfo | null> {
+export async function stageBrowserUpload(ctx: ApiCtx): Promise<PutBytesResult | null> {
   const sha256 = browserUploadSha(ctx);
   return sha256 ? stageRequestBlob(ctx, MAX_BLOB_BYTES, sha256) : null;
 }
 
 async function putBrowserBlob(ctx: ApiCtx): Promise<void> {
   const staged = await stageBrowserUpload(ctx);
-  if (staged) return sendJson(ctx.res, 200, { blobId: staged.blobId, sizeBytes: staged.sizeBytes });
+  if (staged) return sendJson(ctx.res, 200, { blobId: staged.blobKey, sizeBytes: staged.sizeBytes });
 }
 
 async function getBlob(ctx: BaseCtx): Promise<void> {
@@ -175,7 +174,7 @@ async function withStagedFile<T>(
   if (!staged) return;
   return withCleanup(
     async () => {
-      const opened = await deps.blobTransfer.open(staged.blobId);
+      const opened = await deps.blobTransfer.open(staged.blobKey);
       if (!opened) return sendJson(res, 404, { error: "not_found", message: "staged blob not found" });
       try {
         await use(opened.stream, admitted);
@@ -186,7 +185,7 @@ async function withStagedFile<T>(
         opened.stream.destroy();
       }
     },
-    () => deps.blobTransfer.delete(staged.blobId),
+    () => deps.blobTransfer.delete(staged.blobKey),
   );
 }
 

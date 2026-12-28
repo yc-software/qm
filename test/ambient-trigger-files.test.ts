@@ -22,7 +22,7 @@ test("an ambient turn sees the screenshot on the message that woke it, even with
   const fulfiller = (async () => {
     while (fulfilling) {
       for (const r of await built.app.pendingContextRequests("slack")) {
-        const { blobId, sizeBytes } = await built.blobTransfer.put(PNG);
+        const { blobKey: blobId, sizeBytes } = await built.blobTransfer.put(PNG);
         await built.app.fulfillContextRequest(r.id, {
           result: { messages: [], attachments: [{ blobId, sizeBytes, name: "deploy.png", mimetype: "image/png" }] },
         });

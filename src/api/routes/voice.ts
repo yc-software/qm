@@ -11,7 +11,7 @@ import { errChain } from "../../../plugins/chassis/src/errors.ts";
 import { orgId } from "../../config.ts";
 import { scopeId } from "../../types.ts";
 import { swallowAs } from "../../util/errors.ts";
-import { MAX_BLOB_BYTES } from "../../persistence/blob-transfer.ts";
+import { MAX_BLOB_BYTES } from "../../files/durable-byte-store.ts";
 import { storeUiState, uiStateId } from "../../surfaces/ui-state.ts";
 import {
   createComputerSession,

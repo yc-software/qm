@@ -1,15 +1,15 @@
+import { buffer } from "node:stream/consumers";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { carriedFileHandles } from "../src/resolution/sharing-access.ts";
 import { createToolContext } from "../src/tools/primitives.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { fileArtifactId, type FileArtifactStore } from "../src/files/file-artifact-store.ts";
-import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
+import { createMemoryDurableByteStore, TRANSFER_KEYS } from "../src/files/durable-byte-store.ts";
 import { entitledScopes as entitledScopesFor } from "../src/resolution/context-filter.ts";
 import { scopeId, type Principal } from "../src/types.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { createAttachStaging } from "../src/core/orchestrator/attach-tool.ts";
-import { createMemoryBlobTransferStore, collectBlob } from "../src/persistence/blob-transfer.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
@@ -94,7 +94,7 @@ for (const carried of [false, true]) {
       sourceScopeId: owner,
       shared: true,
     });
-    const transfer = createMemoryBlobTransferStore();
+    const transfer = createMemoryDurableByteStore(TRANSFER_KEYS);
     const staging = createAttachStaging({
       sandbox: {} as Sandbox,
       provision: noComputer,
@@ -109,7 +109,7 @@ for (const carried of [false, true]) {
     });
     assert.equal((await staging.attach([{ file_id: image.id }])).ok, true);
     const sent = await transfer.open(staging.staged()[0]!.blobId);
-    assert.deepEqual(await collectBlob(sent!.stream), Buffer.from(JPEG));
+    assert.deepEqual(await buffer(sent!.stream), Buffer.from(JPEG));
   });
 }
 

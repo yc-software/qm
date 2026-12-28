@@ -36,9 +36,13 @@ async function scopeWithoutDefault() {
     actor: { externalId: "U1" },
     conversation: { kind: "channel", threadRef: "ch:C1:native", channelRef: "C1", audience: [{ externalId: "U1" }] },
   };
+  const staged = async (bytes: Buffer) => {
+    const { blobKey: blobId, sizeBytes } = await built.blobTransfer.put(bytes);
+    return { blobId, sizeBytes };
+  };
   const files = async () => [
-    { name: "shot.png", mimetype: "image/png", ...(await built.blobTransfer.put(PNG)) },
-    { name: "notes.txt", mimetype: "text/plain", ...(await built.blobTransfer.put(Buffer.from("SYNTHETIC-42"))) },
+    { name: "shot.png", mimetype: "image/png", ...(await staged(PNG)) },
+    { name: "notes.txt", mimetype: "text/plain", ...(await staged(Buffer.from("SYNTHETIC-42"))) },
   ];
   return { built, base, files };
 }

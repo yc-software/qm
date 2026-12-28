@@ -33,7 +33,7 @@ import type {
   SurfaceDeleteInput,
   SurfaceSearchResult,
 } from "../tools/primitives.ts";
-import type { BlobTransferStore } from "../persistence/blob-transfer.ts";
+import type { DurableByteStore } from "../files/durable-byte-store.ts";
 import {
   collectNamedOutbound,
   parseOutboundFiles,
@@ -130,7 +130,7 @@ export interface SurfaceToolsContext {
   roomAudience?: () => Promise<ResolvedRoomAudience>;
   strictReadOnly: boolean;
   defaultDestination: Destination | undefined;
-  blobTransfer: BlobTransferStore;
+  blobTransfer: DurableByteStore;
   fileRegistration: ArtifactRegistration;
   openStored?: OpenStoredFile;
   provision: (sandboxId?: string) => Promise<SandboxHandle>;

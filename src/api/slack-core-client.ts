@@ -36,8 +36,7 @@ import type {
 } from "../surface-cache/surface-cache.ts";
 import type { AckEmojiPickStore } from "../surface-cache/ack-emoji-pick-store.ts";
 import type { OrgBranding, ScopedConfigStore } from "../resolution/config-store.ts";
-import type { BlobTransferStore } from "../persistence/blob-transfer.ts";
-import { MAX_BLOB_BYTES } from "../persistence/blob-transfer.ts";
+import { MAX_BLOB_BYTES, type DurableByteStore } from "../files/durable-byte-store.ts";
 import type { RunStore } from "../runs/run-store.ts";
 import type { TurnStream } from "../runs/turn-stream.ts";
 import { createRunWaiter } from "../surfaces/run-wait.ts";
@@ -172,7 +171,7 @@ export interface SlackCoreClientDeps {
   app: App;
   config: ScopedConfigStore;
   runtimeFallback: RuntimeChoice;
-  blobTransfer: BlobTransferStore;
+  blobTransfer: DurableByteStore;
   deliveryJobs: SlackDeliveryJobs;
   errors?: ErrorLog;
   runs: RunStore;
@@ -257,7 +256,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
         maxBytes: MAX_BLOB_BYTES,
         expectedSha256: sha256,
       });
-      return { blobId: info.blobId, sizeBytes: info.sizeBytes };
+      return { blobId: info.blobKey, sizeBytes: info.sizeBytes };
     },
 
     async readBlob(blobId) {
