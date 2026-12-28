@@ -1,4 +1,4 @@
-import { scopeId, type ActorAssertion, type TurnRequest } from "../types.ts";
+import { scopeId, type ActorAssertion, type Session, type TurnRequest } from "../types.ts";
 import { pullSurfaceFiles } from "./surface-context-puller.ts";
 import { personLabel } from "../identity/person-names.ts";
 import type { TurnSurfaceOrigin } from "../surfaces/contract.ts";
@@ -24,6 +24,8 @@ import { errMessage, reportFailureAs, swallow, swallowAs } from "../util/errors.
 import { buildWakeEnvelope, type WakeMessage } from "../wake/wake-envelope.ts";
 import { liveTurnOf, routeIncoming } from "../wake/route-incoming.ts";
 import type { AppHelpers } from "./app-helpers.ts";
+import { isUserItem } from "../sessions/items.ts";
+import { sessionTreeRuns } from "../sessions/session-syscalls.ts";
 import { withModelRequestContext } from "../model/request-context.ts";
 
 import type { App, AppDeps } from "./app-types.ts";
@@ -420,12 +422,10 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     return true;
   }
 
-  async function alreadyStarted(sessionId: string): Promise<string> {
-    const first = (await deps.sessions.getItems(sessionId, { messagesOnly: "user" })).find(
-      (item) => item.kind === "UserMessage",
-    );
-    const asked = (first?.body as { display?: string } | undefined)?.display;
-    return ` You already started on this message in another session, before they edited it to mention you${asked ? `; it then read: ${JSON.stringify(asked)}` : ""}. That work may still be running and will post in this thread. Use \`read_thread\` to see what it has posted, do only what the edit changed, and stay silent if it changed nothing.`;
+  async function alreadyStarted(earlier: Session): Promise<string> {
+    const [first] = (await deps.sessions.getItems(earlier.id, { messagesOnly: "user" })).filter(isUserItem);
+    const running = (await sessionTreeRuns(deps.sessions, deps.runs, earlier)).length > 0;
+    return ` Another session of yours picked this message up before they edited it to mention you${first?.body.display ? `, from this request: ${JSON.stringify(first.body.display)}` : ""}. Its work ${running ? "is still running and will post in this thread" : "has finished"}. Use \`read_thread\` to see what it posted. If it answered or is still running, do only what the edit changed, and stay silent if that is nothing. Otherwise answer as usual.`;
   }
 
   async function addressedWakeText(input: OrchestratorInput): Promise<string> {
@@ -437,13 +437,14 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     const sender = personLabel(input.actor.id, { displayName: input.actor.displayName });
     const surface = input.surface ?? "slack";
     const ts = input.origin.kind === "human" ? (input.origin.messageTs ?? "") : "";
-    const earlier = ts ? await deps.sessions.getByThread(`${surface}:${container}:ambient:${ts}`) : null;
+    const ambientRef = `${surface}:${container}:ambient:${ts}`;
+    const earlier = ts && ambientRef !== input.conversation.threadRef && (await deps.sessions.getByThread(ambientRef));
     return buildWakeEnvelope({
       reason: "addressed",
       surface,
       channel: container,
       at: new Date(),
-      why: `${sender} addressed you directly; they expect a response.${earlier ? await alreadyStarted(earlier.id) : ""}`,
+      why: `${sender} addressed you directly; they expect a response.${earlier ? await alreadyStarted(earlier) : ""}`,
       ...(orders ? { orders } : {}),
       recentMessages: [],
       addressedMessages: [
