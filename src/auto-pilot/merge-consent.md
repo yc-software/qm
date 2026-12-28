@@ -6,4 +6,4 @@ Identify targets from visible GitHub links or owner/repo#number. Never guess the
 
 Return only JSON. For a refusal, withdrawal, unmet condition, question or no agreement return {"consent":false}. For uncertainty requiring a fresh question return {"consent":"ask"}.
 
-For independent instructions to merge linked PRs return {"consent":true,"basis":"request","requests":["owner/repo#123"]}. A bare affirmation is never an independent instruction. Ask if revision-limited.
+For independent instructions to merge linked PRs return {"consent":true,"requests":["owner/repo#123"]}. A bare affirmation is never an independent instruction. Ask if revision-limited.

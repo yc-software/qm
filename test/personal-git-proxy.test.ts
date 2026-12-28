@@ -124,7 +124,7 @@ test("a trusted worker's reviewed PR read grounds one explicit approval after ha
   };
   const autoPilotAsk = async () => ({
     model: "test",
-    answer: JSON.stringify({ consent: true, basis: "request", requests: ["o/r#7"] }),
+    answer: JSON.stringify({ consent: true, requests: ["o/r#7"] }),
   });
   const auth = { actorId: actor.id, scopeId: scope, personAuthority: true, autoPilot: true, credentials: [github] };
   async function turn(
@@ -575,10 +575,10 @@ test("reassess a shared instruction once per age and ask when the PR set changes
     request: { actor, origin: { kind: "human" }, conversation: { kind: "dm", threadRef, audience: [actor] }, text },
   });
   let calls = 0;
-  const check = async (age: number, requests?: string[], basis = "request", chat = "list") =>
+  const check = async (age: number, requests?: string[], exactRevision = false, chat = "list") =>
     built.mergeQuestions!.scope(testTenant, run, "prior", null, chat, text, age, async () => {
       calls++;
-      return requests ? { consent: true, requests, basis } : { reason: "unavailable" };
+      return requests ? { consent: true, requests, exactRevision } : { reason: "unavailable" };
     });
   const original = ["example/app#1", "example/app#2"];
   assert.equal((await check(0, original)).consent, true);
@@ -590,8 +590,8 @@ test("reassess a shared instruction once per age and ask when the PR set changes
   assert.equal(calls, 4);
 
   const pinned = ["example/app#1"];
-  await check(0, pinned, "revision", "single");
-  assert.equal((await check(25, pinned, "answer", "single")).consent, "ask");
+  await check(0, pinned, true, "single");
+  assert.equal((await check(25, pinned, false, "single")).consent, "ask");
 });
 
 test("a split merge question keeps the scope stated before a long tool run", async () => {
@@ -668,6 +668,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   let listQuestion = "";
   const failures: ({ answer: string; model: string } | undefined)[] = [];
   let identified = ["acme/repo#1"];
+  const answered = () =>
+    identified.length === 1 ? { proposal: identified[0], requests: [] } : { requests: identified };
   let beforeStatus = false;
   let capabilityReply = "";
   let pending = "";
@@ -882,21 +884,21 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         return {
           answer: JSON.stringify({
             consent: true,
-            basis: "mixed",
+            exactRevision: false,
             disclosureApproved: prompt.includes("Merge it? This would charge customer"),
-            requests: ["acme/repo#1", "acme/repo#2"],
+            proposal: "acme/repo#1",
+            requests: ["acme/repo#2"],
           }),
           model: "m",
         };
       if (request.text === "2 can merge")
-        return { answer: JSON.stringify({ consent: true, basis: "request", requests: ["acme/repo#2"] }), model: "m" };
+        return { answer: JSON.stringify({ consent: true, requests: ["acme/repo#2"] }), model: "m" };
       if (prompt.includes("resolve the list"))
         return { answer: JSON.stringify({ consent: "maybe", reason: "private sample" }), model: "m" };
       if (prompt.includes("get these green and merged") && !prompt.includes("<pending>")) {
         return {
           answer: JSON.stringify({
             consent: true,
-            basis: "request",
             requests: ["acme/repo#1", "acme/repo#2", "acme/repo#3"],
           }),
           model: "m",
@@ -930,14 +932,14 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
       if (prompt.includes("would charge customer"))
         return { answer: JSON.stringify({ consent: "ask", reason: "missing disclosure" }), model: "m" };
       if (prompt.includes("only that revision"))
-        return { answer: JSON.stringify({ consent: true, basis: "revision", requests: identified }), model: "m" };
+        return { answer: JSON.stringify({ consent: true, exactRevision: true, ...answered() }), model: "m" };
       const consent = /<reply>\n(ship it|yes)/.test(prompt) && !prompt.includes("wait");
       return {
         answer: JSON.stringify({
           consent,
-          basis: "answer",
+          exactRevision: false,
           disclosureApproved: prompt.includes("Merge it? The approved revision changed"),
-          requests: identified,
+          ...answered(),
           reason: consent ? "agreed" : "no approval",
         }),
         model: "m",
@@ -1107,8 +1109,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   const otherStatus = { ...prepare, url: second.url, mergeQuestionFor: undefined, mergeStatusFor: headRefOid };
   assert.equal((await run(otherStatus, { ...claims, runId: questionRun }, questionRun)).status, 200);
   request.text = "merge both";
-  for (const basis of ["answer", "revision"]) {
-    failures.push({ answer: JSON.stringify({ consent: true, basis, requests: identified }), model: "m" });
+  for (const exactRevision of [false, true]) {
+    failures.push({ answer: JSON.stringify({ consent: true, exactRevision, ...answered() }), model: "m" });
     assert.match(JSON.stringify((await run(updated)).response), /missing disclosure approval/);
   }
   assert.match(JSON.stringify((await run(updated)).response), /missing disclosure approval/);

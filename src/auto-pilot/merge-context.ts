@@ -35,7 +35,8 @@ export async function reassessScope(
   if (original.consent !== true || age < reassessAfterHours || original.age === age) return original;
   const fresh = await resolve();
   if (fresh.consent !== true) return fresh;
-  if (original.basis !== fresh.basis) return { consent: "ask", reason: "the basis for merge approval changed" };
+  if (original.exactRevision !== fresh.exactRevision)
+    return { consent: "ask", reason: "the revision limit on the approval changed" };
   return isDeepStrictEqual(requestedPulls(original.requests), requestedPulls(fresh.requests))
     ? { ...original, age }
     : { consent: "ask", reason: "the requested PR set is no longer clear" };

@@ -60,51 +60,54 @@ export async function judgeMergeConsent(
     let decision: Record<string, unknown> = {};
     const unreadable = "QM could not read a merge decision from the response";
     const invalid = (rule: string, reason = rule, category?: string) => {
-      const { basis, requests } = decision;
-      const known = basis === "request" || basis === "answer" || basis === "revision" || basis === "mixed";
+      const { requests } = decision;
       console.warn("auto-pilot: invalid merge decision", {
         model: judged.model,
         rule,
         category,
-        basis: known ? basis : "unknown",
         count: Array.isArray(requests) ? requests.length : 0,
       });
       return { reason };
     };
     try {
       decision = endingJson(judged.answer, "consent");
-      const { consent, requests, basis, disclosureApproved } = decision;
+      const { consent, requests, proposal, exactRevision, disclosureApproved } = decision;
       if (consent !== true && consent !== false && consent !== "ask")
         return invalid("invalid consent decision", unreadable);
-      if (!pending && consent === true) {
-        const targets = requestedPulls(requests);
-        if (!targets?.size) return invalid("missing or invalid requested PR set");
-        const includesProposal = question && targets.has(pullRef(question));
-        if (includesProposal && question.disclosure && disclosureApproved !== true)
-          return invalid("missing disclosure approval");
-        if (basis === "request") {
-          if (includesProposal) return invalid("the proposal needs an unambiguous answer");
-        } else if (basis === "mixed") {
-          if (!includesProposal || targets.size < 2) return invalid("invalid joint approval");
-        } else if (basis === "answer" || basis === "revision") {
-          if (!includesProposal || targets.size !== 1)
-            return invalid("the visible question did not uniquely identify one PR");
-        } else return invalid("invalid approval basis");
+      if (consent === true) {
+        if (pending) return { consent };
+        const independent = requestedPulls(requests);
+        const answered = requestedPulls(proposal === undefined ? [] : [proposal]);
+        if (!independent || !answered || !(independent.size + answered.size))
+          return invalid("missing or invalid requested PR set");
+        const recorded = question && pullRef(question);
+        if (recorded && independent.has(recorded)) return invalid("the proposal needs an unambiguous answer");
+        if (answered.size) {
+          if (!recorded || !answered.has(recorded))
+            return invalid("the visible question did not uniquely identify the proposal");
+          if (question.disclosure && disclosureApproved !== true) return invalid("missing disclosure approval");
+          if (typeof exactRevision !== "boolean") return invalid("missing revision limit");
+          if (exactRevision && independent.size) return invalid("a revision limit applies only to the proposal alone");
+        }
+        return {
+          consent,
+          requests: [...answered, ...independent],
+          exactRevision: answered.size > 0 && exactRevision === true,
+        };
       }
-      if (consent === false || (pending && consent !== true))
+      if (consent === false || pending)
         return {
           consent: false,
           reason: pending
             ? "a follow-up did not confirm the original approval"
             : "the person did not authorize this merge",
         };
-      if (consent === "ask") return { consent, reason: "the requested merge or its scope needs clarification" };
-      return { consent, requests, basis };
+      return { consent, reason: "the requested merge or its scope needs clarification" };
     } catch (err) {
       return invalid("malformed decision", unreadable, errorCategory(err));
     }
   };
-  const { consent, reason, requests, basis } = pending ? await resolve() : await context.scope(resolve);
+  const { consent, reason, requests, exactRevision } = pending ? await resolve() : await context.scope(resolve);
   const identified = requestedPulls(requests);
   if (!pending && consent === true && !identified?.has(pullRef(target)))
     return {
@@ -113,7 +116,7 @@ export async function judgeMergeConsent(
         ? `${pullRef(target)} is not among the requested PRs`
         : "the merge decision omitted the requested PR list",
     };
-  if (!pending && basis === "revision" && (question?.sha !== target.sha || question.from !== target.from))
+  if (!pending && exactRevision && (question?.sha !== target.sha || question.from !== target.from))
     return { consent: "ask", reason: "the approved revision changed" };
   return {
     consent: consent === "ask" ? consent : consent === true,
