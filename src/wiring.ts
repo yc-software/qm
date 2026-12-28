@@ -92,6 +92,7 @@ import { createAwsRoleBroker, type AwsRoleBroker } from "./auth/aws-role-broker.
 import type { SessionShare, SessionShareStore } from "./sessions/session-share.ts";
 import { createModelOverlayStore } from "./model/model-overlay-store.ts";
 import { mkdirSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import type { StagedEnvelope } from "./slack/envelope-staging.ts";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
@@ -2485,6 +2486,7 @@ export function buildApp(
     advisoryLock,
     monitors,
     featureFlags,
+    harness: { list: (scopeId: string) => harness.list(scopeId) },
   };
   const appDeps: AppDeps = {
     ...(config.genericChat?.webContinuation ? { linkedWebContinuation: { issuer: config.genericChat.issuer } } : {}),
@@ -2853,8 +2855,14 @@ export function buildApp(
     trigger: triggerDeps,
     deliveries,
     commandBus: createPostgresNotifyBus<{ id: string }>(databaseUrl, "qm_harness_command", "harness commands"),
+    eventBus: createPostgresNotifyBus<{ id: string }>(databaseUrl, "qm_harness_event", "harness events"),
+    busy: async (threadRef) => (await runs.inFlightForThread(threadRef)).length > 0,
+    bridgeSource: () => readFile(join(config.skillsSeedDir, "harness/scripts/bridge.mjs"), "utf8"),
   });
   orchestratorDeps.harness = harness;
+  runs.onTerminal((run) => {
+    void harness.threadFreed(run.sessionId).catch(swallowAs("harness: deliver on turn end", undefined));
+  });
   const harnessWakeSweeper = createSweeper(
     () =>
       advisoryLock.tryWithLock("harness-wake-redrive", () =>

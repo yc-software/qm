@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 const bridge = fileURLToPath(new URL("../skills-seed/harness/scripts/bridge.mjs", import.meta.url));
 
@@ -83,7 +84,8 @@ test("the bridge restarts after a crash, replays its log after core was down and
     ],
     { env },
   );
-  execFileSync("node", [script, "start", "--dir", dir], { env });
+  const { stdout } = await promisify(execFile)("node", [script, "start", "--dir", dir], { env });
+  assert.match(stdout, /connected to core/);
   const done = () =>
     [...received.values()].some((e) => e.kind === "exited") && !existsSync(join(dir, "supervisor.pid"));
   for (let i = 0; i < 300 && !done(); i++) await new Promise((r) => setTimeout(r, 50));
@@ -92,8 +94,17 @@ test("the bridge restarts after a crash, replays its log after core was down and
   assert.ok(done());
   assert.match(readFileSync(join(dir, "bridge.log"), "utf8"), /run exited \(1\); restarting/);
   const kinds = [...received.keys()].sort((a, b) => a - b).map((seq) => received.get(seq)!.kind);
-  assert.deepEqual(kinds, ["input", "started", "permission_request", "answered", "turn_done", "exited"]);
-  assert.equal(received.get(5)!.result, "go:allow");
+  assert.deepEqual(kinds, [
+    "connected",
+    "connected",
+    "input",
+    "started",
+    "permission_request",
+    "answered",
+    "turn_done",
+    "exited",
+  ]);
+  assert.equal(received.get(7)!.result, "go:allow");
   const log = execFileSync("node", [script, "log", "--dir", dir, "--json"], { env, encoding: "utf8" });
-  assert.equal(log.trim().split("\n").length, 6);
+  assert.equal(log.trim().split("\n").length, 8);
 });

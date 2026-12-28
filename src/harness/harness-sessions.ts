@@ -10,6 +10,7 @@ import { reportFailureAs } from "../util/errors.ts";
 import { buildEventWakeEnvelope, capWakeEvent, WAKE_EVENT_CHARS } from "../wake/wake-envelope.ts";
 
 export const HARNESS_COMMAND_TYPES = ["send", "steer", "interrupt", "answer", "set_mode", "stop"] as const;
+export const HARNESS_PERMISSION_MODES = ["bypassPermissions", "acceptEdits", "default", "plan"] as const;
 
 export interface HarnessCommand {
   seq: number;
@@ -45,6 +46,7 @@ interface HarnessWake {
   at: number;
   from: number;
   events: HarnessEvent[];
+  firedAt?: number;
 }
 
 export interface HarnessSession extends TriggerBase {
@@ -52,9 +54,11 @@ export interface HarnessSession extends TriggerBase {
   harness: "claude-code";
   purpose: string;
   sandboxId?: string;
-  state: "starting" | "working" | "waiting" | "idle" | "exited";
+  state: "starting" | "ready" | "working" | "waiting" | "idle" | "exited";
   nativeSessionId?: string;
   ackedSeq: number;
+  seenSeq?: number;
+  stopRequested?: boolean;
   commandSeq: number;
   commands: HarnessCommand[];
   pending: PendingRequest[];
@@ -81,8 +85,10 @@ export type CreateHarnessSession = Pick<
 >;
 
 const WAKE_KINDS = new Set(["question", "permission_request", "turn_done", "error", "exited"]);
+const AWAITED_KINDS = new Set([...WAKE_KINDS, "connected"]);
 const STATUS_INTERVAL_MS = 20_000;
 const LONG_POLL_MS = 20_000;
+export const HARNESS_WAIT_DEFAULT_SECONDS = 50;
 const WAKE_REDRIVE_MS = 5 * 60_000;
 const BRIDGE_START_MS = 60 * 60_000;
 const PROGRESS_INPUT_CHARS = 300;
@@ -119,7 +125,9 @@ function fold(session: HarnessSession, events: HarnessEvent[], at: number): Harn
     next.ackedSeq = e.seq;
     next.lastEventAt = e.at;
     next.sinceWake = wakeTail([...next.sinceWake, brief(e)]);
-    if (e.kind === "started") {
+    if (e.kind === "connected") {
+      if (next.state === "starting") next.state = "ready";
+    } else if (e.kind === "started") {
       next.state = "working";
       if (typeof e.sessionId === "string") next.nativeSessionId = e.sessionId;
     } else if (e.kind === "progress") {
@@ -137,7 +145,7 @@ function fold(session: HarnessSession, events: HarnessEvent[], at: number): Harn
       next.pending = next.pending.filter((p) => p.requestId !== e.requestId);
   }
   if (next.pending.length && next.state !== "exited") next.state = "waiting";
-  if (events.some((e) => WAKE_KINDS.has(e.kind))) {
+  if (!next.stopRequested && events.some((e) => WAKE_KINDS.has(e.kind))) {
     next.wakes.push({ seq: next.ackedSeq, at, from: next.sinceWakeFrom, events: next.sinceWake });
     next.sinceWake = [];
     next.sinceWakeFrom = next.ackedSeq + 1;
@@ -148,6 +156,7 @@ function fold(session: HarnessSession, events: HarnessEvent[], at: number): Harn
 function statusText(s: HarnessSession): string {
   const label = {
     starting: "starting",
+    ready: "connected, waiting for its task",
     working: "working",
     waiting: "waiting on an answer",
     idle: "turn finished",
@@ -181,11 +190,33 @@ function wakeInput(s: HarnessSession, wake: HarnessWake): { input: string; secur
       instructions:
         "Drive it the way you would do the work yourself. Answer its permission requests and questions on your own judgment, as your own harness would; bring the person in only for what you would ask them about in your own work. " +
         `GET /v1/harness-sessions/${s.id} holds every pending question and permission request in full; read it before answering one cut short above. ` +
-        `Send answers, steering, interrupts and stops with POST /v1/harness-sessions/${s.id}/commands. ` +
+        `Send answers, steering, interrupts and stops with POST /v1/harness-sessions/${s.id}/commands, then POST /v1/harness-sessions/${s.id}/wait to block for its next news within this turn. ` +
         "After a finished turn, check its work and either steer it on or tell the person where things stand. Finish silently when nothing needs saying.",
     }),
     securityScreenData: payload,
   };
+}
+
+function heldEvents(s: HarnessSession): HarnessEvent[] {
+  const bySeq = new Map<number, HarnessEvent>();
+  for (const e of [...s.wakes.flatMap((w) => w.events), ...s.sinceWake]) bySeq.set(e.seq, e);
+  return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+}
+
+function mergeWakes(wakes: HarnessWake[], firedAt: number): HarnessWake {
+  const [first] = wakes;
+  return {
+    seq: wakes.at(-1)!.seq,
+    at: first!.at,
+    from: first!.from,
+    events: wakeTail(wakes.flatMap((w) => w.events)),
+    firedAt,
+  };
+}
+
+function waitView(s: HarnessSession) {
+  const { id, purpose, state, pending, ackedSeq, seenSeq, enabled } = s;
+  return { id, purpose, state, pending, ackedSeq, seenSeq, enabled };
 }
 
 export function createHarnessSessions(deps: {
@@ -193,6 +224,9 @@ export function createHarnessSessions(deps: {
   trigger: TriggerDeps;
   deliveries: Pick<DeliveryStore, "enqueue" | "listByKeys">;
   commandBus: EventBus<{ id: string }>;
+  eventBus: EventBus<{ id: string }>;
+  busy: (threadRef: string) => Promise<boolean>;
+  bridgeSource: () => Promise<string>;
   sandbox?: Pick<Sandbox, "provision" | "teardown">;
   warmEveryMs?: number;
   now?: () => number;
@@ -201,6 +235,10 @@ export function createHarnessSessions(deps: {
   const { store } = deps;
   const now = deps.now ?? Date.now;
   const longPollMs = deps.longPollMs ?? LONG_POLL_MS;
+
+  async function dropIfDone(s: HarnessSession) {
+    if (!s.enabled && !s.wakes.length) await store.deleteIf(s.id, (c) => !c.enabled && !c.wakes.length);
+  }
 
   async function fire(s: HarnessSession, wake: HarnessWake) {
     const outcome = await runTrigger(deps.trigger, {
@@ -217,11 +255,33 @@ export function createHarnessSessions(deps: {
     if (outcome.inFlight) return;
     const after = await store.update(s.id, (current) => ({
       ...current,
-      wakes: current.wakes.filter((w) => w.seq !== wake.seq),
+      wakes: current.wakes.filter((w) => w.seq > wake.seq),
       ...(outcome.authzFailed ? { enabled: false } : {}),
     }));
-    if (after && !after.enabled && !after.wakes.length)
-      await store.deleteIf(s.id, (c) => !c.enabled && !c.wakes.length);
+    if (after) await dropIfDone(after);
+  }
+
+  function claimable(c: HarnessSession, at: number) {
+    const unseen = c.wakes.filter((w) => w.seq > (c.seenSeq ?? 0));
+    const inFlight = unseen.some((w) => w.firedAt !== undefined && at - w.firedAt < WAKE_REDRIVE_MS);
+    return { unseen, due: unseen.length && !inFlight ? mergeWakes(unseen, at) : undefined };
+  }
+
+  async function deliver(id: string) {
+    const s = await store.get(id);
+    if (!s?.wakes.length) return;
+    const peek = claimable(s, now());
+    if (!peek.due && peek.unseen.length === s.wakes.length) return;
+    if (await deps.busy(s.threadRef)) return;
+    let due: HarnessWake | undefined;
+    const claimed = await store.update(id, (c) => {
+      const next = claimable(c, now());
+      due = next.due;
+      return { ...c, wakes: due ? [due] : next.unseen };
+    });
+    if (!claimed) return;
+    if (due) await fire(claimed, due);
+    else await dropIfDone(claimed);
   }
 
   async function keepWarm(scopeId: string, sandboxId: string) {
@@ -249,11 +309,11 @@ export function createHarnessSessions(deps: {
     await store.merge(s.id, { status: { ...s.status, messageTs, at: now() } });
   }
 
-  function commandOrTimeout(id: string): { arrived: Promise<void>; cancel: () => void } {
+  function signalOrTimeout(bus: EventBus<{ id: string }>, id: string, ms: number) {
     let cancel = () => {};
     const arrived = new Promise<void>((resolve) => {
-      const timer = setTimeout(() => cancel(), longPollMs);
-      const unsubscribe = deps.commandBus.subscribe((e) => (e.id === id ? cancel() : undefined), {
+      const timer = setTimeout(() => cancel(), ms);
+      const unsubscribe = bus.subscribe((e) => (e.id === id ? cancel() : undefined), {
         onResync: () => cancel(),
       });
       cancel = () => {
@@ -289,15 +349,50 @@ export function createHarnessSessions(deps: {
       const rows = await store.select({ where: { field: "ownerScopeId", anyOfFold: [ownerScopeId] } });
       return rows.filter((s) => s.enabled);
     },
+    bridgeSource: deps.bridgeSource,
+    async threadFreed(threadRef: string): Promise<void> {
+      const held = await store.selectEntries({ where: { field: "threadRef", anyOfFold: [threadRef] } });
+      for (const [id, s] of held) if (s.wakes.length) await deliver(id);
+    },
     async command(id: string, command: Omit<HarnessCommand, "seq" | "at">): Promise<HarnessCommand | null> {
       let added: HarnessCommand | null = null;
       await store.update(id, (s) => {
         if (!s.enabled) return s;
         added = { ...command, seq: s.commandSeq + 1, at: now() };
-        return { ...s, commandSeq: added.seq, commands: [...s.commands, added] };
+        return {
+          ...s,
+          commandSeq: added.seq,
+          commands: [...s.commands, added],
+          ...(command.type === "stop" ? { stopRequested: true, wakes: [] } : {}),
+        };
       });
       if (added) deps.commandBus.emit({ id });
       return added;
+    },
+    async wait(
+      id: string,
+      after: number | undefined,
+      timeoutMs: number,
+    ): Promise<{ session: ReturnType<typeof waitView>; events: HarnessEvent[]; timedOut: boolean } | null> {
+      const deadline = Date.now() + timeoutMs;
+      for (;;) {
+        const signal = signalOrTimeout(deps.eventBus, id, Math.max(0, deadline - Date.now()));
+        const s = await store.get(id);
+        const from = after ?? s?.seenSeq ?? 0;
+        const events = s ? heldEvents(s).filter((e) => e.seq > from) : [];
+        const news = !!s && (!s.enabled || events.some((e) => AWAITED_KINDS.has(e.kind)));
+        if (!s || news || Date.now() >= deadline) {
+          signal.cancel();
+          if (!s) return null;
+          const seen = await store.update(id, (c) => {
+            const seenSeq = Math.max(c.seenSeq ?? 0, s.ackedSeq);
+            return { ...c, seenSeq, wakes: c.wakes.filter((w) => w.seq > seenSeq) };
+          });
+          if (seen) await dropIfDone(seen);
+          return { session: waitView(seen ?? s), events, timedOut: !news };
+        }
+        await signal.arrived;
+      }
     },
     async sync(
       before: HarnessSession,
@@ -310,7 +405,7 @@ export function createHarnessSessions(deps: {
         if (!before.enabled) return null;
         let current = before;
         if (body.wait && !before.commands.length) {
-          const waiting = commandOrTimeout(id);
+          const waiting = signalOrTimeout(deps.commandBus, id, longPollMs);
           current = (await store.get(id)) ?? before;
           if (current.commands.length) waiting.cancel();
           else await waiting.arrived;
@@ -326,37 +421,41 @@ export function createHarnessSessions(deps: {
         return { ...fold(s, fresh, now()), commands: s.commands.filter((c) => c.seq > body.commandCursor) };
       });
       if (!synced) return null;
-      for (const wake of synced.wakes.slice(wakesBefore))
-        void fire(synced, wake).catch(reportFailureAs("harness: wake", undefined, `harness=${id}`));
-      if (fresh.length)
+      if (fresh.length) {
+        deps.eventBus.emit({ id });
         await postStatus(synced, synced.wakes.length > wakesBefore).catch(
           reportFailureAs("harness: status", undefined, `harness=${id}`),
         );
+      }
+      if (synced.wakes.length > wakesBefore)
+        void deliver(id).catch(reportFailureAs("harness: wake", undefined, `harness=${id}`));
+      else await dropIfDone(synced);
       return { ackedSeq: synced.ackedSeq, commands: synced.commands };
     },
     async sweep(): Promise<void> {
-      const stale = (w: HarnessWake) => now() - w.at > WAKE_REDRIVE_MS;
       const neverStarted = (s: HarnessSession) => s.state === "starting" && now() - s.createdAt > BRIDGE_START_MS;
       const cold = (s: HarnessSession) =>
         !!deps.sandbox && !!deps.warmEveryMs && s.enabled && now() - (s.warmedAt ?? s.createdAt) > deps.warmEveryMs;
       for (const [id, session] of await store.entries()) {
-        if (!neverStarted(session) && !session.wakes.some(stale) && !cold(session)) continue;
-        let due: HarnessWake[] = [];
+        if (neverStarted(session))
+          await store.update(id, (s) =>
+            neverStarted(s)
+              ? fold(
+                  s,
+                  [{ seq: s.ackedSeq + 1, at: now(), kind: "exited", reason: "its bridge never connected" }],
+                  now(),
+                )
+              : s,
+          );
+        if (session.wakes.length || neverStarted(session))
+          await deliver(id).catch(reportFailureAs("harness: wake redrive", undefined, `harness=${id}`));
+        if (!cold(session)) continue;
         let warm = false;
         const claimed = await store.update(id, (s) => {
-          const at = now();
           warm = cold(s);
-          const current = neverStarted(s)
-            ? fold(s, [{ seq: s.ackedSeq + 1, at, kind: "exited", reason: "its bridge never connected" }], at)
-            : s;
-          const wakes = current.wakes.map((w) => (stale(w) ? { ...w, at } : w));
-          due = wakes.filter((w) => w.at === at);
-          return { ...current, wakes, ...(warm ? { warmedAt: at } : {}) };
+          return warm ? { ...s, warmedAt: now() } : s;
         });
-        if (!claimed) continue;
-        for (const wake of due)
-          await fire(claimed, wake).catch(reportFailureAs("harness: wake redrive", undefined, `harness=${id}`));
-        if (warm && claimed.sandboxId)
+        if (warm && claimed?.sandboxId)
           await keepWarm(claimed.ownerScopeId, claimed.sandboxId).catch(
             reportFailureAs("harness: keep computer warm", undefined, `harness=${id}`),
           );

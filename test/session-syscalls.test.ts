@@ -753,7 +753,10 @@ test("a subagent whose own subagent still works reports in progress, then its fi
   assert.equal(await deliverSubagentMail(deps, (await r.runs.get(lead.run.id))!), true);
   const [progress] = await r.mailbox.pending(r.room.id);
   assert.match(progress!.text, /kind="in_progress"/);
-  assert.match(progress!.text, /started the lane\n\nStill waiting on 1 subagent or watched background job\./);
+  assert.match(
+    progress!.text,
+    /started the lane\n\nStill waiting on 1 subagent, watched background job or Claude Code session\./,
+  );
   assert.deepEqual(await r.runs.inFlightForThread(r.room.threadRef), []);
   const listed = await r.syscallsFor(r.room).read({});
   assert.ok(listed.ok && listed.mode === "children");

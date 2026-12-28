@@ -20,6 +20,7 @@ import { parseArgs } from "node:util";
 const TYPING_HOLD_MS = 15_000;
 const SYNC_BATCH = 200;
 const RESTART_MAX_MS = 60_000;
+const CONNECT_WAIT_MS = 30_000;
 
 const {
   positionals: [verb],
@@ -188,6 +189,7 @@ async function run() {
       ANTHROPIC_DEFAULT_HAIKU_MODEL: config.smallModel,
       ANTHROPIC_SMALL_FAST_MODEL: config.smallModel,
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      ...(process.getuid?.() === 0 && { IS_SANDBOX: "1" }),
     };
     q = query({
       prompt: input(),
@@ -197,6 +199,8 @@ async function run() {
         settings: { apiKeyHelper: `cat '${paths.modelToken}'` },
         ...(state.nativeSessionId && { resume: state.nativeSessionId }),
         settingSources: ["user", "project", "local"],
+        permissionMode: "bypassPermissions",
+        allowDangerouslySkipPermissions: true,
         canUseTool,
         env,
         stderr: (line) => process.stderr.write(line),
@@ -351,6 +355,7 @@ async function run() {
     process.exit(0);
   });
 
+  emit("connected", { cwd: config.cwd });
   const lastTurn = readEvents().findLast((e) => ["input", "turn_done", "exited"].includes(e.kind));
   if (lastTurn?.kind === "input")
     emit("error", {
@@ -372,9 +377,10 @@ const alive = (pid) => {
   }
 };
 
-function start() {
+async function start() {
   const pid = Number(existsSync(paths.supervisor) ? readFileSync(paths.supervisor, "utf8") : 0);
   if (pid && alive(pid)) return console.log(`already running (supervisor ${pid})`);
+  const ackedBefore = readJson(paths.state, { ackedSeq: 0 }).ackedSeq;
   const out = openSync(paths.log, "a");
   const child = spawn(process.execPath, [process.argv[1], "supervise", "--dir", dir], {
     detached: true,
@@ -382,6 +388,13 @@ function start() {
   });
   child.unref();
   console.log(`started (supervisor ${child.pid}); log: ${paths.log}`);
+  const deadline = Date.now() + CONNECT_WAIT_MS;
+  while (Date.now() < deadline) {
+    if (readJson(paths.state, { ackedSeq: 0 }).ackedSeq > ackedBefore) return console.log("connected to core");
+    await sleep(250);
+  }
+  console.log(`not connected to core after ${CONNECT_WAIT_MS / 1000}s; it keeps retrying. Recent log:`);
+  console.log(readFileSync(paths.log, "utf8").split("\n").slice(-15).join("\n"));
 }
 
 async function supervise() {
