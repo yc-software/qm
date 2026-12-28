@@ -33,6 +33,7 @@ export interface RegistryBrain {
   label: string;
   updatedAt: number;
   updatedBy: string;
+  updatedByAgent?: true;
 }
 
 interface RegistryBinding {
@@ -299,6 +300,7 @@ export interface RegistryChange extends RegistryContext {
   actor: string;
   now: number;
   clientSecretRef?: string;
+  viaAgent?: boolean;
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -367,6 +369,7 @@ export function putBrain(
     label: text(body.label ?? existing?.label, "label"),
     updatedAt: change.now,
     updatedBy: change.actor,
+    ...(change.viaAgent ? { updatedByAgent: true as const } : {}),
   };
   checkClient(brain, registeredClients(record, change.overlayClients));
   try {
