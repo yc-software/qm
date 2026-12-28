@@ -907,7 +907,7 @@ async function runAwsCandidateMigration(
       taskDefinition = registerTaskDefinition(config, definitionPath);
     }
     header(`qm migrate — ${config.orgId} (AWS candidate ${label})`);
-    await runCoreTask(
+    const taskArn = startCoreTask(
       aws,
       "migration",
       taskDefinition,
@@ -915,6 +915,8 @@ async function runAwsCandidateMigration(
       ["node", "src/migrate-main.ts"],
       [...(live.platformVersion ? ["--platform-version", live.platformVersion] : []), "--started-by", "qm-migration"],
     );
+    step(`migration task: ${taskArn}`);
+    await awaitEcsTaskExit(aws, taskArn, "migration");
     ok(`candidate ${label} migrations applied`);
   } finally {
     if (taskDefinition && !existingTaskDefinition) {
@@ -1205,22 +1207,22 @@ async function awsLiveSession(config: QmConfig, core: EcsServiceState): Promise<
       .find((network) => network.privateIpv4Address)?.privateIpv4Address;
   }
   if (!address) throw new Error("core service has no current running task with a private IPv4 address");
-  await runCoreTask(aws, "canary", core.taskDefinition, core.networkConfiguration, [
-    "node",
-    "src/deployment/postdeploy-smoke.ts",
-    "session",
-    `http://${address}:8080`,
-  ]);
+  const command = ["node", "src/deployment/postdeploy-smoke.ts", "session", `http://${address}:8080`];
+  await awaitEcsTaskExit(
+    aws,
+    startCoreTask(aws, "canary", core.taskDefinition, core.networkConfiguration, command),
+    "canary",
+  );
 }
 
-async function runCoreTask(
+function startCoreTask(
   aws: AwsConfig,
   kind: string,
   taskDefinition: string,
   networkConfiguration: unknown,
   command: string[],
   extra: string[] = [],
-): Promise<void> {
+): string {
   const started = awsJson<{
     tasks?: Array<{ taskArn?: string }>;
     failures?: Array<{ arn?: string; reason?: string; detail?: string }>;
@@ -1246,8 +1248,7 @@ async function runCoreTask(
       .join(", ");
     throw new CliError(`AWS could not start the ${kind} task${failures ? ` (${failures})` : ""}`);
   }
-  step(`${kind} task: ${taskArn}`);
-  await awaitEcsTaskExit(aws, taskArn, kind);
+  return taskArn;
 }
 
 async function awaitEcsTaskExit(aws: AwsConfig, taskArn: string, kind: string): Promise<void> {
