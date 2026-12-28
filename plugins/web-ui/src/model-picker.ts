@@ -93,6 +93,8 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
     changeDefault: changeScopeRuntime,
   } = bindings;
   const loadoutMenuId = `model-picker-${crypto.randomUUID()}`;
+  const controlId = `${loadoutMenuId}-control`;
+  const control = () => bindings.host()?.querySelector<HTMLElement>(`#${controlId}`);
   let loadoutSection: "effort" | "add" | null = null;
   let loadoutSectionHovered = false;
   const expandedGroups = new Set<string>();
@@ -114,7 +116,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
   }
 
   function focusSpeedControl(label: string): void {
-    requestAnimationFrame(() => bindings.host()?.querySelector<HTMLElement>(`button[aria-label="${label}"]`)?.focus());
+    requestAnimationFrame(() => control()?.querySelector<HTMLElement>(`button[aria-label="${label}"]`)?.focus());
   }
 
   function toggleFastMode(target: T): void {
@@ -136,7 +138,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
     bindings.redraw();
     placeLoadout();
     requestAnimationFrame(() => {
-      const rows = bindings.host()?.querySelectorAll<HTMLButtonElement>(".loadout-pick");
+      const rows = control()?.querySelectorAll<HTMLButtonElement>(".loadout-pick");
       rows?.[neighbor]?.focus();
     });
   }
@@ -246,7 +248,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
   }
 
   function loadoutSubmenuHasFocus(): boolean {
-    return bindings.host()?.querySelector<HTMLElement>(".loadout-submenu")?.matches(":focus-within") === true;
+    return control()?.querySelector<HTMLElement>(".loadout-submenu")?.matches(":focus-within") === true;
   }
 
   function queueLoadoutClose(): void {
@@ -276,7 +278,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
     placeLoadout();
     if (keyboard)
       requestAnimationFrame(() => {
-        const menu = bindings.host()?.querySelector<HTMLElement>(".loadout-submenu");
+        const menu = control()?.querySelector<HTMLElement>(".loadout-submenu");
         const target =
           menu?.querySelector<HTMLElement>('input, [aria-checked="true"]') ??
           [...(menu?.querySelectorAll<HTMLElement>("button:not(:disabled)") ?? [])].find(
@@ -295,7 +297,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
     placeLoadout();
     if (previous && refocus)
       requestAnimationFrame(() =>
-        bindings.host()?.querySelector<HTMLElement>(`[data-loadout-section="${previous}"]`)?.focus(),
+        control()?.querySelector<HTMLElement>(`[data-loadout-section="${previous}"]`)?.focus(),
       );
   }
 
@@ -360,7 +362,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
                     composerState.menuQuery = input.value;
                     bindings.redraw();
                     positionLoadout();
-                    const next = bindings.host()?.querySelector<HTMLInputElement>(".loadout-search input");
+                    const next = control()?.querySelector<HTMLInputElement>(".loadout-search input");
                     next?.focus();
                     if (selection[0] !== null && selection[1] !== null)
                       next?.setSelectionRange(selection[0], selection[1]);
@@ -463,6 +465,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
       ? reason
       : choice && html`${effortText(composerState.effortLevel)}${choice.source ? ` · ${choice.source}` : nothing}`;
     return html`<div
+      id=${controlId}
       class="menu-control loadout-control"
       data-align="left"
       @keydown=${(event: KeyboardEvent) => {
@@ -500,7 +503,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
             composerState.openMenu = "loadout";
             bindings.redraw();
             placeLoadout();
-            requestAnimationFrame(() => bindings.host()?.querySelector<HTMLElement>(".loadout-pick")?.focus());
+            requestAnimationFrame(() => control()?.querySelector<HTMLElement>(".loadout-pick")?.focus());
           }
         }}
         @click=${(e: Event) => {
@@ -535,7 +538,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
                   e.stopPropagation();
                   closeMenus();
                   bindings.redraw();
-                  requestAnimationFrame(() => bindings.host()?.querySelector<HTMLElement>(".loadout-button")?.focus());
+                  requestAnimationFrame(() => control()?.querySelector<HTMLElement>(".loadout-button")?.focus());
                 } else if (!(e.target as HTMLElement).closest(".loadout-submenu")) menuArrowKeys(e);
               }}
             >
@@ -668,7 +671,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
 
   function positionLoadout(): void {
     if (disposed) return;
-    const host = bindings.host();
+    const host = control();
     const menu = host?.querySelector<HTMLElement>(".loadout-popover");
     const trigger = host?.querySelector<HTMLElement>(".loadout-button");
     if (!menu || !trigger) return;
@@ -742,7 +745,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
 
   function dismissSelection(): void {
     closeMenus();
-    requestAnimationFrame(() => bindings.host()?.querySelector<HTMLElement>(".loadout-button")?.focus());
+    requestAnimationFrame(() => control()?.querySelector<HTMLElement>(".loadout-button")?.focus());
   }
 
   function closeMenus(): void {
@@ -753,7 +756,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
   function outsideClick(event: Event): void {
     if (composerState.openMenu !== "loadout") return;
     const target = event.target;
-    if (target instanceof Element && bindings.host()?.contains(target) && target.closest(".loadout-control")) return;
+    if (target instanceof Element && control()?.contains(target)) return;
     closeMenus();
     bindings.redraw();
   }
