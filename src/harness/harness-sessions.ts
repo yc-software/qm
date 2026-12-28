@@ -108,6 +108,18 @@ function brief(e: HarnessEvent): HarnessEvent {
   return { ...e, input: `${input.slice(0, PROGRESS_INPUT_CHARS)}… (whole in bridge.mjs log)` };
 }
 
+function progressInput(input: unknown): string {
+  if (input == null || typeof input === "string") return input ?? "";
+  const questions = (input as { questions?: unknown }).questions;
+  if (Array.isArray(questions)) {
+    const asked = questions
+      .map((q) => (q as { question?: unknown } | null)?.question)
+      .filter((q) => typeof q === "string");
+    if (asked.length) return asked.join(" · ");
+  }
+  return JSON.stringify(input);
+}
+
 function contiguous(events: HarnessEvent[], ackedSeq: number): HarnessEvent[] {
   const fresh: HarnessEvent[] = [];
   for (const e of [...events].sort((a, b) => a.seq - b.seq)) if (e.seq === ackedSeq + fresh.length + 1) fresh.push(e);
@@ -132,7 +144,7 @@ function fold(session: HarnessSession, events: HarnessEvent[], at: number): Harn
       if (typeof e.sessionId === "string") next.nativeSessionId = e.sessionId;
     } else if (e.kind === "progress") {
       next.state = "working";
-      next.lastProgress = typeof e.text === "string" ? e.text : `${String(e.tool)} ${String(e.input ?? "")}`;
+      next.lastProgress = typeof e.text === "string" ? e.text : `${String(e.tool)} ${progressInput(e.input)}`;
     } else if (e.kind === "input" || e.kind === "answered") next.state = "working";
     else if (e.kind === "question" || e.kind === "permission_request")
       next.pending.push({ requestId: String(e.requestId), kind: e.kind, tool: String(e.tool), at: e.at, event: e });
