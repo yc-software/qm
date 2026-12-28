@@ -4,7 +4,9 @@ import { fileURLToPath } from "node:url";
 import { SANDBOX_PROVIDERS_DIR, sandboxProviderLayout } from "../../cli/src/sandbox-providers.ts";
 import type { CredentialPathSpec } from "../credentials/resident-paths.ts";
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
-import { attestedActorHeaders, attestedPerson } from "../directory/person.ts";
+import { attestableActor, attestedActorHeaders, attestedPerson, canonicalPerson } from "../directory/person.ts";
+import { isSystemActor } from "../types.ts";
+import { currentModelRequestContext } from "../model/request-context.ts";
 import { errMessage } from "../util/errors.ts";
 import type { BlobStagingOptions } from "./exec-file-ops.ts";
 import type { Sandbox } from "./sandbox.ts";
@@ -20,6 +22,7 @@ export interface SandboxProviderContext {
   createdBy(backingScopeId: string): Promise<string | undefined>;
   creatorHeaders(backingScopeId: string): Promise<Record<string, string>>;
   createdByHeaders(backingScopeId: string): Promise<Record<string, string>>;
+  requesterHeaders(): Record<string, string>;
   onError(e: { category: string; code: string; message: string; scopeLabel?: string }, error?: unknown): void;
 }
 
@@ -49,8 +52,16 @@ export function loadSandboxProviders(dir: string = CORE_PROVIDERS_DIR): SandboxP
   });
 }
 
+function turnRequesterHeaders(): Record<string, string> {
+  const { actorId } = currentModelRequestContext();
+  const requester = actorId && !isSystemActor(actorId) ? attestableActor(canonicalPerson(actorId)) : undefined;
+  if (!requester) return {};
+  const { "x-qm-actor": actor, "x-qm-actor-aliases": aliases } = attestedActorHeaders(requester);
+  return { "x-qm-requester": actor!, "x-qm-requester-aliases": aliases! };
+}
+
 export function buildSandboxProviders(
-  ctx: Omit<SandboxProviderContext, "creatorHeaders" | "createdByHeaders">,
+  ctx: Omit<SandboxProviderContext, "creatorHeaders" | "createdByHeaders" | "requesterHeaders">,
   providers: SandboxProvider[] = loadSandboxProviders(),
 ): Record<string, Sandbox> {
   const built: Record<string, Sandbox> = {};
@@ -69,6 +80,7 @@ export function buildSandboxProviders(
         if (!creator) throw new Error(`sandbox provider ${id}: ${backingScopeId} is not a known computer`);
         return attestedActorHeaders(attestedPerson(creator, `sandbox provider ${id}`));
       },
+      requesterHeaders: turnRequesterHeaders,
     });
     if (!sandbox) continue;
     if (sandbox.profile.backend !== id)

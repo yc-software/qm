@@ -18,7 +18,7 @@ import type { RuntimeRequest, RuntimeResult } from "../agent/runtime-types.ts";
 import { readContextFile, type SharedFileErrorCode } from "../resolution/context-files.ts";
 import type { TurnContext } from "../resolution/turn-context.ts";
 import { canReadNotebook, readNotebook, searchNotebooks } from "../memory/cross-scope.ts";
-import type { SandboxAccessPlan, SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
+import type { MemberTurn, SandboxAccessPlan, SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
 import { posix } from "node:path";
 import { posixJoin, workspacePathOf } from "../sandbox/exec-file-ops.ts";
 import { shq } from "../util/shell.ts";
@@ -546,6 +546,7 @@ export interface ToolContextDeps {
   ) => Promise<SandboxHandle>;
   accessSandboxResource?: (id: string) => Promise<SandboxAccessPlan>;
   usableSandboxResources?: (records: readonly SandboxResource[]) => Promise<SandboxResource[]>;
+  memberTurn?: MemberTurn;
   defaultComputer?: () => Promise<SandboxResource | undefined>;
   boundSandboxId?: string;
   workdir?: string;
@@ -926,6 +927,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
               { memoryGb: input.memoryGb, image: input.image },
               undefined,
               !deps.botActor,
+              deps.memberTurn && (input.persona ? { ...deps.memberTurn, actsAsMember: false } : deps.memberTurn),
             );
             await deps.provisionResource(record.id);
             return record;

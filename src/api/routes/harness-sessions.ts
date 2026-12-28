@@ -7,7 +7,7 @@ import {
   HARNESS_WAIT_DEFAULT_SECONDS,
 } from "../../harness/harness-sessions.ts";
 import { harnessLaunchScript, HARNESS_SYNC_PATH } from "../../harness/harness-launch.ts";
-import { SandboxAccessError } from "../../sandbox/sandbox-resources.ts";
+import { capabilityComputerRefusal, SandboxAccessError } from "../../sandbox/sandbox-resources.ts";
 import { sendJson } from "../http.ts";
 import { audit } from "./shared.ts";
 import type { ApiCtx, Route } from "./route.ts";
@@ -59,10 +59,15 @@ async function create(ctx: ApiCtx) {
     sandboxId
       ? deps.sandboxResources.access(capability.actorId, sandboxId)
       : deps.sandboxResources.resolve(capability.scopeId)
-  ).catch((e: unknown) => {
-    if (e instanceof SandboxAccessError) return e;
-    throw e;
-  });
+  )
+    .then((found) => {
+      const refusal = found && capabilityComputerRefusal(found, capability);
+      return refusal ? new SandboxAccessError(refusal) : found;
+    })
+    .catch((e: unknown) => {
+      if (e instanceof SandboxAccessError) return e;
+      throw e;
+    });
   if (!computer || computer instanceof SandboxAccessError)
     return sendJson(res, 400, {
       error: "unknown_computer",

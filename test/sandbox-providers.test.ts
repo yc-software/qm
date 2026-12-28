@@ -9,6 +9,7 @@ import {
   loadSandboxProviders,
   type SandboxProviderContext,
 } from "../src/sandbox/sandbox-providers.ts";
+import { withModelRequestContext } from "../src/model/request-context.ts";
 
 const ctx = {
   env: {},
@@ -89,4 +90,18 @@ test("a provider names who created any computer, and acts as them only for one t
   assert.equal(await given.createdBy("sandbox-2"), "alice@example.com");
   assert.deepEqual(await given.createdByHeaders("sandbox-2"), alice);
   await assert.rejects(given.createdByHeaders("sandbox-3"), /sandbox provider pool: sandbox-3 is not a known computer/);
+});
+
+test("a provider names the person whose turn is asking, apart from who created the computer", () => {
+  let given!: SandboxProviderContext;
+  buildSandboxProviders(ctx, [{ id: "pool", build: (provided) => void (given = provided) }]);
+  assert.deepEqual(given.requesterHeaders(), {});
+  assert.deepEqual(
+    withModelRequestContext({ actorId: "eve@example.com" }, () => given.requesterHeaders()),
+    { "x-qm-requester": "eve@example.com", "x-qm-requester-aliases": "[]" },
+  );
+  assert.deepEqual(
+    withModelRequestContext({ actorId: "system:channel:C1" }, () => given.requesterHeaders()),
+    {},
+  );
 });

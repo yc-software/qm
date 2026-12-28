@@ -2,11 +2,12 @@ import { tenantSandboxChoice } from "./tenant-sandbox-shape.ts";
 import { perTenant } from "../tenants/cache.ts";
 import { withSpeakerMembership } from "../resolution/scope-membership.ts";
 import { personOrOwningBot } from "../auth/capability-token.ts";
-import { attestableAudience, ownPrivateConversation, samePerson } from "../directory/person.ts";
+import { samePerson } from "../directory/person.ts";
 import { randomUUID } from "node:crypto";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import {
+  isSystemActor,
   parseScopeId,
   personalScope,
   type CommandPolicy,
@@ -26,7 +27,14 @@ import {
   type SandboxBackendName,
   type SandboxBackends,
 } from "./sandbox-routing.ts";
-import type { Sandbox, AgentComputerSpec, ProvisionOptions, ComputerStatus, EgressEnforcement } from "./sandbox.ts";
+import type {
+  Sandbox,
+  AgentComputerSpec,
+  ProvisionOptions,
+  ComputerStatus,
+  EgressEnforcement,
+  LiveComputerLimit,
+} from "./sandbox.ts";
 import type { SandboxImages } from "./sandbox-settings.ts";
 import { JOB_COMPUTER_SCOPE_PREFIX } from "./home-snapshot.ts";
 import { claimThenBind } from "../tenants/claim.ts";
@@ -102,6 +110,7 @@ export interface SandboxResources {
     machine?: { memoryGb?: number; image?: string },
     swarmId?: string,
     personUsed?: boolean,
+    turn?: MemberTurn,
   ): Promise<SandboxResource>;
   eachJobComputer(work: (computer: SandboxResource) => Promise<void>): Promise<void>;
   retireJobComputer(id: string, seenState: SandboxResource["state"]): Promise<void>;
@@ -126,6 +135,12 @@ export interface SandboxResources {
   defaultBackend(): Promise<SandboxBackendName>;
 }
 
+export interface MemberTurn {
+  actsAsMember: boolean;
+  internalAudience: boolean;
+  webhook: boolean;
+}
+
 export class SandboxAccessError extends Error {}
 
 export class BotComputerRefusedError extends SandboxAccessError {
@@ -138,19 +153,59 @@ const JOB_ONLY_REFUSAL =
   "this computer belongs to a background job that uses private credentials; only that job's own controls can reach it";
 
 export const ACTS_AS_CREATOR_REFUSAL =
-  "this kind of computer acts as the person who created it, so only they can make or use it, in their own private conversation with QM, and it is never a default computer";
+  "this kind of computer acts as the person who created it: its creator makes it in a turn they send themselves, and then any of the organization's own members can use it, but only from the conversation it was made in (a direct conversation's stays with its owner), never from a webhook-started turn, and it is never a default, background-job or swarm computer";
 
-export const INTERNAL_ONLY_REFUSAL =
+const OUTSIDE_AUDIENCE_REFUSAL =
+  "this computer is only for conversations whose members are all the organization's own people; this conversation includes someone from outside, so use another computer";
+
+const liveLimitRefusal = (where: string, max: number): string =>
+  `${where} already has ${max} live computers of this kind, the most allowed; reuse one of them or retire one before creating another`;
+
+const INTERNAL_ONLY_REFUSAL =
   "this computer takes commands only from the organization's own members, and this turn's sender is not one; a member must run this, or use another computer";
 
 export const INTERNAL_ONLY_PLACEMENT_REFUSAL =
   "this computer takes commands only from the organization's own members, so it is never a default, background-job or swarm computer; name it with sandbox_id";
 
 const actsAsAnother = (record: SandboxResource, actorId: string): boolean =>
-  record.actsAsCreator === true && !samePerson(record.createdBy, actorId);
+  record.actsAsCreator === true &&
+  parseScopeId(record.ownerScopeId).kind === "personal" &&
+  !samePerson(record.createdBy, actorId);
 
-export const refusesSender = (record: SandboxResource, actsAsMember: boolean | undefined): boolean =>
-  record.internalOnly === true && !actsAsMember;
+const membersOnly = (record: { internalOnly?: boolean; actsAsCreator?: boolean }): boolean =>
+  record.internalOnly === true || record.actsAsCreator === true;
+
+function memberTurnRefusal(
+  record: { internalOnly?: boolean; actsAsCreator?: boolean },
+  actorId: string,
+  turn: MemberTurn | undefined,
+): string | undefined {
+  if (!membersOnly(record)) return undefined;
+  const refusal = record.actsAsCreator ? ACTS_AS_CREATOR_REFUSAL : INTERNAL_ONLY_REFUSAL;
+  if (!turn?.actsAsMember || isSystemActor(actorId)) return refusal;
+  if (!turn.internalAudience) return OUTSIDE_AUDIENCE_REFUSAL;
+  if (record.actsAsCreator && turn.webhook) return ACTS_AS_CREATOR_REFUSAL;
+  return undefined;
+}
+
+export function capabilityComputerRefusal(
+  record: SandboxResource,
+  capability: {
+    actorId: string;
+    scopeId: string;
+    actAsActor?: boolean;
+    botActor?: boolean;
+    internalAudience?: boolean;
+    origin?: string;
+  },
+): string | undefined {
+  if (record.actsAsCreator && record.ownerScopeId !== capability.scopeId) return ACTS_AS_CREATOR_REFUSAL;
+  return memberTurnRefusal(record, capability.actorId, {
+    actsAsMember: capability.actAsActor === true && capability.botActor !== true,
+    internalAudience: capability.internalAudience === true,
+    webhook: capability.origin === "webhook",
+  });
+}
 
 export async function preferredBackend(resources: SandboxResources, scopeId: ScopeId): Promise<string> {
   return (await resources.resolve(scopeId))?.backend ?? (await resources.defaultBackend());
@@ -337,6 +392,29 @@ export function createSandboxResources(opts: {
     const where = elsewhere.length ? `; it is available on ${elsewhere.join(", ")}` : "";
     throw new Error(`image ${image} is not set up for ${backend}${where}`);
   };
+  const recentlyUsed = async (record: SandboxResource): Promise<boolean> => {
+    const idleMs = opts.backends[record.backend]?.profile.liveLimit?.idleMs;
+    if (idleMs === undefined || Date.now() - Date.parse(record.createdAt) < idleMs) return true;
+    return Date.now() - ((await opts.loads.get(record.id))?.sampledAt ?? 0) < idleMs;
+  };
+  const checkLiveLimit = async (limit: LiveComputerLimit, scopeId: ScopeId): Promise<void> => {
+    const candidates = (await opts.records.all()).filter(
+      (record) =>
+        !record.jobOnly &&
+        (record.state === "provisioning" || record.state === "ready" || record.state === "unverified") &&
+        opts.backends[record.backend]?.profile.liveLimit?.group === limit.group,
+    );
+    const live = (
+      await Promise.all(candidates.map(async (record) => ((await recentlyUsed(record)) ? record : null)))
+    ).filter((record): record is SandboxResource => record !== null);
+    if (
+      limit.perScope !== undefined &&
+      live.filter((record) => record.ownerScopeId === scopeId).length >= limit.perScope
+    )
+      throw new SandboxAccessError(liveLimitRefusal("this conversation", limit.perScope));
+    if (limit.total !== undefined && live.length >= limit.total)
+      throw new SandboxAccessError(liveLimitRefusal("the organization", limit.total));
+  };
   const backedBy = async (backingScopeId: string): Promise<SandboxResource | undefined> => {
     const prefix = ["sandbox-", JOB_COMPUTER_SCOPE_PREFIX].find((p) => backingScopeId.startsWith(p));
     const record = prefix ? await opts.records.get(backingScopeId.slice(prefix.length)) : null;
@@ -491,16 +569,19 @@ export function createSandboxResources(opts: {
         providers: profiles(),
       };
     },
-    async create(actorId, scopeId, backend, name, reservationId, jobOnly, machine, swarmId, personUsed) {
+    async create(actorId, scopeId, backend, name, reservationId, jobOnly, machine, swarmId, personUsed, turn) {
       await initialize();
       await authorize(actorId, scopeId);
       const sandbox = provider(backend);
       if (!sandbox) throw new Error(`sandbox backend unavailable: ${backend}`);
       const actsAsCreator = sandbox.profile.actsAsCreator === true;
       const internalOnly = sandbox.profile.internalOnly === true;
-      if (actsAsCreator && (!attestableAudience(actorId, scopeId) || jobOnly || swarmId))
-        throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
+      if (actsAsCreator && (jobOnly || swarmId)) throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
       if (internalOnly && (jobOnly || swarmId)) throw new SandboxAccessError(INTERNAL_ONLY_PLACEMENT_REFUSAL);
+      if (actsAsCreator || (internalOnly && turn)) {
+        const refusal = memberTurnRefusal({ actsAsCreator, internalOnly }, actorId, turn);
+        if (refusal) throw new SandboxAccessError(refusal);
+      }
       const { memoryGb, image } = machine ?? {};
       checkMemory(sandbox, memoryGb);
       imageRef({ backend, image });
@@ -547,6 +628,11 @@ export function createSandboxResources(opts: {
             createdBy: current.createdBy,
             error: undefined,
           }));
+        else if (sandbox.profile.liveLimit)
+          await opts.lock.withLock(`sandbox-live-limit:${sandbox.profile.liveLimit.group}`, async () => {
+            await checkLiveLimit(sandbox.profile.liveLimit!, scopeId);
+            await opts.records.put(id, record);
+          });
         else await opts.records.put(id, record);
         try {
           await sandbox.provision(record.backingScopeId, {
@@ -603,9 +689,16 @@ export function createTurnSandboxAccess(ctx: {
   openResourceAccess?: boolean;
   botActor?: boolean;
   botMayUse?: (resource: SandboxResource) => Promise<boolean>;
+  internalAudience?: boolean;
+  webhook?: boolean;
 }) {
   const { deps, actor, resolution, scopeId, openResourceAccess, botMayUse } = ctx;
   const actsAsMember = actor.type === "internal" && !ctx.botActor;
+  const memberTurn: MemberTurn = {
+    actsAsMember,
+    internalAudience: ctx.internalAudience === true,
+    webhook: ctx.webhook === true,
+  };
   const writableScopeId = resolution.writableScopeId;
   const canUseSandboxScope = async (target: ScopeId): Promise<boolean> => {
     if (target === writableScopeId || target === scopeId || target === resolution.personaScopeId) return true;
@@ -636,9 +729,9 @@ export function createTurnSandboxAccess(ctx: {
       botMayUse,
     );
     const crossScope = resource.ownerScopeId !== writableScopeId && resource.ownerScopeId !== scopeId;
-    if (resource.actsAsCreator && (crossScope || !ownPrivateConversation(actor.id, scopeId, ctx.audienceScopeId)))
-      throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
-    if (refusesSender(resource, actsAsMember)) throw new SandboxAccessError(INTERNAL_ONLY_REFUSAL);
+    if (resource.actsAsCreator && crossScope) throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
+    const refusal = memberTurnRefusal(resource, actor.id, memberTurn);
+    if (refusal) throw new SandboxAccessError(refusal);
     if (!crossScope) return { resource, crossScope: false, egress: resolution.egress, commandPolicy: null };
     await deps.config!.refreshSecurity([resource.ownerScopeId]);
     const credentialScopeId = resource.ownerScopeId === personalScope(actor.id) ? resource.ownerScopeId : undefined;
@@ -657,7 +750,14 @@ export function createTurnSandboxAccess(ctx: {
       const refusal = await sandboxRefusal(record, canUse, botMayUse).catch(
         (error: unknown) => (swallow("sandbox inventory: access check", error), error),
       );
-      if (!refusal && !actsAsAnother(record, actor.id) && !refusesSender(record, actsAsMember)) usable.push(record);
+      const crossScope = record.ownerScopeId !== writableScopeId && record.ownerScopeId !== scopeId;
+      if (
+        !refusal &&
+        !actsAsAnother(record, actor.id) &&
+        !(record.actsAsCreator && crossScope) &&
+        !memberTurnRefusal(record, actor.id, memberTurn)
+      )
+        usable.push(record);
     }
     return usable;
   };
@@ -665,5 +765,5 @@ export function createTurnSandboxAccess(ctx: {
     if (botMayUse && !(await botMayUse(resource))) throw new BotComputerRefusedError();
     return { resource, crossScope: false, egress: resolution.egress, commandPolicy: null };
   };
-  return { accessResource, usableResources, jobComputerPlan };
+  return { accessResource, usableResources, jobComputerPlan, memberTurn };
 }
