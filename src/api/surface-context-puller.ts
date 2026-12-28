@@ -29,7 +29,7 @@ export async function awaitContextOutcome(
   try {
     while (Date.now() < deadline) {
       await sleep(opts.backoff ? Math.min(delay, Math.max(0, deadline - Date.now())) : delay);
-      if (opts.backoff) delay *= 2;
+      if (opts.backoff) delay = Math.min(delay * 2, 1_000);
       const row = await app.getContextRequest(requestId);
       if (!row) return { status: "timeout" };
       if (row.status === "done") return { status: "done", result: row.result ?? { messages: [] } };
