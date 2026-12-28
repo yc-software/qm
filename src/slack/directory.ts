@@ -1,3 +1,4 @@
+import { ROOM_GATE_TTL_MS } from "../reach/reach.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { companySlackActor, type ExternalSlackAccess } from "./external-access.ts";
 import {
@@ -70,7 +71,6 @@ type RoomGateOptions = {
 
 const MEMBERS_PAGE_LIMIT = 200;
 export const ROSTER_FETCH_CONCURRENCY = 4;
-const ROOM_GATE_TTL_MS = 5_000;
 
 export interface Directory {
   readonly ownTeamId?: string;

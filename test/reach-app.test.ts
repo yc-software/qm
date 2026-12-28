@@ -119,6 +119,7 @@ test("reach refuses Slack Connect channels and channels whose roster isn't confi
     "ok",
     "internal_audience_required",
   ]);
+  assert.equal((await app.resolveReachTarget({ channel: "guests" }, "U2", tenant)).ok, false);
   assert.deepEqual(refreshed.sort(), ["C2", "C3"]);
 });
 
