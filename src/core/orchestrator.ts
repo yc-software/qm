@@ -1851,6 +1851,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           credentialDescriptions,
           scopeKeychainGrants,
           rosterMembers,
+          outsiders: !deps.identity.audienceIsAllInternal(conversation.audience),
           keychain: keychainView,
           keychainNames,
           ...(controlClaims ? { control: controlClaims } : {}),

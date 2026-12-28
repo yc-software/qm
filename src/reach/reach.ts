@@ -12,6 +12,7 @@ export type { SurfaceSearchRoom };
 export interface SurfaceContextQuery {
   rateLimitRecipient?: { target: string; user: string };
   conversationTarget?: string;
+  ownRoom?: boolean;
   channelId?: string;
   channelName?: string;
   count?: number;

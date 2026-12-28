@@ -386,7 +386,8 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
     currentDestination.type === SLACK && deps.externalSlackPolicies?.[currentDestination.account?.id ?? "default"],
   );
   const internalAudience = ctx.internalAudience === true;
-  const crossScopeReadBlocked = !internalAudience && currentDestination.audienceScopeId !== scopeId;
+  const ownRoom = currentDestination.audienceScopeId === scopeId;
+  const crossScopeReadBlocked = !internalAudience && !ownRoom;
   const readBlockedMessage = crossScopeReadBlocked
     ? "reading another conversation requires an all-internal audience"
     : undefined;
@@ -524,6 +525,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
     if (!target) return { ok: false as const, message: nothingHere };
     const result = await surfaceContext.pull(input.surface ?? "unknown", {
       conversationTarget: target,
+      ownRoom,
       viewer: actor.id,
       ...rateLimitRecipient,
       ...(count !== undefined ? { count } : {}),
@@ -814,6 +816,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       if (!dest.target) return { ok: false, message: "this conversation has nothing to search" };
       const result = await surfaceContext.pull(input.surface ?? "unknown", {
         conversationTarget: dest.target,
+        ownRoom,
         viewer: actor.id,
         ...rateLimitRecipient,
         count: SURFACE_READ_MAX,

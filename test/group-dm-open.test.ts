@@ -264,6 +264,7 @@ describe("the Slack surface opening a group DM", () => {
       serializer: {} as never,
       readHistory: async () => ({ raw: [], hasMore: false }),
       externalParticipantsEnabled: async () => true,
+      outsiderAccess: async () => "blocked",
       botToken: "xoxb-test",
       clientOptions: {},
     });

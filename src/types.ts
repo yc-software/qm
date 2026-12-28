@@ -20,6 +20,7 @@ export interface Principal {
   type: PrincipalType;
   teamIds?: string[];
   displayName?: string;
+  outsiderKey?: string;
 }
 
 export const SCOPE_KINDS = ["personal", "channel", "team", "org", "group", "persona"] as const;
@@ -551,6 +552,7 @@ export interface ActorAssertion {
   isBot?: boolean;
   teamIds?: string[];
   displayName?: string;
+  outsiderKey?: string;
 }
 
 interface StrictToolGrant {

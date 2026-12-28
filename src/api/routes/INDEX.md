@@ -61,6 +61,7 @@ Admin (`/v1/admin/...`):
 Admin settings (`src/api/routes/admin-resources.ts#ADMIN_RESOURCES`):
 
 - Can: add a setting by adding one entry (`id`, `apply`; `readKey` and `get` make it readable). `getScopeConfig` returns it under `readKey`, `putScopeConfig` dispatches on `id`, and the manifest comes from `src/api/routes/admin-resources.ts#adminResourceManifest`.
+- `external-slack-participants` is an org switch with three values: on, off, and null, which leaves each room to an owner or admin. With `{ on: false, room }` it instead turns outsiders off in one channel or group, undoing trust given there; it cannot turn a room on (`src/api/routes/admin-resources.ts#room takes a channel`).
 - Feature flags: org scope only; the target checks run only when turning a flag on (`src/api/routes/admin-resources.ts#this feature must target the organization`).
 - Service credentials: credential and grants are written in two steps; if the grant step fails, `src/api/routes/admin-resources.ts#rollback` restores both and the 500 response says whether that was verified.
 
