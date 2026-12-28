@@ -80,19 +80,20 @@ export async function judgeMergeConsent(
         const answered = requestedPulls(proposal === undefined ? [] : [proposal]);
         if (!independent || !answered || !(independent.size + answered.size))
           return invalid("missing or invalid requested PR set");
-        const recorded = question && pullRef(question);
+        const recorded = question && pullRef(question).toLowerCase();
         if (recorded && independent.has(recorded)) return invalid("the proposal needs an unambiguous answer");
         if (answered.size) {
           if (!recorded || !answered.has(recorded))
             return invalid("the visible question did not uniquely identify the proposal");
           if (question.disclosure && disclosureApproved !== true) return invalid("missing disclosure approval");
           if (typeof exactRevision !== "boolean") return invalid("missing revision limit");
-          if (exactRevision && independent.size) return invalid("a revision limit applies only to the proposal alone");
         }
+        if (exactRevision !== undefined && exactRevision !== false && (!answered.size || independent.size))
+          return invalid("a revision limit applies only to the proposal alone");
         return {
           consent,
           requests: [...answered, ...independent],
-          exactRevision: answered.size > 0 && exactRevision === true,
+          exactRevision: exactRevision === true,
         };
       }
       if (consent === false || pending)
@@ -109,7 +110,7 @@ export async function judgeMergeConsent(
   };
   const { consent, reason, requests, exactRevision } = pending ? await resolve() : await context.scope(resolve);
   const identified = requestedPulls(requests);
-  if (!pending && consent === true && !identified?.has(pullRef(target)))
+  if (!pending && consent === true && !identified?.has(pullRef(target).toLowerCase()))
     return {
       consent: false,
       reason: Array.isArray(requests)

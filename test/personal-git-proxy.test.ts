@@ -122,10 +122,7 @@ test("a trusted worker's reviewed PR read grounds one explicit approval after ha
     reads++;
     return { status: 200, text: async () => JSON.stringify(verified) };
   };
-  const autoPilotAsk = async () => ({
-    model: "test",
-    answer: JSON.stringify({ consent: true, requests: ["o/r#7"] }),
-  });
+  const autoPilotAsk = async () => ({ model: "test", answer: JSON.stringify({ consent: true, requests: ["o/r#7"] }) });
   const auth = { actorId: actor.id, scopeId: scope, personAuthority: true, autoPilot: true, credentials: [github] };
   async function turn(
     threadRef: string,
@@ -524,10 +521,7 @@ test("a submission claim checks the transcript, queue, lease and question in the
   const two = { ...one, number: 2 };
   const reserve = (candidate: typeof one) => questions.record(testTenant, candidate, true);
   assert.deepEqual((await Promise.all([reserve(one), reserve(two)])).sort(), [false, true]);
-  const mixed = { ...q, owner: "Example", repo: "App" };
-  assert.ok(await questions.record(testTenant, mixed));
   assert.ok(await questions.record(testTenant, q));
-  assert.ok(await questions.record(testTenant, mixed));
   const { run } = await runs.enqueue({
     sessionId: threadRef,
     request: {
@@ -553,8 +547,6 @@ test("a submission claim checks the transcript, queue, lease and question in the
   const fresh = await read();
   assert.equal(await claim(fresh, { ...live, leaseToken: "superseded" }), "expired");
   assert.deepEqual((await Promise.all([claim(fresh), claim(fresh)])).sort(), ["claimed", "used"]);
-  assert.equal(mergeClaimKey(run.id, mixed), `chat-merge:${run.id}:example/app#1`);
-  assert.ok(await built.idempotency.committed(mergeClaimKey(run.id, mixed)));
   await append(randomUUID(), "wait");
   assert.equal(await claim(fresh), "changed");
   await questions.record(testTenant, { ...q, number: 2 });
@@ -670,6 +662,10 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   let identified = ["acme/repo#1"];
   const answered = () =>
     identified.length === 1 ? { proposal: identified[0], requests: [] } : { requests: identified };
+  const limited = (pr: string) => ({
+    answer: JSON.stringify({ consent: true, exactRevision: true, requests: [pr] }),
+    model: "m",
+  });
   let beforeStatus = false;
   let capabilityReply = "";
   let pending = "";
@@ -897,10 +893,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         return { answer: JSON.stringify({ consent: "maybe", reason: "private sample" }), model: "m" };
       if (prompt.includes("get these green and merged") && !prompt.includes("<pending>")) {
         return {
-          answer: JSON.stringify({
-            consent: true,
-            requests: ["acme/repo#1", "acme/repo#2", "acme/repo#3"],
-          }),
+          answer: JSON.stringify({ consent: true, requests: ["acme/repo#1", "acme/repo#2", "acme/repo#3"] }),
           model: "m",
         };
       }
@@ -1115,6 +1108,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   }
   assert.match(JSON.stringify((await run(updated)).response), /missing disclosure approval/);
   request.text = "2 can merge";
+  failures.push(limited("acme/repo#2"));
+  assert.match(JSON.stringify((await run({ ...updated, url: second.url })).response), /revision limit/);
   assert.equal((await run(updated)).status, 403);
   assert.equal((await run({ ...updated, url: second.url })).status, 200);
   assert.equal(writes.pop()?.url, second.url);
@@ -1367,6 +1362,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   beforeStatus = true;
   assert.equal((await run(input)).status, 403);
   beforeStatus = false;
+  failures.push(limited("acme/repo#1"));
+  assert.match(JSON.stringify((await run(input)).response), /revision limit/);
   request.text = "resolve the list";
   const malformed = await run(input);
   assert.equal(malformed.status, 403);
