@@ -94,9 +94,7 @@ export async function exchangeCode(
     },
     body: body.toString(),
   });
-  const json = await readJson(r, "token endpoint");
-  if (!r.ok) throw new Error(`token exchange failed: HTTP ${r.status}`);
-  if (json.ok === false) throw new Error(`token exchange failed: ${String(json.error ?? "ok:false")}`);
+  const json = await readJson(r, "token endpoint", "token exchange");
   const accessToken = json.access_token;
   if (typeof accessToken !== "string" || !accessToken) throw new Error("token response missing access_token");
   return { accessToken, idToken: typeof json.id_token === "string" ? json.id_token : null };
@@ -110,10 +108,7 @@ export async function fetchUserinfo(
   const r = await fetchImpl(cfg.userinfoEndpoint, {
     headers: { authorization: `Bearer ${accessToken}`, accept: "application/json" },
   });
-  const json = await readJson(r, "userinfo");
-  if (!r.ok) throw new Error(`userinfo failed: HTTP ${r.status}`);
-  if (json.ok === false) throw new Error(`userinfo failed: ${String(json.error ?? "ok:false")}`);
-  return json;
+  return readJson(r, "userinfo", "userinfo");
 }
 
 const remoteKeySets = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
@@ -126,14 +121,8 @@ export async function verifyIdToken(
 ): Promise<Record<string, unknown>> {
   if (!idToken) throw new Error("token response missing id_token");
   const keySet =
-    fetchImpl === fetch
-      ? (remoteKeySets.get(cfg.jwksUri) ??
-        (() => {
-          const created = createRemoteJWKSet(new URL(cfg.jwksUri));
-          remoteKeySets.set(cfg.jwksUri, created);
-          return created;
-        })())
-      : createRemoteJWKSet(new URL(cfg.jwksUri), { [customFetch]: fetchImpl });
+    remoteKeySets.get(cfg.jwksUri) ?? createRemoteJWKSet(new URL(cfg.jwksUri), { [customFetch]: fetchImpl });
+  remoteKeySets.set(cfg.jwksUri, keySet);
   const { payload } = await jwtVerify(idToken, keySet, {
     issuer: cfg.issuer,
     audience: cfg.clientId,
@@ -205,12 +194,18 @@ export async function resolvePrincipal(
   return { sub: email };
 }
 
-async function readJson(r: Response, what: string): Promise<Record<string, unknown>> {
+async function readJson(r: Response, what: string, step: string): Promise<Record<string, unknown>> {
   const text = await r.text();
+  let json: Record<string, unknown>;
   try {
     const parsed = text ? (JSON.parse(text) as unknown) : {};
-    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+    json = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
   } catch {
     throw new Error(`${what} returned non-JSON (HTTP ${r.status})`);
   }
+  if (r.ok && json.ok !== false) return json;
+  const detail = [r.ok ? "" : `HTTP ${r.status}`, json.error, json.error_description].filter(
+    (part) => typeof part === "string" && part,
+  );
+  throw new Error(`${step} failed: ${detail.join(": ") || "ok:false"}`);
 }

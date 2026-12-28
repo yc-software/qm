@@ -1,6 +1,6 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
-import { createServer, type IncomingMessage } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { startWithFakeCore, type CoreHit } from "./fake-core.ts";
 import { verifyPortalIdentity } from "../../chassis/src/portal-identity.ts";
@@ -18,22 +18,23 @@ const VALID_AGENT_CAPABILITY = "valid.agent.capability";
 let deploymentLayerRequests = 0;
 const VALID_SOURCE_SIGNATURE = "v0=valid-source-signature";
 
+function echo(req: IncomingMessage, res: ServerResponse, status = 200): void {
+  const chunks: Buffer[] = [];
+  req.on("data", (chunk: Buffer) => chunks.push(chunk));
+  req.on("end", () => {
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify({ url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString("utf8") }));
+  });
+}
+
 const upstream = createServer((req: IncomingMessage, res) => {
-  if (req.url === "/readyz" || req.url?.startsWith("/slack/events") || req.url?.includes("/export")) {
-    const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
-    return void req.on("end", () => {
-      res.writeHead(req.url === "/readyz" ? 503 : 200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString("utf8") }));
-    });
-  }
-  if (req.url?.startsWith("/v1/apps/app-1/git/")) {
-    const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
-    return void req.on("end", () => {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString("utf8") }));
-    });
+  if (
+    req.url === "/readyz" ||
+    req.url?.startsWith("/slack/events") ||
+    req.url?.includes("/export") ||
+    req.url?.startsWith("/v1/apps/app-1/git/")
+  ) {
+    return echo(req, res, req.url === "/readyz" ? 503 : 200);
   }
   if (
     req.url?.startsWith("/v1/deployment-layer") ||
@@ -45,12 +46,7 @@ const upstream = createServer((req: IncomingMessage, res) => {
       res.writeHead(401, { "content-type": "application/json" });
       return void res.end(JSON.stringify({ error: "unauthorized" }));
     }
-    const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
-    return void req.on("end", () => {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString("utf8") }));
-    });
+    return echo(req, res);
   }
   if (req.url?.startsWith("/v1/memory/self") || req.url?.startsWith("/v1/blobs")) {
     agentApiRequests++;
@@ -58,12 +54,7 @@ const upstream = createServer((req: IncomingMessage, res) => {
       res.writeHead(401, { "content-type": "application/json" });
       return void res.end(JSON.stringify({ error: "unauthorized" }));
     }
-    const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
-    return void req.on("end", () => {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString("utf8") }));
-    });
+    return echo(req, res);
   }
   if (typeof req.url === "string" && req.url.startsWith("/v1/connectors/oauth/consent/redeem/")) {
     lastConsentClicker = principalOf(req.headers["x-portal-identity"]) ?? null;
@@ -79,6 +70,11 @@ const upstream = createServer((req: IncomingMessage, res) => {
   ) {
     res.writeHead(403, { "content-type": "application/json" });
     return void res.end(JSON.stringify({ error: "wrong_recipient", label: "Google" }));
+  }
+  if (req.url?.startsWith("/v1/connectors/oauth/google/start")) {
+    res.writeHead(200, { "content-type": "application/json" });
+    const principal = principalOf(req.headers["x-portal-identity"]);
+    return void res.end(JSON.stringify({ authorizeUrl: `https://accounts.google.test/o?p=${principal}` }));
   }
   if (req.url?.startsWith("/v1/principals/U-admin-alias/canonical")) {
     res.writeHead(200, { "content-type": "application/json" });
@@ -363,32 +359,34 @@ test("inbound webhooks pass through to the core with NO session, signature heade
   assert.equal(body.headers["x-github-delivery"], "d-1");
 });
 
-test("inbound Linear webhooks reach the core with their signature header", async () => {
-  const r = await fetch(`${base}/v1/webhooks/incoming/wh_linear`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "linear-signature": "abc123" },
-    body: JSON.stringify({ webhookTimestamp: 1 }),
-  });
-  assert.equal(r.status, 200);
-  const body = (await r.json()) as { headers: Record<string, string> };
-  assert.equal(body.headers["linear-signature"], "abc123");
-});
-
-test("inbound token and Standard Webhooks requests reach the core with their credentials", async () => {
-  const sent = {
-    authorization: "Bearer hook-token",
-    "webhook-id": "msg_1",
-    "webhook-timestamp": "1",
-    "webhook-signature": "v1,abc",
-  };
-  const r = await fetch(`${base}/v1/webhooks/incoming/wh_token?token=hook-token`, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...sent },
-    body: "{}",
-  });
-  const body = (await r.json()) as { url: string; headers: Record<string, string> };
-  assert.equal(body.url, "/v1/webhooks/incoming/wh_token?token=hook-token");
-  for (const [name, value] of Object.entries(sent)) assert.equal(body.headers[name], value);
+test("webhook and surface senders reach the core with their credentials but never a session", async () => {
+  for (const [path, url, sent] of [
+    ["/v1/webhooks/incoming/wh_linear", "/v1/webhooks/incoming/wh_linear", { "linear-signature": "abc123" }],
+    [
+      "/v1/webhooks/incoming/wh_token?token=hook-token",
+      "/v1/webhooks/incoming/wh_token?token=hook-token",
+      {
+        authorization: "Bearer hook-token",
+        "webhook-id": "msg_1",
+        "webhook-timestamp": "1",
+        "webhook-signature": "v1,abc",
+      },
+    ],
+    ["/v1/surfaces/ando/events?x=1", "/v1/surfaces/ando/events", { authorization: "Bearer sender-key" }],
+    ["/v1/surfaces/teams/activities?x=1", "/v1/surfaces/teams/activities", { authorization: "Bearer bot" }],
+  ] as const) {
+    const r = await fetch(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: sessionCookie("U1"), ...sent },
+      body: "{}",
+    });
+    assert.equal(r.status, 200, path);
+    const body = (await r.json()) as { url: string; cookie: string | null; headers: Record<string, string> };
+    assert.equal(body.url, url);
+    assert.equal(body.cookie, null, path);
+    for (const [name, value] of Object.entries(sent)) assert.equal(body.headers[name], value, `${path} ${name}`);
+  }
+  assert.equal((await fetch(`${base}/v1/surfaces/teams/activities`)).status, 404);
 });
 
 test("generic-chat events reach the core with only their body and signature headers", async () => {
@@ -430,33 +428,6 @@ test("generic-chat events reach the core with only their body and signature head
     },
   );
   assert.equal((await fetch(`${base}/v1/surfaces/generic-chat/events`)).status, 404);
-});
-
-test("Ando events reach the core with their sender key but never a session", async () => {
-  const r = await fetch(`${base}/v1/surfaces/ando/events?x=1`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: "Bearer sender-key", cookie: sessionCookie("U1") },
-    body: "{}",
-  });
-  const body = (await r.json()) as { url: string; cookie: string | null; headers: Record<string, string> };
-  assert.deepEqual(
-    [body.url, body.cookie, body.headers.authorization],
-    ["/v1/surfaces/ando/events", null, "Bearer sender-key"],
-  );
-});
-
-test("Teams activities reach the core with their bot token but never a session", async () => {
-  const r = await fetch(`${base}/v1/surfaces/teams/activities?x=1`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: "Bearer bot", cookie: sessionCookie("U1") },
-    body: "{}",
-  });
-  const body = (await r.json()) as { url: string; cookie: string | null; headers: Record<string, string> };
-  assert.deepEqual(
-    [body.url, body.cookie, body.headers.authorization],
-    ["/v1/surfaces/teams/activities", null, "Bearer bot"],
-  );
-  assert.equal((await fetch(`${base}/v1/surfaces/teams/activities`)).status, 404);
 });
 
 test("the webhook passthrough is exact-shape + POST-only (no widening of /v1)", async () => {
@@ -535,11 +506,8 @@ test("new human path /connect/:provider/self-connect: session-gated; with sessio
     headers: { cookie: sessionCookie("eve@acme") },
     redirect: "manual",
   });
-  assert.equal(
-    r.status,
-    200,
-    "reaches core (the mock returns no authorizeUrl, so the portal renders a page rather than 404ing)",
-  );
+  assert.equal(r.status, 302);
+  assert.equal(r.headers.get("location"), "https://accounts.google.test/o?p=eve@acme");
 });
 
 test("new human path /drop/:id: form GET reaches the core /v1 drop form as the signed-in owner; POST /drop/:id never redirects (no session → 401, cross-origin → 403)", async () => {
@@ -593,7 +561,12 @@ test("new human path /drop/:id: form GET reaches the core /v1 drop form as the s
 
 test("/d/ proxies to core for a signed-in session", async () => {
   const r = await fetch(`${base}/d/some-app/`, { headers: { cookie: sessionCookie("U1") } });
-  assert.notEqual(r.status, 404, "the /d/ route exists");
+  assert.equal(r.status, 200);
+  const body = (await r.json()) as { url: string; cookie: string | null; headers: Record<string, string> };
+  assert.deepEqual(
+    [body.url, body.cookie, principalOf(body.headers["x-portal-identity"])],
+    ["/d/some-app/", null, "U1"],
+  );
 });
 
 test("auth/login sets the tmp cookie and 302s to the IdP with PKCE+state+nonce", async () => {
