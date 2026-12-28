@@ -2029,6 +2029,15 @@ CREATE FUNCTION public.qm_tenant_for_share(key text) RETURNS uuid
     SET search_path TO 'public', 'pg_temp'
     AS $_$ SELECT (array_agg(DISTINCT tenant_id))[1] FROM (SELECT tenant_id FROM session_shares WHERE id = $1) found HAVING count(DISTINCT tenant_id) = 1 $_$;
 
+CREATE FUNCTION public.qm_tenant_for_slack_app(key text) RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $_$
+    SELECT (array_agg(DISTINCT tenant_id))[1] FROM slack_installation
+    WHERE json->>'kind' IS DISTINCT FROM 'config-token' AND coalesce(json->>'personaId', 'base') = $1
+    HAVING count(DISTINCT tenant_id) = 1
+  $_$;
+
 CREATE FUNCTION public.qm_tenant_for_slack_bridge(key text) RETURNS uuid
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -6188,3 +6197,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0072-r
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0073-drop-render-app-storage', '893c84f809e4116504a7e88fd7ad4dbd64c961c35e3843ca6f98a90ae4a945af');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0074-harness-sessions', '6502c2f0168b03f2b5563afb91fe7cb2a07fa3ebbc981c36d64a0aa13ac24388');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0075-channel-membership', 'db54774700ac4b838bf30bcc7b6d3776ca4bb059c33ea6480949d8446775cb1b');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0076-tenant-for-slack-app', '379e8de6dd697cbafa6056bbd38eb912e7120a1450bc625581931cdcd5d50045');
