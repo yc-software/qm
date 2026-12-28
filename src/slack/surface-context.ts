@@ -23,6 +23,7 @@ import { createSearchFloor } from "./search-floor.ts";
 import { slackMessageContent } from "./message-content.ts";
 import { type ConversationSerializer, type SlackPeople, RECENT_THREAD_LIMIT } from "./conversation-view.ts";
 
+const GUESTS_REFUSAL = "that channel has external participants or guests, so I won't read it";
 export function createSurfaceContextFulfiller(deps: {
   rateLimitNotice?: SlackRateLimitNotice;
   core: SlackCoreClient;
@@ -183,12 +184,15 @@ export function createSurfaceContextFulfiller(deps: {
         return { error: "I'm not allowed to open group DMs in this workspace (the app needs the mpim:write scope)" };
       return { error: `I couldn't open that group DM: ${errText(err)}` };
     }
-    try {
-      void directory.forceDirectorySync(client).catch(swallowAs("slack: sync after opening a group DM", undefined));
-    } catch (err) {
-      swallow("slack: sync after opening a group DM", err);
-    }
+    void directory.forceDirectorySync(client).catch(swallowAs("slack: sync after opening a group DM", undefined));
     return { group: { groupId } };
+  }
+
+  async function visibleChannelInfo(client: any, channel: string): Promise<ChannelMeta | { error: string }> {
+    const info = await directory.getChannelInfo(client, channel);
+    if (!info) return { error: "I can't see that channel" };
+    if (isExternallyShared(info)) return { error: "that channel is externally shared, so I won't read it" };
+    return info;
   }
 
   async function fulfillSurfaceContext(client: any, r: SurfaceContextRequest): Promise<void> {
@@ -213,13 +217,11 @@ export function createSurfaceContextFulfiller(deps: {
         if (typeof q.conversationTarget !== "string" || !q.conversationTarget)
           return post({ error: "live search requires a conversation target" });
         const { channel } = parseDeliveryTarget(q.conversationTarget);
-        const info = await directory.getChannelInfo(client, channel);
-        if (!info) return post({ error: "I can't see that channel" });
-        if (isExternallyShared(info)) return post({ error: "that channel is externally shared, so I won't read it" });
+        const info = await visibleChannelInfo(client, channel);
+        if ("error" in info) return post(info);
         if (!isSameWorkspaceChannel(info, directory.ownTeamId || undefined))
           return post({ error: "that channel is shared outside this workspace, so I won't read it" });
-        if (!(await directory.isAllInternalRoom(client, channel, { info })))
-          return post({ error: "that channel has external participants or guests, so I won't read it" });
+        if (!(await directory.isAllInternalRoom(client, channel, { info }))) return post({ error: GUESTS_REFUSAL });
         return fulfillLiveSearch(
           client,
           channel,
@@ -236,9 +238,9 @@ export function createSurfaceContextFulfiller(deps: {
         ({ channel, threadTs } = parseDeliveryTarget(q.conversationTarget));
       } else if (typeof q.channelId === "string" && q.channelId) {
         channel = q.channelId;
-        info = await directory.getChannelInfo(client, channel);
-        if (!info) return post({ error: "I can't see that channel" });
-        if (isExternallyShared(info)) return post({ error: "that channel is externally shared, so I won't read it" });
+        const visible = await visibleChannelInfo(client, channel);
+        if ("error" in visible) return post(visible);
+        info = visible;
         if (info.is_member === false)
           return post({ error: "I'm not a member of that channel — ask someone to /invite me there" });
         if (q.searchRoom && q.searchRoom.kind !== "dm") {
@@ -263,7 +265,7 @@ export function createSurfaceContextFulfiller(deps: {
         !(await deps.externalParticipantsEnabled()) &&
         !(await directory.isAllInternalRoom(client, channel, info ? { info } : {}))
       ) {
-        return post({ error: "that channel has external participants or guests, so I won't read it" });
+        return post({ error: GUESTS_REFUSAL });
       }
       if (q.file && typeof q.file.ts === "string" && q.file.ts) {
         return await post(await fetchSurfaceFile(client, channel, threadTs, q.file));
@@ -296,10 +298,9 @@ export function createSurfaceContextFulfiller(deps: {
       for (const outcome of outcomes) {
         if (outcome.status === "rejected") {
           hasMore = true;
-          notes.add(
-            slackHistoryRateLimitMessage(outcome.reason, deps.historyRateLimitOptions) ??
-              "Some Slack context could not be read; earlier messages may be missing.",
-          );
+          const limited = slackHistoryRateLimitMessage(outcome.reason, deps.historyRateLimitOptions);
+          if (!limited) swallow("slack: surface context history read", outcome.reason);
+          notes.add(limited ?? "Some Slack context could not be read; earlier messages may be missing.");
           continue;
         }
         for (const message of outcome.value.raw) if (message.ts) byTs.set(message.ts, message);
