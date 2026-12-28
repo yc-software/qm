@@ -177,20 +177,7 @@ export const awsDeploymentLayerTransport: DeploymentLayerTransport = httpDeploym
   },
   request: awsCoreRequest,
   secretFallback: (config) =>
-    config.aws
-      ? capture(process.env.AWS_BIN ?? "aws", [
-          "secretsmanager",
-          "get-secret-value",
-          "--secret-id",
-          `${config.aws.secretsPrefix}CORE_SIGNING_SECRET`,
-          "--query",
-          "SecretString",
-          "--output",
-          "text",
-          "--region",
-          config.aws.region,
-        ]).trim()
-      : undefined,
+    config.aws ? awsSecretString(config.aws, `${config.aws.secretsPrefix}CORE_SIGNING_SECRET`) : undefined,
   timeoutMs: 60_000,
 });
 export interface AwsUpOpts {
@@ -279,6 +266,10 @@ function containerSecretNames(service: string, secret: ComputedSecret): string[]
 
 function awsArgs(aws: AwsConfig, args: string[]): string[] {
   return [...args, "--region", aws.region];
+}
+
+function awsSecretString(aws: AwsConfig, id: string): string {
+  return awsText(aws, ["secretsmanager", "get-secret-value", "--secret-id", id, "--query", "SecretString"]);
 }
 
 function awsJson<T>(aws: AwsConfig, args: string[]): T {
@@ -419,8 +410,6 @@ export function serviceEnvironment(config: QmConfig, service: ServiceName): Reco
         ...stores,
       });
     }
-  }
-  if (service === "core") {
     env.PUBLIC_PORT = String(PUBLIC_PORT);
     env.PORTAL_XFF_TRUSTED_HOPS = "1";
     if (config.services.includes("auth"))
@@ -610,8 +599,10 @@ function expectedWorkloadImageRepository(config: QmConfig, workload: string): st
 }
 
 export function isPinnedWorkloadImage(config: QmConfig, workload: string, image: string): boolean {
-  const repository = expectedWorkloadImageRepository(config, workload).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`^${repository}@sha256:[0-9a-f]{64}$`).test(image);
+  return (
+    isDigestPinned(image) &&
+    image.slice(0, image.lastIndexOf("@")) === expectedWorkloadImageRepository(config, workload)
+  );
 }
 
 function dockerLogin(aws: AwsConfig): void {
@@ -728,32 +719,14 @@ async function publishWorkloadImage(
   const architecture = workloadArchitecture(config, workload);
   const platform = `linux/${architecture}`;
   const cacheRef = `${ecrHost(aws)}/${spec.ecrRepository}:buildcache-${architecture}`;
-  if (plugin?.kind === "source") {
-    const args = [
-      "buildx",
-      "build",
-      "--platform",
-      platform,
-      "--provenance=false",
-      "--push",
-      ...buildCacheArgs(cacheRef),
-      "-f",
-      plugin.dockerfile!,
-      "-t",
-      tagged,
-    ];
-    for (const [name, value] of Object.entries(workloadBuildArgs(config, workload)))
-      args.push("--build-arg", `${name}=${value}`);
-    args.push(plugin.sourceDir!);
-    if (signal) await runInheritAsync("docker", args, { signal });
-    else runInherit("docker", args);
-  } else if (opts.buildFrom && isServiceName(workload)) {
-    const root = resolveBuildRepoRoot(opts.buildFromPath, [workload]);
-    const dockerfile = join(root, spec.dockerfile ?? join("deploy", workload, "Dockerfile"));
-    if (spec.dockerfile && !existsSync(dockerfile)) {
-      throw new CliError(`aws.services.${workload}.dockerfile is missing from the build checkout: ${spec.dockerfile}`);
-    }
-    const args = [
+  const run = async (args: string[]) =>
+    signal ? runInheritAsync("docker", args, { signal }) : runInherit("docker", args);
+  const buildArgs = Object.entries(workloadBuildArgs(config, workload)).flatMap(([name, value]) => [
+    "--build-arg",
+    `${name}=${value}`,
+  ]);
+  const build = (dockerfile: string, context: string[]) =>
+    run([
       "buildx",
       "build",
       "--platform",
@@ -765,19 +738,27 @@ async function publishWorkloadImage(
       dockerfile,
       "-t",
       tagged,
-    ];
+      ...context,
+    ]);
+  if (plugin?.kind === "source") {
+    await build(plugin.dockerfile!, [...buildArgs, plugin.sourceDir!]);
+  } else if (opts.buildFrom && isServiceName(workload)) {
+    const root = resolveBuildRepoRoot(opts.buildFromPath, [workload]);
+    const dockerfile = join(root, spec.dockerfile ?? join("deploy", workload, "Dockerfile"));
+    if (spec.dockerfile && !existsSync(dockerfile)) {
+      throw new CliError(`aws.services.${workload}.dockerfile is missing from the build checkout: ${spec.dockerfile}`);
+    }
     const info = sourceBuildInfo(root);
-    if (info.gitCommit) args.push("--build-arg", `GIT_SHA=${info.gitCommit}${info.dirty ? "-dirty" : ""}`);
-    for (const [name, value] of Object.entries(workloadBuildArgs(config, workload)))
-      args.push("--build-arg", `${name}=${value}`);
-    args.push(...sandboxProviderBuildContext(configDir, workload), root);
-    if (signal) await runInheritAsync("docker", args, { signal });
-    else runInherit("docker", args);
+    await build(dockerfile, [
+      ...(info.gitCommit ? ["--build-arg", `GIT_SHA=${info.gitCommit}${info.dirty ? "-dirty" : ""}`] : []),
+      ...buildArgs,
+      ...sandboxProviderBuildContext(configDir, workload),
+      root,
+    ]);
   } else {
     const source = workloadSourceImage(config, workload, plugin);
     if (!source) throw new CliError(`AWS workload ${workload} has no source image`);
-    if (signal) await runInheritAsync("docker", imageTransferArgs(source, tagged), { signal });
-    else runInherit("docker", imageTransferArgs(source, tagged));
+    await run(imageTransferArgs(source, tagged));
   }
   const response = awsJson<{ imageDetails?: Array<{ imageDigest?: string }> }>(aws, [
     "ecr",
@@ -791,6 +772,8 @@ async function publishWorkloadImage(
   if (!digest) throw new CliError(`ECR did not return a digest for ${tagged}`);
   return `${ecrHost(aws)}/${spec.ecrRepository}@${digest}`;
 }
+
+const ECR_TAG = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 
 function releaseCandidate(config: QmConfig, path: string): AwsReleaseCandidate {
   let parsed: unknown;
@@ -809,7 +792,7 @@ function releaseCandidate(config: QmConfig, path: string): AwsReleaseCandidate {
     candidate.accountId !== aws.accountId ||
     candidate.region !== aws.region ||
     typeof candidate.label !== "string" ||
-    !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(candidate.label) ||
+    !ECR_TAG.test(candidate.label) ||
     !candidate.images ||
     typeof candidate.images !== "object" ||
     Array.isArray(candidate.images) ||
@@ -994,14 +977,7 @@ export function secretArns(config: QmConfig): Record<string, string> {
 function assertAwsPublicApiUrl(config: QmConfig): void {
   if (!computedSecrets(config).some((secret) => secret.name === "PUBLIC_API_URL")) return;
   const aws = requireAws(config);
-  const value = awsText(aws, [
-    "secretsmanager",
-    "get-secret-value",
-    "--secret-id",
-    `${aws.secretsPrefix}PUBLIC_API_URL`,
-    "--query",
-    "SecretString",
-  ]);
+  const value = awsSecretString(aws, `${aws.secretsPrefix}PUBLIC_API_URL`);
   const bound = config.apiUrl ? ("apiUrl" as const) : ("publicUrl" as const);
   const expected = new URL(config.apiUrl ?? config.publicUrl).toString().replace(/\/$/, "");
   let normalized: string;
@@ -2276,7 +2252,7 @@ export async function awsUp(config: QmConfig, _configDir: string, opts: AwsUpOpt
   }
   if (opts.buildOnly && !opts.imageLabel) throw new CliError("--build-only requires --image-label <label>");
   if (opts.buildOnly && !opts.candidateOut) throw new CliError("--build-only requires --candidate-out <path>");
-  if (opts.imageLabel && !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(opts.imageLabel)) {
+  if (opts.imageLabel && !ECR_TAG.test(opts.imageLabel)) {
     throw new CliError("--image-label must be a valid ECR tag");
   }
   if (opts.buildFrom) resolveBuildRepoRoot(opts.buildFromPath, services.filter(isServiceName));
@@ -2934,15 +2910,7 @@ export function taskDefinitionForBackgroundWork(
 
 function awsLiveSessionRequest(config: QmConfig): (body: string) => Promise<{ status: number; body: string }> {
   const aws = requireAws(config);
-  const secret = (name: string): string =>
-    awsText(aws, [
-      "secretsmanager",
-      "get-secret-value",
-      "--secret-id",
-      `${aws.secretsPrefix}${name}`,
-      "--query",
-      "SecretString",
-    ]);
+  const secret = (name: string): string => awsSecretString(aws, `${aws.secretsPrefix}${name}`);
   const signing = secret("CORE_SIGNING_SECRET");
   const control = secret("DEPLOYMENT_CONTROL_SECRET");
   if (isInvalidSecret("CORE_SIGNING_SECRET", signing) || control.trim().length < 32 || control === signing)
@@ -3189,15 +3157,7 @@ export async function awsSecretsPush(config: QmConfig, configDir: string, envFil
         for (const secret of staged.filter((item) =>
           ["DEPLOYMENT_CONTROL_SECRET", "CORE_SIGNING_SECRET"].includes(item.name),
         )) {
-          const existing = awsText(aws, [
-            "secretsmanager",
-            "get-secret-value",
-            "--secret-id",
-            secret.id,
-            "--query",
-            "SecretString",
-          ]);
-          if (existing !== readFileSync(secret.file, "utf8"))
+          if (awsSecretString(aws, secret.id) !== readFileSync(secret.file, "utf8"))
             throw new CliError(
               `${secret.name} cannot be rotated while controlled task cohorts are deployed; coordinated control credential rotation is required`,
             );
@@ -4283,14 +4243,7 @@ export async function awsDoctor(config: QmConfig, configDir: string): Promise<vo
         (permission.UserIdGroupPairs ?? []).some((pair) => pair.GroupId && coreGroups.includes(pair.GroupId)),
     );
     if (!reachable) throw new Error("database security groups do not allow the core ECS service on port 5432");
-    const databaseUrl = awsText(aws, [
-      "secretsmanager",
-      "get-secret-value",
-      "--secret-id",
-      `${aws.secretsPrefix}DATABASE_URL`,
-      "--query",
-      "SecretString",
-    ]);
+    const databaseUrl = awsSecretString(aws, `${aws.secretsPrefix}DATABASE_URL`);
     if (!database.Endpoint?.Address || new URL(databaseUrl).hostname !== database.Endpoint.Address)
       throw new Error("DATABASE_URL does not point at the configured RDS endpoint");
   });
