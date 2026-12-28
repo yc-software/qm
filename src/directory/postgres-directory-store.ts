@@ -338,24 +338,13 @@ export function createPostgresDirectoryStore(connectionString: string): Director
         const covers = rosterCoversAudience(row);
         const isExternal = row.is_external === true;
         const observed = row.observed_at != null;
-        const prev = out.get(key);
-        if (!prev) {
-          out.set(key, { kind, covers, isExternal, observed });
-        } else if (prev.kind !== "channel" && kind === "channel") {
-          out.set(key, {
-            kind,
-            covers: prev.covers && covers,
-            isExternal: prev.isExternal || isExternal,
-            observed: prev.observed || observed,
-          });
-        } else {
-          out.set(key, {
-            kind: prev.kind,
-            covers: prev.covers && covers,
-            isExternal: prev.isExternal || isExternal,
-            observed: prev.observed || observed,
-          });
-        }
+        const prev = out.get(key) ?? { kind, covers, isExternal, observed };
+        out.set(key, {
+          kind: kind === "channel" ? kind : prev.kind,
+          covers: prev.covers && covers,
+          isExternal: prev.isExternal || isExternal,
+          observed: prev.observed || observed,
+        });
       }
       const sync = syncRows[0];
       return {
