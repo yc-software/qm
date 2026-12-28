@@ -27,7 +27,7 @@ Example: a person writes while a turn is running. The run signal poll calls `src
 
 ## Can and can't
 
-In an opted-in guest chat, `src/agent/agent-tools.ts#ref.current?.manageApp` adds the operations in `src/tools/primitives.ts#APP_MANAGEMENT_ACTIONS` to apps. Only apps offer sharing in those guest turns, keyed on `manageApp` being present (`src/agent/agent-tools.ts#const sharing`). Descriptions and schemas are the same as in other chats.
+In an opted-in guest chat, `src/agent/agent-tools.ts#ref.current?.manageApp` adds the operations in `src/tools/primitives.ts#APP_MANAGEMENT_ACTIONS` to apps. Only apps offer sharing in those guest turns, keyed on `manageApp` being present (`src/agent/agent-tools.ts#const sharing`). Their share action omits `move` (`src/agent/agent-tools/control.ts#function sharingTool`); other descriptions and schemas are the same as in other chats.
 
 Tools the model gets (`src/agent/agent-tools.ts#createAgentTools`, decided once per turn):
 
