@@ -14,6 +14,9 @@ import { isToolkitId } from "../../mcp/connector-apps.ts";
 import { audit, isObj, requirePersonAuthority } from "./shared.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
+const LINK_LIFETIME_MS = 20 * 60_000;
+const RETURN_PAGES = new Set(["/", "/settings", "/settings/connections"]);
+
 export function composioCallbackUrl(publicUrl: string | undefined, returnTo: unknown, state: unknown): string | null {
   if (!publicUrl || typeof returnTo !== "string" || typeof state !== "string" || !/^[a-zA-Z0-9_-]{20,100}$/.test(state))
     return null;
@@ -22,14 +25,10 @@ export function composioCallbackUrl(publicUrl: string | undefined, returnTo: unk
   const base = new URL(publicUrl);
   const target = new URL(returnTo, base);
   const prefix = base.pathname.replace(/\/$/, "");
+  const page = target.pathname.startsWith(`${prefix}/`) ? target.pathname.slice(prefix.length) : "";
   if (
     target.origin !== base.origin ||
-    !(
-      target.pathname === `${prefix}/` ||
-      target.pathname === `${prefix}/settings` ||
-      target.pathname === `${prefix}/settings/connections` ||
-      new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/s/[a-zA-Z0-9_-]+$`).test(target.pathname)
-    )
+    !(RETURN_PAGES.has(page) || (page.startsWith("/s/") && /^[\w-]+$/.test(page.slice(3))))
   )
     return null;
   for (const key of ["status", "error", "connectedAccountId", "composioReturn"]) target.searchParams.delete(key);
@@ -95,7 +94,7 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
     await ctx.deps.composioReturns.put(`${userId}:${link.connected_account_id}`, {
       url: typeof callbackUrl === "string" ? callbackUrl : null,
       toolkit,
-      expiresAt: Date.now() + 20 * 60_000,
+      expiresAt: Date.now() + LINK_LIFETIME_MS,
       ...(!linkSlack && typeof body.replaces !== "string"
         ? {
             wake: {
@@ -130,7 +129,7 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
             org: orgId(),
             accountId: link.connected_account_id,
             sessionId: wakeSession,
-            exp: Date.now() + 20 * 60_000,
+            exp: Date.now() + LINK_LIFETIME_MS,
           },
           ctx.deps.signingSecret!,
         )
