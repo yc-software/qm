@@ -12,6 +12,18 @@ import type { Tenant } from "../tenants/context.ts";
 const CHAT_PAGE = 50;
 const spoke = (item: Item): boolean => isUserItem(item) && !isHidden(item) && !isOverheard(item);
 
+async function postResults(
+  sessions: Pick<SessionStore, "getItems">,
+  sessionId: string,
+  page: Item[],
+  beforeSeq?: number,
+) {
+  const resultsFor = page.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []));
+  if (!resultsFor.length) return [];
+  const range = beforeSeq === undefined ? {} : { beforeSeq };
+  return sessions.getItems(sessionId, { resultsFor, sinceSeq: page[0]!.seq, ...range });
+}
+
 export async function chatBefore(
   sessions: Pick<SessionStore, "getByThread" | "getItems">,
   { sessionId, id, turnUserSeq }: Pick<Run, "sessionId" | "id" | "turnUserSeq">,
@@ -23,10 +35,7 @@ export async function chatBefore(
   if (!reply || !spoke(reply)) return { why: "the original reply is not a visible personal message" } as const;
   const items: Item[] = [];
   const include = async (page: Item[]) => {
-    const resultsFor = page.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []));
-    const results = resultsFor.length
-      ? await sessions.getItems(session.id, { resultsFor, sinceSeq: page[0]!.seq, beforeSeq: reply.seq })
-      : [];
+    const results = await postResults(sessions, session.id, page, reply.seq);
     items.unshift(...page, ...results);
     if (results.length) items.sort((a, b) => a.seq - b.seq);
     return visibleMessages(items);
@@ -74,18 +83,34 @@ interface Reply {
   id: string;
   text: string;
   confirmed: boolean;
+  at: number;
 }
 
-function distinct(entries: Reply[]) {
-  return entries.filter(
-    (entry, i) => entry.text !== entries[i - 1]?.text || entry.confirmed !== entries[i - 1]?.confirmed,
-  );
-}
-
-export function followUpTimeline(entries: Reply[], from: number) {
-  const added = entries.slice(from);
-  if (added.every((entry) => entry.text === entries[from - 1]?.text)) return "";
-  return JSON.stringify(distinct(added).map(({ text, confirmed }) => ({ text, confirmed })));
+export async function followUpTimeline(
+  sessions: Pick<SessionStore, "getItems">,
+  reply: Item,
+  { evidence, userItems }: { evidence: Reply[]; userItems: Item[] },
+) {
+  const added = evidence.slice(1).map(({ text, at }) => ({ from: "person", text, at }));
+  const pages: Item[][] = [];
+  for (let beforeSeq: number | undefined; ;) {
+    const page = await sessions.getItems(reply.sessionId, {
+      sinceSeq: reply.seq + 1,
+      ...(beforeSeq === undefined ? {} : { beforeSeq }),
+      createdThrough: added.at(-1)!.at,
+      messagesOnly: "assistant",
+      limit: CHAT_PAGE,
+    });
+    pages.push(page);
+    if (page.length < CHAT_PAGE) break;
+    beforeSeq = page[0]!.seq;
+  }
+  const chat = pages.reverse().flat();
+  const results = await postResults(sessions, reply.sessionId, chat);
+  const posts = visibleMessages([...userItems, ...chat, ...results].sort((a, b) => a.seq - b.seq))
+    .filter(({ role }) => role === "assistant")
+    .map(({ text, createdAt }) => ({ from: "QM", text, at: createdAt }));
+  return JSON.stringify([...posts, ...added].sort((a, b) => a.at - b.at).map(({ from, text }) => [from, text]));
 }
 
 export async function followUps(
@@ -96,7 +121,7 @@ export async function followUps(
   replied: Run,
   signal?: AbortSignal,
 ): Promise<
-  | { evidence: Reply[]; inputs: ChatInput[]; lastUserItem: Item; completed: Record<string, number> }
+  | { evidence: Reply[]; userItems: Item[]; inputs: ChatInput[]; lastUserItem: Item; completed: Record<string, number> }
   | { why: string; stopped?: true }
 > {
   const { actor, conversation, text } = replied.request;
@@ -114,12 +139,13 @@ export async function followUps(
     if (first === undefined || (beforeSeq !== undefined && first >= beforeSeq))
       return { why: "Incomplete follow-up evidence" };
     lastUserItem ??= page.at(-1);
-    pages.push(page.filter(spoke));
+    pages.push(page);
     if (first === reply.seq) break;
     if (page.length < CHAT_PAGE) return { why: "Missing original message" };
     beforeSeq = first;
   }
-  const [original, ...later] = pages.reverse().flat();
+  const userItems = pages.reverse().flat();
+  const [original, ...later] = userItems.filter(spoke);
   if (
     original?.kind !== "UserMessage" ||
     original.turnId !== replied.id ||
@@ -139,7 +165,7 @@ export async function followUps(
   if (byTurn.has(null) || byTurn.size !== turns.length) return { why: "a later turn has ambiguous messages" };
   const completed = Object.fromEntries(turns.map((item) => [item.turnId, item.seq]));
   const inputs = await signals.chatSignals(tenant, runIds, threadRefs, completed);
-  const replies: (Reply & { at: number; queue: bigint | null })[] = [];
+  const replies: (Reply & { queue: bigint | null })[] = [];
   let index = 0;
   let lastRecordedAt = 0;
   const active = new Map(inputs.filter((i) => i.kind === "pending" || i.kind === "running").map((i) => [i.runId, i]));
@@ -236,6 +262,6 @@ export async function followUps(
         : Number(a.queue - b.queue)),
   );
   replies.unshift({ id: original.turnId, text: original.text, at: replied.createdAt, confirmed: true, queue: null });
-  const evidence = replies.map(({ id, text, confirmed }) => ({ id, text, confirmed }));
-  return { evidence, inputs, lastUserItem: lastUserItem!, completed };
+  const evidence = replies.map(({ id, text, confirmed, at }) => ({ id, text, confirmed, at }));
+  return { evidence, userItems, inputs, lastUserItem: lastUserItem!, completed };
 }
