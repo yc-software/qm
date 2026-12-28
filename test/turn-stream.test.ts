@@ -315,7 +315,7 @@ test("turn-stream: noteGoal/goal snapshots", () => {
   const stream = createTurnStream();
   stream.begin("r1");
   assert.equal(stream.goal("r1"), null);
-  const goal = { objective: "ship it", status: "active" as const, createdAt: 1, updatedAt: 1 };
+  const goal = { objective: "ship it", status: "active" as const, createdAt: 1, updatedAt: 1, tokensUsed: 0 };
   stream.noteGoal("r1", goal);
   assert.deepEqual(stream.goal("r1"), goal);
   stream.noteGoal("r1", { ...goal, status: "complete" });

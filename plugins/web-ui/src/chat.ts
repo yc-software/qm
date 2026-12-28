@@ -238,6 +238,7 @@ import {
 import { liveTurnOf } from "./working-dot";
 import {
   GOAL_RESUME_PROMPT,
+  goalDetails,
   goalElapsedLabel,
   goalObjectiveLabel,
   goalWorkedLabel,
@@ -332,6 +333,7 @@ export function createChatSurface(
 
   const goalCancels = new Set<string>();
   const goalResumes = new Set<string>();
+  let openGoalKey = "";
   const chatState = {
     agent: null as Agent | null,
     host: null as HTMLElement | null,
@@ -3228,8 +3230,10 @@ export function createChatSurface(
     if (paused) title = "Goal paused";
     else if (agent.state.isStreaming) title = "Pursuing goal";
     const readOnly = opts?.readOnly === true;
+    const open = openGoalKey === key;
+    const detailsId = `goal-${key}`;
     return html`
-      <section class="goal-strip ${paused ? "paused" : ""}" aria-live="polite" title=${goal.objective}>
+      <section class="goal-strip ${paused ? "paused" : ""} ${open ? "open" : ""}">
         ${
           readOnly || agent.state.isStreaming
             ? html`<span class="goal-strip-icon">${icon(paused ? Pause : Target, 13)}</span>`
@@ -3244,9 +3248,25 @@ export function createChatSurface(
                 ${icon(Play, 13)}
               </button>`
         }
-        <span class="goal-strip-title">${title}</span>
-        <span class="goal-strip-objective" dir="auto">${goalObjectiveLabel(goal.objective)}</span>
-        <span class="goal-strip-meta">${goalWorkedLabel(workedMs, goal.floor)}</span>
+        <button
+          type="button"
+          class="goal-strip-toggle"
+          aria-expanded=${String(open)}
+          aria-controls=${detailsId}
+          @click=${() => {
+            openGoalKey = open ? "" : key;
+            drawActiveChat();
+          }}
+        >
+          <span class="goal-strip-title" aria-live="polite">${title}</span>
+          ${
+            open
+              ? nothing
+              : html`<span class="goal-strip-objective" dir="auto">${goalObjectiveLabel(goal.objective)}</span>
+                  <span class="goal-strip-meta">${goalWorkedLabel(workedMs, goal.floor)}</span>`
+          }
+          <span class="goal-strip-chevron">${icon(ChevronRight, 14)}</span>
+        </button>
         ${
           readOnly
             ? nothing
@@ -3261,6 +3281,7 @@ export function createChatSurface(
                 ${icon(X, 13)}
               </button>`
         }
+        ${open ? goalDetails(goal, workedMs, detailsId) : nothing}
       </section>
     `;
   }

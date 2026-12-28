@@ -1,4 +1,4 @@
-import type { GoalRecord } from "../agent/goal.ts";
+import type { GoalRecord, GovernorVerdict } from "../agent/goal.ts";
 import type { TurnRuntime, WornPersona } from "../types.ts";
 
 export interface GoalView {
@@ -6,6 +6,10 @@ export interface GoalView {
   status: "active" | "paused" | "complete" | "cancelled";
 
   floor?: string;
+  tokensUsed: number;
+  capTokens?: number;
+  pauseReason?: string;
+  governor?: GovernorVerdict;
   createdAt: number;
   updatedAt: number;
 }
@@ -284,6 +288,10 @@ export function goalView(goal: GoalRecord): GoalView {
     objective: goal.objective,
     status: goal.status,
     ...(floor ? { floor } : {}),
+    tokensUsed: goal.tokensUsed,
+    ...(goal.capTokens ? { capTokens: goal.capTokens } : {}),
+    ...(goal.pauseReason ? { pauseReason: goal.pauseReason } : {}),
+    ...(goal.governor ? { governor: goal.governor } : {}),
     createdAt: goal.createdAt,
     updatedAt: goal.updatedAt,
   };

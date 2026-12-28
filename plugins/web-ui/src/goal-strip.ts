@@ -1,11 +1,24 @@
+import { html, nothing, type TemplateResult } from "lit";
 import { snippet } from "../../chassis/src/text.ts";
+import { formatMessageTime } from "./message-time.ts";
 
 export interface GoalStripState {
   objective: string;
   status: "active" | "paused" | "complete" | "cancelled";
   floor?: string;
+  tokensUsed?: number;
+  capTokens?: number;
+  pauseReason?: string;
+  governor?: { verdict: "continue" | "complete" | "step_back" | "pause"; reasons: string };
   createdAt: number;
 }
+
+const VERDICT_LABEL = {
+  continue: "Not done yet",
+  step_back: "Try another approach",
+  pause: "Needs you",
+  complete: "Done",
+} as const;
 
 export const GOAL_RESUME_PROMPT = "Continue the goal.";
 
@@ -40,4 +53,34 @@ export function goalObjectiveLabel(objective: string, max = 120): string {
 export function goalWorkedLabel(workedMs: number, floor?: string | null): string {
   const worked = `${goalElapsedLabel(0, workedMs)} worked`;
   return floor ? `${worked} · ${floor} floor` : worked;
+}
+
+export function goalDetails(goal: GoalStripState, workedMs: number, id: string): TemplateResult {
+  const { pauseReason, governor, tokensUsed, capTokens, floor } = goal;
+  const row = (label: string, value: unknown) =>
+    html`<dt>${label}</dt>
+      <dd dir="auto">${value}</dd>`;
+  return html`<div class="goal-details" id=${id}>
+    <p class="goal-details-objective" dir="auto">${goal.objective}</p>
+    <dl>
+      ${pauseReason ? row("Waiting on", pauseReason) : nothing}
+      ${row("Time worked", floor ? `${goalElapsedLabel(0, workedMs)} of at least ${floor}` : goalElapsedLabel(0, workedMs))}
+      ${
+        tokensUsed === undefined
+          ? nothing
+          : row(
+              "Tokens used",
+              capTokens
+                ? `${tokensUsed.toLocaleString()} of ${capTokens.toLocaleString()}`
+                : tokensUsed.toLocaleString(),
+            )
+      }
+      ${row("Started", formatMessageTime(goal.createdAt))}
+      ${
+        governor
+          ? row("Last check", html`<strong>${VERDICT_LABEL[governor.verdict]}</strong>${governor.reasons}`)
+          : nothing
+      }
+    </dl>
+  </div>`;
 }
