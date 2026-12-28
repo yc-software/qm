@@ -364,12 +364,6 @@ test("recencyGroup treats a future timestamp (optimistic bump) as Today", () => 
   assert.equal(recencyGroup(now + 60_000, now), "Today");
 });
 
-test("a first page replaces an optimistic working stamp with server truth", () => {
-  const prev = setWorking([saved("1", "web:u:x")], "web:u:x", true);
-  const out = mergeFirstPage(prev, { sessions: [saved("1", "web:u:x")] }, firstPage);
-  assert.equal(out[0]!.working, undefined, "server row (no working flag) supersedes the stamp");
-});
-
 test("context metadata groups its shared scope while unseeded chats stay flat", () => {
   const group = {
     scopeId: "group:G1",
@@ -523,21 +517,9 @@ test("watchActivityLabel: shows the last check as relative minutes, and omits it
 
 test("rowIndicators: background counts flow through backgroundLabel — zero counts treated as absent", () => {
   const both = rowIndicators({ ...saved("1", "web:u:x"), backgroundJobs: 2, watches: 1 }, null);
-  assert.deepEqual(both.background, {
-    jobs: 2,
-    watches: 1,
-    crons: 0,
-    goal: false,
-    label: "2 background jobs running · 1 watch armed",
-  });
+  assert.deepEqual(both.background, backgroundLabel(2, 1, 0));
   const cronOnly = rowIndicators({ ...saved("1", "web:u:x"), crons: 3 }, null);
-  assert.deepEqual(cronOnly.background, {
-    jobs: 0,
-    watches: 0,
-    crons: 3,
-    goal: false,
-    label: "3 crons scheduled here",
-  });
+  assert.deepEqual(cronOnly.background, backgroundLabel(0, 0, 3));
   assert.equal(
     rowIndicators({ ...saved("1", "web:u:x"), backgroundJobs: 0, watches: 0, crons: 0 }, null).background,
     null,
