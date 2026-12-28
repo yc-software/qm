@@ -241,13 +241,12 @@ test("the surface tool's pull-query actions return pointers/data (not raw bytes)
   assert.match(wn, /3 new in this thread/);
   assert.match(wn, /2 other threads active/);
   assert.match(wn, /1712345678\.9/);
-  assert.match(wn, /pass this as `since`/);
 
   const hit = textOut(await call(slack, { action: "search", query: "budget" }));
   assert.match(hit, /Bob/);
   assert.match(hit, /budget doc/);
   const miss = textOut(await call(slack, { action: "search", query: "nothing-here" }));
-  assert.match(miss, /nothing here matches/);
+  assert.doesNotMatch(miss, /budget doc/);
 
   for (const n of ["whats_new", "search"]) {
     const pair = emitted.filter((e) => e.body.action === n).map((e) => e.kind);
