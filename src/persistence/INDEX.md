@@ -50,7 +50,7 @@ The storage layer under every store in `src/`. It owns the shared Postgres conne
 
 ## Already here, don't rebuild
 
-- A small record store: a table with `id`, `json`, `tenant_id` plus `src/persistence/durable-map.ts#createPostgresMap` gives get, put, insert-if-absent, shallow `merge`, row-locked `update` and `mutateMany`, conditional delete, `take`, `deleteBefore` and filtered, paged `select`.
+- A small record store: a table with `id`, `json`, `tenant_id` plus `src/persistence/durable-map.ts#createPostgresMap` gives get, put, insert-if-absent, shallow `merge`, row-locked `update` and `mutateMany` (which can join a caller's transaction), conditional delete, `take`, `deleteBefore` and filtered, paged `select`.
 - Finding work across tenants from a sweeper with no bound tenant: `claimTenants` and `claimIds` call the SQL functions `claim_<table>_tenants` and `claim_<table>` (for example `db/schema.sql#claim_monitors_tenants`); to then run the work inside each tenant, see `src/tenants/INDEX.md` (Already here).
 - Cross-process events: `src/persistence/postgres-notify-bus.ts#createPostgresNotifyBus`. For a raw channel with a catch-up hook after every (re)connect: `src/persistence/postgres-listener.ts#subscribePostgresChannel` and its `resync` callback.
 - Mutual exclusion, two kinds. `src/persistence/advisory-lock.ts#AdvisoryLock`: exclusive or shared, waiting or try, several keys at once with `tryWithLocks`. `src/persistence/leader-lease.ts#LeaderLease`: try-only, for a periodic job that one process should run; its callback gets a `lost` promise.
