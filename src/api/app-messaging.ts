@@ -3,7 +3,7 @@ import { loopAdministration } from "./loop-administration.ts";
 import { cronAdministration } from "./cron-administration.ts";
 import type { ScopeId } from "../types.ts";
 import { orgId as orgIdOf } from "../config.ts";
-import { parseScopeId, scopeId, scopeOwnerFilter, slackAppOf, wornOn } from "../types.ts";
+import { parseScopeId, scopeId, scopeOwnerFilter, SLACK_DELIVERY_TYPES, slackAppOf, wornOn } from "../types.ts";
 import { personIds, personKey, personKeys, samePersonInDirectory, samePersonMatcher } from "../directory/person.ts";
 import type { DirectoryMember } from "../directory/directory-store.ts";
 import type { Destination } from "../types.ts";
@@ -668,11 +668,7 @@ export function createMessagingMethods(
         };
       }
       if (input.threadTs) {
-        if (
-          baseDestination.type !== "slack" &&
-          baseDestination.type !== "group" &&
-          baseDestination.type !== "principal"
-        ) {
+        if (!SLACK_DELIVERY_TYPES.includes(baseDestination.type)) {
           return {
             ok: false,
             status: 400,
