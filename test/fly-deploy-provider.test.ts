@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -735,21 +735,21 @@ test("shared ports preserve an existing owner's claim and survive provider recre
     existingApp: { name: "company-app", network: "company-app", organization: { slug: ORG } },
     ips: ["fdaa:1:2:3::1"],
   });
-  const portStore = testMap<string>();
-  const first = 20000 + (createHash("sha256").update(ID).digest().readUInt32BE(0) % 45536);
-  await portStore.put(`company-app:${first}`, "existing-owner");
-  const options = {
+  const options = (portStore = testMap<string>()) => ({
     sharedAppName: "company-app",
     portStore,
     configStore: testMap<FlyMachineConfig>(),
     dataVolumeSizeGb: 1,
-  };
+  });
   const d = publishedApp(ID),
     v = version(snapshot({ "server.js": "good" }));
-  const endpoint = await provider(fake.fetchImpl, options).apply(d, v);
+  const first = (await provider(fake.fetchImpl, options()).apply(d, v)).port;
+  const shared = options();
+  await shared.portStore.put(`company-app:${first}`, "existing-owner");
+  const endpoint = await provider(fake.fetchImpl, shared).apply(d, v);
   assert.notEqual(endpoint.port, first);
-  assert.equal(await portStore.get(`company-app:${first}`), "existing-owner");
-  assert.deepEqual(await provider(fake.fetchImpl, options).apply(d, v), endpoint);
+  assert.equal(await shared.portStore.get(`company-app:${first}`), "existing-owner");
+  assert.deepEqual(await provider(fake.fetchImpl, shared).apply(d, v), endpoint);
 });
 
 test("shared publishing requires pre-provisioned app and ingress without creating either", async () => {
