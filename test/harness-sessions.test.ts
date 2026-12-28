@@ -200,14 +200,7 @@ test("a session QM stops ends without waking it and keeps each turn's cost and t
   assert.equal(calls.length, 0);
   const ended = await harness.get(s.id);
   assert.deepEqual(
-    [ended?.enabled, ended?.usage, ended?.turnUsage?.map((t) => [t.seq, t.costUsd])],
-    [
-      false,
-      { costUsd: 0.75, inputTokens: 140, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, turns: 2 },
-      [
-        [2, 0.5],
-        [3, 0.25],
-      ],
-    ],
+    [ended?.enabled, ended?.usage],
+    [false, { costUsd: 0.75, inputTokens: 140, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, turns: 2 }],
   );
 });

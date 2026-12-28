@@ -73,7 +73,6 @@ export interface HarnessSession extends TriggerBase {
   warmedAt?: number;
   status?: { key: string; messageTs?: string; at: number };
   usage?: HarnessUsage & { turns: number };
-  turnUsage?: Array<HarnessUsage & { seq: number; at: number }>;
   endedAt?: number;
 }
 
@@ -123,7 +122,6 @@ function addUsage(s: HarnessSession, e: HarnessEvent): void {
   total.costUsd = Math.round(total.costUsd * 1e6) / 1e6;
   total.turns += 1;
   s.usage = total;
-  s.turnUsage = [...(s.turnUsage ?? []), { seq: e.seq, at: e.at, ...turn }];
 }
 
 function wakeTail(events: HarnessEvent[]): HarnessEvent[] {
@@ -405,7 +403,9 @@ export function createHarnessSessions(deps: {
     },
     bridgeSource: deps.bridgeSource,
     async threadFreed(threadRef: string): Promise<void> {
-      const held = await store.selectEntries({ where: { field: "threadRef", anyOfFold: [threadRef] } });
+      const held = await store.selectEntries({
+        where: { field: "threadRef", anyOfFold: [threadRef], and: UNENDED_HARNESS_SESSIONS },
+      });
       for (const [id, s] of held) if (s.wakes.length) await deliver(id);
     },
     async command(id: string, command: Omit<HarnessCommand, "seq" | "at">): Promise<HarnessCommand | null> {
