@@ -143,6 +143,6 @@ test("materializeInbound reports a file it could not save to Files instead of pa
   );
   assert.deepEqual(failed.metas, []);
   assert.deepEqual(failed.images, []);
-  assert.deepEqual(failed.unsaved, ["b.png"]);
+  assert.deepEqual(failed.issues, ["b.png — could not be saved to Files"]);
   assert.equal(errors.length, 1);
 });

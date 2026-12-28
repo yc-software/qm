@@ -36,7 +36,8 @@ import { createSurfaceContextFulfiller } from "./surface-context.ts";
 import { createSlackDeliverer } from "./deliveries.ts";
 import { createDeferredAckReceiver } from "./deferred-ack.ts";
 import { createHttpEventsReceiver } from "./http-events.ts";
-import { parseChannelPage, parseLogLevel } from "./payloads.ts";
+import { parseChannelPage } from "./payloads.ts";
+import { parseLogLevel } from "./log-level.ts";
 import type { SlackCoreClient, SurfaceContextRequest } from "../api/slack-core-client.ts";
 import type { AuthTestResponse } from "@slack/web-api";
 import type { SlackStatusCard } from "./session-status.ts";
@@ -233,7 +234,6 @@ export async function startSlackPlugin(
     coreSingleton: CORE_SINGLETON && !cfg.externalAccess,
     ...(cfg.userSnapshotTtlMs ? { userSnapshotTtlMs: cfg.userSnapshotTtlMs } : {}),
     ...(cfg.channelMembersTtlMs ? { channelMembersTtlMs: cfg.channelMembersTtlMs } : {}),
-    ...(cfg.maxPrivateChannels ? { maxPrivateChannels: cfg.maxPrivateChannels } : {}),
     ...(cfg.userCacheTtlMs ? { userCacheTtlMs: cfg.userCacheTtlMs } : {}),
   });
   const siblings = () =>

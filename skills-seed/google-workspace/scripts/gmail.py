@@ -5,18 +5,18 @@ Drafts and replies go out as multipart/alternative (the plain-text body plus a
 generated HTML mirror): Gmail shows text/plain-only mail to recipients at an
 altered, narrower width even though the sender's own view looks normal.
 
-Uses $VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM when present; otherwise sends the same
-requests through the user's app connection via QM's /v1/composio/proxy. Pass
---account ca_... before the command when several Gmail connections match.
+Pass --account ca_... before the command to select an app connection even if a
+direct token is present. Without it, use $VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM when
+present, otherwise the user's app connection via QM's /v1/composio/proxy.
 
 Usage:
   gmail.py search 'newer_than:7d is:unread' [--limit 10]
   gmail.py read MESSAGE_ID [--full]
   gmail.py thread THREAD_ID [--full]    # all messages oldest-first + lastFromMe
   gmail.py draft --to EMAIL --subject TEXT --body-file FILE
-  gmail.py reply MESSAGE_ID --body-file FILE [--all]   # reply-draft anchored to the
-                                                       # thread's latest sent message,
-                                                       # quoting it like Gmail does
+  gmail.py reply MESSAGE_ID --body-file FILE [--all]   # reply-draft to that message's
+                                                       # sender (its recipients if you
+                                                       # sent it), quoting it like Gmail
   gmail.py update-draft DRAFT_ID --body-file FILE      # keeps recipients/threading/quote
   gmail.py send-draft DRAFT_ID
 
@@ -59,7 +59,7 @@ def send(method: str, url: str, what: str, body: dict | str | None = None,
     tok = os.environ.get("VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM", "")
     base, cap = os.environ.get("AGENT_API_URL", ""), os.environ.get("AGENT_API_TOKEN", "")
     head = None
-    if tok:
+    if tok and ACCOUNT is None:
         cmd = ["curl", "-sS", "--max-time", "60", "-X", method,
                "-H", f"Authorization: Bearer {tok}", "-H", f"Content-Type: {content_type}",
                "-w", "\n%{http_code}", url]
@@ -73,7 +73,7 @@ def send(method: str, url: str, what: str, body: dict | str | None = None,
         payload = json.dumps({"method": method, "url": url,
                               **({"body": body} if body is not None else {}),
                               **({"headers": {"Content-Type": content_type}} if isinstance(body, str) else {}),
-                              **({"accountId": ACCOUNT} if ACCOUNT else {})})
+                              **({"accountId": ACCOUNT} if ACCOUNT is not None else {})})
     else:
         sys.exit("no Gmail connection: ask the user to connect Gmail")
     if payload is not None:
@@ -382,6 +382,7 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--account", help="app connection id (ca_...) when several Gmail connections match")
     sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("profile")
     s = sub.add_parser("search")
     s.add_argument("query")
     s.add_argument("--limit", type=lambda v: max(1, int(v)), default=10)
@@ -407,7 +408,9 @@ def main() -> None:
     a = p.parse_args()
     ACCOUNT = a.account
 
-    if a.cmd == "search":
+    if a.cmd == "profile":
+        print(own_address())
+    elif a.cmd == "search":
         msgs, page = [], None
         while len(msgs) < a.limit:
             q = {"q": a.query, "maxResults": min(a.limit - len(msgs), 100),
@@ -454,12 +457,7 @@ def main() -> None:
         message = build_raw({"To": a.to, "Subject": a.subject}, read_body(a.body_file))
         print(json.dumps(call("POST", "drafts", {"message": message})))
     elif a.cmd == "reply":
-        orig = call("GET", f"messages/{a.id}", query={"format": "metadata"})
-
-
-        latest = sent_messages(call("GET", f"threads/{orig['threadId']}",
-                                    query={"format": "metadata"}))
-        orig = call("GET", f"messages/{(latest[-1] if latest else orig)['id']}", query={"format": "full"})
+        orig = call("GET", f"messages/{a.id}", query={"format": "full"})
         h = headers_of(orig["payload"])
         subject = h.get("subject", "")
         me = own_address()

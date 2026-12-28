@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createLocalJWKSet, jwtVerify, type JWK } from "jose";
 import { hashPassword } from "../src/password.ts";
+import { ClaimStoreUnavailableError } from "../../chassis/src/claims.ts";
 import {
   authorizeQuery,
   basicAuth,
@@ -52,13 +53,13 @@ async function submitPassword(
 }
 
 async function exchange(h: Harness, code: string, verifier: string): Promise<Response> {
-  return fetch(`${h.base}/token`, {
-    ...form({ grant_type: "authorization_code", code, redirect_uri: REDIRECT_URI, code_verifier: verifier }),
-    headers: {
-      "content-type": "application/x-www-form-urlencoded",
-      authorization: basicAuth(CLIENT_ID, CLIENT_SECRET),
-    },
-  });
+  return fetch(
+    `${h.base}/token`,
+    form(
+      { grant_type: "authorization_code", code, redirect_uri: REDIRECT_URI, code_verifier: verifier },
+      { authorization: basicAuth(CLIENT_ID, CLIENT_SECRET) },
+    ),
+  );
 }
 
 test("password sign-in completes the same authorization-code flow and mints the same tokens", async (t) => {
@@ -145,12 +146,8 @@ test("a wrong password, an unknown account, and an unlisted email all fail the s
 
 test("password attempts are rate limited per account and per client address", async (t) => {
   const h = await startHarness({
-    env: {
-      AUTH_PASSWORD_USERS: USERS,
-      RESEND_API_KEY: undefined,
-      AUTH_PASSWORD_LIMIT_PER_EMAIL: "2",
-      AUTH_PASSWORD_LIMIT_PER_IP: "3",
-    },
+    env: { AUTH_PASSWORD_USERS: USERS, RESEND_API_KEY: undefined },
+    cfg: { passwordLimitPerEmail: 2, passwordLimitPerIp: 3 },
   });
   t.after(() => h.close());
   const wrong = { email: "admin@example.com", password: "not the password" };
@@ -178,7 +175,7 @@ test("password sign-in fails closed when core cannot record attempt claims", asy
     claims: Object.assign(refusingClaimStore(), {
       calls: [] as string[][],
       async claimFirst(): Promise<string | null> {
-        throw new (await import("../../chassis/src/claims.ts")).ClaimStoreUnavailableError("down");
+        throw new ClaimStoreUnavailableError("down");
       },
     }),
   });

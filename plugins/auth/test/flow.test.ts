@@ -413,7 +413,7 @@ test("an email domain allowlist admits the domain and nothing else", async (t) =
 });
 
 test("link sends are rate limited per mailbox and per client address", async (t) => {
-  const h = await startHarness({ env: { AUTH_SEND_LIMIT_PER_EMAIL: "2", AUTH_SEND_LIMIT_PER_IP: "50" } });
+  const h = await startHarness({ cfg: { sendLimitPerEmail: 2, sendLimitPerIp: 50 } });
   t.after(() => h.close());
   for (let attempt = 0; attempt < 4; attempt++) await requestLink(h);
   assert.equal(h.mailer.sent.length, 2, "the third and fourth link for one mailbox must be dropped");
@@ -422,7 +422,8 @@ test("link sends are rate limited per mailbox and per client address", async (t)
   assert.equal(h.mailer.sent.length, 3, "a fresh window lets sending resume");
 
   const perIp = await startHarness({
-    env: { AUTH_SEND_LIMIT_PER_IP: "1", AUTH_ALLOWED_EMAIL_DOMAIN: "example.com", AUTH_ALLOWED_EMAILS: undefined },
+    env: { AUTH_ALLOWED_EMAIL_DOMAIN: "example.com", AUTH_ALLOWED_EMAILS: undefined },
+    cfg: { sendLimitPerIp: 1 },
   });
   t.after(() => perIp.close());
   await requestLink(perIp, { email: "one@example.com" });
@@ -611,7 +612,7 @@ test("a confirmation page reached without a fragment cannot mint anything", asyn
 });
 
 test("the per-mailbox send limit holds when the client address changes", async (t) => {
-  const h = await startHarness({ env: { AUTH_SEND_LIMIT_PER_EMAIL: "2", AUTH_SEND_LIMIT_PER_IP: "50" } });
+  const h = await startHarness({ cfg: { sendLimitPerEmail: 2, sendLimitPerIp: 50 } });
   t.after(() => h.close());
   for (const clientIp of ["203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.4"]) {
     await requestLink(h, { clientIp });
@@ -669,7 +670,7 @@ test("remembered browsers silently reauthorize with fresh PKCE and the original 
 });
 
 test("fresh-auth requests, expired sessions, revocation and invalid requests cannot silently sign in", async (t) => {
-  const h = await startHarness({ env: { AUTH_SESSION_IDLE_S: "60", AUTH_SESSION_ABSOLUTE_S: "180" } });
+  const h = await startHarness({ cfg: { sessionIdleS: 60, sessionAbsoluteS: 180 } });
   t.after(() => h.close());
   await requestLink(h);
   const verified = await openLink(h, linkFrom(h.mailer));

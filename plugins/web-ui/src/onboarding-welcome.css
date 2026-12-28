@@ -75,21 +75,6 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
   padding-top: 10px;
   color: var(--muted-foreground);
 }
-.connection-preview-label {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 11px;
-  color: var(--muted-foreground);
-  margin-bottom: 20px;
-}
-.connection-preview-label button {
-  border: 0;
-  background: none;
-  color: inherit;
-  text-decoration: underline;
-  cursor: pointer;
-}
 .connection-result {
   max-width: 480px;
   padding: 14px 16px;
@@ -277,37 +262,6 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
 .connection-result button {
   margin-top: 10px;
 }
-.connection-consent-preview {
-  max-width: 480px;
-  padding: 24px 0;
-}
-.connection-consent-preview h1 {
-  margin-bottom: 16px;
-}
-.connection-consent-preview p {
-  font-size: 14px;
-  line-height: 1.6;
-}
-.connection-preview-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin: 24px 0;
-}
-.connection-consent-preview details {
-  margin: 24px 0;
-  font-size: 12px;
-}
-.connection-consent-preview code {
-  display: block;
-  margin-top: 12px;
-  overflow-wrap: anywhere;
-}
-.connection-consent-preview a {
-  font-size: 13px;
-  color: var(--foreground);
-}
-
 .welcome-more-ideas {
   padding: 0;
   border: 0;
@@ -371,7 +325,7 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
   font-weight: 600;
   text-align: left;
 }
-.welcome-seeded > :not(.welcome-hero, .welcome-section, .connection-preview-label) {
+.welcome-seeded > :not(.welcome-hero, .welcome-section) {
   max-width: 480px;
   margin-inline: auto;
 }

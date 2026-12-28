@@ -3,20 +3,28 @@ import { test } from "node:test";
 import { gmailSent } from "../src/api/routes/connectors.ts";
 import type { ApiCtx } from "../src/api/routes/route.ts";
 
+function capture() {
+  const sent = { status: 0, body: "" };
+  const res = {
+    setHeader() {},
+    getHeader() {},
+    writeHead(code: number) {
+      sent.status = code;
+    },
+    end(value = "") {
+      sent.body = value;
+    },
+  };
+  return { res, sent };
+}
+
 test("sent mail requires portal identity and ignores a forged principal query", async () => {
-  let status = 0;
+  const { res, sent } = capture();
   let requestedPrincipal = "";
   const ctx = {
     actor: null,
     url: new URL("http://localhost/v1/connectors/gmail/sent?principalId=someone-else"),
-    res: {
-      setHeader() {},
-      getHeader() {},
-      writeHead(code: number) {
-        status = code;
-      },
-      end() {},
-    },
+    res,
     deps: {
       connectorTokens: {
         async connectorDerivedAuth(_host: string, principal: string) {
@@ -27,23 +35,22 @@ test("sent mail requires portal identity and ignores a forged principal query", 
     },
   } as unknown as ApiCtx;
   await gmailSent(ctx);
-  assert.equal(status, 403);
+  assert.equal(sent.status, 403);
   assert.equal(requestedPrincipal, "");
   ctx.actor = { p: "signed-in-user" } as ApiCtx["actor"];
   await gmailSent(ctx);
-  assert.equal(status, 409);
+  assert.equal(sent.status, 409);
   assert.equal(requestedPrincipal, "signed-in-user");
   requestedPrincipal = "";
   ctx.url.searchParams.set("accountType", "forged");
   await gmailSent(ctx);
-  assert.equal(status, 400);
+  assert.equal(sent.status, 400);
   assert.equal(requestedPrincipal, "");
 });
 
 test("sent mail resolves the connected Google account slot", async () => {
   const requestedAccountTypes: Array<string | undefined> = [];
-  let status = 0;
-  let body = "";
+  const { res, sent } = capture();
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input) => {
     const url = new URL(String(input));
@@ -55,16 +62,7 @@ test("sent mail resolves the connected Google account slot", async () => {
     actor: { p: "eve@example.com" },
     url: new URL("http://localhost/v1/connectors/gmail/sent"),
     params: {},
-    res: {
-      setHeader() {},
-      getHeader() {},
-      writeHead(code: number) {
-        status = code;
-      },
-      end(value: string) {
-        body = value;
-      },
-    },
+    res,
     deps: {
       connectorTokens: {
         async connectorDerivedAuth(_host: string, _principal: string, accountType?: string) {
@@ -79,9 +77,9 @@ test("sent mail resolves the connected Google account slot", async () => {
   } finally {
     globalThis.fetch = originalFetch;
   }
-  assert.equal(status, 200);
+  assert.equal(sent.status, 200);
   assert.deepEqual(requestedAccountTypes, ["default", "personal", "company"]);
-  assert.deepEqual(JSON.parse(body), {
+  assert.deepEqual(JSON.parse(sent.body), {
     messages: [],
     accountEmail: "eve@example.com",
     accountType: "company",
@@ -97,27 +95,17 @@ test("Gmail upstream failures map to reconnect, not found, or retry responses wi
       [404, 404, "Couldn't load sent mail from Gmail. Try again."],
       [500, 502, "Couldn't load sent mail from Gmail. Try again."],
     ] as const) {
-      let code = 0;
-      let body = "";
+      const { res, sent } = capture();
       globalThis.fetch = async () => new Response("secret upstream detail", { status: upstream });
       await gmailSent({
         actor: { p: "eve@example.com" },
         url: new URL("http://localhost/v1/connectors/gmail/sent/m1"),
         params: { messageId: "m1" },
-        res: {
-          setHeader() {},
-          getHeader() {},
-          writeHead(value: number) {
-            code = value;
-          },
-          end(value: string) {
-            body = value;
-          },
-        },
+        res,
         deps: { connectorTokens: { connectorDerivedAuth: async () => ({ accessToken: "token" }) } },
       } as unknown as ApiCtx);
-      assert.equal(code, status);
-      assert.deepEqual(JSON.parse(body), { error: "gmail_unavailable", message });
+      assert.equal(sent.status, status);
+      assert.deepEqual(JSON.parse(sent.body), { error: "gmail_unavailable", message });
     }
   } finally {
     globalThis.fetch = originalFetch;

@@ -3,12 +3,11 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { marked } from "marked";
 import type { AuditEvent, AuditLog } from "../src/audit/audit-log.ts";
 import { loadConfig } from "../src/config.ts";
 import { DECISION_PROTOCOLS, type DecisionProvider, type DecisionRule } from "../src/decisions/decisions.ts";
 import { createDecisionBackend } from "../src/decisions/providers.ts";
-import { createSteering, parseGuardrails } from "../src/decisions/steer.ts";
+import { builtInSteerRule, createSteering, parseGuardrails } from "../src/decisions/steer.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { personalScope } from "../src/types.ts";
 import { errMessage } from "../src/util/errors.ts";
@@ -30,13 +29,7 @@ const pack = parseGuardrails(
   read("../skills-seed/auto-pilot/generic-guardrails.md"),
   "skill auto-pilot, generic-guardrails.md",
 );
-const documented = marked.lexer(read("../docs/steering.md")).find((t) => t.type === "code" && t.lang === "json");
-if (documented?.type !== "code") throw new Error("docs/steering.md has no example steer rule");
-const rule: DecisionRule = {
-  ...JSON.parse(documented.text),
-  mode: "enforce",
-  model: { provider: "bench", model: opts.model },
-};
+const rule: DecisionRule = { ...builtInSteerRule(opts.model), model: { provider: "bench", model: opts.model } };
 
 const host = new URL(opts["base-url"]).host;
 const key = host === "api.openai.com" ? loadConfig().openaiApiKey : undefined;

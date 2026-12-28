@@ -768,11 +768,16 @@ test("webhook create waits on a sign-off, then surfaces the inbound url + the se
   assert.ok(Array.isArray(listed));
   assert.equal(listed.length, 1);
 
-  const otherDisable = await control.disableWebhook(r.webhook.id, claims("U9"));
+  const otherDisable = await control.setWebhookEnabled(
+    r.webhook.id,
+    false,
+    claims("U9", undefined, { personAuthority: true }),
+    async () => true,
+  );
   assert.equal(otherDisable.ok, false);
   assert.equal(otherDisable.ok ? "" : otherDisable.code, "forbidden");
 
-  const disabled = await control.disableWebhook(r.webhook.id, claims("U1"));
+  const disabled = await control.setWebhookEnabled(r.webhook.id, false, owner, async () => true);
   assert.ok(disabled.ok);
 });
 
@@ -1094,7 +1099,7 @@ test("a Slack bot's turn can't change a channel cron or webhook it doesn't own, 
   assert.ok(hook.ok, JSON.stringify(hook));
   const botClaims = chanClaims("release-bot", { botActor: true });
   assert.deepEqual(await control.listWebhooks(botClaims), []);
-  const botDisable = await control.disableWebhook(hook.webhook.id, botClaims);
+  const botDisable = await control.setWebhookEnabled(hook.webhook.id, false, botClaims, async () => true);
   assert.equal(botDisable.ok ? "" : botDisable.code, "forbidden");
   assert.equal((await built.app.getWebhook(hook.webhook.id))?.enabled, true);
   const rewrite = await control.updateWebhook(
@@ -1108,27 +1113,43 @@ test("a Slack bot's turn can't change a channel cron or webhook it doesn't own, 
     "a fire runs as the owner, so only the owner writes its task",
   );
   assert.equal((await built.app.getWebhook(hook.webhook.id))?.action, "handle the event");
+  const owner = chanClaims("U1", { personAuthority: true });
+  const approved = async () => true;
   const own = await control.updateWebhook(
     hook.webhook.id,
     { title: "Deploy events", action: "triage the event" },
-    chanClaims("U1", { personAuthority: true }),
+    owner,
+    approved,
   );
   assert.ok(own.ok, JSON.stringify(own));
-  const owner = chanClaims("U1", { personAuthority: true });
   const filtered = await control.updateWebhook(
     hook.webhook.id,
     { filters: [{ path: "action", in: ["opened"] }] },
     owner,
+    approved,
   );
   assert.ok(filtered.ok, JSON.stringify(filtered));
   assert.deepEqual((await built.app.getWebhook(hook.webhook.id))?.filters, [{ path: "action", in: ["opened"] }]);
   const blank = await control.updateWebhook(hook.webhook.id, { filters: [{ path: " ", in: ["x"] }] }, owner);
   assert.equal(blank.ok ? "" : blank.code, "bad_request");
-  assert.ok((await control.updateWebhook(hook.webhook.id, { filters: [] }, owner)).ok);
+  assert.ok((await control.updateWebhook(hook.webhook.id, { filters: [] }, owner, approved)).ok);
   const cleared = await built.app.getWebhook(hook.webhook.id);
   assert.equal(cleared?.filters, undefined, "an empty list removes the filters");
   assert.equal(cleared?.action, "triage the event");
-  assert.ok((await control.disableWebhook(hook.webhook.id, chanClaims("U2"))).ok);
+  const member = chanClaims("U2", { personAuthority: true });
+  assert.ok((await control.setWebhookEnabled(hook.webhook.id, false, member, approved)).ok);
+  const audit = (await built.auditLog.events(tenant)).find(
+    (e) => e.action === "webhook_disable" && e.resource === hook.webhook.id,
+  );
+  assert.equal(audit?.principalId, "U2");
+  assert.equal(JSON.parse(audit!.detail!).owner, "U1");
+  assert.ok(
+    (await built.deliveries.pending("principal")).some(
+      (d) => d.destination.target === "U1" && d.text.includes(hook.webhook.id),
+    ),
+  );
+  assert.equal((await control.setWebhookEnabled(hook.webhook.id, true, member, approved)).ok, false);
+  assert.equal((await control.listWebhookEvents(hook.webhook.id, member)).ok, false);
 });
 
 test("a persona's owner gives it a cron from any conversation; it runs as the persona and others are refused", async (t) => {
@@ -1291,7 +1312,7 @@ test("a persona's writers give it a webhook and a file; its readers get them and
   assert.equal(roleCalls, 1);
   assert.deepEqual(await listed("U3"), []);
   assert.equal(roleCalls, 2);
-  assert.ok((await control.disableWebhook(made.webhook.id, person("U2"))).ok);
+  assert.ok((await control.setWebhookEnabled(made.webhook.id, false, person("U2"), approved)).ok);
 
   const { artifact: file } = await built.files.put({
     id: "ada-notes",
@@ -1366,7 +1387,7 @@ test("deactivated actor loses own-fire cron notes and own-DM shares, and updateW
   const origGet = built.app.getWebhook.bind(built.app);
   let gets = 0;
   built.app.getWebhook = async (id) => (gets++, origGet(id));
-  assert.ok((await control.updateWebhook(hook.webhook.id, { title: "Deploy v2" }, u1)).ok);
+  assert.ok((await control.updateWebhook(hook.webhook.id, { title: "Deploy v2" }, u1, async () => true)).ok);
   assert.equal(gets, 1);
   await built.identity.deactivate("U1");
   for (const r of [

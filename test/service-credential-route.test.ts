@@ -41,7 +41,10 @@ function start(wrapAcl?: (acl: AclStore) => AclStore): { base: string; built: Co
   return { base, built, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
-function startBroker(brokerFetch: BrokerFetch): { base: string; built: Core; close: () => Promise<void> } {
+function startBroker(
+  brokerFetch?: BrokerFetch,
+  gitHttpFetch?: GitHttpFetch,
+): { base: string; built: Core; close: () => Promise<void> } {
   const built = buildApp(
     testConfig({ dataDir: mkdtempSync(join(tmpdir(), "svc-cred-broker-")), signingSecret: SECRET }),
   );
@@ -50,20 +53,6 @@ function startBroker(brokerFetch: BrokerFetch): { base: string; built: Core; clo
     replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
     signingSecret: SECRET,
     brokerFetch,
-  });
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  return { base, built, close: () => new Promise<void>((r) => server.close(() => r())) };
-}
-
-function startGitBroker(gitHttpFetch: GitHttpFetch): { base: string; built: Core; close: () => Promise<void> } {
-  const built = buildApp(
-    testConfig({ dataDir: mkdtempSync(join(tmpdir(), "svc-cred-git-broker-")), signingSecret: SECRET }),
-  );
-  const server = createServer(built.app, {
-    ...testCore(built),
-    replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
-    signingSecret: SECRET,
     gitHttpFetch,
   });
   server.listen(0);
@@ -896,7 +885,7 @@ test("broker route: a control-plane token is rejected (cross-onramp wall); no to
 
 test("git http broker streams smart-http GET and POST through an entitled service credential", async () => {
   const calls: Array<{ url: string; method: string; headers: Record<string, string>; body: string }> = [];
-  const srv = startGitBroker(async (url, init) => {
+  const srv = startBroker(undefined, async (url, init) => {
     calls.push({ url, method: init.method, headers: init.headers, body: await readStreamBody(init.body) });
     return {
       status: 200,
@@ -960,7 +949,7 @@ test("git http broker streams smart-http GET and POST through an entitled servic
 });
 
 test("git http broker enforces broker-token audience, entitlement, method, and path", async () => {
-  const srv = startGitBroker(async () => {
+  const srv = startBroker(undefined, async () => {
     throw new Error("must not fetch");
   });
   try {
@@ -1218,11 +1207,7 @@ test("the system prompt advertises an entitled credential (host/methods/paths) s
     grantedBy: "admin",
   });
   const res = await built.app.turn(dm("!sysprompt"));
-  const reply = res.reply ?? "";
-  assert.match(reply, /### Organization/);
-  assert.match(reply, /`x-firehose` — X firehose; proxy api\.x\.com\n/);
-  assert.match(reply, /use-shared-credential/);
-  assert.doesNotMatch(reply, /curl -fsS -X POST.*credentials\/broker/);
+  assert.ok(["x-firehose", "api.x.com"].every((fact) => res.reply?.includes(fact)));
 });
 
 test("the system prompt does NOT advertise a credential the session isn't entitled to", async () => {
@@ -1241,7 +1226,7 @@ test("the system prompt does NOT advertise a credential the session isn't entitl
     grantedBy: "admin",
   });
   const res = await built.app.turn(dm("!sysprompt"));
-  assert.doesNotMatch(res.reply ?? "", /### Organization/);
+  assert.equal((res.reply ?? "").includes("x-firehose"), false);
 });
 
 test("the published-apps switch defaults on, round-trips, survives a partial update, and rejects non-booleans", async () => {

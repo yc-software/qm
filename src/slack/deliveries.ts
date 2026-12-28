@@ -46,9 +46,9 @@ import type { DeliveryHead } from "../delivery/delivery-store.ts";
 import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/turn-flow.ts";
 import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
-import { slackErrorCode } from "./payloads.ts";
+import { slackErrorCode, slackRetryAfterMs } from "./payloads.ts";
 import { SLACK_DELIVERY_CLAIM_MS } from "./delivery-jobs.ts";
-import { slackRetryAfterMs, slackUserIdFor } from "./delivery.ts";
+import { slackUserIdFor } from "./delivery.ts";
 import type { SlackStatusCard } from "./session-status.ts";
 
 const PERMANENT_POST_ERRORS = new Set([
@@ -184,6 +184,25 @@ export function createSlackDeliverer(deps: {
   const appPersonaOf = (d: Delivery): string | undefined =>
     deps.forAccount?.(d.destination.account?.id ?? "default")?.personaId;
 
+  async function uploadOrExplain(client: any, d: Delivery, channel: string, root?: string): Promise<void> {
+    if (!d.attachments?.length) return;
+    try {
+      await uploadAttachments(client, channel, root, d.attachments, core);
+    } catch (err) {
+      throwIfRateLimited(err);
+      console.error("%s", `[slack-plugin] delivery ${d.id} attachment upload failed:`, errMessage(err));
+      await client.chat
+        .postMessage(
+          slackPersonaReplyArgs(channel, uploadFailureNote(err), root, {
+            persona: d.destination.persona,
+            appPersonaId: appPersonaOf(d),
+            chatWebUrl: deps.chatWebUrl,
+          }),
+        )
+        .catch(swallowAs("slack: post upload-failure note", undefined));
+    }
+  }
+
   function deliveryClient(defaultClient: any, destination: Delivery["destination"]): any {
     const account = destination.account;
     if (deps.clientForAccount) return deps.clientForAccount(account?.id ?? "default", account?.workspace);
@@ -191,9 +210,8 @@ export function createSlackDeliverer(deps: {
   }
 
   async function deliverToConversation(defaultClient: any, d: DeliveryHead): Promise<void> {
-    const destinationClient = deliveryClient(defaultClient, d.destination);
-    if (!destinationClient) return;
-    const client = destinationClient;
+    const client = deliveryClient(defaultClient, d.destination);
+    if (!client) return console.error(`[slack-plugin] delivery ${d.id} has no Slack client for its account`);
     const runId = runDeliveryId(d);
     const account = d.destination.account;
     const namespace = deps.externalNamespace?.(account?.id ?? "default");
@@ -305,24 +323,7 @@ export function createSlackDeliverer(deps: {
             }
           }
           let text = toSlackMrkdwn(runId ? cleanAgentReplyForSlack(d.text).text : stripSlackDirectives(d.text));
-          const replayAttachments = async (root?: string): Promise<void> => {
-            if (!d.attachments?.length) return;
-            try {
-              await uploadAttachments(client, channel, root, d.attachments, core);
-            } catch (err) {
-              throwIfRateLimited(err);
-              console.error("%s", `[slack-plugin] delivery ${d.id} attachment upload failed:`, errMessage(err));
-              await client.chat
-                .postMessage(
-                  slackPersonaReplyArgs(channel, uploadFailureNote(err), root, {
-                    persona: d.destination.persona,
-                    appPersonaId: appPersonaOf(d),
-                    chatWebUrl: deps.chatWebUrl,
-                  }),
-                )
-                .catch(swallowAs("slack: post upload-failure note", undefined));
-            }
-          };
+          const replayAttachments = (root?: string) => uploadOrExplain(client, d, channel, root);
           const messageFooter = await deliveryFooter(d, { channel, threadTs, ...(editRef ? { before: editRef } : {}) });
           if (!text.trim() && !messageFooter.length && d.attachments?.length) text = "Files attached.";
           const footer = [
@@ -393,7 +394,7 @@ export function createSlackDeliverer(deps: {
               res.ts,
               by,
             );
-          if (!res.reused) await replayAttachments(root);
+          if (!res.reused) await replayAttachments(d.destination.outboxOnly ? threadTs : root);
           return res.ts === undefined ? undefined : { messageTs: String(res.ts) };
         } finally {
           slackApiMs = Math.round(performance.now() - tPost);
@@ -410,7 +411,7 @@ export function createSlackDeliverer(deps: {
 
   async function deliverToPrincipal(defaultClient: any, d: Delivery): Promise<void> {
     const client = deliveryClient(defaultClient, d.destination);
-    if (!client) return;
+    if (!client) return console.error(`[slack-plugin] delivery ${d.id} has no Slack client for its account`);
     let slackApiMs: number | undefined;
     await deliverWithRetry({
       tracker: deliveryTracker,
@@ -437,9 +438,10 @@ export function createSlackDeliverer(deps: {
               !requester ||
               d.idempotencyKey !== approvalDeliveryKey(d.destination.commandApprovalId, commandApproval))
           )
-            return undefined;
+            return void console.warn(`[slack-plugin] delivery ${d.id} dropped: approval gone or superseded`);
           const recipient = requester ? await slackUserIdFor(client, d.destination.target) : d.destination.target;
-          if (requester && ![d.destination.target, recipient].some((id) => samePerson(requester, id))) return undefined;
+          if (requester && ![d.destination.target, recipient].some((id) => samePerson(requester, id)))
+            return void console.warn(`[slack-plugin] delivery ${d.id} dropped: recipient is not the requester`);
           let card: { text: string; blocks: Array<Record<string, unknown>> } | null = null;
           if (d.destination.deploymentAccess) card = deployAccessMessage(d.destination.deploymentAccess, d.text);
           if (commandApproval) {
@@ -458,7 +460,6 @@ export function createSlackDeliverer(deps: {
           const footer = await deliveryFooter(d, { channel, threadTs });
           if (!text.trim() && !footer.length && d.attachments?.length) text = "Files attached.";
           const blocks = card?.blocks ?? (footer.length ? blocksWithContext(text, footer) : undefined);
-          let uploadError: unknown;
           let reused = false;
           let cardTs: string | undefined;
           if (text.trim() || blocks) {
@@ -478,26 +479,7 @@ export function createSlackDeliverer(deps: {
             reused = Boolean(posted.reused);
             if (commandApproval) cardTs = posted.ts;
           }
-          if (d.attachments?.length && !reused) {
-            try {
-              await uploadAttachments(client, channel, threadTs, d.attachments, core);
-            } catch (error) {
-              throwIfRateLimited(error);
-              uploadError = error;
-              console.error(`[slack-plugin] principal delivery ${d.id} attachment upload failed:`, errMessage(error));
-            }
-          }
-          if (uploadError) {
-            await client.chat
-              .postMessage(
-                slackPersonaReplyArgs(channel, uploadFailureNote(uploadError), threadTs, {
-                  persona: d.destination.persona,
-                  appPersonaId: appPersonaOf(d),
-                  chatWebUrl: deps.chatWebUrl,
-                }),
-              )
-              .catch(swallowAs("slack: post principal upload-failure note", undefined));
-          }
+          if (!reused) await uploadOrExplain(client, d, channel, threadTs);
           return { recipientThreadRef: dmThreadRef(channel, threadTs), ...(cardTs ? { messageTs: cardTs } : {}) };
         } finally {
           slackApiMs = Math.round(performance.now() - tPost);

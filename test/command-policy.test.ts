@@ -9,7 +9,26 @@ import {
   scannableCommand,
 } from "../src/policy/command-policy.ts";
 import type { CommandPolicy, CommandRule } from "../src/types.ts";
+import { SHELL_ARG_MAX_BYTES } from "../src/util/shell.ts";
 import { OPERATOR_COMMAND_RULES } from "./support/command-rules.ts";
+
+test("the scan budget applies across sibling scripts before any allow rule", () => {
+  const allow = { pattern: "sh", decision: "allow" } as const;
+  const batch = (length: number) => Array.from({ length }, (_, i) => `sh -c 'echo ${i}'`).join("; ");
+  assert.equal(evaluateCommand(batch(64), defaultOrgPolicy()).decision, "allow");
+  const command = batch(65);
+  assert.equal(evaluateCommand(command, { mode: "allowlist", rules: [allow] }).decision, "deny");
+  assert.equal(evaluateCommandWithLayer(command, defaultOrgPolicy(), [allow]).decision, "deny");
+  assert.equal(scannableCommand("sh -c 'echo ok'; sh -c 'echo ok'"), "sh -c ''; sh -c ''\necho ok\necho ok");
+});
+
+test("aggregate parser input and emitted text have separate byte budgets", () => {
+  const data = "0".repeat(SHELL_ARG_MAX_BYTES / 2);
+  const check = (command: string) => evaluateCommand(command, defaultOrgPolicy());
+  assert.equal(check(`echo ${data}`).decision, "allow");
+  assert.equal(check(`sh -c 'echo ${data}'`).reason, "command exceeds policy scan input byte budget");
+  assert.equal(check(`printf %s ${data} | node`).reason, "command exceeds policy scan output byte budget");
+});
 
 function operatorPolicy(): CommandPolicy {
   const parsed = parseCommandPolicy({ mode: "denylist", rules: OPERATOR_COMMAND_RULES });

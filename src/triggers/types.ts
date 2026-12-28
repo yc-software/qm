@@ -1,3 +1,4 @@
+import type { ConnectorSource } from "../surfaces/contract.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
 import type { Destination, ScopeId, TurnResult, WornPersona } from "../types.ts";
 
@@ -46,6 +47,7 @@ export interface CronFireNote {
 }
 
 export interface Cron extends TriggerBase {
+  connectorSource?: Pick<ConnectorSource, "connector" | "messageId">;
   watchKey?: string;
   watchedHeadSha?: string;
   watchSubmitSha?: string;
