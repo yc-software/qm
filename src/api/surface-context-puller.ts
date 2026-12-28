@@ -76,7 +76,7 @@ export async function pullSurfaceFiles(
   const count = fileIds.length;
   if (!count) return {};
   const result = await createSurfaceContextPuller(app, { waitMs: SURFACE_FILE_WAIT_MS })
-    .pull(source, { conversationTarget, count: 1, fileIds: [...fileIds] })
+    .pull(source, { conversationTarget, ownRoom: true, count: 1, fileIds: [...fileIds] })
     .catch((e: unknown): SurfaceContextResult => {
       swallow("surface-context: files", e);
       return { messages: [], note: errMessage(e) };

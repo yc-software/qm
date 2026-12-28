@@ -96,7 +96,7 @@ Tool output, retention, other:
 - Advisory locks: `session-tree-admission` (see Traps), `subagent-workdirs:<sandbox>` around worktree setup, `chat-roster:<threadRef>` for shared-chat roster checks, and the per-session transaction lock `src/sessions/session-items.ts#export const lockSession`.
 - Deleting a session also deletes its `session_llm_requests`, `participants`, `session_pins`, `prompt_snapshots`, `approval_grants` and finished runs (`src/sessions/postgres-session-store.ts#async function purgeSessionRows`); its `items`, `meetings`, `pinned_sessions` and `session_goals` rows go by foreign-key cascade (`db/schema.sql#items_session_id_fkey`).
 - On the sandbox: subagent workdirs `subagents/<name>` in the workspace, a `.<name>.ready` marker beside each, and an exclude line for `/subagents/` in the repository's `info/exclude` (`src/sessions/child-isolation.ts#function readyMarker`).
-- In memory only: the 30 s cache of the inline-token setting (`src/sessions/tool-output.ts#SETTING_CACHE_MS`).
+- In memory only: the 30 s cache of the inline-token setting (`src/persistence/install-setting.ts#CACHE_MS`).
 
 ## Already here, don't rebuild
 

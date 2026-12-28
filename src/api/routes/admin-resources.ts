@@ -394,12 +394,28 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     kind: "boolean",
     target: "org",
     label:
-      "Supports external Slack participants: internal members may chat with the agent in Slack rooms whose audience includes an external user (Connect member or guest). Externals themselves still can't interact.",
+      'Supports external Slack participants: internal members may chat with the agent in Slack rooms whose audience includes an external user (Connect member or guest). Externals themselves still can\'t interact. on: true allows every room, on: false none, and on: null lets an owner or admin trust the people in one room from Slack; send { on: false, room: "channel:<id>" | "group:<id>" } to undo that.',
     readKey: "externalSlackParticipants",
     get: (deps, scope) => deps.config.getExternalSlackParticipantsDurable(scope),
-    apply: orgBoolean("the external-Slack-participants toggle is org-wide", (deps, scope, on) =>
-      deps.config.setExternalSlackParticipants(scope, on),
-    ),
+    async apply(ctx, actor, scope) {
+      const bad = orgOnly(scope, "the external-Slack-participants toggle is org-wide");
+      if (bad) return bad;
+      const { on, room } = (ctx.body ?? {}) as { on?: unknown; room?: unknown };
+      if (room === undefined) {
+        await ctx.deps.config.setExternalSlackParticipants(scope, on === null ? null : !!on);
+        return { ok: true };
+      }
+      if (on !== false || typeof room !== "string" || !channelContainer(room))
+        return { error: "room takes a channel:<id> or group:<id> scope with on: false" };
+      await ctx.deps.config.setExternalSlackParticipants(room, false);
+      audit(ctx, {
+        principalId: actor.id,
+        action: "external-slack-participants.untrust",
+        resource: "external-slack-participants",
+        scopeLabel: room,
+      });
+      return { ok: true };
+    },
   },
   {
     id: "channel-header-pin-default",

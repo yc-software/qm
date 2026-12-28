@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { createMergeQuestionStore } from "./auto-pilot/merge-questions.ts";
 import type { ReviewRecord } from "./auto-pilot/review.ts";
 import { assertReviewFits } from "./auto-pilot/service.ts";
@@ -46,6 +47,7 @@ import { loadConnectorSdk } from "./sandbox/connector-sdk.ts";
 import { createFlyTunnelManager, parseFlyWireguardPeers } from "./deploy/fly-tunnel-manager.ts";
 import type { FlyPeerClaim } from "./deploy/fly-peer-claims.ts";
 import { createPostgresNotifyBus } from "./persistence/postgres-notify-bus.ts";
+import { createInstallSetting } from "./persistence/install-setting.ts";
 import { emitRunReasoning, emitRunText, reasoningKey, type RunStreamEvent } from "./runs/run-stream-events.ts";
 import { createPostgresResourceSearch } from "./search/resource-search.ts";
 import { createSessionMailbox, type SessionMessage } from "./sessions/session-mailbox.ts";
@@ -761,6 +763,9 @@ export function buildApp(
     defaultSharingPosture: config.sharingPosture,
     connectorSecretKey,
     secrets: secretStore,
+    trustedOutsiders: createInstallSetting(pgArtifactMap.pool, "trusted_slack_outsiders", (value) =>
+      z.array(z.string()).parse(value ?? []),
+    ),
   });
   const skillPacks = createSkillPackStore({ backing: artifactMap<SkillPack>("skill_packs") });
   const skillBundles = createSkillBundleStore({ backing: artifactMap<SkillBundle>("skill_bundles") });
@@ -2608,6 +2613,8 @@ export function buildApp(
     app,
   });
   const slackCore = createSlackCoreClient({
+    admin,
+    auditLog,
     enqueueCheck: jobQueue.enqueueCheck,
     shutdown: () => turnWaitShutdown.signal,
     identity,

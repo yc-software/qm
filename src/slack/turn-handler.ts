@@ -6,6 +6,7 @@ import {
 import type { SlackRateLimitNotice } from "./rate-limit-notice.ts";
 import type { SlackHistoryReader } from "./history.ts";
 import type { SlackIdentityMode } from "./identity.ts";
+import { outsiderRefusal, roomScope } from "./outsider-trust.ts";
 import { errMessage, reportFailure, reportFailureAs, swallowAs } from "../util/errors.ts";
 import {
   type ActorAssertion,
@@ -39,9 +40,11 @@ import {
   stageSlackFiles,
 } from "./lib.ts";
 import { isOwnSlackMessage } from "./message-gating.ts";
-import type { ConversationKind, GatewayContext } from "../types.ts";
+import type { ConversationKind, GatewayContext, ScopeId } from "../types.ts";
 import type { AckGate } from "./deferred-ack.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
+import type { OutsiderAccess } from "../resolution/config-store.ts";
+import type { Tenant } from "../tenants/context.ts";
 import type { TurnFlow } from "../surfaces/turn-flow.ts";
 import { HANDOFF_INSTRUCTION, runSurfaceTurn, type SurfaceTurnBody } from "../surfaces/turn-driver.ts";
 import { createSlackTurnTransport } from "./turn-transport.ts";
@@ -117,6 +120,8 @@ function channelLocation(conversationKind: ConversationKind, channelName: string
 }
 
 export function createTurnHandler(deps: {
+  tenant: Tenant;
+  outsiderAccess(room: ScopeId, audience: readonly ActorAssertion[]): Promise<OutsiderAccess>;
   accountId?: string;
   personaId?: string;
   siblings?(): (BotIdentity & { client?: any })[];
@@ -136,7 +141,6 @@ export function createTurnHandler(deps: {
   ids: BotIdentity;
   threads: ReturnType<typeof createThreadTracker>;
   deduper: ReturnType<typeof createDeduper>;
-  externalParticipantsEnabled(): Promise<boolean>;
   allowActor?: (actor: ActorAssertion) => boolean;
   markEvent?: () => void;
   botToken: string;
@@ -150,8 +154,7 @@ export function createTurnHandler(deps: {
     ensureOpts?: { pinNew?: boolean },
   ) => void;
 }): TurnHandler {
-  const { core, flow, directory, mirror, serializer, ackEmoji, ids, threads, deduper, externalParticipantsEnabled } =
-    deps;
+  const { core, flow, directory, mirror, serializer, ackEmoji, ids, threads, deduper } = deps;
   const { classifyUserCached, classifyActor, getChannelInfo, channelMembership } = directory;
   const { mirrorMessageEvent } = mirror;
 
@@ -323,12 +326,22 @@ export function createTurnHandler(deps: {
 
     if (deps.externalAccess && inc.kind === "channel") gatewayContext.instructions = PRIVATE_CONTINUATION_INSTRUCTION;
 
-    if (audience.some((a) => a.isExternalGuest) && !(await externalParticipantsEnabled())) {
-      if (!inc.unprompted) {
-        await transport.postPrivate(
-          "I can't respond here — this conversation isn't fully internal. Try a DM or a fully-internal channel.",
-        );
-      }
+    const room = roomScope(inc.channel, channelInfo);
+    const access = audience.some((a) => a.isExternalGuest) ? await deps.outsiderAccess(room, audience) : "allowed";
+    if (access !== "allowed") {
+      if (inc.unprompted) return;
+      const askable = access === "askable" && inc.kind === "channel";
+      const { text: refusal, blocks } = outsiderRefusal(
+        audience,
+        askable,
+        askable && (await core.mayTrustOutsiders(deps.tenant, actor)),
+      );
+      const prompted =
+        blocks &&
+        (await client.chat
+          .postEphemeral({ channel: inc.channel, user: inc.userId, text: refusal, blocks })
+          .catch(reportFailureAs("slack: outsider trust prompt", undefined)));
+      if (!prompted) await transport.postPrivate(refusal);
       return;
     }
 
@@ -593,7 +606,11 @@ export function createTurnHandler(deps: {
             const observedAt = Date.now();
             const info = await getChannelInfo(client, channel);
             const membership = await channelMembership(client, channel, reactor, reactorId, info, observedAt);
-            if (membership.audience.some((a) => a.isExternalGuest) && !(await externalParticipantsEnabled())) return;
+            if (
+              membership.audience.some((a) => a.isExternalGuest) &&
+              (await deps.outsiderAccess(roomScope(channel, info), membership.audience)) !== "allowed"
+            )
+              return;
             prefetched = {
               actor: reactor,
               ...(reactorUser.timezone ? { timezone: reactorUser.timezone } : {}),
