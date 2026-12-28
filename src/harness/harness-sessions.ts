@@ -42,7 +42,7 @@ interface PendingRequest {
 }
 
 const USAGE_KEYS = ["costUsd", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"] as const;
-export type HarnessUsage = Record<(typeof USAGE_KEYS)[number], number>;
+type HarnessUsage = Record<(typeof USAGE_KEYS)[number], number>;
 
 interface HarnessWake {
   seq: number;
@@ -279,8 +279,6 @@ export function createHarnessSessions(deps: {
   const now = deps.now ?? Date.now;
   const longPollMs = deps.longPollMs ?? LONG_POLL_MS;
 
-  // An ended session keeps a slim record (state, purpose, cost and tokens) for ENDED_RETAIN_MS, so its
-  // spend survives the computer being released; the sweep deletes it after that.
   async function dropIfDone(s: HarnessSession) {
     if (s.enabled || s.wakes.length || s.endedAt) return;
     await store.update(s.id, (c) =>

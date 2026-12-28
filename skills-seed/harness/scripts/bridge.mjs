@@ -91,11 +91,6 @@ function init() {
   console.log(`initialized ${dir}`);
 }
 
-// The computer's own git identity (global config, which a devbox points at the account its push token
-// belongs to). Claude Code often sets the requester as user.name/email in the checkout to author its
-// commits, which made them the committer too, and a host like GitLab refuses a push whose committer is
-// not the pushing account. Pinning the committer here keeps pushes working; the author stays whatever
-// Claude Code chooses.
 function boxGitIdentity() {
   const read = (key) => {
     try {
@@ -116,9 +111,6 @@ const USAGE_FIELDS = {
   cacheWriteTokens: "cacheCreationInputTokens",
 };
 
-// The SDK reports cost and per-model token counts as running totals for the query; a turn's own spend is
-// the change since the last result. A total that went down (a restarted query without saved totals, or
-// /clear) starts over, so that turn counts in full.
 function turnUsage(result, last) {
   const totals = { costUsd: result.total_cost_usd ?? 0 };
   for (const [key, field] of Object.entries(USAGE_FIELDS))
@@ -131,8 +123,6 @@ function turnUsage(result, last) {
 }
 
 async function run() {
-  // The SDK warns that canUseTool is never called in bypassPermissions. Questions go through askHook in
-  // every mode, and canUseTool serves the other modes after set_mode, so the warning only misleads.
   const emitWarning = process.emitWarning.bind(process);
   process.emitWarning = (warning, options, ...rest) =>
     (options?.code ?? options) === "CLAUDE_SDK_CAN_USE_TOOL_SHADOWED"
@@ -212,9 +202,6 @@ async function run() {
     });
   }
 
-  // bypassPermissions approves every tool before canUseTool is consulted, so Claude Code's questions
-  // would answer themselves. A PreToolUse hook runs in every mode: it puts the question to QM and hands
-  // Claude Code the answers as the tool's input.
   async function askHook(hookInput, _toolUseId, { signal }) {
     const decision = await request("AskUserQuestion", hookInput.tool_input ?? {}, signal);
     return {

@@ -170,7 +170,6 @@ export interface OrchestratorDeps {
   skills?: SkillStore;
   skillBundles?: SkillBundleStore;
   skillsReady: () => Promise<void>;
-  /** True once a newer build is live and this one is only finishing its in-flight turns. */
   supersededBuild?: () => boolean;
   approvals: DurableMap<PendingApprovalRecord> & {
     putTurn(records: Map<string, PendingApprovalRecord>): Promise<void>;

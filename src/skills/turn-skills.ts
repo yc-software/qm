@@ -30,14 +30,9 @@ export interface TurnSkillsContext {
   provision: () => Promise<SandboxHandle>;
 }
 
-// A skill's files go under a directory named for its content, not just its id and version: built-in
-// skills keep id and version 1 across deploys, so a new build's copy would otherwise land on top of the
-// old one and leave files it dropped behind.
 const treeIdentity = (skill: { id: string; version: number; signature: string }) =>
   hashId([skill.id, String(skill.version), skill.signature], 16);
 
-// A turn that began before a deploy finishes on the old build, whose built-in skills are the old copies
-// (deployment-layer skills are stored and refresh live, so they are not among these).
 const BUILT_IN = new Set(["system:skills-seed", "system:plugin-skills"]);
 const staleBuildNote = (id: string) =>
   `\n\n---\nQM deployed a newer build while this turn was running, and this turn still runs on the older one, so this built-in skill may be out of date. The live build's copy: \`curl -fsS -H "x-agent-capability: $AGENT_API_TOKEN" "$AGENT_API_URL/v1/skills/${id}"\`. Its API routes are the live build's too.`;
