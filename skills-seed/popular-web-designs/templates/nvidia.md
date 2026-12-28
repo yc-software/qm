@@ -6,14 +6,10 @@
 >
 > - **Primary:** `Inter` | **Mono:** `system monospace stack`
 > - **Font stack (CSS):** `font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;`
-> - **Mono stack (CSS):** `font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;`
 >
 > ```html
 > <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
 > ```
->
-> Use `files` action `write` to create the HTML, then serve it with the `publish` skill.
-> Verify visual accuracy with `browse` after generating.
 
 ## 1. Visual Theme & Atmosphere
 

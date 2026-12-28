@@ -1,6 +1,7 @@
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
@@ -127,12 +128,13 @@ test("a personal MCP client reads the viewer's resources and calls connected too
     await core.sessions.append(writer, { kind: "UserMessage", text: owner + " report", externalId: "100.1" });
     const reply = await core.sessions.append(writer, { kind: "AgentMessage", text: "Draft ready" });
     await core.sessions.append(writer, { kind: "UserMessage", text: "Model context", body: { display: "Next task" } });
-    await core.sessions.append(writer, {
+    const turn = { ...writer, turnId: randomUUID() };
+    await core.sessions.append(turn, {
       kind: "ToolCall",
       callId: "post",
       body: { action: "post", text: "Published" },
     });
-    await core.sessions.append(writer, { kind: "ToolResult", callId: "post", body: { ok: true } });
+    await core.sessions.append(turn, { kind: "ToolResult", callId: "post", body: { ok: true } });
     await core.sessions.append(writer, { kind: "AgentMessage", text: "Unpublished draft" });
     await core.sessions.append(writer, { kind: "UserMessage", text: "Follow up" });
     await core.sessions.append(writer, { kind: "ToolCall", callId: "fail", body: { action: "post", text: "Failed" } });

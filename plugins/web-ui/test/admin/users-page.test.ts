@@ -63,7 +63,7 @@ test("user detail: loads profile and keychain, sets onboarding, and links back t
       credentials: [{ id: "c1", service: "github" }],
       grants: [{ credentialId: "c1", mode: "standing" }],
     },
-    "PUT /users/alex@example.com/onboarding": ({ body }) => (puts.push(body), { body: { status: body.status } }),
+    "PUT /users/alex@example.com/onboarding": ({ body }) => (puts.push(body), { status: body.status }),
   });
   await page.settle();
   assert.match(page.host.textContent!, /Credentials \(1\)/);
@@ -233,7 +233,7 @@ test("user detail: opens by user id, lists every sign-in, and acts on the person
       user: { id: "u-1", principalId: "pat@example.com", aliases: ["pat@example.com", "U0PAT"] },
     },
     "GET /keychain": { credentials: [], grants: [] },
-    "PUT /users/pat@example.com/onboarding": ({ body }) => (puts.push(body), { body: { status: body.status } }),
+    "PUT /users/pat@example.com/onboarding": ({ body }) => (puts.push(body), { status: body.status }),
   });
   await page.settle();
   assert.match(page.host.textContent!, /Sign-ins \(2\)/);

@@ -175,6 +175,11 @@ test("manage endpoints (rename/display-name/archive): agent capability is owner-
   assert.equal((await callManage(setAppDisplayName, app, cap("U2"), d.id, { displayName: "Hijack" })).status, 403);
   assert.equal((await callManage(archiveApp, app, cap("U2"), d.id, {})).status, 403);
 
+  const admin = cap("U-admin");
+  assert.equal((await callDetail(app, admin, d.id)).status, 404);
+  assert.equal((await callManage(renameApp, app, admin, d.id, { name: "other" })).status, 404);
+  assert.equal((await app.getApp(d.id))?.name, "owned");
+
   assert.equal((await callManage(setAppDisplayName, app, cap("U1"), d.id, { displayName: "Owned" })).status, 200);
   assert.equal((await callManage(renameApp, app, cap("U1"), d.id, { name: "renamed" })).status, 200);
 
@@ -683,6 +688,48 @@ test("without an apps domain, a public link is refused on the share route and th
   assert.equal((await callShare(app, cap("U1"), "path-only", { public: false })).status, 200);
 });
 
+test("a guest chat can only share its caller's app from that chat after approval", async () => {
+  const { app, deploy } = apiHarness();
+  const here = scopeId("group", "guests:room");
+  const { id } = await app.deploy({
+    ownerScopeId: personalScope("U1"),
+    createdBy: "U1",
+    createdInScope: here,
+    entrypoint: "x",
+    files: [],
+  });
+  const control = createControlService(app);
+  const share = (
+    actorId: string,
+    scope: string,
+    approve: boolean,
+    options: { move?: boolean; permission?: "none" } = {},
+  ) =>
+    control.shareArtifact(
+      { type: "deploy", id, scope: personalScope("U2"), notify: false, ...options },
+      {
+        ...cap(actorId),
+        scopeId: scope,
+        audienceScopeId: scope,
+        internalAudience: false,
+        personAuthority: false,
+        allowGuestActions: true,
+      },
+      async () => approve,
+    );
+  assert.equal((await share("U2", here, true)).ok, false);
+  assert.equal((await share("U1", scopeId("group", "guests:other"), true)).ok, false);
+  assert.equal((await share("U1", here, true, { move: true })).ok, false);
+  const blocked = await share("U1", here, false);
+  assert.ok(!blocked.ok && blocked.code === "approval_required");
+  assert.deepEqual(await deploy.appGrantees(id), []);
+  const granted = await share("U1", here, true);
+  assert.ok(granted.ok, JSON.stringify(granted));
+  assert.deepEqual(await deploy.appGrantees(id), [{ scope: personalScope("U2"), permission: "read" }]);
+  assert.ok((await share("U1", here, true, { permission: "none" })).ok);
+  assert.deepEqual(await deploy.appGrantees(id), []);
+});
+
 test("the apps tool and the share action raise an approval card before an app goes public", async () => {
   const { deploy } = makeDeploy();
   const app = createApp({
@@ -808,14 +855,16 @@ test("a signed-in person reads and changes their app's sharing as themselves, wi
   assert.equal((await asPerson(shareApp, "U2", { scope: "org", access: "view" })).status, 403);
 });
 
-test("the app share card names the app and the channel instead of their ids", async () => {
+test("the app share card names the app, the channel and the person instead of their ids", async () => {
   const channels = [{ channelId: "CPRIV1", name: "qm-team", isPrivate: true }];
   const { app } = apiHarness({
     resolve: async () => ({ kind: "none" }),
     listChannels: async () => channels,
     listChannelsFor: async () => channels,
     groupMember: async () => true,
-  } as Dir);
+    getMany: async (ids: readonly string[]) =>
+      new Map(ids.filter((id) => id === "U2").map((id) => [id, { principalId: id, displayName: "Blair Reeves" }])),
+  } as unknown as Dir);
   const d = await app.deploy({ ownerScopeId: personalScope("U1"), createdBy: "U1", entrypoint: "x", files: [] });
   await app.deploy({
     ownerScopeId: personalScope("U1"),
@@ -832,7 +881,9 @@ test("the app share card names the app and the channel instead of their ids", as
     });
   await share("ada-board", "group:CPRIV1");
   await share(d.id, "group:GUNKNOWN");
-  assert.deepEqual(cards, ['Share app "ada-board" with #qm-team', `Share app ${d.id} with group:GUNKNOWN`]);
+  await share("ada-board", personalScope("U2"));
+  assert.deepEqual(cards.slice(0, 2), ['Share app "ada-board" with #qm-team', `Share app ${d.id} with group:GUNKNOWN`]);
+  assert.equal(cards[2], 'Share app "ada-board" with Blair Reeves');
 });
 
 test("share view names channel grantees the viewer can see, and leaves other channels unnamed", async () => {

@@ -2,13 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   AGENT_OPENED_TEXT,
-  INTERRUPTED_TOOL_RESULT,
   recordedMessageTimestamps,
   reconstructMessagesFromHistory,
   renderOverheard,
   seedPriorTurns,
   selectOverheardToImport,
 } from "../src/agent/replay.ts";
+import { INTERRUPTED_TOOL_RESULT } from "../src/agent/context-compaction.ts";
 import type { ConversationTurn, OverheardMessage } from "../src/types.ts";
 import { type Item, type NewItem, storedItem } from "../src/sessions/items.ts";
 

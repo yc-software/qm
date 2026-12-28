@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { createAgentTools, type ToolContextRef } from "../src/agent/agent-tools.ts";
 import { surfaceToolPrompt } from "../src/surfaces/registry.ts";
 import type { ToolContext } from "../src/tools/primitives.ts";
-import { type Item } from "../src/sessions/items.ts";
 import { personalScope } from "../src/types.ts";
 import { testSurfaces } from "./support/single-process.ts";
 import {
@@ -153,43 +152,6 @@ test("surface reads fail open when the screener is unavailable — tagged untrus
   assert.equal(stored.body.quarantined, undefined, "downtime is not a detection — the read is not quarantined");
 });
 
-test("the surface tool's react/edit/delete actions delegate to the tool context", async () => {
-  const { emitted, ref } = recordingRef("channel:C1");
-  const slack = surfaceTool(ref);
-
-  await call(slack, { action: "react", ts: "173.4", emoji: "eyes" });
-  await call(slack, { action: "edit", ref: "173.4", text: "fixed" });
-  await call(slack, { action: "delete", ref: "173.4" });
-
-  const result = (action: string) => emitted.find((e) => e.kind === "ToolResult" && e.body.action === action)!;
-  const columns = ({ tool, callId, isError, text, body }: Item) => ({ tool, callId, isError, text, body });
-  assert.deepEqual(columns(result("react")), {
-    tool: "slack",
-    callId: "t",
-    isError: false,
-    text: "[reacted]",
-    body: { action: "react", ok: true, deliveryId: "r1" },
-  });
-  assert.deepEqual(columns(result("edit")), {
-    tool: "slack",
-    callId: "t",
-    isError: false,
-    text: "[edited ref=173.4]",
-    body: { action: "edit", ok: true, ref: "173.4", deliveryId: "e1" },
-  });
-  assert.deepEqual(columns(result("delete")), {
-    tool: "slack",
-    callId: "t",
-    isError: false,
-    text: "[deleted]",
-    body: { action: "delete", ok: true, deliveryId: "x1" },
-  });
-
-  assert.equal(emitted.find((e) => e.kind === "ToolCall" && e.body.action === "react")!.body.ts, "173.4");
-  assert.equal(emitted.find((e) => e.kind === "ToolCall" && e.body.action === "edit")!.body.ref, "173.4");
-  assert.equal(emitted.find((e) => e.kind === "ToolCall" && e.body.action === "delete")!.body.ref, "173.4");
-});
-
 test("post replies HERE only (placement via ts/broadcast, cross-targets rejected); reach carries every audience", async () => {
   const posts: any[] = [];
   const reaches: any[] = [];
@@ -305,7 +267,7 @@ test("the post delivery ack is never screened — a classifier false positive ca
   const screened: string[] = [];
   const tc = {
     ...fakeToolContext(),
-    post: () => Promise.resolve({ ok: true, deliveryId: "d1" }),
+    post: () => Promise.resolve({ ok: true, deliveryId: "d1", ts: "1700000000.000100" }),
   } as unknown as ToolContext;
   const ref: ToolContextRef = {
     current: tc,
@@ -318,7 +280,7 @@ test("the post delivery ack is never screened — a classifier false positive ca
   };
   const slack = surfaceTool(ref);
   const result = (await call(slack, { action: "post", text: "hello" })) as { content: Array<{ text?: string }> };
-  assert.equal(result.content[0]?.text, "[sent]");
+  assert.equal(result.content[0]?.text, "[sent ts=1700000000.000100]");
   assert.equal(screened.length, 0, "the constant ack carries no external content to screen");
   const persisted = emitted.find((entry) => entry.kind === "ToolResult")!;
   assert.equal(persisted.body.quarantined, undefined);
@@ -355,9 +317,11 @@ test("each action dispatches to exactly its matching tool-context method", async
   const slack = surfaceTool({ current: tc, scopeLabel: "channel:C1" });
 
   await call(slack, { action: "post", text: "hi", files: [{ file_id: "saved" }], sandbox_id: "box" });
-  await call(slack, { action: "react", ts: "1.1", emoji: "eyes" });
-  await call(slack, { action: "edit", ref: "1.1", text: "y" });
-  await call(slack, { action: "delete", ref: "1.1" });
+  const rendered = [
+    textOut(await call(slack, { action: "react", ts: "1.1", emoji: "eyes" })),
+    textOut(await call(slack, { action: "edit", ref: "1.1", text: "y" })),
+    textOut(await call(slack, { action: "delete", ref: "1.1" })),
+  ];
   await call(slack, { action: "read_thread", limit: 5 });
   await call(slack, { action: "whats_new", since: "1.0" });
   await call(slack, { action: "search", query: "q", source: "slack" });
@@ -367,6 +331,7 @@ test("each action dispatches to exactly its matching tool-context method", async
     calls.map((c) => c[0]),
     ["post", "react", "edit", "delete", "readThread", "whatsNew", "search", "reach"],
   );
+  assert.deepEqual(rendered, ["[reacted]", "[edited ref=1.1]", "[deleted]"]);
   assert.deepEqual(calls[0]![1], ["hi", {}, [{ file_id: "saved" }], "box"]);
   assert.deepEqual(calls[7]![1], ["hi", { channel: "eng" }, ["report.md"], "box"]);
   assert.deepEqual(calls[1]![1], [{ ts: "1.1", emoji: "eyes" }]);
@@ -412,7 +377,7 @@ test("readOnly exposes observation and constrained session coordination without 
   assert.deepEqual([...names(readOnly)].sort(), want);
 });
 
-test("finish_silently on a poll fire terminates the turn at the tool contract; off one it no-ops", async () => {
+test("finish_silently terminates poll fires and surface turns; anywhere else it no-ops", async () => {
   const emitted: Emitted[] = [];
   const ref: ToolContextRef = {
     current: fakeToolContext(),
@@ -440,22 +405,10 @@ test("finish_silently on a poll fire terminates the turn at the tool contract; o
   assert.notEqual(noop.terminate, true, "a person is waiting — the tool must not end the turn");
   assert.equal(ref.silentRequested, false);
   assert.match(noop.content[0]?.text ?? "", /no-op/);
-});
 
-test("finish_silently ends surface turns", async () => {
-  const { emitted, ref } = recordingRef();
-  const tools = createAgentTools(ref, { surfaceTools: true });
-  const finish = tools.find((t) => t.name === "finish_silently");
-  const result = (await call(finish, { reason: "nothing new since the last check" })) as { terminate?: boolean };
-  assert.equal(result.terminate, true);
+  const onSurface = createAgentTools(ref, { surfaceTools: true }).find((t) => t.name === "finish_silently");
+  assert.equal(((await call(onSurface, { reason: "n/a" })) as { terminate?: boolean }).terminate, true);
   assert.equal(ref.silentRequested, true);
-  assert.equal(
-    emitted.filter(
-      (e) =>
-        e.kind === "ToolCall" && e.tool === "finish_silently" && e.body.reason === "nothing new since the last check",
-    ).length,
-    1,
-  );
 });
 
 test("a text-only surface's tool offers only the actions and fields it can carry out", () => {

@@ -7,7 +7,7 @@ import { emptyDeploymentLayer, loadDeploymentLayer, replaceDeploymentLayer } fro
 import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { parseToolDescriptor } from "../src/deployment/deployment-layer.ts";
-import { BASE_EPHEMERAL_CRED_LINKS, BASE_RESIDENT_AUTH_PATHS } from "../src/credentials/resident-paths.ts";
+import { builtInCredentialPaths } from "../src/credentials/resident-paths.ts";
 import { evaluateCommandWithLayer } from "../src/policy/command-policy.ts";
 
 const credentialFile = (path: string) => ({ path, kind: "file" as const });
@@ -206,10 +206,7 @@ const withCredentialPaths = (paths: Array<{ path: string; kind: "file" | "direct
   JSON.stringify({ id: "t", auth: { check: "c", reauth: "r", credentialPaths: paths } });
 
 test("a credentialPath overlapping a built-in resident path is rejected (ancestors and descendants)", () => {
-  const platformManaged = new Set<string>([
-    ...BASE_RESIDENT_AUTH_PATHS,
-    ...BASE_EPHEMERAL_CRED_LINKS.map((l) => l.rel),
-  ]);
+  const platformManaged = new Set(builtInCredentialPaths().map((entry) => entry.path));
   for (const base of platformManaged) {
     assert.throws(
       () => parseToolDescriptor(withCredentialPaths([credentialFile(`${base}/leaf`)]), "t.json"),

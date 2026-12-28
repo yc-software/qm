@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
-import { deriveKey, open, readCookie, seal } from "../src/session.ts";
+import { open, seal } from "../../chassis/src/sealed.ts";
+import { deriveKey, readCookie } from "../src/session.ts";
 
 const secret = "app-hosts-session-test-secret";
 const sessionKey = deriveKey(secret, "portal.session.v1");

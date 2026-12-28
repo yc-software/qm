@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createCronStore } from "../src/cron/cron-store.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { createAskExpirySweep, fireAskResolution, type AskResolutionDeps } from "../src/triggers/keychain-ask.ts";
@@ -28,7 +28,7 @@ async function fixture(run: (request: TurnRequest) => Promise<TurnResult>) {
       onBehalfOf: "U_ALICE",
     },
   });
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const idempotency = createIdempotencyStore(testMap());
   const ask: KeychainAsk = {
     id: "retry-ask",
@@ -50,6 +50,7 @@ async function fixture(run: (request: TurnRequest) => Promise<TurnResult>) {
     idempotency,
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     getCron: (id) => crons.get(id),
+    sessionTree: { getByThread: async () => null, sameScopeAncestors: async () => [] },
     run,
   };
   return { crons, cron, deliveries, idempotency, ask, deps };
@@ -95,7 +96,7 @@ test("failed cron credential resolution notifies only the owner", async () => {
   assert.equal(pending.length, 1);
   assert.equal(pending[0]!.destination.target, "U_ALICE");
   assert.equal(pending[0]!.destination.audienceScopeId, personalScope("U_ALICE"));
-  assert.match(pending[0]!.text, /^Access approved, but the task could not restart on its own\./);
+  assert.match(pending[0]!.text, /^Access approved\. Nothing has run with it yet/);
   assert.equal(pending.filter((delivery) => delivery.destination.target === "U_BOB").length, 0);
 });
 

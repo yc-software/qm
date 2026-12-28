@@ -14,7 +14,7 @@ export function browserErrorConfig(
   }
   if (
     url.protocol !== "https:" ||
-    !/^[a-zA-Z0-9]{1,128}$/.test(url.username) ||
+    !/^[a-zA-Z0-9]+$/.test(url.username) ||
     url.password ||
     !/^\/[1-9][0-9]*$/.test(url.pathname) ||
     url.search ||
@@ -26,7 +26,7 @@ export function browserErrorConfig(
   const tracesSampleRate = parseSampleRate(env.SENTRY_BROWSER_TRACES_SAMPLE_RATE);
   return {
     dsn: url.href,
-    ...(release && /^[a-zA-Z0-9_.@+-]{1,128}$/.test(release) ? { release } : {}),
+    ...(release && /^[a-zA-Z0-9_.@+-]+$/.test(release) ? { release } : {}),
     ...(tracesSampleRate ? { tracesSampleRate } : {}),
   };
 }

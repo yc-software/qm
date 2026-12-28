@@ -90,7 +90,9 @@ export function createLoopOutputStore(
   onEvent?: (output: LoopOutput) => void,
 ): LoopOutputStore {
   const forLoop = async (loopId: string): Promise<LoopOutput[]> =>
-    (await backing.all()).filter((output) => output.loopId === loopId);
+    (await backing.select({ where: { field: "loopId", anyOfFold: [loopId] } })).filter(
+      (output) => output.loopId === loopId,
+    );
 
   const ofItem = async (itemId: string | readonly string[]): Promise<LoopOutput[]> => {
     const ids = [itemId].flat();
@@ -99,25 +101,30 @@ export function createLoopOutputStore(
   };
   const byAttempt = async (itemId: string, attemptId: string): Promise<LoopOutput[]> =>
     (await ofItem(itemId)).filter((output) => output.attemptId === attemptId);
-  const atomicUpdate = backing.update.bind(backing);
-  const update = async (id: string, change: (output: LoopOutput) => LoopOutput): Promise<LoopOutput | null> => {
-    const output = await atomicUpdate(id, change);
-    if (output) onEvent?.(output);
-    return output;
+  const applyAll = async (
+    outputs: readonly Pick<LoopOutput, "id">[],
+    when: (output: LoopOutput) => boolean,
+    change: (output: LoopOutput, now: number) => LoopOutput,
+  ): Promise<LoopOutput[]> => {
+    const now = Date.now();
+    const changed = await backing.mutateMany(
+      outputs.map(({ id }) => ({ id, apply: (output) => (output && when(output) ? change(output, now) : null) })),
+    );
+    for (const output of changed) onEvent?.(output);
+    return changed;
   };
   const applyIf = async (
     id: string,
     when: (output: LoopOutput) => boolean,
     change: (output: LoopOutput, now: number) => LoopOutput,
-  ): Promise<LoopOutput | null> => {
-    let applied = false;
-    const after = await update(id, (output) => {
-      if (!when(output)) return output;
-      applied = true;
-      return change(output, Date.now());
-    });
-    return applied ? after : null;
-  };
+  ): Promise<LoopOutput | null> => (await applyAll([{ id }], when, change))[0] ?? null;
+  const holdsClaim = (claimToken: string) => (output: LoopOutput) =>
+    output.state === "shipping" && output.claimToken === claimToken;
+  const supersede = (output: LoopOutput, now: number): LoopOutput => ({
+    ...output,
+    state: "superseded",
+    updatedAt: now,
+  });
 
   return {
     async capture(input) {
@@ -130,9 +137,9 @@ export function createLoopOutputStore(
         input.externalRef,
       );
       const now = Date.now();
-      const prior = (await forLoop(input.loopId)).filter(
+      const prior = (await ofItem(input.itemId)).filter(
         (output) =>
-          output.itemId === input.itemId &&
+          output.loopId === input.loopId &&
           output.attemptId !== input.attemptId &&
           output.shipAction === input.shipAction &&
           output.externalRef === input.externalRef,
@@ -154,13 +161,6 @@ export function createLoopOutputStore(
         ...(input.summary !== undefined ? { summary: input.summary } : {}),
       };
       const captured = await backing.putIfAbsent(id, candidate);
-      for (const output of prior) {
-        await update(output.id, (current) => ({
-          ...current,
-          supersededByOutputIds: [...new Set([...(current.supersededByOutputIds ?? []), captured.id])],
-          updatedAt: Date.now(),
-        }));
-      }
       onEvent?.(captured);
       return captured;
     },
@@ -173,45 +173,32 @@ export function createLoopOutputStore(
         .sort((a, b) => a.createdAt - b.createdAt);
     },
     async classify(id, input) {
-      return update(id, (output) => ({ ...output, ...input, updatedAt: Date.now() }));
+      return applyIf(
+        id,
+        () => true,
+        (output, now) => ({ ...output, ...input, updatedAt: now }),
+      );
     },
     async promoteAttempt(itemId, attemptId) {
-      const promoted: LoopOutput[] = [];
-      for (const output of await byAttempt(itemId, attemptId)) {
-        const after = await applyIf(
-          output.id,
-          (current) => current.state === "staged",
-          (current, now) => ({ ...current, state: "ready", updatedAt: now }),
-        );
-        if (after) promoted.push(after);
-      }
-      return promoted;
+      return applyAll(
+        await byAttempt(itemId, attemptId),
+        (output) => output.state === "staged",
+        (output, now) => ({ ...output, state: "ready", updatedAt: now }),
+      );
     },
     async supersedeAttempt(itemId, attemptId) {
-      const superseded: LoopOutput[] = [];
-      for (const output of await byAttempt(itemId, attemptId)) {
-        const after = await applyIf(
-          output.id,
-          (current) => current.state === "staged" || current.state === "ready",
-          (current, now) => ({ ...current, state: "superseded", updatedAt: now }),
-        );
-        if (after) superseded.push(after);
-      }
-      return superseded;
+      return applyAll(
+        await byAttempt(itemId, attemptId),
+        (output) => output.state === "staged" || output.state === "ready",
+        supersede,
+      );
     },
     async supersedeActiveSiblings(itemId, exceptOutputId) {
-      const superseded: LoopOutput[] = [];
-      for (const output of (await ofItem(itemId)).filter(
-        (candidate) => candidate.id !== exceptOutputId && (candidate.state === "staged" || unresolvedOutput(candidate)),
-      )) {
-        const after = await applyIf(
-          output.id,
-          (current) => current.state === "staged" || unresolvedOutput(current),
-          (current, now) => ({ ...current, state: "superseded", updatedAt: now }),
-        );
-        if (after) superseded.push(after);
-      }
-      return superseded;
+      return applyAll(
+        (await ofItem(itemId)).filter((output) => output.id !== exceptOutputId),
+        (output) => output.state === "staged" || unresolvedOutput(output),
+        supersede,
+      );
     },
     async claimShipping(id, claimedAt = Date.now()) {
       return applyIf(
@@ -223,24 +210,16 @@ export function createLoopOutputStore(
       );
     },
     async beginShipAttempt(id, claimToken, shipFireKey) {
-      return applyIf(
-        id,
-        (output) => output.state === "shipping" && output.claimToken === claimToken,
-        (output, now) => ({ ...output, shipFireKey, updatedAt: now }),
-      );
+      return applyIf(id, holdsClaim(claimToken), (output, now) => ({ ...output, shipFireKey, updatedAt: now }));
     },
     async markUnconfirmed(id, claimToken) {
-      return applyIf(
-        id,
-        (output) => output.state === "shipping" && output.claimToken === claimToken,
-        (output, now) => ({
-          ...output,
-          state: "unconfirmed",
-          claimedAt: undefined,
-          claimToken: undefined,
-          updatedAt: now,
-        }),
-      );
+      return applyIf(id, holdsClaim(claimToken), (output, now) => ({
+        ...output,
+        state: "unconfirmed",
+        claimedAt: undefined,
+        claimToken: undefined,
+        updatedAt: now,
+      }));
     },
     async confirmShipped(id, input) {
       return applyIf(
@@ -257,34 +236,26 @@ export function createLoopOutputStore(
       );
     },
     async completeShipping(id, claimToken, input, result) {
-      return applyIf(
-        id,
-        (output) => output.state === "shipping" && output.claimToken === claimToken,
-        (output, now) => ({
-          ...output,
-          state: "shipped",
-          decidedBy: input.actorId,
-          decidedAt: now,
-          updatedAt: now,
-          shipResult: result,
-          claimedAt: undefined,
-          claimToken: undefined,
-          ...(input.note !== undefined ? { decisionNote: input.note } : {}),
-        }),
-      );
+      return applyIf(id, holdsClaim(claimToken), (output, now) => ({
+        ...output,
+        state: "shipped",
+        decidedBy: input.actorId,
+        decidedAt: now,
+        updatedAt: now,
+        shipResult: result,
+        claimedAt: undefined,
+        claimToken: undefined,
+        ...(input.note !== undefined ? { decisionNote: input.note } : {}),
+      }));
     },
     async failShipping(id, claimToken) {
-      return applyIf(
-        id,
-        (output) => output.state === "shipping" && output.claimToken === claimToken,
-        (output, now) => ({
-          ...output,
-          state: "ready",
-          claimedAt: undefined,
-          claimToken: undefined,
-          updatedAt: now,
-        }),
-      );
+      return applyIf(id, holdsClaim(claimToken), (output, now) => ({
+        ...output,
+        state: "ready",
+        claimedAt: undefined,
+        claimToken: undefined,
+        updatedAt: now,
+      }));
     },
     async returnToLoop(id, input) {
       return applyIf(
@@ -301,17 +272,11 @@ export function createLoopOutputStore(
       );
     },
     async expireOlderThan(loopId, cutoff) {
-      const stale = (await forLoop(loopId)).filter((output) => output.state === "ready" && output.createdAt < cutoff);
-      const expired: LoopOutput[] = [];
-      for (const output of stale) {
-        const next = await applyIf(
-          output.id,
-          (current) => current.state === "ready",
-          (current, now) => ({ ...current, state: "expired", updatedAt: now }),
-        );
-        if (next) expired.push(next);
-      }
-      return expired;
+      return applyAll(
+        (await forLoop(loopId)).filter((output) => output.createdAt < cutoff),
+        (output) => output.state === "ready",
+        (output, now) => ({ ...output, state: "expired", updatedAt: now }),
+      );
     },
     async deleteByLoop(loopId) {
       await backing.deleteMany((await forLoop(loopId)).map((output) => output.id));

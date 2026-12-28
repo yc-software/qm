@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { LRUCache } from "lru-cache";
 import { signedHeaders, withSourceAuthNonce } from "../../chassis/src/core-client.ts";
 import { isTenantId } from "../../chassis/src/tenant.ts";
-import { open, seal } from "./session.ts";
+import { open, seal } from "../../chassis/src/sealed.ts";
 
 interface AppTarget {
   tenant: string;

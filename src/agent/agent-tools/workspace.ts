@@ -1,6 +1,6 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { PublishInput, PublishAudienceDescriptor } from "../../tools/primitives.ts";
+import { APP_MANAGEMENT_ACTIONS, type PublishInput, type PublishAudienceDescriptor } from "../../tools/primitives.ts";
 import { errMessage } from "../../util/errors.ts";
 import { LIVE_EDIT_PUBLISH_DELAY_MS, type LiveEditSaved } from "../../deploy/live-edits.ts";
 import { isObj } from "../../util/objects.ts";
@@ -323,12 +323,33 @@ export function workspaceTools(kit: ToolKit) {
     },
   });
 
+  const manageApp = defineTool({
+    name: "manage_app",
+    label: "manage_app",
+    description:
+      "Your apps from this chat. Get returns expected for publish updates. Archive stops an app until restored.",
+    parameters: Type.Object({
+      action: Type.Union(APP_MANAGEMENT_ACTIONS.map((action) => Type.Literal(action))),
+      id: Type.Optional(Type.String({ description: "App ID or handle, required except for list." })),
+    }),
+    async execute(callId, { action, id }) {
+      const tc = ref.current;
+      if (!tc?.manageApp) return text("[error] App management unavailable");
+      const record = { tool: "apps", action, id };
+      await recordCall(callId, record);
+      const result = await tc.manageApp(action, id);
+      return recordResult(callId, record, text(JSON.stringify(result)));
+    },
+  });
+
   const publish = defineTool({
     name: "publish",
     label: "publish",
     description:
       "Publish a workspace directory (verify it exists and has files) as a durable web app with a stable link. It must listen on PORT; pass `entrypoint` for a new app or code update. " +
-      "New apps are readable by their creation channel (DMs private); republishing never changes access — use share. Give the user the full absolute URL. " +
+      (ref.current?.guestActions
+        ? "New apps are private. Republishing keeps existing access. Give the user the full absolute URL. "
+        : "New apps are readable by their creation channel (DMs private); republishing never changes access — use share. Give the user the full absolute URL. ") +
       "Egress is open. When the runtime sets $DATA_DIR, only it survives restarts and redeploys; for a database use SQLite at exactly $DATA_DIR/app.db (a crash can lose the latest writes). " +
       "Apps sleep when idle; set `alwaysOn` only when someone needs instant loads. Iframes need `embedAncestors`.",
     parameters: Type.Object({
@@ -345,7 +366,9 @@ export function workspaceTools(kit: ToolKit) {
       ),
       name: Type.Optional(
         Type.String({
-          description: "Unique handle (lowercase letters/digits/hyphens) → /d/<name>/.",
+          description: ref.current?.manageApp
+            ? "Required handle (lowercase letters/digits/hyphens) → /d/<name>/."
+            : "Unique handle (lowercase letters/digits/hyphens) → /d/<name>/.",
         }),
       ),
       expected: Type.Optional(
@@ -356,8 +379,9 @@ export function workspaceTools(kit: ToolKit) {
             draftCommit: Type.Optional(Type.String({ minLength: 1 })),
           },
           {
-            description:
-              "Required for updates. From the original GET /v1/apps/:id: id, currentVersion and savedEdits.commit if present.",
+            description: ref.current?.manageApp
+              ? "Required for updates. Use expected from apps get."
+              : "Required for updates. From the original GET /v1/apps/:id: id, currentVersion and savedEdits.commit if present.",
           },
         ),
       ),
@@ -401,14 +425,12 @@ export function workspaceTools(kit: ToolKit) {
       try {
         const { sandbox_id: sandboxId, ...input } = params;
         const r = await tc.publish({ ...(input as PublishInput), ...(sandboxId !== undefined ? { sandboxId } : {}) });
-        const reach = describePublishAudience(r.audience);
+        const reach = describePublishAudience(tc.guestActions && r.audience?.kind === "owner" ? undefined : r.audience);
         const alwaysOnNote = r.alwaysOn ? "\nAlways-on: the app is kept warm — no idle cold starts." : "";
         const embedNote = r.embedAncestors?.length ? `\nEmbeddable by: ${r.embedAncestors.join(", ")}` : "";
         const thumbnailNote = params.thumbnail !== undefined ? "\nThumbnail saved." : "";
         const publicNote = r.public ? "\nAccess: public — anyone with the link can open it without signing in." : "";
-        const dataNote = r.dataDir
-          ? `\nDurable data: runtime state written under ${r.dataDir} ($DATA_DIR) survives restarts and redeploys — keep SQLite at ${r.dataDir}/app.db (it gets the strongest durability the runtime offers). If this app writes runtime state anywhere else on disk, migrate it there (data deliberately baked into the repo stays where it is).`
-          : "";
+        const dataNote = r.dataDir ? `\nDurable data: ${r.dataDir} ($DATA_DIR)` : "";
         return recordResult(
           callId,
           {
@@ -438,5 +460,5 @@ export function workspaceTools(kit: ToolKit) {
     },
   });
 
-  return { discoverSkills, skill, saveSkill, editSkill, read, write, publish };
+  return { discoverSkills, skill, saveSkill, editSkill, read, write, publish, manageApp };
 }

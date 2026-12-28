@@ -3,12 +3,13 @@ import type { Webhook } from "../triggers/types.ts";
 import type { WebhookStore } from "./webhook-store.ts";
 import { getVerifier, type VerifierInput } from "./verifiers.ts";
 import { ownerPersona, runTrigger, type TriggerDeps } from "../triggers/run-trigger.ts";
-import { buildWebhookWakeEnvelope, capForEscaping } from "../wake/wake-envelope.ts";
+import { buildWebhookWakeEnvelope, capWakeEvent } from "../wake/wake-envelope.ts";
 import { TransientTurnFailure } from "../core/turn-error.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { WorkAdmissionClosed, type AdmittedWork } from "../util/admitted-work.ts";
 import { errMessage, reportFailure, reportFailureAs } from "../util/errors.ts";
+import { isObj } from "../util/objects.ts";
 
 export type DeliverResult =
   { status: 202 } | { status: 200; body: string } | { status: 401; reason?: string } | { status: 404 };
@@ -25,11 +26,8 @@ export interface WebhookReceiverDeps extends TriggerDeps {
   now?: () => number;
 }
 
-const MAX_EVENT_CHARS = 16_000;
 const REDRIVE_GRACE_MS = 60_000;
 const REDRIVE_MAX_AGE_MS = 24 * 60 * 60_000;
-
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
 function parseBody(headers: VerifierInput["headers"], rawBody: string): unknown {
   const ctRaw = headers["content-type"];
@@ -85,9 +83,7 @@ function renderEvent(
   at: Date,
 ): { input: string; securityScreenData: string } {
   const pretty = isObj(parsed) || Array.isArray(parsed) ? JSON.stringify(parsed, null, 2) : rawBody;
-  const kept = capForEscaping(pretty, MAX_EVENT_CHARS, "head");
-  const capped = kept.length < pretty.length ? `${kept}\n…[truncated]` : kept;
-  return buildEvent(wh, deliveryId, capped, at);
+  return buildEvent(wh, deliveryId, capWakeEvent(pretty, "head"), at);
 }
 
 export function createWebhookReceiver(deps: WebhookReceiverDeps): WebhookReceiver {

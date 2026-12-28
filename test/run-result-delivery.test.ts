@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { slackSurfaceOrigin } from "../src/surfaces/slack/adapter.ts";
 import {
   runResultDelivery,
@@ -85,15 +85,28 @@ test("runResultDelivery retains the Slack policy used for private admission", ()
   const request = {
     ...turn("hi", "DPRIVATE"),
     surfaceOrigin: slackSurfaceOrigin({
+      outboxOnly: true,
       accountId: "partner",
       teamId: "TPARTNER",
       userId: "U1",
       policyNamespace: "external-slack:TPARTNER:policy",
     }),
   };
+  const refused = run({
+    request: { ...request, origin: { kind: "human" } },
+    result: { status: "refused", reason: "declined" },
+  });
+  assert.equal(runResultDelivery(refused)?.destination.outboxOnly, true);
+  assert.equal(runResultDelivery(refused)?.destination.target, "DPRIVATE");
+  const failure = run({ request: refused.request, result: { status: "failed", sessionId: "s1" } });
+  assert.equal(
+    runResultDelivery(failure, () => "https://example.org/error")?.text,
+    "⚠️ I couldn't finish that turn: something went wrong on my end — full error: https://example.org/error",
+  );
   assert.deepEqual(runResultDelivery(run({ request }))?.destination, {
     type: "slack",
     target: "DPRIVATE",
+    outboxOnly: true,
     account: { id: "partner", workspace: "TPARTNER", policyNamespace: "external-slack:TPARTNER:policy" },
   });
 });
@@ -228,7 +241,7 @@ test("runResultDelivery skips terminal results that cannot be safely replayed", 
 
 test("wired stores: a completed turn lands in the outbox unless the live path acked it", async () => {
   const { runs } = createPostgresRunStore(testDatabaseUrl());
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   wireRunResultDeliveries(runs, deliveries);
 
   const crashed = (await runs.enqueue({ sessionId: "sA", request: turn("a", "C9:171.001") })).run;
@@ -256,7 +269,7 @@ test("wired stores: a completed turn lands in the outbox unless the live path ac
 
 test("sweep enqueues the recovery delivery for a terminal run whose outbox row never landed", async () => {
   const { runs } = createPostgresRunStore(testDatabaseUrl());
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const bypassed = (await runs.enqueue({ sessionId: "sA", request: turn("a", "C9:171.001") })).run;
   const claimed = (await runs.claim("w1", 5_000))[0] ?? null;
   await runs.complete(bypassed.id, claimed?.leaseToken ?? "", { status: "ok", reply: "lost on the way out" });
@@ -274,7 +287,7 @@ test("sweep enqueues the recovery delivery for a terminal run whose outbox row n
 
 test("sweep leaves runs alone when their delivery already exists, was acked live, or is still inside the grace window", async () => {
   const { runs } = createPostgresRunStore(testDatabaseUrl());
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const recovery = wireRunResultDeliveries(runs, deliveries);
   const finish = async (threadRef: string, reply: string): Promise<Run> => {
     const run = (await runs.enqueue({ sessionId: threadRef, request: turn(reply, "C9:171.001") })).run;
@@ -303,7 +316,7 @@ test("sweep leaves runs alone when their delivery already exists, was acked live
 
   const fresh = await finish("sD", "just finished");
   await deliveries.ackByKey(`run:${fresh.id}`, Date.now());
-  const bare = createDeliveryStore();
+  const bare = createMemoryDeliveryStore();
   const bareRecovery = wireRunResultDeliveries(runs, bare);
   assert.equal(await bareRecovery.sweep(Date.now()), 0, "runs finished inside the grace window are not swept yet");
   assert.equal(await bareRecovery.sweep(Date.now() + 120_000), 3, "the same runs sweep once the grace window passes");
@@ -311,7 +324,7 @@ test("sweep leaves runs alone when their delivery already exists, was acked live
 
 test("sweep pages through terminal runs by (finishedAt, id) without skipping ties", async () => {
   const { runs } = createPostgresRunStore(testDatabaseUrl());
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const recovery = wireRunResultDeliveries(runs, deliveries);
   const finished = new Set<string>();
   for (let i = 0; i < 205; i++) {
@@ -321,7 +334,7 @@ test("sweep pages through terminal runs by (finishedAt, id) without skipping tie
     finished.add(`run:${run.id}`);
   }
   await new Promise((r) => setTimeout(r, 0));
-  const swept = createDeliveryStore();
+  const swept = createMemoryDeliveryStore();
   const sweptRecovery = wireRunResultDeliveries(runs, swept);
   assert.equal(await sweptRecovery.sweep(Date.now() + 120_000), 205);
   assert.deepEqual(new Set((await swept.pending("slack")).map((d) => d.idempotencyKey)), finished);
@@ -330,7 +343,7 @@ test("sweep pages through terminal runs by (finishedAt, id) without skipping tie
 
 test("wired stores: a parked run lands a durable, non-ackable failure note", async () => {
   const { runs } = createPostgresRunStore(testDatabaseUrl());
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   wireRunResultDeliveries(runs, deliveries);
 
   const parked = (await runs.enqueue({ sessionId: "sP", request: turn("p", "C9:171.001"), maxAttempts: 1 })).run;
@@ -452,7 +465,7 @@ test("a done run records nothing", async () => {
 test("wired stores: a parked Slack run gets both the durable session entry and the recovery note", async () => {
   const { sessions, session } = await failureSessions();
   const { runs } = createPostgresRunStore(testDatabaseUrl());
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   wireRunResultDeliveries(runs, deliveries, undefined, sessions);
 
   const parked = (await runs.enqueue({ sessionId: "slack:D1", request: turn("p", "D1:171.001"), maxAttempts: 1 })).run;
@@ -543,7 +556,7 @@ test("runResultDelivery notes a reply the reply check retracted and rewrote", ()
   assert.equal(runResultDelivery(run({}))?.destination.editNote, undefined);
 });
 
-test("an approved automation replay delivers its result to origin.destination unless surfaceTools handled it", () => {
+test("an automation turn no trigger is waiting on delivers its result to origin.destination unless surfaceTools handled it", () => {
   const destination = { type: "slack", target: "C1" };
   const req = {
     ...turn("digest"),
@@ -553,7 +566,7 @@ test("an approved automation replay delivers its result to origin.destination un
   };
   assert.deepEqual(runResultDelivery(run({ request: req }))?.destination, destination);
   assert.equal(runResultDelivery(run({ request: { ...req, surfaceTools: true } })), null);
-  assert.equal(runResultDelivery(run({ request: { ...req, approval: undefined } })), null);
+  assert.deepEqual(runResultDelivery(run({ request: { ...req, approval: undefined } }))?.destination, destination);
 });
 
 test("an approval continuation started by a trigger leaves its reply to the trigger's own delivery", () => {

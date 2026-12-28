@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
 import type { QmConfig } from "../../cli/src/config.ts";
+import { sleep } from "../../src/util/async.ts";
+import { errMessage } from "../../src/util/errors.ts";
 
 export interface CoreTaskFacts {
   cluster: string;
@@ -142,6 +144,7 @@ export function discoverCoreTask(config: QmConfig): CoreTaskFacts {
 function registerOneOff(config: QmConfig, facts: CoreTaskFacts, options: OneOffOptions): string {
   if (!/^[a-z0-9][a-z0-9-]{0,30}$/.test(options.label)) throw new Error(`invalid one-off label ${options.label}`);
   if (options.needsDatabase && !facts.databaseUrlSecretArn) throw new Error("core task has no DATABASE_URL secret");
+  const { region } = requireAwsConfig(config);
   const definition = {
     family: facts.family,
     requiresCompatibilities: ["FARGATE"],
@@ -162,7 +165,7 @@ function registerOneOff(config: QmConfig, facts: CoreTaskFacts, options: OneOffO
         entryPoint: ["/bin/sh", "-c"],
         command: [options.command],
         environment: Object.entries({
-          AWS_DEFAULT_REGION: requireAwsConfig(config).region,
+          AWS_DEFAULT_REGION: region,
           ...options.environment,
         }).map(([name, value]) => ({ name, value })),
         secrets: options.needsDatabase ? [{ name: "DATABASE_URL", valueFrom: facts.databaseUrlSecretArn }] : [],
@@ -170,7 +173,7 @@ function registerOneOff(config: QmConfig, facts: CoreTaskFacts, options: OneOffO
           logDriver: "awslogs",
           options: {
             "awslogs-group": facts.logGroup,
-            "awslogs-region": requireAwsConfig(config).region,
+            "awslogs-region": region,
             "awslogs-stream-prefix": options.label,
           },
         },
@@ -200,7 +203,7 @@ async function waitForOneOff(
   const deadline = Date.now() + (options.timeoutMs ?? 30 * 60_000);
   for (;;) {
     if (Date.now() >= deadline) throw new Error(`${options.label} task ${taskArn} exceeded its deadline`);
-    await new Promise((resolve) => setTimeout(resolve, 10_000));
+    await sleep(10_000);
     const stopped = awsJson<{
       tasks?: Array<{
         lastStatus?: string;
@@ -237,7 +240,7 @@ async function waitForOneOff(
             .filter(Boolean)
             .join("\n") ?? "";
       } catch (error) {
-        tail = `log tail unavailable: ${error instanceof Error ? error.message : String(error)}`;
+        tail = `log tail unavailable: ${errMessage(error)}`;
       }
     }
     throw new Error(
@@ -283,9 +286,7 @@ export async function runCoreOneOff(config: QmConfig, facts: CoreTaskFacts, opti
     try {
       awsText(config, ["ecs", "deregister-task-definition", "--task-definition", taskDefinition]);
     } catch (error) {
-      console.warn(
-        `warning: could not deregister ${taskDefinition}: ${error instanceof Error ? error.message : error}`,
-      );
+      console.warn(`warning: could not deregister ${taskDefinition}: ${errMessage(error)}`);
     }
   }
 }

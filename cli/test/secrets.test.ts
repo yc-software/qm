@@ -178,6 +178,7 @@ test("model credentials are optional at deploy time because Admin onboarding can
   assert.equal(secretByName(fly, "ANTHROPIC_API_KEY").required, false);
   const docker = makeConfig();
   assert.equal(secretByName(docker, "ANTHROPIC_API_KEY").required, false);
+  assert.equal(secretByName(docker, "OPENROUTER_API_KEY").required, false);
 });
 
 test("the Fly publisher token belongs only to a Fly deploy provider", () => {
@@ -233,12 +234,6 @@ test("the providers a deployment did not select stay optional", () => {
   const anthropic = makeConfig({ modelProvider: "anthropic" });
   assert.equal(secretByName(anthropic, "OPENROUTER_API_KEY").required, false);
   assert.equal(secretByName(anthropic, "OPENAI_API_KEY").required, false);
-});
-
-test("omitting modelProvider preserves the pre-existing deferred-to-Admin behavior", () => {
-  const deferred = makeConfig();
-  assert.equal(secretByName(deferred, "ANTHROPIC_API_KEY").required, false);
-  assert.equal(secretByName(deferred, "OPENROUTER_API_KEY").required, false);
 });
 
 test("conditional secret values use the runtime's trimmed enum semantics", () => {

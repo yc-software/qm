@@ -1,6 +1,6 @@
 import { parseScopeId } from "../../../types.ts";
 import { ByteSourceTooLargeError } from "../../../files/durable-byte-store.ts";
-import { fileArtifactId, openAuthorizedArtifact } from "../../../files/file-artifact-store.ts";
+import { fileArtifactId, openAuthorizedArtifact, type FileArtifact } from "../../../files/file-artifact-store.ts";
 import { MAX_ATTACHMENT_BYTES, mimeFromName, safeAttachmentName } from "../../../core/attachments.ts";
 import { contentDispositionAttachment, contentTypeWithUtf8Charset, sendJson } from "../../http.ts";
 import { relayStream } from "../../../../plugins/chassis/src/http.ts";
@@ -12,6 +12,30 @@ import { discoverScopes, FILES_PAGE_SIZE } from "./common.ts";
 
 const FILE_PREVIEW_MAX_BYTES = 256 * 1024;
 const FILES_LIST_MAX = 2000;
+const INLINE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+  "image/bmp",
+  "application/pdf",
+  "text/plain",
+]);
+
+function fileView(a: FileArtifact) {
+  return {
+    id: a.id,
+    scopeId: a.ownerScopeId,
+    name: a.name,
+    path: a.path,
+    mimetype: a.mimetype,
+    size: a.sizeBytes,
+    direction: a.direction,
+    createdAt: a.createdAt,
+    openable: a.blobKey != null,
+  };
+}
 
 export async function readAdminFile(ctx: ApiCtx): Promise<void> {
   const { res, deps, url } = ctx;
@@ -59,7 +83,7 @@ export async function downloadAdminFile(ctx: ApiCtx): Promise<void> {
   const actor = await authorizeAdmin(ctx, art.ownerScopeId);
   if (!actor) return;
   const mime = art.mimetype.split(";")[0]!.trim().toLowerCase();
-  const inline = /^(image\/(png|jpeg|gif|webp|avif|bmp)|application\/pdf|text\/plain)$/.test(mime);
+  const inline = INLINE_MIMES.has(mime);
   audit(ctx, {
     principalId: actor.id,
     action: inline ? "file.view" : "file.download",
@@ -89,17 +113,7 @@ export async function listAdminFiles(ctx: ApiCtx): Promise<void> {
   audit(ctx, { principalId: actor.id, action: "files.read", resource: "files", scopeLabel: scope });
   const orgWide = parseScopeId(scope).kind === "org";
   const scopes = orgWide ? [...(await discoverScopes(app, deps, tenantOf(ctx))).keys()] : [scope];
-  const files: Array<{
-    id: string;
-    scopeId: string;
-    name: string;
-    path: string;
-    mimetype: string;
-    size: number;
-    direction: string;
-    createdAt: number;
-    openable: boolean;
-  }> = [];
+  const files: ReturnType<typeof fileView>[] = [];
   let cursor: string | undefined;
   do {
     const page = await deps.files.listOwnedByScopes(scopes, {
@@ -107,19 +121,7 @@ export async function listAdminFiles(ctx: ApiCtx): Promise<void> {
       ...(nameQuery ? { nameQuery } : {}),
       ...(cursor ? { cursor } : {}),
     });
-    for (const a of page.files) {
-      files.push({
-        id: a.id,
-        scopeId: a.ownerScopeId,
-        name: a.name,
-        path: a.path,
-        mimetype: a.mimetype,
-        size: a.sizeBytes,
-        direction: a.direction,
-        createdAt: a.createdAt,
-        openable: a.blobKey != null,
-      });
-    }
+    files.push(...page.files.map(fileView));
     cursor = page.nextCursor;
   } while (cursor && files.length < FILES_LIST_MAX);
   return sendJson(res, 200, { scopeId: scope, files });
@@ -164,19 +166,7 @@ export async function uploadAdminFile(ctx: ApiCtx): Promise<void> {
       maxBytes: MAX_ATTACHMENT_BYTES,
     });
     audit(ctx, { principalId: actor.id, action: "file.upload", resource: path, scopeLabel: scope });
-    return sendJson(res, 200, {
-      file: {
-        id: artifact.id,
-        scopeId: artifact.ownerScopeId,
-        name: artifact.name,
-        path: artifact.path,
-        mimetype: artifact.mimetype,
-        size: artifact.sizeBytes,
-        direction: artifact.direction,
-        createdAt: artifact.createdAt,
-        openable: artifact.blobKey != null,
-      },
-    });
+    return sendJson(res, 200, { file: fileView(artifact) });
   } catch (e) {
     if (e instanceof ByteSourceTooLargeError)
       return sendJson(res, 413, { error: "payload_too_large", message: e.message });

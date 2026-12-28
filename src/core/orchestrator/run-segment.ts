@@ -1,7 +1,7 @@
 import { assignedGoal, type GoalRecord, openGoal } from "../../agent/goal.ts";
 import type { MemoryProviderOutcome } from "../../memory/memory-service.ts";
 import { fitCards, memoryRecallDelta } from "../../memory/recall-delta.ts";
-import { renderCards, renderRecall, type BrainCard } from "../../memory/cross-scope.ts";
+import { renderRecall, type BrainCard } from "../../memory/cross-scope.ts";
 import { goalView } from "../../runs/turn-stream.ts";
 import type { SessionWriter } from "../../sessions/session-store.ts";
 import { createSwarmGoalInbox, type openSwarmMailbox } from "../../swarms/swarm-goal-inbox.ts";
@@ -39,85 +39,62 @@ export function segmentEnvironment(segment: {
   promptDelta?: string;
   clientSurfaceNote?: string;
 }) {
-  const {
-    recalled,
-    cards,
-    continuation,
-    history,
-    memoryView,
-    context,
-    recallOutcomes,
-    rosterMembers,
-    rosterHistory,
-    rawEntries,
-    session,
-    deps,
-    soulScopeId,
-    conversation,
-    turnEnvironmentContents,
-    mailbox,
-    memoryHeading,
-    inboundIssues,
-    documentInputs,
-    appSource,
-    continueTurn,
-    promptDelta,
-    clientSurfaceNote,
-  } = segment;
-  const shared = [
-    renderRecall(
-      recalled.filter((fact) => fact.source?.turnLocal),
-      context.memoryLabels,
-    ),
-    renderCards(fitCards(cards.filter((card) => card.turnLocal))),
-  ]
-    .filter(Boolean)
-    .join("\n\n");
-  const recall = memoryRecallDelta(
-    recalled.filter((fact) => !fact.source?.turnLocal),
-    continuation?.history ?? history,
-    memoryView.held,
-    context.memoryLabels,
-    recallOutcomes,
-    cards.filter((card) => !card.turnLocal),
-    memoryView.heldMessages,
+  const shared = renderRecall(
+    segment.recalled.filter((fact) => fact.source?.turnLocal),
+    segment.context.memoryLabels,
+    fitCards(segment.cards.filter((card) => card.turnLocal)),
   );
-  const turnLocalMemory = shared ? environmentNote((recall.text ? "" : memoryHeading) + shared) : "";
-  for (const row of recall.added) context.remember(row.scope, row.sources);
-  const snapshot = membershipEvent(rosterMembers, continuation?.history ?? rosterHistory, session.id);
-  const guidance = soulScopeId
+  const recall = memoryRecallDelta(
+    segment.recalled.filter((fact) => !fact.source?.turnLocal),
+    segment.continuation?.history ?? segment.history,
+    segment.memoryView.held,
+    segment.context.memoryLabels,
+    segment.recallOutcomes,
+    segment.cards.filter((card) => !card.turnLocal),
+    segment.memoryView.heldMessages,
+  );
+  const turnLocalMemory = shared ? environmentNote((recall.text ? "" : segment.memoryHeading) + shared) : "";
+  for (const row of recall.added) segment.context.remember(row.scope, row.sources);
+  const snapshot = membershipEvent(
+    segment.rosterMembers,
+    segment.continuation?.history ?? segment.rosterHistory,
+    segment.session.id,
+  );
+  const guidance = segment.soulScopeId
     ? guidanceUpdateEvent(
         {
-          version: deps.config.soulVersion(soulScopeId),
-          personal: conversation.kind === "dm",
-          revisions: deps.config.soulHistory(soulScopeId),
+          version: segment.deps.config.soulVersion(segment.soulScopeId),
+          personal: segment.conversation.kind === "dm",
+          revisions: segment.deps.config.soulHistory(segment.soulScopeId),
         },
-        continuation?.history ?? rawEntries,
-        session.id,
+        segment.continuation?.history ?? segment.rawEntries,
+        segment.session.id,
       )
     : undefined;
   const turnEnvironment = environmentNote(
     [
-      turnEnvironmentContents,
-      continuation ? "" : mailbox?.text,
+      segment.turnEnvironmentContents,
+      segment.continuation ? "" : segment.mailbox?.text,
       snapshot.text,
       guidance?.text,
-      recall.text ? `${memoryHeading}${recall.text}` : "",
-      inboundIssuesNote(inboundIssues),
+      recall.text ? `${segment.memoryHeading}${recall.text}` : "",
+      inboundIssuesNote(segment.inboundIssues),
     ]
       .filter(Boolean)
       .join("\n\n"),
   );
-  const environment = [turnEnvironment, ...documentInputs.notices, appSource].filter(Boolean).join("\n");
+  const environment = [turnEnvironment, ...segment.documentInputs.notices, segment.appSource]
+    .filter(Boolean)
+    .join("\n");
   const silentResume =
-    continueTurn &&
-    !continuation &&
+    segment.continueTurn &&
+    !segment.continuation &&
     !snapshot.text &&
     !guidance?.text &&
     !recall.text &&
     !turnLocalMemory &&
-    !promptDelta &&
-    !clientSurfaceNote;
+    !segment.promptDelta &&
+    !segment.clientSurfaceNote;
   return { recall, snapshot, guidance, environment, turnLocalMemory, silentResume };
 }
 

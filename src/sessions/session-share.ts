@@ -28,6 +28,7 @@ export type SessionShareStore = DurableMap<SessionShare>;
 
 interface ProjectedMessage {
   turnId?: string;
+  createdAt: number;
   role: "user" | "assistant";
   text: string;
   attachmentIds?: string[];
@@ -41,7 +42,9 @@ export function attachmentIds(value: unknown): string[] {
 }
 
 export function sharedMessages(items: Item[], deliveredAttachments?: ReadonlyMap<number, string[]>) {
-  return visibleMessages(items, deliveredAttachments).map(({ turnId: _turnId, ...message }) => message);
+  return visibleMessages(items, deliveredAttachments).map(
+    ({ turnId: _turnId, createdAt: _createdAt, ...message }) => message,
+  );
 }
 
 export function visibleMessages(
@@ -56,42 +59,52 @@ export function visibleMessageEntries(
   deliveredAttachments: ReadonlyMap<number, string[]> = new Map(),
 ) {
   const messages: (ProjectedMessage & { item: Item })[] = [];
-  const posts = new Map<string, string>();
+  const posts = new Map<string, Item>();
   let posted = false;
-  const emit = (item: Item, role: "user" | "assistant", text: string, files: string[], turnId?: string | null) => {
+  const emit = (
+    item: Item,
+    role: "user" | "assistant",
+    text: string,
+    files: string[],
+    turnId?: string | null,
+    createdAt = item.createdAt,
+  ) => {
     if (!text.trim() && !files.length) return;
     messages.push({
       item,
       role,
       text,
+      createdAt,
       ...(turnId ? { turnId } : {}),
       ...(files.length ? { attachmentIds: [...new Set(files)] } : {}),
     });
   };
   for (const item of items) {
     const body = item.body;
-    if (isUserItem(item)) {
+    const hidden = isHidden(item);
+    if (isUserItem(item) || (hidden && isAgentReply(item))) {
       posted = false;
       posts.clear();
-      if (isHidden(item) || isOverheard(item)) continue;
+      if (hidden || isOverheard(item)) continue;
       const text = typeof body.display === "string" && body.display.trim() ? body.display : (item.text ?? "");
       emit(item, "user", text, attachmentIds(body.attachments));
     } else if (item.kind === "ToolCall" && body.action === "post") {
-      if (item.callId) posts.set(item.callId, typeof body.text === "string" ? body.text : "");
+      if (item.callId) posts.set(item.callId, item);
     } else if (item.kind === "ToolResult") {
       const callId = item.callId ?? "";
-      const text = posts.get(callId);
+      const post = posts.get(callId);
+      if (!post || post.turnId !== item.turnId || post.seq >= item.seq) continue;
       posts.delete(callId);
       if (item.isError === true || body.ok === false) continue;
-      if (text !== undefined) {
-        emit(item, "assistant", text, attachmentIds(body.files), item.turnId);
-        posted = true;
-      }
+      posted = true;
+      if (!post.turnId || hidden || isHidden(post)) continue;
+      const text = typeof post.body.text === "string" ? post.body.text : "";
+      emit(item, "assistant", text, attachmentIds(body.files), item.turnId, post.createdAt);
     } else if (isAgentReply(item)) {
       emit(item, "assistant", posted ? "" : (item.text ?? ""), deliveredAttachments.get(item.seq) ?? [], item.turnId);
       posted = false;
       posts.clear();
-    } else if (item.kind === "AgentMessage" && item.variant === "files_delivered") {
+    } else if (!hidden && item.kind === "AgentMessage" && item.variant === "files_delivered") {
       const ids = attachmentIds(body.files);
       const last = messages.at(-1);
       if (ids.length && last?.role === "assistant")

@@ -11,6 +11,7 @@ export function externalTools(
   authorizeSandbox?: (id: string) => Promise<unknown>,
   denial: string = PRIVATE_CONTINUATION_DENIAL,
   connectors = false,
+  allowGuestActions = false,
 ): ToolContext {
   const denied = (): never => {
     throw new Error(denial);
@@ -19,6 +20,34 @@ export function externalTools(
     "attach",
     "history",
     "historyOpen",
+    ...(allowGuestActions
+      ? [
+          "read",
+          "write",
+          "backgroundStart",
+          "backgroundPoll",
+          "backgroundStop",
+          "backgroundList",
+          "backgroundWrite",
+          "listSkills",
+          "skill",
+          "publish",
+          "guestActions",
+          "manageApp",
+          "shareArtifact",
+          "setAppPublic",
+          "cronCreate",
+          "cronList",
+          "cronGet",
+          "cronRuns",
+          "cronPatch",
+          "cronNote",
+          "cronDelete",
+          "cronSetEnabled",
+          "cronRun",
+          "cronRetarget",
+        ]
+      : []),
     ...(connectors ? ["mcpTools", "callMcpTool", "mcpToolNeedsApproval"] : []),
   ]);
   return new Proxy(tools, {

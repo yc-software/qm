@@ -1,4 +1,5 @@
 import type { Tenant } from "../tenants/context.ts";
+import { asError, errMessage } from "../util/errors.ts";
 const DECISION_MODES = ["off", "observe", "enforce"] as const;
 type DecisionMode = (typeof DECISION_MODES)[number];
 const DECISION_HOOK_POINTS = {
@@ -259,18 +260,9 @@ function pick(rule: DecisionRule, probabilities: Record<string, number>): string
   return best;
 }
 
-export function errorChain(error: unknown): string {
-  const parts: string[] = [];
-  for (let e = error, depth = 0; e !== undefined && depth < 5; depth++) {
-    parts.push(e instanceof Error ? `${e.name}: ${e.message}` : String(e));
-    e = e instanceof Error ? e.cause : undefined;
-  }
-  return parts.join(" <- ").slice(0, 2_000);
-}
-
 export function settle(rule: DecisionRule, answer: Record<string, number> | Error | undefined): DecisionResult {
   let error: string | undefined;
-  if (answer instanceof Error) error = errorChain(answer);
+  if (answer instanceof Error) error = errMessage(answer);
   else if (!answer) error = "classifier returned no answer";
   const probabilities = answer && !(answer instanceof Error) ? answer : {};
   const option = error ? rule.onError : pick(rule, probabilities);
@@ -317,20 +309,6 @@ async function runGroup(
   }
   return rules.map((r) => settle(r, answers[r.id]));
 }
-
-export const asError = (error: unknown): Error =>
-  error instanceof Error
-    ? error
-    : new Error(
-        `non-Error failure: ${(() => {
-          try {
-            return JSON.stringify(error)?.slice(0, 500) ?? String(error);
-          } catch {
-            return String(error);
-          }
-        })()}`,
-        { cause: error },
-      );
 
 export const hasWildcardPersona = (rule: DecisionRule): boolean =>
   Object.values(rule.options).some((o) => o.persona === WILDCARD_PERSONA);

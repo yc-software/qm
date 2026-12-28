@@ -17,7 +17,7 @@ import { externalOrgId } from "../../tenants/external-org.ts";
 import { entitledOrgWide, entitledScopes } from "../../resolution/context-filter.ts";
 import { refuseImpersonated, sendJson } from "../http.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
-import { createExactSecretValueMasker } from "../../security/secret-masking.ts";
+import { createExactSecretValueMasker, MaskedExecutionError } from "../../security/secret-masking.ts";
 import { errMessage, httpFailure, reportFailure, reportFailureAs, swallow } from "../../util/errors.ts";
 import { activePrincipal, audit, requirePersonAuthority } from "./shared.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
@@ -111,28 +111,38 @@ async function resolveAccess(
   }
   const refusal = await capabilityRefusal(ctx, principal);
   if (refusal) return refusal;
+  const result = await connectionKey(ctx, principal);
+  if (typeof result === "string") return { key: result, principal };
+  if (!result && optional) return { key: null, principal };
+  if (!result || result.error === "composio_unavailable") return unavailable(result?.status ?? 403);
+  return reply(result.status, { error: result.error, message: result.message });
+}
+
+export type ConnectionContext = Pick<ApiCtx, "tenant" | "capability"> & {
+  deps: Pick<ApiCtx["deps"], "keychain" | "identity" | "acl" | "serviceCreds" | "composioFetch" | "auditLog">;
+};
+
+export async function connectionKey(ctx: ConnectionContext, principal: string) {
   const personal = scopeId("personal", principal);
   const own = (await ctx.deps.keychain?.listByOwner(principal)) ?? [];
   const candidates = own.filter(
     (c) => c.kind === "env" && isBackendCredential(c) && (!c.expiresAt || c.expiresAt > Date.now()),
   );
-  if (candidates.length > 1) {
-    return reply(409, {
+  if (candidates.length > 1)
+    return {
+      status: 409,
       error: "ambiguous_credential",
       message: "Choose a single Composio credential in your keychain.",
-    });
-  }
+    };
   if (candidates.length === 1) {
     const key = await ctx.deps.keychain!.composioKey(principal, candidates[0]!.id);
-    if (key) return { key, principal };
-    return reply(503, { error: "credential_unavailable" });
+    return key || { status: 503, error: "credential_unavailable" };
   }
   const org = scopeId("org", orgId());
   const identity = ctx.deps.identity.classify(principal);
   const audience = ctx.capability && ctx.capability.scopeId !== personal ? ctx.capability.keychainMembers : [identity];
-  if (!audience?.length || audience.some((member) => member.type !== "internal")) {
-    return reply(403, { error: "unknown_audience" });
-  }
+  if (!audience?.length || audience.some((member) => member.type !== "internal"))
+    return { status: 403, error: "unknown_audience" };
   const grants = await ctx.deps.acl.grantsOfKind(
     tenantOf(ctx),
     "service-cred",
@@ -147,21 +157,19 @@ async function resolveAccess(
     (c) => isUsableComposioKey(c) && (allowed.has(c.slug) || (orgWide && c.source === "deployment")),
   );
 
-  if (!records.length && optional) return { key: null, principal };
-  if (records.length !== 1) {
-    return unavailable(records.length ? 409 : 403);
-  }
+  if (!records.length) return null;
+  if (records.length !== 1) return { status: 409, error: "composio_unavailable" };
   const record = await ctx.deps.serviceCreds.getServiceCredentialSecret(org, records[0]!.slug);
   if (!record?.enabled || record.delivery !== "env" || record.envKey !== COMPOSIO_ENV_KEY || !record.secret) {
-    return reply(403, { error: "composio_unavailable" });
+    return { status: 403, error: "composio_unavailable" };
   }
-  return { key: record.secret, principal };
+  return record.secret;
 }
 
 export class ComposioHttpError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
+  constructor(status: number, message: string, options?: ErrorOptions) {
+    super(message, options);
     this.status = status;
   }
 }
@@ -180,15 +188,23 @@ export function accountLabel(item: ComposioAccountRecord): { displayName?: strin
   return typeof name === "string" && name ? { displayName: name } : {};
 }
 
+export type OwnedAccount = { id: string; user_id: string };
+
+export function hasAccountOwner<T extends ComposioAccountRecord>(
+  item: T,
+  userIds: readonly string[],
+): item is T & OwnedAccount {
+  return typeof item.id === "string" && typeof item.user_id === "string" && userIds.includes(item.user_id);
+}
+
 export function usableAccount<T extends ComposioAccountRecord>(
   item: T | null | undefined,
   userIds: readonly string[],
-): item is T & { id: string; toolkit: { slug: string } } {
+): item is T & OwnedAccount & { toolkit: { slug: string } } {
   return (
     !!item &&
-    typeof item.id === "string" &&
+    hasAccountOwner(item, userIds) &&
     ACCOUNT_ID.test(item.id) &&
-    userIds.includes(String(item.user_id)) &&
     item.status === "ACTIVE" &&
     item.is_disabled !== true &&
     typeof item.toolkit?.slug === "string" &&
@@ -217,7 +233,7 @@ function executionFailure(error: unknown, mask: (text: string) => string, code: 
 export const EXECUTE_TIMEOUT_MS = 90_000;
 
 export async function request(
-  ctx: ApiCtx,
+  ctx: ConnectionContext,
   key: string,
   path: string,
   body?: unknown,
@@ -240,8 +256,11 @@ export async function externalApps(ctx: ApiCtx): Promise<ConnectorApp[]> {
   return connectorApps(await ctx.deps.mcpServers.list());
 }
 
-function maskedError(key: string, error: unknown): Error {
-  return new Error(createExactSecretValueMasker([key])(redactSecrets(errMessage(error))));
+export function maskedError(key: string, error: unknown): Error {
+  const mask = createExactSecretValueMasker([key]);
+  const scrub = (text: string) => mask(redactSecrets(text));
+  const cause = new MaskedExecutionError(error, scrub, scrub(errMessage(error)));
+  return error instanceof ComposioHttpError ? new ComposioHttpError(error.status, cause.message, { cause }) : cause;
 }
 
 export function nullIfNotFound(key: string, lookup: string): (error: unknown) => null {
@@ -306,7 +325,6 @@ async function catalog(ctx: ApiCtx): Promise<void> {
   const apps = await externalApps(ctx);
   if (!access.key && !apps.length) return composioUnavailable(ctx, 403);
   const cursor = ctx.url.searchParams.get("cursor") ?? "";
-  if (cursor.length > 2048) return sendJson(ctx.res, 400, { error: "bad_cursor" });
   const only = ctx.url.searchParams.get("toolkit");
   if (only !== null && !isToolkitId(only)) return sendJson(ctx.res, 400, { error: "bad_toolkit" });
   const query = new URLSearchParams({ sort_by: "usage", limit: "1000" });
@@ -336,16 +354,11 @@ async function catalog(ctx: ApiCtx): Promise<void> {
   }
 }
 
-async function ownedAccount(
-  ctx: ApiCtx,
-  access: { key: string; principal: string },
-  accountId: string,
-): Promise<{ account: Record<string, unknown>; toolkit: string } | null> {
+async function ownedAccount(ctx: ConnectionContext, access: { key: string; principal: string }, accountId: string) {
   const account = await request(ctx, access.key, `/connected_accounts/${encodeURIComponent(accountId)}`);
   const toolkit = (account.toolkit as { slug?: string } | undefined)?.slug;
   return account.id === accountId &&
-    typeof account.user_id === "string" &&
-    composioUserIds(access.principal).includes(account.user_id) &&
+    hasAccountOwner(account, composioUserIds(access.principal)) &&
     toolkit &&
     toolkit !== "composio"
     ? { account, toolkit }
@@ -353,10 +366,10 @@ async function ownedAccount(
 }
 
 export async function activeOwnedAccount(
-  ctx: ApiCtx,
+  ctx: ConnectionContext,
   access: { key: string; principal: string },
   accountId: string,
-): Promise<{ account: Record<string, unknown>; toolkit: string } | null> {
+) {
   const owned = await ownedAccount(ctx, access, accountId).catch(nullIfNotFound(access.key, `account ${accountId}`));
   return owned && owned.account.status === "ACTIVE" && owned.account.is_disabled !== true ? owned : null;
 }
@@ -442,7 +455,6 @@ async function connections(ctx: ApiCtx): Promise<void> {
   const servers = await ctx.deps.mcpServers.list();
   if (!access.key && !connectorApps(servers).length) return composioUnavailable(ctx, 403);
   const cursor = ctx.url.searchParams.get("cursor") ?? "";
-  if (cursor.length > 2048) return sendJson(ctx.res, 400, { error: "bad_cursor" });
   try {
     const [{ accounts, nextCursor }, external] = await Promise.all([
       activeAccounts(ctx, access, cursor),
@@ -548,8 +560,7 @@ export async function composioTools(
 ): Promise<ComposioReply> {
   const access = await resolveAccess(ctx, false);
   if (Array.isArray(access)) return access;
-  if (!isToolkitId(toolkit) || query.length > 1000 || cursor.length > 2048)
-    return reply(400, { error: "invalid_query" });
+  if (!isToolkitId(toolkit)) return reply(400, { error: "invalid_query" });
   const params = new URLSearchParams({ toolkit_slug: toolkit, query, limit: "25", toolkit_versions: "latest" });
   if (cursor) params.set("cursor", cursor);
   try {
@@ -813,7 +824,7 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
     const toolkit = account.toolkit as { slug?: string } | undefined;
     if (
       account.id !== proof.accountId ||
-      !composioUserIds(access.principal).includes(String(account.user_id)) ||
+      !hasAccountOwner(account, composioUserIds(access.principal)) ||
       toolkit?.slug !== "slack" ||
       account.is_disabled === true
     )
@@ -827,7 +838,8 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
         message: "Slack authorization has not completed. Try again after approving access.",
       });
     const result = await request(ctx, access.key, "/tools/execute/proxy", {
-      connected_account_id: proof.accountId,
+      connected_account_id: account.id,
+      user_id: account.user_id,
       endpoint: "https://slack.com/api/auth.test",
       method: "GET",
     });

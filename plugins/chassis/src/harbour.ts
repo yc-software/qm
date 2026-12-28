@@ -1,4 +1,4 @@
-import { escapeHtml } from "./http.ts";
+import { escapeHtml } from "./html-escape.ts";
 
 export const HARBOUR_SCENE_PATH = "/auth/assets/becalmed-off-halfway-rock.webp";
 

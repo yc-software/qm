@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { destinationVisible, runTrigger, type TriggerDeps } from "../src/triggers/run-trigger.ts";
 import { composeCronEditNotice, notifyOwnerOfCronEdit, type CronEditNoticeSink } from "../src/triggers/edit-notice.ts";
 import type { Cron } from "../src/triggers/types.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { scopeId, type Destination, type TurnRequest, type TurnResult } from "../src/types.ts";
@@ -23,7 +23,7 @@ function captureDeps(): { deps: TriggerDeps; seen: TurnRequest[] } {
   };
   return {
     deps: {
-      deliveries: createDeliveryStore(),
+      deliveries: createMemoryDeliveryStore(),
       idempotency: createIdempotencyStore(testMap()),
       identity: createIdentityService(testMap(), { externalMembers: testMap() }),
       run,

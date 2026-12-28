@@ -87,10 +87,8 @@ async function main(): Promise<void> {
   });
   if (!agent.oneShot) throw new Error("model agent has no oneShot configured");
 
-  const pool = new pg.Pool({ ...pgConnectionOptions(databaseUrl), max: Math.min(concurrency, 10) });
+  const pool = new pg.Pool({ ...pgConnectionOptions(databaseUrl), max: concurrency });
   try {
-    const params: unknown[] = [values.scope ?? null];
-    const limitClause = limit !== undefined ? ` LIMIT ${limit}` : "";
     const { rows } = await pool.query<FactRow>(
       `SELECT f.tenant_id, f.id, f.scope_id, s.scope_id AS session_scope_id,
               f.text, f.sensitivity, f.sources, f.source_unknown
@@ -98,8 +96,9 @@ async function main(): Promise<void> {
          LEFT JOIN sessions s ON s.tenant_id = f.tenant_id AND s.id = f.session_id
         WHERE f.deleted_at IS NULL
           AND (($1::text IS NULL AND f.scope_id LIKE 'personal:%') OR f.scope_id = $1)
-        ORDER BY f.scope_id, f.id${limitClause}`,
-      params,
+        ORDER BY f.scope_id, f.id
+        LIMIT $2`,
+      [values.scope ?? null, limit ?? null],
     );
 
     const byScope = new Map<string, FactRow[]>();

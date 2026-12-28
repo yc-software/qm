@@ -2,7 +2,6 @@ import { marked } from "marked";
 import type { ReplyVerdict } from "../agent/agent.ts";
 import type { AuditLog } from "../audit/audit-log.ts";
 import {
-  asError,
   classifierKey,
   expandPersonaRule,
   hasWildcardPersona,
@@ -16,7 +15,7 @@ import {
 import type { DecisionStore } from "./store.ts";
 import type { PersonaSummary } from "../personas/persona-store.ts";
 import type { ScopeId } from "../types.ts";
-import { swallowAs } from "../util/errors.ts";
+import { asError, swallowAs } from "../util/errors.ts";
 import type { Tenant } from "../tenants/context.ts";
 
 const HOOK_TIMEOUT_MS = 5_000;

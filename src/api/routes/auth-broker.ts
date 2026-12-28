@@ -60,7 +60,7 @@ function multitenant(): boolean {
   return !bootTenant();
 }
 
-async function rosterAdmits(ctx: ApiCtx, email: string, listed: boolean): Promise<boolean> {
+async function signInAdmits(ctx: ApiCtx, email: string, listed: boolean): Promise<boolean> {
   const { deps } = ctx;
   const tenant = ctx.tenant?.id;
   if (tenant && multitenant()) {
@@ -83,7 +83,7 @@ async function admission(ctx: ApiCtx, email: string, listed = false): Promise<Ad
   await deps.identity.refresh();
   if (deps.identity.deactivationSource(email) === "manual") return { allowed: false };
   const member = deps.identity.externalMember(email);
-  const configured = await rosterAdmits(ctx, email, listed);
+  const configured = await signInAdmits(ctx, email, listed);
   const allowed =
     deps.identity.classify(email).type === "internal" && (member ? externalMemberActive(member) : configured);
   if (allowed) return { allowed: true, expiresAt: member?.expiresAt };
@@ -164,7 +164,7 @@ async function orgTenant(ctx: ApiCtx): Promise<void> {
 
 async function appHostTenant(ctx: ApiCtx, host: string): Promise<string | undefined> {
   const label = labelOfAppHost(host, ctx.deps.deployAppsDomain);
-  return label && !label.includes(".") ? ctx.deps.directory.tenantForAppHost?.(label) : undefined;
+  return label && !label.includes(".") ? ctx.deps.sessions.tenantLookup.tenantFor("app_host", label) : undefined;
 }
 
 async function hostTenant(ctx: ApiCtx): Promise<void> {
@@ -192,8 +192,7 @@ async function brokerSession(ctx: ApiCtx): Promise<void> {
       return sendJson(res, 400, { error: "invalid_token" });
     return sendJson(res, 200, { session: await deps.brokerSessions.use(b.token) });
   }
-  if (typeof b.email !== "string" || b.email.length > 254 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(b.email))
-    return sendJson(res, 400, { error: "invalid_email" });
+  if (typeof b.email !== "string" || !validEmail(b.email)) return sendJson(res, 400, { error: "invalid_email" });
   const email = b.email.trim().toLowerCase();
   if (ctx.pathname.endsWith("/revoke")) {
     if (ctx.actor?.p.toLowerCase() !== email && !(await authorizeAdmin(ctx, orgScope()))) return;

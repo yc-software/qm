@@ -1,3 +1,12 @@
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  storeChannels,
+  storeGroups,
+  storeMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
@@ -14,10 +23,10 @@ import { testTenant } from "./support/test-tenant.ts";
 import { verifyCapabilityToken } from "../src/auth/capability-token.ts";
 import type { Config } from "../src/config.ts";
 import type { TurnRequest } from "../src/types.ts";
-import { sleep } from "../src/util/async.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 import { parseScopeId, personalScope, scopeLabel, type ScopeId } from "../src/types.ts";
 import type { TurnExtra } from "./support/turn-extra.ts";
+import { tapProvision } from "./support/tap-provision.ts";
 
 async function fixture(t: TestContext, config: Partial<Config> = {}) {
   const cfg = testConfig({ memoryCapture: "off", ...config });
@@ -31,9 +40,10 @@ async function fixture(t: TestContext, config: Partial<Config> = {}) {
   });
   let members = ["U1", "U2", "U3"];
   const roster = async () => {
-    await built.directory.replaceChannels(
-      [{ channelId: "C1", name: "engineering", isPrivate: true }],
-      members.map((principalId) => ({ channelId: "C1", principalId })),
+    await storeChannels(
+      built.directory,
+      [privateRoom("C1", "engineering")],
+      members.map((principalId) => channelPair("C1", principalId)),
     );
   };
   await roster();
@@ -187,8 +197,9 @@ test("sharing e2e: personal files follow the speaker into Open rooms but persona
     await b.config.setSoul(personalScope("U1"), `OWN_SOUL_U1\nEDIT_${origin.kind}`);
     assert.doesNotMatch(await b.turn("!sysprompt", false, "U1", bot), /EDIT_/);
   }
-  await b.directory.replace(
-    ["U1", "U2", "U3"].map((principalId) => ({ principalId, displayName: principalId, type: "internal" })),
+  await storeMembers(
+    b.directory,
+    ["U1", "U2", "U3"].map((principalId) => testMember(principalId, principalId)),
   );
   await b.memory.capture("channel:C1", ["ROOM_FROM_U1"], Date.now(), undefined, {
     mode: "automatic",
@@ -236,12 +247,10 @@ test("sharing e2e: a delegated turn shares its parent's access under current sha
   for (const person of parent.request.conversation.audience) await b.sessions.addParticipant(child.id, person.id);
   let token: string | undefined;
   let probe: ((token?: string) => Promise<unknown>) | undefined;
-  const provision = b.sandbox.provision.bind(b.sandbox);
-  b.sandbox.provision = async (owner, opts) => {
+  tapProvision(b.sandbox, async (opts) => {
     token = opts?.env?.AGENT_API_TOKEN;
     await probe?.(token);
-    return provision(owner, opts);
-  };
+  });
   const { run: running } = await b.runs.enqueue({ sessionId: parent.sessionId, request: parent.request });
   assert.ok(await b.runs.claimById(running.id, "parent", 60_000));
   b.runtime.start();
@@ -262,17 +271,9 @@ test("sharing e2e: a delegated turn shares its parent's access under current sha
         text,
       },
     });
-    const deadline = Date.now() + 10_000;
-    for (;;) {
-      const current = await b.runs.get(run.id);
-      assert.ok(current);
-      if (current.status === "done" || current.status === "failed") {
-        assert.equal(current.result?.status, expectedStatus, JSON.stringify(current));
-        return current.result.reply ?? current.result.reason ?? "";
-      }
-      assert.ok(Date.now() < deadline, "delegated turn did not finish");
-      await sleep(25);
-    }
+    const current = await b.runs.waitFor(run.id, 10_000);
+    assert.equal(current.result?.status, expectedStatus, JSON.stringify(current));
+    return current.result.reply ?? current.result.reason ?? "";
   };
   const read = `!read ${b.filePath(personalScope("U1"), "notes.txt")}`;
   assert.equal(await childTurn(read), "DELEGATED_PERSONAL_FILE");
@@ -544,11 +545,7 @@ test("sharing e2e: a newly blocked skill asset removes previously materialized c
 test("sharing e2e: the execution capability excludes carried memories in both directions", async (t) => {
   const b = await fixture(t, { apiBaseUrl: "https://core.example.com", signingSecret: "test-ingress-secret" });
   let token: string | undefined;
-  const provision = b.sandbox.provision.bind(b.sandbox);
-  b.sandbox.provision = async (owner, opts) => {
-    token = opts?.env?.AGENT_API_TOKEN;
-    return provision(owner, opts);
-  };
+  tapProvision(b.sandbox, (opts) => (token = opts?.env?.AGENT_API_TOKEN));
   assert.equal(await b.turn("!run echo ROOM", true), "ROOM");
   assert.ok(token);
   const roomClaims = await verifyCapabilityToken(token, TEST_CAPABILITY_SECRET);
@@ -629,10 +626,7 @@ test("Open speaker keychain uses a disposable computer, follows the speaker, and
   assert.match(ambientPrompt, /### U2\n(?:(?!###)[\s\S])*`npm:/);
   assert.doesNotMatch(ambientPrompt, /### U1\n|Removed/);
   assert.match(await b.turn(`!run ${probe}`, true, "U2"), /^unset\|unset\|absent\|/);
-  await b.directory.replaceGroups([
-    { groupId: "G1", principalId: "U1" },
-    { groupId: "G1", principalId: "U2" },
-  ]);
+  await storeGroups(b.directory, [groupPair("G1", "U1"), groupPair("G1", "U2")]);
   for (const origin of [{ kind: "human" }, { kind: "ambient", live: true }] as const) {
     assert.equal(
       await b.turn(selected(), true, "U1", {
@@ -662,17 +656,18 @@ test("Open speaker keychain uses a disposable computer, follows the speaker, and
     "clean",
   );
   let deniedTurn = 0;
+  const pairRoom = (threadRef: string, channelRef = "C1") => ({
+    kind: "channel" as const,
+    channelRef,
+    threadRef,
+    audience: [{ externalId: "U1" }, { externalId: "U2" }],
+    publishMembers: [{ externalId: "U1" }, { externalId: "U2" }],
+  });
   const denied = (origin: TurnRequest["origin"] = { kind: "human" }, botActor = false) =>
     b.failure(onScratch("true"), true, "U1", {
       origin,
       botActor,
-      conversation: {
-        kind: "channel",
-        channelRef: "C1",
-        threadRef: `C1:keychain-denied-${++deniedTurn}`,
-        audience: [{ externalId: "U1" }, { externalId: "U2" }],
-        publishMembers: [{ externalId: "U1" }, { externalId: "U2" }],
-      },
+      conversation: pairRoom(`C1:keychain-denied-${++deniedTurn}`),
     });
   await b.config.setSharingPosture(personalScope("U1"), "isolated");
   assert.match(await denied(), /credential handle is not available on this turn/);
@@ -689,13 +684,7 @@ test("Open speaker keychain uses a disposable computer, follows the speaker, and
   assert.equal(
     await b.turn(onScratch("true"), true, "U1", {
       origin: { kind: "automation" },
-      conversation: {
-        kind: "channel",
-        channelRef: "C1",
-        threadRef: "C1:keychain-fire",
-        audience: [{ externalId: "U1" }, { externalId: "U2" }],
-        publishMembers: [{ externalId: "U1" }, { externalId: "U2" }],
-      },
+      conversation: pairRoom("C1:keychain-fire"),
     }),
     "(exit 0)",
   );
@@ -707,13 +696,7 @@ test("Open speaker keychain uses a disposable computer, follows the speaker, and
   const firstTurn = (channelRef: string, origin: TurnRequest["origin"] = { kind: "human" }) =>
     b.turn(selected(), true, "U1", {
       origin,
-      conversation: {
-        kind: "channel",
-        channelRef,
-        threadRef: `${channelRef}:first-turn-${++deniedTurn}`,
-        audience: [{ externalId: "U1" }, { externalId: "U2" }],
-        publishMembers: [{ externalId: "U1" }, { externalId: "U2" }],
-      },
+      conversation: pairRoom(`${channelRef}:first-turn-${++deniedTurn}`, channelRef),
     });
   assert.equal(await firstTurn("C-unsynced"), "True|True|file_U1|True|isolated");
   assert.equal(await firstTurn("C-unsynced", { kind: "ambient", live: true }), "True|True|file_U1|True|isolated");
@@ -781,13 +764,10 @@ test("shared conversations run named credentials on the turn's scratch computer 
   }
   const scratchBoxes = new Set<string>();
   const provisions: string[] = [];
-  const provision = b.sandbox.provision.bind(b.sandbox);
-  b.sandbox.provision = async (owner, opts) => {
-    const handle = await provision(owner, opts);
+  tapProvision(b.sandbox, (opts, handle) => {
     provisions.push(opts?.scratch?.key ?? "scoped");
     if (opts?.scratch) scratchBoxes.add(handle.id);
-    return handle;
-  };
+  });
   const secrets = ["npm_granted_U2", "file_granted_U2", "secret_org-env"];
   const exposed: string[] = [];
   const carried: string[] = [];

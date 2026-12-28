@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
-import vm from "node:vm";
-
-const source = await readFile(new URL("../runtime.js", import.meta.url), "utf8");
+import { runtimeScript } from "./runtime-script.mjs";
 
 test("coordinate actions require a screenshot of the current process, window and geometry", async () => {
   const calls = [];
   let screenshotFrame = false;
+  let failEncode = false;
   const observation = {
     app: "Fixture",
     pid: 100,
@@ -42,7 +40,7 @@ test("coordinate actions require a screenshot of the current process, window and
       },
     },
   };
-  vm.runInNewContext(source, {
+  runtimeScript.runInNewContext({
     window,
     console: {},
     Blob,
@@ -58,6 +56,7 @@ test("coordinate actions require a screenshot of the current process, window and
         return { drawImage() {} };
       }
       async convertToBlob() {
+        if (failEncode) throw new Error("encode failed");
         return new Blob(["fixture"]);
       }
     },
@@ -120,6 +119,11 @@ test("coordinate actions require a screenshot of the current process, window and
     await app.getScreenshot({ emit: false });
     await app.click([20, 10]);
   }
+  failEncode = true;
+  await assert.rejects(alias.getScreenshot({ emit: false }), /encode failed/);
+  assert.throws(() => app.click([20, 10]), /screenshot/i);
+  assert.throws(() => alias.click([20, 10]), /screenshot/i);
+  failEncode = false;
   const nativeWindowId = observation.window_id;
   for (const invalidId of [undefined, null, 0, -1, 0.5, 0x100000000, "200"]) {
     observation.window_id = invalidId;
@@ -157,7 +161,7 @@ test("screenshot conversion releases decoded pixels after drawing and on drawing
         },
       },
     };
-    vm.runInNewContext(source, {
+    runtimeScript.runInNewContext({
       window,
       console: {},
       Blob,

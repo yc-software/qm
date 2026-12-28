@@ -1,3 +1,4 @@
+import { testTenant } from "./support/test-tenant.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -44,7 +45,7 @@ describe("POST /v1/emoji", async () => {
     });
     await sessions.put(ACTOR, JSON.stringify({ cookies: [] }));
     const directory = createPostgresDirectoryStore(testDatabaseUrl());
-    await directory.setWorkspace({ workspaceUrl: "https://acme.slack.com/", appIconUrl: null });
+    await directory.setWorkspace(testTenant, { workspaceUrl: "https://acme.slack.com/", appIconUrl: null });
     server = createServer(built.app, {
       ...testCore(built),
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),

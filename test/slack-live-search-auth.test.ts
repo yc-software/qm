@@ -1,3 +1,4 @@
+import { testTenant } from "./support/test-tenant.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -18,9 +19,10 @@ async function searchWith(error: string, viewerToken?: string): Promise<unknown>
       directory: {
         ownTeamId: "T1",
         getChannelInfo: async () => ({ is_channel: true, is_private: false, context_team_id: "T1" }),
-        allInternalRosters: async () => new Map([["CINT", ["U1"]]]),
+        isAllInternalRoom: async (_c: unknown, id: string) => id === "CINT",
       } as never,
       serializer: {} as never,
+      readHistory: async () => ({ raw: [], hasMore: false }),
       externalParticipantsEnabled: async () => true,
       botToken: "xoxb-test",
       userToken: "xoxp-install",
@@ -172,14 +174,14 @@ test("live search enforces room visibility floor across public, private, group D
           if (id === failMembers || !members[id]) throw new Error("not_in_channel");
           return internalSet.has(id) ? members[id]! : null;
         },
-        allInternalRosters: async (_c: unknown, refs: Array<{ id: string }>) =>
-          new Map(refs.filter((r) => internalSet.has(r.id)).map((r) => [r.id, members[r.id] ?? ["U1"]])),
+        isAllInternalRoom: async (_c: unknown, id: string) => internalSet.has(id),
         classifyUserCached: async (_c: unknown, id: string) => ({
           ok: id !== "UERR",
           actor: { externalId: id, isExternalGuest: id === "UG" },
         }),
       } as never,
       serializer: { shapeRecentMessages: async (_c: unknown, raw: any[]) => raw } as never,
+      readHistory: async () => ({ raw: [{ ts: "9.0", user: "U1", text: "hist" }], hasMore: false }),
       externalParticipantsEnabled: async () => external,
       botToken: "xoxb-test",
       userToken: "xoxp-install",
@@ -188,10 +190,7 @@ test("live search enforces room visibility floor across public, private, group D
         retryConfig: { retries: 0 },
       },
     });
-    await f.fulfillSurfaceContext(
-      { conversations: { history: async () => ({ messages: [{ ts: "9.0", user: "U1", text: "hist" }] }) } },
-      { id: "r1", source: "slack", createdAt: Date.now(), status: "pending", query },
-    );
+    await f.fulfillSurfaceContext({}, { id: "r1", source: "slack", createdAt: Date.now(), status: "pending", query });
     return fulfilled[0];
   };
   try {
@@ -370,6 +369,7 @@ test("live search enforces room visibility floor across public, private, group D
 test("directory internalChannelMembers reuses one conversations.members fetch for guest and audience checks", async () => {
   let memberPages = 0;
   const dir = createDirectory({
+    tenant: testTenant,
     core: {} as never,
     ids: {
       ownTeamId: "T1",
@@ -402,6 +402,6 @@ test("directory internalChannelMembers reuses one conversations.members fetch fo
   };
   const info = { is_channel: true, is_private: true, context_team_id: "T1" };
   assert.deepEqual(await dir.internalChannelMembers(client, "CPRIV", { info }), ["U1", "U2"]);
-  assert.equal(await dir.isAllInternalRoom!(client, "CPRIV", { info }), true);
+  assert.equal(await dir.isAllInternalRoom(client, "CPRIV", { info }), true);
   assert.equal(memberPages, 1);
 });

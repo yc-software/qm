@@ -7,6 +7,7 @@ import { principalDestination } from "../reach/reach.ts";
 import { approvalDeliveryKey } from "./approval-cards.ts";
 import { surfaceFiredSession } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
+import { screenApprovalText } from "../core/approval-requester.ts";
 
 export type ApprovalCardRoute = (
   request: TurnRequest,
@@ -58,7 +59,7 @@ export function createApprovalStore(
     if (!destination || (record.cardBatch && record.cardBatch.leader !== id)) return;
     await deliveries.enqueue({
       destination: { ...destination, commandApprovalId: id },
-      text: `Approval needed: ${record.summary ?? record.command}`,
+      text: `Approval needed: ${screenApprovalText(record.summary ?? record.command)}`,
       idempotencyKey: approvalDeliveryKey(id, record),
     });
   }

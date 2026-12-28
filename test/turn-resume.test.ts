@@ -71,10 +71,14 @@ test("an attempt that died before recording ANY work reports workEntries 0", () 
   assert.deepEqual(found, { userSeq: 1, workEntries: 0 });
 });
 
-test("prior resume notes alone are NOT work — repeated no-work deaths still report 0", () => {
-  const entries = [user("build and deploy the release", 1), resumeEntry(2)];
-  const found = findTrailingPartialTurn(entries, RUN_1);
-  assert.deepEqual(found, { userSeq: 1, workEntries: 0 });
+test("prior resume notes alone are NOT work — repeated no-work deaths anchor on the human's entry", () => {
+  for (const note of [
+    resumeEntry(2),
+    item({ kind: "UserMessage", text: LEGACY_NOTE, body: { resumeNote: true } }, 2),
+  ]) {
+    const found = findTrailingPartialTurn([user("build and deploy the release", 1), note], RUN_1);
+    assert.deepEqual(found, { userSeq: 1, workEntries: 0 });
+  }
 });
 
 test("platform rails and render-only rows are NOT work — only tool rows replay to the resumed model", () => {
@@ -86,15 +90,6 @@ test("platform rails and render-only rows are NOT work — only tool rows replay
   ];
   const found = findTrailingPartialTurn(entries, RUN_1);
   assert.deepEqual(found, { userSeq: 1, workEntries: 0 });
-});
-
-test("a prior no-work retry's restart note is skipped — later retries anchor on the human's entry", () => {
-  const entries = [
-    user("build and deploy the release", 1),
-    item({ kind: "UserMessage", text: LEGACY_NOTE, body: { resumeNote: true } }, 2),
-  ];
-  const found = findTrailingPartialTurn(entries, RUN_1);
-  assert.deepEqual(found, { userSeq: 1, workEntries: 0 }, "provenance stays on the original, not attempt 2's prompt");
 });
 
 test("overheard catch-up rows trailing the dead attempt are skipped, reaching the real user entry", () => {

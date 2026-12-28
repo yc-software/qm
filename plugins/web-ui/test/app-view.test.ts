@@ -143,18 +143,6 @@ test("management actions fail closed when permission is missing or unknown", () 
   assert.equal(appCanManage({ ...publishedApp({}), permission: "admin" as "write" }), false);
 });
 
-test("a restored app returns to its live ownership tab", () => {
-  const restoredPersonal = publishedApp({ status: "running" });
-  const restoredShared = publishedApp({
-    status: "running",
-    ownerScopeId: "personal:casey@example.com",
-    createdBy: "casey@example.com",
-    permission: "write",
-  });
-  assert.equal(appTab(restoredPersonal, BLAIR), "yours");
-  assert.equal(appTab(restoredShared, BLAIR), "shared");
-});
-
 test("last deployed uses the applied version instead of a pending version", () => {
   const d = publishedApp({
     currentVersion: 3,

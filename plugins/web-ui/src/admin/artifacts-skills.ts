@@ -24,6 +24,9 @@ const repo = (url: string) =>
     .slice(-2)
     .join("/") || url;
 const enc = encodeURIComponent;
+const author = (s: Row, from = "", by = "") =>
+  (s.pack && repo(s.pack.url) && from + repo(s.pack.url)) ||
+  (s.createdBy?.startsWith("system:") ? "built-in" : by + (s.createdBy || "None"));
 const skillHeaders = (all: boolean) => ["Skill", ...(all ? ["Scope"] : []), "Status", "Created by", "Last used", ""];
 
 export async function mount(page: AdminPage) {
@@ -52,7 +55,7 @@ export async function mount(page: AdminPage) {
     const response = await page.api("DELETE", `/api/skills/${enc(s.id)}?scope=${enc(s.ownerScopeId || page.scope)}`);
     pending.delete(s.id);
     if (response.ok) return reload();
-    alert(response.status ? response.data?.message || "1 scope(s) could not be removed." : "Could not remove skill.");
+    alert(response.data?.message || `Could not remove skill (${response.status}).`);
     paint();
   };
   const open = async (s: Row) => {
@@ -63,11 +66,9 @@ export async function mount(page: AdminPage) {
     detail =
       response.ok && response.data
         ? skillCard(response.data, group, remove)
-        : empty(response.status === 403 ? "You don't administer this skill's scope." : "Couldn't load this skill.");
+        : empty(response.data?.message || `Couldn't load this skill (${response.status}).`);
     paint();
   };
-  const createdBy = (s: Row) =>
-    (s.pack && repo(s.pack.url)) || (s.createdBy?.startsWith("system:") ? "built-in" : s.createdBy || "None");
   const count = plural(skills.length, "skill");
   const paint = searchPage(page, { ...header, count }, (q) => {
     const shown = skills.filter((s) => !q || [s.name || s.id, s.description].join(" ").toLowerCase().includes(q));
@@ -75,7 +76,7 @@ export async function mount(page: AdminPage) {
       { node: stacked(s.name || s.id, s.description || s.id) },
       ...(all ? [{ text: scopeName(s.ownerScopeId), cls: "mono" }] : []),
       { text: s.status || "unknown", cls: "subline" },
-      { text: createdBy(s), cls: "mono" },
+      { text: author(s), cls: "mono" },
       { text: s.lastUsedAt ? new Date(s.lastUsedAt).toLocaleString() : "never", cls: "num" },
       {
         node: html`<button
@@ -106,14 +107,11 @@ export async function mount(page: AdminPage) {
 
 function skillCard(k: Row, group: Row[], remove: (s: Row) => void) {
   const granted = k.grantedCapabilities || [];
-  const by =
-    (k.pack && "from " + repo(k.pack.url)) ||
-    (k.createdBy?.startsWith("system:") ? "built-in" : "by " + (k.createdBy || "None"));
   return card(
     k.name || k.id,
     "",
     html`<div class="badges">
-        ${badge(k.status || "unknown")}${badge("v" + k.version, "muted")}${badge(by, "muted")}
+        ${badge(k.status || "unknown")}${badge("v" + k.version, "muted")}${badge(author(k, "from ", "by "), "muted")}
       </div>
       ${k.description ? html`<p class="metric-note">${k.description}</p>` : nothing}
       ${card(

@@ -61,7 +61,6 @@ let personaPins: Record<
     personaId?: string;
   }>
 > = {};
-let personaGate: Promise<unknown> = Promise.resolve();
 let patchGate: Promise<unknown> = Promise.resolve();
 let personaVersion = 3;
 
@@ -71,16 +70,16 @@ const { vite, dom, close } = await browserEnv({
   dom: { url: "http://localhost/bots" },
   fetch: async (input, init) => {
     const path = String(input);
+    const url = new URL(path, "http://localhost");
+    const id = url.pathname.split("/")[3];
     const method = init?.method ?? "GET";
     if (path.startsWith("/api/ui-state")) return json({});
     calls.push({ method, path, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
     if (path === "/api/personas" && method === "GET")
       return json({ personas: personas.map((p) => ({ ...p, pinnedSessions: personaPins[p.id] ?? [] })) });
     if (path.startsWith("/api/scope-pins")) {
-      const url = new URL(path, "http://localhost");
       const scope = url.searchParams.get("scope") ?? String(calls.at(-1)?.body?.scopeId ?? "");
       const botId = scope.startsWith("persona:") ? scope.slice("persona:".length) : "";
-      const id = path.split("?")[0]!.split("/")[3];
       if (method === "PUT" && id) {
         const list = personaPins[botId] ?? [];
         if (!list.some((s) => s.id === id))
@@ -134,9 +133,8 @@ const { vite, dom, close } = await browserEnv({
           { id: "cred-lin", service: "linear" },
         ],
       });
-    const versionsPath = /\/versions\?full=1&limit=20(?:&before=(\d+))?$/.exec(path);
-    if (versionsPath && method === "GET") {
-      const before = Number(versionsPath[1] ?? Infinity);
+    if (url.pathname.endsWith("/versions") && method === "GET") {
+      const before = Number(url.searchParams.get("before") ?? Infinity);
       const page = versions.filter((v) => v.version < before);
       return json({ versions: page.slice(0, 2), more: page.length > 2 });
     }
@@ -161,10 +159,8 @@ const { vite, dom, close } = await browserEnv({
     }
     if (path.startsWith("/api/personas/")) {
       const patch = method === "PATCH" ? calls.at(-1)!.body : null;
-      await personaGate;
       if (patch) await patchGate;
-      const id = decodeURIComponent(path.split("/")[3]!);
-      const found = personas.find((p) => p.id === id) ?? persona(id, "Ada (fork)", "owner");
+      const found = personas.find((p) => p.id === id) ?? persona(id ?? "", "Ada (fork)", "owner");
       return json({
         persona: {
           ...found,
@@ -302,9 +298,8 @@ test("a working bot leads the list, and its page lists its chats and starts a ne
     const { main } = await mountPage();
     const first = main.querySelector<HTMLElement>(".bot-row")!;
     assert.deepEqual([first.querySelector(".bot-row-title")?.textContent, first.dataset.state], ["Cy", "working"]);
-    personaGate = new Promise((resolve) => setTimeout(resolve, 2_100));
     openBot(main, "Cy");
-    await personaGate.then(settle);
+    await settle();
     assert.deepEqual(
       [...main.querySelectorAll<HTMLElement>(".bot-chat-row")].map((row) => [
         row.querySelector(".list-row-title")?.textContent,
@@ -931,29 +926,44 @@ test("a reader sees their role, the owners to ask, and no controls", async () =>
   assert.equal(section.querySelector("#persona-grantee-search"), null);
 });
 
-test("Share modal renders display names, multiple bot owners, plain channel rows, and no raw UUIDs", async () => {
-  const ownerA = "personal:9a4cc3d9-d316-43c8-a524-0282ec0aff08";
-  const ownerB = "personal:4e7b1a02-8c94-4f21-b630-55d19fa80312";
-  const viewerScope = "personal:7c8e9f01-2345-4678-9abc-def012345678";
+const shareDialog = async (target: Record<string, unknown>) => {
+  const { openShare } = await vite.ssrLoadModule("/src/share-dialog.ts");
+  await openShare(target);
+  const dialog = document.querySelector("dialog.share-dialog")!;
+  const [people, general] = dialog.querySelectorAll(".project-member-list");
+  const rows = [...people!.querySelectorAll(".permission-row")].map((row) =>
+    [".inbox-avatar", ".permission-person-label", ".permission-owner"].map(
+      (part) => row.querySelector(part)?.textContent?.trim() ?? "",
+    ),
+  );
+  const generalAccess = [
+    general!.querySelector<HTMLFieldSetElement>(".general-access-control")?.disabled,
+    general!.querySelector(".menu-button")?.textContent?.trim(),
+    general!.querySelector(".permission-owner")?.textContent?.trim(),
+  ];
+  return { dialog, rows, generalAccess, text: dialog.textContent ?? "" };
+};
+
+const appShare = (owner: string, extra: Record<string, unknown>) => ({
+  owner,
+  public: false,
+  externalSharing: true,
+  offers: { org: true, manage: true, email: true, public: false },
+  grantees: [],
+  ...extra,
+});
+
+test("a bot's share modal shows display names, multiple owners, plain channel rows and no raw UUIDs", async () => {
   access = [
-    { scopeId: ownerA, role: "owner", label: "Ada Lovelace" },
-    { scopeId: ownerB, role: "owner", label: "Blair Reeves" },
+    { scopeId: "personal:9a4cc3d9-d316-43c8-a524-0282ec0aff08", role: "owner", label: "Ada Lovelace" },
+    { scopeId: "personal:4e7b1a02-8c94-4f21-b630-55d19fa80312", role: "owner", label: "Blair Reeves" },
     { scopeId: "org:acme", role: "owner" },
-    { scopeId: viewerScope, role: "read" },
+    { scopeId: "personal:7c8e9f01-2345-4678-9abc-def012345678", role: "read" },
     { scopeId: "team:design", role: "read" },
     { scopeId: "channel:C9", role: "read", label: "#design" },
   ];
-  const { openShare } = await vite.ssrLoadModule("/src/share-dialog.ts");
-  await openShare({ type: "bot", id: "p-ada", title: "Ada" });
-  const botDialog = document.querySelector("dialog.share-dialog")!;
-  const botRows = [...botDialog.querySelectorAll(".project-member-list")[0]!.querySelectorAll(".permission-row")].map(
-    (row) => [
-      row.querySelector(".inbox-avatar")?.textContent?.trim() ?? "",
-      row.querySelector(".permission-person-label")?.textContent?.trim() ?? "",
-      row.querySelector(".permission-owner")?.textContent?.trim() ?? "",
-    ],
-  );
-  assert.deepEqual(botRows, [
+  const share = await shareDialog({ type: "bot", id: "p-ada", title: "Ada" });
+  assert.deepEqual(share.rows, [
     ["AL", "Ada Lovelace", "Owner"],
     ["BR", "Blair Reeves", "Owner"],
     ["", "Acme", "Owner"],
@@ -961,99 +971,62 @@ test("Share modal renders display names, multiple bot owners, plain channel rows
     ["", "Team design", ""],
     ["", "#design", ""],
   ]);
-  const generalRow = botDialog.querySelectorAll(".project-member-list")[1]!;
-  assert.equal(generalRow.querySelector<HTMLFieldSetElement>(".general-access-control")?.disabled, true);
-  assert.equal(generalRow.querySelector(".permission-owner")?.textContent?.trim(), "Owner");
-  assert.equal(botDialog.querySelector(".scope-chip"), null);
+  assert.equal(share.generalAccess[0], true);
+  assert.equal(share.generalAccess[2], "Owner");
+  assert.equal(share.dialog.querySelector(".scope-chip"), null);
   assert.equal(
     calls.some((c) => c.path.startsWith("/api/scope-labels")),
     false,
   );
-  assert.doesNotMatch(botDialog.textContent ?? "", /9a4cc3d9|4e7b1a02|7c8e9f01/i);
-  botDialog.remove();
+  assert.doesNotMatch(share.text, /9a4cc3d9|4e7b1a02|7c8e9f01/i);
+});
 
-  const appOwner = "personal:11112222-3333-4444-5555-666677778888";
-  const appGrantee = "personal:22223333-4444-5555-6666-777788889999";
-  shareReply = {
-    owner: appOwner,
-    offers: { org: true, manage: true, email: true, public: false },
-    grantees: [{ scope: appGrantee, permission: "read" }],
-    labels: { [appOwner]: "personal:UOWNER", [appGrantee]: "personal:blair@acme.com" },
-    names: { [appOwner]: "Dana Mercer", [appGrantee]: "Blair Reeves" },
-  };
-  await openShare({ type: "deploy", id: "launch", title: "Launch", owner: appOwner });
-  const appDialog = document.querySelector("dialog.share-dialog")!;
-  const appRows = [...appDialog.querySelectorAll(".project-member-list")[0]!.querySelectorAll(".permission-row")].map(
-    (row) => [
-      row.querySelector(".inbox-avatar")?.textContent?.trim() ?? "",
-      row.querySelector(".permission-person-label")?.textContent?.trim() ?? "",
+test("an app's share modal names its owner and grantees without raw scopes or emails", async () => {
+  const owner = "personal:11112222-3333-4444-5555-666677778888";
+  const grantee = "personal:22223333-4444-5555-6666-777788889999";
+  shareReply = appShare(owner, {
+    grantees: [{ scope: grantee, permission: "read" }],
+    labels: { [owner]: "personal:UOWNER", [grantee]: "personal:blair@acme.com" },
+    names: { [owner]: "Dana Mercer", [grantee]: "Blair Reeves" },
+  });
+  const share = await shareDialog({ type: "deploy", id: "launch", title: "Launch", owner });
+  assert.deepEqual(share.rows, [
+    ["DM", "Dana Mercer", "Owner"],
+    ["BR", "Blair Reeves", ""],
+  ]);
+  assert.doesNotMatch(share.text, /11112222|22223333|UOWNER|blair@acme\.com/i);
+});
+
+for (const [name, isPublic, general] of [
+  ["an org app's general access is locked to the org", false, [true, "Acme", "Owner"]],
+  ["a transferred public org app stays public and locked", true, [true, "Anyone with the link", undefined]],
+] as const)
+  test(name, async () => {
+    shareReply = appShare("org:acme", { public: isPublic });
+    const share = await shareDialog({ type: "deploy", id: "org-app", title: "Org App", owner: "org:acme" });
+    assert.deepEqual(share.generalAccess, general);
+  });
+
+test("an app's share modal tells apart people with the same name and unknown people", async () => {
+  const [dupA, dupB, unkA, unkB] = ["aaaaaaaa", "bbbbbbbb", "cccccccc", "dddddddd"].map(
+    (prefix, i) => `personal:${prefix}-1111-4222-8333-44444444444${i + 1}`,
+  );
+  const owner = "personal:11112222-3333-4444-5555-666677778888";
+  shareReply = appShare(owner, {
+    grantees: [dupA, dupB, unkA, unkB].map((scope) => ({ scope, permission: "read" })),
+    labels: { [dupA!]: "personal:alex.a@acme.test", [dupB!]: "personal:alex.b@acme.test" },
+    names: { [dupA!]: "Alex Chen", [dupB!]: "Alex Chen" },
+  });
+  const share = await shareDialog({ type: "deploy", id: "dup-app", title: "Dup App", owner });
+  assert.deepEqual(
+    share.rows.slice(1).map((row) => row[1]),
+    [
+      "Alex Chen (alex.a@acme.test)",
+      "Alex Chen (alex.b@acme.test)",
+      "Unknown person (444443)",
+      "Unknown person (444444)",
     ],
   );
-  assert.deepEqual(appRows, [
-    ["DM", "Dana Mercer"],
-    ["BR", "Blair Reeves"],
-  ]);
-  assert.doesNotMatch(appDialog.textContent ?? "", /11112222|22223333|UOWNER|blair@acme\.com/i);
-  appDialog.remove();
-
-  shareReply = {
-    owner: "org:acme",
-    public: false,
-    externalSharing: true,
-    offers: { org: true, manage: true, email: true, public: false },
-    grantees: [],
-  };
-  await openShare({ type: "deploy", id: "org-app", title: "Org App", owner: "org:acme" });
-  const orgAppDialog = document.querySelector("dialog.share-dialog")!;
-  const orgGeneral = orgAppDialog.querySelectorAll(".project-member-list")[1]!;
-  assert.equal(orgGeneral.querySelector<HTMLFieldSetElement>(".general-access-control")?.disabled, true);
-  assert.equal(orgGeneral.querySelector(".menu-button")?.textContent?.trim(), "Acme");
-  assert.equal(orgGeneral.querySelector(".permission-owner")?.textContent?.trim(), "Owner");
-  orgAppDialog.remove();
-
-  shareReply = {
-    owner: "org:acme",
-    public: true,
-    externalSharing: true,
-    offers: { org: true, manage: true, email: true, public: false },
-    grantees: [],
-  };
-  await openShare({ type: "deploy", id: "transferred-public-org-app", title: "Transferred", owner: "org:acme" });
-  const transferredDialog = document.querySelector("dialog.share-dialog")!;
-  const transferredGeneral = transferredDialog.querySelectorAll(".project-member-list")[1]!;
-  assert.equal(transferredGeneral.querySelector<HTMLFieldSetElement>(".general-access-control")?.disabled, true);
-  assert.equal(transferredGeneral.querySelector(".menu-button")?.textContent?.trim(), "Anyone with the link");
-  transferredDialog.remove();
-  const dupA = "personal:aaaaaaaa-1111-4222-8333-444444444441";
-  const dupB = "personal:bbbbbbbb-1111-4222-8333-444444444442";
-  const unkA = "personal:cccccccc-1111-4222-8333-444444444443";
-  const unkB = "personal:dddddddd-1111-4222-8333-444444444444";
-  shareReply = {
-    owner: appOwner,
-    public: false,
-    externalSharing: true,
-    offers: { org: true, manage: true, email: true, public: false },
-    grantees: [
-      { scope: dupA, permission: "read" },
-      { scope: dupB, permission: "read" },
-      { scope: unkA, permission: "read" },
-      { scope: unkB, permission: "read" },
-    ],
-    labels: { [dupA]: "personal:alex.a@acme.test", [dupB]: "personal:alex.b@acme.test" },
-    names: { [dupA]: "Alex Chen", [dupB]: "Alex Chen" },
-  };
-  await openShare({ type: "deploy", id: "dup-app", title: "Dup App", owner: appOwner });
-  const dupDialog = document.querySelector("dialog.share-dialog")!;
-  const dupLabels = [
-    ...dupDialog.querySelectorAll(".project-member-list")[0]!.querySelectorAll(".permission-person-label"),
-  ].map((el) => el.textContent?.trim());
-  assert.deepEqual(dupLabels.slice(1), [
-    "Alex Chen (alex.a@acme.test)",
-    "Alex Chen (alex.b@acme.test)",
-    "Unknown person (444443)",
-    "Unknown person (444444)",
-  ]);
-  dupDialog.remove();
 });
 
 test("bot page shows Pinned above Chats, toggles scope pins for editors only, and Chat opens the pinned thread", async () => {

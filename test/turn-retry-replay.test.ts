@@ -15,7 +15,7 @@ import { anthropicStream } from "./support/gateway-stream.ts";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDockerDeployProvider } from "../src/deploy/docker-deploy-provider.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
-import { createDeliveryStore, turnDeliveryProvenance } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore, turnDeliveryProvenance } from "../src/delivery/delivery-store.ts";
 import { turnPostKeys } from "../src/core/orchestrator/turn-helpers.ts";
 import { scopeId, type Conversation, type Principal, personalScope } from "../src/types.ts";
 import { type Item, type NewItem, USER_ITEM_KINDS } from "../src/sessions/items.ts";
@@ -34,7 +34,6 @@ import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 const ORG = "default-org";
 const actor: Principal = { id: "U1", type: "internal" };
 const conversation: Conversation = { kind: "dm", threadRef: "web:U1:retry", audience: [actor] };
-scopeId("personal", "U1");
 
 const ASK = "where is that running?";
 
@@ -87,7 +86,7 @@ function buildScenario(interruptAfterToolResult = false, runTurn?: Agent["runTur
   const { runs } = createPostgresRunStore(testDatabaseUrl());
   const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
   const auditLog = createPostgresAuditLog(testDatabaseUrl());
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const files = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
   const baseDeps = orchestratorTestDeps();
   const orchestrator = createOrchestrator({

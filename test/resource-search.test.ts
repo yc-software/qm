@@ -1,3 +1,4 @@
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import assert from "node:assert/strict";
@@ -65,10 +66,7 @@ test("resource search filters private data, includes owned drafts, and bounds sn
 
 test("revoked shared-chat membership removes cron hits, even for the creator", async () => {
   const { app } = fresh();
-  await app.upsertDirectory([
-    { principalId: "owner", displayName: "Owner", type: "internal" },
-    { principalId: "member", displayName: "Member", type: "internal" },
-  ]);
+  await seedMembers(app, [testMember("owner", "Owner"), testMember("member", "Member")]);
   const chat = (await app.spawnSession("owner", { scopeId: personalScope("owner") }))!.session;
   assert.equal((await app.addSessionParticipants(testTenant, chat.id, "owner", ["member"], ["member"])).status, "ok");
   const cron = await app.createCron({

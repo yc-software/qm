@@ -122,7 +122,7 @@ test("forwarded app hosts fail closed before core routes when gateway configurat
     });
     server.listen(0);
     try {
-      const result = await httpGet((server.address() as AddressInfo).port, "/healthz", {
+      const result = await send("GET", (server.address() as AddressInfo).port, "/healthz", {
         Host: "app.other.example.com",
         "x-qm-app-host": "1",
       });
@@ -133,13 +133,14 @@ test("forwarded app hosts fail closed before core routes when gateway configurat
   }
 });
 
-function httpGet(
+function send(
+  method: string,
   port: number,
   path: string,
   headers: Record<string, string>,
 ): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }> {
   return new Promise((resolve, reject) => {
-    const req = httpRequest({ host: "localhost", port, path, method: "GET", headers }, (res) => {
+    const req = httpRequest({ host: "localhost", port, path, method, headers }, (res) => {
       let body = "";
       res.on("data", (c) => (body += c));
       res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
@@ -169,7 +170,7 @@ test("app sign-in uses the configured entry, or the portal handoff when multiten
     const back = encodeURIComponent("https://counter.apps.example.com/counter?x=1&dpl_signin=1");
     const signIn = async () =>
       (
-        await httpGet((server.address() as AddressInfo).port, "/counter?x=1", {
+        await send("GET", (server.address() as AddressInfo).port, "/counter?x=1", {
           Host: "counter.apps.example.com",
           Accept: "text/html",
         })
@@ -182,22 +183,6 @@ test("app sign-in uses the configured entry, or the portal handoff when multiten
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
-
-function httpPost(
-  port: number,
-  path: string,
-  headers: Record<string, string>,
-): Promise<{ status: number; body: string }> {
-  return new Promise((resolve, reject) => {
-    const req = httpRequest({ host: "localhost", port, path, method: "POST", headers }, (res) => {
-      let body = "";
-      res.on("data", (c) => (body += c));
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
-    });
-    req.on("error", reject);
-    req.end();
-  });
-}
 
 test("subdomain ingress: portal sign-in admits the owner, denies strangers, bounces the signed-out", async () => {
   let upstreamCookie: string | undefined = "unset";
@@ -262,14 +247,17 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
   const host = "mysite.apps.example.com";
 
   try {
-    const browser = await httpGet(port, "/consultants?x=1", { Host: host, Accept: "text/html,*/*" });
+    const browser = await send("GET", port, "/consultants?x=1", { Host: host, Accept: "text/html,*/*" });
     assert.equal(browser.status, 302, "signed-out browser is bounced to sign-in");
     assert.equal(
       browser.headers.location,
       `${LOGIN_URL}/auth/login?returnTo=${encodeURIComponent("https://mysite.apps.example.com/consultants?x=1&dpl_signin=1")}`,
     );
 
-    const stillSignedOut = await httpGet(port, "/consultants?x=1&dpl_signin=1", { Host: host, Accept: "text/html" });
+    const stillSignedOut = await send("GET", port, "/consultants?x=1&dpl_signin=1", {
+      Host: host,
+      Accept: "text/html",
+    });
     assert.equal(
       stillSignedOut.status,
       401,
@@ -277,18 +265,18 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
     );
     assert.match(stillSignedOut.body, /Sign-in didn&#39;t reach this app|Sign-in didn't reach this app/);
 
-    const xhr = await httpGet(port, "/api/data", { Host: host, Accept: "application/json" });
+    const xhr = await send("GET", port, "/api/data", { Host: host, Accept: "application/json" });
     assert.equal(xhr.status, 401, "a non-HTML request never gets a login redirect");
     assert.match(xhr.body, /loginUrl/, "…but is told where sign-in lives");
 
     await app.setAppPublic("mysite", true, { createdBy: "alice@example.com", signOff: async () => true });
-    const publicVisitor = await httpGet(port, "/consultants?x=1", { Host: host, Accept: "text/html,*/*" });
+    const publicVisitor = await send("GET", port, "/consultants?x=1", { Host: host, Accept: "text/html,*/*" });
     assert.equal(publicVisitor.status, 200, "a public app is reachable without a portal session");
     assert.equal(publicVisitor.body, "UPSTREAM OK");
     assert.equal(upstreamCookie, undefined, "an anonymous request forwards no gateway cookies");
     assert.equal(upstreamIdentity, undefined, "an anonymous request forwards no viewer identity");
 
-    const signedInPublicVisitor = await httpGet(port, "/consultants", {
+    const signedInPublicVisitor = await send("GET", port, "/consultants", {
       Host: host,
       Accept: "text/html",
       Cookie: `portal_session=${mintPortalSession("mallory@example.com")}`,
@@ -300,14 +288,14 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
       "a link-only public visitor stays anonymous even when a portal session cookie is present",
     );
     externalSharing = false;
-    const lockedDown = await httpGet(port, "/consultants?x=1", { Host: host, Accept: "text/html,*/*" });
+    const lockedDown = await send("GET", port, "/consultants?x=1", { Host: host, Accept: "text/html,*/*" });
     assert.equal(lockedDown.status, 302, "with external sharing off, a stored public link requires sign-in");
-    const lockedXhr = await httpGet(port, "/api/data", { Host: host, Accept: "application/json" });
+    const lockedXhr = await send("GET", port, "/api/data", { Host: host, Accept: "application/json" });
     assert.equal(lockedXhr.status, 401);
     externalSharing = true;
     await app.setAppPublic("mysite", false, { createdBy: "alice@example.com", signOff: async () => true });
 
-    const backFromLogin = await httpGet(port, "/consultants?x=1&dpl_signin=1", {
+    const backFromLogin = await send("GET", port, "/consultants?x=1&dpl_signin=1", {
       Host: host,
       Accept: "text/html",
       Cookie: `portal_session=${mintPortalSession("alice@example.com")}`,
@@ -315,7 +303,7 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
     assert.equal(backFromLogin.status, 302, "landing back from sign-in redirects to the clean URL");
     assert.equal(backFromLogin.headers.location, "/consultants?x=1", "the dpl_signin marker leaves the address bar");
 
-    const owner = await httpGet(port, "/consultants?x=1", {
+    const owner = await send("GET", port, "/consultants?x=1", {
       Host: host,
       Accept: "text/html",
       Cookie: `portal_session=${mintPortalSession("alice@example.com")}`,
@@ -323,7 +311,7 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
     assert.equal(owner.status, 200, "the signed-in owner reaches the app with no capability link");
     assert.equal(owner.body, "UPSTREAM OK");
     const sealedFor = (tenant: string) =>
-      httpGet(port, "/consultants?x=1", {
+      send("GET", port, "/consultants?x=1", {
         Host: host,
         Accept: "text/html",
         Cookie: `portal_session=${mintPortalSession("alice@example.com", 3600, SESSION_SECRET, undefined, tenant)}`,
@@ -333,14 +321,14 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
     assert.equal(upstreamCookie, undefined, "the portal session cookie never reaches the app");
     assert.equal(upstreamUrl, "/consultants?x=1", "the app sees the clean URL");
     for (const origin of ["https://sibling.apps.example.com", "https://portal.example.com", "null"]) {
-      const denied = await httpPost(port, "/api/update", {
+      const denied = await send("POST", port, "/api/update", {
         Host: host,
         Cookie: `portal_session=${mintPortalSession("alice@example.com")}`,
         Origin: origin,
       });
       assert.equal(denied.status, 403);
     }
-    const sameApp = await httpPost(port, "/api/update", {
+    const sameApp = await send("POST", port, "/api/update", {
       Host: host,
       Cookie: `portal_session=${mintPortalSession("alice@example.com")}`,
       Origin: `https://${host}`,
@@ -348,7 +336,7 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
     });
     assert.equal(sameApp.status, 200);
     for (const site of ["same-site", "cross-site"]) {
-      const denied = await httpPost(port, "/api/update", {
+      const denied = await send("POST", port, "/api/update", {
         Host: host,
         Cookie: `portal_session=${mintPortalSession("alice@example.com")}`,
         "Sec-Fetch-Site": site,
@@ -362,7 +350,7 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
       "an app cannot set or clear the gateway's cookies on the visitor",
     );
 
-    const stranger = await httpGet(port, "/consultants", {
+    const stranger = await send("GET", port, "/consultants", {
       Host: host,
       Accept: "text/html",
       Cookie: `portal_session=${mintPortalSession("mallory@example.com")}`,
@@ -371,7 +359,7 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
     assert.match(stranger.body, /hasn&#39;t been shared with you|hasn't been shared with you/);
     assert.match(String(stranger.headers["content-type"]), /text\/html/, "denial is a friendly page, not bare JSON");
 
-    const strangerXhr = await httpGet(port, "/consultants", {
+    const strangerXhr = await send("GET", port, "/consultants", {
       Host: host,
       Accept: "application/json",
       Cookie: `portal_session=${mintPortalSession("mallory@example.com")}`,
@@ -379,12 +367,12 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
     assert.equal(strangerXhr.status, 403, "non-HTML denial stays JSON");
 
     assert.match(stranger.body, /Request access/, "the denial page offers a request-access button");
-    const asked = await httpPost(port, "/__claw__/request-access", {
+    const asked = await send("POST", port, "/__claw__/request-access", {
       Host: host,
       Cookie: `portal_session=${mintPortalSession("mallory@example.com")}`,
     });
     assert.equal(asked.status, 200, "a denied visitor can ask the owner for access");
-    const again = await httpPost(port, "/__claw__/request-access", {
+    const again = await send("POST", port, "/__claw__/request-access", {
       Host: host,
       Cookie: `portal_session=${mintPortalSession("mallory@example.com")}`,
     });
@@ -401,17 +389,17 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
       deploymentAccess: { deploymentId: (await app.getApp("mysite"))!.id, requesterId: "mallory@example.com" },
     });
 
-    const signedOutAsk = await httpPost(port, "/__claw__/request-access", { Host: host });
+    const signedOutAsk = await send("POST", port, "/__claw__/request-access", { Host: host });
     assert.equal(signedOutAsk.status, 401, "a signed-out visitor cannot send access requests");
 
-    const forged = await httpGet(port, "/consultants", {
+    const forged = await send("GET", port, "/consultants", {
       Host: host,
       Accept: "text/html",
       Cookie: `portal_session=${mintPortalSession("alice@example.com", 3600, "wrong-secret")}`,
     });
     assert.equal(forged.status, 302, "a forged session is just a signed-out visitor");
 
-    const crafted = await httpGet(port, "//evil.com?dpl_signin=1", {
+    const crafted = await send("GET", port, "//evil.com?dpl_signin=1", {
       Host: host,
       Accept: "text/html",
       Cookie: `portal_session=${mintPortalSession("alice@example.com")}`,
@@ -472,7 +460,7 @@ test("org-wide app access admits only signed-in org members", async () => {
   const appPool = createPgPool(backings.databaseUrl);
   const stopLoad = onTenantLoad(() => loadTenantSettings(appPool));
   const visit = (cookieFor?: string, appOnly?: true) =>
-    httpGet(port, "/", {
+    send("GET", port, "/", {
       Host: "orgsite-teamsite.apps.example.com",
       Accept: "application/json",
       ...(cookieFor ? { Cookie: `portal_session=${mintPortalSession(cookieFor, 3600, SESSION_SECRET, appOnly)}` } : {}),
@@ -551,7 +539,7 @@ test("subdomain ingress: without the session config the domain has no door — a
   server.listen(0);
   const port = (server.address() as AddressInfo).port;
   try {
-    const r = await httpGet(port, "/", {
+    const r = await send("GET", port, "/", {
       Host: `${site}.apps.example.com`,
       Accept: "text/html",
       Cookie: `portal_session=${mintPortalSession("alice@example.com")}`,

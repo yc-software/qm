@@ -209,7 +209,7 @@ test("context recovery drains in-flight effects, preserves an active goal, and b
   await new Promise((resolve) => setImmediate(resolve));
   const recovery = call(
     tools.find((t) => t.name === "context"),
-    { action: "compact", mode: "recent" },
+    {},
   );
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(
@@ -245,7 +245,7 @@ for (const cancel of [false, true]) {
       },
     };
     const tool = createAgentTools(ref).find((t) => t.name === "context");
-    const recovery = call(tool, { action: "compact", mode: "recent" });
+    const recovery = call(tool, {});
     if (cancel) abort.abort();
     gate.resolve();
     if (cancel) await recovery;

@@ -51,6 +51,13 @@ function keyOf(key: SurfaceKey | undefined): [string, string] {
   return [key?.surface ?? DEFAULT_SURFACE, key?.account ?? DEFAULT_ACCOUNT];
 }
 
+function observedMembers(column: "members" | "internal_members"): string {
+  return `CASE WHEN channel_state.members_observed_at IS NULL OR EXCLUDED.members_observed_at > channel_state.members_observed_at
+    THEN EXCLUDED.${column}
+    ELSE to_jsonb(ARRAY(SELECT jsonb_array_elements_text(channel_state.${column})
+                        INTERSECT SELECT jsonb_array_elements_text(EXCLUDED.${column}))) END`;
+}
+
 function isSlackRoomContainer(container: string): boolean {
   const prefix = container[0];
   return (
@@ -92,6 +99,11 @@ const MESSAGE_COLUMN_LIST = [
 ] as const;
 const MESSAGE_COLUMNS = MESSAGE_COLUMN_LIST.join(", ");
 const ALIASED_MESSAGE_COLUMNS = MESSAGE_COLUMN_LIST.map((col) => `m.${col}`).join(", ");
+const STALE =
+  "EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0)";
+const keepIfStale = (col: string, fresh = `EXCLUDED.${col}`) =>
+  `${col} = CASE WHEN ${STALE} THEN channel_messages.${col} ELSE ${fresh} END`;
+const stickyFlag = (col: string) => `${col} = channel_messages.${col} OR (NOT (${STALE}) AND EXCLUDED.${col})`;
 const PASSIVE_MEMORY_PREDICATE = [
   "memory_claimed = FALSE",
   "deleted = FALSE",
@@ -145,7 +157,8 @@ export function createPostgresSurfaceCache(
   }
 
   return {
-    async ingest(events, { rooms = [], backfill = false } = {}) {
+    async ingest(events, opts) {
+      const { rooms = [], backfill = false, beforeCommit } = opts ?? {};
       if (!events.length && !rooms.length) return { upserted: 0 };
       const now = Date.now();
       let upserted = 0;
@@ -155,7 +168,8 @@ export function createPostgresSurfaceCache(
             `INSERT INTO channel_state(org_id, container, updated_at, surface, account, source)
              VALUES ($1,$2,$3,$4,$5,$6::jsonb)
              ON CONFLICT (tenant_id, org_id, surface, account, container) DO UPDATE SET source = EXCLUDED.source
-             WHERE channel_state.source IS NULL OR channel_state.source->>'assistant' = $7`,
+             WHERE channel_state.source IS NULL OR (channel_state.source->>'assistant' = $7
+               AND channel_state.source->>'workspace' = EXCLUDED.source->>'workspace')`,
             [orgId, room.container, now, ...keyOf(undefined), JSON.stringify(room.source), room.left ?? null],
           );
         for (const event of events) {
@@ -166,18 +180,18 @@ export function createPostgresSurfaceCache(
             `INSERT INTO channel_messages(org_id, container, ts, sub, author_id, author_name, text, mentions, self, bot, mentions_self, edited_at, deleted, handled, created_at, deleted_at, broadcast, subtype, bot_id, raw, surface, account, ambient_claimed, memory_claimed)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15,$16,COALESCE($18::boolean, FALSE),$19,$20,$21::jsonb,$22,$23,$26::boolean,$24::boolean OR $25::boolean)
              ON CONFLICT (tenant_id, org_id, surface, account, container, ts) DO UPDATE SET
-               sub = CASE WHEN EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0) OR NOT $17 THEN channel_messages.sub ELSE EXCLUDED.sub END,
-               subtype = CASE WHEN EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0) THEN channel_messages.subtype ELSE COALESCE(EXCLUDED.subtype, channel_messages.subtype) END,
-               broadcast = CASE WHEN EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0) OR $18::boolean IS NULL THEN channel_messages.broadcast ELSE EXCLUDED.broadcast END,
-               bot_id = CASE WHEN EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0) THEN channel_messages.bot_id ELSE COALESCE(EXCLUDED.bot_id, channel_messages.bot_id) END,
-               author_id = CASE WHEN EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0) THEN channel_messages.author_id ELSE COALESCE(EXCLUDED.author_id, channel_messages.author_id) END,
-               author_name = CASE WHEN EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0) THEN channel_messages.author_name ELSE COALESCE(EXCLUDED.author_name, channel_messages.author_name) END,
-               text = CASE WHEN EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0) THEN channel_messages.text ELSE EXCLUDED.text END,
-               raw = CASE WHEN EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0) THEN channel_messages.raw ELSE EXCLUDED.raw END,
-               mentions = CASE WHEN EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0) THEN channel_messages.mentions ELSE COALESCE(EXCLUDED.mentions, channel_messages.mentions) END,
-               self = channel_messages.self OR (NOT (EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0)) AND EXCLUDED.self),
-               bot = channel_messages.bot OR (NOT (EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0)) AND EXCLUDED.bot),
-               mentions_self = channel_messages.mentions_self OR (NOT (EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0)) AND EXCLUDED.mentions_self),
+               sub = CASE WHEN ${STALE} OR NOT $17 THEN channel_messages.sub ELSE EXCLUDED.sub END,
+               ${keepIfStale("subtype", "COALESCE(EXCLUDED.subtype, channel_messages.subtype)")},
+               broadcast = CASE WHEN ${STALE} OR $18::boolean IS NULL THEN channel_messages.broadcast ELSE EXCLUDED.broadcast END,
+               ${keepIfStale("bot_id", "COALESCE(EXCLUDED.bot_id, channel_messages.bot_id)")},
+               ${keepIfStale("author_id", "COALESCE(EXCLUDED.author_id, channel_messages.author_id)")},
+               ${keepIfStale("author_name", "COALESCE(EXCLUDED.author_name, channel_messages.author_name)")},
+               ${keepIfStale("text")},
+               ${keepIfStale("raw")},
+               ${keepIfStale("mentions", "COALESCE(EXCLUDED.mentions, channel_messages.mentions)")},
+               ${stickyFlag("self")},
+               ${stickyFlag("bot")},
+               ${stickyFlag("mentions_self")},
                edited_at = CASE WHEN channel_messages.deleted OR EXCLUDED.deleted THEN channel_messages.edited_at ELSE GREATEST(COALESCE(EXCLUDED.edited_at, 0), COALESCE(channel_messages.edited_at, 0)) END,
                deleted = channel_messages.deleted OR EXCLUDED.deleted,
                deleted_at = COALESCE(channel_messages.deleted_at, EXCLUDED.deleted_at),
@@ -252,7 +266,7 @@ export function createPostgresSurfaceCache(
               );
             }
           }
-          await client.query(
+          const room = await client.query(
             `INSERT INTO channel_state(org_id, container, last_ts, oldest_ts, name, kind, members, updated_at, surface, account, source)
              VALUES ($1,$2,$3,$3,$4,$5,$6::jsonb,$7,$8,$9,$10::jsonb)
              ON CONFLICT (tenant_id, org_id, surface, account, container) DO UPDATE SET
@@ -262,9 +276,14 @@ export function createPostgresSurfaceCache(
                  THEN EXCLUDED.oldest_ts ELSE channel_state.oldest_ts END,
                name = COALESCE(EXCLUDED.name, channel_state.name),
                kind = COALESCE(EXCLUDED.kind, channel_state.kind),
-               members = CASE WHEN EXCLUDED.members = '[]'::jsonb THEN channel_state.members ELSE EXCLUDED.members END,
+               members = CASE WHEN channel_state.members_observed_at IS NOT NULL OR EXCLUDED.members = '[]'::jsonb
+                              THEN channel_state.members ELSE EXCLUDED.members END,
                source = COALESCE(channel_state.source, EXCLUDED.source),
-               updated_at = EXCLUDED.updated_at`,
+               updated_at = EXCLUDED.updated_at
+             WHERE EXCLUDED.surface <> 'slack' OR EXCLUDED.account <> ''
+                OR (EXCLUDED.kind IS DISTINCT FROM 'channel' AND channel_state.kind IS DISTINCT FROM 'channel')
+                OR EXCLUDED.source IS NULL OR channel_state.source IS NULL
+                OR channel_state.source->>'workspace' = EXCLUDED.source->>'workspace'`,
             [
               orgId,
               e.container,
@@ -278,7 +297,9 @@ export function createPostgresSurfaceCache(
               e.source ? JSON.stringify(e.source) : null,
             ],
           );
+          if (!room.rowCount) throw new Error("Channel belongs to a different workspace");
         }
+        await beforeCommit?.(client);
       });
       return { upserted };
     },
@@ -727,15 +748,33 @@ export function createPostgresSurfaceCache(
       }));
     },
 
-    async members(container, key) {
+    async members(container, key, subset) {
       const rows = await q(
-        "SELECT members FROM channel_state WHERE org_id = $1 AND container = $2 AND surface = $3 AND account = $4",
-        [orgId, container, ...keyOf(key)],
+        "SELECT CASE WHEN $5 THEN internal_members ELSE members END AS members FROM channel_state WHERE org_id = $1 AND container = $2 AND surface = $3 AND account = $4",
+        [orgId, container, ...keyOf(key), subset === "internal"],
       );
-      const raw = rows[0]?.members;
-      if (Array.isArray(raw)) return raw as string[];
-      if (typeof raw === "string") return JSON.parse(raw) as string[];
-      return [];
+      return (rows[0]?.members as string[] | undefined) ?? [];
+    },
+
+    async observeGroupMembers(tenant, container, members, internalMembers, observedAt, key) {
+      await pg.forTenant(tenant).q(
+        `INSERT INTO channel_state(tenant_id, org_id, container, members, internal_members, members_observed_at, updated_at, surface, account)
+         VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $6, $7, $8)
+         ON CONFLICT (tenant_id, org_id, surface, account, container) DO UPDATE SET
+           members = ${observedMembers("members")},
+           internal_members = ${observedMembers("internal_members")},
+           members_observed_at = EXCLUDED.members_observed_at
+         WHERE channel_state.members_observed_at IS NULL OR EXCLUDED.members_observed_at >= channel_state.members_observed_at`,
+        [
+          tenant.id,
+          orgId,
+          container,
+          JSON.stringify(members),
+          JSON.stringify(internalMembers),
+          observedAt,
+          ...keyOf(key),
+        ],
+      );
     },
 
     async isMember(container, principalId, key) {
@@ -789,29 +828,24 @@ export function createPostgresSurfaceCache(
       const rows = await q(
         `SELECT s.*, COALESCE(m.n, 0) AS message_count
            FROM channel_state s
-           LEFT JOIN (SELECT container, COUNT(*)::int AS n FROM channel_messages
-                       WHERE org_id = $1 AND deleted = FALSE AND surface = $3 AND account = $4 GROUP BY container) m
-             ON m.container = s.container
+           LEFT JOIN LATERAL (SELECT COUNT(*)::int AS n FROM channel_messages
+                       WHERE org_id = $1 AND deleted = FALSE AND surface = $3 AND account = $4 AND container = s.container) m
+             ON TRUE
           WHERE s.org_id = $1 AND s.surface = $3 AND s.account = $4
           ORDER BY s.updated_at DESC
           LIMIT $2`,
         [orgId, limit, ...keyOf(opts)],
       );
-      return rows.map((r) => {
-        let members: string[] = [];
-        if (Array.isArray(r.members)) members = r.members as string[];
-        else if (typeof r.members === "string") members = JSON.parse(r.members) as string[];
-        return {
-          container: r.container as string,
-          ...(r.last_ts != null ? { lastTs: r.last_ts as string } : {}),
-          ...(r.oldest_ts != null ? { oldestTs: r.oldest_ts as string } : {}),
-          ...(r.name != null ? { name: r.name as string } : {}),
-          ...(r.kind != null ? { kind: r.kind as ContainerState["kind"] } : {}),
-          members,
-          messageCount: Number(r.message_count),
-          updatedAt: Number(r.updated_at),
-        };
-      });
+      return rows.map((r) => ({
+        container: r.container as string,
+        ...(r.last_ts != null ? { lastTs: r.last_ts as string } : {}),
+        ...(r.oldest_ts != null ? { oldestTs: r.oldest_ts as string } : {}),
+        ...(r.name != null ? { name: r.name as string } : {}),
+        ...(r.kind != null ? { kind: r.kind as ContainerState["kind"] } : {}),
+        members: r.members as string[],
+        messageCount: Number(r.message_count),
+        updatedAt: Number(r.updated_at),
+      }));
     },
 
     close,

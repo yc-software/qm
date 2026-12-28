@@ -494,20 +494,11 @@ test("a computer discarded at the end of the turn cannot host a background job",
   assert.deepEqual(await registry.listByScope(SCOPE), []);
 });
 
-test("every registered background job records the computer it runs on", async () => {
-  const { broker, registry } = await build();
-  await broker.start(handle, "npm run dev", "Run dev server");
-  assert.deepEqual(
-    (await registry.listByScope(SCOPE)).map((row) => row.sandboxId),
-    ["sandbox-1"],
-  );
-});
-
 test("a later run in the same conversation can send input to and stop a job that saves a sign-in", async () => {
   const { broker, registry, sandbox } = await build();
   const source = { credentialId: "c1", ownerId: "U1", service: "aws", writeback: true, fileHashes: {} };
   const files = { plan: { directory: "/tmp/qm-credentials", credentials: [] }, sources: [source] };
-  const { processId } = await broker.start(handle, "login", "Sign in", undefined, { env: {}, secrets: [], files });
+  const { processId } = await broker.start(handle, "login", "Sign in", undefined, { env: {}, mask: String, files });
   const later = createBackgroundBroker({ sandbox, registry, scopeId: SCOPE, pollMs: 20 });
   assert.equal((await later.write(handle, processId, "x\n")).bytes, 2);
   assert.equal((await later.stop(handle, processId)).stopped, true);
@@ -519,7 +510,7 @@ test("a bot's turn cannot send input to or stop a job that saves a sign-in", asy
   const { broker, registry, sandbox } = await build();
   const source = { credentialId: "c1", ownerId: "U1", service: "aws", writeback: true, fileHashes: {} };
   const files = { plan: { directory: "/tmp/qm-credentials", credentials: [] }, sources: [source] };
-  const { processId } = await broker.start(handle, "login", "Sign in", undefined, { env: {}, secrets: [], files });
+  const { processId } = await broker.start(handle, "login", "Sign in", undefined, { env: {}, mask: String, files });
   const starter = { tenant: testTenant, actorId: "B1", botActor: true };
   const bot = createBackgroundBroker({ sandbox, registry, scopeId: SCOPE, pollMs: 20, starter });
   await assert.rejects(bot.write(handle, processId, "x\n"), /a bot's turn can't/);

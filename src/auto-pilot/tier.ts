@@ -10,6 +10,14 @@ const protectedNames = new Set(
 );
 const LINK_MODES = ["120000", "160000"];
 
+export const protectedPaths = {
+  directories: [...protectedDirectories],
+  names: [...protectedNames],
+  prefixes: ["dockerfile", "compose.", ".env"],
+  suffixes: [".tf", ".tfvars"],
+  modes: LINK_MODES,
+};
+
 export interface Tier {
   label: "review" | "needs-human";
   reasons: string[];
@@ -22,11 +30,8 @@ function protectedPath(path: string): boolean {
   const name = segments.at(-1)!.toLowerCase();
   return (
     protectedNames.has(name) ||
-    name.startsWith("dockerfile") ||
-    name.startsWith("compose.") ||
-    name.startsWith(".env") ||
-    name.endsWith(".tf") ||
-    name.endsWith(".tfvars") ||
+    protectedPaths.prefixes.some((prefix) => name.startsWith(prefix)) ||
+    protectedPaths.suffixes.some((suffix) => name.endsWith(suffix)) ||
     segments.slice(0, -1).some((part) => protectedDirectories.has(part.toLowerCase()))
   );
 }
@@ -44,7 +49,7 @@ export function tierOf(rawDiff: string): Tier {
       const shown = paths.length > 1 && path === paths[0] ? `${path} (renamed to ${paths[1]})` : path;
       if (link) held.push(`${shown}: symbolic link or submodule`);
       else if (protectedPath(path)) held.push(`${shown}: protected authentication, security or infrastructure path`);
-      else allowed.push(`${shown}: for the tier reviewer to judge`);
+      else allowed.push(shown);
     }
   }
   if (held.length) return { label: "needs-human", reasons: held };

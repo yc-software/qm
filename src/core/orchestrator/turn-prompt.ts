@@ -13,7 +13,7 @@ import {
 } from "../../credentials/keychain.ts";
 import { loadProtocolFile } from "../../resolution/prompt-vars.ts";
 import { isolationBrief } from "../../sessions/child-isolation.ts";
-import { firedByPoll } from "../../triggers/run-trigger.ts";
+import { firedByWakeTrigger } from "../../triggers/run-trigger.ts";
 import type { ScopeId, Session } from "../../types.ts";
 import { isAgentReply, isNarration, isShownReply, typedBy, type Item, type NewItem } from "../../sessions/items.ts";
 import { singleLine, snippet } from "../../util/text.ts";
@@ -151,7 +151,7 @@ export async function appendTurnGuidance(turn: {
         "Core will deliver your final reply after you finish. Do not call Slack, email, chat, or other send APIs to deliver it yourself; put the exact message to send in your final reply.",
     );
   }
-  if (firedByPoll(input)) {
+  if (firedByWakeTrigger(input)) {
     turnEvents.push(
       "This turn was fired by a scheduled trigger, not a person typing. If there's nothing new worth reporting, call `finish_silently` to end the turn without sending anything.",
     );
@@ -179,7 +179,7 @@ export async function rewriteTargets(
   return spoken.filter((item) => {
     const source = sources.get(item.turnId!);
     if (delegatingRunId && item.turnId !== delegatingRunId && source?.delegatingRunId !== delegatingRunId) return false;
-    return !!source && samePerson(source.actorId, personId) && !firedByPoll(source);
+    return !!source && samePerson(source.actorId, personId) && !firedByWakeTrigger(source);
   });
 }
 
@@ -206,16 +206,17 @@ export function wakeTurnEvent(childWake: boolean, replies: readonly Item[]): str
   );
 }
 
+function internalParticipants(actor: OrchestratorInput["actor"], conversation: OrchestratorInput["conversation"]) {
+  const audienceMembers = conversation.audience.filter((p) => p.type === "internal");
+  return [...(audienceMembers.some((p) => samePerson(p.id, actor.id)) ? [] : [actor]), ...audienceMembers];
+}
+
 export async function conversationRoster(
   actor: OrchestratorInput["actor"],
   conversation: OrchestratorInput["conversation"],
   directory: Pick<DirectoryStore, "getMany">,
 ): Promise<DirectoryMember[]> {
-  const audienceMembers = conversation.audience.filter((p) => p.type === "internal");
-  const participants = [
-    ...(audienceMembers.some((p) => samePerson(p.id, actor.id)) ? [] : [actor]),
-    ...audienceMembers,
-  ];
+  const participants = internalParticipants(actor, conversation);
   const found = [...(await directory.getMany([...new Set(participants.flatMap((p) => rosterIds(p.id)))])).values()];
   const seen = new Set<string>();
   const resolved: DirectoryMember[] = [];
@@ -236,10 +237,10 @@ export async function conversationKeychain(
   scopeId: ScopeId,
   external: boolean,
 ) {
-  const audienceMembers = conversation.audience.filter((p) => p.type === "internal");
-  const members = [...(audienceMembers.some((p) => samePerson(p.id, actor.id)) ? [] : [actor]), ...audienceMembers].map(
-    (p) => ({ id: p.id, ...(p.displayName ? { displayName: p.displayName } : {}) }),
-  );
+  const members = internalParticipants(actor, conversation).map((p) => ({
+    id: p.id,
+    ...(p.displayName ? { displayName: p.displayName } : {}),
+  }));
   const keychain = external ? undefined : deps.keychain;
   const [entriesByOwner, connectorsByOwner, asks] = await Promise.all([
     keychain?.listByOwners(members.map((m) => m.id)) ?? new Map(),
@@ -327,12 +328,9 @@ export function keychainCredentialLabels(
 export async function addConversationBlocks(turn: {
   deps: OrchestratorDeps;
   actor: OrchestratorInput["actor"];
-  conversation: OrchestratorInput["conversation"];
-  scopeId: ScopeId;
   external: boolean;
   turnContextBlocks: SystemContextBlocks;
   credentialDescriptions: CredentialCatalog["credentialDescriptions"];
-  openOwnerKeychain: CredentialCatalog["openOwnerKeychain"];
   scopeKeychainGrants: () => Promise<Parameters<typeof renderKeychainManifest>[0]["scopeGrants"]>;
   rosterMembers: DirectoryMember[] | undefined;
   keychain: ConversationKeychain | undefined;
@@ -346,12 +344,9 @@ export async function addConversationBlocks(turn: {
   const {
     deps,
     actor,
-    conversation,
-    scopeId,
     external,
     turnContextBlocks,
     credentialDescriptions,
-    openOwnerKeychain,
     scopeKeychainGrants,
     rosterMembers,
     keychain,
@@ -410,10 +405,6 @@ export async function addConversationBlocks(turn: {
           allowedIds.has(entry.credentialId))),
   );
   const manifest = renderKeychainManifest({
-    scopeId,
-    conversationKind: conversation.kind,
-    openOwnerKeychain,
-    actorId: actor.id,
     members: keychain.members.map((m) => (named.has(personKey(m.id)) ? m : { id: m.id })),
     entriesByOwner,
     connectorsByOwner: keychain.connectorsByOwner,

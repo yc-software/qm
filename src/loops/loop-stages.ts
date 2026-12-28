@@ -37,7 +37,7 @@ function itemSource(item: LoopItem): string {
     dedupeKey: item.sourceKey,
     state: ledgerState(item),
     ...(item.source ? { source: item.source } : {}),
-    sourcePayload: agentSourcePayload(item.sourcePayload ?? {}, item.source),
+    sourcePayload: agentSourcePayload(item.sourcePayload ?? {}),
   });
   return screened(promptText(source));
 }
@@ -204,7 +204,7 @@ export function parseOutputs(reply: string): CapturedArtifact[] | undefined {
   return list.length > 0 && out.length === 0 ? undefined : out;
 }
 
-export async function parseVerdict(
+export async function parseJudgeReply(
   reply: string,
   checks: string[],
   condition: string,
@@ -390,7 +390,7 @@ export function workPrompt(
         }
       : {}),
     ...(item.sourcePayload
-      ? { sourcePayload: JSON.parse(promptText(JSON.stringify(agentSourcePayload(item.sourcePayload, item.source)))) }
+      ? { sourcePayload: JSON.parse(promptText(JSON.stringify(agentSourcePayload(item.sourcePayload)))) }
       : {}),
   });
   const input = [

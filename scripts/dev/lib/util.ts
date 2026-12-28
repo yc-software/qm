@@ -1,16 +1,8 @@
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 
-export function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 export function nowEpoch(): number {
   return Math.floor(Date.now() / 1000);
-}
-
-export function todayYmd(epoch = nowEpoch()): string {
-  return new Date(epoch * 1000).toISOString().slice(0, 10);
 }
 
 export function formatAge(sec: number): string {
@@ -41,6 +33,7 @@ export function envSha(env: Record<string, string>): string {
 }
 
 export { errMessage, swallowAs } from "../../../src/util/errors.ts";
+export { sleep } from "../../../src/util/async.ts";
 
 export function bestEffort(fn: () => void): unknown {
   try {

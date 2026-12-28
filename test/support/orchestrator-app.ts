@@ -1,7 +1,4 @@
 import type { ScopeId, TurnOrigin, TurnRequest } from "../../src/types.ts";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { buildApp as buildAppRaw } from "./build-app.ts";
 import { testConfig } from "./test-config.ts";
 import type { Config } from "../../src/config.ts";
@@ -55,17 +52,13 @@ export function buildApp(...args: Parameters<typeof buildAppRaw>): ReturnType<ty
 }
 
 export function freshApp(overrides: Partial<Config> = {}, securityScreener?: SecurityScreener) {
-  const config = testConfig({
-    dataDir: mkdtempSync(join(tmpdir(), "ap-")),
-    ...overrides,
-  });
+  const config = testConfig(overrides);
   config.spritesSandbox.namePrefix ??= `test-${hashId([config.dataDir]).slice(0, 10)}`;
   return buildApp(config, securityScreener ? { securityScreener } : {});
 }
 
 export function signedConfig(overrides: Partial<Config> = {}) {
   return testConfig({
-    dataDir: mkdtempSync(join(tmpdir(), "ap-")),
     signingSecret: "test-secret",
     apiBaseUrl: "https://core.example.com",
     ...overrides,

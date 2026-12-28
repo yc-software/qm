@@ -32,14 +32,27 @@ export type ProviderErrorCode =
   | "transient"
   | "unknown";
 
+export interface OwnKeyFailure {
+  provider: string;
+  code: ProviderErrorCode;
+  message: string;
+}
+
 export class ProviderTurnError extends Error {
   readonly code: ProviderErrorCode;
   readonly retryable: boolean;
   readonly status?: number;
   readonly raw: string;
+  readonly ownKeyFailure?: OwnKeyFailure;
   constructor(
     message: string,
-    info: { code: ProviderErrorCode; retryable: boolean; status?: number | undefined; raw: string },
+    info: {
+      code: ProviderErrorCode;
+      retryable: boolean;
+      status?: number | undefined;
+      raw: string;
+      ownKeyFailure?: OwnKeyFailure | undefined;
+    },
   ) {
     super(message);
     this.name = "ProviderTurnError";
@@ -47,6 +60,7 @@ export class ProviderTurnError extends Error {
     this.retryable = info.retryable;
     if (info.status !== undefined) this.status = info.status;
     this.raw = info.raw;
+    if (info.ownKeyFailure) this.ownKeyFailure = info.ownKeyFailure;
   }
 }
 
@@ -105,7 +119,9 @@ export function modelBudgetMessage(opts: {
   providersUrl?: string;
   settingsUrl?: string;
   personalModelAuth?: boolean;
+  hostChat?: boolean;
 }): string {
+  if (opts.hostChat) return "I've reached the usage limit for your team, so I can't reply right now.";
   if (opts.isAdmin) {
     return opts.providersUrl
       ? `This workspace has used up its included model budget. Add your own Anthropic, OpenAI, or OpenRouter API key to keep running: ${opts.providersUrl}`

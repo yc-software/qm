@@ -1,3 +1,4 @@
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import "./support/auto-fake-sprites.ts";
 
@@ -15,6 +16,7 @@ import { testConfig } from "./support/test-config.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { personalScope } from "../src/types.ts";
+import { settle } from "./support/settle.ts";
 
 function freshApp() {
   const dataDir = mkdtempSync(join(tmpdir(), "ap-title-"));
@@ -208,10 +210,7 @@ test("regenerateTitle retitles from the visible transcript; a stranger gets null
   assert.equal(await app.regenerateTitle(sid, "intruder"), null);
   assert.equal(await app.regenerateTitle("does-not-exist", "U1"), null);
 
-  await app.upsertDirectory([
-    { principalId: "U1", displayName: "One", type: "internal" },
-    { principalId: "U2", displayName: "Two", type: "internal" },
-  ]);
+  await seedMembers(app, [testMember("U1", "One"), testMember("U2", "Two")]);
   const shared = (await app.spawnSession("U1", { scopeId: personalScope("U1") }))!.session;
   assert.equal((await app.addSessionParticipants(testTenant, shared.id, "U1", ["U2"], ["U2"])).status, "ok");
   await app.turn({
@@ -284,14 +283,10 @@ test("a first message titled NONE is retitled once from the first exchange", asy
     },
   });
   const callsFor = (text: string) => calls.filter((call) => call.includes(text));
-  const until = async (done: () => boolean | Promise<boolean>) => {
-    while (!(await done())) await new Promise((r) => setTimeout(r, 5));
-  };
-
   const found = await built.app.turn(dm("Plan the board review", "web:U1:retry-found"));
-  await until(async () => (await built.app.getSession(found.sessionId!))?.session.title === "Board review plan");
+  await settle(async () => (await built.app.getSession(found.sessionId!))?.session.title === "Board review plan");
   const none = await built.app.turn(dm("help me plan this out", "web:U1:retry-none"));
-  await until(async () => (await built.app.getSession(none.sessionId!))?.session.title === "Map viewer port plan");
+  await settle(async () => (await built.app.getSession(none.sessionId!))?.session.title === "Map viewer port plan");
 
   assert.equal(callsFor("plan this out").length, 2);
   assert.match(callsFor("plan this out")[1]!, /\n\nAssistant:\n/);

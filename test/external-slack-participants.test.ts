@@ -1,3 +1,4 @@
+import { channelPair, seedChannels, testChannel } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -63,7 +64,7 @@ test("with the toggle on, an internal actor may drive a Slack turn in a room wit
   const res = await built.app.turn(externalChannelTurn("slack"));
   assert.equal(res.status, "ok");
   assert.match(res.reply ?? "", /You said: hello channel/);
-  await built.app.upsertChannels([{ channelId: "C1", name: "c1" }], [{ channelId: "C1", principalId: "U1" }]);
+  await seedChannels(built.app, [testChannel("C1", "c1")], [channelPair("C1", "U1")]);
   const runId = (await built.runs.list())[0]!.id;
   assert.equal(await built.app.swarms!.authorizes({ actorId: "U1", scopeId: scopeId("channel", "C1"), runId }), false);
 });

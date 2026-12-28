@@ -1,8 +1,10 @@
 import type { App } from "../../app.ts";
 import type { ServerDeps } from "../../deps.ts";
 import { parseScopeId, scopeId as makeScopeId } from "../../../types.ts";
+import type { DistinctScope } from "../../../sessions/session-store.ts";
 import type { Tenant } from "../../../tenants/context.ts";
 import { foldPrincipalId, personIds } from "../../../directory/person.ts";
+import type { DirectoryMember } from "../../../directory/directory-store.ts";
 import { sendJson } from "../../http.ts";
 import { orgScope, requireScopedAdmin, type AuthorizedAdmin } from "../shared.ts";
 import { type ApiCtx } from "../route.ts";
@@ -47,6 +49,10 @@ export async function personNamer(
     only ? app.directoryMembersFor(only).then((found) => [...found.values()]) : app.directoryMembers(),
     deps.identity.refresh(),
   ]);
+  return memberNamer(members);
+}
+
+export function memberNamer(members: DirectoryMember[]): (principalId: string) => string | undefined {
   const byId = new Map(members.map((m) => [foldPrincipalId(m.principalId), m.displayName?.trim() || m.principalId]));
   return (principalId) => {
     const ids = [principalId, ...personIds(principalId)];
@@ -54,16 +60,21 @@ export async function personNamer(
   };
 }
 
+export function threadRefOwner(resource: string) {
+  const start = resource.indexOf(":");
+  const end = resource.lastIndexOf(":");
+  if (start < 1 || end <= start + 1 || end === resource.length - 1) return undefined;
+  return resource.slice(start + 1, end);
+}
+
 export function threadRefLabel(
   resource: string | undefined,
   nameOf: (principalId: string) => string | undefined,
 ): string | undefined {
-  const start = resource?.indexOf(":") ?? -1;
-  const end = resource?.lastIndexOf(":") ?? -1;
-  if (!resource || start < 1 || end <= start + 1 || end === resource.length - 1) return undefined;
-  const principalId = resource.slice(start + 1, end);
+  const principalId = resource && threadRefOwner(resource);
+  if (!principalId) return undefined;
   const owner = nameOf(principalId);
-  return owner && owner !== principalId ? `${resource.slice(0, start)}:${owner}${resource.slice(end)}` : undefined;
+  return owner && owner !== principalId ? resource?.replace(`:${principalId}:`, () => `:${owner}:`) : undefined;
 }
 
 export async function discoverScopes(
@@ -71,12 +82,15 @@ export async function discoverScopes(
   deps: ServerDeps,
   tenant: Tenant,
   extraScopeIds: Iterable<string> = [],
-  { flagTargets = false }: { flagTargets?: boolean } = {},
+  { flagTargets = false, sessionScopes }: { flagTargets?: boolean; sessionScopes?: DistinctScope[] } = {},
 ): Promise<Map<string, string>> {
-  const include = (id: string) => !flagTargets || (!id.startsWith("personal:") && !id.startsWith("team:"));
+  const include = (id: string) => {
+    const { kind } = parseScopeId(id);
+    return !flagTargets || (kind !== "personal" && kind !== "team");
+  };
   const labels = new Map<string, string>([[orgScope(deps), "org-wide"]]);
   const [scopes, participants, grants] = await Promise.all([
-    deps.sessions.distinctScopes(),
+    sessionScopes ?? deps.sessions.distinctScopes(),
     flagTargets ? [] : deps.sessions.distinctParticipants(),
     flagTargets ? [] : deps.admin.listGrants(tenant),
   ]);

@@ -1,3 +1,5 @@
+import { storeMembers } from "./support/directory-fixtures.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import "./support/auto-fake-sprites.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -9,7 +11,7 @@ import { testConfig } from "./support/test-config.ts";
 
 test("Slack group DM contexts list the other members with their Slack photos", async () => {
   const { app, directory } = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "ctx-group-")) }));
-  await directory.replace([
+  await storeMembers(directory, [
     { principalId: "U1", displayName: "sam", type: "internal", slackId: "U1" },
     {
       principalId: "U2",
@@ -26,7 +28,7 @@ test("Slack group DM contexts list the other members with their Slack photos", a
       avatarUrl: "http://insecure.example.com/b.png",
     },
   ]);
-  await directory.upsertGroup("G1", ["U1", "U2", "U3"], "slack");
+  await directory.upsertGroup(testTenant, "G1", ["U1", "U2", "U3"], "slack");
   await app.turn({
     surface: "test",
     actor: { externalId: "U1" },

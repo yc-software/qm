@@ -1,3 +1,5 @@
+import { createSweeper } from "../util/sweeper.ts";
+
 export class SlackPluginStartCleanupError extends AggregateError {
   readonly cleanup: () => Promise<void>;
 
@@ -20,7 +22,6 @@ export function createSlackRuntimeReconciler<Config>(opts: {
   onError?: (error: unknown) => void;
 }) {
   let active: { plugin: { stop(): Promise<void> }; version: string; config: Config } | null = null;
-  let timer: NodeJS.Timeout | null = null;
   let inFlight: Promise<void> | null = null;
   let stopping: Promise<void> | null = null;
   let stopped = opts.startPaused ?? false;
@@ -78,25 +79,23 @@ export function createSlackRuntimeReconciler<Config>(opts: {
     });
     return inFlight;
   };
-  const tick = (): void => {
-    void run().catch((error) => opts.onError?.(error));
-  };
+  const sweeper = createSweeper(() => run().catch((error) => opts.onError?.(error)), opts.intervalMs ?? 5_000, {
+    label: "Slack runtime reconciliation",
+    immediate: true,
+  });
 
   return {
     start() {
-      if (timer || stopping || (stopped && (active || pendingCleanup))) return;
+      if (stopping || (stopped && (active || pendingCleanup))) return;
       stopped = false;
-      tick();
-      timer = setInterval(tick, opts.intervalMs ?? 5_000);
-      timer.unref();
+      sweeper.start();
     },
     reconcile: run,
     stop(): Promise<void> {
       if (stopping) return stopping;
       stopped = true;
-      if (timer) clearInterval(timer);
-      timer = null;
       stopping = (async () => {
+        await sweeper.stop();
         await inFlight?.catch(() => {});
         if (pendingCleanup) {
           await pendingCleanup();

@@ -1,5 +1,6 @@
 import { canonicalJson } from "../../cli/src/canonical-json.ts";
-import { approvedCallRunning, newApprovalRecord } from "../core/orchestrator/approvals.ts";
+import { newApprovalRecord } from "../core/orchestrator/approvals.ts";
+import { approvedCallRunning } from "../core/orchestrator/earlier-approvals.ts";
 import { approvalCardId, commandApprovalId, toolCallApprovalKey } from "../core/approval-id.ts";
 import { approvalCallText } from "../agent/agent-tools/wrappers.ts";
 import { carriesPersonAuthority } from "./artifact-share.ts";
@@ -12,6 +13,7 @@ interface ApiAction {
   method: string;
   path: string;
   body?: unknown;
+  approvalContext?: unknown;
 }
 
 function requestAction(ctx: ApiCtx): ApiAction {
@@ -26,11 +28,15 @@ function sameAction(a: unknown, b: ApiAction): boolean {
   return canonicalJson(a ?? null) === canonicalJson(b);
 }
 
-export async function actionApproved(ctx: ApiCtx, card: { summary: string; shownBody?: unknown }): Promise<boolean> {
+export async function actionApproved(
+  ctx: ApiCtx,
+  card: { summary: string | (() => Promise<string>); shownBody?: unknown; approvalContext?: unknown },
+): Promise<boolean> {
   const claims = ctx.capability;
   if (!claims) return true;
   const { deps, res } = ctx;
   const action = requestAction(ctx);
+  if (card.approvalContext !== undefined) action.approvalContext = card.approvalContext;
   const presented = approvedReplays.get(ctx.req);
   if (presented && claims.sessionId && claims.runId && deps.sessions) {
     const items = await deps.sessions.getItems(claims.sessionId, { turnId: claims.runId });
@@ -54,7 +60,7 @@ export async function actionApproved(ctx: ApiCtx, card: { summary: string; shown
       {
         sessionId: claims.sessionId,
         command,
-        summary: card.summary,
+        summary: typeof card.summary === "string" ? card.summary : await card.summary(),
         reason: "Needs your sign-off",
         approvalKey,
         kind: "approval",
@@ -72,7 +78,7 @@ export async function actionApproved(ctx: ApiCtx, card: { summary: string; shown
     error: "approval_required",
     card: approvalCardId(approvalKey),
     message:
-      "This step needs the person's sign-off, so an approval card for this exact request was sent to them. Approving it runs this request as-is and continues the task; don't retry it.",
+      "This step needs the person's sign-off, so an approval card for this exact request was sent to them. Approving it runs this request as-is and wakes you with the result; don't retry it.",
   });
   return false;
 }

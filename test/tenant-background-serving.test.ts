@@ -123,7 +123,7 @@ test("background claims skip work owned by a tenant that is not serving", { skip
   const sessions = createPostgresSessionStore(url);
   const discovery = createTenantSlackRuntimes({
     runtimeFor: (tenant) => {
-      discovered.push(tenant);
+      discovered.push(tenant.id);
       return { start: () => undefined, reconcile: async () => undefined, stop: async () => undefined };
     },
     tenants: () => sessions.tenantLookup.slackTenants(),

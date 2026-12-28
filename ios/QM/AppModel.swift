@@ -39,6 +39,7 @@ final class AppModel {
   private let signIn = SignIn()
   private var cleanedAccount: String?
   private let defaults: UserDefaults
+  private let configuration: URLSessionConfiguration
   private var loadRevision = UUID()
   private var pageRevision = UUID()
   private var paged = false
@@ -49,6 +50,7 @@ final class AppModel {
     configuration: URLSessionConfiguration = .ephemeral
   ) {
     self.defaults = defaults
+    self.configuration = configuration
     let raw =
       defaults.string(forKey: "workspaceOrigin") ?? configuredURL
       ?? (Bundle.main.object(forInfoDictionaryKey: "QMBaseURL") as? String ?? "")
@@ -64,8 +66,12 @@ final class AppModel {
       throw QMError.message("That isn’t a valid workspace address. \(Self.workspaceAddressHint)")
     }
     if url == client?.baseURL { return }
-    signOut()
-    client = APIClient(baseURL: url)
+    signIn.cancel()
+    unregisterPushDevice(from: client)
+    client?.invalidate()
+    client = APIClient(baseURL: url, configuration: configuration)
+    clearAccount()
+    error = nil
     defaults.set(url.absoluteString, forKey: "workspaceOrigin")
   }
 
@@ -121,6 +127,27 @@ final class AppModel {
     #else
       return false
     #endif
+  }
+
+  func signedInWorkspaces() -> Set<URL> {
+    Set(SessionVault.accounts().compactMap(Self.workspaceURL))
+  }
+
+  func signOut(of workspace: URL) {
+    guard workspace != client?.baseURL else {
+      signOut()
+      return
+    }
+    let other = APIClient(baseURL: workspace, configuration: configuration)
+    unregisterPushDevice(from: other)
+    if let user = other.vault.user() {
+      DraftStore.removeAccount(workspace.absoluteString + user)
+    }
+    other.signOut()
+  }
+
+  static func workspaceLabel(_ url: URL) -> String {
+    url.host().map { host in url.port.map { "\(host):\($0)" } ?? host } ?? url.absoluteString
   }
 
   static var workspaceAddressHint: String {
@@ -226,6 +253,7 @@ final class AppModel {
       let account = client.baseURL.absoluteString + user.user
       if cleanedAccount != account {
         try DraftStore.pruneAttachments(account)
+        client.vault.setUser(user.user)
         cleanedAccount = account
       }
       guard self.client === client, current == client.generation, loadRevision == revision else {
@@ -436,12 +464,15 @@ final class AppModel {
     identity.map { .draft(user: $0.user) }
   }
 
+  private func unregisterPushDevice(from client: APIClient?) {
+    guard let client, let pushToken else { return }
+    client.sendDetached(
+      "api/push/device", query: [.init(name: "token", value: pushToken)], method: "DELETE")
+  }
+
   func signOut() {
     signIn.cancel()
-    if let client, let pushToken {
-      client.sendDetached(
-        "api/push/device", query: [.init(name: "token", value: pushToken)], method: "DELETE")
-    }
+    unregisterPushDevice(from: client)
     if let client, let identity {
       DraftStore.removeAccount(client.baseURL.absoluteString + identity.user)
     }
@@ -452,6 +483,10 @@ final class AppModel {
 
   func resetAfterSessionLoss() {
     guard client?.hasSession != true else { return }
+    clearAccount()
+  }
+
+  private func clearAccount() {
     loadRevision = UUID()
     resetPaging()
     loading = false

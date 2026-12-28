@@ -1,19 +1,19 @@
 import type { Job } from "pg-boss";
 import { poolBoss } from "../cron/job-queue.ts";
-import type { DeliveryStore } from "../delivery/delivery-store.ts";
+import type { DeliveryHead, DeliveryStore } from "../delivery/delivery-store.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import { inTenant } from "../tenants/claim.ts";
 import { type Tenant, withoutTenant } from "../tenants/context.ts";
-import { SLACK_DELIVERY_TYPES, type Delivery } from "../types.ts";
+import { SLACK_DELIVERY_TYPES } from "../types.ts";
 import { errorAlreadyReported, reportFailure, reportFailureAs, swallowAs } from "../util/errors.ts";
-import { slackRetryAfterMs } from "./delivery.ts";
+import { slackRetryAfterMs } from "./payloads.ts";
 
 export const SLACK_DELIVERY_CLAIM_MS = 15_000;
 const SLACK_DELIVERY_WORKERS = 10;
 const QUEUE = "slack-delivery";
 const SWEEP = "slack-delivery-sweep";
 
-export type DeliveryLane = (d: Delivery) => Promise<void>;
+export type DeliveryLane = (d: DeliveryHead) => Promise<void>;
 export type SlackDeliveryJobs = ReturnType<typeof createSlackDeliveryJobs>;
 
 interface Conversation {

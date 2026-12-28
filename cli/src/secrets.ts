@@ -775,10 +775,10 @@ function conditionClause(condition: SecretCondition): string {
   return `env.${condition.service}.${condition.name} is ${JSON.stringify(condition.value)}`;
 }
 
-export function renderEnvExample(config: QmConfig): string {
+export function renderEnvExample(config: QmConfig, mint = false): string {
   const generate = (command: string): string => command.replace("<fly-org>", config.flyOrg ?? "<fly-org>");
   const lines = [
-    "# Secret values for this deployment. This file holds names only; copy it to .env and fill in",
+    `# Secret values for this deployment. ${mint ? "Local signing keys were generated; fill in the blanks" : "This file holds names only; copy it to .env and fill in"}`,
     "# the values. .env is gitignored. `qm secrets push` transfers values without persisting",
     "# or printing them.",
     "",
@@ -793,7 +793,7 @@ export function renderEnvExample(config: QmConfig): string {
     if (hint) lines.push(`# Generate with: ${generate(hint)}`);
     if (secret.managedBy === "render") lines.push(`# ${secret.name}=  # supplied by qm up on Render`);
     else if (secret.managedBy === "terraform") lines.push(`# ${secret.name}=  # populated by Terraform`);
-    else if (secret.required) lines.push(`${secret.name}=`);
+    else if (secret.required) lines.push(`${secret.name}=${(mint && mintLocalSecret(secret)) || ""}`);
     else lines.push(`# ${secret.name}=  # optional`);
     lines.push("");
   }

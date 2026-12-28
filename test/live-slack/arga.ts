@@ -1,6 +1,6 @@
-import { createKeyedQueue } from "../../src/util/async.ts";
+import { createKeyedQueue, sleep } from "../../src/util/async.ts";
 import { errMessage } from "../../src/util/errors.ts";
-import { sleep, slackSignatureHeaders } from "./slack.ts";
+import { slackSignatureHeaders } from "./slack.ts";
 import slackManifest from "../../src/slack/manifest.json" with { type: "json" };
 import qaManifest from "./qa-driver.manifest.json" with { type: "json" };
 

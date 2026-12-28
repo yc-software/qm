@@ -8,6 +8,8 @@ import type { SessionOrigin } from "../sessions/session-store.ts";
 import type { UserStore } from "../identity/user-store.ts";
 import { mintSignedPayload, verifySignedPayload } from "./signed-token.ts";
 
+export const BLOB_ID = /^[0-9a-f]{32}$/;
+
 export const CAPABILITY_TTL_MS = 60 * 60_000;
 export const APP_CREDENTIAL_TTL_MS = 10 * 365 * 24 * 60 * 60_000;
 const DEFAULT_SANDBOX_CAPABILITY_TTL_HOURS = 48;
@@ -29,6 +31,7 @@ export const SANDBOX_CAPABILITY_TTL_MS = parseSandboxCapabilityTtlMs(undefined);
 export const MCP_AUD = "personal-mcp";
 export const BROWSER_MODEL_AUD = "browser-model";
 export const SANDBOX_MODEL_AUD = "sandbox-model";
+export const HARNESS_BRIDGE_AUD = "harness-bridge";
 
 export const CONTROL_PLANE_AUD = "control-plane";
 export const OAUTH_CONSENT_AUD = "oauth-consent";
@@ -154,6 +157,7 @@ export interface CapabilityClaims {
   runAttempt?: number;
   runLeaseToken?: string;
   deployment?: string;
+  harness?: string;
   botActor?: boolean;
   actAsActor?: boolean;
   threadRef?: string;
@@ -274,14 +278,13 @@ export async function verifyCapabilityToken(
         EGRESS_PROXY_AUD,
         SANDBOX_MODEL_AUD,
         AUTO_PILOT_REVIEW_AUD,
+        HARNESS_BRIDGE_AUD,
       ].includes(claims.aud ?? "")
     )
       return null;
   } else if (!Number.isSafeInteger(claims.exp) || now >= claims.exp) return null;
   return claims;
 }
-
-const BLOB_ID = /^[0-9a-f]{32}$/;
 
 export async function verifyBlobTransferCapability(
   token: string,

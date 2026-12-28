@@ -29,11 +29,13 @@ export function slackSurfaceOrigin(source: {
   userId: string;
   policyNamespace?: string;
   replyThreadTs?: string;
+  outboxOnly?: true;
   external?: ExternalAudienceAccess;
 }): TurnSurfaceOrigin {
   return {
     author: { surface: "slack", account: source.accountId, id: source.userId },
     workspace: source.teamId,
+    ...(source.outboxOnly ? { outboxOnly: true } : {}),
     ...(source.policyNamespace ? { policyNamespace: source.policyNamespace } : {}),
     ...(source.replyThreadTs ? { replyThread: source.replyThreadTs } : {}),
     ...(source.external

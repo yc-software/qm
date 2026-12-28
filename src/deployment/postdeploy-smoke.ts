@@ -20,7 +20,7 @@ export const PARALLEL_EXCEPTION_QUERY = `
     AND n.nspname NOT IN ('pg_catalog', 'information_schema')
 `;
 
-export const INVALID_INDEX_QUERY = `
+const INVALID_INDEX_QUERY = `
   SELECT n.nspname AS schema_name, c.relname AS index_name
   FROM pg_index i
   JOIN pg_class c ON c.oid = i.indexrelid

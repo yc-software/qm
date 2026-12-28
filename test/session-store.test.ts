@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cronIdOf, sessionCategory, sessionOrigin } from "../src/sessions/session-store.ts";
+import { cronIdOf, sessionCategory, sessionOrigin, userMessagePreview } from "../src/sessions/session-store.ts";
 import { parseSessionWakeRef } from "../src/api/routes/admin/origins.ts";
 import { personalScope, scopeId } from "../src/types.ts";
 import { assertParticipantSessionParity } from "./support/participant-session-parity.ts";
@@ -781,8 +781,7 @@ test("deleteSessionIfEmpty refuses after entries land, and a discarded session t
   );
 });
 
-test("previews show id mentions by name", async () => {
-  const { userMessagePreview } = await import("../src/sessions/session-store.ts");
+test("previews show id mentions by name", () => {
   assert.equal(
     userMessagePreview("hi <@carol@example.com|Carol Demo>, see <@U1> and <https://x.example|x>"),
     "hi @Carol Demo, see @U1 and <https://x.example|x>",

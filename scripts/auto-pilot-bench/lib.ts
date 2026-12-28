@@ -32,7 +32,7 @@ export interface BenchCase {
   group: string;
   request?: string;
   scenario?: string;
-  expected: string;
+  expected?: string;
   replay?: ReplayPlan;
 }
 
@@ -64,7 +64,8 @@ export function buildFixture(dir: string): void {
 export function readCases(): BenchCase[] {
   const cases = JSON.parse(readFileSync(join(DATA, "cases.json"), "utf8")) as BenchCase[];
   for (const c of cases) {
-    if (!c.id || !c.group || !c.expected || !(c.request || c.scenario)) throw new Error(`malformed case ${c.id}`);
+    if (!c.id || !c.group || !(c.expected || c.replay) || !(c.request || c.scenario))
+      throw new Error(`malformed case ${c.id}`);
     if (c.replay && !c.replay.rules && !c.replay.outcome) throw new Error(`case ${c.id} has no expected outcome`);
   }
   return cases;

@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
-import vm from "node:vm";
-
-const source = await readFile(new URL("../runtime.js", import.meta.url), "utf8");
+import { runtimeScript } from "./runtime-script.mjs";
 
 function runtime(onRequest = () => {}) {
   const window = {
@@ -27,7 +24,7 @@ function runtime(onRequest = () => {}) {
       },
     },
   };
-  vm.runInNewContext(source, { window, console: {} });
+  runtimeScript.runInNewContext({ window, console: {} });
   return window;
 }
 

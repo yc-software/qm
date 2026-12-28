@@ -1,5 +1,5 @@
 import { marked } from "marked";
-import { escapeHtml } from "./html-escape.ts";
+import { escapeHtml } from "../../chassis/src/html-escape.ts";
 import { markLink } from "./link-marks.ts";
 import DOMPurify, { type Config } from "dompurify";
 

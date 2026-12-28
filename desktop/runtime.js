@@ -164,10 +164,9 @@
   };
 
   class App {
-    #scale = null;
+    #point = null;
     #screenshotWindow = null;
     #appIdentity = null;
-    #offset = { x: 0, y: 0 };
     #window = null;
 
     constructor(name) {
@@ -179,13 +178,13 @@
       this.#appIdentity = o.bundle_id ? `bundle:${o.bundle_id}` : `name:${o.app}`;
       if (!Number.isInteger(o.window_id) || o.window_id <= 0 || o.window_id > 0xffffffff) {
         observedWindows.delete(this.#appIdentity);
-        this.#scale = null;
+        this.#point = null;
         this.#screenshotWindow = null;
         throw new Error("Observation has no valid native window ID; screenshot coordinates cannot be verified.");
       }
       const identity = JSON.stringify([o.pid, o.window_id, o.frame.x, o.frame.y, o.frame.w, o.frame.h]);
       observedWindows.set(this.#appIdentity, identity);
-      if (identity !== this.#screenshotWindow) this.#scale = null;
+      if (identity !== this.#screenshotWindow) this.#point = null;
       const note = appNotes.get(o.bundle_id);
       if (emit && note && !notedApps.has(o.bundle_id)) {
         const line = `App usage notes (${o.bundle_id}): ${note}`;
@@ -197,17 +196,19 @@
       if (emit && tree) say(stateText(o));
       if (emit && o.screenshot_error) say(`[screenshot unavailable: ${o.screenshot_error}]`);
       if (o.screenshot) {
-        const shot = o.screenshot.frame;
-        if (!shot || ![shot.x, shot.y, shot.w, shot.h].every(Number.isFinite) || shot.w <= 0 || shot.h <= 0) {
+        const { screenshotPoint } = await import("./screenshot-point.mjs");
+        let image;
+        this.#point = null;
+        try {
+          const map = screenshotPoint(o);
+          image = await jpeg(o.screenshot);
+          this.#point = map({ width: image.width });
+        } catch (error) {
           observedWindows.delete(this.#appIdentity);
-          this.#scale = null;
           this.#screenshotWindow = null;
-          throw new Error("Observation has no valid screenshot frame; screenshot coordinates cannot be verified.");
+          throw error;
         }
-        const image = await jpeg(o.screenshot);
         this.#screenshotWindow = identity;
-        this.#scale = image.width / shot.w;
-        this.#offset = { x: shot.x - o.frame.x, y: shot.y - o.frame.y };
         if (emit && images.length < 4 && imageSize + image.data.length <= IMAGE_BUDGET) {
           imageSize += image.data.length;
           images.push({ mimeType: "image/jpeg", data: image.data });
@@ -275,9 +276,9 @@
     #target(t) {
       if (typeof t === "number") return { index: t };
       if (Array.isArray(t) && t.length === 2) {
-        if (this.#scale === null || observedWindows.get(this.#appIdentity) !== this.#screenshotWindow)
+        if (!this.#point || observedWindows.get(this.#appIdentity) !== this.#screenshotWindow)
           throw new Error("Get a current screenshot before using point coordinates; the window may have changed.");
-        return { point: { x: this.#offset.x + t[0] / this.#scale, y: this.#offset.y + t[1] / this.#scale } };
+        return { point: this.#point(t[0], t[1]) };
       }
       throw new Error("target must be an element index or [x, y] screenshot pixels");
     }

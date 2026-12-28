@@ -115,7 +115,7 @@ test("a runtime-mount provider (no image) leaves versions image-less — Docker 
   );
 });
 
-test("a reconcile-capable provider receives each version's git bundle and marks the applied version", async () => {
+test("a bundle-applying provider receives each version's git bundle and marks the applied version", async () => {
   const deployStore = createDeployStore(testDeployBackings());
   const reconciles: Array<{ commit: string | undefined; bundle: Uint8Array }> = [];
   const deploy = createDeployService({
@@ -129,7 +129,7 @@ test("a reconcile-capable provider receives each version's git bundle and marks 
       apply: async () => {
         throw new Error("image path should not be used for git-backed versions");
       },
-      reconcile: async (_d, version, bundle) => {
+      applyBundle: async (_d, version, bundle) => {
         reconciles.push({ commit: version.commit, bundle });
         return { host: "app.flycast", port: 80 };
       },
@@ -161,7 +161,7 @@ test("a reconcile-capable provider receives each version's git bundle and marks 
   );
   assert.ok(
     reconciles.every((r) => r.bundle.byteLength > 0),
-    "each reconcile receives a git bundle",
+    "each applyBundle call receives a git bundle",
   );
   assert.equal((await deployStore.get(d.id))!.appliedVersion, 2);
 });

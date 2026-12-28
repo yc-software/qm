@@ -14,6 +14,7 @@ import {
 } from "./shared.ts";
 import { VIEW_TITLE, type AdminPage } from "./sections.ts";
 import { orgWide, plural, scopeName, scopeRows, scopeSelect, when } from "./activity.ts";
+import { cronName } from "./history.ts";
 import { errChain } from "../../../chassis/src/errors.ts";
 
 type Row = Record<string, any>;
@@ -180,13 +181,6 @@ function apps(page: AdminPage, data: Row, header: Header) {
   );
 }
 
-const cronName = (c: Row) =>
-  c.title ||
-  c.message ||
-  String(c.action || "")
-    .split("\n")[0]
-    .slice(0, 96) ||
-  "Cron " + c.id;
 const cronStatus = (c: Row) => (c.archived && "archived") || (c.enabled === false ? "disabled" : "enabled");
 
 function crons(page: AdminPage, data: Row, header: Header) {
@@ -410,10 +404,7 @@ async function memory(page: AdminPage) {
       editing = null;
       if (method === "POST") draft = "";
       [message, tone] = ["Saved ✓", "ok"];
-    } else {
-      const denied = response.status === 403 && "You don't administer this scope.";
-      [message, tone] = [denied || response.data?.message || "Save failed.", "err"];
-    }
+    } else [message, tone] = [response.data?.message || `Save failed (${response.status}).`, "err"];
     draw();
   };
   const row = (fact: Row) =>

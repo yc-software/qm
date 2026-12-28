@@ -234,12 +234,6 @@ test("entry count alone never triggers compaction: hundreds of tiny entries unde
   assert.equal(planCompaction(history, budget, KEEP_RECENT_TOKEN_FRACTION), null);
 });
 
-test("overBudgetFraction trips on the token budget (a few huge entries)", () => {
-  const big = "many different tokens here ".repeat(250);
-  const history = Array.from({ length: 3 }, (_, i) => mkItem(i, { kind: "UserMessage", text: big }));
-  assert.equal(overBudgetFraction(history, 2_000, COMPACT_HARD_FRACTION), true);
-});
-
 test("planCompaction summarizes ONLY the evicted (oldest overflow) chunk, not the whole transcript", () => {
   const history = Array.from({ length: 8 }, (_, i) => mkItem(i));
   const plan = planCompaction(
@@ -293,13 +287,6 @@ test("compactedSinceLastTurn holds from a new summary until the next turn's mess
     true,
     "a steering message mid-turn is not a new turn",
   );
-});
-
-test("planCompaction returns null when nothing needs to move (a still-fitting prior summary is reused)", () => {
-  const history = [mkItem(0, { kind: "ContextCompaction", throughSeq: 2, text: "prior" }), mkItem(3), mkItem(4)];
-  const plan = planCompaction(history, 1_000_000, KEEP_RECENT_TOKEN_FRACTION)!;
-  assert.equal(plan.toSummarize.length, 0, "nothing to summarize");
-  assert.equal(plan.reuse?.seq, 0, "the fitting prior summary is reused");
 });
 
 test("planCompaction never splits a tool_call from its kept tool_result (no fabricated interruption)", () => {

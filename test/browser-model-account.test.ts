@@ -173,7 +173,7 @@ test("a failed browser request names the model and the account it billed", async
   const failed = await post({ browserAccount: "anthropic", browserModel: "claude-opus-5" }, structuredRequest);
   assert.equal(failed.status, 502);
   const { error } = (await failed.json()) as { error: string };
-  assert.match(error, /Claude Opus 5 \(billed to the person's own account\) could not complete the browser request/);
+  assert.match(error, /Claude Opus 5 \(billed to: Personal Anthropic key\) could not complete the browser request/);
   assert.match(error, /slow down/);
   assert.ok(!error.includes("personal-claude-key"));
 });
@@ -200,7 +200,7 @@ test("a ChatGPT login serves the browser on the person's subscription", async (t
     { ...structuredRequest, model: "codex/gpt-6.1-sol" },
   );
   assert.equal(response.status, 502);
-  assert.match(await response.text(), /billed to the person's own account/);
+  assert.match(await response.text(), /billed to: Personal /);
   assert.equal(calls[0]?.host, "chatgpt.com");
   assert.equal(calls[0]?.headers.get("authorization"), `Bearer ${chatgptToken}`);
   await post(
@@ -224,7 +224,7 @@ test("a company ChatGPT subscription serves company browsing without an API-key 
     { ...structuredRequest, model: "gpt-5.6-sol" },
   );
   assert.equal(response.status, 502);
-  assert.match(await response.text(), /billed to the organization's own provider key/);
+  assert.match(await response.text(), /billed to: Company /);
   assert.equal(calls[0]?.host, "chatgpt.com");
   assert.equal(calls[0]?.headers.get("authorization"), `Bearer ${chatgptToken}`);
 });

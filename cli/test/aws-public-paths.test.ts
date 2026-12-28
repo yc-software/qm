@@ -73,8 +73,10 @@ function fixture(paths: unknown = ["/hooks/*"], blueGreen = false, priority = "2
         { Field: "path-pattern", PathPatternConfig: { Values: name === "core-public" ? ["/*"] : ["/hooks/*"] } },
       ],
     }));
-  if (tagKey)
+  if (tagKey) {
     rules.unshift({ ...rules[0]!, RuleArn: "relay", Actions: [{ Type: "forward", TargetGroupArn: "relay" }] });
+    groups.push({ TargetGroupArn: "relay", TargetGroupName: "relay" });
+  }
   const responses = {
     "describe-load-balancers": {
       LoadBalancers: [{ LoadBalancerArn: "alb", DNSName: "acme.example", State: { Code: "active" } }],
@@ -99,11 +101,13 @@ function fixture(paths: unknown = ["/hooks/*"], blueGreen = false, priority = "2
     "describe-tags": { TagDescriptions: [{ ResourceArn: "relay", Tags: [{ Key: tagKey }] }] },
   };
   const bin = join(dir, "aws");
-  writeFileSync(
-    bin,
-    `#!${process.execPath}\nconst responses=${JSON.stringify(responses)};for(const arg of process.argv){if(responses[arg]){console.log(JSON.stringify(responses[arg]));process.exit(0)}}process.exit(1);`,
-    { mode: 0o755 },
-  );
+  const write = () =>
+    writeFileSync(
+      bin,
+      `#!${process.execPath}\nconst responses=${JSON.stringify(responses)};for(const arg of process.argv){if(responses[arg]){console.log(JSON.stringify(responses[arg]));process.exit(0)}}process.exit(1);`,
+      { mode: 0o755 },
+    );
+  write();
   const prior = process.env.AWS_BIN;
   process.env.AWS_BIN = bin;
   const attachment = (name: string) => ({
@@ -124,6 +128,9 @@ function fixture(paths: unknown = ["/hooks/*"], blueGreen = false, priority = "2
   return {
     configPath,
     services,
+    groups,
+    rules,
+    write,
     close() {
       if (prior === undefined) delete process.env.AWS_BIN;
       else process.env.AWS_BIN = prior;
@@ -217,8 +224,18 @@ test("routing leaves out only listener rules tagged as operator-managed", () => 
       const f = fixture(undefined, blueGreen, "2", tagKey);
       try {
         const route = () => assertAwsPublicRouting(loadConfigAt(f.configPath).config, f.services);
-        if (tagKey === "Name") assert.throws(route);
-        else assert.equal(route().get("hooks"), "hooks");
+        if (tagKey === "Name") {
+          assert.throws(route);
+          continue;
+        }
+        assert.equal(route().get("hooks"), "hooks");
+        f.rules.push({ ...f.rules[0]!, RuleArn: "untagged", Priority: "40000" });
+        f.write();
+        assert.throws(route, /non-default rules/);
+        f.rules.pop();
+        f.groups.push({ TargetGroupArn: "stray", TargetGroupName: "stray" });
+        f.write();
+        assert.throws(route, /private or unknown services/);
       } finally {
         f.close();
       }

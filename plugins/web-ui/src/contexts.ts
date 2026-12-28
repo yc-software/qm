@@ -464,16 +464,13 @@ function detailTpl(c: CoreContext): TemplateResult {
   `;
 }
 
+function resourcesEmpty(r: ScopeResourcesView): boolean {
+  return [r.files, r.webhooks, r.crons, r.apps, r.skills].every((list) => list.length === 0);
+}
+
 function scopeResourcesEmpty(scopeId: string): boolean {
   const r = contextsState.resourcesScope === scopeId ? contextsState.resources : null;
-  return Boolean(
-    r &&
-    r.files.length === 0 &&
-    r.webhooks.length === 0 &&
-    r.crons.length === 0 &&
-    r.apps.length === 0 &&
-    r.skills.length === 0,
-  );
+  return Boolean(r && resourcesEmpty(r));
 }
 
 function resourceSections(scopeId: string): TemplateResult | typeof nothing {
@@ -485,15 +482,7 @@ function resourceSections(scopeId: string): TemplateResult | typeof nothing {
       ? html`<div class="empty compact">Loading this context's files, webhooks, crons, apps and skills…</div>`
       : html``;
   }
-  if (
-    r.files.length === 0 &&
-    r.webhooks.length === 0 &&
-    r.crons.length === 0 &&
-    r.apps.length === 0 &&
-    r.skills.length === 0
-  ) {
-    return nothing;
-  }
+  if (resourcesEmpty(r)) return nothing;
   const manage = r.manageable;
   return html`
     ${r.files.length ? resourceGroup("Files", r.files.map(fileRow)) : nothing}
@@ -539,10 +528,10 @@ async function manageCron(id: string, action: "enable" | "disable" | "delete"): 
   }
 }
 
-async function deleteScopeSkill(id: string): Promise<void> {
+async function archiveScopeSkill(id: string): Promise<void> {
   const key = `skill:${id}`;
   if (resourceBusy.has(key)) return;
-  if (!confirm("Delete this skill? This can't be undone.")) return;
+  if (!confirm("Archive this skill?")) return;
   resourceBusy.add(key);
   drawContexts();
   try {
@@ -550,7 +539,7 @@ async function deleteScopeSkill(id: string): Promise<void> {
     const scope = contextsState.resourcesScope;
     if (scope) await loadScopeResources(scope);
   } catch (e) {
-    contextsState.resourcesNotice = errMessage(e, "Couldn't delete that skill.");
+    contextsState.resourcesNotice = errMessage(e, "Couldn't archive that skill.");
   } finally {
     resourceBusy.delete(key);
     drawContexts();
@@ -666,9 +655,9 @@ function skillRow(s: ScopeSkill, manage = false): TemplateResult {
                 class="context-resource-action danger"
                 type="button"
                 ?disabled=${busy}
-                @click=${() => void deleteScopeSkill(s.id)}
+                @click=${() => void archiveScopeSkill(s.id)}
               >
-                Delete
+                Archive
               </button>`
             : nothing
         }

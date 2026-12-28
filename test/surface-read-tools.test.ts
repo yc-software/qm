@@ -1,3 +1,4 @@
+import { channelPair, seedChannels, seedMembers, testChannel } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -37,10 +38,14 @@ function mention(text: string, channel: string, root: string, audience: any[] = 
 
 async function joinChannel(built: ReturnType<typeof freshApp>, channelId: string): Promise<void> {
   const people = [actor, mate].map((p) => ({ principalId: p.externalId, displayName: p.displayName }));
-  await built.app.upsertDirectory(people.map((p) => ({ ...p, type: "internal" as const })));
-  await built.app.upsertChannels(
-    [{ channelId, name: channelId }],
-    people.map(({ principalId }) => ({ channelId, principalId })),
+  await seedMembers(
+    built.app,
+    people.map((p) => ({ ...p, type: "internal" as const })),
+  );
+  await seedChannels(
+    built.app,
+    [testChannel(channelId, channelId)],
+    people.map(({ principalId }) => channelPair(channelId, principalId)),
   );
 }
 

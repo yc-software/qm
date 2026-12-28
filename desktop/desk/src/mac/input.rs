@@ -421,8 +421,12 @@ pub(super) fn scroll_pages(host: &El, area: &El, direction: Direction, pages: f6
     };
     let whole = pages.fract() == 0.0 && pages <= 20.0;
     if whole && actions(area).iter().any(|a| a == action) {
-        for _ in 0..pages as u32 {
-            perform(host, area, action)?;
+        for page in 0..pages as u32 {
+            let status = perform_status(host, area, action)?;
+            if page == 0 && matches!(status, ATTRIBUTE_UNSUPPORTED | ACTION_UNSUPPORTED) {
+                return Ok(false);
+            }
+            action_result(action, status)?;
         }
         return Ok(true);
     }

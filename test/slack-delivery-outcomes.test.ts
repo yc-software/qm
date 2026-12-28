@@ -1,14 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createSlackDeliverer } from "../src/slack/deliveries.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createThreadTracker } from "../src/slack/message-gating.ts";
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const CLAIM_MS = 300;
 
 function agent() {
-  const store = createDeliveryStore();
+  const store = createMemoryDeliveryStore();
   const posted: Array<{ relay: string; text: string; ts: string; metadata?: unknown }> = [];
   const makeClient = (
     relay: string,

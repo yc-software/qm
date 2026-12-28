@@ -283,6 +283,8 @@ export function toolLabelOf(tool: string): string {
   return tool.replace(/[^A-Za-z0-9_-]/g, "_");
 }
 
-export function quarantineReleaseKey(tool: string): string {
-  return `quarantine:${toolLabelOf(tool)}`;
+export const SCREEN_RELEASE_PREFIX = "security-screen-release:";
+
+export function screenReleaseKey(tool: string): string {
+  return `${SCREEN_RELEASE_PREFIX}${toolLabelOf(tool)}`;
 }

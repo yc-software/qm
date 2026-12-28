@@ -21,6 +21,7 @@ import type { SlackPluginConfig } from "./slack/config.ts";
 import { personaSlackAccount } from "./types.ts";
 import { cronQueueMisconfigured, installCronQueue } from "./cron/job-queue.ts";
 import { migrateDatabase } from "./persistence/pg-pool.ts";
+import type { Tenant } from "./tenants/context.ts";
 import { bindBootTenant, inBootTenant, readBootTenant } from "./tenants/boot.ts";
 import { loadTenant, perTenant } from "./tenants/cache.ts";
 import { sessionLifetime } from "../plugins/portal/src/session.ts";
@@ -42,8 +43,8 @@ function tenantBranding(load: () => Promise<OrgBranding>): () => Promise<OrgBran
 
 function envSlackAccountRuntimes(
   env: NodeJS.ProcessEnv,
-  tenant: string | undefined,
-  startPlugin: (config: SlackPluginConfig, tenant: string) => Promise<{ stop(): Promise<void> }>,
+  tenant: Tenant | undefined,
+  startPlugin: (config: SlackPluginConfig, tenant: Tenant) => Promise<{ stop(): Promise<void> }>,
 ) {
   const accounts = slackAccountConfigsFromEnv(env);
   if (!tenant) {
@@ -136,7 +137,7 @@ export async function startQm(
             { ...config, publicPort: config.publicPort },
             env,
             tenantBranding(() => resolveBranding(built.config, orgScope(), config.brandingDefault)),
-            built.directory.tenantForAppHost,
+            (label) => built.sessions.tenantLookup.tenantFor("app_host", label),
           ),
         };
   const server = createServer(built.app, {
@@ -190,12 +191,12 @@ export async function startQm(
   if (!config.backgroundWorkEnabled)
     console.log("[qm] background work disabled; scheduler and runtime loops will not start");
 
-  const startSlack = (account: SlackPluginConfig, slackTenant: string) => {
+  const startSlack = (account: SlackPluginConfig, slackTenant: Tenant) => {
     const desired = { ...account, ...(config.chatWebUrl ? { chatWebUrl: config.chatWebUrl } : {}) };
     return startSlackPlugin(desired, built.slackCore, slackTenant);
   };
 
-  const slackRuntimeFor = (slackTenant: string) => {
+  const slackRuntimeFor = (slackTenant: Tenant) => {
     const base = createSlackRuntimeReconciler({
       startPaused: true,
       load: async () => {
@@ -224,11 +225,11 @@ export async function startQm(
           return dynamic ? { version: stored.version, config: dynamic } : null;
         }
         if (status.managed) return null;
-        if (slackConfig && slackTenant === tenant) return { version: "environment", config: slackConfig };
+        if (slackConfig && slackTenant.id === tenant) return { version: "environment", config: slackConfig };
         return null;
       },
       startPlugin: (desired) => startSlack(desired, slackTenant),
-      onError: reportFailureAs("slack plugin reconciliation", undefined, `tenant=${slackTenant}`),
+      onError: reportFailureAs("slack plugin reconciliation", undefined, `tenant=${slackTenant.id}`),
     });
 
     const personas = new Map<string, { version: string; stop(): Promise<void> }>();
@@ -269,7 +270,7 @@ export async function startQm(
       if (!running) return Promise.resolve();
       if (inFlight) return inFlight;
       inFlight = reconcilePersonas()
-        .catch(reportFailureAs("persona slack reconciliation", undefined, `tenant=${slackTenant}`))
+        .catch(reportFailureAs("persona slack reconciliation", undefined, `tenant=${slackTenant.id}`))
         .finally(() => {
           inFlight = null;
         });
@@ -302,7 +303,7 @@ export async function startQm(
     () => void slackRuntime.reconcile().catch(reportFailureAs("slack install start", undefined)),
   );
 
-  const slackAccountRuntimes = envSlackAccountRuntimes(env, tenant, startSlack);
+  const slackAccountRuntimes = inBootTenant(tenant, (token) => envSlackAccountRuntimes(env, token, startSlack));
 
   const slackRuntimes = [slackRuntime, ...slackAccountRuntimes];
   inBootTenant(tenant, () =>

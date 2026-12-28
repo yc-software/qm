@@ -3,7 +3,14 @@ import { userFacingFailureClause } from "../../core/failure-copy.ts";
 import type { KeychainApprovalView, KeychainApprovals } from "../../credentials/keychain-approval.ts";
 import { samePerson } from "../../directory/person.ts";
 import { automationDestination } from "../../core/turn-origin.ts";
-import { isSystemActor, type ActorAssertion, type Delivery, type Destination, type TurnRequest } from "../../types.ts";
+import {
+  isSystemActor,
+  type ActorAssertion,
+  type Delivery,
+  type PendingApproval,
+  type Destination,
+  type TurnRequest,
+} from "../../types.ts";
 import { errMessage } from "../../util/errors.ts";
 import {
   APPROVAL_ACTION_IDS,
@@ -23,9 +30,9 @@ import {
   toolCallView,
   type ApprovalDecision,
   type CardButton,
-  type PendingApproval,
 } from "../approval-cards.ts";
 import type { SurfaceAction } from "../contract.ts";
+import { codeFence } from "../../util/markdown.ts";
 import type { GenericChatClient } from "./client.ts";
 import { deleteGenericChatMessage, editGenericChatMessage, postGenericChatMessage } from "./messages.ts";
 import { genericChatUserIds, parseGenericChatAccount, parseGenericChatRef } from "./protocol.ts";
@@ -84,8 +91,7 @@ function inline(text: string): string {
 }
 
 function block(text: string): string {
-  let fence = "```";
-  while (text.includes(fence)) fence += "`";
+  const fence = codeFence(text);
   return `${fence}\n${text}\n${fence}`;
 }
 

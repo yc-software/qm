@@ -19,9 +19,6 @@ import { testTenant } from "./support/test-tenant.ts";
 import type { Item, NewItem } from "../src/sessions/items.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 
-const URL = process.env.DATABASE_URL;
-const skip = URL ? false : "set DATABASE_URL (a Postgres) to run the items contract test";
-
 const stored = ({ sessionId: _sessionId, createdAt: _createdAt, ...item }: Item) =>
   Object.fromEntries(Object.entries(item).filter(([, value]) => value !== null));
 
@@ -34,7 +31,7 @@ async function withSchema(
   }) => Promise<void>,
 ): Promise<void> {
   const pg = (await import("pg")).default;
-  const url = new globalThis.URL(testDatabaseUrl());
+  const url = new URL(testDatabaseUrl());
   url.searchParams.set("application_name", `${prefix}_${randomUUID().replaceAll("-", "")}`);
   const raw = new pg.Pool({ connectionString: url.toString() });
   try {
@@ -44,7 +41,7 @@ async function withSchema(
   }
 }
 
-test("pg items keep turn, author and time in typed columns", { skip }, async () => {
+test("pg items keep turn, author and time in typed columns", async () => {
   await withSchema("items_columns", async ({ raw, store }) => {
     const scope = scopeId("personal", "alice");
     const session = await store.getOrCreateByThread("web:columns", "dm", scope);
@@ -108,7 +105,7 @@ test("pg items keep turn, author and time in typed columns", { skip }, async () 
   });
 });
 
-test("pg items reject a second call with the same call id, leaving the log untouched", { skip }, async () => {
+test("pg items reject a second call with the same call id, leaving the log untouched", async () => {
   await withSchema("items_calls", async ({ store }) => {
     const scope = scopeId("personal", "alice");
     const session = await store.getOrCreateByThread("web:calls", "dm", scope);
@@ -128,113 +125,109 @@ test("pg items reject a second call with the same call id, leaving the log untou
   });
 });
 
-test(
-  "pg tool output: the inline cap comes from qm_settings and parked text reads back by a gateway call id carrying a large thought signature",
-  { skip },
-  async () => {
-    await withSchema("items_tool_output", async ({ raw, url, store }) => {
-      const dir = await mkdtemp(join(tmpdir(), "tool-output-"));
-      const pool = createPgPool(url);
-      try {
-        const scope = scopeId("personal", "alice");
-        const session = await store.getOrCreateByThread("web:tool-output", "dm", scope);
-        let clock = Date.now();
-        const outputs = createPostgresToolOutputStore({
-          pool,
-          bytesFor: (prefix) => createLocalDurableByteStore(join(dir, prefix)),
-          now: () => clock,
-        });
-        assert.equal(await outputs.inlineTokens(), DEFAULT_INLINE_TOKENS);
-        await raw.query(
-          "INSERT INTO qm_settings(key, value) VALUES ('tool_result_inline_tokens', '0') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-        );
-        assert.equal(await outputs.inlineTokens(), DEFAULT_INLINE_TOKENS, "cached for a short while");
-        clock += 60_000;
-        assert.equal(await outputs.inlineTokens(), 0);
+test("pg tool output: the inline cap comes from qm_settings and parked text reads back by a gateway call id carrying a large thought signature", async () => {
+  await withSchema("items_tool_output", async ({ raw, url, store }) => {
+    const dir = await mkdtemp(join(tmpdir(), "tool-output-"));
+    const pool = createPgPool(url);
+    try {
+      const scope = scopeId("personal", "alice");
+      const session = await store.getOrCreateByThread("web:tool-output", "dm", scope);
+      let clock = Date.now();
+      const outputs = createPostgresToolOutputStore({
+        pool,
+        bytesFor: (prefix) => createLocalDurableByteStore(join(dir, prefix)),
+        now: () => clock,
+      });
+      assert.equal(await outputs.inlineTokens(), DEFAULT_INLINE_TOKENS);
+      await raw.query(
+        "INSERT INTO qm_settings(key, value) VALUES ('tool_result_inline_tokens', '0') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+      );
+      assert.equal(await outputs.inlineTokens(), DEFAULT_INLINE_TOKENS, "cached for a short while");
+      clock += 60_000;
+      assert.equal(await outputs.inlineTokens(), 0);
 
-        const full = "ünï line\n".repeat(10_000);
-        const blob = await outputs.save(full);
-        const callId = `call_${randomUUID()}__thought__${randomBytes(4_500).toString("base64")}`;
-        const writer = { sessionId: session.id };
-        const call: NewItem = { kind: "ToolCall", tool: "execute", callId };
-        await store.append(writer, call);
-        await store.append(writer, {
+      const full = "ünï line\n".repeat(10_000);
+      const blob = await outputs.save(full);
+      const callId = `call_${randomUUID()}__thought__${randomBytes(4_500).toString("base64")}`;
+      const writer = { sessionId: session.id };
+      const call: NewItem = { kind: "ToolCall", tool: "execute", callId };
+      await store.append(writer, call);
+      await store.append(writer, {
+        kind: "ToolResult",
+        tool: "execute",
+        callId,
+        text: "head…tail",
+        blobSha: blob,
+        body: { output: { chars: full.length, shownChars: 8 } },
+      });
+      await assert.rejects(store.append(writer, call), DuplicateCallError);
+      await store.append(writer, {
+        kind: "ToolResult",
+        tool: "execute",
+        callId: "toolu_short",
+        text: "head…tail",
+        blobSha: blob,
+        body: { output: {} },
+      });
+      assert.deepEqual((await store.getItems(session.id)).map(stored), [
+        { seq: 0, kind: "ToolCall", callId, tool: "execute", body: {} },
+        {
+          seq: 1,
           kind: "ToolResult",
-          tool: "execute",
           callId,
+          tool: "execute",
           text: "head…tail",
           blobSha: blob,
           body: { output: { chars: full.length, shownChars: 8 } },
-        });
-        await assert.rejects(store.append(writer, call), DuplicateCallError);
-        await store.append(writer, {
+        },
+        {
+          seq: 2,
           kind: "ToolResult",
-          tool: "execute",
           callId: "toolu_short",
+          tool: "execute",
           text: "head…tail",
           blobSha: blob,
           body: { output: {} },
-        });
-        assert.deepEqual((await store.getItems(session.id)).map(stored), [
-          { seq: 0, kind: "ToolCall", callId, tool: "execute", body: {} },
-          {
-            seq: 1,
-            kind: "ToolResult",
-            callId,
-            tool: "execute",
-            text: "head…tail",
-            blobSha: blob,
-            body: { output: { chars: full.length, shownChars: 8 } },
-          },
-          {
-            seq: 2,
-            kind: "ToolResult",
-            callId: "toolu_short",
-            tool: "execute",
-            text: "head…tail",
-            blobSha: blob,
-            body: { output: {} },
-          },
-        ]);
-        const markerPath = /tool-output\/\S+/.exec(cutToolOutput(full, 1, callId)!.text)![0];
-        assert.deepEqual(await outputs.read(session.id, parkedOutputKey(markerPath)!), { text: full });
-        assert.deepEqual(await outputs.read(session.id, parkedOutputKey("tool-output/toolu_short")!), { text: full });
-        assert.equal(await outputs.read(session.id, parkedOutputKey("tool-output/missing")!), null);
-        assert.equal(await outputs.read("other-session", parkedOutputKey(markerPath)!), null);
-        const child = await store.getOrCreateByThread("agent:main:subagent:tool-output", "dm", scope);
-        const grandchild = await store.getOrCreateByThread("agent:main:subagent:tool-output-2", "dm", scope);
-        await store.setParentSession(child.id, session.id);
-        await store.setParentSession(grandchild.id, child.id);
-        assert.deepEqual(await outputs.read(grandchild.id, parkedOutputKey(markerPath)!), { text: full });
-        await store.append({ sessionId: child.id }, { kind: "ToolCall", tool: "execute", callId: "toolu_child" });
-        await store.append(
-          { sessionId: child.id },
-          { kind: "ToolResult", tool: "execute", callId: "toolu_child", text: "cut", blobSha: blob, body: {} },
-        );
-        assert.equal(await outputs.read(session.id, parkedOutputKey("tool-output/toolu_child")!), null);
-        const row = (
-          await raw.query(
-            "SELECT size, storage_key, (extract(epoch FROM expires_at - created_at) / 86400)::int AS days FROM blobs",
-          )
-        ).rows[0];
-        assert.deepEqual([Number(row.size), row.days], [Buffer.byteLength(full), 30]);
-        assert.match(row.storage_key, /^tool-output\/[0-9a-f-]{36}\/files\/[0-9a-f]{64}$/);
+        },
+      ]);
+      const markerPath = /tool-output\/\S+/.exec(cutToolOutput(full, 1, callId)!.text)![0];
+      assert.deepEqual(await outputs.read(session.id, parkedOutputKey(markerPath)!), { text: full });
+      assert.deepEqual(await outputs.read(session.id, parkedOutputKey("tool-output/toolu_short")!), { text: full });
+      assert.equal(await outputs.read(session.id, parkedOutputKey("tool-output/missing")!), null);
+      assert.equal(await outputs.read("other-session", parkedOutputKey(markerPath)!), null);
+      const child = await store.getOrCreateByThread("agent:main:subagent:tool-output", "dm", scope);
+      const grandchild = await store.getOrCreateByThread("agent:main:subagent:tool-output-2", "dm", scope);
+      await store.setParentSession(child.id, session.id);
+      await store.setParentSession(grandchild.id, child.id);
+      assert.deepEqual(await outputs.read(grandchild.id, parkedOutputKey(markerPath)!), { text: full });
+      await store.append({ sessionId: child.id }, { kind: "ToolCall", tool: "execute", callId: "toolu_child" });
+      await store.append(
+        { sessionId: child.id },
+        { kind: "ToolResult", tool: "execute", callId: "toolu_child", text: "cut", blobSha: blob, body: {} },
+      );
+      assert.equal(await outputs.read(session.id, parkedOutputKey("tool-output/toolu_child")!), null);
+      const row = (
         await raw.query(
-          "SET session_replication_role = replica; UPDATE items SET created_at = now() - interval '31 days' WHERE call_id = 'toolu_short'; SET session_replication_role = origin",
-        );
-        assert.deepEqual(await outputs.read(session.id, parkedOutputKey("tool-output/toolu_short")!), {
-          expired: true,
-        });
-        assert.deepEqual(await outputs.read(session.id, parkedOutputKey(markerPath)!), { text: full });
-      } finally {
-        await pool.close();
-        await rm(dir, { recursive: true, force: true });
-      }
-    });
-  },
-);
+          "SELECT size, storage_key, (extract(epoch FROM expires_at - created_at) / 86400)::int AS days FROM blobs",
+        )
+      ).rows[0];
+      assert.deepEqual([Number(row.size), row.days], [Buffer.byteLength(full), 30]);
+      assert.match(row.storage_key, /^tool-output\/[0-9a-f-]{36}\/files\/[0-9a-f]{64}$/);
+      await raw.query(
+        "SET session_replication_role = replica; UPDATE items SET created_at = now() - interval '31 days' WHERE call_id = 'toolu_short'; SET session_replication_role = origin",
+      );
+      assert.deepEqual(await outputs.read(session.id, parkedOutputKey("tool-output/toolu_short")!), {
+        expired: true,
+      });
+      assert.deepEqual(await outputs.read(session.id, parkedOutputKey(markerPath)!), { text: full });
+    } finally {
+      await pool.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
 
-test("pg items hide a Slack reply receipt once the real message arrives", { skip }, async () => {
+test("pg items hide a Slack reply receipt once the real message arrives", async () => {
   await withSchema("items_receipts", async ({ store }) => {
     const scope = scopeId("personal", "alice");
     const session = await store.getOrCreateByThread("slack:T1:C1:1.0", "dm", scope);
@@ -260,7 +253,7 @@ test("pg items hide a Slack reply receipt once the real message arrives", { skip
   });
 });
 
-test("message-only transcript reads filter before pagination and retain visibility", { skip }, async () => {
+test("message-only transcript reads filter before pagination and retain visibility", async () => {
   await withSchema("message_pages", async ({ store }) => {
     const scope = scopeId("personal", "alice");
     const session = await store.getOrCreateByThread("web:message-pages", "dm", scope);
@@ -281,7 +274,7 @@ test("message-only transcript reads filter before pagination and retain visibili
   });
 });
 
-test("latest visible prompt excludes hidden continuations and automatic wakes", { skip }, async () => {
+test("latest visible prompt excludes hidden continuations and automatic wakes", async () => {
   await withSchema("items_prompt", async ({ url }) => {
     let at = 1000;
     const store = createPostgresSessionStore(url, { now: () => ++at });
@@ -309,117 +302,113 @@ test("latest visible prompt excludes hidden continuations and automatic wakes", 
   });
 });
 
-test(
-  "migration 0040 clears untracked deltas, backfills compactions, and does not block concurrent appends",
-  { skip },
-  async () => {
-    await withSchema("mig_0040", async ({ raw, store }) => {
-      const session = await store.getOrCreateByThread("ch:mig0040", "channel", scopeId("channel", "C1"));
-      const other = await store.getOrCreateByThread("ch:mig0040-other", "channel", scopeId("channel", "C1"));
-      const writer = { sessionId: session.id };
-      const pre = await store.append(writer, {
-        kind: "UserMessage",
-        author: "U_PRE",
-        text: "pre",
-        body: {
-          name: "Pre Speaker",
-          environmentLabels: {
-            speakers: [{ id: "U_JOIN", name: "Joined Speaker" }],
-            credentials: [{ id: "c_pre", ownerId: "U_PRE", label: "svc_pre" }],
-          },
-          screenedLabels: { speakers: [{ id: "U_PRE", name: "Pre Speaker" }], credentials: [] },
-          environment: 'Added to "Credentials › Alice":\n- `env:1` — old',
+test("migration 0040 clears untracked deltas, backfills compactions, and does not block concurrent appends", async () => {
+  await withSchema("mig_0040", async ({ raw, store }) => {
+    const session = await store.getOrCreateByThread("ch:mig0040", "channel", scopeId("channel", "C1"));
+    const other = await store.getOrCreateByThread("ch:mig0040-other", "channel", scopeId("channel", "C1"));
+    const writer = { sessionId: session.id };
+    const pre = await store.append(writer, {
+      kind: "UserMessage",
+      author: "U_PRE",
+      text: "pre",
+      body: {
+        name: "Pre Speaker",
+        environmentLabels: {
+          speakers: [{ id: "U_JOIN", name: "Joined Speaker" }],
+          credentials: [{ id: "c_pre", ownerId: "U_PRE", label: "svc_pre" }],
         },
-      });
-      const compaction = await store.append(writer, {
-        kind: "ContextCompaction",
-        throughSeq: pre.seq,
-        text: "summary",
-      });
-      const delta = await store.append(writer, {
-        kind: "UserMessage",
-        text: "delta",
-        body: {
-          environment: 'Added to "Credentials › Alice":\n- `env:2` — leak',
-          memoryRecall: { facts: ["f1"] },
-          conversationHeader: "hdr",
-          appSource: { rev: 1 },
-        },
-      });
-      const leftDelta = await store.append(writer, {
-        kind: "UserMessage",
-        text: "left",
-        body: { environment: 'Left: Departed Person.\nRemoved all of "Credentials › Leak".' },
-      });
-      const ordinary = await store.append(writer, {
-        kind: "UserMessage",
-        text: "ok",
-        body: {
-          environment: "Local time: 2026-12-09",
-          screenedLabels: { speakers: [{ id: "U_NEW", name: "Kept Speaker" }], credentials: [] },
-        },
-      });
-      const tenantId = (await raw.query<{ id: string }>("SELECT id FROM tenants LIMIT 1")).rows[0]!.id;
-      await raw.query("INSERT INTO prompt_snapshots (tenant_id, id, json) VALUES ($1, $2, '{}'::jsonb)", [
-        tenantId,
-        session.id,
-      ]);
-      const sql = await readFile(
-        new globalThis.URL("../db/migrations/0040-clear-untracked-environment-deltas.sql", import.meta.url),
-        "utf8",
-      );
-      const guardEnd = sql.indexOf("END $$;") + "END $$;".length;
-      const autocommit = await raw.connect();
-      try {
-        await autocommit.query("SET LOCAL qm.migration_0040 = 'on'");
-        await assert.rejects(
-          autocommit.query(sql.slice(sql.indexOf("DO $$"), guardEnd)),
-          /migration 0040 must run inside a transaction/,
-        );
-      } finally {
-        autocommit.release();
-      }
-      const concurrent = await raw.connect();
-      const client = await raw.connect();
-      try {
-        await concurrent.query("BEGIN");
-        await concurrent.query(
-          "INSERT INTO items (tenant_id, session_id, seq, created_at, kind, text, body) VALUES ($1, $2, 1, NOW(), 'UserMessage', 'live', '{}'::jsonb)",
-          [tenantId, other.id],
-        );
-        await client.query("BEGIN");
-        await client.query(sql);
-        await client.query("COMMIT");
-        await concurrent.query("COMMIT");
-      } finally {
-        concurrent.release();
-        client.release();
-      }
-      const items = await store.getItems(session.id);
-      const compacted = items.find((i) => i.seq === compaction.seq);
-      assert.deepEqual(compacted?.body.environmentLabels, {
-        speakers: [
-          { id: "U_JOIN", name: "Joined Speaker" },
-          { id: "U_PRE", name: "Pre Speaker" },
-        ],
-        credentials: [{ id: "c_pre", ownerId: "U_PRE", label: "svc_pre" }],
-      });
-      assert.equal(compacted?.body.screenedLabels, undefined);
-      assert.equal(compacted?.body.lastUserAt, pre.createdAt);
-      assert.ok(typeof items.find((i) => i.seq === pre.seq)?.body.environment === "string");
-      assert.equal(items.find((i) => i.seq === delta.seq)?.body.environment, undefined);
-      assert.equal(items.find((i) => i.seq === delta.seq)?.body.memoryRecall, undefined);
-      assert.equal(items.find((i) => i.seq === delta.seq)?.body.conversationHeader, undefined);
-      assert.equal(items.find((i) => i.seq === delta.seq)?.body.appSource, undefined);
-      assert.equal(items.find((i) => i.seq === leftDelta.seq)?.body.environment, undefined);
-      assert.ok(typeof items.find((i) => i.seq === ordinary.seq)?.body.environment === "string");
-      const state = await store.screeningState(testTenant, session.id, true);
-      assert.deepEqual(state.screened, { speakers: [{ id: "U_NEW", name: "Kept Speaker" }], credentials: [] });
-      assert.equal((await raw.query("SELECT 1 FROM prompt_snapshots WHERE id = $1", [session.id])).rowCount, 0);
-      await assert.rejects(
-        raw.query("UPDATE items SET text = 'x' WHERE session_id = $1 AND seq = $2", [session.id, ordinary.seq]),
-        /UPDATE on items is forbidden/,
-      );
+        screenedLabels: { speakers: [{ id: "U_PRE", name: "Pre Speaker" }], credentials: [] },
+        environment: 'Added to "Credentials › Alice":\n- `env:1` — old',
+      },
     });
-  },
-);
+    const compaction = await store.append(writer, {
+      kind: "ContextCompaction",
+      throughSeq: pre.seq,
+      text: "summary",
+    });
+    const delta = await store.append(writer, {
+      kind: "UserMessage",
+      text: "delta",
+      body: {
+        environment: 'Added to "Credentials › Alice":\n- `env:2` — leak',
+        memoryRecall: { facts: ["f1"] },
+        conversationHeader: "hdr",
+        appSource: { rev: 1 },
+      },
+    });
+    const leftDelta = await store.append(writer, {
+      kind: "UserMessage",
+      text: "left",
+      body: { environment: 'Left: Departed Person.\nRemoved all of "Credentials › Leak".' },
+    });
+    const ordinary = await store.append(writer, {
+      kind: "UserMessage",
+      text: "ok",
+      body: {
+        environment: "Local time: 2026-12-09",
+        screenedLabels: { speakers: [{ id: "U_NEW", name: "Kept Speaker" }], credentials: [] },
+      },
+    });
+    const tenantId = (await raw.query<{ id: string }>("SELECT id FROM tenants LIMIT 1")).rows[0]!.id;
+    await raw.query("INSERT INTO prompt_snapshots (tenant_id, id, json) VALUES ($1, $2, '{}'::jsonb)", [
+      tenantId,
+      session.id,
+    ]);
+    const sql = await readFile(
+      new URL("../db/migrations/0040-clear-untracked-environment-deltas.sql", import.meta.url),
+      "utf8",
+    );
+    const guardEnd = sql.indexOf("END $$;") + "END $$;".length;
+    const autocommit = await raw.connect();
+    try {
+      await autocommit.query("SET LOCAL qm.migration_0040 = 'on'");
+      await assert.rejects(
+        autocommit.query(sql.slice(sql.indexOf("DO $$"), guardEnd)),
+        /migration 0040 must run inside a transaction/,
+      );
+    } finally {
+      autocommit.release();
+    }
+    const concurrent = await raw.connect();
+    const client = await raw.connect();
+    try {
+      await concurrent.query("BEGIN");
+      await concurrent.query(
+        "INSERT INTO items (tenant_id, session_id, seq, created_at, kind, text, body) VALUES ($1, $2, 1, NOW(), 'UserMessage', 'live', '{}'::jsonb)",
+        [tenantId, other.id],
+      );
+      await client.query("BEGIN");
+      await client.query(sql);
+      await client.query("COMMIT");
+      await concurrent.query("COMMIT");
+    } finally {
+      concurrent.release();
+      client.release();
+    }
+    const items = await store.getItems(session.id);
+    const compacted = items.find((i) => i.seq === compaction.seq);
+    assert.deepEqual(compacted?.body.environmentLabels, {
+      speakers: [
+        { id: "U_JOIN", name: "Joined Speaker" },
+        { id: "U_PRE", name: "Pre Speaker" },
+      ],
+      credentials: [{ id: "c_pre", ownerId: "U_PRE", label: "svc_pre" }],
+    });
+    assert.equal(compacted?.body.screenedLabels, undefined);
+    assert.equal(compacted?.body.lastUserAt, pre.createdAt);
+    assert.ok(typeof items.find((i) => i.seq === pre.seq)?.body.environment === "string");
+    assert.equal(items.find((i) => i.seq === delta.seq)?.body.environment, undefined);
+    assert.equal(items.find((i) => i.seq === delta.seq)?.body.memoryRecall, undefined);
+    assert.equal(items.find((i) => i.seq === delta.seq)?.body.conversationHeader, undefined);
+    assert.equal(items.find((i) => i.seq === delta.seq)?.body.appSource, undefined);
+    assert.equal(items.find((i) => i.seq === leftDelta.seq)?.body.environment, undefined);
+    assert.ok(typeof items.find((i) => i.seq === ordinary.seq)?.body.environment === "string");
+    const state = await store.screeningState(testTenant, session.id, true);
+    assert.deepEqual(state.screened, { speakers: [{ id: "U_NEW", name: "Kept Speaker" }], credentials: [] });
+    assert.equal((await raw.query("SELECT 1 FROM prompt_snapshots WHERE id = $1", [session.id])).rowCount, 0);
+    await assert.rejects(
+      raw.query("UPDATE items SET text = 'x' WHERE session_id = $1 AND seq = $2", [session.id, ordinary.seq]),
+      /UPDATE on items is forbidden/,
+    );
+  });
+});

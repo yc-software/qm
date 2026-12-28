@@ -1,3 +1,4 @@
+import { constants } from "node:os";
 import { REQUEST_ID_HEADERS, reportBackendError } from "../../plugins/chassis/src/error-reporting.ts";
 import { errChain as errMessage, errDetail, failureCode } from "../../plugins/chassis/src/errors.ts";
 import { WorkAdmissionClosed } from "./admitted-work.ts";
@@ -10,6 +11,17 @@ export {
   swallow,
   swallowAs,
 } from "../../plugins/chassis/src/errors.ts";
+
+export function errorCategory(error: unknown): string {
+  if (!(error instanceof Error)) return "unexpected failure";
+  let reason = ["TimeoutError", "AbortError", "TypeError", "RangeError", "SyntaxError"].includes(error.name)
+    ? error.name
+    : "Error";
+  if ("code" in error && typeof error.code === "string" && Object.hasOwn(constants.errno, error.code))
+    reason += ` ${error.code}`;
+  if ("status" in error && typeof error.status === "number") reason += ` HTTP ${error.status}`;
+  return reason;
+}
 
 export function asError(e: unknown): Error {
   return e instanceof Error ? e : new Error(errMessage(e), { cause: e });

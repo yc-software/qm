@@ -106,7 +106,7 @@ function realDeploy() {
     apply: async () => {
       throw new Error("git-backed versions are reconciled");
     },
-    reconcile: async () => endpoint,
+    applyBundle: async () => endpoint,
     resolveEndpoint: async () => endpoint,
     destroy: async () => {},
     liveEdit: async () => true,

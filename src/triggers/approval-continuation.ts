@@ -5,10 +5,8 @@ import { samePerson } from "../directory/person.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { reportFailureAs } from "../util/errors.ts";
 import { runTrigger, type TriggerDeps } from "./run-trigger.ts";
-import { replayableTurn } from "../surfaces/approval-cards.ts";
+import { APPROVAL_SURFACE, replayableTurn } from "../surfaces/approval-cards.ts";
 import { surfaceClient } from "../../plugins/chassis/src/client-surface.ts";
-
-export const APPROVAL_SURFACE = "approval";
 
 export type ApprovalContinuation = (
   decision: NonNullable<TurnRequest["approval"]>,

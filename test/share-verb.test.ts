@@ -27,6 +27,7 @@ import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
 import type { Tenant } from "../src/tenants/context.ts";
 import { testTenant } from "./support/test-tenant.ts";
+import { fakeRes } from "./support/route-response.ts";
 
 const ORG = "default-org";
 
@@ -82,6 +83,9 @@ function fakeApp(state: FakeState): App {
     },
     async channelName() {
       return undefined;
+    },
+    async directoryMember() {
+      return null;
     },
     async roomAudience(claims: CapabilityClaims) {
       return { internalRoom: claims.internalAudience === true, members: claims.members ?? [] };
@@ -310,7 +314,7 @@ test("moving a DEPLOY to a teammate's personal scope is an ownership transfer, a
   const card = await createRefusingControlService(fakeApp(state)).shareArtifact(req, cap("U1"));
   assert.equal(card.ok ? "" : card.code, "approval_required");
   assert.equal(state.moves.length, 0, "nothing moves before the card is approved");
-  const r = await svc.shareArtifact({ type: "deploy", id: "D1", recipient: "carol", move: true }, cap("U1"));
+  const r = await svc.shareArtifact(req, cap("U1"));
   assert.ok(r.ok, JSON.stringify(r));
   assert.equal(r.verb, "move");
   assert.deepEqual(state.moves, [{ type: "deploy", id: "D1", toScope: scopeId("personal", "U-carol"), movedBy: "U1" }]);
@@ -407,13 +411,20 @@ test("ceding a skill to the org via MOVE is also refused for a non-admin (admin 
   if (!r.ok) assert.equal(r.code, "forbidden");
 });
 
-test("a non-member can't share into a scope they're not in (forbidden)", async () => {
+test("a non-member can't share into a scope they're not in (forbidden), but an org admin can move an app there", async () => {
   const state = await ownerState();
   const svc = createControlService(fakeApp(state));
   const r = await svc.shareArtifact({ type: "file", id: "F1", scope: scopeId("channel", "C9") }, cap("U1"));
   assert.equal(r.ok, false);
   if (!r.ok) assert.equal(r.code, "forbidden");
   assert.equal((await grantsOf(state)).length, 0);
+  const move = { type: "deploy", id: "D1", scope: scopeId("channel", "C9"), move: true } as const;
+  assert.equal(((await svc.shareArtifact(move, cap("U1"))) as { code?: string }).code, "forbidden");
+  state.admins.add("U1");
+  assert.equal((await svc.shareArtifact({ ...move, type: "file", id: "F1", move: false }, cap("U1"))).ok, false);
+  const ok = await svc.shareArtifact(move, cap("U1"));
+  assert.ok(ok.ok, JSON.stringify(ok));
+  assert.deepEqual(state.moves, [{ type: "deploy", id: "D1", toScope: scopeId("channel", "C9"), movedBy: "U1" }]);
 });
 
 test("a teammate with view access cannot share a personal-homed artifact", async () => {
@@ -789,16 +800,7 @@ test("a token without the person's authority cannot MOVE a personal skill INTO a
 });
 
 function callShareRoute(state: FakeState, capability: CapabilityClaims | null, body: unknown, signOff = true) {
-  const out: { status?: number; body?: any } = {};
-  const res = {
-    getHeader() {},
-    writeHead(s: number) {
-      out.status = s;
-    },
-    end(d?: string) {
-      out.body = d ? JSON.parse(d) : undefined;
-    },
-  };
+  const { res, out } = fakeRes();
   const signedOff = signOffs({ getItems: async () => [] });
   const run = { actorId: capability?.actorId ?? "", sessionId: "dm:live", runId: `live:${capability?.actorId}` };
   const approved =
@@ -817,7 +819,7 @@ function callShareRoute(state: FakeState, capability: CapabilityClaims | null, b
     body,
     capability: capability && { ...liveRunClaims(capability.actorId), sessionId: "dm:live", ...capability },
   } as unknown as ApiCtx;
-  return shareRoute(ctx).then(() => out);
+  return shareRoute(ctx).then(() => out as { status: number; body: any });
 }
 
 test("POST /v1/share: a single toScope (scope id) → 200 grant; a name → directory-resolved", async () => {
@@ -836,16 +838,7 @@ test("POST /v1/share: a single toScope (scope id) → 200 grant; a name → dire
 
   const state = await ownerState();
   const callBrowser = async (fn: (ctx: ApiCtx) => Promise<void>, body?: unknown) => {
-    const out: { status?: number; body?: any } = {};
-    const res = {
-      getHeader() {},
-      writeHead(s: number) {
-        out.status = s;
-      },
-      end(d?: string) {
-        out.body = d ? JSON.parse(d) : undefined;
-      },
-    };
+    const { res, out } = fakeRes();
     const app = fakeApp(state);
     await fn({
       res,
@@ -859,7 +852,7 @@ test("POST /v1/share: a single toScope (scope id) → 200 grant; a name → dire
       actor: { p: "U1", exp: 9_999_999_999 },
       body,
     } as unknown as ApiCtx);
-    return out;
+    return out as { status: number; body: any };
   };
   assert.equal((await callBrowser(readShares)).status, 200);
   const posted = await callBrowser(changeShares, { scope: scopeId("channel", "C1"), access: "view" });
@@ -879,12 +872,12 @@ test("POST /v1/share: no capability → 403; bad type/missing fields → 400; no
     "non-admin org skill cede → forbidden (403)",
   );
   const deploy = { type: "deploy", id: "D1", toScope: "org" };
-  const card = await callShareRoute(state, cap("U1"), deploy, false);
-  assert.deepEqual(
-    [card.status, card.body.error],
-    [202, "approval_required"],
-    "sharing an app raises an approval card",
-  );
+  const move = { ...deploy, toScope: "carol", move: true, permission: "none" };
+  for (const request of [deploy, move]) {
+    const card = await callShareRoute(state, cap("U1"), request, false);
+    assert.deepEqual([card.status, card.body.error], [202, "approval_required"]);
+  }
+  assert.deepEqual(state.moves, []);
   assert.deepEqual(await grantsOf(state), []);
   assert.equal((await callShareRoute(state, cap("U1"), deploy)).status, 200, "the approved request applies");
   assert.equal((await grantsOf(state))[0]!.granteeScopeId, scopeId("org", ORG));

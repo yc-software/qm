@@ -17,7 +17,7 @@ import { slotPorts, slotTokens, poolStore } from "../lib/pool.ts";
 import { assembleEnv, currentBranch, gitHead, seedEnvFromMain } from "../lib/envctx.ts";
 import { ensureDeps } from "../lib/deps.ts";
 import { destroyLocalDevSandboxes, resolveSandbox, startQuickTunnel, type SandboxResolution } from "../lib/sandbox.ts";
-import { adminGrantCount, checkPostgres, ensureLocalPostgres, firstAdminPrincipal } from "../lib/postgres.ts";
+import { ensureLocalPostgres, readAdminGrants } from "../lib/postgres.ts";
 import { killTree, pidAlive } from "../lib/proc.ts";
 import { envFileGet } from "../lib/envctx.ts";
 import { envSha as computeEnvSha, errMessage, nowEpoch, sleep } from "../lib/util.ts";
@@ -121,11 +121,12 @@ async function resolveCanaryChannel(spec: BootSpec): Promise<void> {
     return;
   }
   const tokens = slotTokens(slot, store);
-  let found = await discoverCanaryChannel(tokens.botToken);
-  if (!found) {
-    await sleep(2000);
-    found = await discoverCanaryChannel(tokens.botToken);
-  }
+  const discover = () =>
+    discoverCanaryChannel(tokens.botToken).catch((err) => {
+      log(`canary channel discovery failed: ${errMessage(err)}`);
+      return null;
+    });
+  const found = (await discover()) ?? (await sleep(2000).then(discover));
   if (found) {
     canaryChannel = found.id;
     canaryChannelSource = `auto-discovered #${found.name}`;
@@ -137,9 +138,7 @@ async function resolveCanaryChannel(spec: BootSpec): Promise<void> {
     });
     log(`canary channel auto-discovered: #${found.name}`);
   } else if (!canaryChannel) {
-    log(
-      "canary channel discovery found no dev-canary or ci-* throwaway channel (or the Slack API was unreachable) -- will retry on the periodic canary tick",
-    );
+    log("canary discovery found no dev-canary or ci-* throwaway channel -- will retry on the periodic canary tick");
   }
 }
 
@@ -377,10 +376,9 @@ async function assembleAndPrepare(spec: BootSpec, tunnel: { pid: number | null }
       );
     }
   }
-  await checkPostgres(worktree, databaseUrl).catch((err) => {
-    throw new Error(`could not connect to DATABASE_URL: ${errMessage(err)}`, { cause: err });
+  const { count: grants, firstPrincipal: durableAdminPrincipal } = await readAdminGrants(databaseUrl).catch((err) => {
+    throw new Error(`could not read admin grants from DATABASE_URL: ${errMessage(err)}`, { cause: err });
   });
-  const grants = await adminGrantCount(worktree, databaseUrl);
   if (grants === 0 && !adminGrantsSeed) {
     if (localPg) {
       const principal = assembled.env.DEV_INSTANCE_ADMIN_PRINCIPAL || assembled.env.USER || "dev-admin";
@@ -392,7 +390,6 @@ async function assembleAndPrepare(spec: BootSpec, tunnel: { pid: number | null }
       );
     }
   }
-  const durableAdminPrincipal = await firstAdminPrincipal(worktree, databaseUrl).catch(() => "");
   phase("durability", "ok", `Postgres (${grants} durable grant(s))`);
 
   const portalSessionSecret = assembled.env.PORTAL_SESSION_SECRET!;
@@ -716,11 +713,9 @@ async function reload(body: Record<string, unknown>): Promise<Record<string, unk
       log,
     });
     const dryEnvSha = computeEnvSha(assembled.env);
-    const allHealthy =
-      children.size === CHILD_ORDER.length && [...children.values()].every((c) => c.state === "healthy");
     return {
       ok: true,
-      noop: dryEnvSha === currentEnvSha && allHealthy,
+      noop: dryEnvSha === currentEnvSha && allChildrenHealthy(),
       envSha: dryEnvSha,
       gitSha: gitHead(worktree),
       bootId,
@@ -730,11 +725,7 @@ async function reload(body: Record<string, unknown>): Promise<Record<string, unk
   const inputs = await prepare(newSpec);
   const newEnvSha = computeEnvSha(inputs.baseEnv);
   const newGitSha = gitHead(worktree);
-  const noopEligible =
-    newEnvSha === currentEnvSha &&
-    children.size === CHILD_ORDER.length &&
-    [...children.values()].every((c) => c.state === "healthy");
-  if (!force && noopEligible) {
+  if (!force && newEnvSha === currentEnvSha && allChildrenHealthy()) {
     await discardTunnel(inputs.tunnelPid);
     return {
       ok: true,
@@ -829,10 +820,12 @@ function bootState(): "booting" | "live" | "degraded" | "down" {
   return bootResult?.ok ? liveOrDegraded() : "down";
 }
 
+function allChildrenHealthy(): boolean {
+  return children.size === CHILD_ORDER.length && [...children.values()].every((c) => c.state === "healthy");
+}
+
 function liveOrDegraded(): "live" | "degraded" {
-  const allHealthy = children.size > 0 && [...children.values()].every((c) => c.state === "healthy");
-  const conns = lastSlackHealth?.numConnections ?? 1;
-  return allHealthy && conns <= 1 ? "live" : "degraded";
+  return allChildrenHealthy() && (lastSlackHealth?.numConnections ?? 1) <= 1 ? "live" : "degraded";
 }
 
 process.on("SIGTERM", () => void shutdownSelf(true));

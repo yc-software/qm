@@ -168,7 +168,7 @@ struct RootView: View {
       Text(
         model.identity == nil
           ? "QM will sign in to this workspace."
-          : "Switching signs you out and clears local drafts for this account.")
+          : "You stay signed in here and can switch back from Change workspace.")
     }
     .confirmationDialog(
       "Sign out of QM?", isPresented: $confirmingSignOut, titleVisibility: .visible
