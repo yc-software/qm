@@ -87,6 +87,11 @@ function init() {
     ...(committer && { committer }),
   });
   writeFileSync(paths.modelToken, flags["model-token"], { mode: 0o600 });
+  console.log(
+    committer
+      ? `Claude Code's commits name ${committer.name} <${committer.email}> as committer`
+      : "no global git identity here; Claude Code's commits keep whatever committer git picks",
+  );
   if (!existsSync(paths.state)) writeJson(paths.state, { ackedSeq: 0, commandCursor: 0 });
   console.log(`initialized ${dir}`);
 }
@@ -95,7 +100,8 @@ function boxGitIdentity() {
   const read = (key) => {
     try {
       return execFileSync("git", ["config", "--global", "--get", key], { encoding: "utf8" }).trim();
-    } catch {
+    } catch (error) {
+      if (error?.status !== 1) console.error(`git config --global ${key} failed: ${error?.message ?? error}`);
       return "";
     }
   };
@@ -123,11 +129,6 @@ function turnUsage(result, last) {
 }
 
 async function run() {
-  const emitWarning = process.emitWarning.bind(process);
-  process.emitWarning = (warning, options, ...rest) =>
-    (options?.code ?? options) === "CLAUDE_SDK_CAN_USE_TOOL_SHADOWED"
-      ? undefined
-      : emitWarning(warning, options, ...rest);
   const { query } = await import("@anthropic-ai/claude-agent-sdk");
   const config = readJson(paths.config, null);
   if (!config) throw new Error(`no config in ${dir}; run init first`);
@@ -275,6 +276,7 @@ async function run() {
           announced = m.session_id;
           const resumed = state.nativeSessionId === m.session_id;
           state.nativeSessionId = m.session_id;
+          if (!resumed) delete state.usageTotals;
           saveState();
           emit("started", { harness: "claude-code", sessionId: m.session_id, model: m.model, cwd: m.cwd, resumed });
         } else if (m.type === "assistant") {

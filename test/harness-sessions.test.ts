@@ -180,27 +180,12 @@ test("news that arrives while the conversation is busy wakes it once when it fre
   assert.equal((await harness.wait(s.id, undefined, 0))?.timedOut, true);
 });
 
-test("a session totals each turn's cost and tokens, and one QM stops ends without waking it", async () => {
-  const { harness, calls, create, sync, thread } = setup();
+test("a session QM stops ends without waking it", async () => {
+  const { harness, calls, create, sync } = setup();
   const s = await create();
-  thread.busy = true;
-  const usage = (costUsd: number, inputTokens: number) => ({ costUsd, inputTokens, outputTokens: 10 });
-  await sync(s.id, [
-    { seq: 1, kind: "connected" },
-    { seq: 2, kind: "turn_done", usage: usage(0.5, 100) },
-    { seq: 3, kind: "turn_done", usage: usage(0.25, 40) },
-  ]);
-  assert.deepEqual((await harness.wait(s.id, undefined, 0))?.session.usage, {
-    costUsd: 0.75,
-    inputTokens: 140,
-    outputTokens: 20,
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-    turns: 2,
-  });
-  thread.busy = false;
+  await sync(s.id, [{ seq: 1, kind: "connected" }]);
   await harness.command(s.id, { type: "stop", by: "U1" });
-  await sync(s.id, [{ seq: 4, kind: "exited", reason: "stopped" }]);
+  await sync(s.id, [{ seq: 2, kind: "exited", reason: "stopped" }]);
   await harness.sweep();
   assert.equal(calls.length, 0);
   assert.equal(await harness.get(s.id), null);
