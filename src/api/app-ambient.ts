@@ -424,8 +424,9 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
 
   async function alreadyStarted(earlier: Session): Promise<string> {
     const [first] = (await deps.sessions.getItems(earlier.id, { messagesOnly: "user" })).filter(isUserItem);
+    if (!first) return "";
     const running = (await sessionTreeRuns(deps.sessions, deps.runs, earlier)).length > 0;
-    return ` Another session of yours picked this message up before they edited it to mention you. What it was given: ${JSON.stringify(first?.body.display ?? first?.text)}. Its work ${running ? "is still running and will post in this thread" : "has finished"}. Compare the message as it read then with how it reads now, and use \`read_thread\` to see what was posted. If the edit changed what they want, do the new version and say it replaces the earlier one. If they want the same thing and it was answered or is still running, stay silent. Otherwise answer as usual.`;
+    return ` Another session of yours picked this message up before they edited it to mention you. What it was given: ${JSON.stringify(first.body.display ?? first.text)}. Its work ${running ? "is still running and is expected to post in this thread" : "has finished"}. Compare the message as it read then with how it reads now, and use \`read_thread\` to see what was posted. If the edit changed what they want, do the new version and say it replaces the earlier one. If they want the same thing and it was answered or is still running, stay silent. Otherwise answer as usual.`;
   }
 
   async function addressedWakeText(input: OrchestratorInput): Promise<string> {
