@@ -4,6 +4,7 @@ import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { installPrincipalLinks } from "../src/directory/person.ts";
+import { createdInConversation } from "../src/auto-pilot/watch-created-pull.ts";
 import { chatBefore } from "../src/auto-pilot/merge-chat.ts";
 import { PARENT_INTERRUPT, USER_STOP } from "../src/sessions/session-syscalls.ts";
 import assert from "node:assert/strict";
@@ -248,7 +249,8 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   let calls = 0;
   let classified: unknown;
   const send = async (extra = {}, claims = {}, status = 201) => {
-    const text = JSON.stringify({ ...pull, ...extra });
+    const response = { ...pull, ...extra };
+    const text = JSON.stringify({ ...response, node_id: `PR_${response.number}` });
     let returned: { body: string; watchId?: string; watchUnavailable?: true } | undefined;
     await credentialRoutes[0]!.handle({
       tenant: testTenant,
@@ -319,11 +321,19 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   assert.equal((await jobs()).length, 0);
   answer = "submit";
   const ids = await Promise.all([send(), send()]);
+  const target = { owner: "acme", repo: "repo", number: 42, sha, from: "c".repeat(40) };
+  const created = (ref: string, id = "PR_42") =>
+    createdInConversation(testTenant, built, { ...capability, threadRef: ref }, target, id);
+  assert.equal(await created(threadRef), true);
+  assert.equal(await created(threadRef, "PR_43"), false);
+  const otherSession = await built.sessions.getOrCreateByThread(randomUUID(), "dm", scope, undefined, "web");
+  assert.equal(await created(otherSession.threadRef), false);
   const watches = await jobs();
   assert.equal(watches.length, 1);
   const watch = watches[0]!;
   assert.deepEqual(ids, [watch.id, watch.id]);
   assert.equal(watch.sessionRef, threadRef);
+  assert.equal(await created(`cron:${watch.id}:fire:123`), true);
   assert.equal(watch.watchKey, "github.com/acme/repo#42");
   assert.equal(watch.watchSubmitSha, sha);
   assert.equal(watch.nextFireAt, watch.createdAt + 600_000);

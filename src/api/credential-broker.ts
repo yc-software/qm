@@ -377,6 +377,7 @@ export async function brokerCredentialCall(opts: {
   reviews?: Pick<ReviewStore, "get">;
   recordPullRead?: (verify: () => Promise<ReviewedTarget | undefined>) => Promise<void>;
   approvalRevision?: (repo: string) => Promise<string>;
+  createdHere?: (target: ReviewedTarget, id: string) => Promise<boolean>;
   approvedMerge?: ConsentCheck;
 }): Promise<BrokerResult> {
   const { tenant, claims, body, orgScopeId, reader, fetchImpl } = opts;
@@ -505,6 +506,7 @@ export async function brokerCredentialCall(opts: {
           github,
           opts.approvedMerge ? true : undefined,
           opts.approvalRevision,
+          opts.createdHere,
         )
       : null;
   if (typeof merge === "string") return deny(403, "auto_pilot_merge_held", merge, rec.host);

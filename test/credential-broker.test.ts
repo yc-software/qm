@@ -61,6 +61,7 @@ function captureFetch(response = '{"ok":true}'): {
 const base = (over: Partial<Parameters<typeof brokerCredentialCall>[0]> = {}) => ({
   tenant: testTenant,
   approvalRevision: async () => "current",
+  createdHere: async () => true,
   claims: claims(["x-firehose"]),
   body: { credential: "x-firehose", method: "GET", url: "https://api.x.com/2/tweets/search/recent?query=ai" },
   orgScopeId: "org:default-org",
@@ -1057,6 +1058,9 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
     reviews: { get: async () => (review ? { ...review, tier: undefined } : null) },
   });
   assert.deepEqual(held.mergeConsent, { owner: "o", repo: "r", number: 7, sha, from });
+  for (const createdHere of [undefined, async () => false]) {
+    assert.deepEqual((await brokerCredentialCall({ ...options, createdHere })).mergeConsent, held.mergeConsent);
+  }
   viewerDidAuthor = false;
   assert.deepEqual((await brokerCredentialCall(options)).mergeConsent, held.mergeConsent);
   const queue = (current = true) =>

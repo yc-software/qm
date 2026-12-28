@@ -270,6 +270,7 @@ export async function autoPilotMergeCheck(
   github: GitHubRequest,
   requireConsent?: true,
   approvalRevision?: (repo: string) => Promise<string>,
+  createdHere?: (target: ReviewedTarget, id: string) => Promise<boolean>,
 ): Promise<MergeCheck | null> {
   const merge = mergeRequest(method, url, body);
   if (merge && "refused" in merge) return `auto-pilot holds this merge: ${merge.refused}.`;
@@ -296,8 +297,8 @@ export async function autoPilotMergeCheck(
   const compared = await reviewedBase(github, pr.baseRefOid, target, slug);
   if (typeof compared === "string") return compared;
   if (merge.ready) return { target, needsConsent: false, readyPullId: pr.id };
-  const lowRisk = mergeable(record);
-  if (lowRisk) {
+  const needsConsent = requireConsent === true || !mergeable(record);
+  if (!needsConsent) {
     try {
       if (!record.approvalRevision || record.approvalRevision !== (await approvalRevision?.(subject.repo)))
         return "Auto-pilot approval policy changed or is missing. Review the current head again before merging.";
@@ -306,10 +307,9 @@ export async function autoPilotMergeCheck(
       return "Auto-pilot could not verify current approval policy. Check policy access and review again before merging.";
     }
   }
-  const needsConsent = requireConsent === true || !lowRisk || pr.viewerDidAuthor !== true;
   return {
     target,
-    needsConsent,
+    needsConsent: needsConsent || pr.viewerDidAuthor !== true || (await createdHere?.(target, pr.id)) !== true,
     async changesAt({ sha, from }) {
       if (!isCommit(sha) || !isCommit(from)) return { why: "invalid revision for comparison" };
       const diff =
