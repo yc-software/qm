@@ -252,10 +252,16 @@ export function createDirectory(deps: {
     kind: RosterKind,
   ): Promise<Map<string, { actors: ActorAssertion[]; memberIds: string[]; complete: boolean }>> {
     const rosters = new Map<string, { actors: ActorAssertion[]; memberIds: string[]; complete: boolean }>();
+    const members = new Map<string, ReturnType<typeof classifyRosterMember>>();
+    const lookup = (id: string) => {
+      const pending = members.get(id) ?? classifyRosterMember(client, id);
+      members.set(id, pending);
+      return pending;
+    };
     await forEachConcurrent(refs, ROSTER_FETCH_CONCURRENCY, async (ref) => {
       let memberIds: string[];
       try {
-        memberIds = await fetchChannelMemberIds(client, ref.id);
+        memberIds = [...new Set(await fetchChannelMemberIds(client, ref.id))];
       } catch (err) {
         if (kind.requireComplete) throw err;
         console.error("%s", `[slack-plugin] members fetch failed for ${kind.item} ${ref.id}:`, errMessage(err));
@@ -263,14 +269,16 @@ export function createDirectory(deps: {
       }
       const actors: ActorAssertion[] = [];
       let complete = true;
-      for (const id of memberIds) {
-        const { actor, ok } = await classifyRosterMember(client, id);
-        actors.push(actor);
-        if (!ok) {
-          if (kind.requireComplete) throw new Error("Slack mirror member classification unavailable");
-          complete = false;
+      for (let i = 0; i < memberIds.length; i += ROSTER_FETCH_CONCURRENCY) {
+        const batch = await Promise.all(memberIds.slice(i, i + ROSTER_FETCH_CONCURRENCY).map(lookup));
+        for (const { actor, ok } of batch) {
+          actors.push(actor);
+          if (!ok) {
+            if (kind.requireComplete) throw new Error("Slack mirror member classification unavailable");
+            complete = false;
+          }
         }
-        if (kind.stopOnExternal && actor.isExternalGuest) break;
+        if (kind.stopOnExternal && batch.some(({ actor }) => actor.isExternalGuest)) break;
       }
       rosters.set(ref.id, { actors, memberIds, complete });
     });

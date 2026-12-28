@@ -6,6 +6,8 @@ Covers: `test/`
 
 ## Entry points
 
+`test/slack-verified-channel.test.ts#roster refresh bounds` checks concurrent Slack lookups and repeated IDs at two roster sizes.
+
 `test/reach-app.test.ts#reach refuses Slack Connect` checks the named-channel audience gate against Postgres, including a roster confirmed during the context request and one that stays unconfirmed.
 
 Running tests:

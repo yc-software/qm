@@ -9,7 +9,7 @@ import { createHttpEventsReceiver } from "../src/slack/http-events.ts";
 import { createDeduper, dedupedRun } from "../src/slack/message-gating.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createDirectory } from "../src/slack/directory.ts";
+import { createDirectory, ROSTER_FETCH_CONCURRENCY } from "../src/slack/directory.ts";
 import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { testDatabaseUrl, testMap } from "./support/test-database.ts";
@@ -108,6 +108,33 @@ test("on-demand roster refresh reads only the requested rooms and preserves othe
     "conversations.members:C_GUEST",
   ]);
   assert.equal(await store.channelPrivacy("C_OTHER"), false);
+});
+
+test("roster refresh bounds concurrent misses and looks up each distinct member once", async () => {
+  const { directory, client, state, store } = fixture();
+  const lookups: string[] = [];
+  let active = 0;
+  let peak = 0;
+  const info = client.users.info;
+  client.users.info = async (args) => {
+    lookups.push(args.user);
+    peak = Math.max(peak, ++active);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    active--;
+    return info(args);
+  };
+  const slack = {
+    ...client,
+    conversations: { info: async () => ({ channel: { name: "room", is_private: true, is_member: true } }) },
+  };
+  for (const size of [2, 17]) {
+    const ids = Array.from({ length: size }, (_, i) => `U_${i}`);
+    state.memberIds = ids.flatMap((id) => [id, id]);
+    await directory.refreshChannelRoster(slack, "C_ONE");
+    assert.deepEqual(lookups, ids);
+    assert.equal(peak, Math.min(size, ROSTER_FETCH_CONCURRENCY));
+    assert.equal(await store.channelMember("C_ONE", ids[size - 1]!), true);
+  }
 });
 
 test("verified channel membership persists before admission without deleting another room", async () => {
