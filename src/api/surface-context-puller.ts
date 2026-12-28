@@ -9,6 +9,7 @@ import { errMessage, swallow } from "../util/errors.ts";
 export const FULFILL_WAIT_MS = 25_000;
 export const SURFACE_FILE_WAIT_MS = CONTEXT_REQUEST_EXPIRY_MS;
 export const FULFILL_POLL_MS = 100;
+const MAX_ROSTER_DETECTION_LAG_MS = 1_000;
 
 interface SurfaceContextApp {
   createContextRequest(source: string, query: SurfaceContextQuery): Promise<{ id: string }>;
@@ -29,7 +30,7 @@ export async function awaitContextOutcome(
   try {
     while (Date.now() < deadline) {
       await sleep(opts.backoff ? Math.min(delay, Math.max(0, deadline - Date.now())) : delay);
-      if (opts.backoff) delay = Math.min(delay * 2, 1_000);
+      if (opts.backoff) delay = Math.min(delay * 2, MAX_ROSTER_DETECTION_LAG_MS);
       const row = await app.getContextRequest(requestId);
       if (!row) return { status: "timeout" };
       if (row.status === "done") return { status: "done", result: row.result ?? { messages: [] } };
