@@ -189,11 +189,14 @@ interface McpSkillLimits {
 async function listSkillEntries(client: Client, limits: McpSkillLimits, signal: AbortSignal): Promise<McpSkillEntry[]> {
   const entries: McpSkillEntry[] = [];
   let cursor: string | undefined;
-  const maxPages = limits.maxFiles + 1;
+  const onePagePerFilePlusTerminator = limits.maxFiles + 1;
   let pages = 0;
   let totalBytes = 0;
   do {
-    if (++pages > maxPages) throw new McpSkillLimitError(`mcp skills/list returned too many pages (limit ${maxPages})`);
+    if (++pages > onePagePerFilePlusTerminator)
+      throw new McpSkillLimitError(
+        `mcp skills/list returned too many pages (limit ${onePagePerFilePlusTerminator}, including empty pages)`,
+      );
     const page = await client.request(
       { method: "skills/list", params: cursor === undefined ? {} : { cursor } },
       skillsPageSchema,
@@ -368,14 +371,18 @@ export function createMcpClient(opts: {
   }
 
   function skillSession<T>(work: (client: Client, signal: AbortSignal) => Promise<T>): Promise<T> {
-    const deadline = AbortSignal.timeout(CALL_TIMEOUT_MS);
-    return withAbort(() => session("skills/list", work, {}, undefined, undefined, deadline), deadline).catch(
-      (e: unknown) => {
-        if (deadline.aborted && e === deadline.reason)
-          throw new McpSkillLimitError(`mcp skill session exceeded ${CALL_TIMEOUT_MS} ms`, { cause: e });
-        throw e;
-      },
-    );
+    const serialSyncDeadline = AbortSignal.timeout(CALL_TIMEOUT_MS);
+    return withAbort(
+      () => session("skills/list", work, {}, undefined, undefined, serialSyncDeadline),
+      serialSyncDeadline,
+    ).catch((e: unknown) => {
+      if (serialSyncDeadline.aborted && e === serialSyncDeadline.reason)
+        throw new McpSkillLimitError(
+          `mcp skill session exceeded one call budget (${CALL_TIMEOUT_MS} ms shared across setup, pages, reads and cleanup)`,
+          { cause: e },
+        );
+      throw e;
+    });
   }
 
   return {
