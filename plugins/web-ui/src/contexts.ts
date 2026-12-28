@@ -20,7 +20,15 @@ import { actionSnippet, fieldSelect, formatBytes, menuSelect, relTime } from "./
 import { chatSurfaceMark } from "./surface-mark";
 import { icon } from "./icons";
 import { appState, replacePanePreservingFocus, switchView, syncUrlFromState } from "./shell";
-import { groupDmTitle, loadScopeSessions, openSession, refreshSessions, sessionsState, startNewChat } from "./sessions";
+import {
+  groupDmTitle,
+  loadScopeSessions,
+  openSession,
+  refreshSessions,
+  sessionsState,
+  sessionTitle,
+  startNewChat,
+} from "./sessions";
 import { activityOf, sidebarSessions, surfaceOf } from "./session-list";
 import type { WebhookView } from "./webhooks";
 import type { CronView } from "./crons";
@@ -757,10 +765,9 @@ async function toggleScopePin(scopeId: string, sessionId: string, pinned: boolea
 
 function contextSessionRow(s: CoreSession, scopeId: string, pinned: boolean): TemplateResult {
   const readOnly = !s.canContinue;
-  const title = groupDmTitle(s);
   const rowBtn = html`
     <button class="context-session-row" type="button" @click=${() => void openFromContext(s)}>
-      <span class="context-session-title" dir="auto">${title}</span>
+      <span class="context-session-title" dir="auto">${groupDmTitle(s)}</span>
       <span class="context-session-meta">
         ${surfaceOf(s) === "chat" ? chatSurfaceMark(s, 13, "surface surface-mark") : html`<span class="badge">${surfaceOf(s)}</span>`}
         ${readOnly ? html`<span class="ro-lock" ${tip("Read-only. Replies happen on the original surface")}>${icon(Lock, 12)}</span>` : nothing}
@@ -775,7 +782,7 @@ function contextSessionRow(s: CoreSession, scopeId: string, pinned: boolean): Te
       ${pinToggleButton({
         pinned,
         busy: contextsState.pinsBusyId === s.id,
-        ariaLabel: pinned ? `Unpin ${title}` : `Pin ${title}`,
+        ariaLabel: `${pinned ? "Unpin" : "Pin"} ${sessionTitle(s)}`,
         tooltip: pinned ? "Unpin" : "Pin",
         onClick: () => void toggleScopePin(scopeId, s.id, pinned),
       })}
