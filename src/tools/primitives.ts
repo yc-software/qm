@@ -12,13 +12,13 @@ import {
 } from "../credentials/execute-files.ts";
 import { disclosedMemory } from "../memory/disclosure.ts";
 import { lookupText } from "../memory/mcp-memory-provider.ts";
-import { MaskedExecutionError, executionSecretEnv, createExactSecretValueMasker } from "../security/secret-masking.ts";
+import { MaskedExecutionError, createSecretValueMasker } from "../security/secret-masking.ts";
 import { withAbort, withTimeout } from "../util/async.ts";
 import type { RuntimeRequest, RuntimeResult } from "../agent/runtime-types.ts";
 import { readContextFile, type SharedFileErrorCode } from "../resolution/context-files.ts";
 import type { TurnContext } from "../resolution/turn-context.ts";
 import { canReadNotebook, readNotebook, searchNotebooks } from "../memory/cross-scope.ts";
-import type { SandboxAccessPlan, SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
+import type { MemberTurn, SandboxAccessPlan, SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
 import { posix } from "node:path";
 import { posixJoin, workspacePathOf } from "../sandbox/exec-file-ops.ts";
 import { shq } from "../util/shell.ts";
@@ -30,6 +30,8 @@ import { CapabilityUnsupportedError, hasParentPathSegment, supportsAgentComputer
 import type {
   ApprovalGrantModes,
   ApprovalGrantOffer,
+  CompleteApprovalText,
+  IncompleteInput,
   ClientToolResult,
   CommandPolicy,
   CommandRule,
@@ -58,7 +60,7 @@ import type {
 } from "../connectors/background-exec-broker.ts";
 import type { MonitorBroker, BackgroundWatchResult, BackgroundUnwatchResult } from "../monitors/monitor-broker.ts";
 import { appEntrypoint, type DeployService, type DeployFile, type ExpectedApp } from "../deploy/deploy-service.ts";
-import { appUrlOf, isPublicApp } from "../deploy/deploy-store.ts";
+import { appSummary, appUrlOf, isPublicApp, ownsAppInScope } from "../deploy/deploy-store.ts";
 import { carriesGitMetadata } from "../deploy/deploy-fs.ts";
 import { approvalMemory, readApprovalPolicy } from "../auto-pilot/approval-policy.ts";
 import { createAutoPilot, type AutoPilot, type AutoPilotTurn } from "../auto-pilot/service.ts";
@@ -94,6 +96,7 @@ import {
 import type { McpToolDescriptor, McpToolService } from "../mcp/mcp-tool-service.ts";
 import type { ConnectorSource } from "../surfaces/contract.ts";
 import type {
+  ActionClaims,
   ControlService,
   CronCreateRequest,
   CronCreateResult,
@@ -113,6 +116,9 @@ import type { CapabilityClaims } from "../auth/capability-token.ts";
 import type { VisibleCron } from "../api/app.ts";
 import { createPlaygroundArtifact, type PlaygroundArtifact } from "../playgrounds/playground.ts";
 import { DESKTOP_UNAVAILABLE_TEXT, type DesktopCall } from "../surfaces/desktop-calls.ts";
+
+export const APP_MANAGEMENT_ACTIONS = ["list", "get", "archive", "restore"] as const;
+type AppManagementAction = (typeof APP_MANAGEMENT_ACTIONS)[number];
 
 export interface PublishInput {
   expected?: ExpectedApp;
@@ -155,6 +161,9 @@ interface PublishResult {
 export class NeedsApproval extends Error {
   command: string;
   approvalReason: string;
+  completeText?: CompleteApprovalText;
+  incompleteInput?: IncompleteInput;
+  summary?: string;
   kind: "approval";
   matched?: string;
   approvalKey?: string;
@@ -163,21 +172,14 @@ export class NeedsApproval extends Error {
   constructor(
     command: string,
     reason: string,
-    kind: "approval" = "approval",
-    matched?: string,
-    approvalKey?: string,
-    grantModes?: ApprovalGrantModes,
-    grant?: ApprovalGrantOffer,
+    opts: Pick<NeedsApproval, "matched" | "approvalKey" | "grantModes" | "grant" | "completeText"> = {},
   ) {
     super(`command requires approval: ${command}`);
     this.name = "NeedsApproval";
     this.command = command;
     this.approvalReason = reason;
-    this.kind = kind;
-    this.matched = matched;
-    this.approvalKey = approvalKey;
-    this.grantModes = grantModes;
-    this.grant = grant;
+    this.kind = "approval";
+    Object.assign(this, opts);
   }
 }
 
@@ -282,6 +284,7 @@ export interface ToolContext extends SurfaceToolDeps {
   write(path: string, data: string, sandboxId?: string): Promise<void>;
   publish(input: PublishInput): Promise<PublishResult>;
   appFiles?: AppFiles;
+  manageApp?(action: AppManagementAction, id?: string): Promise<unknown>;
   setAppPublic(id: string, isPublic: boolean): Promise<{ id: string; name?: string; public: boolean }>;
   createPlayground(input: { title: string; html: string }): Promise<PlaygroundArtifact>;
   memorySearch(
@@ -377,15 +380,11 @@ export interface ToolContext extends SurfaceToolDeps {
   >;
   webhookCreate(req: WebhookCreateRequest): Promise<WebhookCreateResult | ControlUnavailable>;
   webhookList(): Promise<Webhook[] | ControlUnavailable>;
-  webhookDisable(
-    id: string,
-  ): Promise<ControlOk<Record<never, never>> | ControlErr<"not_found" | "forbidden"> | ControlUnavailable>;
+  webhookDisable(id: string): Promise<Awaited<ReturnType<ControlService["setWebhookEnabled"]>> | ControlUnavailable>;
   webhookUpdate(
     id: string,
     patch: WebhookPatch,
-  ): Promise<
-    ControlOk<{ webhook: Webhook }> | ControlErr<"not_found" | "forbidden" | "bad_request"> | ControlUnavailable
-  >;
+  ): Promise<Awaited<ReturnType<ControlService["updateWebhook"]>> | ControlUnavailable>;
   soulRead(): { effectiveSoul: string; soul: string | null; soulVersion: number } | ControlUnavailable;
   soulWrite(
     content: string,
@@ -546,6 +545,7 @@ export interface ToolContextDeps {
   ) => Promise<SandboxHandle>;
   accessSandboxResource?: (id: string) => Promise<SandboxAccessPlan>;
   usableSandboxResources?: (records: readonly SandboxResource[]) => Promise<SandboxResource[]>;
+  memberTurn?: MemberTurn;
   defaultComputer?: () => Promise<SandboxResource | undefined>;
   boundSandboxId?: string;
   workdir?: string;
@@ -605,6 +605,7 @@ export interface ToolContextDeps {
   control?: ControlService;
   controlClaims?: CapabilityClaims;
   inInternalRoom?: () => Promise<boolean>;
+  allowGuestActions?: () => Promise<boolean>;
   webhookPublicUrl?: string;
   surface?: SurfaceToolDeps;
   attach?: AttachFiles;
@@ -684,15 +685,12 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       if (source.decision !== "require_approval") return false;
       const rule = source.approvalKey;
       if (!deps.authorizeCommand(command, rule))
-        throw new NeedsApproval(
-          command,
-          source.reason ?? "requires approval",
-          "approval",
-          source.matched,
-          rule,
-          undefined,
-          rule ? { key: rule, covers: `Commands matching ${rule}` } : undefined,
-        );
+        throw new NeedsApproval(command, source.reason ?? "requires approval", {
+          completeText: "command",
+          matched: source.matched,
+          approvalKey: rule,
+          grant: rule ? { key: rule, covers: `Commands matching ${rule}` } : undefined,
+        });
       return true;
     }
     const target = access.commandPolicy
@@ -709,33 +707,72 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     const required = target.decision === "require_approval" ? target : source;
     const grantModes = { session: false, always: false };
     if (!deps.authorizeCommand(command, approvalKey, true))
-      throw new NeedsApproval(
-        command,
-        required.reason ?? "requires sandbox approval",
-        "approval",
-        required.matched,
+      throw new NeedsApproval(command, required.reason ?? "requires sandbox approval", {
+        completeText: "command",
+        matched: required.matched,
         approvalKey,
         grantModes,
-      );
+      });
     return true;
   };
-  const provisionAuthorized = async <T>(command: string, gated: boolean, open: () => Promise<T>): Promise<T> => {
-    try {
-      return await open();
-    } catch (err) {
-      if (gated) deps.restoreCommand?.(command);
-      throw err;
-    }
-  };
+  const acquire = (
+    command: string,
+    requested: readonly CommandCredential[],
+    target: { sandboxId?: string; open?: () => Promise<SandboxHandle>; background: boolean },
+  ) =>
+    tracePhase(
+      "exec.acquire",
+      async () => {
+        if (target.sandboxId !== undefined && !target.open) {
+          if (!deps.sandboxResources || !deps.provisionResource) throw new Error("sandbox inventory unavailable");
+          const access = await accessSandbox(target.sandboxId);
+          const named = await deps.provisionResource(access, (current) => {
+            refuseForeignCredentials(current, requested);
+            authorizeExecution(command, current);
+          });
+          return { handle: named, script: command };
+        }
+        const gated = authorizeExecution(command);
+        try {
+          if (target.open) return { handle: await target.open(), script: command };
+          const scoped = await deps.provision();
+          return { handle: scoped, script: inWorkdir(scoped, command) };
+        } catch (err) {
+          if (gated) deps.restoreCommand?.(command);
+          throw err;
+        }
+      },
+      { attributes: ({ handle }) => execAttributes(handle, target.background) },
+    );
 
   const runId = deps.runId;
 
   const signOff = inTurnSignOff(deps.authorizeCommand);
-  function controlOp<R>(
-    run: (control: ControlService, claims: CapabilityClaims) => Promise<R>,
+  async function checkGuestAction() {
+    if (!deps.allowGuestActions) return false;
+    if (!(await deps.allowGuestActions())) throw new Error("This guest turn is no longer active.");
+    return true;
+  }
+
+  async function guestApp(id: string) {
+    const app = await deps.deploy.getApp(id);
+    if (!app || !ownsAppInScope(app, deps.createdBy, writableScopeId))
+      throw new Error("Use your own app created in this chat.");
+    return app;
+  }
+
+  async function controlOp<R>(
+    run: (control: ControlService, claims: ActionClaims) => Promise<R>,
   ): Promise<R | ControlUnavailable> {
     if (!deps.control || !deps.controlClaims) return Promise.resolve(CONTROL_UNAVAILABLE);
-    return run(deps.control, deps.controlClaims);
+    const claims = deps.controlClaims;
+    if (!(await checkGuestAction())) return run(deps.control, claims);
+    const source = deps.mcpSource;
+    return run(deps.control, {
+      ...claims,
+      allowGuestActions: true,
+      ...(source ? { connectorSource: { connector: source.connector, messageId: source.messageId } } : {}),
+    });
   }
 
   async function assertInternalRoom(action: string): Promise<void> {
@@ -889,6 +926,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
               { memoryGb: input.memoryGb, image: input.image },
               undefined,
               !deps.botActor,
+              deps.memberTurn && (input.persona ? { ...deps.memberTurn, actsAsMember: false } : deps.memberTurn),
             );
             await deps.provisionResource(record.id);
             return record;
@@ -959,30 +997,11 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         throw new Error('scratch execution is not available on this computer — run without scope:"scratch"');
       }
       const scratchReroute = Boolean(scratchOnly) && !scratch;
-      const executionPolicy = deps.commandPolicy;
-      const { handle, script } = await tracePhase(
-        "exec.acquire",
-        async () => {
-          if (execOpts?.sandboxId !== undefined && !scratchOnly) {
-            if (!deps.sandboxResources || !deps.provisionResource) throw new Error("sandbox inventory unavailable");
-            const access = await accessSandbox(execOpts.sandboxId);
-            const named = await deps.provisionResource(access, (current) => {
-              refuseForeignCredentials(current, requested);
-              authorizeExecution(command, current, executionPolicy());
-            });
-            return { handle: named, script: command };
-          }
-          const gated = authorizeExecution(command, undefined, executionPolicy());
-          if (scratch || scratchOnly)
-            return {
-              handle: await provisionAuthorized(command, gated, () => deps.provisionScratch!()),
-              script: command,
-            };
-          const scoped = await provisionAuthorized(command, gated, () => deps.provision());
-          return { handle: scoped, script: inWorkdir(scoped, command) };
-        },
-        { attributes: ({ handle }) => execAttributes(handle, false) },
-      );
+      const { handle, script } = await acquire(command, requested, {
+        sandboxId: execOpts?.sandboxId,
+        open: scratch || scratchOnly ? () => deps.provisionScratch!() : undefined,
+        background: false,
+      });
       const resolvedMs = execOpts?.timeoutSeconds != null ? execOpts.timeoutSeconds * 1000 : deps.execTimeoutMs;
       const timeoutMs =
         resolvedMs != null && deps.execTimeoutCeilingMs != null
@@ -1008,8 +1027,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           const commandHandle = Object.keys(commandEnv).length
             ? { ...handle, env: { ...handle.env, ...commandEnv } }
             : handle;
-          const secretEnv = executionSecretEnv(commandHandle.env, secretValues);
-          const mask = createExactSecretValueMasker(Object.values(secretEnv));
+          const mask = createSecretValueMasker(commandHandle.env, secretValues, "credential");
           try {
             const result = await tracePhase("exec.run", () => deps.sandbox.run(commandHandle, script, opts), {
               attributes: (ran) => ({
@@ -1175,7 +1193,9 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     },
 
     async publish(input: PublishInput): Promise<PublishResult> {
-      await assertInternalRoom("publishing apps");
+      if (!(await checkGuestAction())) await assertInternalRoom("publishing apps");
+      else if (!input.name) throw new Error("Provide an app name so the app can be updated later.");
+      else if (input.expected) await guestApp(input.expected.id);
       if (input.share !== undefined || input.public !== undefined)
         throw new Error("publish does not accept sharing options; use apps action share to change access");
       const owner: ScopeId = scopeId("personal", deps.createdBy);
@@ -1202,19 +1222,24 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       if (effectiveEntrypoint && files.length === 0) {
         throw new Error(`publish: no files found under ${input.dir ?? "."} - nothing to deploy`);
       }
-      const reviewed = source && context.autoPilot && (await context.autoPilot.contentReviewed(files));
+      const reviewed =
+        source &&
+        context.autoPilot &&
+        (await context.autoPilot.contentReviewed(files, deps.allowGuestActions ? (input.dir ?? ".") : undefined));
       if (reviewed && !reviewed.reviewed)
         throw new Error(
           `auto-pilot: this app content (${reviewed.id}) has no review recorded by QM. Read the auto-pilot skill, run its review on this directory and publish again once it is clean.`,
         );
-      const authEnv = effectiveEntrypoint
-        ? Object.assign(
-            {},
-            ...(deps.layerAuth?.splitEnvTemplates ?? []).map((template) =>
-              interpolateSplitEnv(template, { actingSlackUserId: deps.actingSlackUserId }),
-            ),
-          )
-        : {};
+      if (reviewed) await checkGuestAction();
+      const authEnv =
+        effectiveEntrypoint && !deps.allowGuestActions
+          ? Object.assign(
+              {},
+              ...(deps.layerAuth?.splitEnvTemplates ?? []).map((template) =>
+                interpolateSplitEnv(template, { actingSlackUserId: deps.actingSlackUserId }),
+              ),
+            )
+          : {};
 
       const d = await deps.deploy.deployOrUpdate({
         ...(input.expected ? { expected: input.expected } : {}),
@@ -1258,10 +1283,34 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       };
     },
 
+    ...(deps.allowGuestActions
+      ? {
+          async manageApp(action: AppManagementAction, id?: string) {
+            await checkGuestAction();
+            if (action === "list") return deps.deploy.listOwnedAppsInScope(deps.createdBy, writableScopeId);
+            if (!id) throw new Error("App ID or name required.");
+            const app = await guestApp(id);
+            if (action === "archive") {
+              await deps.deploy.archiveApp(app.id);
+              return { id: app.id, status: "archived" };
+            }
+            if (action === "restore") return appSummary(await deps.deploy.restoreApp(app.id, deps.createdBy));
+            const draft = (await deps.deploy.liveEditOf(app.id))?.draft;
+            return {
+              ...appSummary(app),
+              expected: { id: app.id, version: app.currentVersion, draftCommit: draft?.commit },
+            };
+          },
+        }
+      : {}),
+
     async setAppPublic(id: string, isPublic: boolean) {
-      if (deps.controlClaims && !carriesPersonAuthority(deps.controlClaims))
-        throw new Error("changing an app's public link needs its owner's authority");
-      await assertInternalRoom("changing an app's public link");
+      if (await checkGuestAction()) id = (await guestApp(id)).id;
+      else {
+        if (deps.controlClaims && !carriesPersonAuthority(deps.controlClaims))
+          throw new Error("changing an app's public link needs its owner's authority");
+        await assertInternalRoom("changing an app's public link");
+      }
       const actor = { createdBy: deps.createdBy, botActor: deps.botActor, signOff };
       const d = await deps.deploy.setAppPublic(id, isPublic, actor);
       return { id: d.id, ...(d.name ? { name: d.name } : {}), public: isPublicApp(d) };
@@ -1434,32 +1483,11 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       const scratchOnly = scratchOnlyHandles(requested);
       if (scratchOnly && !deps.provisionJobComputer)
         throw new Error(`background jobs here cannot use ${scratchOnly}; run the command in the foreground`);
-      const policy = deps.commandPolicy;
-      const { handle, script } = await tracePhase(
-        "exec.acquire",
-        async () => {
-          if (scratchOnly) {
-            const gated = authorizeExecution(command, undefined, policy());
-            return {
-              handle: await provisionAuthorized(command, gated, () => deps.provisionJobComputer!()),
-              script: command,
-            };
-          }
-          if (opts?.sandboxId !== undefined) {
-            if (!deps.sandboxResources || !deps.provisionResource) throw new Error("sandbox inventory unavailable");
-            const access = await accessSandbox(opts.sandboxId);
-            const named = await deps.provisionResource(access, (current) => {
-              refuseForeignCredentials(current, requested);
-              authorizeExecution(command, current, policy());
-            });
-            return { handle: named, script: command };
-          }
-          const gated = authorizeExecution(command, undefined, policy());
-          const scoped = await provisionAuthorized(command, gated, () => deps.provision());
-          return { handle: scoped, script: inWorkdir(scoped, command) };
-        },
-        { attributes: ({ handle }) => execAttributes(handle, true) },
-      );
+      const { handle, script } = await acquire(command, requested, {
+        sandboxId: opts.sandboxId,
+        open: scratchOnly ? () => deps.provisionJobComputer!() : undefined,
+        background: true,
+      });
       const staged = requested.length ? await stageCredentials(requested, handle, "background") : undefined;
       const release = async () => {
         await staged?.fileExecution?.finish();
@@ -1468,7 +1496,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       try {
         credentials = staged && {
           env: staged.commandEnv,
-          secrets: Object.values(executionSecretEnv(staged.commandEnv, staged.secretValues)),
+          mask: createSecretValueMasker(staged.commandEnv, staged.secretValues, "credential"),
           ...(staged.fileExecution
             ? { files: processCredentialFiles(staged.fileExecution.plan, staged.fileCredentials) }
             : {}),
@@ -1546,8 +1574,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     cronRetarget: (id, destinationKey) => controlOp((c, cl) => c.retargetCron(id, destinationKey, cl)),
     webhookCreate: (req) => controlOp((c, cl) => c.createWebhook(req, cl, deps.webhookPublicUrl, signOff)),
     webhookList: () => controlOp((c, cl) => c.listWebhooks(cl)),
-    webhookDisable: (id) => controlOp((c, cl) => c.disableWebhook(id, cl)),
-    webhookUpdate: (id, patch) => controlOp((c, cl) => c.updateWebhook(id, patch, cl)),
+    webhookDisable: (id) => controlOp((c, cl) => c.setWebhookEnabled(id, false, cl, signOff)),
+    webhookUpdate: (id, patch) => controlOp((c, cl) => c.updateWebhook(id, patch, cl, signOff)),
     soulRead() {
       if (!deps.control || !deps.controlClaims) return CONTROL_UNAVAILABLE;
       return deps.control.readSoul(deps.controlClaims);
@@ -1641,7 +1669,7 @@ async function collectTree(
   handle: SandboxHandle,
   dir?: string,
 ): Promise<Array<{ path: string; data: Uint8Array }>> {
-  const base = trimTrailingSlashes((dir ?? "").replace(/^\.?\/+/, ""));
+  const base = relativeDir(dir);
   if (supportsAgentComputerExport(sandbox)) {
     try {
       const entries = await sandbox.exportFiles(handle, {
@@ -1656,26 +1684,25 @@ async function collectTree(
       console.warn(`[publish] ${e.message}; falling back to per-file reads`);
     }
   }
-  const out: Array<{ path: string; data: Uint8Array }> = [];
-  for (const path of await sandbox.listDir(handle, base || ".")) {
-    if (carriesGitMetadata(path)) continue;
-    const data = await sandbox.readFileBytes(handle, path);
-    if (data === null) throw new Error(`publish: could not read ${path} from the app tree`);
-    out.push({ path, data });
-  }
-  return out;
+  const paths = (await sandbox.listDir(handle, base || ".")).filter((path) => !carriesGitMetadata(path));
+  return Promise.all(
+    paths.map(async (path) => {
+      const data = await sandbox.readFileBytes(handle, path);
+      if (data === null) throw new Error(`publish: could not read ${path} from the app tree`);
+      return { path, data };
+    }),
+  );
 }
 
+const relativeDir = (path = "") => trimTrailingSlashes(path.replace(/^\.?\/+/, ""));
+
 function isUnderAnyDir(path: string, dirs: readonly string[]): boolean {
-  const p = trimTrailingSlashes(path.replace(/^\.?\/+/, ""));
-  return dirs.some((raw) => {
-    const dir = trimTrailingSlashes(raw.replace(/^\.?\/+/, ""));
-    return dir !== "" && (p === dir || p.startsWith(`${dir}/`));
-  });
+  const p = relativeDir(path);
+  return dirs.map(relativeDir).some((dir) => dir !== "" && (p === dir || p.startsWith(`${dir}/`)));
 }
 
 function filesUnder(snapshot: Array<{ path: string; data: Uint8Array }>, dir?: string): DeployFile[] {
-  const d = trimTrailingSlashes((dir ?? "").replace(/^\.?\/+/, ""));
+  const d = relativeDir(dir);
   if (!d || d === ".") return snapshot.map((f) => ({ path: f.path, data: f.data }));
   const prefix = `${d}/`;
   return snapshot

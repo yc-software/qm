@@ -1,5 +1,10 @@
 import { bootTenant, tenancyBooted } from "../tenants/boot.ts";
-import { SandboxEndedError, SandboxSnapshotNotFoundError, type SandboxSnapshotKind } from "@renderinc/sdk";
+import {
+  SandboxEndedError,
+  SandboxSnapshotNotFoundError,
+  type SandboxPlan,
+  type SandboxSnapshotKind,
+} from "@renderinc/sdk";
 import { randomUUID } from "node:crypto";
 import { orgId } from "../config.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
@@ -38,10 +43,12 @@ import type {
 } from "./render-client.ts";
 import type { RenderBase } from "./render-base.ts";
 import {
+  DEFAULT_RENDER_SANDBOX_PLAN,
   RENDER_IDLE_STOP_MS,
   RENDER_BASE_TOOLS,
   RENDER_SANDBOX_TTL_SEC,
   renderEgressAllowlist,
+  renderSandboxPlan,
 } from "./render-limits.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 
@@ -51,6 +58,7 @@ const ACTIVITY_GRACE_MS = 3 * ACTIVITY_TOUCH_MS;
 const RESTARTED_MESSAGE =
   "This Render computer was restarted or stopped while the command ran; its file changes may be lost, so check before running it again";
 const DELETED_MESSAGE = "This Render computer was deleted while the command ran";
+const STOPPED_MESSAGE = "This Render computer has stopped; the next turn restores it from its last checkpoint";
 const FENCE = { stopped: true, stopping: true } as const;
 const UNFENCE = { stopped: undefined, stopping: undefined };
 const RESUMABLE = new Set(["running", "suspending", "suspended", "resuming"]);
@@ -66,6 +74,7 @@ export interface StoredRenderSandbox extends RenderSandboxResources, SnapshotBoo
   sandboxId: string;
   lastActivityMs: number;
   baseImage: string;
+  plan?: SandboxPlan;
   stopped?: boolean;
   stopping?: boolean;
   retiredResources?: RenderSandboxResources[];
@@ -190,8 +199,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
       );
     if (!stored) throw new Error(`Render sandbox is not provisioned: ${name}`);
     if (stored.stopping) throw new Error("This Render computer is being restarted or stopped; try again in a moment");
-    if (stored.stopped)
-      throw new Error("This Render computer has stopped; the next turn restores it from its last checkpoint");
+    if (stored.stopped) throw new Error(STOPPED_MESSAGE);
     return stored.sandboxId;
   };
   const settle = async (name: string, sandboxId: string): Promise<string | undefined> => {
@@ -230,9 +238,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
       .catch(swallowAs("render-sandbox: mark stopped sandbox", undefined));
     if (current && (current.sandboxId !== sandboxId || current.stopping))
       throw new Error(RESTARTED_MESSAGE, { cause: error });
-    throw new Error("This Render computer has stopped; the next turn restores it from its last checkpoint", {
-      cause: error,
-    });
+    throw new Error(STOPPED_MESSAGE, { cause: error });
   };
   const exec = async (name: string, script: string, timeoutSec: number): Promise<ExecResult> => {
     const sandboxId = await idFor(name, true);
@@ -355,7 +361,12 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     return sessions.some((process) => process.status.state === "running");
   }
 
-  async function ensureResident(name: string, onStatus?: (text: string) => void): Promise<{ coldStart: boolean }> {
+  async function ensureResident(
+    name: string,
+    onStatus?: (text: string) => void,
+    memoryGb?: number,
+  ): Promise<{ coldStart: boolean }> {
+    const requestedPlan = memoryGb !== undefined ? renderSandboxPlan(memoryGb) : undefined;
     const scope = scopeFor(name);
     const pending = await cleanupStore.get(scope);
     if (pending)
@@ -367,7 +378,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     if (stored) stored = await cleanupRetired(scope, stored);
     const info = stored ? await client.get(stored.sandboxId) : null;
     if (!stored || !info || !RESUMABLE.has(info.status) || !egressCurrent(info))
-      return replace(scope, stored, info, onStatus);
+      return replace(scope, stored, info, onStatus, "runtime", stored ? undefined : requestedPlan);
     await store.merge(scope, { lastActivityMs: Date.now(), ...(stored.stopped || stored.stopping ? UNFENCE : {}) });
     return { coldStart: false };
   }
@@ -378,8 +389,10 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     info: RenderSandboxInfo | null,
     onStatus?: (text: string) => void,
     kind: SandboxSnapshotKind = "runtime",
+    targetPlan?: SandboxPlan,
   ): Promise<{ coldStart: boolean }> {
-    let snapshotId: string | undefined;
+    const plan = targetPlan ?? stored?.plan ?? DEFAULT_RENDER_SANDBOX_PLAN.plan;
+    let checkpointSnapshot: RenderSnapshot | undefined;
     if (stored) {
       if (info?.status === "running") {
         const running = stored;
@@ -400,9 +413,9 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
           if (error instanceof SandboxSnapshotNotFoundError) return null;
           throw error;
         });
-        if (snapshot?.status === "available") snapshotId = snapshot.id;
+        if (snapshot?.status === "available") checkpointSnapshot = snapshot;
       }
-      if (!snapshotId) {
+      if (!checkpointSnapshot) {
         throw new Error(
           "Render sandbox has no available native snapshot; refusing an empty replacement. Restore a recovery copy or delete this computer to start again.",
         );
@@ -411,11 +424,22 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     const chosen = stored ? undefined : await opts.imageFor?.(scope);
     const chosenBase = chosen ? opts.chosenBases?.get(chosen) : undefined;
     if (chosen && !chosenBase) throw new Error(`Render sandbox image ${chosen} has no prepared base`);
-    const source = stored
-      ? { ref: stored.baseImage, snapshotId: snapshotId! }
-      : await (chosenBase ? chosenBase.ready(onStatus) : readyGolden(onStatus));
+    let source: { ref: string; snapshotId?: string; imageId?: string; sandboxGroupId?: string };
+    if (stored) {
+      source = {
+        ref: stored.baseImage,
+        snapshotId: checkpointSnapshot!.id,
+        sandboxGroupId: checkpointSnapshot!.sandboxGroupId,
+      };
+    } else {
+      const golden = await (chosenBase ? chosenBase.ready(onStatus) : readyGolden(onStatus));
+      source =
+        plan === DEFAULT_RENDER_SANDBOX_PLAN.plan
+          ? { ref: golden.ref, snapshotId: golden.snapshotId }
+          : { ref: golden.ref, imageId: golden.imageId };
+    }
     onStatus?.(stored ? "Restoring your computer…" : "Starting your computer…");
-    await start(scope, stored, source).catch(async (error: unknown) => {
+    await start(scope, stored, source, plan).catch(async (error: unknown) => {
       if (stored?.stopping)
         await store
           .merge(scope, { stopping: undefined })
@@ -439,11 +463,14 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
   async function start(
     scope: string,
     stored: StoredRenderSandbox | null,
-    source: { ref: string; snapshotId: string },
+    source: { ref: string; snapshotId?: string; imageId?: string; sandboxGroupId?: string },
+    plan: SandboxPlan,
   ): Promise<void> {
     const created = await client.create({
       name: await nameSandbox(),
-      snapshotId: source.snapshotId,
+      ...(source.snapshotId ? { snapshotId: source.snapshotId } : { image: source.imageId }),
+      ...(source.sandboxGroupId ? { sandboxGroupId: source.sandboxGroupId } : {}),
+      plan,
       ...egress,
       onCreated: (sandboxId) => holdForCleanup(scope, sandboxId),
     });
@@ -456,6 +483,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
         sandboxId: created.id,
         lastActivityMs: Date.now(),
         baseImage: source.ref,
+        plan,
         stopped: undefined,
         stopping: undefined,
       });
@@ -628,14 +656,15 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
   return {
     profile: {
       backend: "render",
+      sizesMemory: true,
       writablePersistence: "provider_managed",
       processSessions: true,
       egressEnforcement: egressAllowlist ? "domain" : "none",
       spec: {
         os: `Debian 12 — Render sandbox from the QM sandbox base image (it suspends after ${RENDER_IDLE_STOP_MS / 60_000} idle minutes with no running processes and resumes at its next turn with its files and running processes, but open network connections do not survive; publish durable work to git or Files)`,
         runtimes: ["Node 24", "Python 3 (venv on PATH — `pip install` just works)"],
-        cpus: 2,
-        memoryMb: 4096,
+        cpus: DEFAULT_RENDER_SANDBOX_PLAN.cpus,
+        memoryMb: DEFAULT_RENDER_SANDBOX_PLAN.memoryGb * 1024,
         diskGb: 10,
         homeDir,
         workdir: base.workspaceDir,
@@ -651,6 +680,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     },
     async provision(scope, options) {
       const name = options?.scratch ? sandboxScopeName(`${prefix}-scratch`, options.scratch.key) : nameFor(scope);
+      if (!options?.scratch && options?.memoryGb !== undefined) renderSandboxPlan(options.memoryGb);
       await readyGolden(options?.onStatus);
       return withLifecycle(name, async () => {
         if (options?.scratch) {
@@ -725,7 +755,8 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
         await store.merge(scope, { lastActivityMs: Date.now() });
       });
     },
-    async restartComputer(scope) {
+    async restartComputer(scope, memoryGb) {
+      const nextPlan = memoryGb !== undefined ? renderSandboxPlan(memoryGb) : undefined;
       const name = nameFor(scope);
       await withLifecycle(name, async () => {
         let stored = await store.get(scope);
@@ -737,7 +768,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
           if (!stored) return;
           info = await client.get(stored.sandboxId);
         }
-        await replace(scope, stored, info, undefined, "filesystem");
+        await replace(scope, stored, info, undefined, "filesystem", nextPlan);
       });
     },
     async reapDeepIdle(idleMs) {

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
-import { createMcpClient, type McpSkill } from "../src/mcp/mcp-client.ts";
+import { createMcpClient, McpSkillLimitError, type McpSkill } from "../src/mcp/mcp-client.ts";
 import type { McpServer } from "../src/mcp/mcp-server-store.ts";
 import { createMcpPackFetcher } from "../src/skills/mcp-pack-fetcher.ts";
 import type { SkillPack } from "../src/skills/skill-pack-store.ts";
@@ -96,6 +96,9 @@ test("the MCP client lists skills and reads each SKILL.md over the skills extens
     await assert.rejects(client.readSkills({ ...limits, maxTotalBytes: limits.maxTotalBytes - 1 }), (e: Error) =>
       String(e.cause).includes("exceeded"),
     );
+    listed[1]!.size = 1 << 26;
+    const fetcher = createMcpPackFetcher({ servers: { list: async () => [server()] }, clientFor: () => client });
+    await assert.rejects(fetcher.resolveRef(pack), McpSkillLimitError);
     emptyPages = 6;
     await assert.rejects(client.listSkills(limits), (e: Error) => String(e.cause).includes("too many pages"));
     assert.equal(emptyPages, 3);
@@ -115,7 +118,10 @@ test("a skill session deadline also bounds connection setup", async (t) => {
       throw new Error("connection stalled");
     },
   });
-  await assert.rejects(client.readSkills({ maxFiles: 1, maxTotalBytes: 100 }), /deadline reached/);
+  await assert.rejects(
+    client.readSkills({ maxFiles: 1, maxTotalBytes: 100 }),
+    (e: Error) => e instanceof McpSkillLimitError && e.cause === deadline.signal.reason,
+  );
 });
 
 test("an MCP pack's version follows the listed digests, and its files are each verified SKILL.md", async () => {

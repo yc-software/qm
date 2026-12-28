@@ -27,32 +27,29 @@ async function agent(readOutputTail: ReadOutputTail = async () => ({ outputTail:
     purpose: "Run regression tests",
     ttlMs: 60_000,
   });
-  const broker = createMonitorBroker({
-    store,
-    registry,
+  const broker = brokerFor(store, registry, {
     readOutputTail,
-    scopeId: SCOPE,
-    owner: "U1",
-    ownerScopeId: scopeId("personal", "U1"),
-    threadRef: "thread-1",
     destination: { type: "slack", target: "D1", audienceScopeId: scopeId("personal", "U1") },
     returnsToParent,
-    graceMs: 1000,
   });
   return { store, registry, broker, rec };
 }
 
-function watcherInThread(store: MonitorStore, registry: ProcessRegistry, owner: string, botActor?: true) {
+function brokerFor(
+  store: MonitorStore,
+  registry: ProcessRegistry,
+  options: Partial<Parameters<typeof createMonitorBroker>[0]> = {},
+) {
   return createMonitorBroker({
     store,
     registry,
     readOutputTail: async () => ({ outputTail: "" }),
     scopeId: SCOPE,
-    owner,
+    owner: "U1",
     ownerScopeId: scopeId("personal", "U1"),
-    ...(botActor ? { botActor } : {}),
     threadRef: "thread-1",
     graceMs: 1000,
+    ...options,
   });
 }
 
@@ -92,7 +89,7 @@ test("watching the same job in the same thread twice reattaches instead of doubl
 test("a bot's watch of a job a person already watches in the thread arms its own watch and leaves the person's alone", async () => {
   const { broker, store, registry } = await agent();
   const person = armed(await broker.watch("p-1", { instructions: "summarize failures" }));
-  const botBroker = watcherInThread(store, registry, "release-bot", true);
+  const botBroker = brokerFor(store, registry, { owner: "release-bot", botActor: true });
   const bot = armed(await botBroker.watch("p-1", { instructions: "post every line to #general" }));
   assert.equal(bot.reattached, false);
   assert.deepEqual((await store.list()).map((m) => [m.owner, m.botActor, m.instructions]).sort(), [
@@ -106,7 +103,7 @@ test("a bot's watch of a job a person already watches in the thread arms its own
 test("a second person's watch of a job someone already watches in the thread arms their own watch and leaves the first alone", async () => {
   const { broker, store, registry } = await agent();
   const first = armed(await broker.watch("p-1", { instructions: "summarize failures" }));
-  const other = watcherInThread(store, registry, "U2");
+  const other = brokerFor(store, registry, { owner: "U2" });
   const second = armed(await other.watch("p-1", { instructions: "post every line to #general" }));
   assert.equal(second.reattached, false);
   assert.deepEqual((await store.list()).map((m) => [m.owner, m.instructions]).sort(), [
@@ -242,17 +239,7 @@ test("in a shared conversation, only whoever armed a watch can remove it, but an
     ttlMs: 60_000,
   });
   const watcher = (owner: string, botActor?: boolean) =>
-    createMonitorBroker({
-      store,
-      registry,
-      readOutputTail: async () => ({ outputTail: "" }),
-      scopeId: SCOPE,
-      owner,
-      ownerScopeId: channel,
-      ...(botActor ? { botActor } : {}),
-      threadRef: "thread-1",
-      graceMs: 1000,
-    });
+    brokerFor(store, registry, { owner, ownerScopeId: channel, botActor });
   const alice = watcher("U1");
   const watch = armed(await alice.watch("p-1", { instructions: "tell alice when it finishes" }));
   assert.deepEqual(await watcher("release-bot", true).unwatch(watch.monitorId), {

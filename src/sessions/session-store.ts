@@ -646,7 +646,7 @@ export interface SessionStore {
 
   listParticipants(): Promise<Participant[]>;
 
-  distinctParticipants(): Promise<string[]>;
+  distinctParticipants(only?: { tenant: Tenant; ids: readonly string[] }): Promise<string[]>;
 
   participantsOf(sessionId: string): Promise<string[]>;
   participantsOfMany(sessionIds: readonly string[]): Promise<Map<string, string[]>>;

@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { CliError } from "./log.ts";
+import { CliError, errMessage } from "./log.ts";
 import { sleep } from "./util.ts";
 
 const xdgConfigHome = (): string => process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config");
@@ -97,8 +97,8 @@ export function readDeploymentState(orgId: string): DeploymentState | undefined 
   if (!existsSync(path)) return undefined;
   try {
     return JSON.parse(readFileSync(path, "utf8")) as DeploymentState;
-  } catch {
-    return undefined;
+  } catch (error) {
+    throw new CliError(`${path} is not valid deployment state: ${errMessage(error)}`, { cause: error });
   }
 }
 

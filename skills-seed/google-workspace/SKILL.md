@@ -30,7 +30,17 @@ Google reaches you one of two ways; the requests are the same either way.
 
   The reply is the provider's own status and body; the composio skill's "Raw requests"
   section covers `409` answers, choosing an account, and file bodies. `gmail.py` picks the route itself
-  (`--account ca_…` before the command selects a connection).
+  (`--account ca_…` before the command selects that app connection even with a direct token).
+
+### Gmail push
+
+For setup, edits or status only, read `references/gmail-watches.md`.
+
+On a wake, request only the exact `credential` handle for a shared inbox. For an
+`accountId`, use `--account ca_…` for an app or request only
+`connector:gmail.googleapis.com:<accountId>` for a direct account. Check that
+`gmail.py profile` matches `email` before reading or acting. If access is gone,
+stop. Never substitute another account. A watch grants no permission to send.
 
 Do not ask the user for a token, log it, or use another principal's. A 401/403 from Google
 means they haven't connected it, or connected before this permission existed — have them
@@ -80,9 +90,13 @@ bulk`) below personal mail, but never suppress transactional notices (DocuSign,
 - Drafts and replies are stored as multipart/alternative: your plain text plus a
   generated HTML mirror (Gmail shows plain-text-only mail to recipients at an altered,
   narrower width). Body files stay plain text — never write HTML into them.
-- `reply` threads onto the original message and quotes it below the body the way
-  Gmail's composer does ("On ... wrote:" plus the earlier thread), so recipients see the
-  whole conversation; `update-draft` keeps that quote. Write only the new text in the body
+- `reply` answers the message you name, not the thread: it goes to that message's sender,
+  or to its recipients if the user sent it. Fetch the `thread` first and pass the newest
+  message, or the newest one from the person being answered when the thread has branched.
+  Check the draft's `to` and `cc` with `read` before sending.
+- `reply` quotes that message below the body the way Gmail's composer does ("On ...
+  wrote:" plus the earlier thread), so recipients see the conversation up to it;
+  `update-draft` keeps that quote. Write only the new text in the body
   file, and run the helper with `TZ` set to the person's time zone (e.g.
   `TZ=America/Los_Angeles`) so the quote's time reads as Gmail would show it to them. `--all` keeps every recipient. Don't rebuild To/CC by hand. To change a draft,
   write a fresh body file and `update-draft`

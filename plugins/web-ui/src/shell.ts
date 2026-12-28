@@ -50,7 +50,7 @@ import { beginNavigation, cancelNavigation, endNavigation, navigationInFlight } 
 import { icon } from "./icons";
 import { isPhone, markDesktopEmbed, onPhoneChange, trackVisualViewport } from "./viewport";
 import { markConnectorConnected } from "./chat";
-import { clearSkillsCache, resyncModelSelection } from "./composer";
+import { clearSkillsCache } from "./composer";
 import { allConversations, ensureDeliveryStream, mainConversation, onExitCanvas } from "./conversations";
 import { reloadIntoServedRelease } from "./stale-release";
 import { notificationPrompt, onNotificationStateChange, startNotifications } from "./notifications";
@@ -638,7 +638,6 @@ export function mountShell(): void {
   footerEl = (appEl as HTMLElement).querySelector("#sidebar-footer");
   renderSidebarFooter();
   renderSidebarTop();
-  updateSidebarToggleLabels();
   syncSidebarAccessibility(false);
 }
 
@@ -1138,7 +1137,6 @@ function setSidebarOpen(open: boolean, moveFocus = true): void {
   if (!open) closeFormMenus();
   sidebarOpen = open;
   syncSidebarLayout();
-  updateSidebarToggleLabels();
   renderSidebarTop();
   renderList();
   syncSidebarAccessibility(moveFocus);
@@ -1151,6 +1149,13 @@ function syncSidebarAccessibility(moveFocus: boolean): void {
   const scrim = root.querySelector<HTMLButtonElement>(".sidebar-scrim");
   const modal = isPhone() && sidebarOpen;
   if (!sidebar || !main || !scrim) return;
+  const label = sidebarToggleLabel();
+  const expanded = String(sidebarOpen);
+  for (const button of root.querySelectorAll(".sidebar-toggle")) {
+    button.setAttribute("aria-expanded", expanded);
+    button.setAttribute("aria-label", label);
+    attachTooltip(button, label);
+  }
   main.inert = modal;
   sidebar.setAttribute("role", modal ? "dialog" : "navigation");
   if (modal) sidebar.setAttribute("aria-modal", "true");
@@ -1178,15 +1183,6 @@ function onSidebarKeydown(event: KeyboardEvent): void {
 function sidebarToggleLabel(): string {
   if (botRailLayout()) return sidebarOpen ? "Hide bots" : "Show bots";
   return sidebarOpen ? "Hide sidebar" : "Show sidebar";
-}
-
-function updateSidebarToggleLabels(): void {
-  const collapseLabel = sidebarToggleLabel();
-  (appEl as HTMLElement).querySelectorAll<HTMLButtonElement>(".sidebar-toggle").forEach((btn) => {
-    btn.setAttribute("aria-expanded", sidebarOpen ? "true" : "false");
-    btn.setAttribute("aria-label", collapseLabel);
-    attachTooltip(btn, collapseLabel);
-  });
 }
 
 export function replacePanePreservingFocus(host: HTMLElement): void {
@@ -1229,7 +1225,7 @@ window.addEventListener("focus", () => {
 });
 
 function warmDeferredChunks(): void {
-  const warm = (): void => void import("@earendil-works/pi-web-ui").catch(() => {});
+  const warm = (): void => void import("@earendil-works/pi-web-ui").catch((e) => reportHandledError("web-ui: warm", e));
   const ric = (window as unknown as { requestIdleCallback?: (cb: () => void) => void }).requestIdleCallback;
   if (ric) ric(warm);
   else setTimeout(warm, 1500);
@@ -1382,7 +1378,6 @@ export async function boot(): Promise<void> {
   if (runtimeConfig) {
     seedRuntimeConfig(personalScope, runtimeConfig);
   }
-  resyncModelSelection();
   mountShell();
   renderList();
   shellMounted = true;

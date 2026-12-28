@@ -1,11 +1,10 @@
 import type { Tenant } from "../../tenants/context.ts";
 import type { AgentTurnResult } from "../../agent/agent.ts";
-import type { MemoryPolicy } from "../../memory/policy.ts";
 import type { OverheardEntryPayload } from "../../agent/replay.ts";
 import type { MemoryChannelMessage, MemoryStrategy } from "../../memory/strategy.ts";
 import { resolveMentions } from "../../slack/mrkdwn.ts";
 import { isAgentReply, type Item } from "../../sessions/items.ts";
-import type { createSurfaceToolDeps, SpineState } from "../../surfaces/surface-tools.ts";
+import type { createSurfaceToolDeps } from "../../surfaces/surface-tools.ts";
 import type { PendingApproval, PendingApprovalRecord, ScopeId, Session, TurnResult } from "../../types.ts";
 import { hashId } from "../../util/crypto.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
@@ -24,95 +23,44 @@ function humanOverheard(overheard: readonly OverheardEntryPayload[] | undefined)
     }));
 }
 
+type CaptureContext = Parameters<NonNullable<MemoryStrategy["onTurnEnd"]>>[0];
+
 export function startMemoryCapture(turn: {
   tenant: Tenant;
-  deps: OrchestratorDeps;
-  input: OrchestratorInput;
-  actor: OrchestratorInput["actor"];
-  session: Session;
-  scopeId: ScopeId;
-  memoryScopeId: ScopeId;
-  audienceScopeId: ScopeId | undefined;
-  shownRoomSources?: ReadonlySet<ScopeId>;
-  memoryPolicy: MemoryPolicy;
+  errors: OrchestratorDeps["errors"];
+  onTurnEnd: (ctx: CaptureContext) => Promise<void>;
   pendingCaptures: Map<ScopeId, Promise<void>>;
-  onTurnEnd: MemoryStrategy["onTurnEnd"];
-  pausing: boolean;
-  cancelStopped: boolean;
-  personConversationTurn: boolean;
-  useMemory: boolean;
-  turnInput: string;
-  reply: string;
+  shownRoomSources?: ReadonlySet<ScopeId>;
   overheard?: readonly OverheardEntryPayload[];
-  spine: SpineState;
+  capture: Omit<CaptureContext, "sources" | "overheard"> & { conversationScopeId: ScopeId; sessionId: string };
 }): void {
-  const {
-    tenant,
-    deps,
-    input,
-    actor,
-    session,
-    scopeId,
-    memoryScopeId,
-    audienceScopeId,
-    shownRoomSources,
-    memoryPolicy,
-    pendingCaptures,
-    onTurnEnd,
-    pausing,
-    cancelStopped,
-    personConversationTurn,
-    useMemory,
-    turnInput,
-    reply,
-    overheard,
-    spine,
-  } = turn;
-  if (
-    !pausing &&
-    !cancelStopped &&
-    personConversationTurn &&
-    useMemory &&
-    memoryPolicy.capture !== "off" &&
-    onTurnEnd
-  ) {
-    const sources = shownRoomSources?.size ? [...shownRoomSources] : undefined;
-    const capturedOverheard = humanOverheard(overheard);
-    const prior = pendingCaptures.get(memoryScopeId);
-    const capture = (async () => {
-      if (prior) await prior.catch(swallowAs("prior memory capture", undefined));
-      try {
-        await onTurnEnd({
-          scopeId: memoryScopeId,
-          conversationScopeId: scopeId,
-          ...(sources ? { sources } : {}),
-          ...(audienceScopeId ? { audienceScopeId } : {}),
-          input: turnInput,
-          reply,
-          ...(capturedOverheard.length ? { overheard: capturedOverheard } : {}),
-          actorId: actor.id,
-          sessionId: session.id,
-          idempotencyKey: input.runId ?? `${session.id}:${spine.turnUserEntrySeq ?? "turn"}`,
-        });
-      } catch (e) {
-        deps.errors.record(
-          tenant,
-          {
-            category: "memory",
-            code: "capture_failed",
-            message: errMessage(e),
-            scopeLabel: scopeId,
-            sessionId: session.id,
-          },
-          e,
-        );
-      }
-    })();
-    pendingCaptures.set(memoryScopeId, capture);
-    void capture.finally(() => {
-      if (pendingCaptures.get(memoryScopeId) === capture) pendingCaptures.delete(memoryScopeId);
-    });
-  }
+  const { tenant, errors, onTurnEnd, pendingCaptures, shownRoomSources } = turn;
+  const { scopeId: memoryScopeId, conversationScopeId, sessionId } = turn.capture;
+  const sources = shownRoomSources?.size ? [...shownRoomSources] : undefined;
+  const overheard = humanOverheard(turn.overheard);
+  const prior = pendingCaptures.get(memoryScopeId);
+  const capture = (async () => {
+    if (prior) await prior.catch(swallowAs("prior memory capture", undefined));
+    try {
+      await onTurnEnd({ ...turn.capture, ...(sources ? { sources } : {}), ...(overheard.length ? { overheard } : {}) });
+    } catch (e) {
+      errors.record(
+        tenant,
+        {
+          category: "memory",
+          code: "capture_failed",
+          message: errMessage(e),
+          scopeLabel: conversationScopeId,
+          sessionId,
+        },
+        e,
+      );
+    }
+  })();
+  pendingCaptures.set(memoryScopeId, capture);
+  void capture.finally(() => {
+    if (pendingCaptures.get(memoryScopeId) === capture) pendingCaptures.delete(memoryScopeId);
+  });
 }
 
 export async function selectTurnResult(turn: {
@@ -161,11 +109,17 @@ export async function selectTurnResult(turn: {
     refuseApproval,
     withManagedRosterVersion,
   } = turn;
-  let finalResult: TurnResult;
   const blockedStep = result.pendingApprovals?.[0] ?? quarantineReleaseApprovals[0];
-  const stopScope = result.stopScope ? { stopScope: result.stopScope } : {};
-  const sourceUserSeq = turnUserSeq;
   const sourceAssistantEntrySeq = emittedEntries.findLast(isAgentReply)?.seq;
+  const ok: TurnResult = {
+    status: "ok",
+    sessionId: session.id,
+    reply,
+    ...(wornPersona ? { persona: wornPersona } : {}),
+    ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),
+    ...(turnUserSeq !== undefined ? { sourceUserSeq: turnUserSeq } : {}),
+    ...(sourceAssistantEntrySeq !== undefined ? { sourceAssistantEntrySeq } : {}),
+  };
   const heldReply = (runCancelled: boolean, surfaceTools: boolean) =>
     heldReplyResult({
       sessionId: session.id,
@@ -173,25 +127,24 @@ export async function selectTurnResult(turn: {
       ...(result.stopScope ? { stopScope: result.stopScope } : {}),
       runCancelled,
       surfaceTools,
-    });
-  if (cancelStopped && !result.pendingApprovals?.length) {
-    finalResult = heldReply(true, false)!;
-  } else if (replyOptional && result.silent && !stagedAttachments.length && result.pausedOnApproval !== true) {
-    finalResult = { status: "silent", sessionId: session.id };
-  } else if (refuseApproval && blockedStep) {
-    finalResult = refuseApproval(blockedStep.command, blockedStep.reason);
-  } else if (result.pendingApprovals?.length || quarantineReleaseApprovals.length) {
-    type Fields = Omit<PendingApprovalRecord, "createdAt" | "request">;
-    const issued = new Map<string, Fields>();
+    })!;
+  if (cancelStopped && !result.pendingApprovals?.length) return heldReply(true, false);
+  if (replyOptional && result.silent && !stagedAttachments.length && result.pausedOnApproval !== true) {
+    return { status: "silent", sessionId: session.id };
+  }
+  if (refuseApproval && blockedStep) return refuseApproval(blockedStep.command, blockedStep.reason);
+  if (result.pendingApprovals?.length || quarantineReleaseApprovals.length) {
     const turnApprovals: Array<
       NonNullable<AgentTurnResult["pendingApprovals"]>[number] & {
-        summary?: string;
         summaryDetail?: string;
         screenedOutput?: PendingApprovalRecord["screenedOutput"];
-        grantModes?: { session: boolean; always: boolean };
       }
     > = [...(result.pendingApprovals ?? []), ...quarantineReleaseApprovals];
-    for (const pa of turnApprovals) {
+    const summaries = await Promise.all(
+      turnApprovals.map((pa) => pa.summary ?? approvalSummary(scopeId, pa.command, pa.reason, pa.purpose)),
+    );
+    const issued = new Map<string, Omit<PendingApprovalRecord, "createdAt" | "request">>();
+    for (const [i, pa] of turnApprovals.entries()) {
       const requestId = commandApprovalId(
         session.id,
         pa.screenedOutput
@@ -206,9 +159,12 @@ export async function selectTurnResult(turn: {
         reason: pa.reason,
         blocksInput: approvalBlocksInput(pa.kind, outcome),
         grantModes: pa.grantModes,
+        completeText: pa.completeText,
+        incompleteInput: pa.incompleteInput,
+        strictToolGrant: pa.strictToolGrant,
         matched: pa.matched,
         purpose: pa.purpose,
-        summary: pa.summary ?? (await approvalSummary(scopeId, pa.command, pa.reason, pa.purpose)),
+        summary: summaries[i],
         summaryDetail: pa.summaryDetail,
         screenedOutput: pa.screenedOutput,
         approvalKey: pa.approvalKey,
@@ -225,35 +181,16 @@ export async function selectTurnResult(turn: {
       const leader = members.at(-1)!;
       for (const [id, record] of group) record.cardBatch = id === leader ? { leader, members } : { leader };
     }
-    const approvals = await withManagedRosterVersion(() => issueApprovals(issued));
-    finalResult = turnCompleted
-      ? {
-          status: "ok",
-          sessionId: session.id,
-          reply,
-          pendingApprovals: approvals,
-          ...(wornPersona ? { persona: wornPersona } : {}),
-          ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),
-          ...(sourceUserSeq !== undefined ? { sourceUserSeq } : {}),
-          ...(sourceAssistantEntrySeq !== undefined ? { sourceAssistantEntrySeq } : {}),
-        }
-      : { status: "pending_approval", sessionId: session.id, pendingApprovals: approvals };
-  } else if (replyOptional && !stagedAttachments.length && !reply.trim()) {
-    finalResult = { status: "silent", sessionId: session.id };
-  } else if (input.surfaceTools && surfaceToolDeps && !strictReadOnly) {
-    finalResult = heldReply(false, true)!;
-  } else {
-    finalResult = {
-      status: "ok",
-      sessionId: session.id,
-      reply,
-      ...(result.retracted?.length ? { retracted: result.retracted } : {}),
-      ...(wornPersona ? { persona: wornPersona } : {}),
-      ...(result.stopped ? { stopped: true, ...stopScope } : {}),
-      ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),
-      ...(sourceUserSeq !== undefined ? { sourceUserSeq } : {}),
-      ...(sourceAssistantEntrySeq !== undefined ? { sourceAssistantEntrySeq } : {}),
-    };
+    const pendingApprovals = await withManagedRosterVersion(() => issueApprovals(issued));
+    return turnCompleted
+      ? { ...ok, pendingApprovals }
+      : { status: "pending_approval", sessionId: session.id, pendingApprovals };
   }
-  return finalResult;
+  if (replyOptional && !stagedAttachments.length && !reply.trim()) return { status: "silent", sessionId: session.id };
+  if (input.surfaceTools && surfaceToolDeps && !strictReadOnly) return heldReply(false, true);
+  return {
+    ...ok,
+    ...(result.retracted?.length ? { retracted: result.retracted } : {}),
+    ...(result.stopped ? { stopped: true, ...(result.stopScope ? { stopScope: result.stopScope } : {}) } : {}),
+  };
 }

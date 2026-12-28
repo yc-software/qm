@@ -179,6 +179,8 @@ export interface McpSkill extends McpSkillEntry {
   text: string;
 }
 
+export class McpSkillLimitError extends Error {}
+
 interface McpSkillLimits {
   maxFiles: number;
   maxTotalBytes: number;
@@ -191,21 +193,23 @@ async function listSkillEntries(client: Client, limits: McpSkillLimits, signal: 
   let pages = 0;
   let totalBytes = 0;
   do {
-    if (++pages > maxPages) throw new Error(`mcp skills/list returned too many pages (limit ${maxPages})`);
+    if (++pages > maxPages) throw new McpSkillLimitError(`mcp skills/list returned too many pages (limit ${maxPages})`);
     const page = await client.request(
       { method: "skills/list", params: cursor === undefined ? {} : { cursor } },
       skillsPageSchema,
       { signal },
     );
     if (entries.length + page.skills.length > limits.maxFiles)
-      throw new Error(`mcp skills/list lists more than ${limits.maxFiles} skills`);
+      throw new McpSkillLimitError(`mcp skills/list lists more than ${limits.maxFiles} skills`);
     for (const skill of page.skills) {
       const file = Array.isArray(skill.resources) ? skill.resources.find((r) => r.uri === skill.uri) : undefined;
       if (!file)
         throw new Error(`mcp skills/list gave ${skill.uri} no digest for its SKILL.md, so it cannot be verified`);
       totalBytes += file.size;
       if (totalBytes > limits.maxTotalBytes)
-        throw new Error(`mcp skills/list lists ${totalBytes} bytes of skills, over ${limits.maxTotalBytes}`);
+        throw new McpSkillLimitError(
+          `mcp skills/list lists ${totalBytes} bytes of skills, over ${limits.maxTotalBytes}`,
+        );
       entries.push({ uri: skill.uri, name: skill.frontmatter.name, digest: file.digest, size: file.size });
     }
     cursor = page.nextCursor;
@@ -223,7 +227,8 @@ async function readSkillEntries(client: Client, limits: McpSkillLimits, signal: 
     if (!file || !("text" in file)) throw new Error(`mcp resources/read returned no text for ${entry.uri}`);
     const bytes = Buffer.byteLength(file.text, "utf8");
     remaining -= bytes;
-    if (remaining < 0) throw new Error(`mcp resources/read exceeded ${limits.maxTotalBytes} bytes of skills`);
+    if (remaining < 0)
+      throw new McpSkillLimitError(`mcp resources/read exceeded ${limits.maxTotalBytes} bytes of skills`);
     if (bytes !== entry.size)
       throw new Error(`mcp resources/read returned ${entry.uri} at a size other than its listed ${entry.size} bytes`);
     skills.push({ ...entry, text: file.text });
@@ -362,7 +367,13 @@ export function createMcpClient(opts: {
 
   function skillSession<T>(work: (client: Client, signal: AbortSignal) => Promise<T>): Promise<T> {
     const deadline = AbortSignal.timeout(CALL_TIMEOUT_MS);
-    return withAbort(() => session("skills/list", work, {}, undefined, undefined, deadline), deadline);
+    return withAbort(() => session("skills/list", work, {}, undefined, undefined, deadline), deadline).catch(
+      (e: unknown) => {
+        if (deadline.aborted && e === deadline.reason)
+          throw new McpSkillLimitError(`mcp skill session exceeded ${CALL_TIMEOUT_MS} ms`, { cause: e });
+        throw e;
+      },
+    );
   }
 
   return {

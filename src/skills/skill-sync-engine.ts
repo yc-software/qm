@@ -1,4 +1,5 @@
 import { failedImport, type SkillPack, type SkillPackStore } from "./skill-pack-store.ts";
+import { McpSkillLimitError } from "../mcp/mcp-client.ts";
 import type { SkillPackFetcher } from "./pack-fetcher.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
 import { createSweeper } from "../util/sweeper.ts";
@@ -27,7 +28,7 @@ export function createSkillSyncEngine(deps: SkillSyncDeps): SkillSyncEngine {
   async function syncOne(pack: SkillPack): Promise<void> {
     if (pack.syncMode === "tracked") {
       const head = await deps.fetcher.resolveRef(pack).catch(async (error: unknown) => {
-        if (pack.kind === "mcp") {
+        if (error instanceof McpSkillLimitError) {
           const failure = failedImport(pack, errText(error));
           const last = pack.lastImport;
           if (last?.status !== "error" || last.commit !== failure.commit || last.error !== failure.error)

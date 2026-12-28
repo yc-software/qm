@@ -59,17 +59,13 @@ interface ChannelRef {
 }
 
 type RosterKind = {
-  plural: string;
-  authz: string;
   item: string;
-  limit?: number;
   requireComplete?: boolean;
   stopOnExternal?: boolean;
 };
 
 type RoomGateOptions = {
   info?: ChannelMeta;
-  authz?: string;
 };
 
 const MEMBERS_PAGE_LIMIT = 200;
@@ -115,7 +111,6 @@ export function createDirectory(deps: {
   userSnapshotTtlMs?: number;
   channelMembersTtlMs?: number;
   syncRetryMs?: number;
-  maxPrivateChannels?: number;
   userCacheTtlMs?: number;
   coreSingleton?: boolean;
 }): Directory {
@@ -124,7 +119,6 @@ export function createDirectory(deps: {
   const USER_SNAPSHOT_TTL_MS = deps.userSnapshotTtlMs ?? 5 * 60_000;
   const CHANNEL_MEMBERS_TTL_MS = deps.channelMembersTtlMs ?? 30 * 60_000;
   const SYNC_RETRY_MS = deps.syncRetryMs ?? 30_000;
-  const MAX_PRIVATE_CHANNELS = deps.maxPrivateChannels ?? Infinity;
   const userCache = createUserCache(deps.userCacheTtlMs ? { ttlMs: deps.userCacheTtlMs } : {});
 
   let userSnapshot: UserSnapshot | undefined;
@@ -257,14 +251,7 @@ export function createDirectory(deps: {
     kind: RosterKind,
   ): Promise<Map<string, { actors: ActorAssertion[]; memberIds: string[]; complete: boolean }>> {
     const rosters = new Map<string, { actors: ActorAssertion[]; memberIds: string[]; complete: boolean }>();
-    const limit = kind.limit ?? Infinity;
-    const slice = refs.slice(0, limit);
-    if (refs.length > slice.length) {
-      console.error(
-        `[slack-plugin] ${refs.length} ${kind.plural} exceed the cap (${limit}); ${refs.length - slice.length} omitted from ${kind.authz} authorization`,
-      );
-    }
-    await forEachConcurrent(slice, ROSTER_FETCH_CONCURRENCY, async (ref) => {
+    await forEachConcurrent(refs, ROSTER_FETCH_CONCURRENCY, async (ref) => {
       let memberIds: string[];
       try {
         memberIds = await fetchChannelMemberIds(client, ref.id);
@@ -305,12 +292,7 @@ export function createDirectory(deps: {
     const channelRevocations = [...invalidations].flatMap(([channelId, principalIds]) =>
       [...principalIds].map((principalId) => ({ channelId, principalId })),
     );
-    const rosters = await allClassifiedRosters(client, refs, {
-      plural: "channels",
-      authz: "channel",
-      item: "channel",
-      limit: publicChannels.length + Math.min(privateChannels.length, MAX_PRIVATE_CHANNELS),
-    });
+    const rosters = await allClassifiedRosters(client, refs, { item: "channel" });
     for (const channel of refs) {
       const roster = rosters.get(channel.id);
       const internalIds = roster && directoryChannelMembers(roster.actors, roster.complete, channel.info);
@@ -343,11 +325,7 @@ export function createDirectory(deps: {
     groups: Array<{ id: string; info: ChannelMeta }>,
   ): Promise<{ groupMembers: GroupMembershipRow[]; groupRosterIds: string[] }> {
     const groupMembers: GroupMembershipRow[] = [];
-    const rosters = await allInternalRosters(client, groups, {
-      plural: "group DMs",
-      authz: "group-DM-send",
-      item: "group DM",
-    });
+    const rosters = await allInternalRosters(client, groups, { item: "group DM" });
     for (const [id, internalIds] of rosters) {
       for (const pid of internalIds) groupMembers.push({ groupId: id, principalId: pid });
     }
@@ -631,8 +609,6 @@ export function createDirectory(deps: {
       if (!info) throw new Error("Slack mirror room lookup unavailable");
       if (isExternallyShared(info)) return null;
       const classified = await allClassifiedRosters(client, [{ id: channel, info }], {
-        plural: "rooms",
-        authz: opts.authz ?? "room-access",
         item: "room",
         requireComplete: true,
         stopOnExternal: true,

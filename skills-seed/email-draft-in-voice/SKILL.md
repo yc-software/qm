@@ -10,12 +10,11 @@ to this", "write back to her for me", "answer my inbox in my voice".
 
 ## Load the profile first — never freehand
 
-The profile lives in the user's Files, never on a particular computer. Find it by the
-memory fact "Email voice profile is Files <id>", or failing that
+The profile lives in the user's Files, never on a particular computer. Find it with
 `GET $AGENT_API_URL/v1/files?q=email-voice-profile` (header
 `x-agent-capability: $AGENT_API_TOKEN`; take the newest match), then download it with
 `GET $AGENT_API_URL/v1/files/<id>/content`. A missing file on disk means nothing; only
-when memory and Files both come back empty does the profile not exist, and then run
+when Files comes back empty does the profile not exist, and then run
 the `email-voice-profile` skill first (personal DM only). Do not improvise a voice from
 memory or from this conversation's tone. The profile's **Hard rules** and
 **Anti-patterns** sections are constraints, not suggestions.

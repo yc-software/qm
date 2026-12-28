@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { hmacHex } from "../../webhooks/verifiers.ts";
 import { constantTimeEqual } from "../../util/crypto.ts";
+import { decimalIdSchema } from "../../util/decimal-id.ts";
 import type { CachedMessage, SurfaceCache } from "../../surface-cache/types.ts";
 import type { SurfaceAction, SurfaceUser } from "../contract.ts";
 import { isValidMcpServerId } from "../../mcp/mcp-server-store.ts";
@@ -14,7 +15,7 @@ const MESSAGE_ID_WIDTH = 20;
 const ID = /^[A-Za-z0-9_-]+$/;
 const id = z.string().regex(ID);
 const originSchema = z.url().refine((value) => URL.canParse(value) && new URL(value).origin === value);
-export const genericChatMessageIdSchema = z.string().regex(/^\d+$/);
+export const genericChatMessageIdSchema = decimalIdSchema;
 const user = z.object({
   id,
   email: z.string().optional(),

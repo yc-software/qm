@@ -1,5 +1,5 @@
 import type { CapabilityClaims } from "../auth/capability-token.ts";
-import { selfReadAudience } from "../auth/self-read-audience.ts";
+import { canManageWatchers, selfReadAudience } from "../auth/self-read-audience.ts";
 import { carriesPersonAuthority } from "./artifact-share.ts";
 import { matchesSearchTerms, searchTerms } from "../sessions/entry-search.ts";
 
@@ -41,6 +41,52 @@ const GRANT_ROUTES: AgentApiRoute[] = [
 ];
 
 const FAMILIES: AgentApiFamily[] = [
+  {
+    guidance: "Read the harness skill before driving Claude Code.",
+    routes: [
+      {
+        method: "POST",
+        path: "/v1/harness-sessions",
+        summary:
+          "{purpose, cwd, model, smallModel, sandboxId?} records a Claude Code session driven from this conversation and returns a shell script; pipe it to bash on that computer to install and start the session's bridge. Its questions, finished turns, errors and crash exits wake this conversation once it is between turns.",
+      },
+      { method: "GET", path: "/v1/harness-sessions", summary: "this scope's live harness sessions" },
+      {
+        method: "GET",
+        path: "/v1/harness-sessions/:id",
+        summary: "one session: state, pending requests, recent events, unacknowledged commands",
+      },
+      {
+        method: "POST",
+        path: "/v1/harness-sessions/:id/commands",
+        summary:
+          "{type: send|steer|interrupt|answer|set_mode|stop, text?, requestId?, behavior?: allow|deny, message?, answers?, mode?} queues a command for the bridge",
+      },
+      {
+        method: "POST",
+        path: "/v1/harness-sessions/:id/wait",
+        summary:
+          "{after?, timeoutSeconds?} blocks until it connects, asks, wants a permission, finishes a turn, errors or exits; returns {session, events, timedOut} and marks those events seen so they wake nothing later",
+      },
+    ],
+  },
+  {
+    when: ({ claims }) => canManageWatchers(claims),
+    routes: [
+      {
+        method: "GET",
+        path: "/v1/watchers",
+        summary:
+          "Your Gmail and Slack watches in this chat and their health. In private use ?accounts=slack for the workspace ID.",
+      },
+      {
+        method: "POST",
+        path: "/v1/watchers",
+        summary:
+          'One wake per batch. {source,instruction:string|null,runtime?:{modelId,effortLevel?,fastMode?}|null}. Replace the instruction (null pauses), preserve other requests. Omit runtime to keep it, null resets. Private: {kind:"slack",teamId,channelId} for an internal channel you and QM belong to, or {kind:"gmail",accountId,email,topic? (direct),webhook?:true (app)}. Group DM: {kind:"gmail",grantId,email} with a standing grant here. See google-workspace.',
+      },
+    ],
+  },
   {
     guidance:
       "Use the composio skill for backend app access. Never load a Composio project key or call its SDK directly. Execution binds accounts to your identity and sharing permissions.",
@@ -600,6 +646,23 @@ const FAMILIES: AgentApiFamily[] = [
         path: "/v1/app-pins/:id",
         summary:
           "pin an app to (PUT) or unpin it from (DELETE) the asking person's own web sidebar, never anyone else's; 409 pin_limit lists the current pins — ask which to unpin, never swap one out yourself",
+      },
+    ],
+  },
+  {
+    when: ({ claims }) => carriesPersonAuthority(claims),
+    guidance:
+      "The asking person's own app settings; change one when they ask. Their open web windows pick up a change at once.",
+    routes: [
+      {
+        method: "GET",
+        path: "/v1/ui-state",
+        summary: "{settings:[{key, kind, values?, default, label, value}]}; value absent when never set",
+      },
+      {
+        method: "PUT",
+        path: "/v1/ui-state",
+        summary: "body {key, value} — {ok:false} when their app saved a newer value",
       },
     ],
   },

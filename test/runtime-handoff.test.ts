@@ -2,6 +2,7 @@ import { swarmFixture } from "./support/swarm-fixture.ts";
 import { withResolvedRuntime, resolveRuntimeChoice } from "../src/agent/runtime-choice.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import type { ModelRoute } from "../src/model/model-route.ts";
 import { randomUUID } from "node:crypto";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { estimateHistoryTokens } from "../src/agent/context-compaction.ts";
@@ -496,4 +497,37 @@ test("retry recovery supplies an excluded request without rerunning its complete
   assert.equal(result.status, "ok");
   assert.equal(result.reply, "resumed");
   assert.equal(mainCalls, 1);
+});
+
+test("the agent is told when the inference source changes between turns, and only then", async () => {
+  const environments: (string | undefined)[] = [];
+  const adapter: Agent = {
+    ...createMockAgent(),
+    runTurn: async (input) => {
+      environments.push(input.environment);
+      return { reply: "done" };
+    },
+  };
+  const choice = { modelId: "gpt-6-astra" };
+  let paid: Pick<ModelRoute, "source" | "billing">;
+  const router = withResolvedRuntime(
+    adapter,
+    () => choice,
+    async () => choice,
+    async () => paid as ModelRoute,
+  );
+  const built = buildOrchestrator(router);
+  for (const [source, billing] of [
+    ["Shared gateway", "model_gateway"],
+    ["Acme Labs", "model_gateway"],
+    ["Company OpenAI key", "org_key"],
+    ["Company OpenAI key", "org_key"],
+  ] as const) {
+    paid = { source, billing };
+    assert.equal((await built.orch.handleTurn(turn("source"))).status, "ok");
+  }
+  assert.deepEqual(
+    environments.map((text) => /was "Acme Labs", now "Company OpenAI key"/.test(text ?? "")),
+    [false, false, true, false],
+  );
 });

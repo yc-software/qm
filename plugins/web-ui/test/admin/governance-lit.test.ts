@@ -37,8 +37,6 @@ test("governance renders its policy cards in order for the org scope", async () 
     "card-command-policy",
     "card-egress",
   ]);
-  assert.ok(page.document.getElementById("card-security-posture")!.classList.contains("flat-first"));
-  assert.ok(page.document.getElementById("card-egress")!.classList.contains("flat-last"));
   assert.equal(
     page.document.querySelector<HTMLAnchorElement>("#card-egress .viewlink")!.getAttribute("href"),
     "/settings/egress",

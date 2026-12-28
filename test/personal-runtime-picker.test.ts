@@ -7,8 +7,9 @@ import { buildApp as buildProductionApp } from "../src/wiring.ts";
 import { stopAtEnd, testCore } from "./support/build-app.ts";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { testConfig } from "./support/test-config.ts";
-import type { userRuntimeConfigBody } from "../src/api/runtime-config.ts";
+import type { pickerRuntimeConfigBody, userRuntimeConfigBody } from "../src/api/runtime-config.ts";
 import { resolveModel } from "../src/model/pi-models.ts";
+import { replayableRequest } from "../src/core/orchestrator/turn-helpers.ts";
 import { personalScope } from "../src/types.ts";
 
 const buildApp = (...args: Parameters<typeof buildProductionApp>) => stopAtEnd(buildProductionApp(...args));
@@ -113,6 +114,47 @@ test("personal picker keeps org restrictions and shared-scope caller isolation",
     assert.equal(refused.status, "refused");
     await s.built.config.setWebuiModels("org:default-org", []);
     assert.ok((await s.get()).models.includes("gpt-5.6-terra"));
+  } finally {
+    await s.close();
+  }
+});
+
+test("the picker offers company and connected accounts together, and a message runs on the one it picked", async () => {
+  const s = await setup();
+  try {
+    await s.built.userModelCredentials.setApiKey("U1", "anthropic", "synthetic-anthropic");
+    await s.built.userModelCredentials.setApiKey("U1", "openai", "synthetic-openai");
+    await s.built.config.setPersonalModelAuth("U1", true, "anthropic");
+    const offered = (await s.get()) as Snapshot & Awaited<ReturnType<typeof pickerRuntimeConfigBody>>;
+    assert.equal(offered.account, "anthropic");
+    assert.deepEqual(
+      offered.otherAccounts.map(({ account }) => account),
+      ["company", "openai"],
+    );
+    const send = (modelAccount: "company" | "openai", model: string) =>
+      s.built.app.turn({
+        surface: "web",
+        actor: { externalId: "U1" },
+        conversation: { kind: "dm", threadRef: `web:U1:pick-${modelAccount}` },
+        text: "hello",
+        origin: { kind: "human" },
+        async: true,
+        model,
+        modelAccount,
+      });
+    const picked = await send("openai", "gpt-5.6-terra");
+    const { request } = (await s.built.runs.get(picked.runId!))!;
+    assert.deepEqual([request.modelAccount, request.model], ["openai", "gpt-5.6-terra"]);
+    assert.equal(replayableRequest(request).modelAccount, "openai");
+    assert.equal((await send("openai", "claude-sonnet-5")).status, "refused");
+    await s.built.config.setIndividualModelAuth(true);
+    const company = await send("company", "claude-sonnet-5");
+    assert.equal((await s.built.runs.get(company.runId!))!.request.modelAccount, "anthropic");
+    const required = (await s.get()) as typeof offered;
+    assert.deepEqual(
+      required.otherAccounts.map(({ account }) => account),
+      ["openai"],
+    );
   } finally {
     await s.close();
   }
