@@ -103,6 +103,16 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
   assert.equal(edit?.destination.edit?.messageTs, "9.9");
 });
 
+test("a long tool input reaches a waiting reader clipped but still structured", async () => {
+  const { harness, create, sync } = setup();
+  const s = await create();
+  const content = "x".repeat(5_000);
+  await sync(s.id, [{ seq: 1, kind: "progress", tool: "Write", input: { file_path: "a.ts", content } }]);
+  const [progress] = (await harness.wait(s.id, 0, 0))!.events;
+  assert.deepEqual(progress!.input, { file_path: "a.ts", content: `${content.slice(0, 200)}…` });
+  assert.equal(progress!.inputTruncated, true);
+});
+
 test("events after a gap wait for the missing ones, and an exit ends the session", async () => {
   const { harness, create } = setup();
   const s = await create();

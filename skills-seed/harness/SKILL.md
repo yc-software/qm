@@ -12,6 +12,7 @@ You stay the person's point of contact; Claude Code does the hands-on work on a 
 1. On the computer that will run it (`execute` with its `sandbox_id`), create the session and pipe the reply to bash, naming the checkout and the models (pick both from `GET $MODEL_GATEWAY_URL/v1/models`; Claude Code runs on the company's models, never a personal key):
    `curl -fsS -X POST -H "x-agent-capability: $AGENT_API_TOKEN" -H 'content-type: application/json' "$AGENT_API_URL/v1/harness-sessions" -d '{"purpose":"<short task>","sandboxId":"<this computer's id>","cwd":"<repo checkout>","model":"<model id>","smallModel":"<model id>"}' | bash`
    It prints the session id, installs the bridge, starts it in the background (it outlives your turn and restarts after a crash) and prints `connected to core` once core has heard from it; the status message then reads "connected". Core keeps the computer running while the session lives, and the bridge stops by itself when the session ends. If curl fails, run it again without `| bash` to see what core said.
+   Claude Code works in the resolved path of `cwd`, so when it runs through a symlink, its tool calls and `started` event show the target path; both name the same checkout.
 2. Send the task as the first command (below). Write it like a brief to a capable colleague: goal, constraints, how to check the work.
 
 Claude Code runs with permission checks skipped (`bypassPermissions`), as engineers usually run it, so it does not stop to ask before commands or edits. Its questions (`AskUserQuestion`) still reach you as `question` events in every mode. `set_mode` makes it ask before acting again.
@@ -20,7 +21,7 @@ Its commits keep the computer's own git identity (global config) as committer wh
 
 ## Commands
 
-`POST $AGENT_API_URL/v1/harness-sessions/<id>/commands` with one of:
+`POST $AGENT_API_URL/v1/harness-sessions/<id>/commands` with one of the bodies below. Every command comes from QM (`by: "qm"`, with the person you act for as `onBehalfOf`), so name a person in the text when you pass on their words:
 
 - `{"type":"send","text":"…"}` — a new message; queued if Claude Code is mid-turn.
 - `{"type":"steer","text":"…"}` — the same, marked as steering from you.
@@ -30,7 +31,7 @@ Its commits keep the computer's own git identity (global config) as committer wh
 - `{"type":"set_mode","mode":"acceptEdits"}` — `bypassPermissions`, `acceptEdits`, `default` or `plan`.
 - `{"type":"stop"}` — end the session. Its exit wakes no one.
 
-`GET /v1/harness-sessions/<id>` shows its state, pending requests and recent events. Every `turn_done` event carries that turn's own `usage`: cost (USD, an estimate) and input, output, cache-read and cache-write tokens. `GET /v1/harness-sessions` lists this conversation scope's live sessions. The full log is on the computer: `node ~/.qm-harness/bin/bridge.mjs log --dir ~/.qm-harness/<id>`.
+`GET /v1/harness-sessions/<id>` shows its state, pending requests and recent events. A `progress` event's `input` is always the tool's input object; when it is long, its strings and lists come clipped and the event has `inputTruncated: true` (the bridge's log keeps it whole). Every `turn_done` event carries that turn's own `usage`: cost (USD, an estimate) and input, output, cache-read and cache-write tokens. `GET /v1/harness-sessions` lists this conversation scope's live sessions. The full log is on the computer: `node ~/.qm-harness/bin/bridge.mjs log --dir ~/.qm-harness/<id>`.
 
 ## Waiting for it
 

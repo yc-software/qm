@@ -12,10 +12,12 @@ const bridge = fileURLToPath(new URL("../skills-seed/harness/scripts/bridge.mjs"
 
 const stubSdk = `import { existsSync, writeFileSync } from "node:fs";
 export function query({ prompt, options }) {
+  process.emitWarning("canUseTool will not be invoked", { code: "CLAUDE_SDK_CAN_USE_TOOL_SHADOWED" });
   if (!existsSync(options.cwd + "/crashed")) process.exit(writeFileSync(options.cwd + "/crashed", "") ?? 1);
   const run = (async function* () {
     for await (const message of prompt) {
       yield { type: "system", subtype: "init", session_id: "cc-1", model: "m", cwd: options.cwd };
+      yield { type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: '{"command":"ls"}' }] } };
       const signal = new AbortController().signal;
       const [ask] = options.hooks.PreToolUse.find((m) => m.matcher === "AskUserQuestion").hooks;
       const asked = await ask({ tool_input: { questions: [{ question: "Which?" }] } }, "t1", { signal });
@@ -29,7 +31,7 @@ export function query({ prompt, options }) {
   return Object.assign(run, { close() {} });
 }`;
 
-test("the bridge restarts after a crash, replays its log after core was down and carries commands both ways", async () => {
+test("the bridge restarts after a crash, replays its log after core was down and carries QM's commands both ways", async () => {
   const root = mkdtempSync(join(tmpdir(), "harness-bridge-"));
   const sdk = join(root, "bin/node_modules/@anthropic-ai/claude-agent-sdk");
   mkdirSync(sdk, { recursive: true });
@@ -41,7 +43,7 @@ test("the bridge restarts after a crash, replays its log after core was down and
   writeFileSync(join(sdk, "index.mjs"), stubSdk);
 
   const received = new Map<number, Record<string, unknown>>();
-  const commands: Array<Record<string, unknown>> = [{ seq: 1, type: "send", text: "go" }];
+  const commands: Array<Record<string, unknown>> = [{ seq: 1, type: "steer", text: "go", by: "qm", onBehalfOf: "U1" }];
   let calls = 0;
   const server = createServer(async (req, res) => {
     let raw = "";
@@ -110,13 +112,16 @@ test("the bridge restarts after a crash, replays its log after core was down and
   server.close();
 
   assert.ok(done());
-  assert.match(readFileSync(join(dir, "bridge.log"), "utf8"), /run exited \(1\); restarting/);
+  const bridgeLog = readFileSync(join(dir, "bridge.log"), "utf8");
+  assert.match(bridgeLog, /run exited \(1\); restarting/);
+  assert.doesNotMatch(bridgeLog, /canUseTool will not be invoked/);
   const kinds = [...received.keys()].sort((a, b) => a - b).map((seq) => received.get(seq)!.kind);
   assert.deepEqual(kinds, [
     "connected",
     "connected",
     "input",
     "started",
+    "progress",
     "question",
     "answered",
     "permission_request",
@@ -124,14 +129,17 @@ test("the bridge restarts after a crash, replays its log after core was down and
     "turn_done",
     "exited",
   ]);
-  const turn = received.get(9)!;
+  const input = received.get(3)!;
+  assert.deepEqual([input.from, input.onBehalfOf], ["qm", "U1"]);
+  assert.deepEqual(received.get(5)!.input, { command: "ls" });
+  const turn = received.get(10)!;
   assert.deepEqual(
     [turn.result, turn.usage],
     [
-      "go:B:allow:box@example.com",
+      "[Steering from QM] go:B:allow:box@example.com",
       { costUsd: 0.02, inputTokens: 7, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0 },
     ],
   );
   const log = execFileSync("node", [script, "log", "--dir", dir, "--json"], { env, encoding: "utf8" });
-  assert.equal(log.trim().split("\n").length, 10);
+  assert.equal(log.trim().split("\n").length, 11);
 });
