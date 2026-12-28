@@ -173,7 +173,7 @@ const EPHEMERAL_OMITTED_TOOLS = new Set([
 
 export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions): ToolDefinition[] {
   const controlTools = !!opts?.controlTools;
-  const sharing = controlTools && !ref.current?.guestActions;
+  const sharing = controlTools && !ref.current?.manageApp;
   const surfaceTools = !!opts?.surfaceTools;
   const delegateWork = opts?.delegateWork === true;
   const kit = createToolKit(ref, opts);

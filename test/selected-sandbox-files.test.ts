@@ -175,6 +175,8 @@ test("manage an app only from its guest chat as its owner", async () => {
   const publish = { dir: "app", entrypoint: "node server.js", name: "site", sandboxId: "sb1" };
   await assert.rejects(owner.publish({ ...publish, name: undefined }), /app name/);
   const { id } = await owner.publish(publish);
+  await assert.rejects(owner.publish(publish), /requires expected/);
+  await assert.rejects(owner.publish({ ...publish, name: "other", expected: { id, version: 1 } }), /no app named/);
   assert.deepEqual(await owner.manageApp!("list"), [{ id, name: "site", currentVersion: 1, status: "running" }]);
   const { expected } = JSON.parse(textOut(await call(apps, { action: "get", id })));
   assert.equal(expected.id, id);

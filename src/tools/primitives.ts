@@ -284,7 +284,6 @@ export interface ToolContext extends SurfaceToolDeps {
   write(path: string, data: string, sandboxId?: string): Promise<void>;
   publish(input: PublishInput): Promise<PublishResult>;
   appFiles?: AppFiles;
-  guestActions?: true;
   manageApp?(action: AppManagementAction, id?: string): Promise<unknown>;
   setAppPublic(id: string, isPublic: boolean): Promise<{ id: string; name?: string; public: boolean }>;
   createPlayground(input: { title: string; html: string }): Promise<PlaygroundArtifact>;
@@ -1194,14 +1193,9 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     },
 
     async publish(input: PublishInput): Promise<PublishResult> {
-      if (await checkGuestAction()) {
-        if (!input.name) throw new Error("Provide an app name so the app can be updated later.");
-        if (input.expected) {
-          const app = await guestApp(input.expected.id);
-          if (app.name !== (input.renameFrom ?? input.name)) throw new Error("Check the app name before updating.");
-        } else if (!input.entrypoint || input.renameFrom !== undefined || input.rollbackTo !== undefined)
-          throw new Error("Updating an app requires its current version from apps get.");
-      } else await assertInternalRoom("publishing apps");
+      if (!(await checkGuestAction())) await assertInternalRoom("publishing apps");
+      else if (!input.name) throw new Error("Provide an app name so the app can be updated later.");
+      else if (input.expected) await guestApp(input.expected.id);
       if (input.share !== undefined || input.public !== undefined)
         throw new Error("publish does not accept sharing options; use apps action share to change access");
       const owner: ScopeId = scopeId("personal", deps.createdBy);
@@ -1236,7 +1230,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         throw new Error(
           `auto-pilot: this app content (${reviewed.id}) has no review recorded by QM. Read the auto-pilot skill, run its review on this directory and publish again once it is clean.`,
         );
-      if (reviewed && deps.allowGuestActions) await checkGuestAction();
+      if (reviewed) await checkGuestAction();
       const authEnv =
         effectiveEntrypoint && !deps.allowGuestActions
           ? Object.assign(
@@ -1291,7 +1285,6 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
 
     ...(deps.allowGuestActions
       ? {
-          guestActions: true as const,
           async manageApp(action: AppManagementAction, id?: string) {
             await checkGuestAction();
             if (action === "list") return deps.deploy.listOwnedAppsInScope(deps.createdBy, writableScopeId);

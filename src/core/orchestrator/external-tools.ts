@@ -16,12 +16,12 @@ export function externalTools(
   const denied = (): never => {
     throw new Error(denial);
   };
-  const allowed = new Set([
+  const allowed: Set<PropertyKey> = new Set<keyof ToolContext>([
     "attach",
     "history",
     "historyOpen",
     ...(allowGuestActions
-      ? [
+      ? ([
           "read",
           "write",
           "backgroundStart",
@@ -32,7 +32,6 @@ export function externalTools(
           "listSkills",
           "skill",
           "publish",
-          "guestActions",
           "manageApp",
           "shareArtifact",
           "setAppPublic",
@@ -46,9 +45,9 @@ export function externalTools(
           "cronSetEnabled",
           "cronRun",
           "cronRetarget",
-        ]
+        ] as const)
       : []),
-    ...(connectors ? ["mcpTools", "callMcpTool", "mcpToolNeedsApproval"] : []),
+    ...(connectors ? (["mcpTools", "callMcpTool", "mcpToolNeedsApproval"] as const) : []),
   ]);
   return new Proxy(tools, {
     get(target, property, receiver) {
@@ -77,7 +76,7 @@ export function externalTools(
           if (sandboxId) return denied();
           return target.computerStatus();
         };
-      if (allowed.has(String(property))) return Reflect.get(target, property, receiver);
+      if (allowed.has(property)) return Reflect.get(target, property, receiver);
       const value = Reflect.get(target, property, receiver);
       return typeof value === "function" ? denied : undefined;
     },
