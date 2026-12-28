@@ -1,3 +1,4 @@
+import type { ModelRoute } from "../model/model-route.ts";
 import type { MessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import type { ModelRequestPurpose } from "../model/provider-endpoints.ts";
 import type { ReplayImageLoader } from "./replay-images.ts";
@@ -85,6 +86,7 @@ export interface AgentTurnInput extends ModelCallRecorder {
   triggerTs?: string;
   entryTs?: string;
   environment?: string;
+  modelRoute?: ModelRoute;
   turnLocalMemory?: string;
   timezone?: string;
   priorTurns?: ConversationTurn[];

@@ -96,7 +96,10 @@ function main(args: string[]): number {
   const problems = (Object.keys(totals) as Metric[]).flatMap((metric) => {
     const now = totals[metric];
     const was = baseline[metric] ?? 0;
-    if (now > was) return [`${metric} rose from ${was} to ${now}; see docs/tenant-tokens.md`];
+    if (now > was)
+      return [
+        `${metric} rose from ${was} to ${now}: node scripts/tenant-ratchet.ts --list shows the call sites, and raising the baseline is a deliberate edit to scripts/tenant-ratchet.json`,
+      ];
     if (now < was && !args.includes("--update"))
       return [`${metric} fell from ${was} to ${now}: run node scripts/tenant-ratchet.ts --update`];
     return [];

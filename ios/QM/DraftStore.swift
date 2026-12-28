@@ -83,14 +83,6 @@ struct DraftStore {
   func write(_ record: Record) throws {
     try Self.epochs.withLock { epochs in
       guard epochs[account] == epoch else { throw CancellationError() }
-      if FileManager.default.fileExists(atPath: file.path) {
-        do {
-          _ = try Data(contentsOf: file)
-        } catch {
-          Log.drafts.failure("Saving over an unreadable draft", error)
-          throw error
-        }
-      }
       var directory = file.deletingLastPathComponent()
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
       var resources = URLResourceValues()

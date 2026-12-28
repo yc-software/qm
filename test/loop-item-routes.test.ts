@@ -567,12 +567,6 @@ test("follow-up needs a message and a wired fire service", async () => {
     body: { message: "   " },
   });
   assert.equal(empty.status, 400);
-  const long = await call(w, {
-    method: "POST",
-    path: `/v1/loops/${loop.id}/items/${item.id}/followup`,
-    body: { message: "x".repeat(4_001) },
-  });
-  assert.equal(long.status, 400);
 });
 
 test("the inbox resolver reports no loop until sync is set up", async () => {

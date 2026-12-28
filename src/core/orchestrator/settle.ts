@@ -109,11 +109,17 @@ export async function selectTurnResult(turn: {
     refuseApproval,
     withManagedRosterVersion,
   } = turn;
-  let finalResult: TurnResult;
   const blockedStep = result.pendingApprovals?.[0] ?? quarantineReleaseApprovals[0];
-  const stopScope = result.stopScope ? { stopScope: result.stopScope } : {};
-  const sourceUserSeq = turnUserSeq;
   const sourceAssistantEntrySeq = emittedEntries.findLast(isAgentReply)?.seq;
+  const ok: TurnResult = {
+    status: "ok",
+    sessionId: session.id,
+    reply,
+    ...(wornPersona ? { persona: wornPersona } : {}),
+    ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),
+    ...(turnUserSeq !== undefined ? { sourceUserSeq: turnUserSeq } : {}),
+    ...(sourceAssistantEntrySeq !== undefined ? { sourceAssistantEntrySeq } : {}),
+  };
   const heldReply = (runCancelled: boolean, surfaceTools: boolean) =>
     heldReplyResult({
       sessionId: session.id,
@@ -121,23 +127,24 @@ export async function selectTurnResult(turn: {
       ...(result.stopScope ? { stopScope: result.stopScope } : {}),
       runCancelled,
       surfaceTools,
-    });
-  if (cancelStopped && !result.pendingApprovals?.length) {
-    finalResult = heldReply(true, false)!;
-  } else if (replyOptional && result.silent && !stagedAttachments.length && result.pausedOnApproval !== true) {
-    finalResult = { status: "silent", sessionId: session.id };
-  } else if (refuseApproval && blockedStep) {
-    finalResult = refuseApproval(blockedStep.command, blockedStep.reason);
-  } else if (result.pendingApprovals?.length || quarantineReleaseApprovals.length) {
-    type Fields = Omit<PendingApprovalRecord, "createdAt" | "request">;
-    const issued = new Map<string, Fields>();
+    })!;
+  if (cancelStopped && !result.pendingApprovals?.length) return heldReply(true, false);
+  if (replyOptional && result.silent && !stagedAttachments.length && result.pausedOnApproval !== true) {
+    return { status: "silent", sessionId: session.id };
+  }
+  if (refuseApproval && blockedStep) return refuseApproval(blockedStep.command, blockedStep.reason);
+  if (result.pendingApprovals?.length || quarantineReleaseApprovals.length) {
     const turnApprovals: Array<
       NonNullable<AgentTurnResult["pendingApprovals"]>[number] & {
         summaryDetail?: string;
         screenedOutput?: PendingApprovalRecord["screenedOutput"];
       }
     > = [...(result.pendingApprovals ?? []), ...quarantineReleaseApprovals];
-    for (const pa of turnApprovals) {
+    const summaries = await Promise.all(
+      turnApprovals.map((pa) => pa.summary ?? approvalSummary(scopeId, pa.command, pa.reason, pa.purpose)),
+    );
+    const issued = new Map<string, Omit<PendingApprovalRecord, "createdAt" | "request">>();
+    for (const [i, pa] of turnApprovals.entries()) {
       const requestId = commandApprovalId(
         session.id,
         pa.screenedOutput
@@ -157,7 +164,7 @@ export async function selectTurnResult(turn: {
         strictToolGrant: pa.strictToolGrant,
         matched: pa.matched,
         purpose: pa.purpose,
-        summary: pa.summary ?? (await approvalSummary(scopeId, pa.command, pa.reason, pa.purpose)),
+        summary: summaries[i],
         summaryDetail: pa.summaryDetail,
         screenedOutput: pa.screenedOutput,
         approvalKey: pa.approvalKey,
@@ -174,35 +181,16 @@ export async function selectTurnResult(turn: {
       const leader = members.at(-1)!;
       for (const [id, record] of group) record.cardBatch = id === leader ? { leader, members } : { leader };
     }
-    const approvals = await withManagedRosterVersion(() => issueApprovals(issued));
-    finalResult = turnCompleted
-      ? {
-          status: "ok",
-          sessionId: session.id,
-          reply,
-          pendingApprovals: approvals,
-          ...(wornPersona ? { persona: wornPersona } : {}),
-          ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),
-          ...(sourceUserSeq !== undefined ? { sourceUserSeq } : {}),
-          ...(sourceAssistantEntrySeq !== undefined ? { sourceAssistantEntrySeq } : {}),
-        }
-      : { status: "pending_approval", sessionId: session.id, pendingApprovals: approvals };
-  } else if (replyOptional && !stagedAttachments.length && !reply.trim()) {
-    finalResult = { status: "silent", sessionId: session.id };
-  } else if (input.surfaceTools && surfaceToolDeps && !strictReadOnly) {
-    finalResult = heldReply(false, true)!;
-  } else {
-    finalResult = {
-      status: "ok",
-      sessionId: session.id,
-      reply,
-      ...(result.retracted?.length ? { retracted: result.retracted } : {}),
-      ...(wornPersona ? { persona: wornPersona } : {}),
-      ...(result.stopped ? { stopped: true, ...stopScope } : {}),
-      ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),
-      ...(sourceUserSeq !== undefined ? { sourceUserSeq } : {}),
-      ...(sourceAssistantEntrySeq !== undefined ? { sourceAssistantEntrySeq } : {}),
-    };
+    const pendingApprovals = await withManagedRosterVersion(() => issueApprovals(issued));
+    return turnCompleted
+      ? { ...ok, pendingApprovals }
+      : { status: "pending_approval", sessionId: session.id, pendingApprovals };
   }
-  return finalResult;
+  if (replyOptional && !stagedAttachments.length && !reply.trim()) return { status: "silent", sessionId: session.id };
+  if (input.surfaceTools && surfaceToolDeps && !strictReadOnly) return heldReply(false, true);
+  return {
+    ...ok,
+    ...(result.retracted?.length ? { retracted: result.retracted } : {}),
+    ...(result.stopped ? { stopped: true, ...(result.stopScope ? { stopScope: result.stopScope } : {}) } : {}),
+  };
 }

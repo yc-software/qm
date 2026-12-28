@@ -3,6 +3,7 @@ import { type Tenant, withTenant } from "./context.ts";
 
 export type TenantKey =
   | "slack_team"
+  | "slack_app"
   | "webhook"
   | "loop_ingress"
   | "oauth_flow"

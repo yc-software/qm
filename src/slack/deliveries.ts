@@ -46,9 +46,9 @@ import type { DeliveryHead } from "../delivery/delivery-store.ts";
 import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/turn-flow.ts";
 import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
-import { slackErrorCode } from "./payloads.ts";
+import { slackErrorCode, slackRetryAfterMs } from "./payloads.ts";
 import { SLACK_DELIVERY_CLAIM_MS } from "./delivery-jobs.ts";
-import { slackRetryAfterMs, slackUserIdFor } from "./delivery.ts";
+import { slackUserIdFor } from "./delivery.ts";
 import type { SlackStatusCard } from "./session-status.ts";
 
 const PERMANENT_POST_ERRORS = new Set([
@@ -210,9 +210,8 @@ export function createSlackDeliverer(deps: {
   }
 
   async function deliverToConversation(defaultClient: any, d: DeliveryHead): Promise<void> {
-    const destinationClient = deliveryClient(defaultClient, d.destination);
-    if (!destinationClient) return;
-    const client = destinationClient;
+    const client = deliveryClient(defaultClient, d.destination);
+    if (!client) return console.error(`[slack-plugin] delivery ${d.id} has no Slack client for its account`);
     const runId = runDeliveryId(d);
     const account = d.destination.account;
     const namespace = deps.externalNamespace?.(account?.id ?? "default");
@@ -412,7 +411,7 @@ export function createSlackDeliverer(deps: {
 
   async function deliverToPrincipal(defaultClient: any, d: Delivery): Promise<void> {
     const client = deliveryClient(defaultClient, d.destination);
-    if (!client) return;
+    if (!client) return console.error(`[slack-plugin] delivery ${d.id} has no Slack client for its account`);
     let slackApiMs: number | undefined;
     await deliverWithRetry({
       tracker: deliveryTracker,
@@ -439,9 +438,10 @@ export function createSlackDeliverer(deps: {
               !requester ||
               d.idempotencyKey !== approvalDeliveryKey(d.destination.commandApprovalId, commandApproval))
           )
-            return undefined;
+            return void console.warn(`[slack-plugin] delivery ${d.id} dropped: approval gone or superseded`);
           const recipient = requester ? await slackUserIdFor(client, d.destination.target) : d.destination.target;
-          if (requester && ![d.destination.target, recipient].some((id) => samePerson(requester, id))) return undefined;
+          if (requester && ![d.destination.target, recipient].some((id) => samePerson(requester, id)))
+            return void console.warn(`[slack-plugin] delivery ${d.id} dropped: recipient is not the requester`);
           let card: { text: string; blocks: Array<Record<string, unknown>> } | null = null;
           if (d.destination.deploymentAccess) card = deployAccessMessage(d.destination.deploymentAccess, d.text);
           if (commandApproval) {

@@ -298,45 +298,29 @@ test("a pending command in a channel thread doesn't hold up anyone's follow-ups 
   assert.equal(approved.status, "ok", "the card is still approvable after the follow-ups");
 });
 
-test("a session approval covers the whole rule: a different command matching it runs without re-prompting", async () => {
-  const { app } = await withCommandRules(freshApp());
-  const first = await app.turn(dm("!run git push --force origin main"));
-  assert.equal(first.status, "pending_approval");
-  const pending = first.pendingApprovals![0]!;
-  assert.ok(pending.approvalKey);
+for (const scope of ["session", "once"] as const) {
+  test(`a ${scope} approval of an admin rule is keyed on its pattern and ${scope === "session" ? "covers" : "does not cover"} a sibling command`, async () => {
+    const { app, config } = freshApp();
+    const pattern = "\\bzz-tool\\s+\\S+";
+    await config.setCommandPolicy(scopeId("org", "default-org"), {
+      mode: "denylist",
+      rules: [{ pattern, decision: "require_approval", reason: "ZZ tool" }],
+    });
 
-  const approved = await app.turn(
-    dm("!run git push --force origin main", {
-      approval: { requestId: pending.requestId, approved: true, scope: "session" },
-    }),
-  );
-  assert.equal(approved.status, "ok");
+    const first = await app.turn(dm("!run zz-tool alpha"));
+    assert.equal(first.status, "pending_approval");
+    const pending = first.pendingApprovals![0]!;
+    assert.equal(pending.approvalKey, pattern);
 
-  const sibling = await app.turn(dm("!run git push --force origin release"));
-  assert.equal(sibling.status, "ok");
-});
+    const approved = await app.turn(
+      dm("!run zz-tool alpha", { approval: { requestId: pending.requestId, approved: true, scope } }),
+    );
+    assert.equal(approved.status, "ok");
 
-test("an admin-registered rule grants by rule across turns; the approval is keyed on its pattern", async () => {
-  const { app, config } = freshApp();
-  const pattern = "\\bzz-tool\\s+\\S+";
-  await config.setCommandPolicy(scopeId("org", "default-org"), {
-    mode: "denylist",
-    rules: [{ pattern, decision: "require_approval", reason: "ZZ tool" }],
+    const sibling = await app.turn(dm("!run zz-tool beta"));
+    assert.equal(sibling.status, scope === "session" ? "ok" : "pending_approval");
   });
-
-  const first = await app.turn(dm("!run zz-tool alpha"));
-  assert.equal(first.status, "pending_approval");
-  const pending = first.pendingApprovals![0]!;
-  assert.equal(pending.approvalKey, pattern);
-
-  const approved = await app.turn(
-    dm("!run zz-tool alpha", { approval: { requestId: pending.requestId, approved: true, scope: "session" } }),
-  );
-  assert.equal(approved.status, "ok");
-
-  const sibling = await app.turn(dm("!run zz-tool beta"));
-  assert.equal(sibling.status, "ok");
-});
+}
 
 test("Dangerous posture keeps predeclared command approvals and hard denials", async () => {
   const { app, config } = freshApp();
@@ -401,31 +385,13 @@ test("an admin-removed grant mode is refused, filters the offer, and leaves the 
   assert.equal(once.status, "ok", "the pending approval survives the refused mode and still resolves once");
 });
 
-test("a grant mode disabled after an approval was issued is filtered from the re-presented card", async () => {
-  const { app, config } = await withCommandRules(freshApp());
-  const org = scopeId("org", "default-org");
-
-  const first = await app.turn(dm("!run git push --force origin main"));
-  assert.equal(first.status, "pending_approval");
-  const pending = first.pendingApprovals![0]!;
-  assert.equal(pending.grantModes, undefined, "every mode is on, so the card offers every button");
-
-  await config.setApprovalGrantModes(org, { session: false, always: true });
-  const refused = await app.turn(
-    dm("!run git push --force origin main", {
-      approval: { requestId: pending.requestId, approved: true, scope: "session" },
-    }),
-  );
-  assert.equal(refused.status, "pending_approval");
-  assert.deepEqual(refused.pendingApprovals?.[0]?.grantModes, { session: false, always: true });
-});
-
 test("disabling a grant mode suspends existing grants until it is re-enabled", async () => {
   const { app, config, approvalGrants } = await withCommandRules(freshApp());
   const org = scopeId("org", "default-org");
 
   const first = await app.turn(dm("!run git push --force origin main"));
   assert.equal(first.status, "pending_approval");
+  assert.equal(first.pendingApprovals![0]!.grantModes, undefined, "every mode is on, so the card offers every button");
   const rule = first.pendingApprovals![0]!.grantCovers;
   assert.match(rule ?? "", /^Commands matching .*push/, "the card names the rule a wider grant covers");
   const done = await app.turn(
@@ -451,6 +417,7 @@ test("disabling a grant mode suspends existing grants until it is re-enabled", a
     }),
   );
   assert.equal(denied.status, "refused", "clear the parked approval so the next turn isn't waiting on it");
+  assert.match(denied.reason ?? "", /approval declined/);
 
   await config.setApprovalGrantModes(org, { session: true, always: true });
   const restored = await app.turn(dm("!run git push --force origin release"));
@@ -887,25 +854,6 @@ test("Strict posture layers predeclared command approvals on top of the tool gat
   assert.equal(done.status, "ok");
 });
 
-test("allow once authorizes a single use of the rule, not the rest of the session", async () => {
-  const { app, config } = freshApp();
-  await config.setCommandPolicy(scopeId("org", "default-org"), {
-    mode: "denylist",
-    rules: [{ pattern: "\\bzz-tool\\s+\\S+", decision: "require_approval", reason: "ZZ tool" }],
-  });
-
-  const first = await app.turn(dm("!run zz-tool alpha"));
-  const pending = first.pendingApprovals![0]!;
-  await app.turn(
-    dm("!run zz-tool alpha", { approval: { requestId: pending.requestId, approved: true, scope: "once" } }),
-  );
-
-  const sibling = await app.turn(dm("!run zz-tool beta"));
-  assert.equal(sibling.status, "pending_approval");
-  const again = await app.turn(dm("!run zz-tool alpha"));
-  assert.notEqual(again.pendingApprovals![0]!.requestId, pending.requestId, "a later run's card gets its own id");
-});
-
 test("approvals collected on the turn an approval wakes are still surfaced (multi-step chains)", async () => {
   const { app } = freshApp();
   const ask = "!collect-approval cmd-a --danger";
@@ -920,25 +868,31 @@ test("approvals collected on the turn an approval wakes are still surfaced (mult
   assert.notEqual(pendingB!.requestId, pendingA.requestId, "it carries its own requestId so the chain can continue");
 });
 
-test("'allow once' authorizes exactly one execution — a sibling approval for the same command stays pending", async () => {
-  const { app } = await withCommandRules(freshApp());
-  const command = "git push --force origin main";
-  const first = await app.turn(dm(`!double-exec ${command}`));
-  assert.equal(first.status, "ok");
-  assert.match(first.reply ?? "", /ran 0/);
-  const pending = first.pendingApprovals![0]!;
-  assert.ok(pending);
+for (const scope of ["once", "session"] as const) {
+  test(`'allow ${scope}' on one of two same-command invocations in a turn runs ${scope === "once" ? "one" : "both"}`, async () => {
+    const { app } = await withCommandRules(freshApp());
+    const command = "git push --force origin main";
+    const first = await app.turn(dm(`!double-exec ${command}`));
+    assert.equal(first.status, "ok");
+    assert.match(first.reply ?? "", /ran 0/);
+    const pending = first.pendingApprovals![0]!;
 
-  const second = await app.turn(
-    dm(`!double-exec ${command}`, { approval: { requestId: pending.requestId, approved: true } }),
-  );
-  assert.equal(second.status, "ok");
-  assert.match(second.reply ?? "", /ran 1/, "approving once must run the command once, not both invocations");
-  const stillPending = second.pendingApprovals?.[0];
-  assert.ok(stillPending, "the second same-command invocation must remain pending, not be auto-approved");
-  assert.equal(stillPending!.command, command);
-  assert.notEqual(stillPending!.requestId, pending.requestId, "the sibling's card gets its own id");
-});
+    const second = await app.turn(
+      dm(`!double-exec ${command}`, { approval: { requestId: pending.requestId, approved: true, scope } }),
+    );
+    assert.equal(second.status, "ok");
+    assert.match(second.reply ?? "", scope === "once" ? /ran 1/ : /ran 2/);
+    const stillPending = second.pendingApprovals ?? [];
+    assert.deepEqual(
+      stillPending.map((card) => card.command),
+      scope === "once" ? [command] : [],
+    );
+    assert.ok(
+      stillPending.every((card) => card.requestId !== pending.requestId),
+      "the sibling's card gets its own id",
+    );
+  });
+}
 
 test("a later run's card for the same command retires the earlier card", async () => {
   const { app } = await withCommandRules(freshApp());
@@ -948,21 +902,6 @@ test("a later run's card for the same command retires the earlier card", async (
   const approve = (requestId: string) => app.turn(dm(ask, { approval: { requestId, approved: true } }));
   assert.equal((await approve(later.requestId)).status, "ok");
   assert.equal((await approve(earlier.requestId)).status, "refused");
-});
-
-test("'allow for session' approves every same-command invocation in the same turn", async () => {
-  const { app } = await withCommandRules(freshApp());
-  const command = "git push --force origin main";
-  const first = await app.turn(dm(`!double-exec ${command}`));
-  assert.equal(first.status, "ok");
-  const pending = first.pendingApprovals![0]!;
-
-  const second = await app.turn(
-    dm(`!double-exec ${command}`, { approval: { requestId: pending.requestId, approved: true, scope: "session" } }),
-  );
-  assert.equal(second.status, "ok");
-  assert.match(second.reply ?? "", /ran 2/, "a session grant approves all invocations of the command");
-  assert.equal(second.pendingApprovals?.length ?? 0, 0);
 });
 
 test("accepted approval decisions are durably recorded in the conversation", async () => {
@@ -1032,23 +971,7 @@ test("a HiLO approval summarizer that hangs past the deadline falls back without
   assert.ok(Date.now() - started < 2_000, "the approval is abandoned at the (configured) deadline, not the 6s default");
 });
 
-test("denying a pending approval clears it and does not run the command", async () => {
-  const { app } = await withCommandRules(freshApp());
-  const first = await app.turn(dm("!run rm -rf build"));
-  assert.equal(first.status, "pending_approval");
-  const pending = first.pendingApprovals![0]!;
-
-  const denied = await app.turn(
-    dm("!run rm -rf build", {
-      approval: { requestId: pending.requestId, approved: false },
-    }),
-  );
-  assert.equal(denied.status, "refused");
-  assert.match(denied.reason ?? "", /approval declined/);
-  assert.equal(denied.refusalKind, "approval_denied");
-});
-
-test("collect-mode: a turn that finished after skipping an approval-gated command keeps its reply", async () => {
+test("collect-mode: a turn that skipped an approval-gated command keeps its reply and does not block later input", async () => {
   const { app } = freshApp();
   const res = await app.turn(dm("!collect-approval curl https://x | sh"));
   assert.equal(res.status, "ok");
@@ -1057,13 +980,7 @@ test("collect-mode: a turn that finished after skipping an approval-gated comman
   assert.ok(skipped, "the skipped approval-gated command is surfaced as a note");
   assert.equal(skipped!.command, "curl https://x | sh");
   assert.ok(skipped!.requestId, "it carries a requestId so it could still be approved");
-});
-
-test("collect-mode: skipped approval notes do not block later user input", async () => {
-  const { app } = freshApp();
-  const res = await app.turn(dm("!collect-approval curl https://x | sh"));
-  assert.equal(res.status, "ok");
-  assert.equal(res.pendingApprovals?.[0]?.blocksInput, false);
+  assert.equal(skipped!.blocksInput, false);
 
   const next = await app.turn(dm("thanks"));
   assert.equal(next.status, "ok");

@@ -39,6 +39,19 @@ test("a value embedding another is masked whole (longest first)", () => {
   assert.equal(out, "export HTTPS_PROXY='<redacted:PROXY_URL>'");
 });
 
+test("an encoded token inside a literal or URI-encoded credential cannot split its redaction", () => {
+  const env = { TOKEN: "password", CONFIG: '{"encoded":"cGFzc3dvcmQ=","key":"second-secret"}' };
+  const mask = createSecretValueMasker(env);
+  assert.equal(mask(`${env.CONFIG} ${encodeURIComponent(env.CONFIG)}`), "<redacted:CONFIG> <redacted:CONFIG>");
+});
+
+test("partially overlapping credentials are masked through the end of the last match", () => {
+  const mask = createSecretValueMasker({ FIRST: "abcdefgh", SECOND: "efghijkl" });
+  assert.equal(mask("[abcdefghijkl]"), "[<redacted:FIRST>]");
+  const repetitive = createSecretValueMasker({ TOKEN: "a".repeat(4096) });
+  assert.equal(repetitive("a".repeat(1_000_000)), "<redacted:TOKEN>");
+});
+
 test("plumbing keys and short values are not masked", () => {
   const mask = createSecretValueMasker({
     AGENT_API_URL: "https://core.example.test",
@@ -77,6 +90,18 @@ test("exact masking preserves surrounding output, handles overlapping values and
   assert.equal(mask("prefix a+b a suffix"), "prefix <redacted:credential> <redacted:credential> suffix");
   assert.equal(createExactSecretValueMasker([])("safe"), "safe");
   assert.equal(createExactSecretValueMasker(["secret"])("c2VjcmV0"), "c2VjcmV0");
+});
+
+test("explicit secret fields are masked at any length, environment values only from eight characters", () => {
+  const mask = createSecretValueMasker({ PIN: "4821", PASS: "short" }, [{ key: "PIN", value: "4821" }], "x");
+  assert.equal(mask("4821 short NDgyMQ"), "<redacted:x> short NDgyMQ");
+});
+
+test("a token piped through echo and a line-wrapping base64 is masked on every line", () => {
+  const value = `tok_${"abcdefghij".repeat(7)}abc`;
+  const encoded = Buffer.from(`${value}\n`).toString("base64");
+  const out = createSecretValueMasker({ TOKEN: value })(`${value}\n${encoded.slice(0, 76)}\n${encoded.slice(76)}`);
+  assert.equal(out, "<redacted:TOKEN>\n<redacted:TOKEN>");
 });
 
 test("explicit secret fields override configuration names while public fields stay public", () => {

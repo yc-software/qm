@@ -603,7 +603,8 @@ test("a policy version bump during work leaves the output held", async () => {
   let loopId = "";
   const s = service(
     (req) => {
-      if (stage(req) === "judge") void s.loops.editPlaybook(loopId, { playbook: "new policy", by: "reviewer" });
+      if (stage(req) === "judge")
+        void s.loops.update(loopId, { playbookEdit: { playbook: "new policy", by: "reviewer" } });
       return HAPPY(req);
     },
     { grants },
@@ -622,7 +623,7 @@ test("a stale grant does not auto-ship after a semantic policy change", async ()
   const s = service(HAPPY, { grants });
   const loop = await makeLoop(s.loops);
   await grants.put(openPrGrant(loop));
-  await s.loops.editPlaybook(loop.id, { playbook: "triage without side effects", by: "josh" });
+  await s.loops.update(loop.id, { playbookEdit: { playbook: "triage without side effects", by: "josh" } });
   const result = await s.fire.fire(loop.id, "f1");
   assert.deepEqual(result.summary?.shipped, []);
   assert.equal(result.summary?.ready.length, 1);
