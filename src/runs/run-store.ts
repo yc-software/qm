@@ -185,18 +185,13 @@ export interface RunStore {
   activeForThread(sessionId: string): Promise<Run | null>;
 
   inFlightForThread(sessionId: string): Promise<Run[]>;
+  inFlightForThreads(threadRefs: readonly string[]): Promise<Run[]>;
 
   inFlight(tenant: Tenant, actorIds: string[]): Promise<Run[]>;
 
   withdraw(runId: string, opts?: { unstartedOnly?: boolean }): Promise<boolean>;
   withdrawPendingForThreads(tenant: Tenant, threadRefs: readonly string[]): Promise<number>;
-  steerQueued(
-    tenant: Tenant,
-    queuedRunId: string,
-    targetRunId: string,
-    signal: RunSignal,
-    signals: RunSignalStore,
-  ): Promise<string | undefined>;
+  steerQueued(tenant: Tenant, queuedRunId: string, targetRunId: string, signal: RunSignal): Promise<string | undefined>;
 
   editPendingText(runId: string, text: string, expectedText: string): Promise<boolean>;
 

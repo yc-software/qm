@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { withWebTranscriptDeliveries } from "../src/delivery/web-transcript-delivery.ts";
 import { ApnsError, type Notification } from "apns2";
 import {
@@ -42,7 +42,7 @@ async function cronReplyInto(
 ) {
   const sessions = createPostgresSessionStore(testDatabaseUrl());
   const bus: SessionStateBus = createMemoryEventBus<SessionStateEvent>("test");
-  const deliveries = withWebTranscriptDeliveries(createDeliveryStore(), sessions, testRuns(), bus);
+  const deliveries = withWebTranscriptDeliveries(createMemoryDeliveryStore(), sessions, testRuns(), bus);
   const threadRef = `web:alice@example.com:${thread}`;
   const facts = fired ? { fireAndForget: true as const } : {};
   const session = await sessions.getOrCreateByThread(threadRef, "dm", SCOPE, undefined, "web", facts);

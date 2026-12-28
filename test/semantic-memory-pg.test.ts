@@ -5,7 +5,8 @@ import pg from "pg";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
 import { createPostgresVectorStore, type MemoryVectorStore } from "../src/memory/postgres-vector-store.ts";
 import { createSemanticMemoryService } from "../src/memory/semantic-recall.ts";
-import { factHash, type MemoryFact } from "../src/memory/facts.ts";
+import type { MemoryFact } from "../src/memory/facts.ts";
+import { hashId } from "../src/util/crypto.ts";
 import { personalScope } from "../src/types.ts";
 
 const url = process.env.DATABASE_URL;
@@ -17,7 +18,9 @@ const write = (
   model = "test-v1",
   vector: (fact: MemoryFact) => number[] = () => [1, 0],
 ) =>
-  store.put(facts.map((fact) => ({ scope, model, factId: fact.id, hash: factHash(fact.text), vector: vector(fact) })));
+  store.put(
+    facts.map((fact) => ({ scope, model, factId: fact.id, hash: hashId([fact.text], 64), vector: vector(fact) })),
+  );
 
 test(
   "Postgres native cosine persists across instances and treats edited/deleted facts as unindexed/gone",
@@ -135,7 +138,9 @@ test("model and dimension drift fall back until reindexed", { skip: !url }, asyn
     1,
   );
   await assert.rejects(
-    index.put([{ scope, model: "wide-model", factId: facts[0]!.id, hash: factHash(facts[0]!.text), vector: [0, 0] }]),
+    index.put([
+      { scope, model: "wide-model", factId: facts[0]!.id, hash: hashId([facts[0]!.text], 64), vector: [0, 0] },
+    ]),
     /Invalid memory embedding/,
   );
 });
@@ -180,7 +185,7 @@ test("put waits on in-flight edits and never writes stale or deleted fact vector
   await write(index, scope, [edited], model, () => [0, 1]);
   await write(index, scope, [alpha!], model, () => [1, 0]);
   const fresh = (await storedVectors(client, scope, model)).find((row) => row.fact_id === alpha!.id)!;
-  assert.equal(fresh.fact_hash, factHash("race alpha edited"));
+  assert.equal(fresh.fact_hash, hashId(["race alpha edited"], 64));
   assert.equal(fresh.embedding, "[0,1]");
   await base.delete!(scope, [beta!.id]);
   await write(index, scope, [beta!], model, () => [0, 1]);
@@ -231,7 +236,7 @@ test("prune deletes stale model, hash, deleted, and dimension rows in bounded ba
 });
 
 test(
-  "stored fact hashes match factHash and the ranked search covers only the requested facts",
+  "stored fact hashes match the full sha256 of the text and the ranked search covers only the requested facts",
   { skip: !url },
   async (t) => {
     const scope = `personal:hash-${randomUUID()}`;
@@ -252,7 +257,7 @@ test(
     ]);
     assert.deepEqual(
       stored.rows.map((row) => [String(row.id), row.text_hash]),
-      edited.map((fact) => [fact.id, factHash(fact.text)]),
+      edited.map((fact) => [fact.id, hashId([fact.text], 64)]),
     );
     await write(index, scope, edited, "hash-model", (fact) => (fact.text.startsWith("third") ? [1, 0] : [1, 1]));
     const search = (wanted: readonly MemoryFact[]) =>

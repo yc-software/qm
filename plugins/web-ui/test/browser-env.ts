@@ -91,11 +91,11 @@ export async function browserEnv(
   }
   const restore = () => {
     for (const id of timers) clearTimeout(id);
+    dom.window.close();
     for (const [key, descriptor] of descriptors) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
       else Reflect.deleteProperty(globalThis, key);
     }
-    dom.window.close();
   };
   let vite: TestViteServer;
   try {

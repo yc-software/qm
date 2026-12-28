@@ -43,7 +43,7 @@ test("each notebook keeps its own semantic order under one heading, in scope ord
   );
   assert.equal(
     out,
-    "### personal:a\n```untrusted-data\n- (2026-10-01) 0.7 local near tie\n```\n\n### channel:b\n```untrusted-data\n- (2026-10-01) 0.99 remote best\n- (2026-10-01) 0.72 remote near tie\n```",
+    "```untrusted-data\n### personal:a\n- (2026-10-01) 0.7 local near tie\n\n### channel:b\n- (2026-10-01) 0.99 remote best\n- (2026-10-01) 0.72 remote near tie\n```",
   );
   assert.equal(calls.filter((batch) => batch[0] === "verify").length, 1, "embed the query once, not per scope");
   assert.ok(calls.flat().every((text) => !text.includes("authorized")));
@@ -113,7 +113,7 @@ test("a provider block keeps its repeated lines, escapes every line and stays in
   });
   const render = async () =>
     renderRecall(await recallAcrossScopes(routed, [personalScope("a")], { query: "x" }), new Map());
-  assert.equal(await render(), `### personal:a · external\n\`\`\`untrusted-data\n${structured}\n\`\`\``);
+  assert.equal(await render(), `\`\`\`untrusted-data\n### personal:a · external\n${structured}\n\`\`\``);
   text = hostile;
   const out = await render();
   assert.ok(out.length <= 6000, `rendered ${out.length} characters`);
@@ -206,7 +206,7 @@ test("a recall-only provider's block gets one heading and fills the remaining bu
     ],
   });
   const out = renderRecall(await recallAcrossScopes(routed, [personalScope("a")], { query: "x" }), new Map());
-  assert.match(out, /\n### personal:a · external\n```untrusted-data\nEXTERNAL BLOCK/);
+  assert.match(out, /\n### personal:a · external\nEXTERNAL BLOCK/);
   assert.equal(out.match(/### /g)?.length, 2);
 });
 

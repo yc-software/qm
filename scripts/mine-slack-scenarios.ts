@@ -15,6 +15,7 @@ const PER_CLUSTER = Number(arg("limit", "4"));
 const OUT = arg("out", "");
 
 interface ItemRow {
+  session_id: string;
   kind: string;
   variant: string | null;
   text: string | null;
@@ -48,16 +49,18 @@ async function main(): Promise<void> {
       botReplied: boolean;
       transcript: Array<{ author: string; text: string }>;
     }
+    const { rows: items } = await client.query<ItemRow>(
+      `SELECT session_id, kind, variant, text, author, body ->> 'name' AS name FROM items
+       WHERE session_id = ANY($1) ORDER BY session_id, seq`,
+      [sessions.map((s) => s.id)],
+    );
+    const itemsBySession = Map.groupBy(items, (r) => r.session_id);
     const mined: Mined[] = [];
     for (const s of sessions) {
-      const { rows } = await client.query<ItemRow>(
-        `SELECT kind, variant, text, author, body ->> 'name' AS name FROM items WHERE session_id = $1 ORDER BY seq`,
-        [s.id],
-      );
       const transcript: Array<{ author: string; text: string }> = [];
       const humans = new Set<string>();
       let botReplied = false;
-      for (const r of rows) {
+      for (const r of itemsBySession.get(s.id) ?? []) {
         if (r.kind === "UserMessage" || r.kind === "SteeringMessage") {
           const author = r.name ?? r.author ?? "unknown";
           humans.add(author);

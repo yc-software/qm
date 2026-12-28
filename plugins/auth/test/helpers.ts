@@ -93,6 +93,7 @@ export interface Harness {
 export async function startHarness(
   options: {
     env?: Record<string, string | undefined>;
+    cfg?: Partial<AuthConfig>;
     claims?: ClaimStore & { calls: string[][] };
     brandName?: () => string;
     trustedSignInLabel?: string;
@@ -100,7 +101,7 @@ export async function startHarness(
     sessions?: RememberedSessions;
   } = {},
 ): Promise<Harness> {
-  const cfg = readConfig(testEnv(options.env));
+  const cfg = { ...readConfig(testEnv(options.env)), ...options.cfg };
   const claims = options.claims ?? memoryClaimStore();
   const mailer = captureMailer();
   const now = { ms: Date.now() };

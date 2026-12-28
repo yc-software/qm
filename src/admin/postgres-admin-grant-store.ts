@@ -2,7 +2,7 @@ import { createPgPool } from "../persistence/pg-pool.ts";
 import type { ScopeId } from "../types.ts";
 import type { AdminGrant, AdminGrantPersistence, GrantRole } from "./admin-grant-store.ts";
 
-function rowToGrant(r: Record<string, unknown>): AdminGrant {
+function rowToAdminGrant(r: Record<string, unknown>): AdminGrant {
   return {
     principalId: r.principal_id as string,
     scopeId: r.scope_id as ScopeId,
@@ -22,7 +22,7 @@ export function createPostgresAdminGrantStore(connectionString: string): AdminGr
         .q("SELECT principal_id, scope_id, role, granted_by, created_at FROM admin_grants WHERE tenant_id = $1", [
           tenant.id,
         ]);
-      return rows.map(rowToGrant);
+      return rows.map(rowToAdminGrant);
     },
     async put(tenant, g) {
       await pg.forTenant(tenant).query(

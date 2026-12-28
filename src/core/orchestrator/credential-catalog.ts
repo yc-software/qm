@@ -1,7 +1,7 @@
 import type { AuditEvent } from "../../audit/audit-log.ts";
 import { CREDENTIAL_BROKER_AUD, mintCapabilityToken, type CapabilityClaims } from "../../auth/capability-token.ts";
 import { CONNECTOR_HOSTS } from "../../connectors/oauth.ts";
-import { envKey } from "../../credentials/connector-token.ts";
+import { connectorEnvKey } from "../../credentials/connector-token.ts";
 import {
   connectorHandle,
   connectorLine,
@@ -307,11 +307,11 @@ export async function registerConnectorCredentials(
               await authorizeOwnerCredentials();
               const token = await tokens.connectorAccessToken(host, actor.id, accountType);
               if (!token) throw new Error(`Connector is no longer available: ${host}`);
-              return { env: [{ key: envKey(host), value: token }] };
+              return { env: [{ key: connectorEnvKey(host), value: token }] };
             },
           },
           !healthy && operatorFallback
-            ? `${host}, configured operator fallback${status?.refreshError ? ` (own connection's refresh failed: ${status.refreshError})` : ""}; availability checked on use; env \`${envKey(host)}\``
+            ? `${host}, configured operator fallback${status?.refreshError ? ` (own connection's refresh failed: ${status.refreshError})` : ""}; availability checked on use; env \`${connectorEnvKey(host)}\``
             : credentialLineText(connectorLine(host, accountType)),
           healthy && status && "credentialId" in status ? status.credentialId : undefined,
           actor.id,
@@ -469,7 +469,7 @@ export function registerBrokeredTools(catalog: CredentialCatalog): void {
             let aws;
             try {
               aws = await broker.credsForActor(actor.id);
-            } catch {
+            } catch (e) {
               deps.credentialUsage?.record(tenant, {
                 slug: tool.service,
                 host: "sts.amazonaws.com",
@@ -477,7 +477,7 @@ export function registerBrokeredTools(catalog: CredentialCatalog): void {
                 scopeLabel: scopeId,
                 principalId: actor.id,
               });
-              throw new Error(`Could not vend credentials for ${tool.service}`);
+              throw new Error(`Could not vend credentials for ${tool.service}`, { cause: e });
             }
             deps.credentialUsage?.record(tenant, {
               slug: tool.service,

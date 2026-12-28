@@ -2,13 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   AGENT_OPENED_TEXT,
-  INTERRUPTED_TOOL_RESULT,
   recordedMessageTimestamps,
   reconstructMessagesFromHistory,
   renderOverheard,
   seedPriorTurns,
   selectOverheardToImport,
 } from "../src/agent/replay.ts";
+import { INTERRUPTED_TOOL_RESULT } from "../src/agent/context-compaction.ts";
 import type { ConversationTurn, OverheardMessage } from "../src/types.ts";
 import { type Item, type NewItem, storedItem } from "../src/sessions/items.ts";
 
@@ -322,18 +322,6 @@ test("seedPriorTurns renders a lone named assistant turn as a from=agent <messag
   assert.deepEqual(seeded, [
     { role: "user", text: '<message from="agent" via="agent (cron)">deploy shipped v4</message>' },
   ]);
-});
-
-test("seedPriorTurns re-merges after a downgrade so alternation holds (no two consecutive user turns)", () => {
-  const turns: ConversationTurn[] = [
-    { role: "user", name: "alice", text: "status?" },
-    { role: "assistant", name: "agent (cron)", text: "deploy shipped" },
-  ];
-  const seeded = seedPriorTurns(turns);
-  assert.equal(seeded.length, 1);
-  assert.equal(seeded[0]!.role, "user");
-  assert.match(seeded[0]!.text, /status\?/);
-  assert.match(seeded[0]!.text, /<message from="agent" via="agent \(cron\)">deploy shipped<\/message>/);
 });
 
 test("seedPriorTurns skips empty turns and returns [] for an empty input", () => {

@@ -16,11 +16,11 @@ import { openChannelPicker, openCredentialPicker, personaAccessRowTpl, updatePer
 import { scopeGlyph } from "./contexts";
 import { disambiguateScopeLabels, scopeIdentity } from "./share-dialog";
 import { cronScheduleSummary } from "./cron-format";
+import { cronTitle } from "./crons";
 import { appState, can } from "./shell-state";
 import {
   canEditPersona,
   canSharePersona,
-  cronTitle,
   ROLE_LABELS,
   ROLE_ORDER,
   type Flash,

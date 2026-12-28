@@ -5,7 +5,7 @@ import { icon } from "./icons";
 import { projectIconTpl } from "./project-icon";
 import { slackMark } from "./slack-mark";
 import { FORWARD_PREFIX, slackWireToMarkdown, splitOnce } from "./slack-text";
-import { escapeHtml } from "./html-escape";
+import { escapeHtml } from "../../chassis/src/html-escape.ts";
 import { mentionName } from "./mention-card";
 import { marked } from "marked";
 import { markdown } from "./message-markdown";

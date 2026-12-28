@@ -15,16 +15,14 @@ import {
 } from "../../auth/capability-token.ts";
 import type { AdminRole } from "../../admin/admin-grant-store.ts";
 import type { MemoryPolicy } from "../../memory/policy.ts";
-import type { resolveTurnContext } from "../../resolution/turn-context.ts";
+import type { TurnContext } from "../../resolution/turn-context.ts";
 import type { EgressPolicy, ScopeId, Session } from "../../types.ts";
 import { ambientTenant } from "../../tenants/context.ts";
 import { swallow } from "../../util/errors.ts";
 import { trimTrailingSlashes } from "../../util/text.ts";
 import type { SystemContextBlocks } from "./prompt-blocks.ts";
-import { egressClaimAllowingControlPlane, type deliveryCandidatesFor } from "./turn-helpers.ts";
+import { egressClaimAllowingControlPlane, type candidateDestinationsFor } from "./turn-helpers.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
-
-type TurnContext = Awaited<ReturnType<typeof resolveTurnContext>>;
 
 const REQUEST_HEAD_ALLOWANCE = 1024;
 
@@ -59,7 +57,7 @@ export interface CapabilityTurn {
   ownCredentialsAllowed: boolean;
   personaScope?: ScopeId;
   turnTimezone: string | undefined;
-  delivery: ReturnType<typeof deliveryCandidatesFor>;
+  delivery: ReturnType<typeof candidateDestinationsFor>;
   defaultDestination: CapabilityClaims["destination"];
   origin: CapabilityClaims["origin"];
   browserModel: string | undefined;
@@ -214,9 +212,9 @@ async function mintControlPlaneTokens(
       ...(input.liveReplies ? { liveReplies: true } : {}),
     };
     const secret = deps.capabilitySecret ?? deps.signingSecret;
-    const mintControl = (claims: CapabilityClaims) =>
+    const mintTurnToken = (claims: CapabilityClaims) =>
       mintCapabilityToken(claims, secret, deps.capabilityTokenCompression);
-    const rosterToken = await mintControl(controlClaims).catch((e: unknown) => {
+    const rosterToken = await mintTurnToken(controlClaims).catch((e: unknown) => {
       if (e instanceof CapabilityClaimsTooLarge) return e;
       throw e;
     });
@@ -230,51 +228,43 @@ async function mintControlPlaneTokens(
       );
       scopeAttestation = withoutRoster(attestation);
       controlClaims = withoutRoster(controlClaims);
-      connectorEnv.AGENT_API_TOKEN = await mintControl(controlClaims);
+      connectorEnv.AGENT_API_TOKEN = await mintTurnToken(controlClaims);
     }
     if (browserModel) {
       connectorEnv.BROWSE_LAB_BASE_URL = `${trimTrailingSlashes(deps.apiBaseUrl)}/v1/browser-model`;
-      connectorEnv.BROWSE_LAB_MODEL_TOKEN = await mintCapabilityToken(
-        {
-          ...scopeAttestation,
-          aud: BROWSER_MODEL_AUD,
-          browserModel,
-          browserAccount: sessionAuth?.account ?? "company",
-          sessionId: session.id,
-          origin,
-          exp: Date.now() + CAPABILITY_TTL_MS,
-        },
-        deps.capabilitySecret ?? deps.signingSecret,
-        deps.capabilityTokenCompression,
-      );
+      connectorEnv.BROWSE_LAB_MODEL_TOKEN = await mintTurnToken({
+        ...scopeAttestation,
+        aud: BROWSER_MODEL_AUD,
+        browserModel,
+        browserAccount: sessionAuth?.account ?? "company",
+        sessionId: session.id,
+        origin,
+        exp: Date.now() + CAPABILITY_TTL_MS,
+      });
     }
     if (allInternal && securityPolicy.posture !== "strict" && (sessionAuth?.account ?? "company") === "company") {
       connectorEnv.MODEL_GATEWAY_URL = `${trimTrailingSlashes(deps.apiBaseUrl)}${SANDBOX_MODEL_PREFIX}`;
-      connectorEnv.MODEL_GATEWAY_TOKEN = await mintCapabilityToken(
-        { ...scopeAttestation, aud: SANDBOX_MODEL_AUD, exp: sandboxTokenExpiry },
-        deps.capabilitySecret ?? deps.signingSecret,
-        deps.capabilityTokenCompression,
-      );
+      connectorEnv.MODEL_GATEWAY_TOKEN = await mintTurnToken({
+        ...scopeAttestation,
+        aud: SANDBOX_MODEL_AUD,
+        exp: sandboxTokenExpiry,
+      });
       turnContextBlocks["Model access"] =
         "## Model access\nSandbox code can call this company's models through core at `$MODEL_GATEWAY_URL` with `Authorization: Bearer $MODEL_GATEWAY_TOKEN`; `GET $MODEL_GATEWAY_URL/v1/models` lists them. The token expires with this turn; never send it anywhere but `$MODEL_GATEWAY_URL`.";
     }
     if (!turn.session.ephemeral)
-      connectorEnv.AGENT_OAUTH_CONSENT_TOKEN = await mintCapabilityToken(
-        {
-          ...scopeAttestation,
-          ...runBinding,
-          aud: OAUTH_CONSENT_AUD,
-          exp: sandboxTokenExpiry,
-        },
-        deps.capabilitySecret ?? deps.signingSecret,
-        deps.capabilityTokenCompression,
-      );
+      connectorEnv.AGENT_OAUTH_CONSENT_TOKEN = await mintTurnToken({
+        ...scopeAttestation,
+        ...runBinding,
+        aud: OAUTH_CONSENT_AUD,
+        exp: sandboxTokenExpiry,
+      });
     if (turn.reviewGate)
-      connectorEnv.AUTO_PILOT_REVIEW_TOKEN = await mintCapabilityToken(
-        { ...scopeAttestation, aud: AUTO_PILOT_REVIEW_AUD, exp: sandboxTokenExpiry },
-        deps.capabilitySecret ?? deps.signingSecret,
-        deps.capabilityTokenCompression,
-      );
+      connectorEnv.AUTO_PILOT_REVIEW_TOKEN = await mintTurnToken({
+        ...scopeAttestation,
+        aud: AUTO_PILOT_REVIEW_AUD,
+        exp: sandboxTokenExpiry,
+      });
   }
   return { actorIsOrgAdmin, actorAdminRole, orgMemoryWritable, controlClaims, scopeAttestation };
 }

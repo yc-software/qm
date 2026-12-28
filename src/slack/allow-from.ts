@@ -1,4 +1,4 @@
-import type { ActorAssertion } from "./identity.ts";
+import type { ActorAssertion } from "../types.ts";
 
 export function parseAllowFrom(raw: string | undefined): string[] {
   const out: string[] = [];

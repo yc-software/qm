@@ -17,7 +17,7 @@ import { createAgentTools, type ToolContextRef } from "../src/agent/agent-tools.
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDockerDeployProvider } from "../src/deploy/docker-deploy-provider.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import type { ToolContext } from "../src/tools/primitives.ts";
 import { scopeId, type Conversation, type Principal } from "../src/types.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
@@ -276,7 +276,7 @@ function buildScenario() {
       acl,
     }),
     acl,
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
   });
   const input = (text: string, extra: Partial<OrchestratorInput> = {}): OrchestratorInput => ({
     surface: "web",

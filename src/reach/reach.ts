@@ -2,7 +2,14 @@ import type { Delivery, DeliveryProvenance, Destination, IncomingAttachment, Out
 import { scopeId as makeScopeId } from "../types.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { Tenant } from "../tenants/context.ts";
-import type { ChannelResolution, GroupResolution, RecipientResolution } from "../directory/directory-store.ts";
+import type { SurfaceContextPuller } from "../core/orchestrator.ts";
+import { SLACK } from "../surfaces/registry.ts";
+import type {
+  ChannelResolution,
+  DirectoryStore,
+  GroupResolution,
+  RecipientResolution,
+} from "../directory/directory-store.ts";
 import { isVisible } from "../directory/visibility.ts";
 import { swallow } from "../util/errors.ts";
 import type { SurfaceSearchRoom } from "./room-audience.ts";
@@ -60,11 +67,35 @@ export interface ReachDirectory {
   resolveChannel(query: string): Promise<ChannelResolution>;
   channelMember(channelId: string, principalId: string): Promise<boolean>;
   rosterCoversAudience(channelId: string): Promise<boolean | undefined>;
+  refreshRoster?(channelId: string): Promise<unknown>;
   resolveGroup(participants: readonly string[]): Promise<GroupResolution>;
   groupMember(groupId: string, principalId: string): Promise<boolean>;
   directoryMember(principalId: string): Promise<{ type: string } | null>;
   openGroup?(participants: readonly string[]): Promise<{ groupId: string } | { error: string } | null>;
   registerGroup?(groupId: string, participants: readonly string[]): Promise<void | boolean>;
+}
+
+export function reachDirectory(
+  directory: DirectoryStore,
+  surface: SurfaceContextPuller | undefined,
+  tenant?: Tenant,
+  refresher = surface,
+): ReachDirectory {
+  return {
+    resolveRecipient: (q) => directory.resolve(q),
+    resolveChannel: (q) => directory.resolveChannel(q),
+    channelMember: (c, p) => directory.channelMember(c, p),
+    rosterCoversAudience: (c) => directory.rosterCoversAudience(c),
+    resolveGroup: (parts) => directory.resolveGroupByParticipants(parts, SLACK),
+    groupMember: (g, p) => directory.groupMember(g, p),
+    directoryMember: (p) => directory.get(p),
+    refreshRoster: refresher
+      ? (channelId) => refresher.pull(SLACK, { syncDirectory: true, channelId, count: 1 })
+      : undefined,
+    openGroup:
+      surface && tenant ? (parts) => openGroupViaSurface((query) => surface.pull(SLACK, query), parts) : undefined,
+    registerGroup: surface && tenant ? (g, parts) => directory.upsertGroup(tenant, g, parts, SLACK) : undefined,
+  };
 }
 
 const MAX_GROUP_DM_PARTICIPANTS = 8;
@@ -127,7 +158,18 @@ export type ReachResolution =
   | {
       ok: false;
       status: 400 | 403 | 404 | 409 | 502;
-      error: string;
+      error:
+        | "bad_request"
+        | "recipient_not_found"
+        | "ambiguous_recipient"
+        | "channel_not_found"
+        | "ambiguous_channel"
+        | "internal_audience_required"
+        | "group_not_found"
+        | "group_too_large"
+        | "group_open_failed"
+        | "not_a_member"
+        | "identity_unverified";
       message: string;
       candidates?: Array<Record<string, string>>;
     };
@@ -180,7 +222,7 @@ export async function resolveReachTarget(
     };
   }
   if (wantsChannel) {
-    const r = await dir.resolveChannel(target.channel!);
+    let r = await dir.resolveChannel(target.channel!);
     if (r.kind === "none") {
       return {
         ok: false,
@@ -199,17 +241,33 @@ export async function resolveReachTarget(
       };
     }
     const cid = r.channel.channelId;
+    let covered = await dir.rosterCoversAudience(cid);
+    if (!r.channel.isExternal && covered !== true && dir.refreshRoster) {
+      await dir.refreshRoster(cid);
+      r = await dir.resolveChannel(target.channel!);
+      if (r.kind !== "one" || r.channel.channelId !== cid) {
+        return {
+          ok: false,
+          status: 409,
+          error: "ambiguous_channel",
+          message: "The channel changed during refresh. Resolve it again.",
+        };
+      }
+      covered = await dir.rosterCoversAudience(cid);
+    }
     if (
       !(await isVisible(dir, authorityId, { kind: "channel", channelId: cid, isPrivate: r.channel.isPrivate === true }))
     ) {
       return membershipDenial(dir, authorityId, "channel");
     }
-    if ((await dir.rosterCoversAudience(cid)) !== true) {
+    if (r.channel.isExternal || covered !== true) {
       return {
         ok: false,
         status: 403,
         error: "internal_audience_required",
-        message: `I only post to channels whose members are all in this workspace, and I can't confirm that for "${r.channel.name}": it may be shared with another organization or include guests`,
+        message: r.channel.isExternal
+          ? `"${r.channel.name}" is shared outside this workspace`
+          : `I couldn't verify that everyone in "${r.channel.name}" is a workspace member`,
       };
     }
     return {

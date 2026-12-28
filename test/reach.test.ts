@@ -10,7 +10,7 @@ import {
   type ReachDirectory,
 } from "../src/reach/reach.ts";
 import { runTrigger, type TriggerDeps } from "../src/triggers/run-trigger.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import {
@@ -187,7 +187,7 @@ describe("Reach: resolveReachTarget (addressing + reachability gate)", () => {
 
 describe("Reach: person-keyed parity (delivery never re-derives it from scope labels)", () => {
   it("a run composed in one room delivers verbatim into ANOTHER room its authority may post to (forwarding, §10)", async () => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const toOtherChannel: Destination = {
       type: "slack",
       target: "C-win",
@@ -205,7 +205,7 @@ describe("Reach: person-keyed parity (delivery never re-derives it from scope la
 
 describe("Reach: verbatim relay attribution", () => {
   it("reachEnqueue attributes a third-party DM but not a self-reminder or a channel post", async () => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const toAlice: Destination = {
       type: "principal",
       target: "U-alice",
@@ -249,7 +249,7 @@ describe("Reach: verbatim relay attribution", () => {
   });
 
   it("reachEnqueue carries attachments onto the SAME delivery (text + files, one placement)", async () => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const toChannelThread: Destination = {
       type: "slack",
       target: "C-eng:1783.1",
@@ -270,7 +270,7 @@ describe("Reach: verbatim relay attribution", () => {
   });
 
   it("composed task output (no attributeAs) is never prefixed", async () => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const toAlice: Destination = {
       type: "principal",
       target: "U-alice",
@@ -287,7 +287,7 @@ describe("Reach: verbatim relay attribution", () => {
   });
 
   it("a reaction enqueues an empty-text delivery carrying the react, bypassing attribution", async () => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const reactDest = withReact(
       { type: "slack", target: "C-eng", audienceScopeId: scopeId("channel", "C-eng") },
       { messageTs: "1782340476.7", emoji: "white_check_mark" },
@@ -304,7 +304,7 @@ describe("Reach: verbatim relay attribution", () => {
   });
 
   it("a deletion enqueues an empty-text delivery carrying the delete, bypassing attribution", async () => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const delDest = withDelete(
       { type: "slack", target: "C-eng", audienceScopeId: scopeId("channel", "C-eng") },
       { messageTs: "1782340476.7" },
@@ -321,7 +321,7 @@ describe("Reach: verbatim relay attribution", () => {
   });
 
   it("an edit carries the target message and its new text, delivered verbatim", async () => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const editDest = withEdit(
       { type: "slack", target: "C-eng", audienceScopeId: scopeId("channel", "C-eng") },
       "1782340476.7",
@@ -339,7 +339,7 @@ describe("Reach: verbatim relay attribution", () => {
 
 function triggerDeps(run: (req: TurnRequest) => Promise<TurnResult>): TriggerDeps {
   return {
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
     idempotency: createIdempotencyStore(testMap()),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     run,

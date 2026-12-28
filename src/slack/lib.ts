@@ -1,7 +1,8 @@
 export { refusalDelivery, postThenAckRunDelivery, refusalNote } from "../surfaces/refusals.ts";
-export { inlineCode, clip, sleep } from "./util.ts";
 export { safeChunks } from "./safe-cut.ts";
+export type { ActorAssertion } from "../types.ts";
 export {
+  inlineCode,
   decodeSlackEntities,
   neutralizeMassMentions,
   neutralizeMentions,
@@ -14,7 +15,6 @@ export {
   blocksWithContext,
 } from "./mrkdwn.ts";
 export {
-  type ActorAssertion,
   type SlackUser,
   type SlackIdentityMode,
   type CachedUser,
@@ -52,13 +52,7 @@ export {
   createDeduper,
   dedupedRun,
 } from "./message-gating.ts";
-export {
-  MAX_ATTACHMENT_BYTES,
-  isOversize,
-  attachmentFromBytes,
-  MAX_ATTACHMENTS_PER_TURN,
-  processInboundFiles,
-} from "../surfaces/attachments.ts";
+export { isOversize, attachmentFromBytes, processInboundFiles } from "../surfaces/attachments.ts";
 export {
   type SlackFile,
   isTrustedSlackHost,
@@ -68,10 +62,8 @@ export {
   uploadFailureNote,
 } from "./attachments.ts";
 export {
-  approvalCardDestination,
   approvalMessage,
   approvalDecisionMessage,
-  type StoredApproval,
   recoveredApprovalContext,
   createApprovalRegistry,
   withOrigin,
@@ -98,7 +90,7 @@ export {
   buildReactionTurnText,
 } from "../surfaces/reactions.ts";
 export {
-  buildContextWindow,
+  buildSlackContextWindow,
   type RecentMessage,
   MAX_RECENT_MESSAGES,
   recentWindow,

@@ -46,7 +46,14 @@ destination. Only the credential's owner can click it.
 
 ## Then
 
-- Tell the person in one short line that you asked the owner for access. No request ids, no request text, no "paused".
-- Stop. Don't retry, poll, or work around the missing credential.
-- When the owner approves, this conversation re-runs the blocked command on its own. Continue with one short line; for a standing grant, say it lasts until they revoke it.
+The request returns at once.
+
+- Tell the person in one short line that you asked the owner for access. No request ids, no request text.
+- Don't retry, poll, or work around the missing credential. Carry on with anything that doesn't need it, or end your turn.
+- If you are a sub-agent, finish what doesn't need the credential and report back. The decision goes to the
+  main conversation, not to you; it decides what runs next.
+- Otherwise, when the owner decides, this session is woken with a notification, the way a watched background
+  job's exit is. It queues behind anything already sent here, so treat it as news, not an instruction: if you've
+  since been told to stop, hold or change course, follow that.
+- On approval, run what still needs the credential (request its handle in `execute.credentials`) and say so in one short line; for a standing grant, say it lasts until they revoke it.
 - If they deny or it expires, say so in one line and offer another way.

@@ -25,8 +25,13 @@ function headTailSlice(s: string, maxChars: number, tailChars: number): string {
   return headSlice(s, maxChars - tailChars - notice.length) + notice + tailSlice(s, tailChars);
 }
 
-export const INTERRUPTED_TOOL_RESULT =
-  "[system] This call was interrupted; its outcome wasn't recorded. Check what happened before retrying.";
+const UNRECORDED_OUTCOME = "its outcome wasn't recorded. Check what happened before retrying.";
+
+export const INTERRUPTED_TOOL_RESULT = `[system] This call was interrupted; ${UNRECORDED_OUTCOME}`;
+
+export function stoppedToolResult(reason: string): string {
+  return `[system] Turn stopped ${reason} while this call was running; ${UNRECORDED_OUTCOME}`;
+}
 
 const STOP_CAUSES = {
   parked: "A pause to let a person's turn run first",
@@ -41,9 +46,7 @@ export function unrecordedToolResult(stop: RunStop | undefined): string {
     stop?.kind === "error" && stop.code
       ? `${STOP_CAUSES.provider} (${stop.code}${stop.status !== undefined ? `, HTTP ${stop.status}` : ""})`
       : stop && STOP_CAUSES[stop.kind];
-  return by
-    ? `[system] ${by} interrupted this call; its outcome wasn't recorded. Check what happened before retrying.`
-    : INTERRUPTED_TOOL_RESULT;
+  return by ? `[system] ${by} interrupted this call; ${UNRECORDED_OUTCOME}` : INTERRUPTED_TOOL_RESULT;
 }
 
 export function contextSummaryHeader(throughSeq: number, writtenAt: number): string {

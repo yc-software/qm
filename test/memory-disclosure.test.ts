@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, storeChannels, storeMembers, testMember } from "./support/directory-fixtures.ts";
 import { createSemanticMemoryService } from "../src/memory/semantic-recall.ts";
 import { createCurrentScopeMembers } from "../src/resolution/scope-membership.ts";
 import { test } from "node:test";
@@ -274,24 +275,20 @@ test("source decisions are shared within one read but never cached across reads"
 
 test("complete memory audience rejects external or unresolved members rather than dropping them", async () => {
   const directory = createPostgresDirectoryStore(testDatabaseUrl());
-  await directory.replace([{ principalId: "alice", displayName: "Alice", type: "internal" }]);
-  await directory.replaceChannels(
-    [{ channelId: "room", name: "room", isPrivate: true }],
-    [{ channelId: "room", principalId: "alice" }],
-  );
+  await storeMembers(directory, [testMember("alice", "Alice")]);
+  await storeChannels(directory, [privateRoom("room", "room")], [channelPair("room", "alice")]);
   const members = createCurrentScopeMembers({ directory, identity: { classify: () => ({ type: "internal" }) } }, true);
   assert.equal((await members("channel:room"))?.length, 1);
-  await directory.replaceChannels(
-    [{ channelId: "room", name: "room", isPrivate: true }],
-    [
-      { channelId: "room", principalId: "alice" },
-      { channelId: "room", principalId: "unresolved" },
-    ],
+  await storeChannels(
+    directory,
+    [privateRoom("room", "room")],
+    [channelPair("room", "alice"), channelPair("room", "unresolved")],
   );
   assert.equal(await members("channel:room"), undefined);
-  await directory.replaceChannels(
+  await storeChannels(
+    directory,
     [{ channelId: "room", name: "room", isPrivate: true, isExternal: true }],
-    [{ channelId: "room", principalId: "alice" }],
+    [channelPair("room", "alice")],
   );
   assert.equal(await members("channel:room"), undefined);
 });

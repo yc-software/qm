@@ -173,7 +173,7 @@ test("channel policy store: trigger bots round-trip and an omitted `bots` leaves
 test("channel policy store: ambientEnabled is tri-state — unset by default, round-trips, omitted leaves it, null clears it", async () => {
   const store = createPostgresChannelPolicyStore(testDatabaseUrl());
   await store.set("C1", "watch the launch", { setBy: "U-admin" });
-  assert.equal((await store.get("C1"))?.ambientEnabled, undefined, "unset by default — the size rule decides");
+  assert.equal((await store.get("C1"))?.ambientEnabled, undefined, "unset by default");
   await store.set("C1", "watch the launch", { setBy: "U-admin", ambientEnabled: false });
   assert.equal((await store.get("C1"))?.ambientEnabled, false, "off persists");
   await store.set("C1", "watch the launch harder", { setBy: "U-admin" });
@@ -271,7 +271,7 @@ test("ambient judge: empty standing orders no longer short-circuits — the judg
   assert.equal(spawns, 1);
 });
 
-test("mentions round-trip through ingest → readMessages (memory)", async () => {
+test("mentions round-trip through ingest → readMessages", async () => {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
   await cache.ingest([{ container: "C1", ts: "100.9", text: "hi @jordan", mentions: { U1: "jordan" }, createdAt: 1 }]);
   const msgs = await cache.readMessages("C1");
@@ -281,7 +281,7 @@ test("mentions round-trip through ingest → readMessages (memory)", async () =>
   assert.deepEqual(after[0]!.mentions, { U1: "jordan" }, "a mention-less edit keeps the prior mentions");
 });
 
-test("mentionsSelf round-trips through ingest → readMessages (memory)", async () => {
+test("mentionsSelf round-trips through ingest → readMessages", async () => {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
   await cache.ingest([
     { container: "C1", ts: "1.0", text: "@bot help", mentionsSelf: true, createdAt: 1 },

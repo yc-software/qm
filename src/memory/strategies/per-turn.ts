@@ -97,7 +97,7 @@ interface ExtractedFact {
   sensitivity: MemorySensitivity;
 }
 
-function parseExtractedFactsStrict(out: string): ExtractedFact[] {
+function parseExtractedFacts(out: string): ExtractedFact[] {
   const trimmed = out.trim();
   if (!trimmed) throw new MalformedExtractionError("empty extraction output");
   const body = (fencedCodeBlocks(trimmed)[0]?.body ?? trimmed).trim();
@@ -135,20 +135,6 @@ function parseExtractedFactsStrict(out: string): ExtractedFact[] {
   return facts;
 }
 
-function parseExtractedFacts(out: string): ExtractedFact[] {
-  if (!out.trim()) return [];
-  try {
-    return parseExtractedFactsStrict(out);
-  } catch (e) {
-    swallow("memory extraction", e);
-    return [];
-  }
-}
-
-export function parseFacts(out: string): string[] {
-  return parseExtractedFacts(out).map((entry) => entry.text);
-}
-
 interface BufferedTurn {
   input: string;
   reply: string;
@@ -170,7 +156,7 @@ async function extractFacts(
   try {
     const transcript = turns.map(formatBufferedTurn).join("\n\n---\n\n");
     const out = await agent.oneShot(memoryExtractionPrompt(scopeId), transcript, "memory_capture");
-    return parseExtractedFacts(out ?? "");
+    return out?.trim() ? parseExtractedFacts(out) : [];
   } catch (e) {
     swallow("memory extraction", e);
     return [];
@@ -187,7 +173,7 @@ export async function extractChannelMessages(
   const transcript = `Channel messages:\n${formatChannelMessages(messages)}`;
   const out = await agent.oneShot(memoryExtractionPrompt(scopeId, true), transcript, "memory_capture", signal);
   if (out === undefined) return undefined;
-  return parseExtractedFactsStrict(out);
+  return parseExtractedFacts(out);
 }
 
 interface Burst extends MemoryCaptureMetadata {

@@ -122,6 +122,7 @@ export const FORWARD_AGENT_API_HEADERS = [
   "accept",
   "accept-encoding",
   "x-agent-capability",
+  "x-approved-action",
   "x-content-sha256",
   "git-protocol",
 ];
@@ -154,7 +155,7 @@ export function proxyToApp(req: IncomingMessage, res: ServerResponse, t: AppTarg
   const method = req.method ?? "GET";
   const corePath = `/d/${encodeURIComponent(t.id)}${t.subPath}${t.search}`;
   const core = new URL(t.coreBase);
-  const signed = signedHeaders(t.signingSecret, method, corePath, "", t.principal);
+  const signed = signedHeaders(t.signingSecret, method, corePath, t.principal);
   const base: Record<string, string> = { host: core.host, "x-as-principal": t.principal, ...signed };
   if (t.identitySecret)
     base[PORTAL_IDENTITY_HEADER] = mintPortalIdentity(

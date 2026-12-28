@@ -4,7 +4,8 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDeployStore, deployCurrentGitRef } from "../src/deploy/deploy-store.ts";
+import { createDeployStore } from "../src/deploy/deploy-store.ts";
+import { deployCurrentGitRef } from "../src/deploy/deploy-git-store.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
 import type { DeployEndpoint, DeployProvider } from "../src/deploy/deploy-provider.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
@@ -44,7 +45,7 @@ function harness(opts: { liveEdits?: boolean } = {}) {
     apply: async () => {
       throw new Error("git-backed versions are reconciled");
     },
-    reconcile: async (_d, version) => {
+    applyBundle: async (_d, version) => {
       if (version.entrypoint === state.failEntrypoint) throw new Error("build failed: cannot find module 'left-pad'");
       state.reconciles.push({ commit: version.commit, entrypoint: version.entrypoint });
       state.body = true;

@@ -49,7 +49,7 @@ export function adminStatusFromGrants(grants: readonly AdminGrant[], principalId
   return { isAdmin: false };
 }
 
-type SignOff = (summary: string) => Promise<boolean>;
+type SummarySignOff = (summary: string) => Promise<boolean>;
 
 export interface AdminService {
   users: UserStore;
@@ -72,7 +72,7 @@ export interface AdminService {
     tenant: Tenant,
     actor: Principal,
     input: { principalId: string; role: GrantRole; scopeId: ScopeId; replace?: boolean },
-    signOff?: SignOff,
+    signOff?: SummarySignOff,
   ): Promise<{ grant: AdminGrant; replaced: AdminGrant[] }>;
   revokeGrant(
     tenant: Tenant,
@@ -80,7 +80,7 @@ export interface AdminService {
     principalId: string,
     scope: ScopeId,
     role: GrantRole,
-    opts?: { system?: true; signOff?: SignOff },
+    opts?: { system?: true; signOff?: SummarySignOff },
   ): Promise<AdminGrant[]>;
 }
 

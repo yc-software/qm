@@ -31,7 +31,7 @@ const BASE_ENV_ALLOWLIST = [
   "MEMORABLE_HOME",
 ] as const;
 
-const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
+export const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
 const DEFAULT_INJECT_TIMEOUT_MS = 15_000;
 const DEFAULT_RECORD_TIMEOUT_MS = 120_000;
 
@@ -49,7 +49,7 @@ function stringValues(env: NodeJS.ProcessEnv): Record<string, string> {
   return out;
 }
 
-function timeout(value: unknown, at: string, fallback: number, max: number): number {
+export function timeout(value: unknown, at: string, fallback: number, max: number): number {
   const ms = value === undefined ? fallback : value;
   if (!Number.isSafeInteger(ms) || Number(ms) <= 0 || Number(ms) > max)
     throw new Error(`${at} must be an integer from 1 to ${max}`);

@@ -8,6 +8,8 @@ import type { MemoryDisclosure } from "./disclosure.ts";
 import {
   MemoryFactsMissing,
   captureProvenance,
+  cleanCapturedFact,
+  editedText,
   factCandidate,
   fromOtherSession,
   factLine,
@@ -218,21 +220,6 @@ export function queryFacts(
     .slice(0, limit)
     .map((fact) => ({ ...factCandidate(fact), text: factLine(fact) }));
 }
-
-const DATED = /^\((\d{4}-\d\d-\d\d)\)\s*/;
-
-const factBody = (text: string): string =>
-  text
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/^[-*]\s+/, "");
-
-const cleanCapturedFact = (f: string): string =>
-  factBody(f)
-    .replace(DATED, "on $1: ")
-    .replace(/\s+\(said in ([^()]+)\)\s*$/i, " [claimed source: $1]");
-
-const editedText = (text: string): string => factBody(text).replace(DATED, "");
 
 function sameProvenance(a: MemoryProvenance, b: MemoryProvenance): boolean {
   return (

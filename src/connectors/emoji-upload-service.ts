@@ -54,7 +54,7 @@ const EMOJI_UPLOAD_NO_WORKSPACE =
 const SIGN_IN_AGAIN =
   "To fix it, have the person you're helping sign in to Slack in a live browser (the browse skill), then save that browser's Slack cookies with PUT /v1/emoji/session and retry. Their own session is used for their uploads from then on.";
 
-const EMOJI_UPLOAD_NO_SESSION = `There's no saved Slack session for you, and no fallback account has one either. ${SIGN_IN_AGAIN}`;
+const EMOJI_UPLOAD_NO_SESSION = `There's no saved Slack session for you. ${SIGN_IN_AGAIN}`;
 
 export const EMOJI_UPLOAD_SESSION_EXPIRED = `The Slack session the emoji uploader uses has expired. ${SIGN_IN_AGAIN}`;
 
@@ -70,17 +70,6 @@ function humanizeEmojiError(err: string | undefined): string {
   if (err === "error_bad_name_i18n") return `this isn't a valid emoji name for this workspace.`;
   if (err === "ratelimited") return "Slack is rate-limiting emoji uploads right now — try again in a moment.";
   return `the emoji upload failed: ${err}`;
-}
-
-async function chooseEmojiPrincipal(deps: EmojiUploadDeps): Promise<string | null> {
-  const store = deps.sessionStore;
-  if (!store) return deps.principalId;
-  const hasSession = async (p: string): Promise<boolean> =>
-    !!(await store.get(p).catch(swallowAs("emoji session probe", null)));
-  if (await hasSession(deps.principalId)) return deps.principalId;
-  const fallback = globalThis.process.env.SLACK_EMOJI_FALLBACK_PRINCIPAL || undefined;
-  if (fallback && (await hasSession(fallback))) return fallback;
-  return null;
 }
 
 function decodeImage(b64: string): Buffer | null {
@@ -179,12 +168,10 @@ export async function runEmojiUpload(deps: EmojiUploadDeps, req: EmojiUploadRequ
   if (!image) return { ok: false, error: "image must be a non-empty base64-encoded PNG or GIF." };
   const workspace = normalizeWorkspace(req.workspace) || normalizeWorkspace(deps.connectorWorkspace);
   if (!workspace) return { ok: false, error: EMOJI_UPLOAD_NO_WORKSPACE };
-  const principal = await chooseEmojiPrincipal(deps);
-  if (!principal) return { ok: false, error: EMOJI_UPLOAD_NO_SESSION };
-
   const state = deps.sessionStore
-    ? await deps.sessionStore.get(principal).catch(swallowAs("emoji session get", null))
+    ? await deps.sessionStore.get(deps.principalId).catch(swallowAs("emoji session get", null))
     : null;
+  if (deps.sessionStore && !state) return { ok: false, error: EMOJI_UPLOAD_NO_SESSION };
   const cookie = state ? slackCookieHeader(state) : null;
   if (!cookie) return { ok: false, error: EMOJI_UPLOAD_SESSION_EXPIRED };
 

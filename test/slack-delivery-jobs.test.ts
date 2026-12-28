@@ -113,16 +113,22 @@ describeTwoTenants("slack deliveries run as pg-boss jobs per conversation across
   it("retries a conversation on another core when the core delivering it goes away", async () => {
     const log: Array<[string, string, number]> = [];
     let claimedAt = 0;
-    serve(0, a, async () => {
+    const claims: Array<boolean | undefined> = [];
+    serve(0, a, async (row) => {
+      claims.push(row.firstClaim);
       claimedAt = Date.now();
       await new Promise<void>(() => {});
     });
     await enqueue(a, "C3:1.0", "orphaned");
     await settle(async () => claimedAt > 0);
     stopAll();
-    serve(1, a, acking(1, log));
+    serve(1, a, async (row) => {
+      claims.push(row.firstClaim);
+      await acking(1, log)(row);
+    });
     await settle(async () => log.length === 1);
     stopAll();
+    assert.deepEqual(claims, [true, false]);
     assert.deepEqual(log, [["orphaned", a, 1]]);
   });
 

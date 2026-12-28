@@ -81,13 +81,24 @@ export function flatText(value: string): string {
   return value.replace(/[\s\u0085]+/g, " ").trim();
 }
 
-export function quotedData(value: string): string {
-  const lines = untrustedText(value)
+const quotedLines = (value: string): string[] =>
+  untrustedText(value)
     .split("\n")
     .map((line) => {
       const text = line.trimStart();
       return text.startsWith("#") && "# \t".includes(text[1] ?? " ") ? `\\${line}` : line;
     });
+
+export function quotedData(value: string): string {
+  return quotedSections([{ heading: "", text: value }]);
+}
+
+export function quotedSections(sections: readonly { heading: string; text: string }[]): string {
+  const lines = sections.flatMap(({ heading, text }, i) => [
+    ...(i ? [""] : []),
+    ...(heading ? [heading] : []),
+    ...quotedLines(text),
+  ]);
   return ["```untrusted-data", ...lines, "```"].join("\n");
 }
 
@@ -95,6 +106,23 @@ export function trimTrailing(s: string, strip: (char: string) => boolean): strin
   let end = s.length;
   while (end > 0 && strip(s[end - 1]!)) end--;
   return s.slice(0, end);
+}
+
+export function safeRelativePath(
+  path: string,
+  label: string,
+  rejectPart: (part: string) => boolean = () => false,
+): string {
+  const p = trimTrailingSlashes(path.replace(/\\/g, "/").replace(/^\.\/+/, ""));
+  const parts = p.split("/").filter(Boolean);
+  if (
+    !parts.length ||
+    path.startsWith("/") ||
+    parts.some((part) => part === "." || part === ".." || part.includes("\0") || rejectPart(part))
+  ) {
+    throw new Error(`invalid ${label}: ${path}`);
+  }
+  return parts.join("/");
 }
 
 export function trimTrailingSlashes(s: string): string {

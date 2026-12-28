@@ -1,12 +1,13 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { promisify } from "node:util";
 import assert from "node:assert/strict";
-import { chmod, chown, mkdtemp, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, chown, cp, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect, type AddressInfo } from "node:net";
-import { mock, test, type TestContext } from "node:test";
+import { test, type TestContext } from "node:test";
 import { createApp } from "../src/api/app.ts";
 import { createServer } from "../src/api/server.ts";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
@@ -32,16 +33,36 @@ import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { freePort } from "../scripts/dev/lib/proc.ts";
 import { testCore } from "./support/build-app.ts";
 
-const runner = new URL(process.env.QM_RENDER_RUNNER_MODULE ?? "../deploy/render-runner/start.mjs", import.meta.url);
-const sqliteBackupStop = mock.fn(async () => {});
-const startSqliteBackup = mock.fn(async (_options: { env: Record<string, string> }) => ({
-  exited: new Promise(() => {}),
-  assertRunning() {},
-  stop: sqliteBackupStop,
-}));
-mock.module(new URL("./sqlite.mjs", runner).href, { namedExports: { startSqliteBackup } });
-const { prepareRenderApp, runRenderApp, createRenderAppGateway } = await import(runner.href);
+const runner = new URL("../src/deploy/render-runner/start.mjs", import.meta.url);
+const { prepareRenderApp, runRenderApp, createRenderAppGateway, chownTree } = await import(runner.href);
 const signingSecret = "render-runner-secret".repeat(3);
+const APP_TOKEN = "a".repeat(43);
+const validToken = () => renderGatewayToken(APP_TOKEN, Date.now() + 60_000);
+const gatewayRequest = (port: number, path: string) =>
+  fetch(`http://127.0.0.1:${port}${path}`, {
+    headers: { "x-qm-render-app-token": validToken() },
+    signal: AbortSignal.timeout(5_000),
+  });
+
+async function waitReady(gatewayPort: number, running: Promise<number>) {
+  let failure: unknown;
+  void running.then(
+    (code) => {
+      failure = new Error(`Render runner exited before readiness (${code})`);
+    },
+    (error: unknown) => {
+      failure = error;
+    },
+  );
+  const deadline = Date.now() + 60_000;
+  while (!failure && Date.now() < deadline) {
+    const response = await gatewayRequest(gatewayPort, "/__qm_ready").catch(() => null);
+    await response?.body?.cancel();
+    if (response?.status === 204) return response;
+    await delay(25);
+  }
+  throw failure ?? new Error("Runner did not become ready");
+}
 
 async function fixture(t: TestContext, appSource?: string, entrypoint = "node app.cjs") {
   const root = await mkdtemp(join(tmpdir(), "qm-render-runner-"));
@@ -68,7 +89,7 @@ async function fixture(t: TestContext, appSource?: string, entrypoint = "node ap
         path: "app.cjs",
         data:
           appSource ??
-          `const result = { version: 1, port: process.env.PORT, secret: process.env.APP_SECRET, git: process.env.GIT_CONFIG_VALUE_0, dataDir: process.env.DATA_DIR, gatewayToken: process.env.QM_RENDER_APP_TOKEN };
+          `const result = { version: 1, port: process.env.PORT, secret: process.env.APP_SECRET, git: process.env.GIT_CONFIG_VALUE_0, dataDir: process.env.DATA_DIR };
 const write = () => require("node:fs").writeFileSync("result.json", JSON.stringify(result));
 write();
 require("node:http").createServer((req,res)=> {
@@ -140,52 +161,27 @@ bypass.listen(Number(process.env.QM_QA_GATEWAY_PORT), "0.0.0.0");`,
 
 async function runUntilReadyThenExit(input: {
   manifestPath: string;
-  appDir: string;
+  rootDir: string;
+  dataDir: string;
   env: NodeJS.ProcessEnv;
   gatewayPort: number;
-  appPort: number;
+  appPortA: number;
+  appPortB: number;
 }) {
   const manifest = JSON.parse(await readFile(input.manifestPath, "utf8"));
   const running: Promise<number> = runRenderApp(input);
-  const controller = new AbortController();
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
-  const readiness = async () => {
-    for (;;) {
-      signal.throwIfAborted();
-      const response = await fetch(`http://127.0.0.1:${input.gatewayPort}/__qm_ready`, {
-        headers: { "x-qm-render-app-token": renderGatewayToken(input.env.QM_RENDER_APP_TOKEN!, Date.now() + 60_000) },
-        signal: AbortSignal.any([signal, AbortSignal.timeout(1_000)]),
-      }).catch(() => null);
-      await response?.body?.cancel();
-      if (response?.status === 204) {
-        assert.equal(response.headers.get("cache-control"), "no-store");
-        assert.equal(response.headers.get("x-qm-render-app-ready"), manifest.readinessNonce ?? null);
-        return;
-      }
-      await delay(50, undefined, { signal });
-    }
-  };
-  try {
-    await Promise.race([
-      readiness(),
-      running.then((code) => {
-        throw new Error(`Render runner exited before readiness (${code})`);
-      }),
-    ]);
-    const response = await fetch(`http://127.0.0.1:${input.gatewayPort}/__qa_exit`, {
-      headers: { "x-qm-render-app-token": renderGatewayToken(input.env.QM_RENDER_APP_TOKEN!, Date.now() + 60_000) },
-      signal: AbortSignal.timeout(10_000),
-    });
-    assert.equal(response.status, 200);
-    await response.body?.cancel();
-    return await running;
-  } finally {
-    controller.abort();
-    await fetch(`http://127.0.0.1:${input.appPort}/__qa_exit`, { signal: AbortSignal.timeout(1_000) }).then(
-      (response) => response.body?.cancel(),
-      () => undefined,
-    );
-  }
+  const ready = await waitReady(input.gatewayPort, running);
+  assert.equal(ready.headers.get("cache-control"), "no-store");
+  assert.equal(ready.headers.get("x-qm-render-app-ready"), manifest.readinessNonce ?? null);
+  const response = await gatewayRequest(input.gatewayPort, "/__qa_exit");
+  assert.equal(response.status, 200);
+  await response.body?.cancel();
+  await delay(1_200);
+  const recovered = await waitReady(input.gatewayPort, running);
+  assert.equal(recovered.headers.get("cache-control"), "no-store");
+  assert.equal(recovered.headers.get("x-qm-render-app-ready"), manifest.readinessNonce ?? null);
+  process.emit("SIGTERM", "SIGTERM");
+  return await running;
 }
 
 async function startApp(
@@ -207,6 +203,7 @@ async function startApp(
     manifestPath,
     JSON.stringify({
       ...manifest,
+      gatewayToken: APP_TOKEN,
       readinessNonce: "n".repeat(43),
       runtimeEnv: { QM_TEST_MANIFEST: manifestPath },
       ...extra,
@@ -215,16 +212,18 @@ async function startApp(
   await chmod(manifestPath, 0o600);
   await beforeStart?.(manifestPath);
   const gatewayPort = await freePort();
-  const appPort = await freePort();
+  const appPortA = await freePort();
+  const appPortB = await freePort();
   const running: Promise<number> = runRenderApp({
     manifestPath,
-    appDir: join(f.root, "app"),
+    rootDir: f.root,
+    dataDir: join(f.root, "data"),
     gatewayPort,
-    appPort,
-    env: { ...process.env, QM_RENDER_APP_TOKEN: "a".repeat(43) },
+    appPortA,
+    appPortB,
+    env: process.env,
     ...runnerOptions,
   });
-  void running.catch(() => {});
   let finished = false;
   void running
     .finally(() => {
@@ -235,20 +234,14 @@ async function startApp(
     if (!finished) process.emit("SIGTERM", "SIGTERM");
     await running.catch(() => {});
   });
-  const request = (path: string) =>
-    fetch(`http://127.0.0.1:${gatewayPort}${path}`, {
-      headers: { "x-qm-render-app-token": renderGatewayToken("a".repeat(43), Date.now() + 60_000) },
-      signal: AbortSignal.timeout(5_000),
-    });
-  const deadline = Date.now() + 30_000;
-  while (!finished && Date.now() < deadline) {
-    const response = await request("/__qm_ready").catch(() => null);
-    await response?.body?.cancel();
-    if (response?.status === 204) return { request, running, appPort, appDir: join(f.root, "app") };
-    await delay(25);
-  }
-  if (finished) throw new Error(`Runner exited with ${await running}`);
-  throw new Error("Runner did not become ready");
+  await waitReady(gatewayPort, running);
+  return {
+    request: (path: string) => gatewayRequest(gatewayPort, path),
+    running,
+    gatewayPort,
+    appPort: appPortA,
+    appDir: join(f.root, "slots", "a", "app"),
+  };
 }
 
 test(
@@ -257,11 +250,17 @@ test(
   async (t) => {
     const f = await fixture(t);
     const v1 = f.d.versions[0]!;
-    const manifest = { ...(await f.artifacts.prepare(f.d, v1)), readinessNonce: "n".repeat(43) };
+    const manifest = {
+      ...(await f.artifacts.prepare(f.d, v1)),
+      gatewayToken: APP_TOKEN,
+      readinessNonce: "n".repeat(43),
+    };
     const manifestPath = join(f.root, "artifact.json");
-    const appDir = join(f.root, "app");
+    const appDir = join(f.root, "slots", "a", "app");
+    const dataDir = join(f.root, "data");
     const gatewayPort = await freePort();
-    const appPort = await freePort();
+    const appPortA = await freePort();
+    const appPortB = await freePort();
     await writeFile(manifestPath, JSON.stringify(manifest));
     await chmod(manifestPath, 0o600);
     await f.deployStore.addVersion(f.d.id, {
@@ -270,41 +269,38 @@ test(
       files: [{ path: "app.cjs", data: "process.exit(24);" }],
     });
     await rm(f.gitDir, { recursive: true, force: true });
-    assert.equal(
-      await runUntilReadyThenExit({
-        manifestPath,
-        appDir,
-        gatewayPort,
-        appPort,
-        env: {
-          ...process.env,
-          QM_RENDER_APP_TOKEN: "a".repeat(43),
-          APP_SECRET: "app-secret",
-          GIT_CONFIG_VALUE_0: "parent-token",
-          QM_QA_GATEWAY_PORT: String(gatewayPort),
-        },
-      }),
-      23,
-    );
+    await runUntilReadyThenExit({
+      manifestPath,
+      rootDir: f.root,
+      dataDir,
+      gatewayPort,
+      appPortA,
+      appPortB,
+      env: {
+        ...process.env,
+        APP_SECRET: "app-secret",
+        GIT_CONFIG_VALUE_0: "parent-token",
+        QM_QA_GATEWAY_PORT: String(gatewayPort),
+      },
+    });
     assert.deepEqual(JSON.parse(await readFile(join(appDir, "result.json"), "utf8")), {
       version: 1,
-      port: String(appPort),
+      port: String(appPortA),
       secret: "app-secret",
-      dataDir: "/data",
+      dataDir,
       gatewayPortBlocked: true,
     });
-    await rm(appDir, { recursive: true });
+    await rm(join(f.root, "slots"), { recursive: true });
     await rm(join(f.root, "reader"), { recursive: true });
-    assert.equal(
-      await runUntilReadyThenExit({
-        manifestPath,
-        appDir,
-        gatewayPort,
-        appPort,
-        env: { ...process.env, QM_RENDER_APP_TOKEN: "a".repeat(43), QM_QA_GATEWAY_PORT: String(gatewayPort) },
-      }),
-      23,
-    );
+    await runUntilReadyThenExit({
+      manifestPath,
+      rootDir: f.root,
+      dataDir,
+      gatewayPort,
+      appPortA,
+      appPortB,
+      env: { ...process.env, QM_QA_GATEWAY_PORT: String(gatewayPort) },
+    });
     assert.equal(await readFile(join(appDir, "old.txt"), "utf8"), "old version");
     const restarted = createRenderDeployArtifacts({
       baseUrl: f.base,
@@ -373,31 +369,135 @@ test("Render runner rejects missing commits and revoked access without executing
   await assert.rejects(prepareRenderApp(file, dir), /Git command failed \(\d+\): \S/);
 });
 
-test("Render runner reports both app startup and backup shutdown failures", async (t) => {
-  const f = await fixture(t, "", "exit 7");
-  const manifest = await f.artifacts.prepare(f.d, f.d.versions[0]!);
-  const manifestPath = join(f.root, "manifest.json");
-  await writeFile(manifestPath, JSON.stringify({ ...manifest, readinessNonce: "n".repeat(43) }), { mode: 0o600 });
-  sqliteBackupStop.mock.mockImplementationOnce(async () => {
-    throw new Error("backup stop timeout");
-  });
-  t.after(() => sqliteBackupStop.mock.resetCalls());
-  await assert.rejects(
-    runRenderApp({
-      manifestPath,
-      appDir: join(f.root, "app"),
-      gatewayPort: await freePort(),
-      appPort: await freePort(),
-      env: { ...process.env, QM_RENDER_APP_TOKEN: "a".repeat(43) },
-    }),
-    (error: unknown) => {
-      assert.ok(error instanceof AggregateError);
-      assert.match(error.message, /app exited before it was ready \(7\).*backup stop timeout/);
-      assert.equal(error.errors.length, 2);
-      return true;
-    },
-  );
-});
+test(
+  "Render runner launches as a standalone process, swaps revisions without downtime, and preserves live version on failed reload",
+  { timeout: 45_000 },
+  async (t) => {
+    const f = await fixture(
+      t,
+      `console.log("boot-v1");
+require("node:http").createServer((_req, res) => res.end("v1:" + process.env.PORT + ":" + process.env.DATA_DIR))
+.listen(Number(process.env.PORT), "127.0.0.1");`,
+    );
+    const v2 = await f.deployStore.addVersion(f.d.id, {
+      snapshotDir: "/unused",
+      entrypoint: "node app.cjs",
+      files: [
+        {
+          path: "app.cjs",
+          data: `console.log("boot-v2");
+require("node:http").createServer((_req, res) => res.end("v2:" + process.env.PORT + ":" + process.env.DATA_DIR))
+.listen(Number(process.env.PORT), "127.0.0.1");`,
+        },
+      ],
+    });
+    const v3Bad = await f.deployStore.addVersion(f.d.id, {
+      snapshotDir: "/unused",
+      entrypoint: "node app.cjs",
+      files: [{ path: "app.cjs", data: 'console.error("broken-v3-output"); process.exit(1);' }],
+    });
+    const slotRoot = join(f.root, "runner-root");
+    const dataDir = join(f.root, "data");
+    await cp(new URL("../src/deploy/render-runner", import.meta.url).pathname, slotRoot, { recursive: true });
+    await chmod(slotRoot, 0o711);
+    const linkedRoot = join(f.root, "runner-link");
+    await symlink(slotRoot, linkedRoot);
+    const runnerScript = join(linkedRoot, "start.mjs");
+    const [gatewayPort, appPortA, appPortB] = await Promise.all([freePort(), freePort(), freePort()]);
+    const appLatest = (await f.deployStore.get(f.d.id))!;
+    const m1 = join(slotRoot, "app.json");
+    const m2 = join(slotRoot, "v2.json");
+    const m3 = join(slotRoot, "v3.json");
+    await writeFile(
+      m1,
+      JSON.stringify({
+        ...(await f.artifacts.prepare(appLatest, appLatest.versions[0]!)),
+        readinessNonce: "1".repeat(43),
+        gatewayToken: APP_TOKEN,
+      }),
+      { mode: 0o600 },
+    );
+    await writeFile(
+      m2,
+      JSON.stringify({
+        ...(await f.artifacts.prepare(appLatest, v2)),
+        readinessNonce: "2".repeat(43),
+        gatewayToken: APP_TOKEN,
+      }),
+      { mode: 0o600 },
+    );
+    await writeFile(
+      m3,
+      JSON.stringify({
+        ...(await f.artifacts.prepare(appLatest, v3Bad)),
+        readinessNonce: "3".repeat(43),
+        gatewayToken: APP_TOKEN,
+      }),
+      { mode: 0o600 },
+    );
+    const runCmd = (args: string[]) =>
+      new Promise<{ code: number | null; stdout: string; stderr: string }>((resolveCmd) => {
+        const proc = spawn(process.execPath, [runnerScript, ...args], {
+          env: process.env,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        proc.stdout.on("data", (chunk) => (stdout += chunk));
+        proc.stderr.on("data", (chunk) => (stderr += chunk));
+        proc.on("exit", (code) => resolveCmd({ code, stdout, stderr }));
+      });
+    const serverProc = spawn(
+      process.execPath,
+      [runnerScript, "serve", m1, linkedRoot, String(gatewayPort), String(appPortA), String(appPortB), dataDir],
+      { env: process.env, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let serverErr = "";
+    serverProc.stderr.on("data", (chunk) => (serverErr += chunk));
+    t.after(async () => {
+      if (serverProc.exitCode === null && serverProc.signalCode === null) {
+        serverProc.kill("SIGTERM");
+        await once(serverProc, "exit").catch(() => {});
+      }
+    });
+    const headers = { "x-qm-render-app-token": validToken() };
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      if (serverProc.exitCode !== null) throw new Error(`Runner exited (${serverProc.exitCode}): ${serverErr}`);
+      const res = await fetch(`http://127.0.0.1:${gatewayPort}/__qm_ready`, { headers }).catch(() => null);
+      if (res?.status === 204) break;
+      await delay(50);
+    }
+    assert.equal(
+      await (await fetch(`http://127.0.0.1:${gatewayPort}/`, { headers })).text(),
+      `v1:${appPortA}:${dataDir}`,
+    );
+    assert.match(await readFile(join(slotRoot, "current.log"), "utf8"), /boot-v1/);
+    const reloaded = await runCmd(["reload", m2, linkedRoot]);
+    assert.equal(reloaded.code, 0, reloaded.stderr || reloaded.stdout);
+    const readyV2 = await fetch(`http://127.0.0.1:${gatewayPort}/__qm_ready`, { headers });
+    assert.equal(readyV2.status, 204);
+    assert.equal(readyV2.headers.get("x-qm-render-app-ready"), "2".repeat(43));
+    assert.equal(
+      await (await fetch(`http://127.0.0.1:${gatewayPort}/`, { headers })).text(),
+      `v2:${appPortB}:${dataDir}`,
+    );
+    assert.match(await readFile(join(slotRoot, "current.log"), "utf8"), /boot-v2/);
+    const failed = await runCmd(["reload", m3, linkedRoot]);
+    assert.equal(failed.code, 1);
+    const failureBody = JSON.parse(failed.stdout) as { error: string; logExcerpt: string };
+    assert.match(failureBody.error, /exited before it was ready/);
+    assert.match(failureBody.logExcerpt, /broken-v3-output/);
+    assert.equal(
+      await (await fetch(`http://127.0.0.1:${gatewayPort}/`, { headers })).text(),
+      `v2:${appPortB}:${dataDir}`,
+    );
+    serverProc.kill("SIGTERM");
+    await once(serverProc, "exit");
+    const unavailable = await runCmd(["reload", m2, linkedRoot]);
+    assert.equal(unavailable.code, 75);
+  },
+);
 
 test("Render runner preserves relative Git symlinks after source staging cleanup", async (t) => {
   const f = await fixture(t);
@@ -446,12 +546,12 @@ test("Render private gateway rejects peer requests and removes its credential be
     res.end("application");
   });
   await new Promise<void>((resolve) => application.listen(0, "127.0.0.1", resolve));
-  const gateway = createRenderAppGateway({
-    token: "a".repeat(43),
+  const gateway = createRenderAppGateway(() => ({
+    token: APP_TOKEN,
     readinessNonce: "n".repeat(43),
     isReady: () => ready,
     appPort: (application.address() as AddressInfo).port,
-  });
+  }));
   await new Promise<void>((resolve) => gateway.listen(0, "127.0.0.1", resolve));
   t.after(async () => {
     gateway.closeAllConnections();
@@ -462,11 +562,11 @@ test("Render private gateway rejects peer requests and removes its credential be
     ]);
   });
   const url = `http://127.0.0.1:${(gateway.address() as AddressInfo).port}`;
-  const valid = renderGatewayToken("a".repeat(43), Date.now() + 60_000);
+  const valid = validToken();
   const rejected = [
     "other-app",
-    "a".repeat(43),
-    renderGatewayToken("a".repeat(43), Date.now() - 1),
+    APP_TOKEN,
+    renderGatewayToken(APP_TOKEN, Date.now() - 1),
     renderGatewayToken("b".repeat(43), Date.now() + 60_000),
     `${Date.now() + 60_000}.${valid.split(".")[1]!.slice(1)}`,
   ];
@@ -560,7 +660,7 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));`,
   const response = await app.request("/slow");
   process.emit("SIGTERM", "SIGTERM");
   assert.equal(await response.text(), "complete response");
-  assert.equal(await app.running, 143);
+  assert.equal(await app.running, 0);
 });
 
 test("Render runner waits for descendant cleanup without active requests", { timeout: 45_000 }, async (t) => {
@@ -578,24 +678,46 @@ process.on("SIGTERM", () => {
     "node app.cjs && true",
   );
   process.emit("SIGTERM", "SIGTERM");
-  assert.equal(await app.running, 143);
+  assert.equal(await app.running, 0);
   assert.equal(await readFile(join(app.appDir, "cleanup.txt"), "utf8"), "complete");
 });
 
-test("Render runner gives storage credentials to backups but not to the app", { timeout: 45_000 }, async (t) => {
-  startSqliteBackup.mock.resetCalls();
-  const storageEnv = { AWS_ACCESS_KEY_ID: "storage-key", AWS_SECRET_ACCESS_KEY: "storage-secret" };
+test("Render runner drains finite responses to a slow reader across retirement", { timeout: 45_000 }, async (t) => {
+  const payloadSize = 256 * 1024;
   const app = await startApp(
     t,
-    `require("node:http").createServer((_req, res) => res.end(JSON.stringify([process.env.AWS_ACCESS_KEY_ID, process.env.AWS_SECRET_ACCESS_KEY ?? null])))
-.listen(Number(process.env.PORT), "127.0.0.1");`,
-    undefined,
-    { manifest: { runtimeEnv: { AWS_ACCESS_KEY_ID: "user-key" }, storageEnv } },
+    `const body = "z".repeat(${payloadSize});
+const server = require("node:http").createServer((req, res) => {
+  if (req.url === "/finite") {
+    res.writeHead(200, { "content-length": String(body.length) });
+    res.end(body);
+  } else res.end("ready");
+});
+server.listen(Number(process.env.PORT), "127.0.0.1");`,
   );
-  assert.deepEqual(await (await app.request("/")).json(), ["user-key", null]);
-  const backupEnv = startSqliteBackup.mock.calls[0]!.arguments[0].env;
-  assert.equal(backupEnv.AWS_ACCESS_KEY_ID, "storage-key");
-  assert.equal(backupEnv.AWS_SECRET_ACCESS_KEY, "storage-secret");
+  const socket = connect(app.gatewayPort, "127.0.0.1");
+  t.after(() => socket.destroy());
+  socket.pause();
+  await once(socket, "connect");
+  socket.write(`GET /finite HTTP/1.1\r\nHost: localhost\r\nx-qm-render-app-token: ${validToken()}\r\n\r\n`);
+  await delay(100);
+  process.emit("SIGTERM", "SIGTERM");
+  await delay(250);
+  const chunks: Buffer[] = [];
+  for (;;) {
+    const chunk = socket.read() as Buffer | null;
+    if (chunk) {
+      chunks.push(chunk);
+      await delay(10);
+      continue;
+    }
+    if (socket.readableEnded) break;
+    await Promise.race([once(socket, "readable"), once(socket, "end")]);
+  }
+  const raw = Buffer.concat(chunks).toString("utf8");
+  const body = raw.slice(raw.indexOf("\r\n\r\n") + 4);
+  assert.equal(body.length, payloadSize);
+  assert.equal(await app.running, 0);
 });
 
 test(
@@ -612,7 +734,7 @@ process.on("SIGTERM", () => {});`,
     );
     const stopped = Date.now();
     process.emit("SIGTERM", "SIGTERM");
-    assert.equal(await app.running, 1);
+    assert.equal(await app.running, 0);
     assert.ok(Date.now() - stopped < 10_000);
   },
 );
@@ -728,20 +850,22 @@ test("Render gateway forwards WebSocket upgrades, both head buffers, and HTTP re
   });
   await new Promise<void>((resolve) => application.listen(0, "127.0.0.1", resolve));
   let ready = true;
-  const gateway = createRenderAppGateway({
-    token: "a".repeat(43),
-    appPort: (application.address() as AddressInfo).port,
+  const appPort = (application.address() as AddressInfo).port;
+  const gateway = createRenderAppGateway(() => ({
+    token: APP_TOKEN,
+    readinessNonce: "",
+    appPort,
     isReady: () => ready,
-  });
+  }));
   await new Promise<void>((resolve) => gateway.listen(0, "127.0.0.1", resolve));
   t.after(() => {
     gateway.close();
     application.close();
   });
   const gatewayPort = (gateway.address() as AddressInfo).port;
-  const valid = renderGatewayToken("a".repeat(43), Date.now() + 60_000);
+  const valid = validToken();
   assert.match(await upgrade(t, gatewayPort), /^HTTP\/1.1 403 /);
-  assert.match(await upgrade(t, gatewayPort, "a".repeat(43)), /^HTTP\/1.1 403 /);
+  assert.match(await upgrade(t, gatewayPort, APP_TOKEN), /^HTTP\/1.1 403 /);
   ready = false;
   assert.match(await upgrade(t, gatewayPort, valid), /^HTTP\/1.1 503 /);
   ready = true;
@@ -779,10 +903,12 @@ test("Render gateway keeps proxying after clients disconnect mid-request", { tim
         started.resolve();
       });
       await new Promise<void>((resolve) => application.listen(0, "127.0.0.1", resolve));
-      const gateway = createRenderAppGateway({
-        token: "a".repeat(43),
+      const gateway = createRenderAppGateway(() => ({
+        token: APP_TOKEN,
+        readinessNonce: "",
         appPort: (application.address() as AddressInfo).port,
-      });
+        isReady: () => true,
+      }));
       await new Promise<void>((resolve) => gateway.listen(0, "127.0.0.1", resolve));
       t.after(() => {
         gateway.closeAllConnections();
@@ -803,14 +929,14 @@ test("Render gateway keeps proxying after clients disconnect mid-request", { tim
           WebSocket: "Connection: Upgrade\r\nUpgrade: websocket\r\n",
         }[kind];
         client.write(
-          `${body ? "POST" : "GET"} /abort HTTP/1.1\r\nHost: localhost\r\nx-qm-render-app-token: ${renderGatewayToken("a".repeat(43), Date.now() + 60_000)}\r\n${headers}\r\n${body ? "x" : ""}`,
+          `${body ? "POST" : "GET"} /abort HTTP/1.1\r\nHost: localhost\r\nx-qm-render-app-token: ${validToken()}\r\n${headers}\r\n${body ? "x" : ""}`,
         );
       });
       await started.promise;
       client.destroy();
       await closed.promise;
       const response = await fetch(`http://127.0.0.1:${gatewayPort}/`, {
-        headers: { "x-qm-render-app-token": renderGatewayToken("a".repeat(43), Date.now() + 60_000) },
+        headers: { "x-qm-render-app-token": validToken() },
       });
       assert.equal(response.status, 200);
       assert.equal(await response.text(), "ready");
@@ -834,10 +960,12 @@ test("Render gateway flushes WebSocket close frames to a slow client", { timeout
     );
   });
   await new Promise<void>((resolve) => application.listen(0, "127.0.0.1", resolve));
-  const gateway = createRenderAppGateway({
-    token: "a".repeat(43),
+  const gateway = createRenderAppGateway(() => ({
+    token: APP_TOKEN,
+    readinessNonce: "",
     appPort: (application.address() as AddressInfo).port,
-  });
+    isReady: () => true,
+  }));
   t.after(() => {
     gateway.close();
     application.close();
@@ -863,7 +991,7 @@ test("Render gateway flushes WebSocket close frames to a slow client", { timeout
     "upgrade",
     {
       headers: {
-        "x-qm-render-app-token": renderGatewayToken("a".repeat(43), Date.now() + 60_000),
+        "x-qm-render-app-token": validToken(),
         connection: "Upgrade",
         upgrade: "websocket",
       },
@@ -877,4 +1005,21 @@ test("Render gateway flushes WebSocket close frames to a slow client", { timeout
   const response = Buffer.concat(received);
   assert.match(response.toString(), /^HTTP\/1.1 101 /);
   assert.deepEqual(response.subarray(-closeFrame.length), closeFrame);
+});
+
+test("chownTree skips symlinks and FIFOs without hanging or traversing outside dataDir", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "qm-chown-data-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const outside = join(root, "outside");
+  const dataDir = join(root, "data");
+  await mkdir(outside, { recursive: true });
+  await mkdir(dataDir, { recursive: true });
+  const secret = join(outside, "secret.json");
+  await writeFile(secret, "secret", { mode: 0o600 });
+  await symlink(outside, join(dataDir, "escape"));
+  await promisify(execFile)("mkfifo", [join(dataDir, "pipe")]);
+  await writeFile(join(dataDir, "ok.db"), "db", { mode: 0o644 });
+  await chownTree(dataDir, process.getuid?.() ?? 10001, process.getgid?.() ?? 10001);
+  const { stat: fsStat } = await import("node:fs/promises");
+  assert.equal((await fsStat(secret)).mode & 0o777, 0o600);
 });

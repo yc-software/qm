@@ -1,6 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { retryDelay } from "../src/runs/retry-delay.ts";
 import { processRun } from "../src/runs/worker.ts";
 import { NonRetryableTurnError } from "../src/core/turn-error.ts";
 import type { Orchestrator, OrchestratorInput } from "../src/core/orchestrator.ts";
@@ -13,21 +12,6 @@ const request: OrchestratorInput = {
   origin: { kind: "direct" },
   text: "test",
 };
-
-test("retry delays grow with bounded jitter and stay capped", (t) => {
-  for (const random of [0, 0.5, 0.999999]) {
-    t.mock.method(Math, "random", () => random);
-    for (const [attempt, base] of [
-      [0, 15000],
-      [1, 30000],
-      [2, 60000],
-      [100, 60000],
-    ]) {
-      assert.equal(retryDelay(attempt!), Math.min(60000, Math.round(base! * (1 + random * 0.2))));
-    }
-    t.mock.restoreAll();
-  }
-});
 
 test("workers delay all failed-turn retries and respect terminal budgets", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });

@@ -212,13 +212,6 @@ export function sameOriginRequest(req: IncomingMessage, expectedOrigin: string):
   return site === "same-origin" && (originMatches || origin === undefined || origin === "null");
 }
 
-export function escapeHtml(s: string): string {
-  return s.replace(
-    /[&<>"']/g,
-    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c,
-  );
-}
-
 const SVG_DOCUMENT = /^<svg[\s>][\s\S]*<\/svg>$/i;
 
 function faviconSvg(icon: { svg?: string; emoji: string }): string {

@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, seedChannels } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test, after } from "node:test";
@@ -110,10 +111,7 @@ test("another user cannot inspect or control a session's swarm", async () => {
 });
 
 test("the active-run lookup finds a Slack DM or private-channel run only for someone who may use it", async () => {
-  await built.app.upsertChannels(
-    [{ channelId: "PRIVRUNS", name: "private-runs", isPrivate: true }],
-    [{ channelId: "PRIVRUNS", principalId: "alice" }],
-  );
+  await seedChannels(built.app, [privateRoom("PRIVRUNS", "private-runs")], [channelPair("PRIVRUNS", "alice")]);
   const dm = `dm:D-${crypto.randomUUID()}`;
   const channel = `ch:PRIVRUNS:${crypto.randomUUID()}`;
   for (const conversation of [

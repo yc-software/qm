@@ -1,8 +1,6 @@
-export type GoogleWorkspaceReadTarget = "calendar-settings";
+import { shq } from "../src/util/shell.ts";
 
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", `'"'"'`)}'`;
-}
+export type GoogleWorkspaceReadTarget = "calendar-settings";
 
 const CALENDAR_SETTINGS_URL = "https://www.googleapis.com/calendar/v3/users/me/settings/timezone";
 
@@ -25,8 +23,8 @@ export function buildGoogleWorkspaceReadSmokeCommand(target: GoogleWorkspaceRead
   return [
     "set -e",
     `test -n "\${${CALENDAR_TOKEN_ENV}:-}" || { echo 'google read error: missing ${CALENDAR_TOKEN_ENV} (connect Google)'; exit 1; }`,
-    `out=${shellQuote(out)}`,
-    `curl -fsS -H "Authorization: Bearer $${CALENDAR_TOKEN_ENV}" ${shellQuote(CALENDAR_SETTINGS_URL)} > "$out"`,
-    `node -e ${shellQuote(validateCalendarSettings)} "$out"`,
+    `out=${shq(out)}`,
+    `curl -fsS -H "Authorization: Bearer $${CALENDAR_TOKEN_ENV}" ${shq(CALENDAR_SETTINGS_URL)} > "$out"`,
+    `node -e ${shq(validateCalendarSettings)} "$out"`,
   ].join("; ");
 }

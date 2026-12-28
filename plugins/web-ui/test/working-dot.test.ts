@@ -26,35 +26,11 @@ test("a stale pendingSend for another thread never marks the mounted chat live",
 });
 
 test("mid-switch, the incoming idle row shows no dot; the outgoing streaming chat keeps its own", () => {
-  const live = liveTurnThreadRef({ mountedThreadRef: "web:u:A", isStreaming: true, pendingSend: null });
-  const dotFor = (s: { working: boolean; threadRef: string }): boolean =>
-    s.working || (Boolean(s.threadRef) && s.threadRef === live);
-  assert.equal(
-    dotFor({ working: false, threadRef: "web:u:B" }),
-    false,
-    "incoming finished row must not borrow the dot",
-  );
-  assert.equal(dotFor({ working: false, threadRef: "web:u:A" }), true, "outgoing streaming chat keeps its dot");
+  const liveThreadRef = liveTurnThreadRef({ mountedThreadRef: "web:u:A", isStreaming: true, pendingSend: null });
+  assert.equal(isSessionWorking({ serverWorking: false, threadRef: "web:u:B", liveThreadRef }), false);
+  assert.equal(isSessionWorking({ serverWorking: false, threadRef: "web:u:A", liveThreadRef }), true);
 });
 
-test("the mounted idle chat keeps server work visible during reload or background runs", () => {
-  assert.equal(
-    isSessionWorking({
-      serverWorking: true,
-      threadRef: "web:u:A",
-      liveThreadRef: null,
-    }),
-    true,
-  );
-});
-
-test("an unmounted chat keeps using the server working flag", () => {
-  assert.equal(
-    isSessionWorking({
-      serverWorking: true,
-      threadRef: "web:u:A",
-      liveThreadRef: null,
-    }),
-    true,
-  );
+test("server work stays visible when no chat turn is live", () => {
+  assert.equal(isSessionWorking({ serverWorking: true, threadRef: "web:u:A", liveThreadRef: null }), true);
 });

@@ -1,3 +1,4 @@
+import { storeMembers } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -55,7 +56,7 @@ test("a web turn starts new threads only under the caller's own IDs and refuses 
   await built.principalLinks.link({ principalId: "sso:b", canonicalId: "B1BOT", evidence: "x", linkedBy: "t" });
   await built.principalLinks.link({ principalId: "sso:c", canonicalId: "B2BOT", evidence: "x", linkedBy: "t" });
   await built.users.markApps(["B1BOT"]);
-  await built.directory.replace([{ principalId: "B2BOT", displayName: "Bot", type: "internal", isBot: true }]);
+  await storeMembers(built.directory, [{ principalId: "B2BOT", displayName: "Bot", type: "internal", isBot: true }]);
   const bot = (id: string) => webTurn(id, { botActor: true, actor: { externalId: id, isBot: true } });
   for (const turn of [bot("B0BOT"), bot("B1BOT"), webTurn("sso:b"), webTurn("sso:c")]) {
     const refused = await built.app.turn(turn);

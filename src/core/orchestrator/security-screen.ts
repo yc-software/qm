@@ -40,7 +40,7 @@ import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import type { Session } from "../../types.ts";
 import { SECURITY_TOOL_RESULT_QUARANTINE } from "../../audit/audit-log.ts";
 import {
-  quarantineReleaseKey,
+  screenReleaseKey,
   toolLabelOf,
   type ToolResultScreen,
   type ToolResultScreenInput,
@@ -704,15 +704,6 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
         await Promise.all(securityScreenChunks(`tool_result:${toolLabel}${sourceLabel}`, result).map(screenChunk));
       return { outcome: "allow" };
     }
-    if (authorizeCommand(quarantineReleaseKey(tool), quarantineReleaseKey(tool))) {
-      audit({
-        action: "security_posture.tool_result_released",
-        resource: input.surface ?? "unknown",
-        status: "allowed",
-        detail: JSON.stringify({ reason: "human_release", tool: toolLabel }),
-      });
-      return { outcome: "unscreened" };
-    }
     const verdict = unscreenable
       ? undefined
       : await screenChunks(securityScreenChunks(`tool_result:${toolLabel}${sourceLabel}`, result), screenChunk, {
@@ -720,7 +711,7 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
         });
     if (cleanVerdict(verdict)) return { outcome: "allow" };
     if (verdict?.decision === "strict") {
-      const releaseKey = `security-screen-release:${toolLabel}`;
+      const releaseKey = screenReleaseKey(tool);
       if (authorizeCommand(releaseKey)) {
         audit({
           action: "security_posture.tool_result_release",

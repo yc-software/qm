@@ -84,7 +84,9 @@ export function endingJson(answer: string, key: string): Record<string, unknown>
       continue;
     }
   }
-  throw new Error(`the reviewer's answer does not end with a JSON object carrying ${key}: ${answer}`);
+  throw new Error(
+    `the reviewer's answer does not end with a JSON object carrying ${key} (${answer.length} characters)`,
+  );
 }
 
 const str = (value: unknown) => (typeof value === "string" ? value : "");

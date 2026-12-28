@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, publicRoom, storeChannels } from "./support/directory-fixtures.ts";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,17 +6,14 @@ import { test, mock } from "node:test";
 import pg from "pg";
 import assert from "node:assert/strict";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
-import { createDeployService } from "../src/deploy/deploy-service.ts";
-import { createAclStore, type AclStore } from "../src/acl/acl-store.ts";
 import { type DirectoryStore } from "../src/directory/directory-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { createCanReadScope, createCanWriteAnyScope } from "../src/resolution/scope-membership.ts";
 import { scopeId } from "../src/types.ts";
-import { singleProcessDeps } from "./support/single-process.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { testDatabaseUrl, testDeployBackings, testMap } from "./support/test-database.ts";
-import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
+import { testDeployService } from "./support/deploy-service.ts";
 
 const CH = "CBUILT";
 const CH_OTHER = "CSHARED";
@@ -24,32 +22,15 @@ async function service(opts: { withResolver: boolean } = { withResolver: true })
   const deployStore = createDeployStore(
     testDeployBackings({ git: { repoRoot: mkdtempSync(join(tmpdir(), "parity-repo-")) } }),
   );
-  const acl: AclStore = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
   const directory: DirectoryStore = createPostgresDirectoryStore(testDatabaseUrl());
   const identity = createIdentityService(testMap(), { externalMembers: testMap() });
-  await directory.replaceChannels(
-    [
-      { channelId: CH, name: "built", isPrivate: true },
-      { channelId: CH_OTHER, name: "shared", isPrivate: true },
-    ],
-    [
-      { channelId: CH, principalId: "U1" },
-      { channelId: CH, principalId: "U2" },
-      { channelId: CH_OTHER, principalId: "U2" },
-      { channelId: CH_OTHER, principalId: "U3" },
-    ],
+  await storeChannels(
+    directory,
+    [privateRoom(CH, "built"), privateRoom(CH_OTHER, "shared")],
+    [channelPair(CH, "U1"), channelPair(CH, "U2"), channelPair(CH_OTHER, "U2"), channelPair(CH_OTHER, "U3")],
   );
-  const deploy = createDeployService({
-    ...singleProcessDeps(),
+  const { deploy, acl } = testDeployService({
     deployStore,
-    provider: {
-      profile: { managedScaleToZero: false },
-      apply: async () => ({ host: "127.0.0.1", port: 19996 }),
-      destroy: async () => {},
-    },
-    auditLog: { record() {}, events: async () => [], tail: async () => [] },
-    acl,
-    deployDir: mkdtempSync(join(tmpdir(), "parity-deploy-")),
     ...(opts.withResolver
       ? {
           canReadScope: createCanReadScope({ directory, identity }),
@@ -180,10 +161,7 @@ test("new channel apps grant read access only to authenticated current channel m
   assert.equal((await deploy.reachApp(d.id, "U2")).status, "ok");
   assert.equal((await deploy.reachApp(d.id, "U3")).status, "denied");
   assert.equal((await deploy.reachApp(d.id, "")).status, "denied");
-  await directory.replaceChannels(
-    [{ channelId: CH, name: "built", isPrivate: true }],
-    [{ channelId: CH, principalId: "U1" }],
-  );
+  await storeChannels(directory, [privateRoom(CH, "built")], [channelPair(CH, "U1")]);
   assert.equal((await deploy.reachApp(d.id, "U2")).status, "denied");
 });
 
@@ -242,10 +220,7 @@ test("republishing channel apps neither widens their audience nor restores revok
 
 test("public-channel defaults follow existing channel visibility without anonymous access", async () => {
   const { deploy, d, directory } = await setup();
-  await directory.replaceChannels(
-    [{ channelId: CH, name: "built", isPrivate: false }],
-    [{ channelId: CH, principalId: "U1" }],
-  );
+  await storeChannels(directory, [publicRoom(CH, "built")], [channelPair(CH, "U1")]);
   assert.equal((await deploy.reachApp(d.id, "U3")).status, "ok");
   assert.equal((await deploy.reachApp(d.id, "")).status, "denied");
   assert.notEqual((await deploy.getApp(d.id))?.public, true);

@@ -26,7 +26,11 @@ mock.module("./support/mock-agent.ts", {
           await turn.emit({ kind: "AgentMessage", text: reply });
           return { reply };
         }
-        if (!turn.input.startsWith("run fixture")) return run(turn);
+        const woken = turn.input.startsWith('<wake reason="approval"');
+        const asked = woken
+          ? (turn.history.findLast((item) => isUserItem(item) && !item.hidden)?.text ?? "")
+          : turn.input;
+        if (!asked.startsWith("run fixture")) return run(turn);
         await turn.emit({ kind: "UserMessage", text: turn.input });
         const ref: ToolContextRef = {
           current: {
@@ -46,7 +50,7 @@ mock.module("./support/mock-agent.ts", {
           screenToolResult: turn.screenToolResult,
           pendingApprovals: [],
         };
-        const sharedRead = turn.input.includes("shared");
+        const sharedRead = asked.includes("shared");
         const tool = createAgentTools(ref).find((tool) => tool.name === (sharedRead ? "files" : "execute"))!;
         const execute = tool.execute as unknown as (
           id: string,

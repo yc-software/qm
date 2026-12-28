@@ -1,3 +1,4 @@
+import { seedMembers, storeMembers } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { describe, it, before, after, afterEach } from "node:test";
@@ -178,7 +179,7 @@ describe("person primitives fold a linked sign-in to its canonical principal", (
   it("the directory bridge reaches a linked sign-in through the roster row", async () => {
     await installed();
     const dir = createPostgresDirectoryStore(testDatabaseUrl());
-    await dir.replace([{ principalId: EMAIL, displayName: "Jordan", type: "internal", slackId: SLACK }]);
+    await storeMembers(dir, [{ principalId: EMAIL, displayName: "Jordan", type: "internal", slackId: SLACK }]);
     assert.equal(await samePersonInDirectory(dir, OIDC, SLACK), true);
     assert.equal(await samePersonInDirectory(dir, OIDC, "U0CASEY"), false);
   });
@@ -299,7 +300,7 @@ describe("linked sign-ins across the HTTP surface", () => {
 
   before(async () => {
     built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "principal-links-")), signingSecret: SECRET }));
-    await built.app.upsertDirectory([
+    await seedMembers(built.app, [
       { principalId: EMAIL, displayName: "Jordan", type: "internal", slackId: SLACK },
       { principalId: "U0LISTED", displayName: "Listed bot", type: "internal", isBot: true },
     ]);
@@ -669,7 +670,7 @@ describe("directory sync and bot sign-ins", () => {
       type: "internal" as const,
       isBot,
     }));
-    await app.app.upsertDirectory(members);
+    await seedMembers(app.app, members);
     const bot = (await app.users.get("U0BOT"))!;
     assert.deepEqual([bot.kind, bot.aliases, (await app.users.get(pat))?.aliases], ["app", ["U0BOT"], [pat]]);
     assert.equal(app.identity.classify("U0BOT").id, "U0BOT", "the bot no longer counts as the person");
@@ -688,7 +689,7 @@ describe("directory sync and bot sign-ins", () => {
       await Promise.all(["U0RESET", "U0OLDAPP", "sso:stale"].map(async (id) => (await app.users.get(id))?.kind)),
       ["person", "app", "app"],
     );
-    await app.app.upsertDirectory(members);
+    await seedMembers(app.app, members);
     const reviews = await app.auditLog.tail(tenant, { limit: 5, action: "user_sign_in_review" });
     assert.deepEqual(
       reviews.map((e) => e.resource),

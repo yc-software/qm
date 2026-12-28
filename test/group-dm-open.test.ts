@@ -1,3 +1,4 @@
+import { testTenant } from "./support/test-tenant.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
@@ -5,8 +6,28 @@ import { openGroupViaSurface, resolveReachTarget, type ReachDirectory } from "..
 import { createDirectory } from "../src/slack/directory.ts";
 import { createSurfaceContextFulfiller } from "../src/slack/surface-context.ts";
 import type { SurfaceContextQuery, SurfaceContextResult } from "../src/reach/reach.ts";
-import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
-import { testDatabaseUrl } from "./support/test-database.ts";
+
+function slackDirectory(
+  core: object,
+  paginate: (method: string, args: Record<string, unknown>) => AsyncGenerator<unknown>,
+  syncRetryMs?: number,
+) {
+  const client = {
+    users: { info: async () => ({ user: undefined }) },
+    bots: { info: async () => ({}) },
+    conversations: { info: async () => ({ channel: undefined }) },
+    paginate,
+  };
+  const ids = {
+    ownTeamId: "T1",
+    botUserId: "UBOT",
+    ownBotId: "BBOT",
+    botHandle: "qm",
+    ownWorkspaceUrl: "",
+    identityMode: "email" as const,
+  };
+  return { client, dir: createDirectory({ tenant: testTenant, core: core as never, syncRetryMs, ids }) };
+}
 
 const MEMBERS = [
   { principalId: "alice@acme.dev", displayName: "alice", type: "internal" as const },
@@ -242,6 +263,7 @@ describe("the Slack surface opening a group DM", () => {
       core: core as never,
       directory: directory as never,
       serializer: {} as never,
+      readHistory: async () => ({ raw: [], hasMore: false }),
       externalParticipantsEnabled: async () => true,
       botToken: "xoxb-test",
       clientOptions: {},
@@ -300,33 +322,17 @@ describe("pushing the group roster when Slack won't list group DMs", () => {
       holdDirectorySync: (_team: string, fn: (lost: Promise<void>) => Promise<unknown>) =>
         fn(new Promise<void>(() => {})),
     };
-    const client = {
-      users: { info: async () => ({ user: undefined }) },
-      bots: { info: async () => ({}) },
-      conversations: { info: async () => ({ channel: undefined }) },
-      async *paginate(method: string, args: Record<string, unknown>) {
-        if (method === "users.list") {
-          yield { members: [{ id: "U1", team_id: "T1", name: "alice", profile: { email: "alice@x.com" } }] };
-          return;
-        }
-        if (method === "conversations.list") {
-          if (args.types === "mpim") throw new Error("ratelimited");
-          yield { channels: [{ id: "C1", name: "eng", is_member: true }] };
-          return;
-        }
-        yield { members: [] };
-      },
-    };
-    const dir = createDirectory({
-      core: core as never,
-      ids: {
-        ownTeamId: "T1",
-        botUserId: "UBOT",
-        ownBotId: "BBOT",
-        botHandle: "qm",
-        ownWorkspaceUrl: "",
-        identityMode: "email",
-      },
+    const { client, dir } = slackDirectory(core, async function* (method, args) {
+      if (method === "users.list") {
+        yield { members: [{ id: "U1", team_id: "T1", name: "alice", profile: { email: "alice@x.com" } }] };
+        return;
+      }
+      if (method === "conversations.list") {
+        if (args.types === "mpim") throw new Error("ratelimited");
+        yield { channels: [{ id: "C1", name: "eng", is_member: true }] };
+        return;
+      }
+      yield { members: [] };
     });
 
     await dir.getUserSnapshot(client);
@@ -349,28 +355,13 @@ describe("the directory crawl when another instance holds the sync lease", () =>
       },
       holdDirectorySync: async () => null,
     };
-    const client = {
-      users: { info: async () => ({ user: undefined }) },
-      bots: { info: async () => ({}) },
-      async *paginate(method: string) {
-        listedMethods.push(method);
-        if (method === "users.list") {
-          yield { members: [{ id: "U1", team_id: "T1", name: "alice", profile: { email: "alice@x.com" } }] };
-          return;
-        }
-        yield { channels: [{ id: "C1", name: "eng", is_member: true }] };
-      },
-    };
-    const dir = createDirectory({
-      core: core as never,
-      ids: {
-        ownTeamId: "T1",
-        botUserId: "UBOT",
-        ownBotId: "BBOT",
-        botHandle: "qm",
-        ownWorkspaceUrl: "",
-        identityMode: "email",
-      },
+    const { client, dir } = slackDirectory(core, async function* (method) {
+      listedMethods.push(method);
+      if (method === "users.list") {
+        yield { members: [{ id: "U1", team_id: "T1", name: "alice", profile: { email: "alice@x.com" } }] };
+        return;
+      }
+      yield { channels: [{ id: "C1", name: "eng", is_member: true }] };
     });
 
     const snap = await dir.getUserSnapshot(client);
@@ -392,10 +383,9 @@ describe("the directory crawl when another instance holds the sync lease", () =>
       holdDirectorySync: async (_team: string, fn: (lost: Promise<void>) => Promise<unknown>) =>
         locked ? null : fn(new Promise<void>(() => {})),
     };
-    const client = {
-      users: { info: async () => ({ user: undefined }) },
-      bots: { info: async () => ({}) },
-      async *paginate(method: string) {
+    const { client, dir } = slackDirectory(
+      core,
+      async function* (method) {
         if (method === "users.list") {
           yield {
             members: [
@@ -411,19 +401,8 @@ describe("the directory crawl when another instance holds the sync lease", () =>
         }
         yield { members: ["U1"] };
       },
-    };
-    const dir = createDirectory({
-      core: core as never,
-      syncRetryMs: 5,
-      ids: {
-        ownTeamId: "T1",
-        botUserId: "UBOT",
-        ownBotId: "BBOT",
-        botHandle: "qm",
-        ownWorkspaceUrl: "",
-        identityMode: "email",
-      },
-    });
+      5,
+    );
 
     await dir.forceDirectorySync(client, "C1", "kai@x.com");
     await new Promise((r) => setTimeout(r, 30));
@@ -448,10 +427,9 @@ describe("the directory crawl when another instance holds the sync lease", () =>
       holdDirectorySync: async (_team: string, fn: (lost: Promise<void>) => Promise<unknown>) =>
         fn(new Promise<void>(() => {})),
     };
-    const client = {
-      users: { info: async () => ({ user: undefined }) },
-      bots: { info: async () => ({}) },
-      async *paginate(method: string) {
+    const { client, dir } = slackDirectory(
+      core,
+      async function* (method) {
         if (method === "users.list") {
           yield {
             members: [
@@ -467,19 +445,8 @@ describe("the directory crawl when another instance holds the sync lease", () =>
         }
         yield { members: ["U1"] };
       },
-    };
-    const dir = createDirectory({
-      core: core as never,
-      syncRetryMs: 5,
-      ids: {
-        ownTeamId: "T1",
-        botUserId: "UBOT",
-        ownBotId: "BBOT",
-        botHandle: "qm",
-        ownWorkspaceUrl: "",
-        identityMode: "email",
-      },
-    });
+      5,
+    );
 
     await dir.forceDirectorySync(client, "C1", "kai@x.com");
     const deadline = Date.now() + 2000;
@@ -499,31 +466,16 @@ describe("the directory crawl when another instance holds the sync lease", () =>
       },
       holdDirectorySync: async (_team: string, fn: (lost: Promise<void>) => Promise<unknown>) => fn(Promise.resolve()),
     };
-    const client = {
-      users: { info: async () => ({ user: undefined }) },
-      bots: { info: async () => ({}) },
-      async *paginate(method: string) {
-        if (method === "users.list") {
-          yield { members: [{ id: "U1", team_id: "T1", name: "alice", profile: { email: "alice@x.com" } }] };
-          return;
-        }
-        if (method === "conversations.list") {
-          yield { channels: [{ id: "C1", name: "eng", is_member: true }] };
-          return;
-        }
-        yield { members: ["U1"] };
-      },
-    };
-    const dir = createDirectory({
-      core: core as never,
-      ids: {
-        ownTeamId: "T1",
-        botUserId: "UBOT",
-        ownBotId: "BBOT",
-        botHandle: "qm",
-        ownWorkspaceUrl: "",
-        identityMode: "email",
-      },
+    const { client, dir } = slackDirectory(core, async function* (method) {
+      if (method === "users.list") {
+        yield { members: [{ id: "U1", team_id: "T1", name: "alice", profile: { email: "alice@x.com" } }] };
+        return;
+      }
+      if (method === "conversations.list") {
+        yield { channels: [{ id: "C1", name: "eng", is_member: true }] };
+        return;
+      }
+      yield { members: ["U1"] };
     });
 
     const snap = await dir.getUserSnapshot(client);
@@ -531,39 +483,5 @@ describe("the directory crawl when another instance holds the sync lease", () =>
 
     assert.ok(snap?.byId.has("U1"));
     assert.equal(pushes.length, 0, "a crawl finished after losing the lease never reaches the store");
-  });
-});
-
-describe("directory resolution by Slack id", () => {
-  it("resolves a teammate the agent named by their Slack member id", async () => {
-    const store = createPostgresDirectoryStore(testDatabaseUrl());
-    await store.replace([
-      { principalId: "kai@acme.dev", displayName: "kai", type: "internal", slackId: "U09LKC3KATS" },
-      { principalId: "alice@acme.dev", displayName: "alice", type: "internal", slackId: "U07QR5C33S7" },
-    ]);
-    assert.deepEqual(await store.resolve("U09LKC3KATS"), {
-      kind: "one",
-      member: {
-        principalId: "kai@acme.dev",
-        displayName: "kai",
-        type: "internal",
-        slackId: "U09LKC3KATS",
-      },
-    });
-    assert.equal((await store.resolve("kai")).kind, "one");
-    assert.equal((await store.resolve("U-nobody")).kind, "none");
-  });
-});
-
-describe("directory group upsert", () => {
-  it("makes a just-opened group resolvable and its members visible at once", async () => {
-    const store = createPostgresDirectoryStore(testDatabaseUrl());
-    await store.replaceGroups([]);
-    assert.equal((await store.resolveGroupByParticipants(["a", "b"], "slack")).kind, "none");
-
-    await store.upsertGroup("C-new", ["a", "b"], "slack");
-    assert.deepEqual(await store.resolveGroupByParticipants(["b", "a"], "slack"), { kind: "one", groupId: "C-new" });
-    assert.equal(await store.groupMember("C-new", "a"), true);
-    assert.equal(await store.groupMember("C-new", "c"), false);
   });
 });

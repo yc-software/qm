@@ -16,7 +16,7 @@ export type {
 } from "./config.ts";
 export type { SandboxValidation } from "./sandbox-layer.ts";
 export type {
-  ApprovalDecision,
+  ToolApprovalDecision,
   ToolApproval,
   ToolAuthDescriptor,
   ToolCredentialPath,

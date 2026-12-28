@@ -1,38 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { createApp } from "../src/api/app.ts";
 import { createInsecureTestServer } from "../src/api/server.ts";
-import { createDeployStore } from "../src/deploy/deploy-store.ts";
-import { createDeployService } from "../src/deploy/deploy-service.ts";
-import { createAclStore } from "../src/acl/acl-store.ts";
 import { scopeId } from "../src/types.ts";
 import { mintSignedPayload } from "../src/auth/signed-token.ts";
-import { singleProcessDeps } from "./support/single-process.ts";
-import { testDeployBackings, testDatabaseUrl } from "./support/test-database.ts";
-import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { testCore } from "./support/build-app.ts";
-
-function svc() {
-  const deployStore = createDeployStore(testDeployBackings());
-  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
-  const deploy = createDeployService({
-    ...singleProcessDeps(),
-    deployStore,
-    provider: {
-      profile: { managedScaleToZero: false },
-      apply: async () => ({ host: "127.0.0.1", port: 20000 }),
-      destroy: async () => {},
-    },
-    auditLog: { record() {}, events: async () => [], tail: async () => [] },
-    acl,
-    deployDir: mkdtempSync(join(tmpdir(), "rn-")),
-  });
-  return { deploy, deployStore, acl };
-}
+import { testDeployService as svc } from "./support/deploy-service.ts";
 
 const make = (deploy: ReturnType<typeof svc>["deploy"], name: string) =>
   deploy.deploy({ ownerScopeId: scopeId("personal", "U1"), createdBy: "U1", entrypoint: "x", files: [], name });

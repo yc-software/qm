@@ -1,3 +1,4 @@
+import type { ModelAccount } from "../resolution/config-store.ts";
 import { isSystemActor, personaSlackAccount } from "../types.ts";
 import { AUTOMATION_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 import { surfaceClient } from "../../plugins/chassis/src/client-surface.ts";
@@ -53,9 +54,9 @@ import { turnModelOptions } from "../agent/runtime-choice.ts";
 import { canonicalPerson, personIds, samePerson } from "../directory/person.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
 import { APPROVAL_DECISION_SIGNAL_TEXT, executesOnApprove } from "../core/orchestrator/approvals.ts";
-import { visibleCall } from "../core/approval-requester.ts";
+import { visibleApproval } from "../core/approval-requester.ts";
 import { sleep } from "../util/async.ts";
-import { APPROVAL_SURFACE } from "../triggers/approval-continuation.ts";
+import { APPROVAL_SURFACE } from "../surfaces/approval-cards.ts";
 
 import type { App, AppDeps } from "./app-types.ts";
 import { STALE_LEASE_GRACE_MS } from "./app-types.ts";
@@ -279,6 +280,11 @@ export function createTurnMethods(
     return deps.advisoryLock.withLock("session-tree-admission", stop);
   }
   const stopRun = (run: Run, tree: boolean, botRunsOnly = false) => stopThread(run.sessionId, run, tree, botRunsOnly);
+  async function turnAccount(principal: string, chosen: ModelAccount | undefined, person: boolean) {
+    const allowed = chosen && !(person && chosen === "company" && (await deps.config.getIndividualModelAuthDurable()));
+    return allowed ? chosen : await deps.config.getModelAccountDurable(principal);
+  }
+
   const methods: ReturnType<typeof createTurnMethods> = {
     async turn(
       req: TurnRequest,
@@ -310,7 +316,7 @@ export function createTurnMethods(
           status: "refused",
           refusalKind: "linked_bot",
           reason:
-            "I can't run this: a sign-in in this principal link is marked as a bot or app, and a bot can't act as a person. An org admin can delete the link (docs/principal-links.md).",
+            "I can't run this: a sign-in in this principal link is marked as a bot or app, and a bot can't act as a person. An org admin can delete the link.",
         };
       if (!deps.identity.isInternal(actor)) {
         return {
@@ -428,7 +434,7 @@ export function createTurnMethods(
           botActor: req.botActor,
           personaId: req.personaId,
         })
-          ? (req.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)))
+          ? await turnAccount(actor.id, req.modelAccount, origin.kind === "human")
           : "company";
       const individualAuth = origin.kind === "human" && !sessionTurn && modelAccount !== "company";
       const automated = req.origin?.kind === "automation";
@@ -436,7 +442,13 @@ export function createTurnMethods(
         { surface: req.surface, automated, infrequentCron: req.infrequentCron },
         isSubagentThreadRef(req.conversation.threadRef),
       );
-      const modelRefusal = await turnModelRefusal(deps, req, actor.id, individualAuth, runtimePurpose);
+      const modelRefusal = await turnModelRefusal(
+        deps,
+        req,
+        actor.id,
+        individualAuth ? modelAccount : undefined,
+        runtimePurpose,
+      );
       if (modelRefusal) return { status: "refused", reason: modelRefusal };
 
       const rawAudience = req.conversation.audience ?? [req.actor];
@@ -477,6 +489,7 @@ export function createTurnMethods(
         ...(req.linkedWebContinuation ? { linkedWebContinuation: req.linkedWebContinuation } : {}),
         ...(req.surfaceOrigin ? { surfaceOrigin: req.surfaceOrigin } : {}),
         ...(req.spawned && req.sessionSenderId ? { sessionSenderId: req.sessionSenderId } : {}),
+        ...(req.spawned && req.reportTo ? { reportTo: req.reportTo } : {}),
         ...(req.spawned && req.delegatingRunId ? { delegatingRunId: req.delegatingRunId } : {}),
         ...(sameApprovedMessage && approvedRequest?.sessionSenderId
           ? { sessionSenderId: approvedRequest.sessionSenderId }
@@ -817,7 +830,7 @@ export function createTurnMethods(
         ...(record.grant ? { grantCovers: record.grant.covers } : {}),
         ...(record.grant?.caution ? { grantCaution: record.grant.caution } : {}),
         ...executesOnApprove(record),
-        ...visibleCall(record),
+        ...visibleApproval(record),
       };
     },
 
@@ -1045,7 +1058,7 @@ export function createTurnMethods(
           text: signal.text ?? "",
           hasFiles: Boolean(signal.request?.attachments?.length),
           actorId: principal,
-          modelAccount: await deps.config.getModelAccountDurable(principal),
+          modelAccount: await turnAccount(principal, signal.request?.modelAccount, true),
           routed: false,
         },
         liveTurnOf(run),

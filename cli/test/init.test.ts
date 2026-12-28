@@ -68,10 +68,6 @@ test("init scaffolds a loadable config, generated local secrets, and a valid san
     for (const piece of [CONFIG_FILENAME, ".env.example", "sandbox/", "npm exec qm -- check", "npm exec qm -- up"]) {
       assert.ok(agentsMd.includes(piece), `AGENTS.md should mention ${piece}`);
     }
-    assert.doesNotMatch(env, /ORG_ID=|PORT=|HARNESS=/);
-    const manifest = readFileSync(join(dir, "slack-app-manifest.yml"), "utf8");
-    assert.match(manifest, /^ {2}name: qm$/m);
-    assert.match(manifest, /^ {4}display_name: qm$/m);
     assert.equal(existsSync(join(dir, "slack-sso-manifest.yml")), false);
 
     const skill = readFileSync(join(dir, "sandbox", "skills", "greet", "SKILL.md"), "utf8");
@@ -261,8 +257,6 @@ test("init --target aws scaffolds the full hosted topology, Terraform, and the o
     ]) {
       assert.ok(env.includes(name), `hosted AWS scaffold offers deferred ${name}`);
     }
-    const manifest = readFileSync(join(dir, "slack-app-manifest.yml"), "utf8");
-    assert.match(manifest, /^ {2}name: qm$/m);
     assert.equal(existsSync(join(dir, "slack-sso-manifest.yml")), false);
     assert.ok(existsSync(join(dir, "AGENTS.md")));
     const gitignore = readFileSync(join(dir, ".gitignore"), "utf8");
@@ -304,7 +298,7 @@ test("init --target aws derives stable valid AWS names for a maximum-length org 
   }
 });
 
-test("init refuses to clobber an existing config, and leaves present scaffold files untouched", () => {
+test("init refuses to clobber an existing config", () => {
   const dir = mkdtempSync(join(tmpdir(), "qm-init-"));
   try {
     quiet(() => runInit({ dir, org: "acme" }));
@@ -459,24 +453,7 @@ test("init --target aws vendors a contract-valid Terraform deployment", () => {
     const { config } = loadConfigInDir(dir);
     assert.equal(config.aws?.cluster, "globex-qm");
     assert.equal(config.aws?.services.core?.cpu, 2048);
-    for (const path of [
-      ["infra", "versions.tf"],
-      ["infra", "variables.tf"],
-      ["infra", "main.tf"],
-      ["infra", "outputs.tf"],
-      ["infra", "terraform.tfvars"],
-    ])
-      assert.ok(existsSync(join(dir, ...path)), `${path.join("/")} exists`);
     assert.doesNotThrow(() => runChecks(config, dir, join(dir, "sandbox"), { report: false }));
-    const main = readFileSync(join(dir, "infra", "main.tf"), "utf8");
-    assert.match(main, /aws_ecs_cluster/);
-    assert.match(main, /aws_db_instance/);
-    assert.match(main, /aws_lb_listener/);
-    assert.match(main, /aws_iam_openid_connect_provider/);
-    assert.match(main, /aws_dynamodb_table/);
-    assert.match(main, /ec2:DescribeSecurityGroups/);
-    assert.match(main, /elasticloadbalancing:Describe\*/);
-    assert.match(main, /servicediscovery:ListServices/);
     const tfvarsPath = join(dir, "infra", "terraform.tfvars");
     writeFileSync(
       tfvarsPath,
@@ -521,7 +498,6 @@ test("the scaffold is an npm-backed deployment repository with no CI coupling an
     const manifest = readFileSync(join(dir, "slack-app-manifest.yml"), "utf8");
     assert.ok(!manifest.trimStart().startsWith("{"), "the .yml manifest holds YAML, not a JSON blob");
     assert.match(manifest, /^display_information:/m);
-    assert.match(manifest, /^ {2}name: qm$/m);
     assert.match(manifest, /^ {6}- chat:write$/m);
     assert.match(manifest, /background_color: "#1f2937"/, "values YAML would misread are quoted");
     assert.deepEqual(

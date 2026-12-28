@@ -34,6 +34,17 @@ test("malformed request bodies are 400", async () => {
     assert.equal((await post(s.base, "/v1/turns", "{not json")).status, 400);
     assert.equal((await post(s.base, "/v1/apps", JSON.stringify({ entrypoint: "x" }))).status, 400);
     assert.equal((await post(s.base, "/v1/crons", JSON.stringify({ action: "x" }))).status, 400);
+    const watch = {
+      owner: "U1",
+      ownerScopeId: "personal:U1",
+      createdBy: "U1",
+      sessionRef: "chat",
+      watchKey: "github.com/example/app#42",
+      watchSubmitSha: "a".repeat(40),
+      schedule: { firstFireAt: Date.now() + 60_000 },
+      action: "check status",
+    };
+    assert.equal((await post(s.base, "/v1/crons", JSON.stringify(watch))).status, 400);
   } finally {
     await s.close();
   }

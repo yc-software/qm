@@ -1,7 +1,8 @@
 import type { ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { escapeHtml, json } from "../../chassis/src/http.ts";
+import { json } from "../../chassis/src/http.ts";
+import { escapeHtml } from "../../chassis/src/html-escape.ts";
 import { errMessage } from "../../chassis/src/errors.ts";
 import { HARBOUR_SCENE_PATH, HARBOUR_STYLE, harbourScene } from "../../chassis/src/harbour.ts";
 import { DESKTOP_LAUNCH_SCRIPT } from "./desktop-login.ts";

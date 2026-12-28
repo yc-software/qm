@@ -1,11 +1,17 @@
 import { z } from "zod";
-import { validIcon } from "../../plugins/chassis/src/suggested-activities.ts";
+import { validActivityIcon } from "../../plugins/chassis/src/suggested-activities.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { CronStore } from "../cron/cron-store.ts";
 import type { Scheduler } from "../cron/scheduler.ts";
-import { claimManagedCron, nightlyAt, personalManagedProfile, type ManagedCronClaim } from "../cron/managed.ts";
-import { isAgentReply } from "../sessions/items.ts";
+import {
+  claimManagedCron,
+  latestManagedResult,
+  nightlyAt,
+  ownedPersonalCron as owned,
+  personalManagedProfile,
+  type ManagedCronClaim,
+} from "../cron/managed.ts";
 import { errMessage } from "../util/errors.ts";
 import { scopeId } from "../types.ts";
 import type { Cron } from "../triggers/types.ts";
@@ -57,7 +63,7 @@ const todoList = z
       id: z.string().min(1),
       title: z.string().trim().min(1),
       prompt: z.string().trim().min(1),
-      icon: z.string().refine(validIcon),
+      icon: z.string().refine(validActivityIcon),
       source: z.string().trim().min(1),
     }),
   )
@@ -82,9 +88,6 @@ export function createTodoService(deps: {
   now?: () => number;
 }) {
   const now = deps.now ?? Date.now;
-  const owned = (cron: Cron | null, principalId: string): cron is Cron =>
-    !!cron && cron.owner === principalId && cron.ownerScopeId === scopeId("personal", principalId);
-
   const actionFor = (closed: ClosedTodo[] = []) =>
     closed.length
       ? `${TODOS_TASK}\n\nThe owner already closed these. Do not list them again:\n${JSON.stringify(closed.slice(-CLOSED_IN_TASK).map(({ title, status }) => ({ title, status })))}`
@@ -97,21 +100,7 @@ export function createTodoService(deps: {
     await deps.store.merge(cron.owner, { managedAction: action });
   };
 
-  const latest = async (cron: Cron, principalId: string) => {
-    const { runs } = await deps.crons.listFires(cron.id, { limit: 10 });
-    for (const run of runs.toReversed()) {
-      if (run.status !== "ok" || !run.sessionId) continue;
-      const session = await deps.sessions.get(run.sessionId);
-      if (!session || session.scopeId !== scopeId("personal", principalId) || session.threadRef !== run.threadRef)
-        continue;
-      const seq = await deps.sessions.latestItemSeq(session.id);
-      const items = await deps.sessions.getItems(session.id, { sinceSeq: Math.max(0, seq - 20), limit: 20 });
-      const text = items.findLast(isAgentReply)?.text;
-      const result = typeof text === "string" ? parseTodos(text, session.id) : undefined;
-      if (result) return { runs, result, firedAt: run.firedAt };
-    }
-    return { runs, result: undefined, firedAt: 0 };
-  };
+  const latest = (cron: Cron, principalId: string) => latestManagedResult(deps, cron, principalId, parseTodos);
 
   const open = (todos: Todo[], profile: TodoProfile) => {
     const closed = new Set(profile.closed?.map((entry) => entry.id));

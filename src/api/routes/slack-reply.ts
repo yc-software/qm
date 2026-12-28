@@ -1,3 +1,4 @@
+import { BLOB_ID } from "../../auth/capability-token.ts";
 import { nativeSlackConfigured, nativeSlackConnection } from "./slack-native.ts";
 import { composioSlackConnection, hasSlackAccount } from "./slack-composio.ts";
 import { parseSlackThreadRef } from "../../slack/message-gating.ts";
@@ -10,7 +11,6 @@ import { activePrincipal } from "./shared.ts";
 import type { ApiCtx } from "./route.ts";
 
 const MAX_SLACK_FILES = 10;
-const BLOB_ID = /^[0-9a-f]{32}$/;
 
 function slackFiles(raw: unknown): { name: string; blobId: string }[] | null {
   if (raw === undefined) return [];
@@ -146,7 +146,11 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
           length: bytes.length,
         })) as { ok?: boolean; error?: string; upload_url?: string; file_id?: string } | undefined;
         if (slot?.error === "missing_scope")
-          return sendJson(ctx.res, 409, { error: "slack_files_scope", message: "Reconnect Slack to attach files." });
+          return sendJson(ctx.res, 409, {
+            error: "slack_files_scope",
+            message: "Reconnect Slack to attach files.",
+            reconnect: true,
+          });
         if (!slot?.ok || !slot.upload_url || !slot.file_id) throw new Error(slot?.error ?? "Slack upload slot failed");
         const put = await fetch(slot.upload_url, { method: "POST", body: bytes });
         if (!put.ok) throw new Error(`Slack upload failed: HTTP ${put.status}`);
@@ -191,14 +195,8 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
   try {
     const native = await nativeSlackConnection(ctx);
     if (native) return await replyVia({ ...native, native: true });
-    const hasComposioLink = await hasSlackAccount(ctx);
-    if (!hasComposioLink && (await nativeSlackConfigured(ctx)))
-      return sendJson(ctx.res, send ? 409 : 200, {
-        connected: false,
-        error: "slack_link_required",
-        message: "Link your personal Slack account to reply.",
-      });
-    const connection = await composioSlackConnection(ctx);
+    const nativeOnly = !(await hasSlackAccount(ctx)) && (await nativeSlackConfigured(ctx));
+    const connection = nativeOnly ? null : await composioSlackConnection(ctx);
     if (connection === undefined) return;
     if (connection) return await replyVia(connection);
     return sendJson(ctx.res, send ? 409 : 200, {

@@ -3,7 +3,7 @@ import { test, after, beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import { createModalSandbox, type StoredModalSandbox } from "../src/sandbox/modal-sandbox.ts";
 import { sandboxScopeName } from "../src/sandbox/exec-sandbox-base.ts";
-import { instrumentedSnapshotStore } from "./support/snapshot-stores.ts";
+import { instrumentedSnapshotStore, testSnapshotStore } from "./support/snapshot-stores.ts";
 import { supportsBlobStaging, supportsProcessSessions } from "../src/sandbox/sandbox.ts";
 import { type DurableMap } from "../src/persistence/durable-map.ts";
 import { createMemoryBlobTransferStore } from "../src/persistence/blob-transfer.ts";
@@ -14,7 +14,6 @@ import { installFakeModal, type FakeModal } from "./support/fake-modal.ts";
 import { ModalSandboxGoneError, type ModalClient, type ModalSession } from "../src/sandbox/modal-client.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
-import { createMemorySnapshotStore } from "../src/sandbox/home-snapshot.ts";
 import { testAdvisoryLock, testCountedAdvisoryLock, testMap } from "./support/test-database.ts";
 import { sleep } from "../src/util/async.ts";
 
@@ -25,7 +24,7 @@ const scopeName = (): string => sandboxScopeName("qmt", scope);
 
 function make(extra: Record<string, unknown> = {}): Sandbox {
   return createModalSandbox({
-    snapshots: createMemorySnapshotStore(),
+    snapshots: testSnapshotStore(),
     store: testMap(),
     ...singleProcessDeps(),
     client: fake.client,
@@ -198,7 +197,7 @@ test("a create race with another core instance adopts the winner instead of erro
   };
   await make().provision(scope);
   const s = createModalSandbox({
-    snapshots: createMemorySnapshotStore(),
+    snapshots: testSnapshotStore(),
     store: testMap(),
     ...singleProcessDeps(),
     client: racing,
@@ -582,9 +581,9 @@ test("rotation aborts and keeps the old box when terminating it fails", async ()
   assert.equal(await s.readFile(c, "keep.txt"), "still here\n");
 });
 
-test("portable homes larger than the file chunk size export and restore through chunked transfers", async () => {
-  const s = make({ fileChunkBytes: 8 * 1024 });
-  const big = Buffer.alloc(50 * 1024 + 7);
+test("portable homes larger than one S3 part restore byte for byte", async () => {
+  const s = make();
+  const big = Buffer.alloc(64 * 1024 ** 2 + 7);
   for (let i = 0; i < big.length; i++) big[i] = (i * 31) % 256;
   await seedPortableHome(s, { "big.bin": big });
   const b = await s.provision(scope);
@@ -920,14 +919,14 @@ test("checkpoint writers from separate cores share the durable lifecycle lock", 
   let maximum = 0;
   const snapshots = {
     ...counting.store,
-    createUpload: async (id: string) => {
+    createUpload: async (id: string, signal: AbortSignal) => {
       writers++;
       maximum = Math.max(maximum, writers);
-      const upload = await counting.store.createUpload(id);
+      const upload = await counting.store.createUpload(id, signal);
       return {
         ...upload,
-        complete: async () => {
-          await upload.complete();
+        complete: async (...args: Parameters<typeof upload.complete>) => {
+          await upload.complete(...args);
           writers--;
         },
       };
