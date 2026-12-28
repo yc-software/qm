@@ -33,6 +33,7 @@ export interface BotIdentity {
 }
 
 interface UserSnapshot {
+  syncStarted?: boolean;
   byId: Map<string, CachedUser>;
   fetchedAt: number;
 }
@@ -253,8 +254,10 @@ export function createDirectory(deps: {
   ): Promise<Map<string, { actors: ActorAssertion[]; memberIds: string[]; complete: boolean }>> {
     const rosters = new Map<string, { actors: ActorAssertion[]; memberIds: string[]; complete: boolean }>();
     const members = new Map<string, ReturnType<typeof classifyRosterMember>>();
+    let snapshot: Promise<UserSnapshot | undefined> | undefined;
     const lookup = (id: string) => {
-      const pending = members.get(id) ?? classifyRosterMember(client, id);
+      snapshot ??= getUserSnapshot(client, false);
+      const pending = members.get(id) ?? classifyRosterMember(client, id, snapshot);
       members.set(id, pending);
       return pending;
     };
@@ -533,15 +536,20 @@ export function createDirectory(deps: {
     }
   }
 
-  async function getUserSnapshot(client: any): Promise<UserSnapshot | undefined> {
+  async function syncSnapshot(client: any, snap: UserSnapshot): Promise<void> {
+    if (snap.syncStarted) return;
+    snap.syncStarted = true;
+    await pushDirectory(snap, client);
+  }
+
+  async function getUserSnapshot(client: any, syncDirectory = true): Promise<UserSnapshot | undefined> {
     if (!ids.ownTeamId) return undefined;
     const snap = userSnapshot;
     const stale = !snap || Date.now() - snap.fetchedAt >= USER_SNAPSHOT_TTL_MS;
     if (stale && !userSnapshotInFlight) {
       userSnapshotInFlight = refreshUserSnapshot(client)
-        .then(async (s) => {
+        .then((s) => {
           userSnapshot = s;
-          await pushDirectory(s, client);
           return s;
         })
         .finally(() => {
@@ -549,12 +557,16 @@ export function createDirectory(deps: {
         });
       userSnapshotInFlight.catch(swallowAs("slack: user snapshot refresh", undefined));
     }
-    if (snap) return snap;
-    try {
-      return await userSnapshotInFlight;
-    } catch {
-      return undefined;
+    if (snap && stale) {
+      if (syncDirectory)
+        void userSnapshotInFlight
+          ?.then((s) => syncSnapshot(client, s))
+          .catch(swallowAs("slack: directory snapshot sync", undefined));
+      return snap;
     }
+    const current = snap ?? (await userSnapshotInFlight?.catch(() => undefined));
+    if (current && syncDirectory) await syncSnapshot(client, current);
+    return current;
   }
 
   let directorySyncClient: any;
@@ -671,10 +683,14 @@ export function createDirectory(deps: {
     void forceDirectorySync(client).catch(swallowAs("slack: unseen group-DM directory sync", undefined));
   }
 
-  async function classifyUserCached(client: any, userId: string | undefined): Promise<CachedUser & { ok: boolean }> {
+  async function classifyUserCached(
+    client: any,
+    userId: string | undefined,
+    rosterSnapshot?: Promise<UserSnapshot | undefined>,
+  ): Promise<CachedUser & { ok: boolean }> {
     const cached = userId === undefined ? undefined : userCache.get(userId);
     if (!userSnapshot && cached) return { ...cached, ok: true };
-    const snapshot = await getUserSnapshot(client);
+    const snapshot = await (rosterSnapshot ?? getUserSnapshot(client));
     const fromSnapshot = userId === undefined ? undefined : snapshot?.byId.get(userId);
     if (fromSnapshot) return { ...fromSnapshot, ok: true };
     if (cached) return { ...cached, ok: true };
@@ -693,8 +709,8 @@ export function createDirectory(deps: {
     return (await classifyUserCached(client, userId)).actor;
   }
 
-  async function classifyRosterMember(client: any, id: string) {
-    const member = await classifyUserCached(client, id);
+  async function classifyRosterMember(client: any, id: string, rosterSnapshot?: Promise<UserSnapshot | undefined>) {
+    const member = await classifyUserCached(client, id, rosterSnapshot);
     return member.restricted ? { actor: { ...member.actor, isExternalGuest: true }, ok: member.ok } : member;
   }
 

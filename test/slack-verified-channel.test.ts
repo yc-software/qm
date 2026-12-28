@@ -16,7 +16,9 @@ import { testDatabaseUrl, testMap } from "./support/test-database.ts";
 import { settle } from "./support/settle.ts";
 import { pushIntoStore } from "./support/directory-fixtures.ts";
 
-function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite?: boolean } = {}) {
+function fixture(
+  options: { secondary?: boolean; failWrite?: boolean; throwWrite?: boolean; grantSync?: boolean } = {},
+) {
   const store = createPostgresDirectoryStore(testDatabaseUrl());
   const state = {
     memberIds: ["U_ONE"],
@@ -43,7 +45,8 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
   const directory = createDirectory({
     tenant: testTenant,
     core: {
-      holdDirectorySync: async () => null,
+      holdDirectorySync: async (_team: string, fn: (lost: Promise<void>) => Promise<boolean>) =>
+        options.grantSync ? fn(new Promise(() => {})) : null,
       pushDirectory: async (body: Parameters<SlackCoreClient["pushDirectory"]>[0], tenant: typeof testTenant) => {
         state.writes++;
         if (options.throwWrite) throw new Error("directory transport unavailable");
@@ -77,7 +80,7 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
 }
 
 test("on-demand roster refresh reads only the requested rooms and preserves other channels", async () => {
-  const { store, directory, client, state } = fixture();
+  const { store, directory, client, state } = fixture({ grantSync: true });
   await store.replaceChannels(testTenant, [{ channelId: "C_OTHER", name: "other" }], [], 1);
   const calls: string[] = [];
   const slack = {
