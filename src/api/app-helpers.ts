@@ -94,11 +94,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   const resolveReachTargetFor = (
     target: ReachTarget,
     authorityId: string,
-    openGroupFor?: Tenant,
+    tenant: Tenant,
+    mayOpenGroup = false,
   ): Promise<ReachResolution> =>
-    resolveReachTarget(reachDirectory(deps.directory, surfaceContext, openGroupFor), target, authorityId, {
-      mayOpenGroup: !!openGroupFor,
-    });
+    resolveReachTarget(reachDirectory(deps.directory, surfaceContext, tenant), target, authorityId, { mayOpenGroup });
 
   async function withAdminLink(result: TurnResult): Promise<TurnResult> {
     if (!result.sessionId) return result;

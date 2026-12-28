@@ -2,7 +2,7 @@ import type { SurfaceContextQuery, SurfaceContextResult } from "../reach/reach.t
 import type { SurfaceContextPuller } from "../core/orchestrator.ts";
 import type { TurnRequest } from "../types.ts";
 import { CONTEXT_REQUEST_EXPIRY_MS } from "./app-types.ts";
-import { boundTenant } from "../tenants/context.ts";
+import { explicitTenantId } from "../tenants/context.ts";
 import { sleep } from "../util/async.ts";
 import { errMessage, swallow } from "../util/errors.ts";
 
@@ -28,7 +28,7 @@ export async function awaitContextOutcome(
   let delay = opts.pollMs;
   try {
     while (Date.now() < deadline) {
-      await sleep(Math.min(delay, Math.max(0, deadline - Date.now())));
+      await sleep(opts.backoff ? Math.min(delay, Math.max(0, deadline - Date.now())) : delay);
       if (opts.backoff) delay *= 2;
       const row = await app.getContextRequest(requestId);
       if (!row) return { status: "timeout" };
@@ -66,9 +66,9 @@ export function createSurfaceContextPuller(
     return null;
   };
   return {
-    async pull(source, query): Promise<SurfaceContextResult | null> {
-      if (!query.syncDirectory || !query.channelId) return parkAndWait(source, query);
-      const key = JSON.stringify([boundTenant(), source, query.channelId]);
+    async pull(source, query, tenant): Promise<SurfaceContextResult | null> {
+      if (!query.syncDirectory || !query.channelId || !tenant) return parkAndWait(source, query);
+      const key = JSON.stringify([explicitTenantId(tenant), source, query.channelId]);
       const pending = refreshes.get(key);
       if (pending) return pending;
       const refresh = parkAndWait(source, query).finally(() => {

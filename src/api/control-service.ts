@@ -594,6 +594,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
             ...(hasParticipants ? { participants: req.participants } : {}),
           },
           capability.actorId,
+          tenant,
         );
         if (!r.ok) {
           return {

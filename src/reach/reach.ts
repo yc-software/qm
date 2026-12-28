@@ -78,7 +78,7 @@ export interface ReachDirectory {
 export function reachDirectory(
   directory: DirectoryStore,
   surface: SurfaceContextPuller | undefined,
-  tenant?: Tenant,
+  tenant: Tenant,
 ): ReachDirectory {
   return {
     resolveRecipient: (q) => directory.resolve(q),
@@ -89,10 +89,10 @@ export function reachDirectory(
     groupMember: (g, p) => directory.groupMember(g, p),
     directoryMember: (p) => directory.get(p),
     refreshRoster: surface
-      ? (channelId) => surface.pull(SLACK, { syncDirectory: true, channelId, count: 1 })
+      ? (channelId) => surface.pull(SLACK, { syncDirectory: true, channelId, count: 1 }, tenant)
       : undefined,
     openGroup: surface ? (parts) => openGroupViaSurface((query) => surface.pull(SLACK, query), parts) : undefined,
-    registerGroup: surface && tenant ? (g, parts) => directory.upsertGroup(tenant, g, parts, SLACK) : undefined,
+    registerGroup: surface ? (g, parts) => directory.upsertGroup(tenant, g, parts, SLACK) : undefined,
   };
 }
 

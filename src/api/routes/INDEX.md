@@ -6,6 +6,8 @@ Covers: `src/api/routes/`
 
 ## Entry points
 
+- `src/api/routes/reach.ts#openedAtSend`: the file precheck uses the request tenant for roster refreshes and defers opening a missing group DM to the send.
+
 Dispatch:
 
 - `src/api/routes/apps.ts#proxyAppSubdomain` runs first, for every request and WebSocket upgrade, after the tenant is bound and before any route (`src/api/server.ts#proxyAppSubdomain(base)`). It returns true when it answered as an app subdomain.
