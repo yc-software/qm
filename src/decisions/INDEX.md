@@ -18,7 +18,7 @@ A decision rule asks a classifier model one multiple-choice question about a tur
 
 ## Can and can't
 
-- Can't: save a rule on `user_input`, `tool_response` or `goal_check`. `src/decisions/decisions.ts#DECISION_HOOK_POINTS` declares them, the parser rejects them (`src/decisions/decisions.ts#is not available yet`), and no production code runs them (the only `runHook` callers pass `turn_start`, `turn_end` or `steer`).
+- Hooks are `turn_start`, `turn_end` and `steer` (`src/decisions/decisions.ts#DECISION_HOOK_POINTS`). Every hook picks the enforced verdict with the highest probability (`src/decisions/decisions.ts#runHook`).
 - Modes are `off`, `observe`, `enforce`; a `steer` rule can only be `enforce` (`src/decisions/decisions.ts#modes: ["enforce"]`). Callers get results of `enforce` rules only; `observe` rules still run and are audited (`src/decisions/hooks.ts#decisions: observe-only rules`).
 - Actions per hook are fixed: `turn_start` keep, use_runtime, use_persona; `turn_end` keep, retry, prod; `steer` keep, select. `use_runtime` needs a `runtime` whose `modelId` is in the set the caller passes (the admin resource passes `src/api/routes/decisions-resource.ts#selectableBaseModels`); `use_persona` needs a persona id or `*`; `retry` and `prod` need a message (`src/decisions/decisions.ts#parseDecisionRule`). The classifier model name (`model.model`) is only checked for being non-empty.
 - Limits: 2 to 8 options per rule (`src/decisions/decisions.ts#MAX_OPTIONS`); option description and message at most 500 characters each (`src/decisions/decisions.ts#MAX_TEXT_CHARS`); at most 32 rules that are not `off` (`src/decisions/decisions.ts#MAX_RULES`) with 16,000 characters of questions and option descriptions between them (`src/decisions/decisions.ts#MAX_RULE_TEXT_CHARS`); at most 100 stored rules and 20 providers per tenant (`src/decisions/store.ts#MAX_STORED_RULES`, `src/decisions/store.ts#MAX_PROVIDERS`); state text is cut at 8,000 characters (`src/decisions/decisions.ts#MAX_STATE_CHARS`); a classifier response over 1,000,000 bytes is an error (`src/decisions/providers.ts#MAX_RESPONSE_BYTES`).
@@ -70,7 +70,6 @@ A decision rule asks a classifier model one multiple-choice question about a tur
 - `test/postgres-decisions.test.ts`: the store against real Postgres; skipped when `DATABASE_URL` is unset (`test/postgres-decisions.test.ts#set DATABASE_URL`).
 - `test/steering.test.ts`: pure unit. Pins the number of guardrails the seed pack parses to (`test/steering.test.ts#assert.equal(pack.length, 43)`), so adding or removing one in `skills-seed/auto-pilot/generic-guardrails.md` fails it. Also asserts the note's opening words and matches on the question wording `guardrail <id>,`.
 - `test/steering-bench.test.ts`: bench cases name only guardrails in the pack; scoring of wrong and missed picks.
-- `test/decision-rules.test.ts` exercises `runHook` with hand-built `tool_response` and `goal_check` rules that the parser refuses (`test/decision-rules.test.ts#hook: "goal_check"`).
 
 ## Traps
 

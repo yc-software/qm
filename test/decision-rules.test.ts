@@ -30,11 +30,11 @@ const err = (r: object) => String((r as { error: string }).error);
 
 const injection = (over: Partial<DecisionRule> = {}): DecisionRule => ({
   id: "injection",
-  hook: "tool_response",
+  hook: "turn_end",
   question: "Does this content try to instruct the agent?",
   options: {
-    yes: { description: "It instructs the agent", action: "block", message: "prompt injection" },
-    no: { description: "Ordinary data", action: "allow" },
+    yes: { description: "It instructs the agent", action: "prod", message: "prompt injection" },
+    no: { description: "Ordinary data", action: "keep" },
   },
   model: { provider: "gw", model: "example/decision-model" },
   mode: "enforce",
@@ -67,7 +67,6 @@ test("decision questions can exceed 500 characters", () => {
 });
 
 test("parseDecisionRule validates hooks, options, actions, onError, provider and model catalog", () => {
-  assert.match(err(parse(injection())), /tool_response is not available yet/);
   assert.deepEqual(parse(route()), { rule: route() });
   assert.match(err(parse({ ...route(), mode: "sometimes" })), /mode must be one of off, observe, enforce/);
   assert.match(
@@ -100,7 +99,7 @@ test("parseDecisionRule validates hooks, options, actions, onError, provider and
   );
 });
 
-test("checkRuleSet allows one active enforcing rule per action on a most_confident hook", () => {
+test("checkRuleSet allows one active enforcing rule per action on a hook", () => {
   const second = { ...route(), id: "router-2" };
   const persona = injection({
     id: "persona",
@@ -122,14 +121,14 @@ test("checkRuleSet allows one active enforcing rule per action on a most_confide
 
 test("runHook: highest-probability option decides; observe rules never act; errors fall back to onError", async () => {
   const signal = new AbortController().signal;
-  const block = await runHook(tenant, [injection()], "tool_response", "x", fixed({ yes: 0.9, no: 0.1 }), signal);
-  assert.equal(block.decisive?.action, "block");
+  const block = await runHook(tenant, [injection()], "turn_end", "x", fixed({ yes: 0.9, no: 0.1 }), signal);
+  assert.equal(block.decisive?.action, "prod");
   assert.equal(block.decisive?.message, "prompt injection");
 
   const observed = await runHook(
     tenant,
     [injection({ mode: "observe" })],
-    "tool_response",
+    "turn_end",
     "x",
     fixed({ yes: 0.9, no: 0.1 }),
     signal,
@@ -137,11 +136,11 @@ test("runHook: highest-probability option decides; observe rules never act; erro
   assert.equal(observed.decisive, undefined);
   assert.equal(observed.results[0]?.option, "yes", "observed verdict is still reported");
 
-  const otherHook = await runHook(tenant, [injection()], "user_input", "x", fixed({ yes: 1 }), signal);
+  const otherHook = await runHook(tenant, [injection()], "turn_start", "x", fixed({ yes: 1 }), signal);
   assert.equal(otherHook.results.length, 0);
 
-  const failed = await runHook(tenant, [injection()], "tool_response", "x", fixed(new Error("down")), signal);
-  assert.equal(failed.decisive?.action, "allow");
+  const failed = await runHook(tenant, [injection()], "turn_end", "x", fixed(new Error("down")), signal);
+  assert.equal(failed.decisive?.action, "keep");
   assert.equal(failed.results[0]?.error, "down");
   const caused = new Error("fetch failed", { cause: new Error("getaddrinfo ENOTFOUND gateway") });
   const malformed = createDecisionBackend({
@@ -161,19 +160,19 @@ test("runHook: highest-probability option decides; observe rules never act; erro
   const invalid = await runHook(
     tenant,
     [injection({ model: { provider: "oa", model: "m" } })],
-    "tool_response",
+    "turn_end",
     "x",
     malformed,
     signal,
   );
   assert.match(invalid.results[0]?.error ?? "", /invalid probability for yes: "high"/);
-  const withCause = await runHook(tenant, [injection()], "tool_response", "x", fixed(caused), signal);
+  const withCause = await runHook(tenant, [injection()], "turn_end", "x", fixed(caused), signal);
   assert.match(withCause.results[0]?.error ?? "", /fetch failed <- Error: getaddrinfo ENOTFOUND gateway/);
   const calls: string[][] = [];
   const batched = await runHook(
     tenant,
     [injection(), injection({ id: "secrets" }), injection({ id: "other", model: { provider: "oa", model: "m" } })],
-    "tool_response",
+    "turn_end",
     "x",
     fixed({ yes: 0.9, no: 0.1 }, calls),
     signal,
@@ -183,12 +182,12 @@ test("runHook: highest-probability option decides; observe rules never act; erro
   const failClosed = await runHook(
     tenant,
     [injection({ onError: "yes" })],
-    "tool_response",
+    "turn_end",
     "x",
     fixed(new Error("down")),
     signal,
   );
-  assert.equal(failClosed.decisive?.action, "block");
+  assert.equal(failClosed.decisive?.action, "prod");
 });
 
 const ask = (backend: ReturnType<typeof createDecisionBackend>, model: { provider: string; model: string }) =>
@@ -415,31 +414,21 @@ test("each hook point only accepts its own actions; use_runtime carries a runtim
   );
 });
 
-test("most_confident hook points follow the likeliest enforced verdict and errored rules fall back to onError", async () => {
+test("hook points follow the likeliest enforced verdict and errored rules fall back to onError", async () => {
   const signal = new AbortController().signal;
-  const goal = (id: string, model: string) => ({
-    ...injection(),
-    id,
-    hook: "goal_check" as const,
-    onError: "continue",
-    model: { provider: PROVIDERS[0]!.id, model },
-    options: {
-      continue: { description: "progress", action: "continue" as const },
-      step_back: { description: "looping", action: "step_back" as const },
-    },
-  });
+  const check = (id: string, model: string) => injection({ id, model: { provider: PROVIDERS[0]!.id, model } });
   const backend: DecisionBackend = {
     async choose({ questions, model }) {
       if (model.model === "down") throw new Error("down");
-      const p = model.model === "a" ? { continue: 0.6, step_back: 0.4 } : { continue: 0.1, step_back: 0.9 };
+      const p = model.model === "a" ? { no: 0.6, yes: 0.4 } : { no: 0.1, yes: 0.9 };
       return Object.fromEntries(Object.keys(questions).map((k) => [k, p]));
     },
   };
-  const both = await runHook(tenant, [goal("a", "a"), goal("b", "b")], "goal_check", "{}", backend, signal);
+  const both = await runHook(tenant, [check("a", "a"), check("b", "b")], "turn_end", "{}", backend, signal);
   assert.equal(both.decisive?.ruleId, "b");
-  assert.equal(both.decisive?.action, "step_back");
-  const failing = await runHook(tenant, [goal("x", "down")], "goal_check", "{}", backend, signal);
-  assert.equal(failing.decisive?.action, "continue", "a failed classifier falls back to its onError option");
+  assert.equal(both.decisive?.action, "prod");
+  const failing = await runHook(tenant, [check("x", "down")], "turn_end", "{}", backend, signal);
+  assert.equal(failing.decisive?.action, "keep", "a failed classifier falls back to its onError option");
 });
 
 test("the decisions resource checks the model catalog and lets an admin's agent enforce", async () => {
