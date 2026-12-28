@@ -77,7 +77,7 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
 }
 
 test("on-demand roster refresh reads only the requested rooms and preserves other channels", async () => {
-  const { store, directory, client } = fixture();
+  const { store, directory, client, state } = fixture();
   await store.replaceChannels(testTenant, [{ channelId: "C_OTHER", name: "other" }], [], 1);
   const calls: string[] = [];
   const slack = {
@@ -96,7 +96,17 @@ test("on-demand roster refresh reads only the requested rooms and preserves othe
     await directory.refreshChannelRoster(slack, id);
     assert.equal(await store.channelMember(id, "U_ONE"), true);
   }
-  assert.deepEqual(calls, ["conversations.members:C_ONE", "users.list", "conversations.members:C_TWO"]);
+  state.memberIds = ["U_GUEST"];
+  slack.users.info = async () => ({ user: { id: "U_GUEST", team_id: "T_OTHER", is_restricted: true } });
+  await directory.refreshChannelRoster(slack, "C_GUEST");
+  await directory.refreshChannelRoster(slack, "C_GUEST");
+  assert.equal(await store.rosterCoversAudience("C_GUEST"), false);
+  assert.deepEqual(calls, [
+    "conversations.members:C_ONE",
+    "users.list",
+    "conversations.members:C_TWO",
+    "conversations.members:C_GUEST",
+  ]);
   assert.equal(await store.channelPrivacy("C_OTHER"), false);
 });
 

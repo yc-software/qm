@@ -202,7 +202,10 @@ export function createSurfaceContextFulfiller(deps: {
     try {
       const q = r.query ?? {};
       if (q.syncDirectory) {
-        if (!deps.externalAccess && q.channelId) await directory.refreshChannelRoster(client, q.channelId);
+        if (!deps.externalAccess) {
+          if (!q.channelId) return post({ error: "channel ID required for roster refresh" });
+          await directory.refreshChannelRoster(client, q.channelId);
+        }
         return await post({ messages: [] });
       }
       if (deps.externalAccess)

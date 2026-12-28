@@ -701,6 +701,9 @@ export function createDirectory(deps: {
   async function refreshChannelRoster(client: any, channel: string): Promise<void> {
     if (!CORE_SINGLETON || deps.externalAccess) return;
     const observedAt = Date.now();
+    const cached = roomGateCache.get(channel);
+    if (cached?.memberIds === null && observedAt - cached.at <= ROOM_GATE_TTL_MS) return;
+    const version = roomGateVersion;
     const info = await getChannelInfo(client, channel);
     if (!info?.name || info.is_mpim || info.is_member !== true || typeof info.is_private !== "boolean")
       throw new Error("Slack channel metadata unavailable for roster refresh");
@@ -716,6 +719,8 @@ export function createDirectory(deps: {
       rosters.get(channel),
       observedAt,
     );
+    if (!rosters.has(channel) && version === roomGateVersion)
+      roomGateCache.set(channel, { memberIds: null, at: Date.now() });
   }
 
   async function persistRoster(
