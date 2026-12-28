@@ -139,10 +139,8 @@ test("a body read avoids sandbox work and a file request materializes that skill
   unrelated.skill!.pack = { packId: "other-pack", commit: "c", upstreamName: "unrelated" };
   const visible = [resolution, unrelated];
   const handle = { id: "box", rootDir: "/workspace" };
-  let superseded = false;
   const turn = createTurnSandboxes({
     deps: {
-      supersededBuild: () => superseded,
       skills: { recordUse: async () => {} },
       sandboxResources: {
         resolve: async () => ({ id: "box", ownerScopeId: personalScope("U1") }),
@@ -186,13 +184,6 @@ test("a body read avoids sandbox work and a file request materializes that skill
     content: "BODY",
     sourceScopeId: personalScope("U1"),
   });
-  bodyOnly.skill!.createdBy = "system:skills-seed";
-  superseded = true;
-  assert.match(
-    (await turn.useSkill("body-only", "SKILL.md")).content!,
-    /^BODY\n[\s\S]*newer build[\s\S]*skills\/body-only/,
-  );
-  superseded = false;
   await assert.rejects(turn.useSkill("source-helper", "SKILL.md", ""), /non-empty/);
   await assert.rejects(turn.useSkill("source-helper", "SKILL.md", "missing"), /sandbox not found/);
   assert.equal(provisions, 0);
@@ -229,6 +220,8 @@ test("a body read avoids sandbox work and a file request materializes that skill
     [...files.keys()].some((path) => path.includes("/unrelated/")),
     false,
   );
+  resolution.skill!.signature = "new content";
+  assert.notEqual((await turn.useSkill("source-helper", "SKILL.md")).dir, loaded.dir);
 });
 
 test("pack assets run from the skills root and stay across turns", async (t) => {

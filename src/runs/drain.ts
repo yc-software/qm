@@ -11,7 +11,6 @@ export interface DrainController {
   start(services: BackgroundServices): void;
   stop(): Promise<void>;
   canClaim(): boolean;
-  superseded(): boolean;
 }
 
 const DRAIN_SWEEP_MS = 10_000;
@@ -122,6 +121,5 @@ export function createDrainController(opts: {
       await opts.registry.retire().catch(reportFailureAs("deploy-drain: retire heartbeat", undefined));
     },
     canClaim: () => !superseded && !waiting,
-    superseded: () => superseded,
   };
 }

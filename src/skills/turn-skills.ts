@@ -20,7 +20,7 @@ import type { OrchestratorDeps } from "../core/orchestrator/types.ts";
 
 export interface TurnSkillsContext {
   tenant: Tenant;
-  deps: Pick<OrchestratorDeps, "sandbox" | "skills" | "skillBundles" | "errors" | "supersededBuild">;
+  deps: Pick<OrchestratorDeps, "sandbox" | "skills" | "skillBundles" | "errors">;
   scopeId: ScopeId;
   sessionId: string;
   turnSessionKey: string;
@@ -32,10 +32,6 @@ export interface TurnSkillsContext {
 
 const treeIdentity = (skill: { id: string; version: number; signature: string }) =>
   hashId([skill.id, String(skill.version), skill.signature], 16);
-
-const BUILT_IN = new Set(["system:skills-seed", "system:plugin-skills"]);
-const staleBuildNote = (id: string) =>
-  `\n\n---\nQM deployed a newer build while this turn was running, and this turn still runs on the older one, so this built-in skill may be out of date. The live build's copy: \`curl -fsS -H "x-agent-capability: $AGENT_API_TOKEN" "$AGENT_API_URL/v1/skills/${id}"\`. Its API routes are the live build's too.`;
 
 export function createTurnSkills(ctx: TurnSkillsContext) {
   const {
@@ -96,10 +92,9 @@ export function createTurnSkills(ctx: TurnSkillsContext) {
     if (file !== "SKILL.md" && asset === undefined) return missing;
     if (deps.skills)
       void deps.skills.recordUse(resolution.skill.id).catch((e) => swallow("orchestrator: skill recordUse", e));
-    const stale = file === "SKILL.md" && BUILT_IN.has(resolution.skill.createdBy) && !!deps.supersededBuild?.();
     const render = (root?: string) =>
       file === "SKILL.md"
-        ? renderSkillBody(resolution, root) + (stale ? staleBuildNote(resolution.skill!.id) : "")
+        ? renderSkillBody(resolution, root)
         : rehomeSkillPaths(resolution, asset!, root ?? skillsRoot(resolution));
     if (!shipsFiles) return { content: render(), sourceScopeId: resolution.skill.scopeId };
     const access = sandboxId !== undefined ? await accessResource(sandboxId) : undefined;

@@ -170,7 +170,6 @@ export interface OrchestratorDeps {
   skills?: SkillStore;
   skillBundles?: SkillBundleStore;
   skillsReady: () => Promise<void>;
-  supersededBuild?: () => boolean;
   approvals: DurableMap<PendingApprovalRecord> & {
     putTurn(records: Map<string, PendingApprovalRecord>): Promise<void>;
   };

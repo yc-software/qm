@@ -291,7 +291,6 @@ async function run() {
             subtype: m.subtype,
             result: m.result ?? "",
             turns: m.num_turns,
-            costUsd: turn.costUsd,
             usage: turn,
             durationMs: m.duration_ms,
             sinceProgressMs: Date.now() - progressAt,

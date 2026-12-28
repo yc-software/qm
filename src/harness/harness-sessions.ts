@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
-import type { DurableMap } from "../persistence/durable-map.ts";
+import type { DurableMap, DurableMapSelect } from "../persistence/durable-map.ts";
 import { withEdit } from "../reach/reach.ts";
 import { runTrigger, type TriggerDeps } from "../triggers/run-trigger.ts";
 import type { TriggerBase } from "../triggers/types.ts";
@@ -99,7 +99,11 @@ const WAKE_REDRIVE_MS = 5 * 60_000;
 const BRIDGE_START_MS = 60 * 60_000;
 const PROGRESS_INPUT_CHARS = 300;
 const ENDED_RETAIN_MS = 30 * 24 * 60 * 60_000;
-const TURN_USAGE_KEPT = 200;
+export const UNENDED_HARNESS_SESSIONS: DurableMapSelect<HarnessSession, never>["where"] = {
+  field: "endedAt",
+  anyOfFold: [],
+  orAbsent: true,
+};
 
 function turnUsage(e: HarnessEvent): HarnessUsage | null {
   const raw = e.usage as Partial<Record<string, unknown>> | undefined;
@@ -119,7 +123,7 @@ function addUsage(s: HarnessSession, e: HarnessEvent): void {
   total.costUsd = Math.round(total.costUsd * 1e6) / 1e6;
   total.turns += 1;
   s.usage = total;
-  s.turnUsage = [...(s.turnUsage ?? []), { seq: e.seq, at: e.at, ...turn }].slice(-TURN_USAGE_KEPT);
+  s.turnUsage = [...(s.turnUsage ?? []), { seq: e.seq, at: e.at, ...turn }];
 }
 
 function wakeTail(events: HarnessEvent[]): HarnessEvent[] {
@@ -394,7 +398,9 @@ export function createHarnessSessions(deps: {
     },
     get: (id: string) => store.get(id),
     async list(ownerScopeId: string): Promise<HarnessSession[]> {
-      const rows = await store.select({ where: { field: "ownerScopeId", anyOfFold: [ownerScopeId] } });
+      const rows = await store.select({
+        where: { field: "ownerScopeId", anyOfFold: [ownerScopeId], and: UNENDED_HARNESS_SESSIONS },
+      });
       return rows.filter((s) => s.enabled);
     },
     bridgeSource: deps.bridgeSource,
@@ -485,11 +491,8 @@ export function createHarnessSessions(deps: {
         s.enabled && s.state === "starting" && now() - s.createdAt > BRIDGE_START_MS;
       const cold = (s: HarnessSession) =>
         !!deps.sandbox && !!deps.warmEveryMs && s.enabled && now() - (s.warmedAt ?? s.createdAt) > deps.warmEveryMs;
-      for (const [id, session] of await store.entries()) {
-        if (session.endedAt && now() - session.endedAt > ENDED_RETAIN_MS) {
-          await store.deleteIf(id, (c) => !!c.endedAt && now() - c.endedAt > ENDED_RETAIN_MS);
-          continue;
-        }
+      await store.deleteBefore("endedAt", now() - ENDED_RETAIN_MS);
+      for (const [id, session] of await store.selectEntries({ where: UNENDED_HARNESS_SESSIONS })) {
         if (neverStarted(session))
           await store.update(id, (s) =>
             neverStarted(s)
