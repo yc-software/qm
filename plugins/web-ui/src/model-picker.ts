@@ -459,8 +459,9 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
     const routedTip = routed
       ? `${rule ? `The ${rule} rule` : "The agent"} ran this ${rule ? "turn" : "request"} on ${routedName}. Your setting is ${settingLabel}.`
       : "";
-    const effortSuffix = choice ? effortText(composerState.effortLevel) : "";
-    const suffix = routed ? reason : [effortSuffix, choice?.source].filter(Boolean).join(" · ");
+    const suffix = routed
+      ? reason
+      : choice && html`${effortText(composerState.effortLevel)}${choice.source ? ` · ${choice.source}` : nothing}`;
     return html`<div
       class="menu-control loadout-control"
       data-align="left"

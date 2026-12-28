@@ -92,8 +92,8 @@ test("the personal-account picker preserves composer choices and saves context d
     scopeId: "personal:tester",
     models: ["alpha", "beta", "gamma", "delta", "epsilon"],
     modelCatalog: {
-      alpha: model("alpha", "Alpha"),
-      beta: model("beta", "Beta", "openai"),
+      alpha: { ...model("alpha", "Alpha"), source: "Shared gateway" },
+      beta: { ...model("beta", "Beta", "openai"), source: "Shared gateway" },
       gamma: model("gamma", "Gamma", "openai"),
       delta: model("delta", "Delta"),
       epsilon: model("epsilon", "Epsilon"),
@@ -292,10 +292,12 @@ test("the personal-account picker preserves composer choices and saves context d
 
     pick("Beta").click();
     assert.equal(composer!.currentModelOption()?.value, "beta");
+    assert.equal(button(".loadout-button .menu-suffix").textContent, "Extra high · Shared gateway");
     pick("Alpha").click();
     assert.equal(composer!.currentModelOption()?.value, "alpha");
     assert.equal(composer!.state.effortLevel, "high");
     assert.equal(composer!.state.fastMode, true);
+    assert.equal(button(".loadout-button .menu-suffix").textContent, "High · Shared gateway");
 
     await mount();
     assert.equal(composer!.currentModelOption()?.value, "alpha");
