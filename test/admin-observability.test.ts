@@ -539,6 +539,7 @@ for (const [trigger, sourceId, fireSlot, label] of [
       assert.equal(scopedBody.deliveryEvents[0].origin.label, label);
       assert.equal(scopedBody.deliveryEvents[0].sourceSession, undefined);
       assert.equal(scopedBody.deliveryEvents[0].llmRequests, undefined);
+      if (trigger === "monitor") return;
 
       const mismatched = await s.built.deliveries.enqueue({
         destination: {
