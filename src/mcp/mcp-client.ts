@@ -344,7 +344,9 @@ export function createMcpClient(opts: {
       opened = true;
       return await work(client, stop);
     } catch (e) {
-      if (e instanceof McpCallError) throw e;
+      if (e instanceof McpSkillLimitError || e instanceof McpCallError) throw e;
+      if (deadline && overflow.signal.reason instanceof Error)
+        throw new McpSkillLimitError(overflow.signal.reason.message, { cause: e });
       const status = httpStatus(e);
       const rpcCode = e instanceof McpError ? envelopeOf(e.data).code : undefined;
       throw new McpCallError(`mcp ${op} failed${status ? ` (HTTP ${status})` : ""}`, {

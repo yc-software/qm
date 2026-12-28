@@ -77,30 +77,35 @@ test("the MCP client lists skills and reads each SKILL.md over the skills extens
   await once(http, "listening");
   try {
     const { port } = http.address() as AddressInfo;
-    const client = createMcpClient({
-      url: `http://127.0.0.1:${port}/mcp`,
-      auth: { mode: "none" },
-      fetch: (url, init) => fetch(url, init),
-    });
+    const clientWithCap = (maxResponseBytes: number) =>
+      createMcpClient({
+        url: `http://127.0.0.1:${port}/mcp`,
+        auth: { mode: "none" },
+        maxResponseBytes,
+        fetch: (url, init) => fetch(url, init),
+      });
+    const client = clientWithCap(1 << 20);
     const limits = { maxFiles: 2, maxTotalBytes: listed[0]!.size + listed[1]!.size };
     assert.deepEqual(await client.readSkills(limits), listed);
-    await assert.rejects(client.listSkills({ maxFiles: 1, maxTotalBytes: 1 << 20 }), (e: Error) =>
-      String((e.cause as Error).message).includes("more than 1 skills"),
-    );
+    const limit = (message: string) => (e: unknown) => e instanceof McpSkillLimitError && e.message.includes(message);
+    await assert.rejects(client.listSkills({ maxFiles: 1, maxTotalBytes: 1 << 20 }), limit("more than 1 skills"));
     for (const size of [-1, 0.5]) {
       listed[1]!.size = size;
       await assert.rejects(client.readSkills(limits));
     }
     assert.equal(reads, 2);
     listed[1]!.size = 0;
-    await assert.rejects(client.readSkills({ ...limits, maxTotalBytes: limits.maxTotalBytes - 1 }), (e: Error) =>
-      String(e.cause).includes("exceeded"),
-    );
+    await assert.rejects(client.readSkills({ ...limits, maxTotalBytes: limits.maxTotalBytes - 1 }), limit("exceeded"));
     listed[1]!.size = 1 << 26;
-    const fetcher = createMcpPackFetcher({ servers: { list: async () => [server()] }, clientFor: () => client });
-    await assert.rejects(fetcher.resolveRef(pack), McpSkillLimitError);
+    const resolve = (cap: number) =>
+      createMcpPackFetcher({
+        servers: { list: async () => [server()] },
+        clientFor: () => clientWithCap(cap),
+      }).resolveRef(pack);
+    await assert.rejects(resolve(1 << 20), limit("bytes of skills"));
+    await assert.rejects(resolve(200), limit("response larger"));
     emptyPages = 6;
-    await assert.rejects(client.listSkills(limits), (e: Error) => String(e.cause).includes("too many pages"));
+    await assert.rejects(client.listSkills(limits), limit("too many pages"));
     assert.equal(emptyPages, 3);
   } finally {
     http.close();

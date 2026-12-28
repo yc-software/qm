@@ -12,8 +12,6 @@ async function withReason<T>(work: Promise<T>): Promise<T> {
     return await work;
   } catch (e) {
     if (e instanceof McpSkillLimitError) throw e;
-    if (e instanceof Error && e.cause instanceof McpSkillLimitError)
-      throw new McpSkillLimitError(errMessage(e), { cause: e });
     throw new Error(errMessage(e), { cause: e });
   }
 }
