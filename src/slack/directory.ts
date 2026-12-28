@@ -557,14 +557,14 @@ export function createDirectory(deps: {
         });
       userSnapshotInFlight.catch(swallowAs("slack: user snapshot refresh", undefined));
     }
-    if (snap && stale) {
-      if (syncDirectory)
-        void userSnapshotInFlight
-          ?.then((s) => syncSnapshot(client, s))
+    if (snap) {
+      if (syncDirectory && (stale || !snap.syncStarted))
+        void (userSnapshotInFlight ?? Promise.resolve(snap))
+          .then((s) => syncSnapshot(client, s))
           .catch(swallowAs("slack: directory snapshot sync", undefined));
       return snap;
     }
-    const current = snap ?? (await userSnapshotInFlight?.catch(() => undefined));
+    const current = await userSnapshotInFlight?.catch(() => undefined);
     if (current && syncDirectory) await syncSnapshot(client, current);
     return current;
   }
