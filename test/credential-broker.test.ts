@@ -916,6 +916,8 @@ test("an armed merge is held with GitHub's reason unless the pull request is ope
     [withFields({ statusCheckRollup: rollup(from, check()) }), /c{40}/],
     [withFields({ statusCheckRollup: null }), /unavailable/],
     [withFields({ mergeStateStatus: "BLOCKED" }), /BLOCKED/],
+    [withFields({ viewerDidAuthor: false }), /needs a person/],
+    [withFields({ viewerDidAuthor: undefined }), /needs a person/],
     [withFields({ reviewThreads: null }), /review threads/],
     [withFields({ reviewThreads: { nodes: [{ isResolved: false }], pageInfo: { hasNextPage: false } } }), /unresolved/],
     [advanced, /diverges from e{40}, but QM reviewed the diff from c{40}/, "e".repeat(40)],
@@ -999,6 +1001,7 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
   let currentHead = sha;
   let state = "OPEN";
   let isInMergeQueue = false;
+  let viewerDidAuthor = true;
   let pending = false;
   let secondPage = false;
   let queueAnswer: unknown = { data: { enqueuePullRequest: { mergeQueueEntry: { id: "entry" } } } };
@@ -1014,7 +1017,7 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
       assert.ok(sent.query.includes("isMergeQueueEnabled"));
       const response = githubPull(currentHead, from, true);
       const pr = response.data.repository.pullRequest;
-      Object.assign(pr, { state, isInMergeQueue });
+      Object.assign(pr, { state, isInMergeQueue, viewerDidAuthor });
       if (pending && gate) {
         if (checksAfter) pr.statusCheckRollup = rollup(currentHead, check("FAILURE", 2));
         else Object.assign(pr.statusCheckRollup.contexts.pageInfo, { hasNextPage: true, endCursor: "checks" });
@@ -1048,18 +1051,17 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
     assert.equal(result.mergeConsent, undefined);
   }
   assert.equal(writes.length, 0);
-  const requiresConsent = {
-    get: async (head: string) => {
-      const review = await options.reviews!.get(head);
-      return review ? { ...review, tier: undefined } : review;
-    },
-  };
-  const held = await brokerCredentialCall({ ...options, reviews: requiresConsent });
+  const review = await options.reviews!.get(sha);
+  const held = await brokerCredentialCall({
+    ...options,
+    reviews: { get: async () => (review ? { ...review, tier: undefined } : null) },
+  });
   assert.deepEqual(held.mergeConsent, { owner: "o", repo: "r", number: 7, sha, from });
+  viewerDidAuthor = false;
+  assert.deepEqual((await brokerCredentialCall(options)).mergeConsent, held.mergeConsent);
   const queue = (current = true) =>
     brokerCredentialCall({
       ...options,
-      reviews: requiresConsent,
       approvedMerge: async () =>
         current ? true : { refusal: { error: "auto_pilot_merge_held", message: "withdrawn" } },
     });
@@ -1096,6 +1098,7 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
   });
   assert.equal((await brokerCredentialCall({ ...options, reader: restricted })).status, 403);
   assert.equal((await queue(false)).status, 403);
+  viewerDidAuthor = true;
   const scheduled = async (until: number) => {
     const { store, watch } = await scheduledWatch(sha, { firstFireAt: Date.now(), everyMs: 60000, until });
     const result = await brokerCredentialCall({
@@ -1110,6 +1113,7 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
   assert.deepEqual(writes, []);
   assert.equal(((await scheduled(Date.now() + 120000)).json as { status: number }).status, 202);
   assert.deepEqual(writes.splice(0), [graphql]);
+  viewerDidAuthor = false;
   assert.deepEqual(await upstream(), { status: 202, body: { merged: false, state: "queued", entryId: "entry" } });
   const status = async () => {
     const result = await brokerCredentialCall({
