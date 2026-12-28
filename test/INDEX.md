@@ -11,6 +11,8 @@ Running tests:
 - `npm test` (`package.json#"pretest"` builds the connector SDK first) runs `scripts/run-pg-tests.mjs` over `test/*.test.ts`. One file: `node scripts/run-pg-tests.mjs test/<name>.test.ts`. Runner and Postgres needs: root `INDEX.md` (Tests) and `scripts/INDEX.md`.
 - CI: `.github/INDEX.md` (which files each job runs) and `scripts/INDEX.md` (selection and sharding).
 
+`test/personal-git-proxy.test.ts#chat consent` checks that the broker shares one judgment across a listed PR and a different proposed PR (either or both, in both orders), requires disclosure approval for the proposal alone or in a joint merge when applicable, refuses a revision limit on an independent request, and retries missing and malformed judgments, using a scripted reviewer and the Postgres question store.
+
 What test files call:
 
 - `test/support/build-app.ts#buildApp`: the usual wired core (see Lookalikes). `test/support/test-config.ts#testConfig` is its usual config; `test/support/test-server.ts#startTestServer` serves it without auth on a free port.
