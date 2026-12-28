@@ -1,9 +1,7 @@
 import { awsCoreHostnames, awsPortalAppsDomain, validAlbHostname } from "../aws-routing.ts";
-import https from "node:https";
 import { createHash } from "node:crypto";
 import { lookup, resolveCname } from "node:dns/promises";
-import { resolve } from "node:path";
-import { CliError, errMessage, header } from "../log.ts";
+import { CliError, errMessage } from "../log.ts";
 import { type AwsConfig, type QmConfig } from "../config.ts";
 import { serviceDef, isServiceName } from "../services.ts";
 import {
