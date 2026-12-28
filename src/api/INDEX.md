@@ -32,7 +32,7 @@ Example: the agent's cron tool calls `src/tools/primitives.ts#cronCreate`, which
 
 ## Can and can't
 
-- Only in-process cron and app sharing tools pass `allowGuestActions` (`src/tools/primitives.ts#allowGuestActions: true`). They verify the current run before managing the caller’s crons in this guest conversation (`src/api/cron-administration.ts#ownsGuestCron`). App sharing also requires personal ownership and creation in this chat (`src/api/control-service.ts#ownsAppInScope`). Moves remain unavailable. HTTP callers retain the existing audience checks.
+- Only in-process cron and app sharing tools pass `allowGuestActions` (`src/tools/primitives.ts#allowGuestActions: true`). They verify the current run before managing the caller’s crons in this guest conversation (`src/api/cron-administration.ts#ownsGuestCron`). App sharing also requires personal ownership and creation in this chat (`src/api/control-service.ts#ownsAppInScope`). Moves remain unavailable. A new cron stores the capability’s connector source whenever it has one (`src/api/control-service.ts#capability.connectorSource`). HTTP callers retain the existing audience checks.
 
 Server boot and request gate (`src/api/server.ts`)
 

@@ -174,7 +174,7 @@ Model, history, replies:
 - An eager `provision(true)` does not count as use; such a computer is torn down with `homeUnchanged` (`src/core/orchestrator/sandboxes.ts#scopedUsed`).
 - `src/core/orchestrator/capability-tokens.ts#mintControlPlaneTokens` writes into the caller's `connectorEnv` and adds the "Model access" block to `turnContextBlocks`. `src/core/orchestrator/sandboxes.ts#createTurnSandboxes` also writes `REVIEW_GATE_ENV` into `connectorEnv`.
 - `src/core/orchestrator/model-budget.ts#handleModelBudgetCap` returns text and also sends the admin notices. `suggest` in `src/core/orchestrator/next-prompt.ts#loadProfile` also starts a background profile rebuild.
-- A new property on the tool context reads as `undefined`, or throws when called, on external turns until it is added to `src/core/orchestrator/external-tools.ts#allowed`.
+- A new property on the tool context reads as `undefined`, or throws when called, on external turns until it is added to `src/core/orchestrator/external-tools.ts#allowed`. The names there are typed as `keyof ToolContext`, so a renamed or misspelled one fails typecheck.
 - The heading "Crons scheduled here" also lists webhooks and job watches (`src/core/orchestrator/prompt-blocks.ts#renderStandingObligations`).
 - Skill gating (`src/core/orchestrator/turn-helpers.ts#filterAvailableSkills`) is a fixed table keyed by skill name, whatever scope the skill came from: `src/core/orchestrator/turn-helpers.ts#GATED_SKILLS`.
 - `src/core/orchestrator/prompt-snapshot.ts#promptChanges` has no production caller: only `test/environment-events.test.ts` and `test/system-prompt-order.test.ts` import it.
