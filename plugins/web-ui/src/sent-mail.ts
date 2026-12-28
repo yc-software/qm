@@ -279,10 +279,10 @@ function sentMessageTpl(detail: SentDetail, message: SentEmail): TemplateResult 
         </div>
         <div class="inbox-context-text">${body || "This email has no text body."}</div>
         ${
-        detail.attachments?.length
-          ? html`<div class="inbox-sent-attachments">Attachments: ${detail.attachments.join(", ")}</div>`
-          : nothing
-      }
+          detail.attachments?.length
+            ? html`<div class="inbox-sent-attachments">Attachments: ${detail.attachments.join(", ")}</div>`
+            : nothing
+        }
       </div>
     </div>
   </div>`;
