@@ -1089,8 +1089,7 @@ test("a solicited ask in a group DM runs as the asking person via group-membersh
     assert.ok(
       edited.some(
         (e) =>
-          e.kind === "UserMessage" &&
-          e.text?.includes('from this request: "!post group solicited reply". Its work has finished'),
+          e.kind === "UserMessage" && e.text?.includes('given: "!post group solicited reply". Its work has finished'),
       ),
     );
   } finally {
