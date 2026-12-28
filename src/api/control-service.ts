@@ -656,9 +656,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         schedule: withDefaultTimezone(req.schedule, capability),
         ...(req.runtime !== undefined ? { runtime: req.runtime } : {}),
         ...(req.action !== undefined ? { action: req.action } : {}),
-        ...(capability.allowGuestActions && capability.connectorSource
-          ? { connectorSource: capability.connectorSource }
-          : {}),
+        ...(capability.connectorSource ? { connectorSource: capability.connectorSource } : {}),
         ...(req.text !== undefined ? { message: req.text } : {}),
         owner: capability.actorId,
         createdBy: capability.actorId,
