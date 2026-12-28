@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
@@ -21,6 +21,7 @@ const TYPING_HOLD_MS = 15_000;
 const SYNC_BATCH = 200;
 const RESTART_MAX_MS = 60_000;
 const CONNECT_WAIT_MS = 30_000;
+const QUESTION_WAIT_S = 7 * 24 * 60 * 60;
 
 const {
   positionals: [verb],
@@ -75,6 +76,7 @@ function init() {
     throw new Error("init needs --sync-url, --token, --model-token, --model and --small-model");
   if (!MODEL_GATEWAY_URL) throw new Error("init needs MODEL_GATEWAY_URL: Claude Code runs on the company's models");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const committer = boxGitIdentity();
   writeJson(paths.config, {
     syncUrl: flags["sync-url"],
     token: flags.token,
@@ -82,10 +84,48 @@ function init() {
     model: flags.model,
     smallModel: flags["small-model"],
     modelBaseUrl: MODEL_GATEWAY_URL,
+    ...(committer && { committer }),
   });
   writeFileSync(paths.modelToken, flags["model-token"], { mode: 0o600 });
+  console.log(
+    committer
+      ? `Claude Code's commits name ${committer.name} <${committer.email}> as committer`
+      : "no global git identity here; Claude Code's commits keep whatever committer git picks",
+  );
   if (!existsSync(paths.state)) writeJson(paths.state, { ackedSeq: 0, commandCursor: 0 });
   console.log(`initialized ${dir}`);
+}
+
+function boxGitIdentity() {
+  const read = (key) => {
+    try {
+      return execFileSync("git", ["config", "--global", "--get", key], { encoding: "utf8" }).trim();
+    } catch (error) {
+      if (error?.status !== 1) console.error(`git config --global ${key} failed: ${error?.message ?? error}`);
+      return "";
+    }
+  };
+  const name = read("user.name");
+  const email = read("user.email");
+  return name && email ? { name, email } : undefined;
+}
+
+const USAGE_FIELDS = {
+  inputTokens: "inputTokens",
+  outputTokens: "outputTokens",
+  cacheReadTokens: "cacheReadInputTokens",
+  cacheWriteTokens: "cacheCreationInputTokens",
+};
+
+function turnUsage(result, last) {
+  const totals = { costUsd: result.total_cost_usd ?? 0 };
+  for (const [key, field] of Object.entries(USAGE_FIELDS))
+    totals[key] = Object.values(result.modelUsage ?? {}).reduce((sum, m) => sum + (m?.[field] ?? 0), 0);
+  const restarted = !last || Object.keys(totals).some((k) => totals[k] < (last[k] ?? 0));
+  const turn = {};
+  for (const k of Object.keys(totals)) turn[k] = restarted ? totals[k] : totals[k] - (last[k] ?? 0);
+  turn.costUsd = Math.round(turn.costUsd * 1e6) / 1e6;
+  return { totals, turn };
 }
 
 async function run() {
@@ -136,29 +176,43 @@ async function run() {
   let announced;
   let handedOff = false;
 
-  function canUseTool(toolName, toolInput, { signal, decisionReason, title, blockedPath }) {
+  function request(toolName, toolInput, signal, extra = {}) {
     const requestId = randomUUID();
     const isQuestion = toolName === "AskUserQuestion";
     emit(isQuestion ? "question" : "permission_request", {
       requestId,
       tool: toolName,
-      ...(isQuestion
-        ? { questions: toolInput.questions }
-        : {
-            input: toolInput,
-            ...(title && { title }),
-            ...(decisionReason && { reason: decisionReason }),
-            ...(blockedPath && { blockedPath }),
-          }),
+      ...(isQuestion ? { questions: toolInput.questions } : { input: toolInput, ...extra }),
     });
     return new Promise((resolveDecision) => {
       pending.set(requestId, { toolName, toolInput, resolve: resolveDecision });
-      signal.addEventListener("abort", () => {
+      signal?.addEventListener("abort", () => {
         if (!pending.delete(requestId)) return;
         emit("request_cancelled", { requestId });
         resolveDecision({ behavior: "deny", message: "Cancelled." });
       });
     });
+  }
+
+  function canUseTool(toolName, toolInput, { signal, decisionReason, title, blockedPath }) {
+    if (toolName === "AskUserQuestion" && toolInput.answers) return { behavior: "allow", updatedInput: toolInput };
+    return request(toolName, toolInput, signal, {
+      ...(title && { title }),
+      ...(decisionReason && { reason: decisionReason }),
+      ...(blockedPath && { blockedPath }),
+    });
+  }
+
+  async function askHook(hookInput, _toolUseId, { signal }) {
+    const decision = await request("AskUserQuestion", hookInput.tool_input ?? {}, signal);
+    return {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        ...(decision.behavior === "allow"
+          ? { permissionDecision: "allow", updatedInput: decision.updatedInput }
+          : { permissionDecision: "deny", permissionDecisionReason: decision.message }),
+      },
+    };
   }
 
   function answer(cmd) {
@@ -190,6 +244,10 @@ async function run() {
       ANTHROPIC_SMALL_FAST_MODEL: config.smallModel,
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       ...(process.getuid?.() === 0 && { IS_SANDBOX: "1" }),
+      ...(config.committer && {
+        GIT_COMMITTER_NAME: config.committer.name,
+        GIT_COMMITTER_EMAIL: config.committer.email,
+      }),
     };
     q = query({
       prompt: input(),
@@ -202,6 +260,7 @@ async function run() {
         permissionMode: "bypassPermissions",
         allowDangerouslySkipPermissions: true,
         canUseTool,
+        hooks: { PreToolUse: [{ matcher: "AskUserQuestion", hooks: [askHook], timeout: QUESTION_WAIT_S }] },
         env,
         stderr: (line) => process.stderr.write(line),
       },
@@ -217,6 +276,7 @@ async function run() {
           announced = m.session_id;
           const resumed = state.nativeSessionId === m.session_id;
           state.nativeSessionId = m.session_id;
+          if (!resumed) delete state.usageTotals;
           saveState();
           emit("started", { harness: "claude-code", sessionId: m.session_id, model: m.model, cwd: m.cwd, resumed });
         } else if (m.type === "assistant") {
@@ -226,11 +286,14 @@ async function run() {
           }
           progressAt = Date.now();
         } else if (m.type === "result") {
+          const { totals, turn } = turnUsage(m, state.usageTotals);
+          state.usageTotals = totals;
+          saveState();
           emit("turn_done", {
             subtype: m.subtype,
             result: m.result ?? "",
             turns: m.num_turns,
-            costUsd: m.total_cost_usd,
+            usage: turn,
             durationMs: m.duration_ms,
             sinceProgressMs: Date.now() - progressAt,
           });

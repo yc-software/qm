@@ -16,8 +16,14 @@ export function query({ prompt, options }) {
   const run = (async function* () {
     for await (const message of prompt) {
       yield { type: "system", subtype: "init", session_id: "cc-1", model: "m", cwd: options.cwd };
-      const decision = await options.canUseTool("Bash", { command: "npm test" }, { signal: new AbortController().signal });
-      yield { type: "result", subtype: "success", result: message.message.content + ":" + decision.behavior, num_turns: 1 };
+      const signal = new AbortController().signal;
+      const [ask] = options.hooks.PreToolUse.find((m) => m.matcher === "AskUserQuestion").hooks;
+      const asked = await ask({ tool_input: { questions: [{ question: "Which?" }] } }, "t1", { signal });
+      const decision = await options.canUseTool("Bash", { command: "npm test" }, { signal });
+      const answer = asked.hookSpecificOutput.updatedInput.answers["Which?"];
+      const result = [message.message.content, answer, decision.behavior, options.env.GIT_COMMITTER_EMAIL].join(":");
+      const modelUsage = { m: { inputTokens: 7, outputTokens: 3, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } };
+      yield { type: "result", subtype: "success", result, num_turns: 1, total_cost_usd: 0.02, modelUsage };
     }
   })();
   return Object.assign(run, { close() {} });
@@ -43,11 +49,20 @@ test("the bridge restarts after a crash, replays its log after core was down and
     if (++calls <= 2) return res.writeHead(503).end("down");
     const body = JSON.parse(raw) as { events: Array<Record<string, unknown> & { seq: number }>; commandCursor: number };
     for (const e of body.events) received.set(e.seq, e);
-    const request = [...received.values()].find((e) => e.kind === "permission_request");
-    if (request && !commands.some((c) => c.type === "answer"))
-      commands.push({ seq: 2, type: "answer", requestId: request.requestId, behavior: "allow" });
-    if ([...received.values()].some((e) => e.kind === "turn_done") && commands.length === 2)
-      commands.push({ seq: 3, type: "stop" });
+    for (const e of received.values())
+      if (
+        ["question", "permission_request"].includes(e.kind as string) &&
+        !commands.some((c) => c.requestId === e.requestId)
+      )
+        commands.push({
+          seq: commands.length + 1,
+          type: "answer",
+          requestId: e.requestId,
+          behavior: "allow",
+          answers: { "Which?": "B" },
+        });
+    if ([...received.values()].some((e) => e.kind === "turn_done") && commands.length === 3)
+      commands.push({ seq: 4, type: "stop" });
     const ackedSeq = Math.max(0, ...received.keys());
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ ackedSeq, commands: commands.filter((c) => (c.seq as number) > body.commandCursor) }));
@@ -56,8 +71,11 @@ test("the bridge restarts after a crash, replays its log after core was down and
   const { port } = server.address() as { port: number };
   const dir = join(root, "state");
   const script = join(root, "bin/bridge.mjs");
+  const gitConfig = join(root, "gitconfig");
+  writeFileSync(gitConfig, "[user]\n\tname = Box\n\temail = box@example.com\n");
   const env = {
     ...process.env,
+    GIT_CONFIG_GLOBAL: gitConfig,
     NODE_USE_ENV_PROXY: "",
     MODEL_GATEWAY_URL: "http://127.0.0.1:9",
   };
@@ -99,12 +117,21 @@ test("the bridge restarts after a crash, replays its log after core was down and
     "connected",
     "input",
     "started",
+    "question",
+    "answered",
     "permission_request",
     "answered",
     "turn_done",
     "exited",
   ]);
-  assert.equal(received.get(7)!.result, "go:allow");
+  const turn = received.get(9)!;
+  assert.deepEqual(
+    [turn.result, turn.usage],
+    [
+      "go:B:allow:box@example.com",
+      { costUsd: 0.02, inputTokens: 7, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    ],
+  );
   const log = execFileSync("node", [script, "log", "--dir", dir, "--json"], { env, encoding: "utf8" });
-  assert.equal(log.trim().split("\n").length, 8);
+  assert.equal(log.trim().split("\n").length, 10);
 });
