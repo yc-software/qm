@@ -239,6 +239,7 @@ test("only the owner can approve a feed, replay is safe and pausing retains its 
     if (url.hostname !== "gmail.googleapis.com") return original(input, init);
     assert.equal(init.method, "GET");
     if (url.pathname.endsWith("profile")) return Response.json({ emailAddress: source.email, historyId });
+    if (url.pathname.endsWith("/messages")) return Response.json({ resultSizeEstimate: 0 });
     assert.equal(url.searchParams.get("startHistoryId"), "10");
     const message = { id: "m1", threadId: "t", labelIds: ["INBOX"] };
     return Response.json({
@@ -276,11 +277,14 @@ test("sync renews without skipping pages, recovers expired history and rejects a
   const managed = { ...setup, source: { ...source, topic: gmailPubSub.topic } };
   let registrations = 0,
     emailAddress = source.email,
+    readable = false,
     expired = false;
   const message = { id: "m1", threadId: "t", labelIds: ["INBOX"] };
   t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
     const url = new URL(String(input));
     if (url.pathname.endsWith("profile")) return Response.json({ emailAddress, historyId: "30" });
+    if (url.searchParams.get("fields") === "resultSizeEstimate")
+      return readable ? Response.json({ resultSizeEstimate: 1 }) : new Response(null, { status: 403 });
     if (url.pathname.endsWith("watch")) {
       assert.equal(JSON.parse(String(init.body)).topicName, gmailPubSub.topic);
       return Response.json({
@@ -313,6 +317,9 @@ test("sync renews without skipping pages, recovers expired history and rejects a
     });
   });
   const { save, list, run } = b.watchers;
+  await assert.rejects(save(testTenant, owner, managed), /Gmail messages returned 403/);
+  assert.equal(registrations, 0);
+  readable = true;
   const watch = await save(testTenant, owner, managed);
   assert.ok(watch);
   await run(null);
@@ -397,6 +404,7 @@ test("a standing grant wakes its delegate in that group only and stops on revoca
     if (url.hostname !== host) return original(input, init);
     assert.equal(new Headers(init.headers).get("authorization"), "Bearer delegated");
     if (url.pathname.endsWith("profile")) return Response.json({ emailAddress: body.source.email, historyId });
+    if (url.pathname.endsWith("/messages")) return Response.json({ resultSizeEstimate: 0 });
     return Response.json({
       historyId,
       history: [
@@ -501,6 +509,7 @@ test("a signed app delivery triggers a history batch on the approved account wit
     }
     assert.equal(request.method, "GET");
     if (request.endpoint.endsWith("/profile")) return Response.json({ status: 200, data: { historyId, emailAddress } });
+    if (request.endpoint.includes("/messages?")) return Response.json({ status: 200, data: { resultSizeEstimate: 0 } });
     assert.ok(request.endpoint.includes("/history?"));
     return Response.json({
       status: 200,

@@ -5,7 +5,7 @@ import { credentialHandle, KeychainError, standingConnectorGrant } from "../cred
 import { activePrincipal } from "../api/routes/shared.ts";
 import { appConnection, isProxyAccount } from "../api/routes/composio-proxy.ts";
 import type { ConnectionContext } from "../api/routes/composio.ts";
-import { gmailApi, gmailProfile, gmailMessage, type GmailMessage } from "./gmail-api.ts";
+import { gmailApi, gmailInboxProbe, gmailProfile, gmailMessage, type GmailMessage } from "./gmail-api.ts";
 import { gmailHistory, gmailInbox, historyCursor, registerGmailWatch } from "./gmail-push.ts";
 import type { Config } from "../config.ts";
 import { subscribeInbox } from "./app-push.ts";
@@ -99,6 +99,10 @@ export function inboxConnection(deps: ConnectionContext["deps"], config: PushCon
     const profile = await gmailProfile(request, email);
     return {
       async start(cursor) {
+        const result = await request<{ resultSizeEstimate?: number }>(gmailInboxProbe);
+        const count = result?.resultSizeEstimate;
+        if (count === undefined || !Number.isInteger(count) || count < 0)
+          throw new Error("Gmail did not confirm inbox search access.");
         const watch = topic ? await registerGmailWatch(request, topic) : undefined;
         let route;
         if (webhookAccount) {

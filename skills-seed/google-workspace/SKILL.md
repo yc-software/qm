@@ -59,6 +59,7 @@ directory reported by the skill read in place of `<skill dir>`. Keep that ID for
 preparing body files and running the helper.
 
 ```bash
+python3 "<skill dir>/scripts/gmail.py" check-read
 python3 "<skill dir>/scripts/gmail.py" search 'newer_than:7d is:unread'
 python3 "<skill dir>/scripts/gmail.py" read MESSAGE_ID [--full]
 python3 "<skill dir>/scripts/gmail.py" thread THREAD_ID [--full]

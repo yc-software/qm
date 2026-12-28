@@ -42,6 +42,8 @@ export function walkParts(part: GmailPart | undefined): GmailPart[] {
   return part ? [part, ...(part.parts ?? []).flatMap(walkParts)] : [];
 }
 
+export const gmailInboxProbe = "messages?q=in%3Ainbox&maxResults=1&fields=resultSizeEstimate";
+
 export async function gmailProfile(
   read: (path: string) => Promise<{ emailAddress?: string; historyId: string }>,
   expected?: string,

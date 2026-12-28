@@ -10,6 +10,7 @@ direct token is present. Without it, use $VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM when
 present, otherwise the user's app connection via QM's /v1/composio/proxy.
 
 Usage:
+  gmail.py check-read
   gmail.py search 'newer_than:7d is:unread' [--limit 10]
   gmail.py read MESSAGE_ID [--full]
   gmail.py thread THREAD_ID [--full]    # all messages oldest-first + lastFromMe
@@ -383,6 +384,7 @@ def main() -> None:
     p.add_argument("--account", help="app connection id (ca_...) when several Gmail connections match")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("profile")
+    sub.add_parser("check-read")
     s = sub.add_parser("search")
     s.add_argument("query")
     s.add_argument("--limit", type=lambda v: max(1, int(v)), default=10)
@@ -410,6 +412,14 @@ def main() -> None:
 
     if a.cmd == "profile":
         print(own_address())
+    elif a.cmd == "check-read":
+        result = call("GET", "messages", query={"q": "in:inbox", "maxResults": 1, "fields": "resultSizeEstimate"})
+        count = result.get("resultSizeEstimate") if isinstance(result, dict) else None
+        if type(count) is not int or count < 0:
+            sys.exit("Gmail did not confirm inbox search access")
+        if not ACCOUNT and not os.environ.get("VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM"):
+            sys.exit("The Gmail proxy did not identify the account")
+        print(json.dumps({"readable": True, **({"accountId": ACCOUNT} if ACCOUNT else {})}))
     elif a.cmd == "search":
         msgs, page = [], None
         while len(msgs) < a.limit:
