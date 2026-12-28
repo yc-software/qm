@@ -235,18 +235,12 @@ test("an undeclared ship action parks the item and is surfaced for the governor"
   assert.deepEqual(summary.ready, []);
 });
 
-test("the work stage cannot report its own outputs — only the ledger capture can", async () => {
+test("only the ledger capture reports outputs, and an item with nothing to ship skips the review dock", async () => {
   const s = stores();
   const loop = await loopIn(s);
   const summary = await runLoopFire(loop, s, effects(s, { captureOutputs: async () => [] }));
   assert.deepEqual(await s.outputs.byLoop(loop.id), []);
   assert.deepEqual(summary.ready, []);
-});
-
-test("an item that finished without producing anything to ship does not sit on the review dock", async () => {
-  const s = stores();
-  const loop = await loopIn(s);
-  const summary = await runLoopFire(loop, s, effects(s, { captureOutputs: async () => [] }));
   assert.deepEqual(summary.shipped.length, 1);
   assert.equal((await s.items.get(summary.shipped[0]!))?.status, "shipped");
   assert.deepEqual(await s.outputs.awaitingReview(loop.id), []);

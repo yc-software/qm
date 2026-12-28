@@ -626,7 +626,7 @@ pub(super) fn set_value(
         } else {
             let target = prepare_keyboard(&host, e)?;
             require_focus()?;
-            key(target, chord("return")?.0, CGEventFlags::empty(), None, 0)?;
+            key(target, chord("return")?.code, CGEventFlags::empty(), None, 0)?;
         }
     }
     Ok(())

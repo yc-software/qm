@@ -88,7 +88,7 @@ export async function delegatedAuthorization(
   const seen = new Set<string>();
   let readOnly = false;
   let current = request;
-  for (let depth = 0; depth < 32; depth++) {
+  for (;;) {
     if (
       (current.origin.kind === "automation" && !isPersonFire(current)) ||
       current.privateSessionMessage ||
@@ -983,7 +983,11 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           const deadline = Date.now() + Math.min(60_000, Math.max(0, timeoutMs));
           do {
             binding.request.cancel?.throwIfAborted();
-            const messages = await deps.mailbox.pending(binding.session.id);
+            const startedBy = binding.request.delegatingRunId;
+            const messages = (await deps.mailbox.pending(binding.session.id)).flatMap((message) => {
+              if (message.fromPerson === undefined || message.senderRunId === startedBy) return [message];
+              return message.wake ? [] : [{ ...message, fromPerson: undefined }];
+            });
             if (!messages.length && !timeoutMs) return [];
             const { request: caller, current } = await resolveCaller();
             const audience = await liveAudience();
@@ -1051,7 +1055,6 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               }
               if (!ok) continue;
               visible.push(message);
-              if (visible.length >= 4) break;
             }
             if (visible.length || Date.now() >= deadline || signal?.aborted) return visible;
             await sleep(Math.min(250, deadline - Date.now()));

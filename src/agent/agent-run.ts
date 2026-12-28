@@ -73,6 +73,7 @@ import {
 } from "./agent.ts";
 import {
   coreToolOptions,
+  type CoreToolOptions,
   createAgentTools,
   endedOnPurpose,
   pauseStampAfterToolCall,
@@ -142,19 +143,12 @@ import {
 import { createFloorCapPolicy, createGrindMeter, enforceGoal, goalFloorUnmet, type GovernorVerdict } from "./goal.ts";
 import { steeringCheckpoints } from "../decisions/steer.ts";
 
-export interface AgentOptions {
+export interface AgentOptions extends Omit<CoreToolOptions, "sessionTools" | "mcpTools" | "sandboxCapabilityTtlMs"> {
   routes?: ModelRoutes;
   titleModelId?: string;
   tempDirPrefix?: string;
   captureRequests?: boolean;
-  controlTools?: boolean;
-  memorySizedBackends?: string[];
-  sandboxImages?: string[];
   turnWallClockMs?: number;
-  execTimeoutMs?: number;
-  execTimeoutCeilingMs?: number;
-  backgroundJobTtlMs?: number;
-  backgroundJobTtlMaxMs?: number;
   signals?: RunSignalStore;
 }
 
@@ -229,7 +223,7 @@ function removeIsolatedDirs(dirs: { agentDir: string; ephemeralCwd?: string }): 
 export async function oneShot(
   prefix: string,
   model: Model<Api>,
-  keys: ProviderKeys | string,
+  keys: ProviderKeys,
   systemPrompt: string,
   prompt: string,
   opts?: {
@@ -319,8 +313,6 @@ export function createAgent(opts?: AgentOptions): Agent {
   const servable = routes.servable;
   const sessionRoute = routes.session;
   const utilityRoute = (modelId?: string) => routes.utility(modelId, currentModelRequestContext().personalKeys);
-  const builtInUtilityRoute = (modelId: string) =>
-    routes.builtInUtility(modelId, currentModelRequestContext().personalKeys);
   const fallbackRoute = routes.fallback;
   const tempDirPrefix = opts?.tempDirPrefix ?? "pi";
   const captureRequests = opts?.captureRequests ?? true;
@@ -331,22 +323,22 @@ export function createAgent(opts?: AgentOptions): Agent {
     return createAgentTools(ref, {
       sessionTools: Boolean(turn.tools.sessionSyscalls),
       delegateWork: turn.delegateWork === true,
-      ...(turn.mcpTools?.length ? { mcpTools: turn.mcpTools } : {}),
       controlTools,
-      ...(turn.surfaceTools ? { surfaceTools: true } : {}),
-      ...(turn.surfaceName ? { surfaceName: turn.surfaceName } : {}),
-      ...(turn.surfacePrompt ? { surfacePrompt: turn.surfacePrompt } : {}),
-      ...(turn.clientTools?.length ? { clientTools: turn.clientTools } : {}),
-      ...(turn.readOnly ? { readOnly: true } : {}),
-      ...(turn.ephemeral ? { ephemeral: true } : {}),
-      ...(turn.botActor ? { botActor: true } : {}),
-      ...(turn.memoryNotebookOnly ? { memoryNotebookOnly: true } : {}),
-      ...(opts?.execTimeoutMs !== undefined ? { execTimeoutMs: opts.execTimeoutMs } : {}),
-      ...(opts?.execTimeoutCeilingMs !== undefined ? { execTimeoutCeilingMs: opts.execTimeoutCeilingMs } : {}),
-      ...(opts?.backgroundJobTtlMs !== undefined ? { backgroundJobTtlMs: opts.backgroundJobTtlMs } : {}),
-      ...(opts?.backgroundJobTtlMaxMs !== undefined ? { backgroundJobTtlMaxMs: opts.backgroundJobTtlMaxMs } : {}),
-      ...(opts?.memorySizedBackends?.length ? { memorySizedBackends: opts.memorySizedBackends } : {}),
-      ...(opts?.sandboxImages?.length ? { sandboxImages: opts.sandboxImages } : {}),
+      mcpTools: turn.mcpTools,
+      surfaceTools: turn.surfaceTools,
+      surfaceName: turn.surfaceName || undefined,
+      surfacePrompt: turn.surfacePrompt,
+      clientTools: turn.clientTools,
+      readOnly: turn.readOnly,
+      ephemeral: turn.ephemeral,
+      botActor: turn.botActor,
+      memoryNotebookOnly: turn.memoryNotebookOnly,
+      execTimeoutMs: opts?.execTimeoutMs,
+      execTimeoutCeilingMs: opts?.execTimeoutCeilingMs,
+      backgroundJobTtlMs: opts?.backgroundJobTtlMs,
+      backgroundJobTtlMaxMs: opts?.backgroundJobTtlMaxMs,
+      memorySizedBackends: opts?.memorySizedBackends,
+      sandboxImages: opts?.sandboxImages,
     });
   }
   async function createTurnSession(
@@ -441,7 +433,7 @@ export function createAgent(opts?: AgentOptions): Agent {
 
   const agent: Agent = {
     async runTurn(dispatched: AgentTurnInput): Promise<AgentTurnResult> {
-      const route = await sessionRoute(dispatched);
+      const route = dispatched.modelRoute ?? (await sessionRoute(dispatched));
       const desiredModelId = route.modelId;
       const wantFast = wantsFastMode(dispatched.runtime?.fastMode, desiredModelId);
       const ref = turnToolRef(dispatched);
@@ -1205,7 +1197,7 @@ export function createAgent(opts?: AgentOptions): Agent {
       if (!text.trim() || candidates.length === 0) return undefined;
       const route = await utilityRoute();
       if (!route) return undefined;
-      const prompt = `Candidates: ${candidates.join(", ")}\n\nMessage: ${text.slice(0, 2000)}`;
+      const prompt = `Candidates: ${candidates.join(", ")}\n\nMessage: ${text}`;
       const runtime = await buildModelRuntime(route.keys, route.gateway, "ack_emoji");
       const reply = await runtime.completeSimple(
         route.model,
@@ -1221,9 +1213,7 @@ export function createAgent(opts?: AgentOptions): Agent {
 
     async generateTitle(transcript: string): Promise<string | undefined> {
       if (!transcript.trim()) return undefined;
-      const route =
-        (await (opts?.titleModelId ? utilityRoute(opts.titleModelId) : builtInUtilityRoute(TITLE_MODEL_ID))) ??
-        (await utilityRoute());
+      const route = (await utilityRoute(opts?.titleModelId ?? TITLE_MODEL_ID)) ?? (await utilityRoute());
       if (!route) return undefined;
       const out = await oneShot(
         "pi-title",
@@ -1237,7 +1227,7 @@ export function createAgent(opts?: AgentOptions): Agent {
     },
 
     async suggestNextPrompt(systemPrompt: string, input: string): Promise<string | undefined> {
-      const route = await builtInUtilityRoute(NEXT_PROMPT_MODEL_ID);
+      const route = await utilityRoute(NEXT_PROMPT_MODEL_ID);
       if (!route) return undefined;
       const runtime = await buildModelRuntime(route.keys, route.gateway, "next_prompt");
       const reply = await runtime.completeSimple(
@@ -1258,7 +1248,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         purpose ? `Agent's stated purpose: ${purpose}` : "",
         "",
         "Command:",
-        command.slice(0, 4000),
+        command,
       ].join("\n");
       const out = (
         await oneShot("pi-approval-summary", route.model, route.keys, APPROVAL_SUMMARY_PROMPT, prompt, {
@@ -1267,7 +1257,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         })
       )?.trim();
       if (!out || out === "NONE") return undefined;
-      return out.replace(/^["']|["']$/g, "").slice(0, 300);
+      return out.replace(/^["']|["']$/g, "");
     },
 
     async summarizeCronEdit(change: string, signal?: AbortSignal): Promise<string | undefined> {

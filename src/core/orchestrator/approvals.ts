@@ -19,7 +19,7 @@ import { stoppableRoot } from "../../sessions/session-syscalls.ts";
 import { principalEntitledToScope } from "../../resolution/context-filter.ts";
 import { errMessage, reportFailure, swallowAs } from "../../util/errors.ts";
 import { deleteApprovalCards } from "../../surfaces/approval-store.ts";
-import { headSlice } from "../../util/text.ts";
+import { headSlice, jsonbStringify, pgTextSafe } from "../../util/text.ts";
 import { approvalGrantId, replayableRequest } from "./turn-helpers.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import { approvalCardId, approvedCallId, isToolGrantKey } from "../approval-id.ts";
@@ -49,6 +49,10 @@ export function newApprovalRecord(
   const { grantModes, ...rest } = standing
     ? fields
     : { ...fields, grant: undefined, grantModes: { session: false, always: false } };
+  const proposal = fields.call ?? fields.strictToolGrant;
+  const changed = proposal
+    ? jsonbStringify(proposal) !== JSON.stringify(proposal)
+    : fields.completeText && pgTextSafe(fields.command) !== fields.command;
   const linkedWebContinuation =
     input.linkedWebContinuation === true && fields.kind !== "input" && input.runId
       ? { sourceRunId: input.runId }
@@ -57,6 +61,7 @@ export function newApprovalRecord(
     ...(Object.fromEntries(
       Object.entries(rest).filter(([, value]) => value !== undefined && value !== ""),
     ) as typeof rest),
+    ...(changed && !fields.incompleteInput ? { incompleteInput: "serialization" as const } : {}),
     createdAt: Date.now(),
     request: {
       ...replayableRequest(input),
@@ -74,13 +79,21 @@ export function approvalView(requestId: string, record: PendingApprovalRecord): 
   return {
     requestId,
     sessionId: record.sessionId,
+    ...(record.approvalKey ? { approvalKey: record.approvalKey } : {}),
+    ...(record.kind ? { kind: record.kind } : {}),
+    ...approvalDetails(record),
+  };
+}
+
+export function approvalDetails(record: PendingApprovalRecord) {
+  return {
+    ...(record.completeText ? { completeText: record.completeText } : {}),
+    ...(record.strictToolGrant ? { strictToolGrant: record.strictToolGrant } : {}),
     reason: record.reason ?? "requires approval",
     blocksInput: record.blocksInput !== false,
     ...(record.grantModes ? { grantModes: record.grantModes } : {}),
     ...(record.purpose ? { purpose: record.purpose } : {}),
     ...(record.summaryDetail ? { summaryDetail: record.summaryDetail } : {}),
-    ...(record.approvalKey ? { approvalKey: record.approvalKey } : {}),
-    ...(record.kind ? { kind: record.kind } : {}),
     ...(record.grant ? { grantCovers: record.grant.covers } : {}),
     ...(record.grant?.caution ? { grantCaution: record.grant.caution } : {}),
     ...executesOnApprove(record),
@@ -269,17 +282,14 @@ export async function supersedeEarlierApprovals(
   for (const [id] of earlier.toSorted((a, b) => filedUnder(a) - filedUnder(b))) await pending.take(id);
 }
 
-export const quarantinePreview = (payload: string): string => {
-  const cleaned = payload
-    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  return cleaned.length > 240 ? `${cleaned.slice(0, 240)}…` : cleaned;
+const clipped = (text: string, max: number): string => {
+  const cleaned = text.trim();
+  return cleaned.length > max ? `${cleaned.slice(0, max)}…` : cleaned;
 };
-export const quarantineFullText = (payload: string): string => {
-  const cleaned = payload.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " ").trim();
-  return cleaned.length > 16_000 ? `${cleaned.slice(0, 16_000)}…` : cleaned;
-};
+export const quarantinePreview = (payload: string): string =>
+  clipped(payload.replace(/[\s\u0000-\u001f\u007f]+/g, " "), 240);
+export const quarantineFullText = (payload: string): string =>
+  clipped(payload.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " "), 16_000);
 
 export type QuarantineReleaseApproval = {
   command: string;
@@ -462,12 +472,12 @@ export function createApprovalDecisions(turn: ApprovalDecisionTurn) {
     await mirrorRunActivity(decisionEntry);
     return true;
   };
-  const alreadyDecided = (requestId: string): TurnResult => {
+  const expiredRefusal = (requestId: string, decision = "decide", approvalOutcome = "already_decided"): TurnResult => {
     audit({
-      action: "command_approval.decide",
+      action: `command_approval.${decision}`,
       resource: requestId,
       status: "refused",
-      detail: JSON.stringify({ approvalOutcome: "already_decided" }),
+      detail: JSON.stringify({ approvalOutcome }),
     });
     return {
       status: "refused",
@@ -476,7 +486,7 @@ export function createApprovalDecisions(turn: ApprovalDecisionTurn) {
       refusalKind: "approval_expired",
     };
   };
-  return { grantOnce, recordApprovalDecision, alreadyDecided };
+  return { grantOnce, recordApprovalDecision, expiredRefusal };
 }
 
 export async function applyTurnApprovals(
@@ -547,25 +557,13 @@ async function decideApproval(
 ): Promise<TurnResult | undefined> {
   const { deps, actor, session, writer, audit, withManagedRosterVersion } = turn;
   const declined = told?.declined;
-  const { recordApprovalDecision, alreadyDecided } = decisions;
+  const { recordApprovalDecision, expiredRefusal } = decisions;
   const pending = deps.approvals;
   const p = await pending.get(approval.requestId);
   const decision = approval.approved ? "approve" : "deny";
   const refusal = approvalRefusal(p, session.id, actor.id);
-  if (!p || refusal === "expired" || refusal === "foreign_session") {
-    audit({
-      action: `command_approval.${decision}`,
-      resource: approval.requestId,
-      status: "refused",
-      detail: JSON.stringify({ approvalOutcome: refusal }),
-    });
-    return {
-      status: "refused",
-      sessionId: session.id,
-      reason: "that approval request expired — ask again if you still want it to run",
-      refusalKind: "approval_expired",
-    };
-  }
+  if (!p || refusal === "expired" || refusal === "foreign_session")
+    return expiredRefusal(approval.requestId, decision, refusal);
   const requesterId = p.request?.actor.externalId;
   if (refusal === "not_requester") {
     audit({
@@ -585,7 +583,7 @@ async function decideApproval(
     if (p.approvalKey?.startsWith(messagePrefix))
       await deps.sessionSyscalls.rejectMessage?.(session.id, p.approvalKey.slice(messagePrefix.length));
     if (!(await recordApprovalDecision(approval.requestId, p, { approved: false }, actor.id)))
-      return alreadyDecided(approval.requestId);
+      return expiredRefusal(approval.requestId);
     const wakeSays = declined && heldCallSummary(p);
     if (wakeSays) declined.push(wakeSays);
     else if (p.kind !== "input" && !p.screenedOutput)
@@ -623,7 +621,7 @@ async function approveDecision(
   const { deps, input, actor, conversation, session, scopeId, resolution, writer, audit, withManagedRosterVersion } =
     turn;
   const { commandUses, standingUnits, approvedCalls, turnEvents, setReleasedToolOutput } = turn;
-  const { recordApprovalDecision, alreadyDecided } = decisions;
+  const { recordApprovalDecision, expiredRefusal } = decisions;
   const approvalGrants = deps.approvalGrants;
   const scope = approval.scope ?? "once";
   const quarantineRelease = p.approvalKey?.startsWith(SCREEN_RELEASE_PREFIX) === true;
@@ -686,7 +684,7 @@ async function approveDecision(
   const allows = !call && !!allowed && !quarantineRelease && p.kind !== "input";
   const decided = { approved: true, scope };
   if (!(await recordApprovalDecision(approval.requestId, p, decided, actor.id, call, allows ? useKey : undefined)))
-    return alreadyDecided(approval.requestId);
+    return expiredRefusal(approval.requestId);
   if (p.screenedOutput && quarantineRelease) {
     setReleasedToolOutput(p.screenedOutput);
     audit({

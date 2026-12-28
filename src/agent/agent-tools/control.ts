@@ -81,21 +81,20 @@ export function controlPlaneTools(kit: ToolKit) {
           text(`[error] webhook ${params.action} requires \`id\`.`),
           true,
         );
-      switch (params.action) {
-        case "create": {
-          if (!params.verification || typeof params.task !== "string") {
-            return recordResult(
-              callId,
-              { tool: "webhook", error: "verification and task required" },
-              text(
-                "[error] webhook create requires `task` (what to do per event) and `verification` ({scheme, secret?}).",
-              ),
-              true,
-            );
-          }
-          let r;
-          try {
-            r = await tc.webhookCreate({
+      try {
+        switch (params.action) {
+          case "create": {
+            if (!params.verification || typeof params.task !== "string") {
+              return recordResult(
+                callId,
+                { tool: "webhook", error: "verification and task required" },
+                text(
+                  "[error] webhook create requires `task` (what to do per event) and `verification` ({scheme, secret?}).",
+                ),
+                true,
+              );
+            }
+            const r = await tc.webhookCreate({
               title: params.title,
               action: params.task,
               verification: params.verification,
@@ -103,61 +102,61 @@ export function controlPlaneTools(kit: ToolKit) {
               destinationKey: params.destinationKey,
               persona: params.persona,
             });
-          } catch (e) {
-            if (e instanceof NeedsApproval) return kit.blockOnApproval(callId, e, undefined, { tool: "webhook" });
-            throw e;
-          }
-          if (isUnavailable(r)) return unavailable(callId, "webhook");
-          if (!r.ok)
-            return recordResult(callId, { tool: "webhook", error: r.code }, text(`[error] ${r.message}`), true);
+            if (isUnavailable(r)) return unavailable(callId, "webhook");
+            if (!r.ok)
+              return recordResult(callId, { tool: "webhook", error: r.code }, text(`[error] ${r.message}`), true);
 
-          const secretLine = `\nSecret (shown once — store it): ${r.secret}`;
-          const tokenUse =
-            r.webhook.verification.scheme === "token"
-              ? "\nThe sender sends the secret as `Authorization: Bearer <secret>`, or adds `?token=<secret>` to the URL if it cannot set headers."
-              : "";
-          return recordResult(
-            callId,
-            { tool: "webhook", id: r.webhook.id, url: r.url, secretShown: !!r.secret },
-            text(
-              `Registered webhook ${r.webhook.id}.\nInbound URL (give to the sender verbatim): ${r.url}${secretLine}${tokenUse}\nIt won't fire until the sender is pointed at this URL.`,
-            ),
-          );
-        }
-        case "list": {
-          const r = await tc.webhookList();
-          if (isUnavailable(r)) return unavailable(callId, "webhook");
-          if (!r.length)
-            return recordResult(callId, { tool: "webhook", count: 0 }, text("(no webhooks registered here)"));
-          const { page, offset, note } = pageOf([...r].sort(listOrder), params);
-          const lines = page.map(
-            (w) =>
-              `- ${w.id}${w.title ? ` "${w.title}"` : ""} (${w.verification.scheme}${w.enabled ? "" : ", paused"}): ${previewText(w.action, WEBHOOK_ACTION_PREVIEW_CHARS)}`,
-          );
-          return recordResult(
-            callId,
-            { tool: "webhook", count: r.length, shown: page.length, ...(offset > 0 ? { offset } : {}) },
-            text([...lines, ...(note ? [`(${note})`] : [])].join("\n")),
-          );
-        }
-        case "disable":
-          return settled(callId, "webhook", await tc.webhookDisable(id), () =>
-            recordResult(callId, { tool: "webhook", id, enabled: false }, text(`Disabled webhook ${id}.`)),
-          );
-        case "update": {
-          const r = await tc.webhookUpdate(id, {
-            ...(params.title !== undefined ? { title: params.title } : {}),
-            ...(params.task !== undefined ? { action: params.task } : {}),
-            ...(params.filters !== undefined ? { filters: params.filters } : {}),
-          });
-          return settled(callId, "webhook", r, () =>
-            recordResult(
+            const secretLine = `\nSecret (shown once — store it): ${r.secret}`;
+            const tokenUse =
+              r.webhook.verification.scheme === "token"
+                ? "\nThe sender sends the secret as `Authorization: Bearer <secret>`, or adds `?token=<secret>` to the URL if it cannot set headers."
+                : "";
+            return recordResult(
               callId,
-              { tool: "webhook", id, updated: true },
-              text(`Updated webhook ${id}. The next delivery uses the change; URL and secret are unchanged.`),
-            ),
-          );
+              { tool: "webhook", id: r.webhook.id, url: r.url, secretShown: !!r.secret },
+              text(
+                `Registered webhook ${r.webhook.id}.\nInbound URL (give to the sender verbatim): ${r.url}${secretLine}${tokenUse}\nIt won't fire until the sender is pointed at this URL.`,
+              ),
+            );
+          }
+          case "list": {
+            const r = await tc.webhookList();
+            if (isUnavailable(r)) return unavailable(callId, "webhook");
+            if (!r.length)
+              return recordResult(callId, { tool: "webhook", count: 0 }, text("(no webhooks registered here)"));
+            const { page, offset, note } = pageOf([...r].sort(listOrder), params);
+            const lines = page.map(
+              (w) =>
+                `- ${w.id}${w.title ? ` "${w.title}"` : ""} (${w.verification.scheme}${w.enabled ? "" : ", paused"}): ${previewText(w.action, WEBHOOK_ACTION_PREVIEW_CHARS)}`,
+            );
+            return recordResult(
+              callId,
+              { tool: "webhook", count: r.length, shown: page.length, ...(offset > 0 ? { offset } : {}) },
+              text([...lines, ...(note ? [`(${note})`] : [])].join("\n")),
+            );
+          }
+          case "disable":
+            return settled(callId, "webhook", await tc.webhookDisable(id), () =>
+              recordResult(callId, { tool: "webhook", id, enabled: false }, text(`Disabled webhook ${id}.`)),
+            );
+          case "update": {
+            const r = await tc.webhookUpdate(id, {
+              ...(params.title !== undefined ? { title: params.title } : {}),
+              ...(params.task !== undefined ? { action: params.task } : {}),
+              ...(params.filters !== undefined ? { filters: params.filters } : {}),
+            });
+            return settled(callId, "webhook", r, () =>
+              recordResult(
+                callId,
+                { tool: "webhook", id, updated: true },
+                text(`Updated webhook ${id}. The next delivery uses the change; URL and secret are unchanged.`),
+              ),
+            );
+          }
         }
+      } catch (e) {
+        if (e instanceof NeedsApproval) return kit.blockOnApproval(callId, e, undefined, { tool: "webhook" });
+        throw e;
       }
     },
   });

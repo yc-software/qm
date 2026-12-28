@@ -4,6 +4,7 @@ import {
   eventSpan,
   formatter,
   HOUR_ONLY,
+  isSameDay,
   laneBars,
   LONG_DATE,
   SHORT_MONTH_YEAR,
@@ -18,7 +19,6 @@ import {
 
 const HOUR_PX = 48;
 const MORNING_HOUR = 8;
-const SHORT_MONTH = formatter({ month: "short" });
 const LONG_MONTH = formatter({ month: "long" });
 const REPLIES = [
   ["accepted", "Yes"],
@@ -101,9 +101,8 @@ async function call(path, init) {
 
 function problemOf(cause) {
   const message = cause.message || "Couldn't load your calendar.";
-  if (cause.body?.error === "not_connected") return { kind: "not_connected", message };
-  if (cause.body?.reconnect) return { kind: "reconnect", message };
-  return { kind: "error", message };
+  const kind = { not_connected: "not_connected", reconnect_required: "reconnect" }[cause.body?.error];
+  return { kind: kind ?? "error", message };
 }
 
 async function load() {
@@ -156,7 +155,8 @@ async function respond(status) {
   draw();
   try {
     const path = `api/events/${encodeURIComponent(before.calendarId)}/${encodeURIComponent(before.id)}`;
-    replaceEvent(optimistic, await call(path, { method: "PATCH", body: JSON.stringify({ responseStatus: status }) }));
+    const reply = await call(path, { method: "PATCH", body: JSON.stringify({ responseStatus: status }) });
+    replaceEvent(optimistic, { ...optimistic, ...reply });
     if (state.popover) state.popover.busy = false;
   } catch (cause) {
     replaceEvent(optimistic, before);
@@ -175,11 +175,7 @@ function titleNodes() {
   const [first, last] = [days[0], days[6]];
   if (first.getMonth() === last.getMonth() && first.getFullYear() === last.getFullYear())
     return [`${LONG_MONTH.format(first)} `, h("span", { class: "cal-year" }, String(first.getFullYear()))];
-  return [
-    first.getFullYear() === last.getFullYear()
-      ? `${SHORT_MONTH.format(first)} – ${SHORT_MONTH_YEAR.format(last)}`
-      : `${SHORT_MONTH_YEAR.format(first)} – ${SHORT_MONTH_YEAR.format(last)}`,
-  ];
+  return [SHORT_MONTH_YEAR.formatRange(first, last)];
 }
 
 function zoneLabel() {
@@ -216,7 +212,7 @@ function onEventClick(event) {
 }
 
 const embedded = window.parent !== window;
-const isToday = (day) => startOfDay(day).getTime() === startOfDay(new Date()).getTime();
+const isToday = (day) => isSameDay(day, new Date());
 const titleOf = (event) => event.title || "(No title)";
 
 function toolbar() {
@@ -290,7 +286,7 @@ function headerRow(days) {
       h(
         "div",
         {
-          class: `cal-day-head ${isToday(day) ? "is-today" : ""} ${day < startOfDay(new Date()) ? "is-past" : ""}`,
+          class: `cal-day-head ${isToday(day) ? "is-today" : ""}`,
           "aria-label": LONG_DATE.format(day),
         },
         h("span", { class: "cal-dow" }, WEEKDAY.format(day)),
@@ -416,13 +412,11 @@ function initials(name) {
 
 function guests(event) {
   if (!event.attendees.length) return null;
-  const count = (status) => event.attendees.filter((person) => person.responseStatus === status).length;
-  const summary = [
-    count("accepted") && `${count("accepted")} yes`,
-    count("declined") && `${count("declined")} no`,
-    count("tentative") && `${count("tentative")} maybe`,
-    count("needsAction") && `${count("needsAction")} awaiting`,
-  ].filter(Boolean);
+  const counts = {};
+  for (const person of event.attendees) counts[person.responseStatus] = (counts[person.responseStatus] ?? 0) + 1;
+  const summary = [...REPLIES, ["needsAction", "awaiting"]]
+    .filter(([status]) => counts[status])
+    .map(([status, label]) => `${counts[status]} ${label.toLowerCase()}`);
   return h(
     "div",
     { class: "cal-pop-row" },

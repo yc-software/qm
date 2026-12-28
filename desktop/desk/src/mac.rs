@@ -100,6 +100,7 @@ const SPARSE: &[&str] = &["AXWebArea", "AXGroup", "AXScrollArea", "AXLayoutArea"
 const TRANSIENT: &[&str] = &["AXDialog", "AXSystemDialog", "AXFloatingWindow", "AXSystemFloatingWindow"];
 const POPUPS: &[&str] = &["AXSheet", "AXPopover", "AXDrawer", "AXMenu"];
 const INVALID_ELEMENT: i32 = -25202;
+const EVERYWHERE: Rect = Rect { x: -1e9, y: -1e9, w: 2e9, h: 2e9 };
 const NO_VALUE: i32 = -25212;
 const ATTRIBUTE_UNSUPPORTED: i32 = -25205;
 const ACTION_UNSUPPORTED: i32 = -25206;
@@ -158,7 +159,6 @@ struct Notices {
     last: AtomicI64,
     generation: AtomicU64,
     menu: Option<std::sync::Arc<crate::intervention::RetainedState>>,
-    pid: i32,
     menus: std::cell::RefCell<Vec<(El, i32)>>,
 }
 
@@ -388,12 +388,7 @@ fn attr(e: &El, name: &str) -> Option<CFType> {
 }
 
 fn dead(e: &El) -> bool {
-    let mut v: CFTypeRef = std::ptr::null();
-    let err = unsafe { AXUIElementCopyAttributeValue(e.as_CFTypeRef(), cfs("AXRole").as_concrete_TypeRef(), &mut v) };
-    if !v.is_null() {
-        drop(unsafe { CFType::wrap_under_create_rule(v) });
-    }
-    err == INVALID_ELEMENT
+    attr_status(e, "AXRole").err() == Some(INVALID_ELEMENT)
 }
 
 fn app_element(pid: i32) -> El {
@@ -443,14 +438,16 @@ fn settable(e: &El, name: &str) -> bool {
 }
 
 fn ax_value<T: Default>(e: &El, name: &str, kind: u32) -> Option<T> {
-    let v = attr(e, name)?;
-    let mut out = T::default();
-    unsafe { AXValueGetValue(v.as_CFTypeRef(), kind, &mut out as *mut T as *mut c_void) }.then_some(out)
+    point_of(&attr(e, name)?, kind)
 }
 
 fn frame(e: &El) -> Option<Rect> {
-    let p: CGPoint = ax_value(e, "AXPosition", 1)?;
-    let s: CGSize = ax_value(e, "AXSize", 2)?;
+    frame_of(attr(e, "AXPosition").as_ref(), attr(e, "AXSize").as_ref())
+}
+
+fn frame_of(position: Option<&CFType>, size: Option<&CFType>) -> Option<Rect> {
+    let p: CGPoint = point_of(position?, 1)?;
+    let s: CGSize = point_of(size?, 2)?;
     Some(Rect { x: p.x, y: p.y, w: s.width, h: s.height })
 }
 
@@ -605,7 +602,7 @@ fn click_at_inner(pid: i32, mut press: Press, p: CGPoint, button: Button, count:
 }
 
 fn key(pid: i32, code: u16, flags: CGEventFlags, text: Option<&str>, hold: u32) -> Result<(), Failure> {
-    send_key_events(pid, crate::keys::events(code, flags.bits()), text, hold)
+    send_key_events(pid, crate::keys::events(code, flags.bits(), &[]), text, hold)
 }
 
 fn send_key_events(pid: i32, steps: Vec<crate::keys::Event>, text: Option<&str>, hold: u32) -> Result<(), Failure> {
@@ -659,7 +656,7 @@ fn key_event(step: crate::keys::Event, text: Option<&str>) -> Result<(crate::key
 fn with_modifiers(pid: i32, flags: CGEventFlags, action: impl FnOnce() -> Result<(), Failure>) -> Result<(), Failure> {
     crate::intervention::include_target(pid);
     active()?;
-    let prepared = crate::keys::events(0, flags.bits())
+    let prepared = crate::keys::events(0, flags.bits(), &[])
         .into_iter()
         .filter(|e| e.modifier)
         .map(|step| key_event(step, None))
@@ -723,8 +720,8 @@ fn keyboard_for_flags(flags: CGEventFlags) -> HashMap<char, Stroke> {
 fn type_text(pid: i32, s: &str) -> Result<(), Failure> {
     for k in text::plan(s, &keyboard()) {
         match k {
-            TextKey::Return => key(pid, chord("return")?.0, CGEventFlags::empty(), None, 0)?,
-            TextKey::Tab => key(pid, chord("tab")?.0, CGEventFlags::empty(), None, 0)?,
+            TextKey::Return => key(pid, chord("return")?.code, CGEventFlags::empty(), None, 0)?,
+            TextKey::Tab => key(pid, chord("tab")?.code, CGEventFlags::empty(), None, 0)?,
             TextKey::Mapped(c, stroke) => {
                 let mut mods = vec![];
                 if stroke.shift {
@@ -783,7 +780,7 @@ fn field(ax: &El) -> Option<Field> {
 fn paste(pid: i32, ax: &El, s: &str, format: PasteFormat) -> Result<(), Failure> {
     let v = match keyboard_for_flags(CGEventFlags::CGEventFlagCommand).get(&'v') {
         Some(k) => k.code,
-        None => chord("v")?.0,
+        None => chord("v")?.code,
     };
     if attr(ax, "AXFocusedUIElement").is_some_and(|focused| secure_element(&focused)) {
         return Err(fail(ErrorCode::ActionFailed, PASSWORD_PASTE));
@@ -814,18 +811,8 @@ fn active() -> Result<(), Failure> {
     }
 }
 
-fn chord(k: &str) -> Result<(u16, Vec<Modifier>), Failure> {
-    let parsed = crate::keys::parse(k).ok_or_else(|| fail(ErrorCode::UnknownKey, format!("unknown key {k}")))?;
-    let mods = [
-        (crate::keys::COMMAND, Modifier::Command),
-        (crate::keys::SHIFT, Modifier::Shift),
-        (crate::keys::OPTION, Modifier::Option),
-        (crate::keys::CONTROL, Modifier::Control),
-    ]
-    .into_iter()
-    .filter_map(|(bit, m)| (parsed.flags & bit != 0).then_some(m))
-    .collect();
-    Ok((parsed.code, mods))
+fn chord(k: &str) -> Result<crate::keys::Chord, Failure> {
+    crate::keys::parse(k).ok_or_else(|| fail(ErrorCode::UnknownKey, format!("unknown key {k}")))
 }
 
 fn flags(mods: &[Modifier]) -> CGEventFlags {
@@ -1020,10 +1007,7 @@ fn fetch(e: &El) -> Node {
         list_item: false,
         secure,
     };
-    let frame = match (get("AXPosition").and_then(|p| point_of::<CGPoint>(p, 1)), get("AXSize").and_then(|p| point_of::<CGSize>(p, 2))) {
-        (Some(p), Some(z)) => Some(Rect { x: p.x, y: p.y, w: z.width, h: z.height }),
-        _ => None,
-    };
+    let frame = frame_of(get("AXPosition"), get("AXSize"));
     let children = get("AXChildren").cloned().map(list).unwrap_or_default();
     let raw = value.as_ref().or(get("AXTitle")).and_then(text_of);
     Node { props, has_value, raw, rendered: None, frame, children }
@@ -1510,10 +1494,9 @@ fn visible_rect(e: &El, f: Rect, window: Rect) -> Option<Rect> {
         }
         parent = attr(&p, "AXParent");
     }
-    let everywhere = Rect { x: -1e9, y: -1e9, w: 2e9, h: 2e9 };
     let base = match root {
         Some((role, w)) if role == "AXWindow" => frame(&w).unwrap_or(window),
-        Some(_) => everywhere,
+        Some(_) => EVERYWHERE,
         None => window,
     };
     let clip = clips.iter().rev().fold(base, |c, (role, f)| narrow(c, role, *f));
@@ -1621,7 +1604,9 @@ impl Desk {
         if self.launches.get(&app.pid) == Some(&app.launched) {
             return;
         }
-        let _ = self.enforcers.remove(app.pid, false);
+        if let Err(error) = self.enforcers.remove(app.pid, false) {
+            eprintln!("App protection cleanup failed: {}", error.message);
+        }
         self.cache.remove(&app.pid);
         self.activity.session(app.pid, false);
         self.touched.remove(&app.pid);
@@ -1761,14 +1746,13 @@ impl Desk {
             cache: self.observers.get_mut(&app.pid).map(Observer::take_cache),
         };
         let mut items = vec![];
-        let everywhere = Rect { x: -1e9, y: -1e9, w: 2e9, h: 2e9 };
         let others = extras(&ax, &w);
         if !others.is_empty() {
             items.push(Item::leaf(Key::Section(0), "Open menus and other windows of this app:".into()));
             for o in &others {
                 let n = complete(o, fetch(o), walk.cache.as_mut());
                 walk.ancestors = attr(o, "AXParent").into_iter().collect();
-                walk.visit(o, n, WalkAt { depth: 0, anchor: ROOT, clip: everywhere, at: Locator::ROOT }, true, &mut items);
+                walk.visit(o, n, WalkAt { depth: 0, anchor: ROOT, clip: EVERYWHERE, at: Locator::ROOT }, true, &mut items);
             }
             let title = str_attr(&w, "AXTitle").unwrap_or_default();
             items.push(Item::leaf(Key::Section(1), format!("Window \"{}\":", tree::clip(&title, 80))));
@@ -1778,7 +1762,7 @@ impl Desk {
         walk.children(
             &kids,
             None,
-            WalkAt { depth: 0, anchor: ROOT, clip: if f.w > 0.0 && f.h > 0.0 { f } else { everywhere }, at: Locator::ROOT },
+            WalkAt { depth: 0, anchor: ROOT, clip: if f.w > 0.0 && f.h > 0.0 { f } else { EVERYWHERE }, at: Locator::ROOT },
             false,
             &mut items,
         );
@@ -1980,13 +1964,7 @@ impl Desk {
                 }
             }
             if matches!(a, Action::Raise) {
-                if let Some(mut guard) = focus.take() {
-                    if let Err(mut error) = guard.finish() {
-                        error.action = Some(i as u32);
-                        failure = Some(error);
-                        break;
-                    }
-                }
+                drop(focus.take());
                 if let Err(mut error) = self.enforcers.remove(app.pid, true) {
                     error.action = Some(i as u32);
                     failure = Some(error);
@@ -2027,15 +2005,7 @@ impl Desk {
             }
             previous = Instant::now();
         }
-        if let Some(mut guard) = focus.take() {
-            if let Err(error) = guard.finish() {
-                if let Some(failure) = &mut failure {
-                    failure.message += &format!("; background focus cleanup also failed: {}", error.message);
-                } else {
-                    failure = Some(error);
-                }
-            }
-        }
+        drop(focus);
         let outcome = match (already, expect) {
             (Some(already), _) => Some(already),
             (None, Some(expect)) if failure.is_none() => {
@@ -2081,11 +2051,8 @@ impl Desk {
     fn requires_current_space(&self, pid: i32, action: &Action) -> Result<bool, Failure> {
         Ok(match action {
             Action::Wait { .. } | Action::Perform { .. } | Action::SetValue { submit: None | Some(false), .. } => false,
-            Action::Click { target: Target::Index(i), button: Button::Left, count: 1, modifiers, hold_ms: 0 } if modifiers.is_empty() => {
-                self.pressed(pid, *i)?.is_none()
-            }
-            Action::Click { .. }
-            | Action::SetValue { submit: Some(true), .. }
+            Action::Click { .. } => self.pressed(pid, action)?.is_none(),
+            Action::SetValue { submit: Some(true), .. }
             | Action::SelectText { .. }
             | Action::TypeText { .. }
             | Action::Paste { .. }
@@ -2213,7 +2180,11 @@ impl Desk {
         Ok((owner, prepare_window(owner, ax, anchor, win, p, lease)?))
     }
 
-    fn pressed(&self, pid: i32, index: u32) -> Result<Option<El>, Failure> {
+    fn pressed(&self, pid: i32, action: &Action) -> Result<Option<El>, Failure> {
+        let index = match action {
+            Action::Click { target: Target::Index(i), button: Button::Left, count: 1, modifiers, hold_ms: 0 } if modifiers.is_empty() => *i,
+            _ => return Ok(None),
+        };
         let e = self.element(pid, index)?;
         let can_press = actions(&e).iter().any(|a| a == "AXPress");
         let menu_item = input::is_menu_item(&e);
@@ -2225,11 +2196,7 @@ impl Desk {
 
     fn aim(&self, pid: i32, w: &El, a: &Action) -> Result<Option<CGPoint>, Failure> {
         match a {
-            Action::Click { target: Target::Index(i), button: Button::Left, count: 1, modifiers, hold_ms: 0 }
-                if modifiers.is_empty() && self.pressed(pid, *i)?.is_some() =>
-            {
-                Ok(None)
-            }
+            Action::Click { .. } if self.pressed(pid, a)?.is_some() => Ok(None),
             Action::Click { target, .. } | Action::Scroll { target: Some(target), .. } => self.point(pid, *target).map(Some),
             Action::Scroll { target: None, .. } => Ok(Some(center(w))),
             Action::Drag { from, .. } => self.point(pid, Target::Point(*from)).map(Some),
@@ -2239,19 +2206,10 @@ impl Desk {
 
     fn step(&self, app: &App, ax: &El, w: &El, a: &Action) -> Result<(), Failure> {
         let pid = app.pid;
+        if let Some(e) = self.pressed(pid, a)? {
+            return perform(ax, &e, "AXPress");
+        }
         match a {
-            Action::Click { target: Target::Index(i), button: Button::Left, count: 1, modifiers, hold_ms: 0 } if modifiers.is_empty() => {
-                if let Some(e) = self.pressed(pid, *i)? {
-                    return perform(ax, &e, "AXPress");
-                }
-                match self.point(pid, Target::Index(*i)) {
-                    Ok(p) => {
-                        let (to, press) = self.pointer(ax, p, true)?;
-                        click_at(to, press, p, Button::Left, 1, &[], 0)
-                    }
-                    Err(e) => Err(e),
-                }
-            }
             Action::Click { target, button, count, modifiers, hold_ms } => {
                 let p = self.point(pid, *target)?;
                 let (to, press) = self.pointer(ax, p, true)?;
@@ -2281,7 +2239,7 @@ impl Desk {
                 )
             }
             Action::PressKey { key: k, hold_ms } => {
-                let mut chord = crate::keys::parse(k).ok_or_else(|| fail(ErrorCode::UnknownKey, format!("unknown key {k}")))?;
+                let mut chord = chord(k)?;
                 if let Some(c) = chord.character {
                     if let Some(stroke) = keyboard_for_flags(CGEventFlags::from_bits_truncate(chord.flags)).get(&c) {
                         chord.remap(*stroke);
@@ -2289,7 +2247,7 @@ impl Desk {
                 }
                 send_key_events(
                     input::keyboard_target(ax)?.0,
-                    crate::keys::events_with_modifiers(chord.code, chord.flags, &chord.modifiers),
+                    crate::keys::events(chord.code, chord.flags, &chord.modifiers),
                     None,
                     *hold_ms,
                 )
@@ -2413,9 +2371,10 @@ fn resolve(query: &str, ready: impl Fn(&App) -> Result<(), Failure>) -> Result<A
     let find = || select_app(running(true), query, path.as_deref());
     if find()?.is_none() {
         let flag = if path.is_none() && query.contains('.') && !query.contains(' ') { "-b" } else { "-a" };
-        let opened = std::process::Command::new("/usr/bin/open").args(["-g", flag, query]).status().is_ok_and(|s| s.success());
-        if !opened {
-            return Err(fail(ErrorCode::AppNotFound, format!("could not open {query}")));
+        match std::process::Command::new("/usr/bin/open").args(["-g", flag, query]).status() {
+            Ok(status) if status.success() => {}
+            Ok(status) => return Err(fail(ErrorCode::AppNotFound, format!("could not open {query}: open {status}"))),
+            Err(error) => return Err(fail(ErrorCode::AppNotFound, format!("could not open {query}: {error}"))),
         }
     }
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -2477,7 +2436,7 @@ fn select_app(apps: Vec<App>, query: &str, path: Option<&std::path::Path>) -> Re
 }
 
 fn window(app: &App, selected: Option<u32>) -> Result<(El, El), Failure> {
-    let ax = unsafe { CFType::wrap_under_create_rule(AXUIElementCreateApplication(app.pid)) };
+    let ax = app_element(app.pid);
     unsafe { AXUIElementSetMessagingTimeout(ax.as_CFTypeRef(), 1.5) };
     let w = match selected {
         Some(id) => windows::all(&ax)
@@ -2511,7 +2470,6 @@ pub(crate) fn menu_observer(pid: i32, state: std::sync::Arc<crate::intervention:
         return None;
     }
     let mut observer = Observer::with_notices(pid, &app, &["AXMenuOpened", "AXMenuClosed", "AXUIElementDestroyed"])?;
-    observer.notices.pid = pid;
     observer.notices.menu = Some(state);
     Some(observer)
 }
@@ -2576,19 +2534,7 @@ mod tests {
     fn observed_window_rejects_rebound_identity_with_same_element_and_frame() {
         let element = app_element(10001);
         let frame = Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 };
-        let snapshot = Snapshot {
-            window: 42,
-            window_element: element.clone(),
-            frame,
-            elements: vec![],
-            popups: vec![],
-            text: HashMap::new(),
-            markers: HashMap::new(),
-            ancestry: HashMap::new(),
-            lines: vec![],
-            ids: tree::Ids::default(),
-            selected: None,
-        };
+        let snapshot = Snapshot::unseen(42, element.clone(), frame, None);
         assert!(snapshot.matches_window(&element, 42, Some(frame)));
         assert!(!snapshot.matches_window(&element, 43, Some(frame)));
         assert!(!snapshot.matches_window(&element, 0, Some(frame)));
@@ -2713,11 +2659,11 @@ mod tests {
             value.set_attribute(CFRange { location: 0, length: 4 }, cfs("AXFont").as_concrete_TypeRef(), &font);
             let immutable = value.as_CFType().downcast::<CFAttributedString>().unwrap();
             let runs = attributed_runs(&immutable, "word").unwrap();
-            assert_eq!(text::attributed_markdown(&runs, true).as_deref(), Some(expected), "{name}");
+            assert_eq!(text::attributed_text(&runs, true).map(|r| r.markdown).as_deref(), Some(expected), "{name}");
             value.set_attribute(CFRange { location: 0, length: 4 }, cfs("AXFontBold").as_concrete_TypeRef(), &CFBoolean::false_value());
             value.set_attribute(CFRange { location: 0, length: 4 }, cfs("AXFontItalic").as_concrete_TypeRef(), &CFBoolean::false_value());
             let runs = attributed_runs(&immutable, "word").unwrap();
-            assert!(text::attributed_markdown(&runs, true).is_none());
+            assert!(text::attributed_text(&runs, true).is_none());
         }
     }
 
@@ -2729,9 +2675,9 @@ mod tests {
         value.set_attribute(CFRange { location: 2, length: 4 }, cfs("AXFontBold").as_concrete_TypeRef(), &CFBoolean::true_value());
         let value = value.as_CFType().downcast::<CFAttributedString>().unwrap();
         let runs = attributed_runs(&value, "😀bold\nplain").unwrap();
-        assert_eq!(text::attributed_markdown(&runs, true).unwrap(), "😀**bold**\nplain");
+        assert_eq!(text::attributed_text(&runs, true).unwrap().markdown, "😀**bold**\nplain");
         assert!(attributed_runs(&value, "stale text").is_none());
-        assert_eq!(text::selection_range("😀bold\nplain", "bold", "", "", Selection::Text).unwrap(), [2, 4]);
+        assert_eq!(text::observed_selection_range("😀bold\nplain", None, "bold", "", "", Selection::Text).unwrap(), [2, 4]);
     }
 
     use super::*;

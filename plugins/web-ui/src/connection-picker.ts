@@ -2,8 +2,11 @@ import { html, nothing, render } from "lit";
 import { Search, ArrowUpRight, Check, RefreshCw } from "lucide";
 import { connectorLogo } from "./connector-logo";
 import { icon } from "./icons";
-import type { PickerState } from "./connection-preview";
 import { matchesTerms, searchTerms } from "./text-search";
+
+export interface PickerState {
+  query: string;
+}
 
 export interface ConnectionService {
   id: string;

@@ -10,7 +10,7 @@ import { fetchTranscript, forkCutSeq, forkCutSinceSeq, forkSession, type CoreSes
 import { api } from "./core-fetch";
 import { createConversation, disposeConversation, ensureDeliveryStream, escapePane } from "./conversations";
 import { openSession, openSessionInto, refreshSessions, workingMark } from "./sessions";
-import { markWorking } from "./session-list";
+import { setWorking } from "./session-list";
 import { createSideChatPreviews } from "./side-chat-preview";
 import { fitPanel, inRail, passageLines, placeCards, reserveBelow } from "./side-chat-rail";
 import { liveWorkDuration } from "./live-work-duration";
@@ -281,7 +281,7 @@ export function createSideChatController(ctx: ConvCtx) {
       const state = conversation?.state;
       const live = state && liveTurnOf(state);
       settlePreview();
-      if (live) chats = markWorking(chats, live);
+      if (live) chats = setWorking(chats, live, true);
       void Promise.resolve(state?.agent?.waitForIdle())
         .catch((cause) => reportHandledError("web:side_chat_close", cause))
         .then(() => sourceId === id && refreshHighlights([leaving.id]));
@@ -299,6 +299,15 @@ export function createSideChatController(ctx: ConvCtx) {
     selected = null;
   }
 
+  function clearHighlights() {
+    for (const host of anchors.keys())
+      host.querySelectorAll(":scope > .side-chat-highlight").forEach((element) => element.remove());
+    anchors.clear();
+    observedRows.clear();
+    highlightResize?.disconnect();
+    watched = new WeakSet();
+  }
+
   function sync() {
     document.addEventListener("keydown", typeToDiscuss);
     document.addEventListener("selectionchange", selectionChanged);
@@ -311,12 +320,7 @@ export function createSideChatController(ctx: ConvCtx) {
     close();
     previews.reset();
     sourceId = id;
-    highlightResize?.disconnect();
-    watched = new WeakSet();
-    observedRows.clear();
-    for (const host of anchors.keys())
-      host.querySelectorAll(":scope > .side-chat-highlight").forEach((element) => element.remove());
-    anchors.clear();
+    clearHighlights();
     paintHighlights();
     chats = [];
     error = "";
@@ -625,12 +629,7 @@ export function createSideChatController(ctx: ConvCtx) {
       close();
       sourceId = null;
       previews.reset();
-      for (const host of anchors.keys())
-        host.querySelectorAll(":scope > .side-chat-highlight").forEach((element) => element.remove());
-      anchors.clear();
-      observedRows.clear();
-      highlightResize?.disconnect();
-      watched = new WeakSet();
+      clearHighlights();
     },
     hover(event: MouseEvent) {
       const card = (event.target as Element).closest<HTMLElement>(".side-chat-card");
