@@ -287,6 +287,7 @@ export function createSlackInstallationStore(
     for (const listener of setListeners) listener();
   };
 
+  const pendingVerifications = new Set<string>();
   type ActiveReceiver = { app: BoltApp; signingSecret: string; staging?: EnvelopeStaging };
   const activeReceivers = new Map<string, ActiveReceiver>();
 
@@ -769,14 +770,21 @@ export function createSlackInstallationStore(
         redirectUrl: redirectUri,
         orgDeploy: input.orgDeploy,
       });
-      const created = await callSlack("apps.manifest.create", accessToken, { manifest: JSON.stringify(manifest) });
+      const target = targetFor(input.personaId);
+      pendingVerifications.add(target);
+      let created: SlackApiResult;
+      try {
+        created = await callSlack("apps.manifest.create", accessToken, { manifest: JSON.stringify(manifest) });
+      } finally {
+        pendingVerifications.delete(target);
+      }
       const appId = created.app_id;
       const creds = created.credentials;
       if (!appId || !creds?.client_id || !creds.client_secret || !creds.signing_secret) {
         throw new Error("apps.manifest.create returned incomplete app credentials");
       }
       const iconWarning = input.iconUrl ? await applyAppIcon(accessToken, appId, input.iconUrl) : undefined;
-      const oauthState = `${targetFor(input.personaId)}.${randomBytes(24).toString("hex")}`;
+      const oauthState = `${target}.${randomBytes(24).toString("hex")}`;
       const updatedAt = Date.now();
       const [clientSecretEnc, signingSecretEnc] = await Promise.all([
         secrets.put(secretName("client-secret", input.personaId), creds.client_secret),
@@ -975,7 +983,9 @@ export function createSlackInstallationStore(
         return sendJson(res, 400, { error: "invalid_payload", message: errMessage(error) });
       }
       if (payload.type === "url_verification" && typeof payload.challenge === "string") {
-        return sendJson(res, 200, { challenge: payload.challenge });
+        if (pendingVerifications.has(target)) {
+          return sendJson(res, 200, { challenge: payload.challenge });
+        }
       }
       const active = activeReceivers.get(target);
       let signingSecret = active?.signingSecret;
@@ -1001,6 +1011,9 @@ export function createSlackInstallationStore(
         })
       ) {
         return sendJson(res, 401, { error: "invalid_signature" });
+      }
+      if (payload.type === "url_verification" && typeof payload.challenge === "string") {
+        return sendJson(res, 200, { challenge: payload.challenge });
       }
       if (!active) return sendJson(res, 503, { error: "slack_app_not_ready" });
       const retryNumHeader = req.headers["x-slack-retry-num"];
