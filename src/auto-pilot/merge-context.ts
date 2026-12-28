@@ -14,6 +14,8 @@ export function pullRef(target: Pick<MergeTarget, "owner" | "repo" | "number">) 
   return `${target.owner}/${target.repo}#${target.number}`;
 }
 
+export const pullIdentity = (target: Pick<MergeTarget, "owner" | "repo" | "number">) => pullRef(target).toLowerCase();
+
 export function requestedPulls(requests: unknown) {
   if (!Array.isArray(requests) || !requests.every((pr) => typeof pr === "string" && isPullKey(`github.com/${pr}`)))
     return undefined;
@@ -38,7 +40,7 @@ export async function reassessScope(
 }
 
 function contextKey(runId: string, target: MergeTarget) {
-  return `chat-pr-context:${runId}:${pullRef(target).toLowerCase()}`;
+  return `chat-pr-context:${runId}:${pullIdentity(target)}`;
 }
 
 export async function recordMergeContext(
@@ -95,7 +97,7 @@ export async function requestEvidence(
   if (!recorded || typeof recorded === "string")
     return recorded ?? "no verified status for this person, conversation and PR";
   const { at: _at, ...binding } = recorded;
-  const request = { ...binding, key: `chat-pr-request:${replied.id}:${pullRef(target).toLowerCase()}` };
+  const request = { ...binding, key: `chat-pr-request:${replied.id}:${pullIdentity(target)}` };
   if (resumeAt !== undefined) {
     const receipt = await questions.matches(tenant, request, resumeAt);
     if (!receipt || typeof receipt === "string")

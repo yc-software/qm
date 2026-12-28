@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ChangesAt, ReviewedTarget } from "./merge-gate.ts";
 import { liveBrokerRun, brokerChatRun, originalChatReply } from "./broker-chat-run.ts";
-import { requestEvidence, pullRef } from "./merge-context.ts";
+import { requestEvidence, pullIdentity, pullRef } from "./merge-context.ts";
 import { compareRevisions } from "./revision-evidence.ts";
 import { describeMerge, judgeMergeConsent } from "./merge-judge.ts";
 import type { AskReviewer } from "./service.ts";
@@ -83,7 +83,7 @@ export async function chatMergeConsent(
     }
   }
   if (typeof proposal === "string") return askAgain(proposal, source);
-  const matched = proposal && pullRef(proposal) === pullRef(target) ? proposal : null;
+  const matched = proposal && pullIdentity(proposal) === pullIdentity(target) ? proposal : null;
   if (deps.questionOnly && matched && run.id !== replied.id)
     return refuse("a continuation cannot prepare another question for this reply");
   const delegated = !matched && run.sessionId !== replied.sessionId && !!run.request.delegatingRunId;

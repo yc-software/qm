@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
-import { pullRef, requestedPulls, reassessAfterHours } from "./merge-context.ts";
+import { pullIdentity, pullRef, requestedPulls, reassessAfterHours } from "./merge-context.ts";
 import { endingJson } from "./review.ts";
 import type { AskReviewer } from "./service.ts";
 import { errorCategory } from "../util/errors.ts";
@@ -80,7 +80,7 @@ export async function judgeMergeConsent(
         const answered = requestedPulls(proposal === undefined ? [] : [proposal]);
         if (!independent || !answered || !(independent.size + answered.size))
           return invalid("missing or invalid requested PR set");
-        const recorded = question && pullRef(question).toLowerCase();
+        const recorded = question && pullIdentity(question);
         if (recorded && independent.has(recorded)) return invalid("the proposal needs an unambiguous answer");
         if (answered.size) {
           if (!recorded || !answered.has(recorded))
@@ -110,7 +110,7 @@ export async function judgeMergeConsent(
   };
   const { consent, reason, requests, exactRevision } = pending ? await resolve() : await context.scope(resolve);
   const identified = requestedPulls(requests);
-  if (!pending && consent === true && !identified?.has(pullRef(target).toLowerCase()))
+  if (!pending && consent === true && !identified?.has(pullIdentity(target)))
     return {
       consent: false,
       reason: Array.isArray(requests)
