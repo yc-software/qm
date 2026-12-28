@@ -233,7 +233,7 @@ Clients and operations:
 - Live smoke: needs `deps.deploymentLiveSmoke` (503; a background deployment id with background work on, `src/wiring.ts#deploymentLiveSmoke: smoke`), source auth plus `Authorization: Bearer <deploymentControlSecret>`, a secret that is strong and differs from the signing secret; the body is exactly `requestId` (a UUID) and `expectedDeploymentId`; one run at a time per process; each `requestId` works once (`src/api/routes/deployment-live-smoke.ts#requireDeploymentControl`).
 - Egress audit: records for malformed or unknown tenants are dropped; batch limit `src/api/routes/egress-audit.ts#MAX_BATCH`.
 - Review status needs a token of audience `src/auth/capability-token.ts#AUTO_PILOT_REVIEW_AUD`; status codes: see `src/auto-pilot/INDEX.md`.
-- Slack events: `/slack/events` is forwarded to `127.0.0.1:<deps.slackEventsPort>` and answers 404 when the port is unset (`src/api/routes/slack-events.ts#function receiverPort`). Chat-host events answer 404 without `deps.genericChatEvents` (`src/wiring.ts#genericChatEvents: signedGenericChatHandler`).
+- Slack events: `/slack/events` is forwarded to `127.0.0.1:<deps.slackEventsPort>` and answers 404 when the port is unset (`src/api/routes/slack-events.ts#function receiverPort`). `/slack/events/app/:target` and `/v1/slack/oauth/callback` find their tenant from the app target in the URL (`src/api/routes/slack-events.ts#slack_app`, `src/api/routes/admin.ts#slack_app`). Chat-host events answer 404 without `deps.genericChatEvents` (`src/wiring.ts#genericChatEvents: signedGenericChatHandler`).
 
 ## State
 
