@@ -88,7 +88,7 @@ export async function delegatedAuthorization(
   const seen = new Set<string>();
   let readOnly = false;
   let current = request;
-  for (let depth = 0; depth < 32; depth++) {
+  for (;;) {
     if (
       (current.origin.kind === "automation" && !isPersonFire(current)) ||
       current.privateSessionMessage ||
@@ -1051,7 +1051,6 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               }
               if (!ok) continue;
               visible.push(message);
-              if (visible.length >= 4) break;
             }
             if (visible.length || Date.now() >= deadline || signal?.aborted) return visible;
             await sleep(Math.min(250, deadline - Date.now()));
