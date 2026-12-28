@@ -129,7 +129,13 @@ const routes: Route<ApiCtx>[] = [
     handle: managedSlackRequest,
   },
   { method: "POST", path: "/v1/slack/managed/events", auth: "public", tenant: "none", handle: managedSlackEvent },
-  { method: "GET", path: "/v1/slack/oauth/callback", auth: "public", handle: slackOAuthCallback },
+  {
+    method: "GET",
+    path: "/v1/slack/oauth/callback",
+    auth: "public",
+    tenant: { by: "slack_app", key: (_params, url) => url.searchParams.get("state")?.split(".")[0] },
+    handle: slackOAuthCallback,
+  },
   ...withAdmin([
     {
       method: "POST",
