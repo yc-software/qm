@@ -13,8 +13,9 @@ import { personalScope } from "../src/types.ts";
 
 type Route = (request: IncomingMessage, response: ServerResponse, origin: string) => void;
 
-const plainToken = (actor: string) =>
-  Buffer.from(JSON.stringify({ actorId: actor, scopeId: personalScope(actor) })).toString("base64url") + ".signature";
+const claims = (actor: string) => JSON.stringify({ actorId: actor, scopeId: personalScope(actor) });
+
+const plainToken = (actor: string) => Buffer.from(claims(actor)).toString("base64url") + ".signature";
 
 const deflatedToken = (claims: string) =>
   mintSignedPayload(
@@ -118,7 +119,6 @@ test("publisher resumes an existing transfer after new uploads are disabled", as
     assert.equal(await run(plainToken("user")), "published");
     enabled = false;
     complete = false;
-    const claims = (actor: string) => JSON.stringify({ actorId: actor, scopeId: personalScope(actor) });
     assert.equal(await run(await deflatedToken(claims("user"))), "published");
     assert.equal(begins, 1);
     assert.equal(puts, 1);
