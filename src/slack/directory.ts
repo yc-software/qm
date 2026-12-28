@@ -1,4 +1,3 @@
-import { ROOM_GATE_TTL_MS } from "../reach/reach.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { companySlackActor, type ExternalSlackAccess } from "./external-access.ts";
 import {
@@ -71,11 +70,13 @@ type RoomGateOptions = {
 
 const MEMBERS_PAGE_LIMIT = 200;
 export const ROSTER_FETCH_CONCURRENCY = 4;
+const ROOM_GATE_TTL_MS = 5_000;
 
 export interface Directory {
   readonly ownTeamId?: string;
   getUserSnapshot(client: any): Promise<{ byId: Map<string, CachedUser>; fetchedAt: number } | undefined>;
   forceDirectorySync(client: any, invalidateChannelId?: string, invalidatePrincipalId?: string): Promise<void>;
+  refreshChannelRoster(client: any, channel: string): Promise<void>;
   classifyUserCached(client: any, userId: string | undefined): Promise<CachedUser & { ok: boolean }>;
   classifyActor(client: any, userId: string): Promise<ActorAssertion>;
   getChannelInfo(client: any, channel: string): Promise<ChannelMeta | undefined>;
@@ -697,6 +698,47 @@ export function createDirectory(deps: {
     }
   }
 
+  async function refreshChannelRoster(client: any, channel: string): Promise<void> {
+    if (!CORE_SINGLETON || deps.externalAccess) return;
+    const observedAt = Date.now();
+    const info = await getChannelInfo(client, channel);
+    if (!info?.name || info.is_mpim || info.is_member !== true || typeof info.is_private !== "boolean")
+      throw new Error("Slack channel metadata unavailable for roster refresh");
+    const rosters = await allInternalRosters(client, [{ id: channel, info }], {
+      item: "channel",
+      requireComplete: true,
+    });
+    await persistRoster(
+      channel,
+      info.name,
+      info.is_private,
+      isExternallyShared(info),
+      rosters.get(channel),
+      observedAt,
+    );
+  }
+
+  async function persistRoster(
+    channel: string,
+    name: string,
+    isPrivate: boolean,
+    isExternal: boolean,
+    memberIds: string[] | undefined,
+    observedAt: number,
+  ) {
+    const applied = await core.pushDirectory(
+      {
+        channels: [{ channelId: channel, name, isPrivate, isExternal }],
+        channelMembers: (memberIds ?? []).map((principalId) => ({ channelId: channel, principalId })),
+        channelRosterIds: memberIds ? [channel] : [],
+        channelsSyncedAt: observedAt,
+        partialChannels: true,
+      },
+      deps.tenant,
+    );
+    if (!applied) throw new Error("Slack channel membership was not persisted before admission");
+  }
+
   async function channelMembership(
     client: any,
     channel: string,
@@ -739,20 +781,14 @@ export function createDirectory(deps: {
       }
       if (!info?.name || typeof info.is_private !== "boolean" || info.is_member === false || observedAt === undefined)
         return { audience: [actor, externalMarker()] };
-      const memberIds = membership.directoryMemberIds;
-      const applied = await core.pushDirectory(
-        {
-          channels: [
-            { channelId: channel, name: info.name, isPrivate: info.is_private, isExternal: isExternallyShared(info) },
-          ],
-          channelMembers: (memberIds ?? []).map((principalId) => ({ channelId: channel, principalId })),
-          channelRosterIds: memberIds ? [channel] : [],
-          channelsSyncedAt: observedAt,
-          partialChannels: true,
-        },
-        deps.tenant,
+      await persistRoster(
+        channel,
+        info.name,
+        info.is_private,
+        isExternallyShared(info),
+        membership.directoryMemberIds,
+        observedAt,
       );
-      if (!applied) throw new Error("Slack channel membership was not persisted before admission");
     }
     return membership;
   }
@@ -787,6 +823,7 @@ export function createDirectory(deps: {
     },
     getUserSnapshot,
     forceDirectorySync,
+    refreshChannelRoster,
     classifyUserCached,
     classifyActor,
     getChannelInfo,

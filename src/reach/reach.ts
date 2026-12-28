@@ -75,8 +75,6 @@ export interface ReachDirectory {
   registerGroup?(groupId: string, participants: readonly string[]): Promise<void | boolean>;
 }
 
-export const ROOM_GATE_TTL_MS = 5_000;
-
 export function reachDirectory(
   directory: DirectoryStore,
   surface: SurfaceContextPuller | undefined,

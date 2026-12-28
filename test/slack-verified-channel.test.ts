@@ -73,8 +73,32 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
   const observe = (
     info: import("../src/slack/identity.ts").ChannelMeta | undefined = { name: "room", is_private: true },
   ) => directory.channelMembership(client, "C_ONE", { externalId: "U_ONE" }, "U_ONE", info, Date.now());
-  return { store, state, observe };
+  return { store, state, observe, directory, client };
 }
+
+test("on-demand roster refresh reads only the requested rooms and preserves other channels", async () => {
+  const { store, directory, client } = fixture();
+  await store.replaceChannels(testTenant, [{ channelId: "C_OTHER", name: "other" }], [], 1);
+  const calls: string[] = [];
+  const slack = {
+    ...client,
+    conversations: {
+      info: async ({ channel }: { channel: string }) => ({
+        channel: { name: channel, is_private: true, is_member: true },
+      }),
+    },
+    async *paginate(method: string, { channel }: { channel: string }) {
+      calls.push(`${method}:${channel}`);
+      yield* client.paginate(method);
+    },
+  };
+  for (const id of ["C_ONE", "C_TWO"]) {
+    await directory.refreshChannelRoster(slack, id);
+    assert.equal(await store.channelMember(id, "U_ONE"), true);
+  }
+  assert.deepEqual(calls, ["conversations.members:C_ONE", "conversations.members:C_TWO"]);
+  assert.equal(await store.channelPrivacy("C_OTHER"), false);
+});
 
 test("verified channel membership persists before admission without deleting another room", async () => {
   const { store, observe } = fixture();

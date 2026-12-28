@@ -119,8 +119,9 @@ test("reach refuses Slack Connect channels and channels whose roster isn't confi
     "ok",
     "internal_audience_required",
   ]);
-  assert.equal((await app.resolveReachTarget({ channel: "guests" }, "U2", tenant)).ok, false);
   assert.deepEqual(refreshed.sort(), ["C2", "C3"]);
+  assert.equal((await app.resolveReachTarget({ channel: "guests" }, "U2", tenant)).ok, false);
+  assert.deepEqual(refreshed, ["C2", "C3", "C2"]);
 });
 
 test("reachApp: a team-owned app is denied (membership ingress is a follow-up)", async () => {

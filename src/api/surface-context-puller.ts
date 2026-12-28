@@ -1,4 +1,4 @@
-import { ROOM_GATE_TTL_MS, type SurfaceContextQuery, type SurfaceContextResult } from "../reach/reach.ts";
+import type { SurfaceContextQuery, SurfaceContextResult } from "../reach/reach.ts";
 import type { SurfaceContextPuller } from "../core/orchestrator.ts";
 import type { TurnRequest } from "../types.ts";
 import { CONTEXT_REQUEST_EXPIRY_MS } from "./app-types.ts";
@@ -69,7 +69,7 @@ export function createSurfaceContextPuller(
       const pending = refreshes.get(key);
       if (pending) return pending;
       const refresh = parkAndWait(source, query).finally(() => {
-        setTimeout(() => refreshes.delete(key), ROOM_GATE_TTL_MS).unref();
+        refreshes.delete(key);
       });
       refreshes.set(key, refresh);
       return refresh;
