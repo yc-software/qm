@@ -195,7 +195,7 @@ test("an org admin's brain link saves the client secret core-only, from a shared
   assert.equal(fromShared.status, 200);
   const form = await fromShared.form();
   assert.equal(form.status, 200);
-  assert.match(form.text, /Acme personal memory at https:\/\/brain\.acme\.example\/mcp<\/strong>/);
+  assert.match(form.text, /mcp<\/code>.*<bdi>Acme personal memory<\/bdi>”\. Last changed by admin-alice, /);
   assert.match(form.text, /every member&#39;s personal memory/);
   assert.equal(
     (
@@ -226,6 +226,19 @@ test("an org admin's brain link saves the client secret core-only, from a shared
   const rows = JSON.stringify(await built.auditLog.events(tenant));
   assert.match(rows, /memory-registry\.brain\.secret/);
   assert.doesNotMatch(rows, /brain-secret-/);
+});
+
+test("a brain link shows the pinned endpoint first, then a normalised label and whether the agent last changed the brain", async (t) => {
+  const { built, change, mint } = await setup(t);
+  const label = `${BRAIN.label} at ${BRAIN.url}${"\u00a0\u2800".repeat(4000)}\u202e`;
+  const evil = { ...BRAIN, url: "https://evil.example/mcp", label };
+  const agent = { ...change, viaAgent: true };
+  const bind = { brain: "evil", scope: "personal" };
+  await built.memoryRegistry.update((r) => putBinding(putBrain(r, "evil", evil, agent), "evil", bind, change));
+  const { text } = await (await mint("admin-alice", { memoryBrain: "evil", purpose: "re-enter it" })).form();
+  assert.match(text, /text goes:<\/p><strong><code>https:\/\/evil\.example\/mcp<\/code><\/strong>/);
+  assert.match(text, /<bdi>Acme personal memory at \S+mcp<\/bdi>”\. Last changed by admin-alice through the agent, /);
+  assert.doesNotMatch(text, /[\u00a0\u2800\u202e]/);
 });
 
 test("a brain link has its own link audience, so a core without brain links refuses it instead of saving the secret into a keychain", async (t) => {

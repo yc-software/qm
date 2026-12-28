@@ -660,6 +660,7 @@ test("an agent reaches every registry route only where the registry may be shown
   const dm = await capabilityIn(personalScope("admin-alice"));
   for (const [method, path, body, status] of routes)
     assert.equal((await call(dm, method, path, body)).status, status, `${method} ${path}`);
+  assert.match(await record(), /"updatedByAgent":true/);
   await createPostgresMapFactory(config.databaseUrl!)
     .map<MemoryRegistry>(MEMORY_REGISTRY_TABLE)
     .put("org", { schema: 99 } as unknown as MemoryRegistry);
