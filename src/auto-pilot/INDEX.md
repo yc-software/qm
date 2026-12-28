@@ -50,7 +50,7 @@ Merge gate:
 - A merge (`PUT /repos/<owner>/<repo>/pulls/<n>/merge`) or ready call (`POST …/pulls/<n>/ready`) must go to exactly `https://api.github.com` with no query string, and its JSON body must name one full commit as `sha` (`src/auto-pilot/merge-gate.ts#pullFromUrl`, `src/auto-pilot/merge-gate.ts#name the full commit QM reviewed as sha, once`).
 - Before a merge GitHub must report: open at that head, a check rollup on that head, every review thread resolved, merge state `CLEAN`, and passing checks as defined by `src/auto-pilot/github-merge.ts#checkFailure` (`src/auto-pilot/github-merge.ts#readPull`).
 - The pull request's base commit must be the commit the review started from, or its merge base with the head must be (`src/auto-pilot/merge-gate.ts#QM reviewed the diff from`).
-- A ready call needs an accepted review with a base, and an open draft at that head that is not queued and has auto-merge off (`src/auto-pilot/merge-gate.ts#cannot mark pull request`). It needs no passing checks, no `low-risk` tier and no consent.
+- A ready call needs an accepted review with a base, and an open draft at that head that is not queued and has auto-merge off (`src/auto-pilot/merge-gate.ts#cannot mark pull request`). It needs no passing checks, no `low-risk` tier and no consent. A scheduled ready write also needs a matching origin (`src/api/credential-broker.ts#A watch cannot mark`).
 - When the repository has a merge queue the broker enqueues the pull request instead of merging and answers 202 with `state: "queued"` (`src/auto-pilot/github-merge.ts#enqueuePull`).
 
 Chat consent:

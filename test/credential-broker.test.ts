@@ -944,7 +944,7 @@ test("marking a reviewed draft ready is a separate GitHub write, not a merge or 
   });
   const writes: unknown[] = [];
   let returnedHead = sha;
-  const ready = () =>
+  const ready = (threadRef?: string) =>
     brokerCredentialCall(
       base({
         body: {
@@ -953,7 +953,9 @@ test("marking a reviewed draft ready is a separate GitHub write, not a merge or 
           url: "https://api.github.com/repos/o/r/pulls/7/ready",
           body: JSON.stringify({ sha, pullRequestId: "ignored" }),
         },
-        claims: { ...claims(["github"]), autoPilot: true },
+        claims: { ...claims(["github"]), autoPilot: true, threadRef },
+        createdHere: async () => false,
+        scheduledSubmission: async () => true as const,
         reader: reader({ slug: "github", host: "api.github.com", allowedMethods: ["POST"] }),
         reviews: clearedReview(sha, from),
         fetchImpl: async (url, init) => {
@@ -985,6 +987,7 @@ test("marking a reviewed draft ready is a separate GitHub write, not a merge or 
   Object.assign(pr, { autoMergeRequest: undefined });
   await held(/did not confirm/);
   pr.autoMergeRequest = null;
+  assert.equal((await ready("cron:watch:fire:1")).status, 403);
   assert.deepEqual(writes, []);
   assert.equal((await ready()).status, 200);
   assert.deepEqual(writes, [{ pullRequestId: pr.id }]);

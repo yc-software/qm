@@ -530,8 +530,11 @@ export async function brokerCredentialCall(opts: {
   const cronId = cronIdOf(claims.threadRef);
   if (merge && cronId) {
     let mode: WatchWrite = "direct";
-    if (merge.readyPullId) mode = "ready";
-    else if (merge.queuePullId) mode = "queue";
+    if (merge.readyPullId) {
+      if ((await opts.createdHere?.(merge.target, merge.readyPullId)) !== true)
+        return deny(403, "auto_pilot_merge_held", "A watch cannot mark another conversation's PR ready.", rec.host);
+      mode = "ready";
+    } else if (merge.queuePullId) mode = "queue";
     scheduledWrite = { id: cronId, target: merge.target, mode };
   }
   let result: BrokerResult;
