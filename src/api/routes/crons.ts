@@ -12,7 +12,7 @@ import { errMessage } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
 import { notifyOwnerOfCronEdit } from "../../triggers/edit-notice.ts";
-import { administersCron, cronTaskRewrite, retiresCron } from "../control-service.ts";
+import { administersCron, cronTaskRewrite, retiresCron } from "../cron-administration.ts";
 import { CRON_PATCH_NOTHING_TO_CHANGE } from "../control-service.ts";
 import { tenantOf, withActor, withInternalAudience, type ApiCtx, type Route } from "./route.ts";
 
