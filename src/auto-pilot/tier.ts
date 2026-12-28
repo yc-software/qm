@@ -1,13 +1,9 @@
 const protectedDirectories = new Set(
-  ".auto-pilot .claude .codex .cursor .agents .github .gitlab .husky skills skills-seed prompts auto-pilot workflows scripts auth authentication authorization security secrets credentials crypto infra infrastructure deploy deployment migrations terraform helm k8s kubernetes".split(
+  ".auto-pilot auto-pilot .github .gitlab workflows auth authentication authorization security secrets credentials crypto infra infrastructure deploy deployment migrations terraform helm k8s kubernetes".split(
     " ",
   ),
 );
-const protectedNames = new Set(
-  "codeowners owners owners_aliases maintainers agents.md claude.md gemini.md skill.md copilot-instructions.md .cursorrules .windsurfrules .clinerules package.json package-lock.json npm-shrinkwrap.json pnpm-lock.yaml yarn.lock gemfile gemfile.lock cargo.toml cargo.lock go.mod go.sum pyproject.toml poetry.lock uv.lock makefile justfile .gitattributes .gitmodules .npmrc".split(
-    " ",
-  ),
-);
+const protectedNames = new Set("codeowners owners owners_aliases maintainers".split(" "));
 const LINK_MODES = ["120000", "160000"];
 
 export const protectedPaths = {

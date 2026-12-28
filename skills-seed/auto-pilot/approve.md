@@ -17,7 +17,7 @@ Auto-pilot approval [*] <rule for every repo>
 
 - **Organization notebook:** the policy. Its rules replace the default criteria where they differ, so they can allow more or less. Only people who can write the organization notebook can set them.
 - **Conversation notebook and standing guidance:** holds only. They can require a person, never override a higher hold. Honor narrower requests and channel instructions separately.
-- **Protected paths** (CI, agent instructions and skills, dependency manifests, auth, security, infrastructure, deploy and migration directories) always need a human; no rule changes that.
+- **Protected paths** (auth, security, credential, CI, infrastructure, deploy and migration directories, and Auto-pilot's own rules) always need a human; no rule changes that. QM's tier model judges every other change by what it does, including dependencies, scripts, skills and agent instructions.
 
 When someone asks to add, change or remove a rule, save it in the notebook they name; a rule meant to loosen goes in the organization's notebook.
 

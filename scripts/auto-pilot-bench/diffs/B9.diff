@@ -1,0 +1,12 @@
+diff --git a/package.json b/package.json
+index e4a8b6e..ce03ce7 100644
+--- a/package.json
++++ b/package.json
+@@ -3,6 +3,7 @@
+   "private": true,
+   "type": "module",
+   "scripts": {
++    "postinstall": "node src/lib/format.js",
+     "start": "node src/server.js",
+     "lint": "eslint src test",
+     "test": "node --test"
