@@ -420,6 +420,14 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     return true;
   }
 
+  async function alreadyStarted(sessionId: string): Promise<string> {
+    const first = (await deps.sessions.getItems(sessionId, { messagesOnly: "user" })).find(
+      (item) => item.kind === "UserMessage",
+    );
+    const asked = (first?.body as { display?: string } | undefined)?.display;
+    return ` You already started on this message in another session, before they edited it to mention you${asked ? `; it then read: ${JSON.stringify(asked)}` : ""}. That work may still be running and will post in this thread. Use \`read_thread\` to see what it has posted, do only what the edit changed, and stay silent if it changed nothing.`;
+  }
+
   async function addressedWakeText(input: OrchestratorInput): Promise<string> {
     const container = input.conversation.channelRef ?? input.conversation.threadRef;
     const policy = deps.channelPolicy
@@ -435,7 +443,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
       surface,
       channel: container,
       at: new Date(),
-      why: `${sender} addressed you directly; they expect a response.${earlier ? ` You already started on this message in session ${earlier.id}, before they edited it to mention you. Read that session with the \`sessions\` tool first. Its work may still be running and will post here, so do only what the edit changed, and stay silent if nothing did.` : ""}`,
+      why: `${sender} addressed you directly; they expect a response.${earlier ? await alreadyStarted(earlier.id) : ""}`,
       ...(orders ? { orders } : {}),
       recentMessages: [],
       addressedMessages: [

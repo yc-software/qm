@@ -1086,7 +1086,9 @@ test("a solicited ask in a group DM runs as the asking person via group-membersh
     const origin = { kind: "human" as const, messageTs: "500.1" };
     await built.app.turn({ surface: "slack", conversation, actor, origin, text: "@bot group solicited reply" });
     const edited = await built.sessions.getItems((await built.sessions.getByThread("grp:edited"))!.id);
-    assert.ok(edited.some((e) => e.kind === "UserMessage" && e.text?.includes(session!.id)));
+    assert.ok(
+      edited.some((e) => e.kind === "UserMessage" && e.text?.includes('it then read: "!post group solicited reply"')),
+    );
   } finally {
     await built.runtime.stop();
   }
