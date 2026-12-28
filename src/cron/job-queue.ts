@@ -148,7 +148,7 @@ export function createPgBossCronQueue(
     },
     async enqueueCheck(targets) {
       if (!targets.length) return;
-      if (!started || !periodic) throw new Error("Check worker unavailable");
+      if (!initialized || !periodic) throw new Error("Check worker unavailable");
       await boss.insert(
         periodic.name,
         targets.map((data) => {
