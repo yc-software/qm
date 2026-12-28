@@ -8,7 +8,7 @@ import { slackHint, slackInput, type SlackSkin } from "./composer-slack";
 import { reportHandledError } from "./browser-errors.ts";
 import { appEditSlug } from "../../chassis/src/app-edit";
 import { runtimeConfigKey, loadRuntimeConfig, saveRuntimeConfig, subscribeRuntimeConfig } from "./runtime-config-store";
-import { getRuntimeConfig, type RuntimeConfig } from "./runtime-config-cache.ts";
+import { getRuntimeConfig, type ModelAccount, type RuntimeConfig } from "./runtime-config-cache.ts";
 import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
 import { createFileDragState } from "./file-drag";
 import type { Attachment } from "@earendil-works/pi-web-ui";
@@ -61,6 +61,9 @@ import {
   defaultEffortForModel,
   defaultModelValue,
   getModelOptions,
+  modelOptionAccount,
+  modelOptionFor,
+  modelPickValue,
   type EffortLevel,
   type ModelOption,
   type ModelOptionValue,
@@ -153,10 +156,6 @@ function carryModelPick(fromThreadRef: string | null, toThreadRef: string): void
   if (pick) rememberThreadPick(toThreadRef, pick);
 }
 
-function modelOptionFor(value: ModelOptionValue, scopeKey?: string | null): ModelOption | undefined {
-  return getModelOptions(scopeKey).find((option) => option.value === value);
-}
-
 function persistPreference(key: string, value: string): void {
   try {
     localStorage.setItem(key, value);
@@ -206,6 +205,7 @@ export interface ComposerSubmission {
   model: string;
   thinkingLevel?: string;
   fastMode?: boolean;
+  modelAccount?: ModelAccount;
   attachments?: CoreAttachment[];
 }
 
@@ -454,6 +454,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         threadRef: ctx.chat.state.threadRef!,
         scopeId: ctx.chat.state.scopeId,
         sessionId: () => ctx.chat.state.sessionId,
+        modelAccount: pickedAccount,
         onChange,
       }),
   });
@@ -493,6 +494,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   function currentModelOption(): ModelOption | undefined {
     const picked = ctx.chat.state.threadRef ? threadModelPicks.get(ctx.chat.state.threadRef) : undefined;
     return modelOptionFor(picked ?? defaultModelId(), scopeKey());
+  }
+
+  function pickedAccount(): ModelAccount | undefined {
+    const selected = currentModelOption();
+    return selected && !followsDefault() ? modelOptionAccount(selected, scopeKey()) : undefined;
   }
 
   function followsDefault(): boolean {
@@ -557,7 +563,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const pick = threadRef ? threadModelPicks.get(threadRef) : undefined;
     const picked = pick ? modelOptionFor(pick, scopeKey()) : undefined;
     if (!threadRef || !previous || !picked) return;
-    if (picked.model.id !== previous.modelId) return;
+    if (picked.value !== previous.modelId) return;
     forgetThreadPick(threadRef);
     effortOverride = undefined;
     fastModeOverride = undefined;
@@ -573,7 +579,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         (option) => presetModelId(option.value) === presetModelId(selected!.value),
       );
       if (preferred && preferred.value !== selected.value) {
-        rememberThreadPick(threadRef, preferred.value);
+        rememberThreadPick(threadRef, modelPickValue(preferred, scopeKey()));
         selected = preferred;
       }
     }
@@ -627,7 +633,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         if (current && settings) {
           if (effortSelectionRevision === effortRevision) effortOverride = settings.effort;
           if (fastSelectionRevision === fastRevision) fastModeOverride = settings.fast;
-          if (ctx.chat.state.threadRef) rememberThreadPick(ctx.chat.state.threadRef, current.value);
+          if (ctx.chat.state.threadRef)
+            rememberThreadPick(ctx.chat.state.threadRef, modelPickValue(current, scopeKey()));
           rememberActiveTweaks(current);
         } else if (
           !change.keep &&
@@ -715,10 +722,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
             ariaLabel: "Replacement model",
             value: "",
             options: html`<option value="" selected>Select a model…</option>
-              ${getModelOptions(scopeKey()).map((option) => html`<option value=${option.value}>${option.label}</option>`)}`,
+              ${getModelOptions(scopeKey()).map((option) => html`<option value=${option.value}>${option.label}${option.source ? ` · ${option.source}` : ""}</option>`)}`,
             onChange: async (value) => {
               const option = modelOptionFor(value, scopeKey());
               if (!option) return;
+              if (option.account) return selectModel(value, agent);
               await changeScopeRuntime({ modelId: option.model.id }, agent);
               if (getRuntimeConfig(scopeKey())?.effective.modelId === option.model.id) selectModel(value, agent);
             },
@@ -1328,7 +1336,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       );
       if (other) loadout.push({ value: other.value, effort: defaultEffortForModel(other.model), fast: false });
     }
-    return reconcileLoadout(loadout, getModelOptions(scopeKey()), active).map((entry) =>
+    const saved = loadout.map((entry) => ({
+      ...entry,
+      value: modelOptionFor(entry.value, scopeKey())?.value ?? entry.value,
+    }));
+    return reconcileLoadout(saved, getModelOptions(scopeKey()), active).map((entry) =>
       normalizeLoadoutEntry(entry, modelOptionFor(entry.value, scopeKey())!),
     );
   }
@@ -1964,6 +1976,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     if (!started) return sendPromptNow(agent, flipSteer, fromKey);
     clearActiveDraft();
     void refreshSessions();
+    carryModelPick(ctx.chat.state.threadRef, started.threadRef);
     await sendInStartedChat(started, draft, attachments);
   }
 
@@ -1974,6 +1987,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       model: selected.model.id,
       thinkingLevel: composerState.effortLevel,
       fastMode: modelSupportsFastMode(scopeKey(), selected.model.id) && effectiveFastMode(),
+      modelAccount: modelOptionAccount(selected, scopeKey()),
     };
   }
 
@@ -2365,7 +2379,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     if (!option) return;
     ++modelSelectionRevision;
     const previousDefaultEffort = defaultEffortForModel(currentModelOption()?.model);
-    if (ctx.chat.state.threadRef) rememberThreadPick(ctx.chat.state.threadRef, option.value);
+    if (ctx.chat.state.threadRef) rememberThreadPick(ctx.chat.state.threadRef, modelPickValue(option, scopeKey()));
     agent.state.model = option.model;
     if (composerState.effortLevel === previousDefaultEffort) {
       composerState.effortLevel = defaultEffortForModel(option.model);
@@ -2511,6 +2525,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     resizeComposer,
     currentModelOption,
     followsDefault,
+    pickedAccount,
     followScopeDefault,
     carryModelPick,
     refreshRuntimeSelection,

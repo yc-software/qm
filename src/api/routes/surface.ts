@@ -19,7 +19,12 @@ import {
   type MemoryProviderProblem,
 } from "../../memory/provider-outcome.ts";
 import { suggestedActivityRoutes } from "./suggested-activities.ts";
-import { runtimeConfigBody, userRuntimeConfigBody, withAppEditRuntime } from "../runtime-config.ts";
+import {
+  pickerRuntimeConfigBody,
+  runtimeConfigBody,
+  userRuntimeConfigBody,
+  withAppEditRuntime,
+} from "../runtime-config.ts";
 import { canReadNotebook, searchAcrossScopes } from "../../memory/cross-scope.ts";
 import { sessionSharingRoutes } from "./session-sharing.ts";
 import { sessionParticipantRoutes } from "./session-participants.ts";
@@ -1549,7 +1554,7 @@ async function getRuntimeConfig(ctx: ApiCtx): Promise<void> {
       ctx,
       ctx.url.searchParams.get("account") === "company"
         ? await runtimeConfigBody(ctx, target.scope)
-        : await userRuntimeConfigBody(ctx, target.scope, target.actorId),
+        : await pickerRuntimeConfigBody(ctx, target.scope, target.actorId),
     ),
   );
 }
@@ -1592,7 +1597,7 @@ async function putRuntimeConfig(ctx: ApiCtx): Promise<void> {
   return sendJson(
     ctx.res,
     200,
-    await withAppEditRuntime(ctx, await userRuntimeConfigBody(ctx, target.scope, target.actorId)),
+    await withAppEditRuntime(ctx, await pickerRuntimeConfigBody(ctx, target.scope, target.actorId)),
   );
 }
 

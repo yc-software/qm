@@ -820,6 +820,7 @@ export function createChatSurface(
     return {
       effortLevel: ctx.composer.state.effortLevel,
       fastMode: ctx.composer.state.fastMode,
+      modelAccount: ctx.composer.pickedAccount(),
       ...target,
     };
   }
@@ -4086,6 +4087,7 @@ export function createChatSurface(
           threadRef: chatState.threadRef,
           scopeId: chatState.scopeId,
           channelName: chatState.contextName,
+          modelAccount: ctx.composer.pickedAccount(),
         },
         queuedRunId,
       ),

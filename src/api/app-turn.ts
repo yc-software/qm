@@ -1,3 +1,4 @@
+import type { ModelAccount } from "../resolution/config-store.ts";
 import { isSystemActor, personaSlackAccount } from "../types.ts";
 import { AUTOMATION_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 import { surfaceClient } from "../../plugins/chassis/src/client-surface.ts";
@@ -279,6 +280,11 @@ export function createTurnMethods(
     return deps.advisoryLock.withLock("session-tree-admission", stop);
   }
   const stopRun = (run: Run, tree: boolean, botRunsOnly = false) => stopThread(run.sessionId, run, tree, botRunsOnly);
+  async function turnAccount(principal: string, chosen: ModelAccount | undefined, person: boolean) {
+    const allowed = chosen && !(person && chosen === "company" && (await deps.config.getIndividualModelAuthDurable()));
+    return allowed ? chosen : await deps.config.getModelAccountDurable(principal);
+  }
+
   const methods: ReturnType<typeof createTurnMethods> = {
     async turn(
       req: TurnRequest,
@@ -428,7 +434,7 @@ export function createTurnMethods(
           botActor: req.botActor,
           personaId: req.personaId,
         })
-          ? (req.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)))
+          ? await turnAccount(actor.id, req.modelAccount, origin.kind === "human")
           : "company";
       const individualAuth = origin.kind === "human" && !sessionTurn && modelAccount !== "company";
       const automated = req.origin?.kind === "automation";
@@ -436,7 +442,13 @@ export function createTurnMethods(
         { surface: req.surface, automated, infrequentCron: req.infrequentCron },
         isSubagentThreadRef(req.conversation.threadRef),
       );
-      const modelRefusal = await turnModelRefusal(deps, req, actor.id, individualAuth, runtimePurpose);
+      const modelRefusal = await turnModelRefusal(
+        deps,
+        req,
+        actor.id,
+        individualAuth ? modelAccount : undefined,
+        runtimePurpose,
+      );
       if (modelRefusal) return { status: "refused", reason: modelRefusal };
 
       const rawAudience = req.conversation.audience ?? [req.actor];
@@ -1046,7 +1058,7 @@ export function createTurnMethods(
           text: signal.text ?? "",
           hasFiles: Boolean(signal.request?.attachments?.length),
           actorId: principal,
-          modelAccount: await deps.config.getModelAccountDurable(principal),
+          modelAccount: await turnAccount(principal, signal.request?.modelAccount, true),
           routed: false,
         },
         liveTurnOf(run),
