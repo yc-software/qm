@@ -2941,23 +2941,6 @@ qm-markdown .tok-in {
 .reply-versions-toggle[aria-expanded="true"] > .activity-chevron {
   transform: rotate(90deg);
 }
-.work-fold > summary > .activity-chevron,
-.stopped-work > summary > .activity-chevron,
-.tool-expandable > summary > .activity-chevron {
-  transition: transform 220ms cubic-bezier(0.2, 0, 0, 1);
-}
-.work-fold[data-closing] > summary > .activity-chevron,
-.stopped-work[data-closing] > summary > .activity-chevron,
-.tool-expandable[data-closing] > summary > .activity-chevron {
-  transform: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .work-fold > summary > .activity-chevron,
-  .stopped-work > summary > .activity-chevron,
-  .tool-expandable > summary > .activity-chevron {
-    transition: none;
-  }
-}
 .work-divider {
   height: 1px;
   background: var(--border);
@@ -3039,15 +3022,18 @@ qm-markdown .tok-in {
 .file-html-card[open] > .file-html-bar > .activity-chevron {
   transform: rotate(90deg);
 }
+:is(.work-fold, .stopped-work, .tool-expandable) > summary > .activity-chevron,
 .thinking-row > .thinking-summary > .activity-chevron,
 .file-html-card > .file-html-bar > .activity-chevron {
   transition: transform 220ms cubic-bezier(0.2, 0, 0, 1);
 }
+:is(.work-fold, .stopped-work, .tool-expandable)[data-closing] > summary > .activity-chevron,
 .thinking-row[data-closing] > .thinking-summary > .activity-chevron,
 .file-html-card[data-closing] > .file-html-bar > .activity-chevron {
   transform: none;
 }
 @media (prefers-reduced-motion: reduce) {
+  :is(.work-fold, .stopped-work, .tool-expandable) > summary > .activity-chevron,
   .thinking-row > .thinking-summary > .activity-chevron,
   .file-html-card > .file-html-bar > .activity-chevron {
     transition: none;
@@ -6539,6 +6525,15 @@ a.file-card:hover {
 }
 
 .context-resource-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  text-align: left;
   cursor: default;
 }
 .context-resource-row .context-session-title {
@@ -6549,9 +6544,6 @@ a.file-card:hover {
   flex-wrap: wrap;
   justify-content: flex-end;
   row-gap: 4px;
-}
-.context-resource-row:hover {
-  background: var(--background);
 }
 .context-resource-link {
   color: var(--foreground);
@@ -6579,9 +6571,6 @@ a.file-card:hover {
   font: inherit;
   font-size: var(--font-13);
   cursor: pointer;
-}
-.context-resource-action:hover:not(:disabled) {
-  background: var(--background);
 }
 .context-resource-action.danger:hover:not(:disabled) {
   border-color: var(--destructive);
