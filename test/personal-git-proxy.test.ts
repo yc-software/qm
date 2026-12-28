@@ -4,6 +4,7 @@ import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { installPrincipalLinks } from "../src/directory/person.ts";
+import { createdInConversation } from "../src/auto-pilot/pull-origin.ts";
 import { chatBefore } from "../src/auto-pilot/merge-chat.ts";
 import { PARENT_INTERRUPT, USER_STOP } from "../src/sessions/session-syscalls.ts";
 import assert from "node:assert/strict";
@@ -248,7 +249,8 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   let calls = 0;
   let classified: unknown;
   const send = async (extra = {}, claims = {}, status = 201) => {
-    const text = JSON.stringify({ ...pull, ...extra });
+    const response = { ...pull, ...extra };
+    const text = JSON.stringify({ node_id: `PR_${response.number}`, ...response });
     let returned: { body: string; watchId?: string; watchUnavailable?: true } | undefined;
     await credentialRoutes[0]!.handle({
       tenant: testTenant,
@@ -313,17 +315,38 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   await send({}, { chatReplyRunId: "different" });
   await send({}, { autoPilot: undefined });
   await send({}, {}, 422);
+  const target = { owner: "acme", repo: "repo", number: 42, sha, from: "c".repeat(40) };
+  const created = (ref: string, id = "PR_42") =>
+    createdInConversation(testTenant, built, { ...capability, threadRef: ref }, target, id);
+  assert.equal(await created(threadRef), false);
+  assert.equal(await send({ node_id: undefined }), true);
+  const replay = await built.runs.enqueue({
+    sessionId: randomUUID(),
+    request: { ...run.request, approval: { requestId: "retry", approved: true } },
+  });
+  const resumed = await built.runs.claimById(replay.run.id, "worker", 60000);
+  assert.ok(resumed?.leaseToken);
+  assert.equal(
+    await send({}, { threadRef: resumed.sessionId, runId: resumed.id, runLeaseToken: resumed.leaseToken }),
+    undefined,
+  );
+  assert.equal(await created(threadRef), false);
   assert.equal(calls, 0);
   assert.equal(await send(), undefined);
   assert.equal(calls, 1);
   assert.equal((await jobs()).length, 0);
   answer = "submit";
   const ids = await Promise.all([send(), send()]);
+  assert.equal(await created(threadRef), true);
+  assert.equal(await created(threadRef, "PR_43"), false);
+  const otherSession = await built.sessions.getOrCreateByThread(randomUUID(), "dm", scope, undefined, "web");
+  assert.equal(await created(otherSession.threadRef), false);
   const watches = await jobs();
   assert.equal(watches.length, 1);
   const watch = watches[0]!;
   assert.deepEqual(ids, [watch.id, watch.id]);
   assert.equal(watch.sessionRef, threadRef);
+  assert.equal(await created(`cron:${watch.id}:fire:123`), true);
   assert.equal(watch.watchKey, "github.com/acme/repo#42");
   assert.equal(watch.watchSubmitSha, sha);
   assert.equal(watch.nextFireAt, watch.createdAt + 600_000);

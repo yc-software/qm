@@ -7,6 +7,7 @@ import {
 } from "../credential-broker.ts";
 import { personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { brokerConnectorCall } from "../connector-broker.ts";
+import { createdInConversation } from "../../auto-pilot/pull-origin.ts";
 import { watchCreatedPull, watchFailure } from "../../auto-pilot/watch-created-pull.ts";
 import { watchSubmissionHold } from "../../auto-pilot/watch-submission.ts";
 import { sendJson } from "../http.ts";
@@ -85,7 +86,10 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       audit,
       approvalRevision: async (repo) => (await policyFor(repo)).revision,
       ...(questions && capability
-        ? { recordPullRead: (verify) => recordMergeContext(tenantOf(ctx), questions, deps, capability, verify) }
+        ? {
+            createdHere: (target, id) => createdInConversation(tenantOf(ctx), deps, capability, target, id),
+            recordPullRead: (verify) => recordMergeContext(tenantOf(ctx), questions, deps, capability, verify),
+          }
         : {}),
       ...(deps.autoPilotReviews ? { reviews: deps.autoPilotReviews } : {}),
       ...(approvedMerge ? { approvedMerge } : {}),

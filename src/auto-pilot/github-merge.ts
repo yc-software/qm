@@ -9,6 +9,7 @@ const pullQuery = `query ReviewedPull($owner: String!, $repo: String!, $number: 
     pullRequest(number: $number) {
       id state headRefOid baseRefOid isMergeQueueEnabled isInMergeQueue isDraft autoMergeRequest { enabledAt }
       ... @include(if: $gate) {
+        viewerDidAuthor
         mergeStateStatus
         statusCheckRollup {
           commit { oid }
@@ -128,6 +129,7 @@ async function pullPage(
           isInMergeQueue: boolean;
           isDraft: boolean;
           autoMergeRequest: { enabledAt: string } | null;
+          viewerDidAuthor?: boolean;
           mergeStateStatus: string;
           statusCheckRollup: { commit: { oid: string }; contexts: Page<Check> } | null;
           reviewThreads: Page<{ isResolved: boolean }>;

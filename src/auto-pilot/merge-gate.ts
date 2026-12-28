@@ -270,6 +270,7 @@ export async function autoPilotMergeCheck(
   github: GitHubRequest,
   requireConsent?: true,
   approvalRevision?: (repo: string) => Promise<string>,
+  createdHere?: (target: ReviewedTarget, id: string) => Promise<boolean>,
 ): Promise<MergeCheck | null> {
   const merge = mergeRequest(method, url, body);
   if (merge && "refused" in merge) return `auto-pilot holds this merge: ${merge.refused}.`;
@@ -308,7 +309,7 @@ export async function autoPilotMergeCheck(
   }
   return {
     target,
-    needsConsent,
+    needsConsent: needsConsent || pr.viewerDidAuthor !== true || (await createdHere?.(target, pr.id)) !== true,
     async changesAt({ sha, from }) {
       if (!isCommit(sha) || !isCommit(from)) return { why: "invalid revision for comparison" };
       const diff =

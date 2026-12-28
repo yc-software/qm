@@ -377,6 +377,7 @@ export async function brokerCredentialCall(opts: {
   reviews?: Pick<ReviewStore, "get">;
   recordPullRead?: (verify: () => Promise<ReviewedTarget | undefined>) => Promise<void>;
   approvalRevision?: (repo: string) => Promise<string>;
+  createdHere?: (target: ReviewedTarget, id: string) => Promise<boolean>;
   approvedMerge?: ConsentCheck;
 }): Promise<BrokerResult> {
   const { tenant, claims, body, orgScopeId, reader, fetchImpl } = opts;
@@ -505,6 +506,7 @@ export async function brokerCredentialCall(opts: {
           github,
           opts.approvedMerge ? true : undefined,
           opts.approvalRevision,
+          opts.createdHere,
         )
       : null;
   if (typeof merge === "string") return deny(403, "auto_pilot_merge_held", merge, rec.host);
@@ -528,8 +530,11 @@ export async function brokerCredentialCall(opts: {
   const cronId = cronIdOf(claims.threadRef);
   if (merge && cronId) {
     let mode: WatchWrite = "direct";
-    if (merge.readyPullId) mode = "ready";
-    else if (merge.queuePullId) mode = "queue";
+    if (merge.readyPullId) {
+      if ((await opts.createdHere?.(merge.target, merge.readyPullId)) !== true)
+        return deny(403, "auto_pilot_merge_held", "A watch cannot mark another conversation's PR ready.", rec.host);
+      mode = "ready";
+    } else if (merge.queuePullId) mode = "queue";
     scheduledWrite = { id: cronId, target: merge.target, mode };
   }
   let result: BrokerResult;

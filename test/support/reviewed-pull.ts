@@ -33,6 +33,7 @@ export const githubPull = (headRefOid: string, baseRefOid: string, isMergeQueueE
       pullRequest: {
         id: "pr-from-github",
         state: "OPEN",
+        viewerDidAuthor: true,
         headRefOid,
         baseRefOid,
         isMergeQueueEnabled,
