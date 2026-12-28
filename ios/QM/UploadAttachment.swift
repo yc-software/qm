@@ -345,7 +345,8 @@ extension ChatModel {
         guard try current() else { break }
         guard attachments.count < AttachmentUpload.maximumFiles else {
           failures.append(
-            "Up to \(AttachmentUpload.maximumFiles) files can be attached. Remove an attachment before adding more.")
+            "Up to \(AttachmentUpload.maximumFiles) files can be attached. Remove an attachment before adding more."
+          )
           break
         }
         uploadingName = source.name
