@@ -9,10 +9,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   assertAwsDeploymentStorage,
-  assertAwsServiceDiscovery,
-  assertAwsPublicListener,
-  assertAwsPublicRouting,
-  assertGithubDeployTrust,
   awsCheckLive,
   awsCoreRequest,
   awsBackgroundWorkBootState,
@@ -26,7 +22,6 @@ import {
   taskDefinitionForBackgroundWork,
   awsStatus,
   awsUp,
-  githubTrustSubject,
   imageTransferArgs,
   isPinnedWorkloadImage,
   probeAwsSecretStore,
@@ -35,8 +30,14 @@ import {
   serviceEnvironment,
   taskDefinitionChanges,
   taskDefinitionDiff,
-  awsTargetGroupName,
 } from "../src/backends/aws.ts";
+import {
+  assertAwsServiceDiscovery,
+  assertAwsPublicListener,
+  assertAwsPublicRouting,
+  awsTargetGroupName,
+} from "../src/backends/aws-routing-checks.ts";
+import { assertGithubDeployTrust, githubTrustSubject } from "../src/backends/aws-github-trust.ts";
 import type { QmConfig } from "../src/config.ts";
 import { runnableServices } from "../src/services.ts";
 import { computedSecrets } from "../src/secrets.ts";
