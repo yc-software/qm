@@ -60,7 +60,7 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
   const s = await create();
   const events = [
     { seq: 1, at: 1, kind: "started", sessionId: "cc-1" },
-    { seq: 2, at: 2, kind: "progress", text: "Reading the test" },
+    { seq: 2, at: 2, kind: "progress", tool: "AskUserQuestion", input: { questions: [{ question: "Which test?" }] } },
     { seq: 3, at: 3, kind: "question", requestId: "r1", tool: "AskUserQuestion", questions: [] },
   ];
   assert.deepEqual(await harness.sync((await harness.get(s.id))!, { events, commandCursor: 0, wait: false }), {
@@ -70,7 +70,7 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
   await until(() => calls.length > 0);
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.conversation.threadRef, "thread-1");
-  assert.match(calls[0]!.text, /Reading the test/);
+  assert.match(calls[0]!.text, /Which test\?/);
 
   const waiting = harness.sync((await harness.get(s.id))!, { events, commandCursor: 0, wait: true });
   await new Promise((r) => setTimeout(r, 100));
@@ -92,7 +92,7 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
   assert.equal(session?.nativeSessionId, "cc-1");
   assert.equal(session?.wakes.length, 0);
   const [status] = await deliveries.pending("slack");
-  assert.match(status!.text, /waiting on an answer/);
+  assert.match(status!.text, /waiting on an answer · .*\n> AskUserQuestion Which test\?$/);
   await deliveries.ack(status!.id, Date.now(), 1, "9.9");
   await harness.sync((await harness.get(s.id))!, {
     events: [{ seq: 4, at: 4, kind: "turn_done" }],
