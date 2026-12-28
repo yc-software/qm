@@ -140,16 +140,7 @@ function turnUsage(result, last) {
   return { totals, turn };
 }
 
-function skipCanUseToolUnusedInBypassModeWarning() {
-  const emitWarning = process.emitWarning.bind(process);
-  process.emitWarning = (warning, ...rest) => {
-    const code = typeof rest[0] === "object" ? rest[0]?.code : rest[1];
-    if (code !== "CLAUDE_SDK_CAN_USE_TOOL_SHADOWED") emitWarning(warning, ...rest);
-  };
-}
-
 async function run() {
-  skipCanUseToolUnusedInBypassModeWarning();
   const { query } = await import("@anthropic-ai/claude-agent-sdk");
   const config = readJson(paths.config, null);
   if (!config) throw new Error(`no config in ${dir}; run init first`);
@@ -494,7 +485,10 @@ async function supervise() {
   let backoff = 1_000;
   for (;;) {
     const startedAt = Date.now();
-    child = spawn(process.execPath, [process.argv[1], "run", "--dir", dir], { stdio: "inherit" });
+    const quiet = process.allowedNodeEnvironmentFlags.has("--disable-warning")
+      ? ["--disable-warning=CLAUDE_SDK_CAN_USE_TOOL_SHADOWED"]
+      : [];
+    child = spawn(process.execPath, [...quiet, process.argv[1], "run", "--dir", dir], { stdio: "inherit" });
     const [code, signal] = await new Promise((r) => child.on("exit", (c, s) => r([c, s])));
     if (code === 0) break;
     if (Date.now() - startedAt > RESTART_MAX_MS) backoff = 1_000;

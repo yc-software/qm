@@ -107,7 +107,10 @@ function wakeTail(events: HarnessEvent[]): HarnessEvent[] {
 function clipInput(value: unknown): unknown {
   if (typeof value === "string")
     return value.length > PROGRESS_FIELD_CHARS ? `${value.slice(0, PROGRESS_FIELD_CHARS)}…` : value;
-  if (Array.isArray(value)) return value.slice(0, PROGRESS_LIST_ITEMS).map(clipInput);
+  if (Array.isArray(value)) {
+    const kept = value.slice(0, PROGRESS_LIST_ITEMS).map(clipInput);
+    return value.length > PROGRESS_LIST_ITEMS ? [...kept, `… ${value.length - PROGRESS_LIST_ITEMS} more`] : kept;
+  }
   if (value && typeof value === "object")
     return Object.fromEntries(Object.entries(value).map(([key, field]) => [key, clipInput(field)]));
   return value;
