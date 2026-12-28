@@ -80,13 +80,13 @@ function unavailableSelection(): boolean {
 }
 
 async function selectProvider(desk: DesktopMeetings, choice: string): Promise<void> {
-  if (choice !== "local" && choice !== "openai") return;
-  if (savingProvider || starting || recorder?.recording || !recorder?.availableProviders.includes(choice)) return;
+  const provider = recorder?.availableProviders.find((available) => available === choice);
+  if (savingProvider || starting || recorder?.recording || !provider) return;
   savingProvider = true;
   startError = null;
   changed();
   try {
-    await desk.setTranscriptionProvider(choice);
+    await desk.setTranscriptionProvider(provider);
   } catch (error) {
     reportHandledError("web:meeting_provider", error);
     startError = problem(error);
