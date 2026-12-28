@@ -131,6 +131,13 @@ function turnUsage(result, last) {
 }
 
 async function run() {
+  // The SDK warns that canUseTool is never called in bypassPermissions. Questions go through askHook in
+  // every mode, and canUseTool serves the other modes after set_mode, so the warning only misleads.
+  const emitWarning = process.emitWarning.bind(process);
+  process.emitWarning = (warning, options, ...rest) =>
+    (options?.code ?? options) === "CLAUDE_SDK_CAN_USE_TOOL_SHADOWED"
+      ? undefined
+      : emitWarning(warning, options, ...rest);
   const { query } = await import("@anthropic-ai/claude-agent-sdk");
   const config = readJson(paths.config, null);
   if (!config) throw new Error(`no config in ${dir}; run init first`);

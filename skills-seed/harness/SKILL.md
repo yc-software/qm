@@ -16,7 +16,7 @@ You stay the person's point of contact; Claude Code does the hands-on work on a 
 
 Claude Code runs with permission checks skipped (`bypassPermissions`), as engineers usually run it, so it does not stop to ask before commands or edits. Its questions (`AskUserQuestion`) still reach you as `question` events in every mode. `set_mode` makes it ask before acting again.
 
-Commits it makes have the computer's own git identity as committer, whatever it sets in the checkout, so pushes from a devbox are accepted. Tell it whom to name as author (`git commit --author="Name <email>"`).
+Its commits keep the computer's own git identity (global config) as committer whatever it sets in the checkout, so a host that only accepts the pushing account as committer takes them. The author is its choice; name the requester in the brief.
 
 ## Commands
 
