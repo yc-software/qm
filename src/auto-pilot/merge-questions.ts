@@ -75,9 +75,9 @@ export function createMergeQuestionStore(pg: PgPool) {
         };
         const saved = await read();
         if (saved) return saved.verdict;
-        const { consent, requests, exactRevision, reason } = await resolve();
+        const { consent, requests, exactRevision, reason, withdrawal } = await resolve();
         if (consent === undefined) return { reason };
-        const verdict = { consent, requests, exactRevision, reason, age };
+        const verdict = { consent, requests, exactRevision, reason, withdrawal, age };
         const [inserted] = await db.q(
           `INSERT INTO idempotency (tenant_id,id,json) VALUES ($1,$2,$3) ON CONFLICT (tenant_id,id) DO NOTHING RETURNING id`,
           [tenant.id, key, jsonbStringify({ key, at: Date.now(), verdict })],
@@ -89,8 +89,8 @@ export function createMergeQuestionStore(pg: PgPool) {
         .then(async (original) => {
           const checked = await reassessScope(original, age, resolve);
           if (checked === original || checked.consent === undefined) return checked;
-          const { consent, requests, exactRevision, reason } = checked;
-          const verdict = { consent, requests, exactRevision, reason, age };
+          const { consent, requests, exactRevision, reason, withdrawal } = checked;
+          const verdict = { consent, requests, exactRevision, reason, withdrawal, age };
           const [updated] = await pg
             .forTenant(tenant)
             .q(
@@ -152,6 +152,31 @@ export function createMergeQuestionStore(pg: PgPool) {
       if (row!.valid !== true) return "expired";
       if (row!.unchanged == null) return "expired";
       return row!.unchanged === true ? "used" : "changed";
+    },
+    async spent(tenant: Tenant, replyId: string, pull: Pick<MergeQuestion, "owner" | "repo" | "number">) {
+      const rows = await pg
+        .forTenant(tenant)
+        .q(`SELECT json ? 'withdrawn' AS withdrawn FROM idempotency WHERE tenant_id=$1 AND id=$2`, [
+          tenant.id,
+          mergeClaimKey(replyId, pull),
+        ]);
+      if (!rows[0]) return;
+      return rows[0].withdrawn === true ? "withdrawn" : "used";
+    },
+    async withdraw(
+      tenant: Tenant,
+      replyId: string,
+      pull: Pick<MergeQuestion, "owner" | "repo" | "number">,
+      withdrawn: { reason: string; model: string },
+    ) {
+      const key = mergeClaimKey(replyId, pull);
+      await pg
+        .forTenant(tenant)
+        .q(`INSERT INTO idempotency (tenant_id,id,json) VALUES ($1,$2,$3) ON CONFLICT (tenant_id,id) DO NOTHING`, [
+          tenant.id,
+          key,
+          jsonbStringify({ key, at: Date.now(), withdrawn }),
+        ]);
     },
     async record(tenant: Tenant, question: MergeQuestion, questionOnly = false): Promise<boolean> {
       const at = Date.now();

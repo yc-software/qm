@@ -71,7 +71,8 @@ export interface GetItemsOptions {
   sinceClear?: boolean;
   seqs?: readonly number[];
   targetSeqs?: readonly number[];
-  messagesOnly?: boolean | "user" | "chat";
+  createdThrough?: number;
+  messagesOnly?: boolean | "user" | "assistant" | "chat";
   resultsFor?: readonly string[];
   transcript?: boolean;
   turnId?: string;
