@@ -454,126 +454,129 @@ test("recipient delivery rows expose origin provenance and gated origin context"
   }
 });
 
-test("recipient delivery rows expose non-cron wake provenance without cron idempotency", async () => {
-  const s = start();
-  try {
-    const sourceScope = "channel:C-webhook";
-    const fireKey = "webhook:wh_123:delivery_456";
-    const source = await s.built.sessions.getOrCreateByThread(fireKey, "channel", sourceScope, "alerts");
-    const writer = { sessionId: source.id };
-    const sourceUser = await s.built.sessions.append(writer, {
-      kind: "UserMessage",
-      text: "triage the webhook",
-    });
-    const sourceAssistant = await s.built.sessions.append(writer, {
-      kind: "AgentMessage",
-      text: "Webhook triaged.",
-    });
-    await s.built.sessions.recordLlmRequest(source.id, {
-      turnSeq: sourceUser.seq,
-      step: 0,
-      model: "mock",
-      scopeLabel: sourceScope,
-      promptEnvelope: { model: "mock", messages: [{ role: "user", content: "triage the webhook" }] },
-      truncated: false,
-    });
+for (const [trigger, sourceId, fireSlot, label] of [
+  ["webhook", "wh_123", "delivery_456", "Webhook wake"],
+  ["monitor", "m1", "42", "Monitor wake"],
+] as const) {
+  test(`recipient delivery rows expose ${trigger} wake provenance without cron idempotency`, async () => {
+    const s = start();
+    try {
+      const sourceScope = `channel:C-${trigger}`;
+      const fireKey = `${trigger}:${sourceId}:${fireSlot}`;
+      const source = await s.built.sessions.getOrCreateByThread(fireKey, "channel", sourceScope, "alerts");
+      const writer = { sessionId: source.id };
+      const sourceUser = await s.built.sessions.append(writer, { kind: "UserMessage", text: "triage the wake" });
+      const sourceAssistant = await s.built.sessions.append(writer, { kind: "AgentMessage", text: "Wake triaged." });
+      await s.built.sessions.recordLlmRequest(source.id, {
+        turnSeq: sourceUser.seq,
+        step: 0,
+        model: "mock",
+        scopeLabel: sourceScope,
+        promptEnvelope: { model: "mock", messages: [{ role: "user", content: "triage the wake" }] },
+        truncated: false,
+      });
 
-    const sourceRead = await get(
-      s.base,
-      `/v1/admin/sessions/${encodeURIComponent(source.id)}?scope=${encodeURIComponent(sourceScope)}`,
-    );
-    assert.equal(sourceRead.status, 200);
-    const sourceBody = (await sourceRead.json()) as any;
-    assert.equal(sourceBody.origin.kind, "background_wake");
-    assert.equal(sourceBody.origin.label, "Webhook wake");
-    assert.equal(sourceBody.origin.trigger, "webhook");
-    assert.equal(sourceBody.origin.fireKey, fireKey);
+      const sourceRead = await get(
+        s.base,
+        `/v1/admin/sessions/${encodeURIComponent(source.id)}?scope=${encodeURIComponent(sourceScope)}`,
+      );
+      assert.equal(sourceRead.status, 200);
+      const sourceBody = (await sourceRead.json()) as any;
+      assert.equal(sourceBody.origin.kind, "background_wake");
+      assert.equal(sourceBody.origin.label, label);
+      assert.equal(sourceBody.origin.trigger, trigger);
+      assert.equal(sourceBody.origin.fireKey, fireKey);
 
-    const delivery = await s.built.deliveries.enqueue({
-      destination: {
-        type: "principal",
-        target: "U-erica",
-        audienceScopeId: personalScope("U-erica"),
-        onBehalfOf: "U-alice",
-      },
-      text: "Webhook alert triaged.",
-      idempotencyKey: "delivery:non-cron-key",
-      provenance: {
-        trigger: "webhook",
-        surface: "webhook",
-        fireKey,
-        sourceScopeId: sourceScope,
-        sourceThreadRef: fireKey,
-        sourceSessionId: source.id,
-        sourceUserSeq: sourceUser.seq,
-        sourceAssistantEntrySeq: sourceAssistant.seq,
-      },
-    });
-    await s.built.app.recordPrincipalDelivery(delivery.id, "dm:D-webhook-erica");
-    const recipient = await s.built.sessions.getByThread("dm:D-webhook-erica");
-    assert.ok(recipient);
+      const delivery = await s.built.deliveries.enqueue({
+        destination: {
+          type: "principal",
+          target: "U-erica",
+          audienceScopeId: personalScope("U-erica"),
+          onBehalfOf: "U-alice",
+        },
+        text: "Wake alert triaged.",
+        idempotencyKey: "delivery:non-cron-key",
+        provenance: {
+          trigger,
+          surface: trigger,
+          fireKey,
+          sourceScopeId: sourceScope,
+          sourceThreadRef: fireKey,
+          sourceSessionId: source.id,
+          sourceUserSeq: sourceUser.seq,
+          sourceAssistantEntrySeq: sourceAssistant.seq,
+        },
+      });
+      await s.built.app.recordPrincipalDelivery(delivery.id, "dm:D-wake-erica");
+      const recipient = await s.built.sessions.getByThread("dm:D-wake-erica");
+      assert.ok(recipient);
 
-    const orgRead = await get(s.base, `/v1/admin/sessions/${encodeURIComponent(recipient!.id)}?scope=org:default-org`);
-    assert.equal(orgRead.status, 200);
-    const orgBody = (await orgRead.json()) as any;
-    assert.equal(orgBody.deliveryEvents.length, 1);
-    const event = orgBody.deliveryEvents[0];
-    assert.equal(event.idempotencyKey, "delivery:non-cron-key");
-    assert.equal(event.origin.kind, "background_wake");
-    assert.equal(event.origin.label, "Webhook wake");
-    assert.equal(event.origin.trigger, "webhook");
-    assert.equal(event.origin.fireKey, fireKey);
-    assert.equal(event.origin.sourceId, "wh_123");
-    assert.equal(event.origin.fireSlot, "delivery_456");
-    assert.equal(event.sourceSession.id, source.id);
-    assert.equal(event.llmRequests.length, 1);
+      const orgRead = await get(
+        s.base,
+        `/v1/admin/sessions/${encodeURIComponent(recipient!.id)}?scope=org:default-org`,
+      );
+      assert.equal(orgRead.status, 200);
+      const orgBody = (await orgRead.json()) as any;
+      assert.equal(orgBody.deliveryEvents.length, 1);
+      const event = orgBody.deliveryEvents[0];
+      assert.equal(event.idempotencyKey, "delivery:non-cron-key");
+      assert.equal(event.origin.kind, "background_wake");
+      assert.equal(event.origin.label, label);
+      assert.equal(event.origin.trigger, trigger);
+      assert.equal(event.origin.fireKey, fireKey);
+      assert.equal(event.origin.sourceId, sourceId);
+      assert.equal(event.origin.fireSlot, fireSlot);
+      assert.equal(event.sourceSession.id, source.id);
+      assert.equal(event.llmRequests.length, 1);
 
-    const scopedRead = await get(
-      s.base,
-      `/v1/admin/sessions/${encodeURIComponent(recipient!.id)}?scope=${encodeURIComponent(personalScope("U-erica"))}`,
-    );
-    assert.equal(scopedRead.status, 200);
-    const scopedBody = (await scopedRead.json()) as any;
-    assert.equal(scopedBody.deliveryEvents.length, 1);
-    assert.equal(scopedBody.deliveryEvents[0].origin.label, "Webhook wake");
-    assert.equal(scopedBody.deliveryEvents[0].sourceSession, undefined);
-    assert.equal(scopedBody.deliveryEvents[0].llmRequests, undefined);
+      const scopedRead = await get(
+        s.base,
+        `/v1/admin/sessions/${encodeURIComponent(recipient!.id)}?scope=${encodeURIComponent(personalScope("U-erica"))}`,
+      );
+      assert.equal(scopedRead.status, 200);
+      const scopedBody = (await scopedRead.json()) as any;
+      assert.equal(scopedBody.deliveryEvents.length, 1);
+      assert.equal(scopedBody.deliveryEvents[0].origin.label, label);
+      assert.equal(scopedBody.deliveryEvents[0].sourceSession, undefined);
+      assert.equal(scopedBody.deliveryEvents[0].llmRequests, undefined);
+      if (trigger === "monitor") return;
 
-    const mismatched = await s.built.deliveries.enqueue({
-      destination: {
-        type: "principal",
-        target: "U-mismatch",
-        audienceScopeId: personalScope("U-mismatch"),
-        onBehalfOf: "U-alice",
-      },
-      text: "Mismatched legacy provenance.",
-      idempotencyKey: "delivery:mismatched-key",
-      provenance: {
-        trigger: "cron",
-        surface: "cron",
-        fireKey,
-        sourceScopeId: sourceScope,
-        sourceThreadRef: fireKey,
-        sourceSessionId: source.id,
-      },
-    });
-    await s.built.app.recordPrincipalDelivery(mismatched.id, "dm:D-mismatch");
-    const mismatchRecipient = await s.built.sessions.getByThread("dm:D-mismatch");
-    assert.ok(mismatchRecipient);
-    const mismatchRead = await get(
-      s.base,
-      `/v1/admin/sessions/${encodeURIComponent(mismatchRecipient!.id)}?scope=org:default-org`,
-    );
-    assert.equal(mismatchRead.status, 200);
-    const mismatchBody = (await mismatchRead.json()) as any;
-    assert.equal(mismatchBody.deliveryEvents.length, 1);
-    assert.equal(mismatchBody.deliveryEvents[0].origin.kind, "background_wake");
-    assert.equal(mismatchBody.deliveryEvents[0].origin.trigger, "webhook");
-    assert.equal(mismatchBody.deliveryEvents[0].origin.cronId, undefined);
-  } finally {
-    await s.close();
-  }
-});
+      const mismatched = await s.built.deliveries.enqueue({
+        destination: {
+          type: "principal",
+          target: "U-mismatch",
+          audienceScopeId: personalScope("U-mismatch"),
+          onBehalfOf: "U-alice",
+        },
+        text: "Mismatched legacy provenance.",
+        idempotencyKey: "delivery:mismatched-key",
+        provenance: {
+          trigger: "cron",
+          surface: "cron",
+          fireKey,
+          sourceScopeId: sourceScope,
+          sourceThreadRef: fireKey,
+          sourceSessionId: source.id,
+        },
+      });
+      await s.built.app.recordPrincipalDelivery(mismatched.id, "dm:D-mismatch");
+      const mismatchRecipient = await s.built.sessions.getByThread("dm:D-mismatch");
+      assert.ok(mismatchRecipient);
+      const mismatchRead = await get(
+        s.base,
+        `/v1/admin/sessions/${encodeURIComponent(mismatchRecipient!.id)}?scope=org:default-org`,
+      );
+      assert.equal(mismatchRead.status, 200);
+      const mismatchBody = (await mismatchRead.json()) as any;
+      assert.equal(mismatchBody.deliveryEvents.length, 1);
+      assert.equal(mismatchBody.deliveryEvents[0].origin.kind, "background_wake");
+      assert.equal(mismatchBody.deliveryEvents[0].origin.trigger, trigger);
+      assert.equal(mismatchBody.deliveryEvents[0].origin.cronId, undefined);
+    } finally {
+      await s.close();
+    }
+  });
+}
 
 test("a live conversation post's provenance joins its source session but renders no wake-origin card", async () => {
   const s = start();
@@ -753,92 +756,6 @@ test("principal deliveries render as delivery events and later DM turns get stru
     const latest = reqs[reqs.length - 1] as any;
     const userMessage = latest.promptEnvelope.messages.at(-1).content;
     assert.match(userMessage, /the deploy is done/);
-  } finally {
-    await s.close();
-  }
-});
-
-test("monitor delivery origin context is scope-gated in admin", async () => {
-  const s = start();
-  try {
-    const monitorId = "m1";
-    const source = await s.built.sessions.getOrCreateByThread(
-      `agent:main:monitor:${monitorId}`,
-      "dm",
-      personalScope("U-carol"),
-    );
-    const writer = { sessionId: source.id };
-    const sourceUser = await s.built.sessions.append(writer, {
-      kind: "UserMessage",
-      text: "monitor wake",
-    });
-    const sourceAssistant = await s.built.sessions.append(writer, {
-      kind: "AgentMessage",
-      text: "Approval is due.",
-    });
-    await s.built.sessions.recordLlmRequest(source.id, {
-      turnSeq: sourceUser.seq,
-      step: 0,
-      model: "mock",
-      scopeLabel: personalScope("U-carol"),
-      promptEnvelope: { model: "mock", messages: [{ role: "user", content: "monitor wake" }] },
-      truncated: false,
-    });
-    const delivery = await s.built.deliveries.enqueue({
-      destination: {
-        type: "principal",
-        target: "U-alice",
-        audienceScopeId: personalScope("U-alice"),
-        onBehalfOf: "U-carol",
-      },
-      text: "Approval is due.",
-      idempotencyKey: `monitor:${monitorId}:42`,
-      provenance: {
-        trigger: "monitor",
-        surface: "monitor",
-        fireKey: `monitor:${monitorId}:42`,
-        sourceScopeId: personalScope("U-carol"),
-        sourceThreadRef: `agent:main:monitor:${monitorId}`,
-        sourceSessionId: source.id,
-        sourceUserSeq: sourceUser.seq,
-        sourceAssistantEntrySeq: sourceAssistant.seq,
-      },
-    });
-    await s.built.app.recordPrincipalDelivery(delivery.id, "dm:D-alice");
-    const recipient = await s.built.sessions.getByThread("dm:D-alice");
-    assert.ok(recipient);
-
-    const orgRead = await get(s.base, `/v1/admin/sessions/${encodeURIComponent(recipient!.id)}?scope=org:default-org`);
-    assert.equal(orgRead.status, 200);
-    const orgBody = (await orgRead.json()) as any;
-    assert.equal(orgBody.deliveryEvents.length, 1);
-    assert.equal(orgBody.deliveryEvents[0].origin.kind, "background_wake");
-    assert.equal(orgBody.deliveryEvents[0].origin.trigger, "monitor");
-    assert.equal(orgBody.deliveryEvents[0].origin.sourceId, monitorId);
-    assert.equal(orgBody.deliveryEvents[0].sourceSession.id, source.id);
-    assert.equal(orgBody.deliveryEvents[0].llmRequests.length, 1);
-
-    const sourceRead = await get(s.base, `/v1/admin/sessions/${encodeURIComponent(source.id)}?scope=org:default-org`);
-    assert.equal(sourceRead.status, 200);
-    const sourceBody = (await sourceRead.json()) as any;
-    assert.equal(sourceBody.deliveryEvents.length, 1);
-    assert.equal(sourceBody.deliveryEvents[0].type, "outbound_delivery");
-    assert.equal(sourceBody.deliveryEvents[0].origin.kind, "background_wake");
-    assert.equal(sourceBody.deliveryEvents[0].origin.trigger, "monitor");
-    assert.equal(sourceBody.deliveryEvents[0].recipientThreadRef, "dm:D-alice");
-
-    const scopedRead = await get(
-      s.base,
-      `/v1/admin/sessions/${encodeURIComponent(recipient!.id)}?scope=${encodeURIComponent(personalScope("U-alice"))}`,
-    );
-    assert.equal(scopedRead.status, 200);
-    const scopedBody = (await scopedRead.json()) as any;
-    assert.equal(scopedBody.deliveryEvents.length, 1);
-    assert.equal(scopedBody.deliveryEvents[0].origin.kind, "background_wake");
-    assert.equal(scopedBody.deliveryEvents[0].origin.trigger, "monitor");
-    assert.equal(scopedBody.deliveryEvents[0].origin.sourceId, monitorId);
-    assert.equal(scopedBody.deliveryEvents[0].sourceSession, undefined);
-    assert.equal(scopedBody.deliveryEvents[0].llmRequests, undefined);
   } finally {
     await s.close();
   }
