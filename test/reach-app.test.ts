@@ -101,15 +101,24 @@ test("reach refuses Slack Connect channels and channels whose roster isn't confi
   const refreshed: string[] = [];
   app.onContextRequestCreated(async ({ id, query }) => {
     if (query.syncDirectory && query.channelId) refreshed.push(query.channelId);
+    if (query.channelId === "C2") {
+      await app.fulfillContextRequest(id, { error: "roster unavailable" });
+      return;
+    }
     if (query.channelId === "C3") await storeChannels(directory, channels, [], undefined, ["C0", "C1", "C3"]);
     await app.fulfillContextRequest(id, { result: { messages: [] } });
   });
   const results = await Promise.all(
-    channels.map(({ name }) => app.resolveReachTarget({ channel: name }, "U2", tenant)),
+    [...channels, channels[2]!].map(({ name }) => app.resolveReachTarget({ channel: name }, "U2", tenant)),
   );
   const errors = results.map((r) => (r.ok ? "ok" : r.error));
-  assert.deepEqual(errors, ["ok", "internal_audience_required", "internal_audience_required", "ok"]);
-  assert.equal((await app.resolveReachTarget({ channel: "guests" }, "U2", tenant)).ok, false);
+  assert.deepEqual(errors, [
+    "ok",
+    "internal_audience_required",
+    "internal_audience_required",
+    "ok",
+    "internal_audience_required",
+  ]);
   assert.deepEqual(refreshed.sort(), ["C2", "C3"]);
 });
 

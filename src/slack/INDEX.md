@@ -50,7 +50,7 @@ People and rooms
 - Room gate: `internalChannelMembers` returns null (not all-internal) when the channel is externally shared or any member is an outsider. Restricted accounts count as outsiders in rosters even when `classifyUser` accepted them as invited (`src/slack/directory.ts#classifyRosterMember`). If channel info or a member lookup fails it throws instead of answering (`src/slack/directory.ts#requireComplete`). Answers are cached 5 s (`src/slack/directory.ts#ROOM_GATE_TTL_MS`).
 - Directory sync to core runs only on the syncing account and under its lease (see State); a crawl whose lease was lost is discarded (`src/slack/directory.ts#crawlAndPush`). It covers non-archived channels and group DMs the bot is a member of.
 
-For a targeted `src/slack/surface-context.ts#q.syncDirectory` on internal accounts, the cached, coalesced `src/slack/directory.ts#checkAllInternalRoom` check keeps guest channels from triggering directory crawls. An eligible channel goes through `src/slack/directory.ts#forceDirectorySync` with its ID; only the persisted directory can establish coverage for reach.
+`src/slack/surface-context.ts#q.syncDirectory` on internal accounts requires a channel ID and passes it to `src/slack/directory.ts#forceDirectorySync` for targeted membership classification. Only the persisted directory can establish coverage for reach.
 
 External-access accounts
 

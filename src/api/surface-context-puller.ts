@@ -62,6 +62,8 @@ export function createSurfaceContextPuller(
       query.syncDirectory ? { waitMs: rosterWaitMs, pollMs, backoff: true } : { waitMs, pollMs },
     );
     if (outcome.status === "done") return outcome.result;
+    if (query.syncDirectory)
+      console.warn("roster refresh", query.channelId, outcome.status, outcome.status === "failed" ? outcome.error : "");
     if (outcome.status === "failed" && outcome.error) return { messages: [], note: outcome.error };
     return null;
   };
@@ -72,7 +74,7 @@ export function createSurfaceContextPuller(
       const pending = refreshes.get(key);
       if (pending) return pending;
       const refresh = parkAndWait(source, query).finally(() => {
-        setTimeout(() => refreshes.delete(key), rosterWaitMs).unref();
+        refreshes.delete(key);
       });
       refreshes.set(key, refresh);
       return refresh;
