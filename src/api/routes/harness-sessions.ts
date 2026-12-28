@@ -141,7 +141,11 @@ async function command(ctx: ApiCtx) {
   if (!session) return;
   const parsed = commandBody.safeParse(ctx.body);
   if (!parsed.success) return sendJson(ctx.res, 400, { error: "bad_request", message: parsed.error.message });
-  const added = await ctx.deps.harness.command(session.id, { ...parsed.data, by: ctx.capability!.actorId });
+  const added = await ctx.deps.harness.command(session.id, {
+    ...parsed.data,
+    by: "qm",
+    onBehalfOf: ctx.capability!.actorId,
+  });
   if (!added) return sendJson(ctx.res, 409, { error: "session_ended" });
   return sendJson(ctx.res, 201, { command: added });
 }

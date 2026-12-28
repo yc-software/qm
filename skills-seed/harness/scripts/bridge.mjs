@@ -65,6 +65,18 @@ function readEvents(after = 0) {
     .map((line) => JSON.parse(line))
     .filter((e) => e.seq > after);
 }
+const toolInput = (input) => {
+  let value = input;
+  if (typeof input === "string") {
+    try {
+      value = JSON.parse(input);
+    } catch {
+      value = input;
+    }
+  }
+  if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  return input === undefined || input === null ? {} : { value: input };
+};
 const clip = (text, max = 600) => {
   const s = typeof text === "string" ? text : JSON.stringify(text);
   return s.length > max ? `${s.slice(0, max)}…` : s;
@@ -128,7 +140,16 @@ function turnUsage(result, last) {
   return { totals, turn };
 }
 
+function skipCanUseToolUnusedInBypassModeWarning() {
+  const emitWarning = process.emitWarning.bind(process);
+  process.emitWarning = (warning, ...rest) => {
+    const code = typeof rest[0] === "object" ? rest[0]?.code : rest[1];
+    if (code !== "CLAUDE_SDK_CAN_USE_TOOL_SHADOWED") emitWarning(warning, ...rest);
+  };
+}
+
 async function run() {
+  skipCanUseToolUnusedInBypassModeWarning();
   const { query } = await import("@anthropic-ai/claude-agent-sdk");
   const config = readJson(paths.config, null);
   if (!config) throw new Error(`no config in ${dir}; run init first`);
@@ -150,14 +171,14 @@ async function run() {
 
   const inbox = [];
   let inboxWaiter;
-  function push(text, from) {
+  function push(text, from, onBehalfOf) {
     inbox.push({
       type: "user",
       session_id: state.nativeSessionId ?? "",
       parent_tool_use_id: null,
       message: { role: "user", content: text },
     });
-    emit("input", { from, text });
+    emit("input", { from, ...(onBehalfOf && { onBehalfOf }), text });
     inboxWaiter?.();
   }
   async function* input() {
@@ -282,7 +303,7 @@ async function run() {
         } else if (m.type === "assistant") {
           for (const block of m.message.content ?? []) {
             if (block.type === "text" && block.text.trim()) emit("progress", { text: block.text });
-            if (block.type === "tool_use") emit("progress", { tool: block.name, input: block.input });
+            if (block.type === "tool_use") emit("progress", { tool: block.name, input: toolInput(block.input) });
           }
           progressAt = Date.now();
         } else if (m.type === "result") {
@@ -315,11 +336,13 @@ async function run() {
         });
         return;
       }
-      push(cmd.type === "steer" ? `[Steering from ${cmd.by ?? from}] ${cmd.text}` : cmd.text, cmd.by ?? from);
+      const by = cmd.by ?? from;
+      const steer = `[Steering from ${by === "qm" ? "QM" : by}] ${cmd.text}`;
+      push(cmd.type === "steer" ? steer : cmd.text, by, cmd.onBehalfOf);
     } else if (cmd.type === "interrupt") {
       await q?.interrupt();
       emit("interrupted", { by: cmd.by ?? from });
-      if (cmd.text) push(cmd.text, cmd.by ?? from);
+      if (cmd.text) push(cmd.text, cmd.by ?? from, cmd.onBehalfOf);
     } else if (cmd.type === "answer") answer(cmd);
     else if (cmd.type === "set_mode") await q?.setPermissionMode(cmd.mode);
     else if (cmd.type === "stop") {

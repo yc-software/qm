@@ -16,6 +16,7 @@ export interface HarnessCommand {
   seq: number;
   type: (typeof HARNESS_COMMAND_TYPES)[number];
   by: string;
+  onBehalfOf?: string;
   at: number;
   text?: string;
   requestId?: string;
@@ -92,6 +93,8 @@ export const HARNESS_WAIT_DEFAULT_SECONDS = 50;
 const WAKE_REDRIVE_MS = 5 * 60_000;
 const BRIDGE_START_MS = 60 * 60_000;
 const PROGRESS_INPUT_CHARS = 300;
+const PROGRESS_FIELD_CHARS = 200;
+const PROGRESS_LIST_ITEMS = 3;
 
 function wakeTail(events: HarnessEvent[]): HarnessEvent[] {
   let size = 0;
@@ -101,11 +104,19 @@ function wakeTail(events: HarnessEvent[]): HarnessEvent[] {
   return events.slice(start);
 }
 
+function clipInput(value: unknown): unknown {
+  if (typeof value === "string")
+    return value.length > PROGRESS_FIELD_CHARS ? `${value.slice(0, PROGRESS_FIELD_CHARS)}…` : value;
+  if (Array.isArray(value)) return value.slice(0, PROGRESS_LIST_ITEMS).map(clipInput);
+  if (value && typeof value === "object")
+    return Object.fromEntries(Object.entries(value).map(([key, field]) => [key, clipInput(field)]));
+  return value;
+}
+
 function brief(e: HarnessEvent): HarnessEvent {
   if (e.kind !== "progress" || e.input === undefined) return e;
-  const input = JSON.stringify(e.input);
-  if (input.length <= PROGRESS_INPUT_CHARS) return e;
-  return { ...e, input: `${input.slice(0, PROGRESS_INPUT_CHARS)}… (whole in bridge.mjs log)` };
+  if (JSON.stringify(e.input).length <= PROGRESS_INPUT_CHARS) return e;
+  return { ...e, input: clipInput(e.input), inputTruncated: true };
 }
 
 function progressInput(input: unknown): string {
