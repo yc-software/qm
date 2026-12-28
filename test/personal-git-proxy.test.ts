@@ -524,7 +524,10 @@ test("a submission claim checks the transcript, queue, lease and question in the
   const two = { ...one, number: 2 };
   const reserve = (candidate: typeof one) => questions.record(testTenant, candidate, true);
   assert.deepEqual((await Promise.all([reserve(one), reserve(two)])).sort(), [false, true]);
+  const mixed = { ...q, owner: "Example", repo: "App" };
+  assert.ok(await questions.record(testTenant, mixed));
   assert.ok(await questions.record(testTenant, q));
+  assert.ok(await questions.record(testTenant, mixed));
   const { run } = await runs.enqueue({
     sessionId: threadRef,
     request: {
@@ -550,6 +553,8 @@ test("a submission claim checks the transcript, queue, lease and question in the
   const fresh = await read();
   assert.equal(await claim(fresh, { ...live, leaseToken: "superseded" }), "expired");
   assert.deepEqual((await Promise.all([claim(fresh), claim(fresh)])).sort(), ["claimed", "used"]);
+  assert.equal(mergeClaimKey(run.id, mixed), `chat-merge:${run.id}:example/app#1`);
+  assert.ok(await built.idempotency.committed(mergeClaimKey(run.id, mixed)));
   await append(randomUUID(), "wait");
   assert.equal(await claim(fresh), "changed");
   await questions.record(testTenant, { ...q, number: 2 });
@@ -1008,7 +1013,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     assert.equal((await run()).status, 403);
     turn++;
   }
-  identified = ["acme/repo#1"];
+  identified = ["Acme/Repo#1"];
   assert.equal((await run()).status, 200);
   assert.deepEqual(writes.pop(), { url: input.url, body: input.body });
   turn++;
