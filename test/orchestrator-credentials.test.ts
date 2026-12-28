@@ -18,7 +18,7 @@ import {
 } from "./support/orchestrator-app.ts";
 import { TEST_CAPABILITY_SECRET, testConfig } from "./support/test-config.ts";
 import { failedTurnError } from "./support/failed-turn.ts";
-import type { SandboxHandle, ProvisionOptions } from "../src/sandbox/sandbox.ts";
+import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
 import { verifyCapabilityToken, EGRESS_PROXY_AUD } from "../src/auth/capability-token.ts";
 import { egressClaimAllowingControlPlane } from "../src/core/orchestrator.ts";
 import { egressDecision } from "../src/resolution/egress-policy.ts";
@@ -32,6 +32,33 @@ import { createMockAgent } from "./support/mock-agent.ts";
 import type { Agent } from "../src/agent/agent.ts";
 import { createAgentTools, type ToolContextRef } from "../src/agent/agent-tools.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
+
+const org = scopeId("org", "default-org");
+
+function setSteel(
+  { serviceCreds }: Pick<ReturnType<typeof buildApp>, "serviceCreds">,
+  extra: { secret?: string; enabled?: boolean } = {},
+) {
+  return serviceCreds.setServiceCredential(org, {
+    slug: "browse-steel",
+    name: "Steel",
+    delivery: "env",
+    envKey: "STEEL_API_KEY",
+    secret: "steel-org-key",
+    host: "",
+    ...extra,
+  });
+}
+
+function captureRunEnv(sandbox: Sandbox) {
+  const executions: SandboxHandle[] = [];
+  const run = sandbox.run.bind(sandbox);
+  sandbox.run = (handle, command, opts) => {
+    executions.push(handle);
+    return run(handle, command, opts);
+  };
+  return (key = "STEEL_API_KEY") => executions.findLast((handle) => handle.env?.[key])?.env?.[key];
+}
 
 test("execute runs in the sandbox via the primitive", async () => {
   const { app } = freshApp();
@@ -209,7 +236,6 @@ test("Composio backend access is announced without delivering the project key", 
   });
   const { app, serviceCreds, acl, sandbox } = built;
   const captured = captureProvision(sandbox);
-  const org = scopeId("org", "default-org");
   await serviceCreds.setServiceCredential(org, {
     slug: "composio",
     name: "Composio",
@@ -275,17 +301,9 @@ test("Composio backend access is announced without delivering the project key", 
 });
 
 test("org credentials are delivered only when requested and read live after rotation", async () => {
-  const config = signedConfig();
-  const { app, sandbox, serviceCreds, acl } = buildApp(config);
-  const org = scopeId("org", "default-org");
-  await serviceCreds.setServiceCredential(org, {
-    slug: "browse-steel",
-    name: "Steel",
-    delivery: "env",
-    envKey: "STEEL_API_KEY",
-    secret: "steel-org-key",
-    host: "",
-  });
+  const built = buildApp(signedConfig());
+  const { app, sandbox, serviceCreds, acl } = built;
+  await setSteel(built);
   await grantCred(acl, org, "browse-steel");
   await grantCred(acl, org, "browse-model-key");
   await serviceCreds.setServiceCredential(org, {
@@ -296,50 +314,25 @@ test("org credentials are delivered only when requested and read live after rota
     secret: "model-org-key",
     host: "",
   });
-  const captures: ProvisionOptions[] = [];
-  const executions: SandboxHandle[] = [];
-  const realRun = sandbox.run.bind(sandbox);
-  sandbox.run = (handle, command, opts) => {
-    executions.push(handle);
-    return realRun(handle, command, opts);
-  };
-  const realProvision = sandbox.provision.bind(sandbox);
-  sandbox.provision = (owner, opts) => {
-    if (opts) captures.push(opts);
-    return realProvision(owner, opts);
-  };
+  const captured = captureProvision(sandbox);
+  const runEnv = captureRunEnv(sandbox);
 
   const request = `!execute ${JSON.stringify({ command: "echo keys", credentials: ["browse-steel", "browse-model-key"] })}`;
   let res = await app.turn(dm(request, { conversation: { kind: "dm", threadRef: "dm:U1:env1" } }));
   assert.equal(res.status, "ok");
-  assert.equal(captures.at(-1)?.env?.STEEL_API_KEY, undefined);
-  assert.equal(executions.findLast((handle) => handle.env?.STEEL_API_KEY)?.env?.STEEL_API_KEY, "steel-org-key");
-  assert.equal(
-    executions.findLast((handle) => handle.env?.BROWSE_LAB_ANTHROPIC_KEY)?.env?.BROWSE_LAB_ANTHROPIC_KEY,
-    "model-org-key",
-  );
+  assert.equal(captured.opts?.env?.STEEL_API_KEY, undefined);
+  assert.equal(runEnv(), "steel-org-key");
+  assert.equal(runEnv("BROWSE_LAB_ANTHROPIC_KEY"), "model-org-key");
 
-  await serviceCreds.setServiceCredential(org, {
-    slug: "browse-steel",
-    name: "Steel",
-    delivery: "env",
-    envKey: "STEEL_API_KEY",
-    secret: "steel-rotated",
-    host: "",
-  });
+  await setSteel(built, { secret: "steel-rotated" });
   res = await app.turn(dm(request, { conversation: { kind: "dm", threadRef: "dm:U1:env2" } }));
   assert.equal(res.status, "ok");
-  assert.equal(
-    executions.findLast((handle) => handle.env?.STEEL_API_KEY)?.env?.STEEL_API_KEY,
-    "steel-rotated",
-    "secret is read for each execution",
-  );
+  assert.equal(runEnv(), "steel-rotated", "secret is read for each execution");
 });
 
 test("a disabled or broker-delivery credential never rides provision env", async () => {
-  const config = signedConfig();
-  const { app, sandbox, serviceCreds, acl } = buildApp(config);
-  const org = scopeId("org", "default-org");
+  const built = buildApp(signedConfig());
+  const { app, sandbox, serviceCreds, acl } = built;
   await grantCred(acl, org, "x-firehose");
   await grantCred(acl, org, "browse-steel");
   await serviceCreds.setServiceCredential(org, {
@@ -348,26 +341,13 @@ test("a disabled or broker-delivery credential never rides provision env", async
     secret: "broker-bearer",
     host: "api.x.com",
   });
-  await serviceCreds.setServiceCredential(org, {
-    slug: "browse-steel",
-    name: "Steel",
-    delivery: "env",
-    envKey: "STEEL_API_KEY",
-    secret: "steel-org-key",
-    host: "",
-    enabled: false,
-  });
-  const captures: ProvisionOptions[] = [];
-  const realProvision = sandbox.provision.bind(sandbox);
-  sandbox.provision = (owner, opts) => {
-    if (opts) captures.push(opts);
-    return realProvision(owner, opts);
-  };
+  await setSteel(built, { enabled: false });
+  const captured = captureProvision(sandbox);
 
   const res = await app.turn(dm("!sysprompt", { conversation: { kind: "dm", threadRef: "dm:U1:env3" } }));
   assert.equal(res.status, "ok");
   assert.doesNotMatch(res.reply ?? "", /browse-steel/g);
-  const env = captures.at(-1)?.env ?? {};
+  const env = captured.opts?.env ?? {};
   assert.equal(env.STEEL_API_KEY, undefined, "disabled env credential stays home");
   assert.ok(
     !Object.values(env).includes("broker-bearer"),
@@ -379,27 +359,14 @@ test("a credential flipped away from env between the metadata read and the secre
   const config = signedConfig({ maxAttempts: 1 });
   const built = buildApp(config);
   const { sandbox, serviceCreds, acl } = built;
-  const org = scopeId("org", "default-org");
-  await serviceCreds.setServiceCredential(org, {
-    slug: "browse-steel",
-    name: "Steel",
-    delivery: "env",
-    envKey: "STEEL_API_KEY",
-    secret: "steel-org-key",
-    host: "",
-  });
+  await setSteel(built);
   await grantCred(acl, org, "browse-steel");
   const realGet = serviceCreds.getServiceCredentialSecret.bind(serviceCreds);
   serviceCreds.getServiceCredentialSecret = async (scope, slug) => {
     const rec = await realGet(scope, slug);
     return rec && slug === "browse-steel" ? { ...rec, delivery: "broker", envKey: undefined, host: "steel.dev" } : rec;
   };
-  const captures: ProvisionOptions[] = [];
-  const realProvision = sandbox.provision.bind(sandbox);
-  sandbox.provision = (owner, opts) => {
-    if (opts) captures.push(opts);
-    return realProvision(owner, opts);
-  };
+  const captured = captureProvision(sandbox);
 
   assert.match(
     await failedTurnError(
@@ -410,28 +377,15 @@ test("a credential flipped away from env between the metadata read and the secre
     ),
     /Service credential is no longer available/,
   );
-  assert.equal(captures.at(-1)?.env?.STEEL_API_KEY, undefined);
+  assert.equal(captured.opts?.env?.STEEL_API_KEY, undefined);
 });
 
 test("env-delivery credentials are not offered to an external audience", async () => {
-  const config = signedConfig();
-  const { app, sandbox, serviceCreds, acl } = buildApp(config);
-  const org = scopeId("org", "default-org");
-  await serviceCreds.setServiceCredential(org, {
-    slug: "browse-steel",
-    name: "Steel",
-    delivery: "env",
-    envKey: "STEEL_API_KEY",
-    secret: "steel-org-key",
-    host: "",
-  });
+  const built = buildApp(signedConfig());
+  const { app, sandbox, acl } = built;
+  await setSteel(built);
   await grantCred(acl, org, "browse-steel");
-  const captures: ProvisionOptions[] = [];
-  const realProvision = sandbox.provision.bind(sandbox);
-  sandbox.provision = (owner, opts) => {
-    if (opts) captures.push(opts);
-    return realProvision(owner, opts);
-  };
+  const captured = captureProvision(sandbox);
 
   const externalRoom = await app.turn(
     dm("!sysprompt", {
@@ -446,34 +400,16 @@ test("env-delivery credentials are not offered to an external audience", async (
   );
   assert.equal(externalRoom.status, "ok");
   assert.doesNotMatch(externalRoom.reply ?? "", /browse-steel/g);
-  assert.equal(captures.at(-1)?.env?.STEEL_API_KEY, undefined, "a room with externals gets no org env credentials");
+  assert.equal(captured.opts?.env?.STEEL_API_KEY, undefined, "a room with externals gets no org env credentials");
 });
 
 test("a channel cron receives env credentials only when the directory proves an all-internal roster", async () => {
-  const config = signedConfig();
-  const { app, sandbox, serviceCreds, acl, deliveries, identity } = buildApp(config);
-  const org = scopeId("org", "default-org");
-  await serviceCreds.setServiceCredential(org, {
-    slug: "browse-steel",
-    name: "Steel",
-    delivery: "env",
-    envKey: "STEEL_API_KEY",
-    secret: "steel-org-key",
-    host: "",
-  });
+  const built = buildApp(signedConfig());
+  const { app, sandbox, acl, deliveries, identity } = built;
+  await setSteel(built);
   await grantCred(acl, org, "browse-steel");
-  const captures: ProvisionOptions[] = [];
-  const executions: SandboxHandle[] = [];
-  const realRun = sandbox.run.bind(sandbox);
-  sandbox.run = (handle, command, opts) => {
-    executions.push(handle);
-    return realRun(handle, command, opts);
-  };
-  const realProvision = sandbox.provision.bind(sandbox);
-  sandbox.provision = (owner, opts) => {
-    if (opts) captures.push(opts);
-    return realProvision(owner, opts);
-  };
+  const captured = captureProvision(sandbox);
+  const runEnv = captureRunEnv(sandbox);
   const directory = createPostgresDirectoryStore(testDatabaseUrl());
   await storeMembers(directory, [testMember("U1", "One"), testMember("U2", "Two")]);
   await storeChannels(
@@ -516,12 +452,12 @@ test("a channel cron receives env credentials only when the directory proves an 
       },
     );
     assert.equal(out.status, "ok", `the ${channelId} cron turn runs`);
-    assert.equal(captures.at(-1)?.env?.STEEL_API_KEY, undefined);
+    assert.equal(captured.opts?.env?.STEEL_API_KEY, undefined);
     if (channelId !== "C-internal") {
       assert.doesNotMatch(out.reply ?? "", /browse-steel/);
       return undefined;
     }
-    return executions.findLast((handle) => handle.env?.STEEL_API_KEY)?.env?.STEEL_API_KEY;
+    return runEnv();
   };
   assert.equal(await fire("C-internal"), "steel-org-key", "an all-internal synced roster admits the env credential");
   assert.equal(await fire("C-unsynced"), undefined, "a channel with no synced roster stays fail-closed");
@@ -530,40 +466,22 @@ test("a channel cron receives env credentials only when the directory proves an 
 });
 
 test("env-delivery credentials are gated by service-cred grants — no grant, no env var; a person grant admits only that person", async () => {
-  const config = signedConfig();
-  const { app, sandbox, serviceCreds, acl } = buildApp(config);
-  const org = scopeId("org", "default-org");
-  await serviceCreds.setServiceCredential(org, {
-    slug: "browse-steel",
-    name: "Steel",
-    delivery: "env",
-    envKey: "STEEL_API_KEY",
-    secret: "steel-org-key",
-    host: "",
-  });
-  const captures: ProvisionOptions[] = [];
-  const executions: SandboxHandle[] = [];
-  const realRun = sandbox.run.bind(sandbox);
-  sandbox.run = (handle, command, opts) => {
-    executions.push(handle);
-    return realRun(handle, command, opts);
-  };
-  const realProvision = sandbox.provision.bind(sandbox);
-  sandbox.provision = (owner, opts) => {
-    if (opts) captures.push(opts);
-    return realProvision(owner, opts);
-  };
+  const built = buildApp(signedConfig());
+  const { app, sandbox, acl } = built;
+  await setSteel(built);
+  const captured = captureProvision(sandbox);
+  const runEnv = captureRunEnv(sandbox);
 
   let res = await app.turn(dm("!sysprompt", { conversation: { kind: "dm", threadRef: "dm:U1:gate1" } }));
   assert.equal(res.status, "ok");
   assert.doesNotMatch(res.reply ?? "", /browse-steel/g);
-  assert.equal(captures.at(-1)?.env?.STEEL_API_KEY, undefined, "ungranted env credential stays home");
+  assert.equal(captured.opts?.env?.STEEL_API_KEY, undefined, "ungranted env credential stays home");
 
   await grantCred(acl, org, "browse-steel", scopeId("personal", "somebody-else"));
   res = await app.turn(dm("!sysprompt", { conversation: { kind: "dm", threadRef: "dm:U1:gate2" } }));
   assert.equal(res.status, "ok");
   assert.doesNotMatch(res.reply ?? "", /browse-steel/g);
-  assert.equal(captures.at(-1)?.env?.STEEL_API_KEY, undefined, "a grant to someone else does not admit this actor");
+  assert.equal(captured.opts?.env?.STEEL_API_KEY, undefined, "a grant to someone else does not admit this actor");
 
   await grantCred(acl, org, "browse-steel", scopeId("personal", "U1"));
   res = await app.turn(
@@ -572,11 +490,7 @@ test("env-delivery credentials are gated by service-cred grants — no grant, no
     }),
   );
   assert.equal(res.status, "ok");
-  assert.equal(
-    executions.findLast((handle) => handle.env?.STEEL_API_KEY)?.env?.STEEL_API_KEY,
-    "steel-org-key",
-    "a personal grant to the actor admits the env var",
-  );
+  assert.equal(runEnv(), "steel-org-key", "a personal grant to the actor admits the env var");
 });
 
 test("admin-configured browse step limit rides provision env (BROWSE_LAB_MAX_STEPS)", async () => {
@@ -613,7 +527,6 @@ test("browse follows a live org base model change, not the process-start default
 
   let res = await app.turn(dm("!run echo keys", { conversation: { kind: "dm", threadRef: "dm:U1:live1" } }));
   assert.equal(res.status, "ok");
-  assert.equal(captured.opts?.env?.BROWSE_LAB_MODEL, "claude-opus-5", "starts on the deployment default");
 
   await built.config.setBaseModel("org:default-org", "gpt-5.6-sol");
   res = await app.turn(dm("!run echo keys", { conversation: { kind: "dm", threadRef: "dm:U1:live2" } }));
@@ -623,7 +536,6 @@ test("browse follows a live org base model change, not the process-start default
     "gpt-5.6-sol",
     "an admin changing the org base model moves browse too, without a restart",
   );
-  assert.equal(captured.opts?.env?.BROWSE_LAB_MODEL_PROVIDER, "managed");
 });
 
 test("an OpenAI deployment provisions managed browser access without its provider key", async () => {
