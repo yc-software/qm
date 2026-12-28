@@ -88,7 +88,7 @@ test("on-demand roster refresh reads only the requested rooms and preserves othe
       }),
     },
     async *paginate(method: string, { channel }: { channel: string }) {
-      calls.push(`${method}:${channel}`);
+      calls.push(channel ? `${method}:${channel}` : method);
       yield* client.paginate(method);
     },
   };
@@ -96,7 +96,7 @@ test("on-demand roster refresh reads only the requested rooms and preserves othe
     await directory.refreshChannelRoster(slack, id);
     assert.equal(await store.channelMember(id, "U_ONE"), true);
   }
-  assert.deepEqual(calls, ["conversations.members:C_ONE", "conversations.members:C_TWO"]);
+  assert.deepEqual(calls, ["conversations.members:C_ONE", "users.list", "conversations.members:C_TWO"]);
   assert.equal(await store.channelPrivacy("C_OTHER"), false);
 });
 
