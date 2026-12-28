@@ -250,7 +250,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   let classified: unknown;
   const send = async (extra = {}, claims = {}, status = 201) => {
     const response = { ...pull, ...extra };
-    const text = JSON.stringify({ ...response, node_id: `PR_${response.number}` });
+    const text = JSON.stringify({ node_id: `PR_${response.number}`, ...response });
     let returned: { body: string; watchId?: string; watchUnavailable?: true } | undefined;
     await credentialRoutes[0]!.handle({
       tenant: testTenant,
@@ -315,15 +315,28 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   await send({}, { chatReplyRunId: "different" });
   await send({}, { autoPilot: undefined });
   await send({}, {}, 422);
+  const target = { owner: "acme", repo: "repo", number: 42, sha, from: "c".repeat(40) };
+  const created = (ref: string, id = "PR_42") =>
+    createdInConversation(testTenant, built, { ...capability, threadRef: ref }, target, id);
+  assert.equal(await created(threadRef), false);
+  assert.equal(await send({ node_id: undefined }), true);
+  const replay = await built.runs.enqueue({
+    sessionId: randomUUID(),
+    request: { ...run.request, approval: { requestId: "retry", approved: true } },
+  });
+  const resumed = await built.runs.claimById(replay.run.id, "worker", 60000);
+  assert.ok(resumed?.leaseToken);
+  assert.equal(
+    await send({}, { threadRef: resumed.sessionId, runId: resumed.id, runLeaseToken: resumed.leaseToken }),
+    undefined,
+  );
+  assert.equal(await created(threadRef), false);
   assert.equal(calls, 0);
   assert.equal(await send(), undefined);
   assert.equal(calls, 1);
   assert.equal((await jobs()).length, 0);
   answer = "submit";
   const ids = await Promise.all([send(), send()]);
-  const target = { owner: "acme", repo: "repo", number: 42, sha, from: "c".repeat(40) };
-  const created = (ref: string, id = "PR_42") =>
-    createdInConversation(testTenant, built, { ...capability, threadRef: ref }, target, id);
   assert.equal(await created(threadRef), true);
   assert.equal(await created(threadRef, "PR_43"), false);
   const otherSession = await built.sessions.getOrCreateByThread(randomUUID(), "dm", scope, undefined, "web");
