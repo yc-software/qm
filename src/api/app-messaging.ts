@@ -650,7 +650,8 @@ export function createMessagingMethods(
             ...(input.participants !== undefined ? { participants: input.participants } : {}),
           },
           input.senderId,
-          !input.react && !input.delete && !input.edit ? input.tenant : undefined,
+          input.tenant,
+          !input.react && !input.delete && !input.edit,
         );
         if (!r.ok) return r;
         baseDestination = r.destination;

@@ -55,7 +55,7 @@ describe("POST /v1/reach with edit", () => {
       }),
     );
     await seedMembers(built.app, [testMember("U-carol", "Carol"), testMember("U-alice", "Alice")]);
-    await seedChannels(built.app, [testChannel("C-eng", "eng")]);
+    await seedChannels(built.app, [testChannel("C-eng", "eng")], []);
     server = createServer(built.app, {
       ...testCore(built),
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),

@@ -8,6 +8,8 @@ Turn flags (`external`, `strictReadOnly`, `enforceScreen`, `personAuthorityTurn`
 
 ## Entry points
 
+- `src/core/orchestrator/types.ts#SurfaceContextPuller` accepts an explicit tenant for coalescing channel roster refreshes; it is not part of the surface query payload.
+
 In the order `handleTurn` calls them, unless another caller is named.
 
 - Admission: `src/core/orchestrator/admit.ts#sharedChatInput` (re-homes a DM request for a shared chat onto its group), `src/core/orchestrator/admit.ts#admitSubagentSession`, `src/core/orchestrator/admit.ts#createManagedRoster` (roster-version check and write guard for managed groups), `src/core/orchestrator/admit.ts#admitSharedChat`, `src/core/orchestrator/admit.ts#admitAudienceAndBudget`, `src/core/orchestrator/admit.ts#checkSpendLimit`. Each check yields a refusal `TurnResult` or lets the turn pass.

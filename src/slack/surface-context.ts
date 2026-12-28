@@ -214,8 +214,10 @@ export function createSurfaceContextFulfiller(deps: {
     try {
       const q = r.query ?? {};
       if (q.syncDirectory) {
-        if (!deps.externalAccess)
-          await directory.forceDirectorySync(client).catch(swallowAs("slack: on-demand directory sync", undefined));
+        if (!deps.externalAccess) {
+          if (!q.channelId) return post({ error: "channel ID required for roster refresh" });
+          await directory.refreshChannelRoster(client, q.channelId);
+        }
         return await post({ messages: [] });
       }
       if (deps.externalAccess)

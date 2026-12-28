@@ -13,7 +13,7 @@ import type {
 } from "../types.ts";
 import { slackAppOf, wornOn } from "../types.ts";
 import {
-  openGroupViaSurface,
+  reachDirectory,
   reachEnqueue,
   throughItsPoster,
   resolveReachTarget,
@@ -445,22 +445,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       return { ok: true, destination: { ...currentDestination, target: conversation.channelRef } };
     }
     const r: ReachResolution = await resolveReachTarget(
-      {
-        resolveRecipient: (q) => deps.directory.resolve(q),
-        resolveChannel: (q) => deps.directory.resolveChannel(q),
-        channelMember: (c, p) => deps.directory.channelMember(c, p),
-        resolveGroup: (parts) => deps.directory.resolveGroupByParticipants(parts, SLACK),
-        groupMember: (g, p) => deps.directory.groupMember(g, p),
-        directoryMember: (p) => deps.directory.get(p),
-        ...(surfaceContext
-          ? {
-              openGroup: (parts: readonly string[]) =>
-                openGroupViaSurface((query) => surfaceContext.pull(SLACK, query), parts),
-              registerGroup: (g: string, parts: readonly string[]) =>
-                deps.directory.upsertGroup(tenant, g, parts, SLACK),
-            }
-          : {}),
-      },
+      reachDirectory(deps.directory, surfaceContext, tenant),
       {
         ...(target.channel !== undefined ? { channel: target.channel } : {}),
         ...(target.recipient !== undefined ? { recipient: target.recipient } : {}),

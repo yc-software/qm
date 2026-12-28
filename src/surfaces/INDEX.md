@@ -134,7 +134,7 @@ Teams:
   - `src/core/attachments.ts` is a different module (agent-side files: materializing inbound attachments, `src/core/attachments.ts#materializeInbound`, and collecting outbound files, called from `src/surfaces/surface-tools.ts#collectNamedOutbound`) that owns `src/core/attachments.ts#MAX_ATTACHMENT_BYTES` and `src/core/attachments.ts#MAX_INBOUND_FILES`; `src/surfaces/attachments.ts` imports both as its inbound caps. The browser has a separate size cap, `plugins/web-ui/src/core-bridge.ts#MAX_ATTACHMENT_BYTES`.
   - `src/surfaces/slack/adapter.ts` is only the Slack `Surface` object; the Slack plugin lives in `src/slack`.
   - Two Slack manifests: this code reads `cli/templates/slack-manifest.json`; the test-only copy is described in `src/slack/INDEX.md`.
-  - The reach directory adapter built inline in `src/surfaces/surface-tools.ts#resolveReachTarget(` repeats `src/api/app-helpers.ts#const reachDir`; target resolution itself is `src/reach/reach.ts#resolveReachTarget`.
+  - `src/surfaces/surface-tools.ts#reachDirectory` shares the API adapter for `src/reach/reach.ts#resolveReachTarget`. Only a turn with a context puller can request `src/reach/reach.ts#refreshRoster`; without it, unconfirmed channels stay blocked.
 
 ## Files
 

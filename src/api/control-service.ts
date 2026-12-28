@@ -105,6 +105,7 @@ export type CronCreateResult =
         | "ambiguous_recipient"
         | "channel_not_found"
         | "ambiguous_channel"
+        | "internal_audience_required"
         | "group_not_found"
         | "not_a_member"
         | "identity_unverified"
@@ -593,6 +594,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
             ...(hasParticipants ? { participants: req.participants } : {}),
           },
           capability.actorId,
+          tenant,
         );
         if (!r.ok) {
           return {
