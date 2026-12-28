@@ -8,6 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   createSandboxResources,
+  capabilityComputerRefusal,
   createTurnSandboxAccess,
   type SandboxResource,
   type SandboxResources,
@@ -30,7 +31,6 @@ import { startedBy } from "./support/live-run.ts";
 import { sleep } from "../src/util/async.ts";
 import { randomUUID } from "node:crypto";
 import { withTenant } from "../src/tenants/context.ts";
-import { personalScope } from "../src/types.ts";
 
 async function jobComputers(resources: SandboxResources): Promise<SandboxResource[]> {
   const found: SandboxResource[] = [];
@@ -1371,15 +1371,19 @@ test("a computer for members only refuses a guest's turn and is never a default"
   await assert.rejects(resources.setDefault("alice", scope, box.id), placed);
   await assert.rejects(resources.create("alice", scope, "local", "job", undefined, true), placed);
   const at = { deps: { sandboxResources: resources }, scopeId: scope, resolution: { writableScopeId: scope } };
-  const turn = (type: "internal" | "guest", botActor = false) =>
-    createTurnSandboxAccess({ ...at, actor: { id: "alice", type }, botActor } as never);
+  const turn = (type: "internal" | "guest", botActor = false, internalAudience = true) =>
+    createTurnSandboxAccess({ ...at, actor: { id: "alice", type }, botActor, internalAudience } as never);
   assert.equal((await turn("internal").accessResource(box.id)).resource.id, box.id);
   for (const sender of [turn("guest"), turn("internal", true)])
     await assert.rejects(sender.accessResource(box.id), /this turn's sender is not one/);
   assert.deepEqual(await turn("guest").usableResources([await resources.get(box.id)]), []);
+  await assert.rejects(turn("internal", false, false).accessResource(box.id), /someone from outside/);
+  const guestTurn = { actsAsMember: false, internalAudience: true, webhook: false };
+  const asked = [undefined, undefined, undefined, undefined, undefined, true, guestTurn] as const;
+  await assert.rejects(resources.create("alice", scope, "local", ...asked), /this turn's sender is not one/);
 });
 
-test("a computer that acts as its creator is made and used only by them, privately, and is never a default", async () => {
+test("a computer that acts as its creator is made by them in a member turn, then used by any member of its conversation", async () => {
   let local!: Sandbox;
   const { resources } = fixture((backend) => {
     local = backend;
@@ -1388,6 +1392,7 @@ test("a computer that acts as its creator is made and used only by them, private
   await resources.create("admin", "personal:alice", "local", "theirs", "reserved-1");
   local.profile.actsAsCreator = true;
   const refused = /acts as the person who created it/;
+  const member = { actsAsMember: true, internalAudience: true, webhook: false };
   assert.equal((await resources.access("admin", shared.id)).id, shared.id);
   assert.equal(await resources.creatorOf(shared.backingScopeId), undefined);
   assert.equal(await resources.createdBy(shared.backingScopeId), "alice");
@@ -1397,45 +1402,141 @@ test("a computer that acts as its creator is made and used only by them, private
   await assert.rejects(resources.ownerOf("default"), /known computer owner/);
   await assert.rejects(resources.ownerOf("sandbox-missing"), /known computer owner/);
   await assert.rejects(
-    resources.create("alice", "personal:alice", "local", "mine", "reserved-1"),
+    resources.create(
+      "alice",
+      "personal:alice",
+      "local",
+      "mine",
+      "reserved-1",
+      undefined,
+      undefined,
+      undefined,
+      true,
+      member,
+    ),
     /reservation ownership mismatch/,
   );
 
-  await assert.rejects(resources.create("alice", "channel:team", "local"), refused);
-  await assert.rejects(resources.create("admin", "personal:alice", "local"), refused);
-  await assert.rejects(resources.create("alice", "personal:alice", "local", "job", undefined, true), refused);
-  const swarm = [undefined, undefined, undefined, "swarm-1"] as const;
-  await assert.rejects(resources.create("alice", "personal:alice", "local", "worker", ...swarm), refused);
-  const mine = await resources.create("alice", "personal:alice", "local");
-  assert.equal(mine.actsAsCreator, true);
+  const make = (actor: string, scope: string, turn?: typeof member, jobOnly?: boolean, swarmId?: string) =>
+    resources.create(actor, scope, "local", "box", undefined, jobOnly, undefined, swarmId, true, turn);
+  await assert.rejects(make("alice", "channel:team"), refused);
+  await assert.rejects(make("alice", "channel:team", { ...member, actsAsMember: false }), refused);
+  await assert.rejects(make("alice", "channel:team", { ...member, webhook: true }), refused);
+  await assert.rejects(make("alice", "channel:team", { ...member, internalAudience: false }), /someone from outside/);
+  await assert.rejects(make("alice", "channel:team", member, true), refused);
+  await assert.rejects(make("alice", "channel:team", member, undefined, "swarm-1"), refused);
+  const team = await make("alice", "channel:team", member);
+  const mine = await make("alice", "personal:alice", member);
+  assert.equal(team.actsAsCreator, true);
+  assert.equal(await resources.creatorOf(team.backingScopeId), "alice");
+
+  assert.equal((await resources.access("admin", team.id)).id, team.id);
   assert.equal((await resources.access("alice", mine.id)).id, mine.id);
   await assert.rejects(resources.access("admin", mine.id), refused);
-  await assert.rejects(resources.setDefault("alice", "personal:alice", mine.id), refused);
-  const actionsFor = async (actor: string) =>
-    (await resources.list(actor, "personal:alice")).sandboxes.find((box) => box.id === mine.id)?.availableActions;
-  assert.deepEqual(await actionsFor("alice"), ["status", "restart", "retire"]);
-  assert.deepEqual(await actionsFor("admin"), ["retire"]);
-  assert.equal(await resources.creatorOf(mine.backingScopeId), "alice");
-  assert.equal(await resources.createdBy(mine.backingScopeId), "alice");
+  await assert.rejects(resources.setDefault("alice", "channel:team", team.id), refused);
+  const actionsFor = async (actor: string, scope: string, id: string) =>
+    (await resources.list(actor, scope)).sandboxes.find((box) => box.id === id)?.availableActions;
+  assert.deepEqual(await actionsFor("admin", "channel:team", team.id), ["status", "restart", "retire"]);
+  assert.deepEqual(await actionsFor("admin", "personal:alice", mine.id), ["retire"]);
 
-  const turn = (actor: string, scopeId: string, audienceScopeId?: string) =>
+  const turn = (
+    actor: string,
+    scopeId: string,
+    extra: { type?: "internal" | "guest"; botActor?: boolean; internalAudience?: boolean; webhook?: boolean } = {},
+  ) =>
     createTurnSandboxAccess({
       deps: {
         sandboxResources: resources,
         config: { resolveSharingPostureDurable: async () => "open" } as never,
         isCurrentSharedScopeMember: async () => true,
       },
-      actor: { id: actor, type: "internal" },
+      actor: { id: actor, type: extra.type ?? "internal" },
       resolution: { writableScopeId: scopeId, egress: undefined } as never,
       scopeId,
-      ...(audienceScopeId ? { audienceScopeId } : {}),
       openResourceAccess: true,
+      internalAudience: extra.internalAudience ?? true,
+      ...(extra.botActor ? { botActor: true } : {}),
+      ...(extra.webhook ? { webhook: true } : {}),
     });
-  const theirs = await resources.create("admin", personalScope("admin"), "local");
-  await assert.rejects(turn("admin", "channel:team").accessResource(theirs.id), refused);
-  await assert.rejects(turn("alice", "personal:alice").accessResource(mine.id), refused);
-  assert.equal((await turn("alice", "personal:alice", "personal:alice").accessResource(mine.id)).resource.id, mine.id);
+  assert.equal((await turn("admin", "channel:team").accessResource(team.id)).resource.id, team.id);
+  assert.equal((await turn("alice", "channel:team").accessResource(team.id)).resource.id, team.id);
+  assert.deepEqual(
+    (await turn("admin", "channel:team").usableResources([await resources.get(team.id)])).map((box) => box.id),
+    [team.id],
+  );
+  for (const outsider of [
+    turn("admin", "channel:team", { type: "guest" }),
+    turn("admin", "channel:team", { botActor: true }),
+  ]) {
+    await assert.rejects(outsider.accessResource(team.id), refused);
+    assert.deepEqual(await outsider.usableResources([await resources.get(team.id)]), []);
+  }
+  await assert.rejects(turn("system:cron", "channel:team").accessResource(team.id));
+  await assert.rejects(
+    turn("admin", "channel:team", { internalAudience: false }).accessResource(team.id),
+    /someone from outside/,
+  );
+  await assert.rejects(turn("alice", "channel:team", { webhook: true }).accessResource(team.id), refused);
+  await assert.rejects(turn("alice", "personal:alice").accessResource(team.id));
+  await assert.rejects(turn("alice", "channel:team").accessResource(mine.id));
+  assert.equal((await turn("alice", "personal:alice").accessResource(mine.id)).resource.id, mine.id);
+  await assert.rejects(turn("admin", "personal:alice").accessResource(mine.id), refused);
+  assert.equal(turn("alice", "channel:team").memberTurn.actsAsMember, true);
+  assert.equal(turn("alice", "channel:team", { type: "guest" }).memberTurn.actsAsMember, false);
 
   await resources.retire("admin", mine.id);
   assert.equal((await resources.get(mine.id)).state, "retired");
+});
+
+test("a provider's live limit caps its computers per conversation and in total, and frees a place on retirement", async () => {
+  const { resources } = fixture((backend) => {
+    backend.profile.internalOnly = true;
+    backend.profile.liveLimit = { group: "devbox", perScope: 2, total: 3 };
+  }, []);
+  const member = { actsAsMember: true, internalAudience: true, webhook: false };
+  const make = (scope: string) =>
+    resources.create("admin", scope, "local", "box", undefined, undefined, undefined, undefined, true, member);
+  const first = await make("channel:team");
+  await make("channel:team");
+  await assert.rejects(make("channel:team"), /this conversation already has 2 live computers/);
+  await make("channel:other");
+  await assert.rejects(make("channel:third"), /the organization already has 3 live computers/);
+  await resources.retire("admin", first.id);
+  await make("channel:team");
+});
+
+test("a computer its provider has long since removed for idleness stops counting against the live limit", async () => {
+  const { resources, options } = fixture((backend) => {
+    backend.profile.internalOnly = true;
+    backend.profile.liveLimit = { group: "devbox", perScope: 1, idleMs: 60_000 };
+  }, []);
+  const member = { actsAsMember: true, internalAudience: true, webhook: false };
+  const make = () =>
+    resources.create("admin", "channel:team", "local", "box", undefined, undefined, undefined, undefined, true, member);
+  const stale = await make();
+  await assert.rejects(make(), /already has 1 live computer/);
+  await options.records.update(stale.id, (current) => ({
+    ...current,
+    createdAt: new Date(Date.now() - 120_000).toISOString(),
+  }));
+  await options.loads.put(stale.id, { sampledAt: Date.now() - 30_000 } as LoadSample);
+  await assert.rejects(make(), /already has 1 live computer/);
+  await options.loads.put(stale.id, { sampledAt: Date.now() - 90_000 } as LoadSample);
+  await make();
+});
+
+test("a token's request may use a creator-run computer only from its own conversation, as a member, with no outsiders and no webhook", async () => {
+  const record = { actsAsCreator: true, ownerScopeId: "channel:team" } as SandboxResource;
+  const member = { actorId: "bob", scopeId: "channel:team", actAsActor: true, internalAudience: true };
+  assert.equal(capabilityComputerRefusal(record, member), undefined);
+  for (const refused of [
+    { ...member, scopeId: "personal:bob" },
+    { ...member, botActor: true },
+    { ...member, actAsActor: false },
+    { ...member, origin: "webhook" },
+  ])
+    assert.match(capabilityComputerRefusal(record, refused) ?? "", /acts as the person who created it/);
+  assert.match(capabilityComputerRefusal(record, { ...member, internalAudience: false }) ?? "", /someone from outside/);
+  const pool = { internalOnly: true, ownerScopeId: "channel:team" } as SandboxResource;
+  assert.equal(capabilityComputerRefusal(pool, { ...member, origin: "webhook" }), undefined);
 });

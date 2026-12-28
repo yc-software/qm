@@ -72,9 +72,17 @@ export interface AgentComputerProfile {
   suspendsAfterIdleMs?: number;
   actsAsCreator?: boolean;
   internalOnly?: boolean;
+  liveLimit?: LiveComputerLimit;
   egressEnforcement?: EgressEnforcement;
   spec?: AgentComputerSpec;
   sizesMemory?: boolean;
+}
+
+export interface LiveComputerLimit {
+  group: string;
+  perScope?: number;
+  total?: number;
+  idleMs?: number;
 }
 
 export type ImageFor = (scopeId: string) => Promise<string | undefined>;
