@@ -153,7 +153,7 @@ const JOB_ONLY_REFUSAL =
   "this computer belongs to a background job that uses private credentials; only that job's own controls can reach it";
 
 export const ACTS_AS_CREATOR_REFUSAL =
-  "this kind of computer acts as the person who created it: its creator makes it in a turn they send themselves, and then any YC member can use it, but only from the conversation it was made in (a direct conversation's stays with its owner), never from a webhook-started turn, and it is never a default, background-job or swarm computer";
+  "this kind of computer acts as the person who created it: its creator makes it in a turn they send themselves, and then any of the organization's own members can use it, but only from the conversation it was made in (a direct conversation's stays with its owner), never from a webhook-started turn, and it is never a default, background-job or swarm computer";
 
 const OUTSIDE_AUDIENCE_REFUSAL =
   "this computer is only for conversations whose members are all the organization's own people; this conversation includes someone from outside, so use another computer";
@@ -394,9 +394,8 @@ export function createSandboxResources(opts: {
   };
   const recentlyUsed = async (record: SandboxResource): Promise<boolean> => {
     const idleMs = opts.backends[record.backend]?.profile.liveLimit?.idleMs;
-    if (idleMs === undefined) return true;
-    const lastUsed = Math.max(Date.parse(record.createdAt), (await opts.loads.get(record.id))?.sampledAt ?? 0);
-    return Date.now() - lastUsed < idleMs;
+    if (idleMs === undefined || Date.now() - Date.parse(record.createdAt) < idleMs) return true;
+    return Date.now() - ((await opts.loads.get(record.id))?.sampledAt ?? 0) < idleMs;
   };
   const checkLiveLimit = async (limit: LiveComputerLimit, scopeId: ScopeId): Promise<void> => {
     const candidates = (await opts.records.all()).filter(
