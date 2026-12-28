@@ -107,6 +107,7 @@ test("reach refuses Slack Connect channels and channels whose roster isn't confi
   const results = await Promise.all(channels.map(({ name }) => app.resolveReachTarget({ channel: name }, "U2")));
   const errors = results.map((r) => (r.ok ? "ok" : r.error));
   assert.deepEqual(errors, ["ok", "internal_audience_required", "internal_audience_required", "ok"]);
+  assert.equal((await app.resolveReachTarget({ channel: "guests" }, "U2")).ok, false);
   assert.deepEqual(refreshed.sort(), ["C2", "C3"]);
 });
 

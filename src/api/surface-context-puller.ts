@@ -2,6 +2,7 @@ import type { SurfaceContextQuery, SurfaceContextResult } from "../reach/reach.t
 import type { SurfaceContextPuller } from "../core/orchestrator.ts";
 import type { TurnRequest } from "../types.ts";
 import { CONTEXT_REQUEST_EXPIRY_MS } from "./app-types.ts";
+import { boundTenant } from "../tenants/context.ts";
 import { sleep } from "../util/async.ts";
 import { errMessage, swallow } from "../util/errors.ts";
 
@@ -21,12 +22,14 @@ export type ContextOutcome =
 export async function awaitContextOutcome(
   app: Pick<SurfaceContextApp, "getContextRequest" | "deleteContextRequest">,
   requestId: string,
-  opts: { waitMs: number; pollMs: number },
+  opts: { waitMs: number; pollMs: number; backoff?: boolean },
 ): Promise<ContextOutcome> {
   const deadline = Date.now() + opts.waitMs;
+  let delay = opts.pollMs;
   try {
     while (Date.now() < deadline) {
-      await sleep(opts.pollMs);
+      await sleep(Math.min(delay, Math.max(0, deadline - Date.now())));
+      if (opts.backoff) delay *= 2;
       const row = await app.getContextRequest(requestId);
       if (!row) return { status: "timeout" };
       if (row.status === "done") return { status: "done", result: row.result ?? { messages: [] } };
@@ -49,16 +52,30 @@ export function createSurfaceContextPuller(
 ): SurfaceContextPuller {
   const waitMs = opts.waitMs ?? FULFILL_WAIT_MS;
   const pollMs = opts.pollMs ?? FULFILL_POLL_MS;
+  const rosterWaitMs = Math.min(waitMs, 4_000);
+  const refreshes = new Map<string, Promise<SurfaceContextResult | null>>();
   const parkAndWait = async (source: string, query: SurfaceContextQuery): Promise<SurfaceContextResult | null> => {
     const request = await app.createContextRequest(source, query);
-    const outcome = await awaitContextOutcome(app, request.id, { waitMs, pollMs });
+    const outcome = await awaitContextOutcome(
+      app,
+      request.id,
+      query.syncDirectory ? { waitMs: rosterWaitMs, pollMs, backoff: true } : { waitMs, pollMs },
+    );
     if (outcome.status === "done") return outcome.result;
     if (outcome.status === "failed" && outcome.error) return { messages: [], note: outcome.error };
     return null;
   };
   return {
     async pull(source, query): Promise<SurfaceContextResult | null> {
-      return parkAndWait(source, query);
+      if (!query.syncDirectory || !query.channelId) return parkAndWait(source, query);
+      const key = JSON.stringify([boundTenant(), source, query.channelId]);
+      const pending = refreshes.get(key);
+      if (pending) return pending;
+      const refresh = parkAndWait(source, query).finally(() => {
+        setTimeout(() => refreshes.delete(key), rosterWaitMs).unref();
+      });
+      refreshes.set(key, refresh);
+      return refresh;
     },
     async searchLive(source, query): Promise<SurfaceContextResult | null> {
       const token = await opts.searchToken?.(source, query.viewer);

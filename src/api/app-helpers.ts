@@ -90,19 +90,15 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     adminBase ? adminSessionUrl(adminBase, sessionId) : undefined;
 
   const surfaceContext = createSurfaceContextPuller(app);
-  const directoryRefresher = createSurfaceContextPuller(app, { waitMs: 4_000 });
 
   const resolveReachTargetFor = (
     target: ReachTarget,
     authorityId: string,
     openGroupFor?: Tenant,
   ): Promise<ReachResolution> =>
-    resolveReachTarget(
-      reachDirectory(deps.directory, surfaceContext, openGroupFor, directoryRefresher),
-      target,
-      authorityId,
-      { mayOpenGroup: !!openGroupFor },
-    );
+    resolveReachTarget(reachDirectory(deps.directory, surfaceContext, openGroupFor), target, authorityId, {
+      mayOpenGroup: !!openGroupFor,
+    });
 
   async function withAdminLink(result: TurnResult): Promise<TurnResult> {
     if (!result.sessionId) return result;
