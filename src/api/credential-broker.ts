@@ -29,7 +29,8 @@ import {
   type ReviewedTarget,
 } from "../auto-pilot/merge-gate.ts";
 import { enqueuePull, markReady, type GitHubRequest } from "../auto-pilot/github-merge.ts";
-import { type ConsentCheck, describeMerge } from "../auto-pilot/merge-consent.ts";
+import type { ConsentCheck } from "../auto-pilot/merge-consent.ts";
+import { describeMerge } from "../auto-pilot/merge-judge.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 
