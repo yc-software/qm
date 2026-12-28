@@ -347,6 +347,7 @@ export function createMcpClient(opts: {
       opened = true;
       return await work(client, stop);
     } catch (e) {
+      detached = deadline !== undefined;
       if (e instanceof McpSkillLimitError || e instanceof McpCallError) throw e;
       if (deadline && overflow.signal.reason instanceof Error)
         throw new McpSkillLimitError(overflow.signal.reason.message, { cause: e });
@@ -360,7 +361,7 @@ export function createMcpClient(opts: {
         cause: e,
       });
     } finally {
-      detached = stop.aborted;
+      detached ||= stop.aborted;
       const end = async () => {
         if (!deadline?.aborted) await transport.terminateSession().catch(swallowAs("mcp: end session", undefined));
         await client.close();

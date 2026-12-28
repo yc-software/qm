@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
-import { createMcpClient, McpSkillLimitError, type McpSkill } from "../src/mcp/mcp-client.ts";
+import { createMcpClient, McpCallError, McpSkillLimitError, type McpSkill } from "../src/mcp/mcp-client.ts";
 import type { McpServer } from "../src/mcp/mcp-server-store.ts";
 import { createMcpPackFetcher } from "../src/skills/mcp-pack-fetcher.ts";
 import type { SkillPack } from "../src/skills/skill-pack-store.ts";
@@ -43,6 +43,7 @@ test("the MCP client lists skills and reads each SKILL.md over the skills extens
   let reads = 0;
   let emptyPages = 0;
   const http = createServer(async (req, res) => {
+    if (req.method === "DELETE") return;
     if (req.method !== "POST") return void res.writeHead(405).end();
     let raw = "";
     for await (const chunk of req) raw += chunk;
@@ -70,6 +71,7 @@ test("the MCP client lists skills and reads each SKILL.md over the skills extens
     };
     if (message.method === "skills/list" && emptyPages > 0)
       results[message.method] = { skills: [], nextCursor: String(emptyPages--) };
+    if (message.method === "initialize" && listed[1]!.size < 0) res.setHeader("mcp-session-id", "stalled-close");
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: results[message.method] }));
   });
@@ -91,7 +93,7 @@ test("the MCP client lists skills and reads each SKILL.md over the skills extens
     await assert.rejects(client.listSkills({ maxFiles: 1, maxTotalBytes: 1 << 20 }), limit("more than 1 skills"));
     for (const size of [-1, 0.5]) {
       listed[1]!.size = size;
-      await assert.rejects(client.readSkills(limits));
+      await assert.rejects(client.readSkills(limits), McpCallError);
     }
     assert.equal(reads, 2);
     listed[1]!.size = 0;
@@ -108,6 +110,7 @@ test("the MCP client lists skills and reads each SKILL.md over the skills extens
     await assert.rejects(client.listSkills(limits), limit("too many pages"));
     assert.equal(emptyPages, 3);
   } finally {
+    http.closeAllConnections();
     http.close();
   }
 });
