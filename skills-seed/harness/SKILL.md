@@ -30,7 +30,7 @@ Its commits keep the computer's own git identity (global config) as committer wh
 - `{"type":"set_mode","mode":"acceptEdits"}` — `bypassPermissions`, `acceptEdits`, `default` or `plan`.
 - `{"type":"stop"}` — end the session. Its exit wakes no one.
 
-`GET /v1/harness-sessions/<id>` shows its state, pending requests, recent events and spend: `usage` totals its cost (USD, an estimate), tokens and turns, and every `turn_done` event carries that turn's own `usage`. An ended session's record stays readable for 30 days after its computer is gone. `GET /v1/harness-sessions` lists this conversation scope's live sessions. The full log is on the computer: `node ~/.qm-harness/bin/bridge.mjs log --dir ~/.qm-harness/<id>`.
+`GET /v1/harness-sessions/<id>` shows its state, pending requests, recent events and spend: `usage` totals its cost (USD, an estimate), tokens and turns, and every `turn_done` event carries that turn's own `usage`, so wakes and waits hand you the spend as it happens. `GET /v1/harness-sessions` lists this conversation scope's live sessions. The full log is on the computer: `node ~/.qm-harness/bin/bridge.mjs log --dir ~/.qm-harness/<id>`.
 
 ## Waiting for it
 

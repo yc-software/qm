@@ -124,7 +124,7 @@ test("events after a gap wait for the missing ones, and an exit ends the session
   assert.deepEqual(await harness.list(scopeId("personal", "U1")), []);
 });
 
-test("the sweep fires a wake a crash left unfired, ends never-started sessions and drops ended ones after 30 days", async () => {
+test("the sweep fires a wake a crash left unfired and drops ended and never-started sessions", async () => {
   let clock = 1_000;
   const { harness, calls, create, store } = setup(() => clock);
   const s = await create();
@@ -141,15 +141,13 @@ test("the sweep fires a wake a crash left unfired, ends never-started sessions a
   await harness.sweep();
   assert.equal(calls.length, 1);
   assert.match(calls[0]!.text, /exited/);
-  assert.equal((await harness.get(s.id))?.endedAt, clock);
+  assert.equal(await harness.get(s.id), null);
+  assert.ok(await harness.get(idle.id));
   clock += 60 * 60_000;
   await harness.sweep();
   assert.equal(calls.length, 2);
   assert.match(calls[1]!.text, /never connected/);
-  assert.equal((await harness.get(idle.id))?.state, "exited");
-  clock += 31 * 24 * 60 * 60_000;
-  await harness.sweep();
-  assert.deepEqual([await harness.get(s.id), await harness.get(idle.id)], [null, null]);
+  assert.equal(await harness.get(idle.id), null);
 });
 
 test("news that arrives while the conversation is busy wakes it once when it frees, unless a wait already saw it", async () => {
@@ -182,7 +180,7 @@ test("news that arrives while the conversation is busy wakes it once when it fre
   assert.equal((await harness.wait(s.id, undefined, 0))?.timedOut, true);
 });
 
-test("a session QM stops ends without waking it and keeps each turn's cost and tokens", async () => {
+test("a session totals each turn's cost and tokens, and one QM stops ends without waking it", async () => {
   const { harness, calls, create, sync, thread } = setup();
   const s = await create();
   thread.busy = true;
@@ -192,15 +190,18 @@ test("a session QM stops ends without waking it and keeps each turn's cost and t
     { seq: 2, kind: "turn_done", usage: usage(0.5, 100) },
     { seq: 3, kind: "turn_done", usage: usage(0.25, 40) },
   ]);
-  await harness.wait(s.id, undefined, 0);
+  assert.deepEqual((await harness.wait(s.id, undefined, 0))?.session.usage, {
+    costUsd: 0.75,
+    inputTokens: 140,
+    outputTokens: 20,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    turns: 2,
+  });
   thread.busy = false;
   await harness.command(s.id, { type: "stop", by: "U1" });
   await sync(s.id, [{ seq: 4, kind: "exited", reason: "stopped" }]);
   await harness.sweep();
   assert.equal(calls.length, 0);
-  const ended = await harness.get(s.id);
-  assert.deepEqual(
-    [ended?.enabled, ended?.usage],
-    [false, { costUsd: 0.75, inputTokens: 140, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, turns: 2 }],
-  );
+  assert.equal(await harness.get(s.id), null);
 });

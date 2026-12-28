@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
-import type { DurableMap, DurableMapSelect } from "../persistence/durable-map.ts";
+import type { DurableMap } from "../persistence/durable-map.ts";
 import { withEdit } from "../reach/reach.ts";
 import { runTrigger, type TriggerDeps } from "../triggers/run-trigger.ts";
 import type { TriggerBase } from "../triggers/types.ts";
@@ -73,7 +73,6 @@ export interface HarnessSession extends TriggerBase {
   warmedAt?: number;
   status?: { key: string; messageTs?: string; at: number };
   usage?: HarnessUsage & { turns: number };
-  endedAt?: number;
 }
 
 export type CreateHarnessSession = Pick<
@@ -97,12 +96,6 @@ export const HARNESS_WAIT_DEFAULT_SECONDS = 50;
 const WAKE_REDRIVE_MS = 5 * 60_000;
 const BRIDGE_START_MS = 60 * 60_000;
 const PROGRESS_INPUT_CHARS = 300;
-const ENDED_RETAIN_MS = 30 * 24 * 60 * 60_000;
-export const UNENDED_HARNESS_SESSIONS: DurableMapSelect<HarnessSession, never>["where"] = {
-  field: "endedAt",
-  anyOfFold: [],
-  orAbsent: true,
-};
 
 function turnUsage(e: HarnessEvent): HarnessUsage | null {
   const raw = e.usage as Partial<Record<string, unknown>> | undefined;
@@ -282,12 +275,7 @@ export function createHarnessSessions(deps: {
   const longPollMs = deps.longPollMs ?? LONG_POLL_MS;
 
   async function dropIfDone(s: HarnessSession) {
-    if (s.enabled || s.wakes.length || s.endedAt) return;
-    await store.update(s.id, (c) =>
-      !c.enabled && !c.wakes.length && !c.endedAt
-        ? { ...c, endedAt: now(), commands: [], pending: [], sinceWake: [] }
-        : c,
-    );
+    if (!s.enabled && !s.wakes.length) await store.deleteIf(s.id, (c) => !c.enabled && !c.wakes.length);
   }
 
   async function fire(s: HarnessSession, wake: HarnessWake) {
@@ -396,16 +384,12 @@ export function createHarnessSessions(deps: {
     },
     get: (id: string) => store.get(id),
     async list(ownerScopeId: string): Promise<HarnessSession[]> {
-      const rows = await store.select({
-        where: { field: "ownerScopeId", anyOfFold: [ownerScopeId], and: UNENDED_HARNESS_SESSIONS },
-      });
+      const rows = await store.select({ where: { field: "ownerScopeId", anyOfFold: [ownerScopeId] } });
       return rows.filter((s) => s.enabled);
     },
     bridgeSource: deps.bridgeSource,
     async threadFreed(threadRef: string): Promise<void> {
-      const held = await store.selectEntries({
-        where: { field: "threadRef", anyOfFold: [threadRef], and: UNENDED_HARNESS_SESSIONS },
-      });
+      const held = await store.selectEntries({ where: { field: "threadRef", anyOfFold: [threadRef] } });
       for (const [id, s] of held) if (s.wakes.length) await deliver(id);
     },
     async command(id: string, command: Omit<HarnessCommand, "seq" | "at">): Promise<HarnessCommand | null> {
@@ -487,12 +471,10 @@ export function createHarnessSessions(deps: {
       return { ackedSeq: synced.ackedSeq, commands: synced.commands };
     },
     async sweep(): Promise<void> {
-      const neverStarted = (s: HarnessSession) =>
-        s.enabled && s.state === "starting" && now() - s.createdAt > BRIDGE_START_MS;
+      const neverStarted = (s: HarnessSession) => s.state === "starting" && now() - s.createdAt > BRIDGE_START_MS;
       const cold = (s: HarnessSession) =>
         !!deps.sandbox && !!deps.warmEveryMs && s.enabled && now() - (s.warmedAt ?? s.createdAt) > deps.warmEveryMs;
-      await store.deleteBefore("endedAt", now() - ENDED_RETAIN_MS);
-      for (const [id, session] of await store.selectEntries({ where: UNENDED_HARNESS_SESSIONS })) {
+      for (const [id, session] of await store.entries()) {
         if (neverStarted(session))
           await store.update(id, (s) =>
             neverStarted(s)

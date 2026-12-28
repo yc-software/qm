@@ -391,12 +391,7 @@ import { createProcessReaper, createReaperKillHook, type ProcessReaper } from ".
 import { claimBarredBotJobs, createJobComputerSweep } from "./processes/job-computers.ts";
 import { createMonitorStore } from "./monitors/monitor-store.ts";
 import { createMonitorPoller } from "./monitors/monitor-poller.ts";
-import {
-  createHarnessSessions,
-  UNENDED_HARNESS_SESSIONS,
-  type HarnessSession,
-  type HarnessSessions,
-} from "./harness/harness-sessions.ts";
+import { createHarnessSessions, type HarnessSession, type HarnessSessions } from "./harness/harness-sessions.ts";
 import { createSkillSyncEngine } from "./skills/skill-sync-engine.ts";
 import { supportsProcessSessions, type SandboxHandle } from "./sandbox/sandbox.ts";
 import { finishProcessCredentials } from "./credentials/execute-files.ts";
@@ -1274,8 +1269,7 @@ export function buildApp(
     beforeRetire: async (record) => {
       if ((await processes?.listLive())?.some((process) => process.sandboxId === record.id))
         throw new Error("stop this sandbox's background jobs before retiring it");
-      const sessions = await harnessStore.select({ where: UNENDED_HARNESS_SESSIONS });
-      if (sessions.some((session) => session.enabled && session.sandboxId === record.id))
+      if ((await harnessStore.entries()).some(([, session]) => session.enabled && session.sandboxId === record.id))
         throw new Error("stop the Claude Code session running on this sandbox before retiring it");
     },
     provisionOptions: async (scopeId) => {
