@@ -202,7 +202,7 @@ export function createSurfaceContextFulfiller(deps: {
     try {
       const q = r.query ?? {};
       if (q.syncDirectory) {
-        if (!deps.externalAccess)
+        if (!deps.externalAccess && (!q.channelId || (await directory.isAllInternalRoom(client, q.channelId))))
           await directory
             .forceDirectorySync(client, q.channelId)
             .catch(swallowAs("slack: on-demand directory sync", undefined));

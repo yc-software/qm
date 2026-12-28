@@ -92,8 +92,7 @@ export function reachDirectory(
     refreshRoster: refresher
       ? (channelId) => refresher.pull(SLACK, { syncDirectory: true, channelId, count: 1 })
       : undefined,
-    openGroup:
-      surface && tenant ? (parts) => openGroupViaSurface((query) => surface.pull(SLACK, query), parts) : undefined,
+    openGroup: surface ? (parts) => openGroupViaSurface((query) => surface.pull(SLACK, query), parts) : undefined,
     registerGroup: surface && tenant ? (g, parts) => directory.upsertGroup(tenant, g, parts, SLACK) : undefined,
   };
 }
