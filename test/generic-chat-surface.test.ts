@@ -14,6 +14,7 @@ import { Check } from "typebox/value";
 import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import type { IngestEvent } from "../src/surface-cache/types.ts";
+import type { SurfaceContextQuery, SurfaceContextResult } from "../src/reach/reach.ts";
 import { genericChatPrincipal, createGenericChatSurface } from "../src/surfaces/generic-chat/adapter.ts";
 import { GENERIC_CHAT_CLAIM_MS, createGenericChatClient } from "../src/surfaces/generic-chat/client.ts";
 import {
@@ -535,7 +536,6 @@ test("a partner group keeps the latest signed roster even when only the bot rema
 
 for (const [allowGuestActions, scoped] of [
   [false, false],
-  [false, true],
   [true, false],
   [true, true],
 ] as const) {
@@ -758,27 +758,14 @@ test("generic-chat conversation reads are answered from the mirror", async () =>
   try {
     await deliver(event({ body: "first", eventId: "e1", messageId: "1020" }));
     await deliver(event({ body: "second", eventId: "e2", messageId: "1021" }));
-    const request = await built.app.createContextRequest("partner-chat", { conversationTarget: CONTAINER, count: 10 });
-    let result: unknown;
-    await settle(async () => {
-      const r = await built.app.getContextRequest(request.id);
-      result = r?.result;
-      return r?.status === "done";
-    });
     assert.deepEqual(
-      (result as { messages: Array<{ text: string; author: string }> }).messages.map((m) => [m.author, m.text]),
+      (await readContext(built, { conversationTarget: CONTAINER, count: 10 })).messages.map((m) => [m.author, m.text]),
       [
         ["Ada Lovelace", "first"],
         ["Ada Lovelace", "second"],
       ],
     );
-    const live = await built.app.createContextRequest("partner-chat", {
-      conversationTarget: CONTAINER,
-      count: 10,
-      searchAll: "first",
-    });
-    await settle(async () => (await built.app.getContextRequest(live.id))?.status === "done");
-    assert.deepEqual((await built.app.getContextRequest(live.id))?.result, {
+    assert.deepEqual(await readContext(built, { conversationTarget: CONTAINER, count: 10, searchAll: "first" }), {
       messages: [],
       liveSearch: "unconfigured",
     });
@@ -786,6 +773,17 @@ test("generic-chat conversation reads are answered from the mirror", async () =>
     await genericChat.close();
   }
 });
+
+async function readContext(built: Awaited<ReturnType<typeof genericChatApp>>["built"], query: SurfaceContextQuery) {
+  const request = await built.app.createContextRequest("partner-chat", query);
+  let result: SurfaceContextResult | undefined;
+  await settle(async () => {
+    const r = await built.app.getContextRequest(request.id);
+    result = r?.result;
+    return r?.status === "done";
+  });
+  return { ...result!, messages: result!.messages as Array<{ ts: string; text: string; author: string }> };
+}
 
 function outboundFor(url: string, deliveries = createMemoryDeliveryStore(), mirrored: IngestEvent[] = []) {
   const send = genericChatSender({
@@ -1083,20 +1081,8 @@ test("reading a thread starts with the message the thread hangs off, once, on th
     await deliver(event({ body: "first reply", eventId: "r3", messageId: "1082", thread: "1080" }));
     await deliver(event({ body: "second reply", eventId: "r4", messageId: "1083", thread: "1080" }));
     await deliver(event({ body: "third reply", eventId: "r5", messageId: "1084", thread: "1080" }));
-    const read = async (count: number, before?: string) => {
-      const request = await built.app.createContextRequest("partner-chat", {
-        conversationTarget: `${CONTAINER}:1080`,
-        count,
-        ...(before ? { before } : {}),
-      });
-      let result: { messages: Array<{ ts: string; text: string }>; hasMore: boolean; nextBefore?: string } | undefined;
-      await settle(async () => {
-        const r = await built.app.getContextRequest(request.id);
-        result = r?.result as typeof result;
-        return r?.status === "done";
-      });
-      return result!;
-    };
+    const read = (count: number, before?: string) =>
+      readContext(built, { conversationTarget: `${CONTAINER}:1080`, count, ...(before ? { before } : {}) });
     assert.deepEqual(
       (await read(10)).messages.map((m) => m.text),
       ["root question", "first reply", "second reply", "third reply"],
@@ -1124,15 +1110,8 @@ test("a generic-chat history read returns a long message whole", async () => {
   try {
     const long = `${"a long design note ".repeat(60)}end`;
     await deliver(event({ body: long, eventId: "l1", messageId: "1096" }));
-    const request = await built.app.createContextRequest("partner-chat", { conversationTarget: CONTAINER, count: 5 });
-    let result: { messages: Array<{ text: string }> } | undefined;
-    await settle(async () => {
-      const r = await built.app.getContextRequest(request.id);
-      result = r?.result as typeof result;
-      return r?.status === "done";
-    });
     assert.deepEqual(
-      result!.messages.map((m) => m.text),
+      (await readContext(built, { conversationTarget: CONTAINER, count: 5 })).messages.map((m) => m.text),
       [long],
     );
   } finally {

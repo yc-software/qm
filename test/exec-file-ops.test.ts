@@ -90,7 +90,7 @@ test("concurrent imports keep separate archives through extraction and cleanup",
   }
 });
 
-test("listDir lists nothing for a missing directory but surfaces a failed listing", async () => {
+test("listDir and removeDir tolerate a missing directory, removeDir spares the root, and a failed listing surfaces", async () => {
   const rootDir = await mkdtemp(join(tmpdir(), "qm-list-"));
   let failing = false;
   const ops = createExecFileOps({
@@ -109,6 +109,9 @@ test("listDir lists nothing for a missing directory but surfaces a failed listin
     await writeFile(join(rootDir, "d/f"), "x");
     assert.deepEqual(await ops.listDir({ id: "test", rootDir }, "d"), ["d/f"]);
     assert.deepEqual(await ops.listDir({ id: "test", rootDir }, "missing"), []);
+    await writeFile(join(rootDir, "keep"), "k");
+    for (const dir of ["d", "d", ""]) await ops.removeDir({ id: "test", rootDir }, dir);
+    assert.deepEqual(await readdir(rootDir), ["keep"]);
     failing = true;
     await assert.rejects(ops.listDir({ id: "test", rootDir }, "d"), /test listDir failed \(exit 124\): timed out/);
   } finally {

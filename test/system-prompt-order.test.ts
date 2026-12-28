@@ -3,7 +3,7 @@ import type { Agent, AgentTurnInput } from "../src/agent/agent.ts";
 import { postTurn } from "../src/api/routes/turns.ts";
 import type { ApiCtx } from "../src/api/routes/route.ts";
 import type { SecurityScreener } from "../src/security/security-screener.ts";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { type OrchestratorInput } from "../src/core/orchestrator.ts";
 import type { OrchestratorDeps } from "../src/core/orchestrator/types.ts";
@@ -45,25 +45,36 @@ const slackDm = (thread: string, text: string, extra: InputExtra = {}): Orchestr
   surface: "slack",
 });
 
+const systemOf = (reply = ""): string => reply.split("\n\n<environment>")[0]!;
+const promptParts = (reply = "") => ({ system: systemOf(reply), environment: reply.slice(systemOf(reply).length) });
+
+function gatewayOrchestrator(t: TestContext) {
+  const requests = recordRequests(t);
+  const gateway = { url: "https://gateway.test", apiKey: "k", apiKeyHeader: "api-key", actorKey: "test-actor-key" };
+  const routes = createModelRoutes({
+    defaultModelId: "claude-haiku-4-5",
+    modelGateway: { ...gateway, models: { "claude-haiku-4-5": "m" } },
+  });
+  const lastTurn = () =>
+    JSON.parse(requests.findLast((request) => request.headers.get("x-qm-purpose") === "turn")!.body);
+  return { ...buildOrchestrator({ agent: createAgent({ routes }) }), lastTurn };
+}
+
 test("system prompt is ordered cached-prefix → volatile tail, with memory LAST (after every other block)", async () => {
   const { orchestrator: orch, memory } = buildOrchestrator();
 
   await memory.capture(scopeId("personal", actor.id), ["my favorite color is chartreuse"], Date.now());
 
-  let prompt = "";
-  for (let i = 0; i < 200 && !/chartreuse/.test(prompt); i++) {
-    await new Promise((r) => setTimeout(r, 10));
-    const b = await orch.handleTurn(
-      dm(`dm:U1:tB${i}`, "!sysprompt", {
-        deliveryCandidates: [
-          { target: "C1", label: "#general" },
-          { target: "C2", label: "#random" },
-        ],
-      }),
-    );
-    assert.equal(b.status, "ok");
-    prompt = b.reply ?? "";
-  }
+  const b = await orch.handleTurn(
+    dm("dm:U1:tB", "!sysprompt", {
+      deliveryCandidates: [
+        { target: "C1", label: "#general" },
+        { target: "C2", label: "#random" },
+      ],
+    }),
+  );
+  assert.equal(b.status, "ok");
+  const prompt = b.reply ?? "";
 
   const headingAt = (title: string): number => {
     const at = prompt.indexOf(`\n## ${title}\n`);
@@ -370,8 +381,6 @@ test("the system prompt is byte-identical across two turns a minute apart; the c
         { target: "C2", label: "#random" },
       ],
     });
-  const systemOf = (reply: string): string => reply.split("\n\n<environment>")[0]!;
-  const environmentOf = (reply: string): string => reply.slice(systemOf(reply).length);
 
   const first = await orch.handleTurn(turn());
   t.mock.timers.tick(61_000);
@@ -380,15 +389,19 @@ test("the system prompt is byte-identical across two turns a minute apart; the c
   assert.equal(second.status, "ok");
 
   for (const title of ["Skills", "Where you are", "Where scheduled tasks post", "Sandboxes"]) {
-    assert.ok(systemOf(first.reply ?? "").includes(`\n## ${title}\n`), `expected "## ${title}" in the system prompt`);
-    assert.ok(!environmentOf(second.reply ?? "").includes(`\n## ${title}\n`));
+    assert.ok(systemOf(first.reply).includes(`\n## ${title}\n`), `expected "## ${title}" in the system prompt`);
+    assert.ok(!promptParts(second.reply).environment.includes(`\n## ${title}\n`));
   }
-  assert.doesNotMatch(systemOf(first.reply ?? ""), /Local time|\d{4}-\d{2}-\d{2}/);
-  assert.match(environmentOf(first.reply ?? ""), /Local time: \S+ \d\d:\d\d E[SD]T \(America\/New_York\)/);
-  assert.notEqual(environmentOf(second.reply ?? ""), environmentOf(first.reply ?? ""), "the clock moved a minute");
+  assert.doesNotMatch(systemOf(first.reply), /Local time|\d{4}-\d{2}-\d{2}/);
+  assert.match(promptParts(first.reply).environment, /Local time: \S+ \d\d:\d\d E[SD]T \(America\/New_York\)/);
+  assert.notEqual(
+    promptParts(second.reply).environment,
+    promptParts(first.reply).environment,
+    "the clock moved a minute",
+  );
   assert.equal(
-    systemOf(second.reply ?? ""),
-    systemOf(first.reply ?? ""),
+    systemOf(second.reply),
+    systemOf(first.reply),
     "the system prompt must be byte-identical across turns or every cached message block behind it is invalidated",
   );
 });
@@ -402,7 +415,6 @@ test("the cached prefix survives skill-store reordering + a recordUse-style meta
   const churningSkills = { visibleFor: async () => [...visible] } as unknown as SkillStore;
   const { orchestrator: orch } = buildOrchestrator({ skills: churningSkills });
 
-  const prefixOf = (prompt: string): string => prompt.split("\n\n<environment>")[0]!;
   const turn = () => dm("dm:U1:skill-order", "!sysprompt", { timezone: "America/New_York" });
 
   const first = await orch.handleTurn(turn());
@@ -412,10 +424,10 @@ test("the cached prefix survives skill-store reordering + a recordUse-style meta
   const second = await orch.handleTurn(turn());
   assert.equal(second.status, "ok");
 
-  const prefixA = prefixOf(first.reply ?? "");
+  const prefixA = systemOf(first.reply);
   assert.ok(prefixA.includes("\n- alpha — ") && prefixA.includes("\n- zeta — "), "skills render in the system prompt");
   assert.equal(
-    prefixOf(second.reply ?? ""),
+    systemOf(second.reply),
     prefixA,
     "a store-order shuffle + lastUsedAt update must not change a byte of the cached prefix",
   );
@@ -720,9 +732,7 @@ test("a shared thread keeps one byte-identical system prompt until compaction or
       ...extra,
     });
     assert.equal(result.status, "ok", result.reason);
-    const reply = result.reply ?? "";
-    const system = reply.split("\n\n<environment>")[0]!;
-    return { system, environment: reply.slice(system.length) };
+    return promptParts(result.reply);
   };
 
   await addCron("Daily check", "0 8 * * 1");
@@ -870,9 +880,7 @@ test("every message says which app and which Mac it was sent from", async () => 
       clientSurface,
       ...(desktopName ? { desktopClientId: crypto.randomUUID(), desktopName } : {}),
     });
-    const reply = result.reply ?? "";
-    const system = reply.split("\n\n<environment>")[0]!;
-    return { system, environment: reply.slice(system.length) };
+    return promptParts(result.reply);
   };
   const desktop = await turn("desktop");
   assert.match(desktop.environment, /^Client: desktop app\.$/m);
@@ -922,8 +930,7 @@ test("consecutive automated resumes keep stored surface, gateway context, and cr
       origin: { kind: "human" },
       ...overrides,
     });
-    const [system, env = ""] = (res.reply ?? "").split("\n\n<environment>");
-    return { system: system!, env };
+    return { system: systemOf(res.reply) };
   };
   const t1 = await run({ gatewayContext, deliveryTarget: "C_R4:1", deliveryCandidates });
   assert.match(t1.system, /#ops/);
@@ -1032,7 +1039,7 @@ test("prompt snapshots handle deeply nested/setext/HTML Markdown, preserve keepF
       origin: { kind: "human" },
       ...(clientSurface ? { clientSurface } : {}),
     });
-    return (res.reply ?? "").split("\n\n<environment>")[0]!;
+    return systemOf(res.reply);
   };
   const s1 = await turn("!sysprompt", "desktop");
   assert.doesNotMatch(s1, /EVICT_SURVIVED_RULE/);
@@ -1052,16 +1059,10 @@ test("prompt snapshots handle deeply nested/setext/HTML Markdown, preserve keepF
 });
 
 test("every turn declares the desktop tool, whichever app or trigger sent it", async (t) => {
-  const requests = recordRequests(t);
-  const gateway = { url: "https://gateway.test", apiKey: "k", apiKeyHeader: "api-key", actorKey: "test-actor-key" };
-  const routes = createModelRoutes({
-    defaultModelId: "claude-haiku-4-5",
-    modelGateway: { ...gateway, models: { "claude-haiku-4-5": "m" } },
-  });
-  const { orchestrator } = buildOrchestrator({ agent: createAgent({ routes }) });
+  const { orchestrator, lastTurn } = gatewayOrchestrator(t);
   const tools = async (input: OrchestratorInput) => {
     await orchestrator.handleTurn(input);
-    const body = JSON.parse(requests.findLast((request) => request.headers.get("x-qm-purpose") === "turn")!.body);
+    const body = lastTurn();
     return body.tools.map((tool: { name: string }) => tool.name);
   };
   for (const input of [
@@ -1073,15 +1074,7 @@ test("every turn declares the desktop tool, whichever app or trigger sent it", a
 });
 
 test("a live turn in an app edit chat gets a small prompt of its own and six tools, whatever prompt that chat had saved", async (t) => {
-  const requests = recordRequests(t);
-  const gateway = { url: "https://gateway.test", apiKey: "k", apiKeyHeader: "api-key", actorKey: "test-actor-key" };
-  const routes = createModelRoutes({
-    defaultModelId: "claude-haiku-4-5",
-    modelGateway: { ...gateway, models: { "claude-haiku-4-5": "m" } },
-  });
-  const { orchestrator, config } = buildOrchestrator({
-    agent: createAgent({ routes }),
-  });
+  const { orchestrator, config, lastTurn } = gatewayOrchestrator(t);
   await config.setSoul(scopeId("org", ORG), "ORG_RULE");
   const sent = async (thread: string, note: string, origin?: OrchestratorInput["origin"]) => {
     const turn = dm(thread, "edit the app", { surface: "web", conversationHeader: note, origin });
@@ -1101,7 +1094,7 @@ test("a live turn in an app edit chat gets a small prompt of its own and six too
           orchestrator.handleTurn({ ...turn, conversationHeader: request.conversationHeader }),
       },
     } as unknown as ApiCtx);
-    const body = JSON.parse(requests.findLast((request) => request.headers.get("x-qm-purpose") === "turn")!.body);
+    const body = lastTurn();
     return {
       system: JSON.stringify(body.system),
       message: JSON.stringify(body.messages.at(-1)),

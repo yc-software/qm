@@ -205,17 +205,12 @@ svg.icon {
 }
 .cal-steppers {
   display: inline-flex;
-  color: var(--muted-foreground);
 }
 .cal-steppers .icon-btn {
   color: var(--muted-foreground);
 }
-.cal-steppers .icon-btn:hover:not(:disabled) {
+.cal-steppers .icon-btn:hover {
   color: var(--foreground);
-}
-.cal-toolbar :disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 .cal-range {
   min-width: 0;
@@ -314,10 +309,7 @@ svg.icon {
   justify-content: center;
   gap: 5px;
   padding: 8px 0;
-  border: 0;
-  background: transparent;
   color: var(--foreground);
-  font: inherit;
   font-size: var(--font-13);
 }
 .cal-dow {
@@ -335,15 +327,11 @@ svg.icon {
   font-variant-numeric: tabular-nums;
   transition: background 0.12s ease;
 }
-.cal-day-head.is-past .cal-date {
-  color: var(--muted-foreground);
-}
 .cal-day-head.is-today .cal-dow {
   color: var(--foreground);
   font-weight: 600;
 }
-.cal-day-head.is-today .cal-date,
-.cal-day-head.is-today:hover .cal-date {
+.cal-day-head.is-today .cal-date {
   background: var(--destructive);
   color: #fff;
   font-weight: 600;
@@ -390,9 +378,6 @@ svg.icon {
 .cal-col {
   position: relative;
   border-left: 1px solid var(--line);
-  touch-action: pan-y;
-  user-select: none;
-  cursor: default;
 }
 .cal-now {
   position: absolute;
@@ -445,7 +430,7 @@ svg.icon {
   filter: brightness(1.12);
 }
 .cal-event:focus-visible {
-  outline: 2px solid var(--ring, var(--cta));
+  outline: 2px solid var(--cta);
   outline-offset: 1px;
 }
 .cal-event.is-open {
@@ -455,9 +440,6 @@ svg.icon {
   background: var(--background);
   outline: 1px dashed var(--ev);
   outline-offset: -1px;
-}
-.cal-event.is-tentative {
-  background: var(--ev-fill);
 }
 .cal-event.is-declined {
   background: transparent;
@@ -628,7 +610,7 @@ svg.icon {
   padding: 8px 16px 16px;
   border: 1px solid var(--border);
   border-radius: 12px;
-  background: var(--popover, var(--background));
+  background: var(--popover);
   color: var(--foreground);
   box-shadow: var(--chat-surface-shadow);
   font-size: var(--font-13);
@@ -746,7 +728,7 @@ svg.icon {
   place-items: center;
   width: 12px;
   height: 12px;
-  border: 1.5px solid var(--popover, var(--background));
+  border: 1.5px solid var(--popover);
   border-radius: 999px;
   color: #fff;
 }

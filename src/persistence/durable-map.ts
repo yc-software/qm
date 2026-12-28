@@ -34,7 +34,10 @@ export interface DurableMap<T> {
   insertIfAbsent(id: string, value: T): Promise<boolean>;
   merge(id: string, patch: Partial<T>): Promise<T | null>;
   update(id: string, fn: (value: T) => T): Promise<T | null>;
-  mutateMany(updates: readonly { id: string; apply: (value: T | null) => T | null }[]): Promise<T[]>;
+  mutateMany(
+    updates: readonly { id: string; apply: (value: T | null) => T | null }[],
+    client?: PoolClient,
+  ): Promise<T[]>;
   deleteIf(id: string, predicate: (value: T) => boolean, client?: PoolClient): Promise<boolean>;
   delete(id: string): Promise<void>;
   deleteMany(ids: readonly string[]): Promise<void>;
@@ -242,7 +245,7 @@ export function createPostgresMap<T>(
         return next;
       });
     },
-    async mutateMany(updates) {
+    async mutateMany(updates, joined) {
       if (!updates.length) return [];
       return withBump(async (client) => {
         const rows = await client.query(
@@ -266,7 +269,7 @@ export function createPostgresMap<T>(
           );
         }
         return results;
-      });
+      }, joined);
     },
     async deleteIf(id, predicate, client) {
       return withBump(async (tx) => {

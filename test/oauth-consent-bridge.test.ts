@@ -86,6 +86,23 @@ async function mint(base: string, cap: string, body: Record<string, unknown>): P
   });
 }
 
+const googleTokens: FetchLike = async () => ({
+  ok: true,
+  status: 200,
+  json: async () => ({ access_token: "at-google", refresh_token: "rt", expires_in: 3600 }),
+});
+
+async function connectGoogle(base: string, cap: string): Promise<Response> {
+  const { connectPath } = (await (await mint(base, cap, { provider: "google" })).json()) as { connectPath: string };
+  const decision = (await (await redeem(base, coreRedeemPath(connectPath), "U1")).json()) as {
+    status: string;
+    authorizeUrl: string;
+  };
+  assert.equal(decision.status, "authorize");
+  const state = new URL(decision.authorizeUrl).searchParams.get("state") ?? "";
+  return redeem(base, `/v1/connectors/oauth/google/callback?code=code-1&state=${encodeURIComponent(state)}`, "U1");
+}
+
 test("mint → intended teammate redeems → callback connects them; the link is then single-use", async () => {
   let exchanged = 0;
   const fetchImpl: FetchLike = async (url, init) => {
@@ -152,12 +169,7 @@ test("redeem refuses without a verified clicker (the portal's session gate)", as
 });
 
 test("a wrong-recipient click is refused, leaves the link usable, and reports whether they're already connected", async () => {
-  const fetchImpl: FetchLike = async () => ({
-    ok: true,
-    status: 200,
-    json: async () => ({ access_token: "at-google", refresh_token: "rt", expires_in: 3600 }),
-  });
-  const srv = await start(fetchImpl, { portalUrl: "http://callback.test" });
+  const srv = await start();
   try {
     const cap = await consentTok("U1", { scopeId: "channel:C1" });
     const mintRes = await mint(srv.base, cap, { provider: "google", intendedPrincipalId: "U1" });
@@ -191,24 +203,9 @@ test("a wrong-recipient click is refused, leaves the link usable, and reports wh
 });
 
 test("connecting from a channel never re-grants a previously private connector", async () => {
-  const fetchImpl: FetchLike = async () => ({
-    ok: true,
-    status: 200,
-    json: async () => ({ access_token: "at-google", refresh_token: "rt", expires_in: 3600 }),
-  });
-  const srv = await start(fetchImpl);
+  const srv = await start(googleTokens);
   try {
-    const cap = await consentTok("U1", { scopeId: "channel:C9" });
-    const mintRes = await mint(srv.base, cap, { provider: "google" });
-    const { connectPath } = (await mintRes.json()) as { connectPath: string };
-    const decision = (await (await redeem(srv.base, coreRedeemPath(connectPath), "U1")).json()) as {
-      status: string;
-      authorizeUrl: string;
-    };
-    assert.equal(decision.status, "authorize");
-    const state = new URL(decision.authorizeUrl).searchParams.get("state") ?? "";
-    const cb = `/v1/connectors/oauth/google/callback?code=code-1&state=${encodeURIComponent(state)}`;
-    assert.equal((await redeem(srv.base, cb, "U1")).status, 302);
+    assert.equal((await connectGoogle(srv.base, await consentTok("U1", { scopeId: "channel:C9" }))).status, 302);
     assert.equal(await srv.built.connectorTokens.connectorAccessToken("gmail.googleapis.com", "U1"), "at-google");
     assert.deepEqual(await srv.built.keychain!.grantsForScope("channel:C9", { includePersonGrants: true }), []);
   } finally {
@@ -232,23 +229,9 @@ test("mint refuses naming anyone but the actor, and points at the self-connect p
 });
 
 test("on an API-only host (no PUBLIC_WEB_URL) the callback does NOT default to the web UI — it falls through to JSON", async () => {
-  const fetchImpl: FetchLike = async () => ({
-    ok: true,
-    status: 200,
-    json: async () => ({ access_token: "at-google", refresh_token: "rt", expires_in: 3600 }),
-  });
-  const srv = await start(fetchImpl, {});
+  const srv = await start(googleTokens, {});
   try {
-    const mintRes = await mint(srv.base, await consentTok("U1"), { provider: "google" });
-    assert.equal(mintRes.status, 200);
-    const { connectPath } = (await mintRes.json()) as { connectPath: string };
-    const decision = (await (await redeem(srv.base, coreRedeemPath(connectPath), "U1")).json()) as {
-      status: string;
-      authorizeUrl: string;
-    };
-    const consent = new URL(decision.authorizeUrl);
-    const cb = `/v1/connectors/oauth/google/callback?code=code-1&state=${encodeURIComponent(consent.searchParams.get("state") ?? "")}`;
-    const cbRes = await redeem(srv.base, cb, "U1");
+    const cbRes = await connectGoogle(srv.base, await consentTok("U1"));
     assert.equal(cbRes.status, 200);
     const body = (await cbRes.json()) as { ok: boolean; provider: string };
     assert.equal(body.ok, true);
