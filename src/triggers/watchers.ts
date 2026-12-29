@@ -31,6 +31,7 @@ import { watchBatches } from "./watch-batches.ts";
 import type { TriggerBase } from "./types.ts";
 
 export interface Watcher extends TriggerBase, WatchState {
+  destination: Destination;
   source: WatchSource;
   instruction: string;
   runtime?: RuntimeChoice;
@@ -49,12 +50,12 @@ export interface WatcherView extends Watcher, WatcherDeliveryHealth {}
 
 interface DeliveryHealthRow {
   watch_id: string;
-  run_id: string;
-  status: string;
+  delivered_count: number;
+  last_delivered_at: string | number | null;
+  status: string | null;
   result: string | null;
   finished_at: string | number | null;
   delivery_id: string | null;
-  delivered_at: string | number | null;
   expired_at: string | number | null;
   failed_reason: string | null;
 }
@@ -64,12 +65,14 @@ interface DeliveryHealthSummary extends WatcherDeliveryHealth {
   lastUndeliveredError?: string;
 }
 
-function parseTurnResult(raw: string | null): TurnResult | undefined {
-  if (!raw) return undefined;
+type ParsedTurnResult = { ok: true; value: TurnResult | undefined } | { ok: false; error: string };
+
+function parseTurnResult(raw: string | null): ParsedTurnResult {
+  if (!raw) return { ok: true, value: undefined };
   try {
-    return JSON.parse(raw) as TurnResult;
-  } catch {
-    return undefined;
+    return { ok: true, value: JSON.parse(raw) as TurnResult };
+  } catch (err) {
+    return { ok: false, error: errMessage(err).slice(0, 120) };
   }
 }
 
@@ -183,7 +186,7 @@ export function createWatchers(deps: {
     const receipt = received ? { lastReceivedAt: now } : {};
     const batches = watchBatches(deps.pg, tenant);
     const { open, allowed } = connector(source);
-    const destination = watch.destination ?? principalDestination(owner, owner);
+    const destination = watch.destination;
     try {
       if (!(await deps.active(owner))) return;
       await conversation(owner, ownerScopeId);
@@ -270,38 +273,98 @@ export function createWatchers(deps: {
     const summaries = new Map<string, DeliveryHealthSummary>();
     if (!watchIds.length) return summaries;
     const rows = (await deps.pg.forTenant(tenant).q(
-      `WITH watch_runs AS (
-         SELECT DISTINCT wr.watch_id, r.id AS run_id, r.status, r.result, r.finished_at
-         FROM watch_receipts wr
-         JOIN runs r ON r.tenant_id = wr.tenant_id AND r.idempotency_key = wr.run_key
-         WHERE wr.tenant_id = $1
-           AND wr.watch_id = ANY($2)
-           AND wr.run_key IS NOT NULL
-           AND r.status IN ('done', 'failed')
+      `WITH watch_run_keys AS (
+         SELECT DISTINCT watch_id, run_key
+         FROM watch_receipts
+         WHERE tenant_id = $1 AND watch_id = ANY($2) AND run_key IS NOT NULL
+       ),
+       joined AS (
+         SELECT
+           wk.watch_id,
+           r.status,
+           r.result,
+           r.finished_at,
+           d.id AS delivery_id,
+           d.delivered_at,
+           d.expired_at,
+           d.failed_reason
+         FROM watch_run_keys wk
+         JOIN runs r ON r.tenant_id = $1 AND r.idempotency_key = wk.run_key AND r.status IN ('done', 'failed')
+         LEFT JOIN deliveries d
+           ON d.tenant_id = $1
+           AND d.idempotency_key = 'run:' || r.id
+           AND NOT d.shadow
+       ),
+       delivered AS (
+         SELECT
+           watch_id,
+           COUNT(*)::int AS delivered_count,
+           MAX(delivered_at) AS last_delivered_at
+         FROM joined
+         WHERE delivered_at IS NOT NULL
+         GROUP BY watch_id
+       ),
+       undelivered AS (
+         SELECT
+           watch_id,
+           status,
+           CASE WHEN delivery_id IS NULL THEN result ELSE NULL END AS result,
+           finished_at,
+           delivery_id,
+           expired_at,
+           failed_reason
+         FROM joined
+         WHERE delivered_at IS NULL
+           AND (
+             (delivery_id IS NOT NULL AND (failed_reason IS NOT NULL OR expired_at IS NOT NULL))
+             OR (
+               delivery_id IS NULL
+               AND (
+                 status = 'failed'
+                 OR (result IS NOT NULL AND NOT pg_input_is_valid(result, 'jsonb'))
+                 OR (
+                   result IS NOT NULL
+                   AND pg_input_is_valid(result, 'jsonb')
+                   AND (
+                     (result::jsonb->>'status') IN ('failed', 'refused')
+                     OR (
+                       (result::jsonb->>'status') = 'ok'
+                       AND (
+                         COALESCE(result::jsonb->>'reply', '') <> ''
+                         OR (
+                           jsonb_typeof(result::jsonb->'attachments') = 'array'
+                           AND jsonb_array_length(result::jsonb->'attachments') > 0
+                         )
+                       )
+                     )
+                   )
+                 )
+               )
+             )
+           )
        )
        SELECT
-         wr.watch_id,
-         wr.run_id,
-         wr.status,
-         wr.result,
-         wr.finished_at,
-         d.id AS delivery_id,
-         d.delivered_at,
-         d.expired_at,
-         d.failed_reason
-       FROM watch_runs wr
-       LEFT JOIN deliveries d
-         ON d.tenant_id = $1
-         AND d.idempotency_key = 'run:' || wr.run_id
-         AND NOT d.shadow`,
+         COALESCE(del.watch_id, u.watch_id) AS watch_id,
+         COALESCE(del.delivered_count, 0) AS delivered_count,
+         del.last_delivered_at,
+         u.status,
+         u.result,
+         u.finished_at,
+         u.delivery_id,
+         u.expired_at,
+         u.failed_reason
+       FROM delivered del
+       FULL OUTER JOIN undelivered u ON u.watch_id = del.watch_id`,
       [tenant.id, watchIds],
     )) as unknown as DeliveryHealthRow[];
     for (const row of rows) {
       let summary = summaries.get(row.watch_id);
       if (!summary) {
-        summary = { deliveredCount: 0, undeliveredCount: 0 };
+        summary = { deliveredCount: Number(row.delivered_count), undeliveredCount: 0 };
+        if (row.last_delivered_at != null) summary.lastDeliveredAt = Number(row.last_delivered_at);
         summaries.set(row.watch_id, summary);
       }
+      if (row.status === null) continue;
       const recordUndelivered = (at: number, reason: string) => {
         summary.undeliveredCount += 1;
         if (summary.lastUndeliveredAt === undefined || at >= summary.lastUndeliveredAt) {
@@ -310,30 +373,23 @@ export function createWatchers(deps: {
         }
       };
       const finishedAt = row.finished_at != null ? Number(row.finished_at) : 0;
-      const deliveredAt = row.delivered_at != null ? Number(row.delivered_at) : undefined;
       const expiredAt = row.expired_at != null ? Number(row.expired_at) : undefined;
-      if (deliveredAt !== undefined) {
-        summary.deliveredCount += 1;
-        if (summary.lastDeliveredAt === undefined || deliveredAt > summary.lastDeliveredAt)
-          summary.lastDeliveredAt = deliveredAt;
-        continue;
-      }
       if (row.delivery_id !== null) {
-        if (row.failed_reason !== null || expiredAt !== undefined) {
-          const reason = row.failed_reason
-            ? `Delivery failed: ${row.failed_reason}`
-            : "Delivery expired before reaching destination";
-          recordUndelivered(expiredAt ?? finishedAt, reason);
-        }
+        const reason = row.failed_reason
+          ? `Delivery failed: ${row.failed_reason}`
+          : "Delivery expired before reaching destination";
+        recordUndelivered(expiredAt ?? finishedAt, reason);
         continue;
       }
       const parsed = parseTurnResult(row.result);
-      if (replyProduced(parsed)) {
+      if (!parsed.ok) {
+        recordUndelivered(finishedAt, `Watch run result unreadable: ${parsed.error}`);
+      } else if (replyProduced(parsed.value)) {
         recordUndelivered(finishedAt, "Watch reply was not delivered");
-      } else if (row.status === "failed" || parsed?.status === "failed" || parsed?.status === "refused") {
-        const status = parsed?.status ?? row.status;
-        const reason = parsed?.reason
-          ? `Watch run ${status}: ${parsed.reason}`
+      } else if (row.status === "failed" || parsed.value?.status === "failed" || parsed.value?.status === "refused") {
+        const status = parsed.value?.status ?? row.status;
+        const reason = parsed.value?.reason
+          ? `Watch run ${status}: ${parsed.value.reason}`
           : `Watch run ${status} without delivery`;
         recordUndelivered(finishedAt, reason);
       }

@@ -652,7 +652,6 @@ test("watchers resolve delivery destinations, default to owner DM, and surface d
 
   const admin = createPgPool(ownerUrl(config.databaseUrl!).toString());
   t.after(() => admin.close());
-  await admin.q(`UPDATE watchers SET json = json - 'destination'`);
 
   const completeNext = async (result: { status: "ok"; reply?: string } | { status: "silent" }) => {
     const prev = (await fires()).length;
@@ -706,4 +705,10 @@ test("watchers resolve delivery destinations, default to owner DM, and surface d
   assert.equal(listed.undeliveredCount, 2);
   assert.equal(listed.lastDeliveredAt, ackAt);
   assert.equal(listed.lastError, undefined);
+
+  const rCorrupt = await completeNext({ status: "silent" });
+  await admin.q(`UPDATE runs SET result = '{not-json' WHERE id = $1`, [rCorrupt.id]);
+  const afterCorrupt = await current();
+  assert.equal(afterCorrupt?.undeliveredCount, 3);
+  assert.match(afterCorrupt?.lastError ?? "", /result unreadable/);
 });
