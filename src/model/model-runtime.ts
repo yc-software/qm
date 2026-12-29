@@ -42,6 +42,7 @@ import { providerTurnError } from "./provider-error.ts";
 import { PrivateNetworkAddressError, publicFetch } from "../util/network.ts";
 import { errMessage } from "../util/errors.ts";
 import { perTenant } from "../tenants/cache.ts";
+import { isRecord } from "../agent/provider-payload.ts";
 
 export function piUsageToCallUsage(
   u: Partial<Usage> | undefined,
@@ -104,6 +105,54 @@ function customModelsPath(): string | null {
   return path;
 }
 
+function withoutServiceTier(body: RequestInit["body"]): string | undefined {
+  if (typeof body !== "string") return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(parsed) || !("service_tier" in parsed)) return undefined;
+  delete parsed.service_tier;
+  return JSON.stringify(parsed);
+}
+
+async function refusesServiceTier(response: Response): Promise<boolean> {
+  if (response.status !== 400) return false;
+  const parsed = await response
+    .clone()
+    .json()
+    .catch(() => undefined);
+  const error = isRecord(parsed) && isRecord(parsed.error) ? parsed.error : undefined;
+  return error?.param === "service_tier" || String(error?.message ?? "").includes("service_tier");
+}
+
+function defaultTierOnRefusal(
+  send: typeof globalThis.fetch,
+  refusedProviders: Set<string>,
+  provider: string,
+): typeof globalThis.fetch {
+  const resend = (input: Parameters<typeof globalThis.fetch>[0], init: RequestInit, body: string) => {
+    const headers = new Headers(init.headers);
+    headers.delete("content-length");
+    return send(input, { ...init, headers, body });
+  };
+  return async (input, init) => {
+    if (init && refusedProviders.has(provider)) {
+      const body = withoutServiceTier(init.body);
+      if (body !== undefined) return resend(input, init, body);
+    }
+    const response = await send(input, init);
+    if (!init || !(await refusesServiceTier(response))) return response;
+    const body = withoutServiceTier(init.body);
+    if (body === undefined) return response;
+    refusedProviders.add(provider);
+    console.error(`[model] ${provider} refused the requested service tier on this key; resending on the default tier`);
+    return resend(input, init, body);
+  };
+}
+
 export async function buildModelRuntime(
   keys: ProviderKeys,
   modelGateway?: ModelGatewayTransportConfig,
@@ -149,6 +198,7 @@ export async function buildModelRuntime(
       return getAuth(model, overrides);
     }) as typeof runtime.getAuth;
   }
+  const refusedTierProviders = new Set<string>();
   const route = <T extends ModelsSimpleStreamOptions | undefined>(
     model: Model<Api>,
     options: T,
@@ -197,19 +247,18 @@ export async function buildModelRuntime(
       } as T;
       return { model: routedModel, options: routed };
     }
-    const direct = {
-      ...base,
-      ...(hasCustomModelPrefix(model.id)
-        ? {
-            fetch: (input: string | URL, init?: RequestInit) =>
-              publicFetch(input, init).catch((error: unknown) => {
-                if (error instanceof PrivateNetworkAddressError)
-                  console.error(`[model] custom provider ${String(model.provider)}: ${errMessage(error)}`);
-                throw error;
-              }),
-          }
-        : {}),
-    } as T;
+    const send: typeof globalThis.fetch = hasCustomModelPrefix(model.id)
+      ? (input, init) =>
+          publicFetch(input as string | URL, init).catch((error: unknown) => {
+            if (error instanceof PrivateNetworkAddressError)
+              console.error(`[model] custom provider ${String(model.provider)}: ${errMessage(error)}`);
+            throw error;
+          })
+      : (input, init) => (options?.fetch ?? globalThis.fetch)(input, init);
+    let fetch = hasCustomModelPrefix(model.id) ? send : undefined;
+    if (String(model.api).startsWith("openai"))
+      fetch = defaultTierOnRefusal(send, refusedTierProviders, String(model.provider));
+    const direct = { ...base, ...(fetch ? { fetch } : {}) } as T;
     return { model: routedModel, options: direct };
   };
   const stream = runtime.stream.bind(runtime);
@@ -274,6 +323,7 @@ export async function probeModel(
 
 const FAST_MODE_BETA = "fast-mode-2026-02-01";
 const THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01";
+const SERVER_SIDE_FALLBACK_BETA = "server-side-fallback-2026-07-01";
 const THINKING_BINDING = { prefix_mismatch_behavior: "drop_block" } as const;
 
 export const FAST_COST_MULTIPLIER = 2;
@@ -351,6 +401,9 @@ export function withRequestHeaders(model: Model<Api>, direct: boolean, fast: boo
       ...(direct ? claudeSubscriptionBetas(apiKey) : []),
       ...(prior ? prior.split(",").map((value) => value.trim()) : []),
       ...betas,
+      ...(direct && (model.compat as { allowedFallbackModels?: unknown[] } | undefined)?.allowedFallbackModels?.length
+        ? [SERVER_SIDE_FALLBACK_BETA]
+        : []),
     ]),
   ].join(",");
   return { ...model, headers: { ...model.headers, ...identity, "anthropic-beta": beta } };

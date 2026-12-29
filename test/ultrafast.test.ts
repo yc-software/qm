@@ -123,3 +123,34 @@ test("an Ultrafast request served on another tier is charged what Pi charges the
     assert.ok(Math.abs(charged.costUsd - base.usage.cost.total) < 1e-9, `${servedTier}: ${charged.costUsd}`);
   }
 });
+
+test("an own key whose project refuses the requested tier is answered on the default tier", async (t) => {
+  const runtime = await buildModelRuntime({ openai: "test-key" });
+  const originalFetch = globalThis.fetch;
+  t.after(() => (globalThis.fetch = originalFetch));
+  const tiers: unknown[] = [];
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    tiers.push(body.service_tier);
+    if (body.service_tier) {
+      return new Response(JSON.stringify({ error: { message: "Invalid service_tier argument" } }), { status: 400 });
+    }
+    const done = { type: "response.completed", response: { status: "completed", output: [], usage: {} } };
+    return new Response(`data: ${JSON.stringify(done)}\n\n`, { headers: { "content-type": "text/event-stream" } });
+  }) as typeof fetch;
+  for (const id of ["gpt-6-astra-ultrafast", "gpt-6-astra"]) {
+    const reply = await runtime
+      .stream(
+        getRequiredModel(id),
+        { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+        {
+          transport: "sse",
+          maxRetries: 0,
+          onPayload: (payload) => ({ ...(payload as object), service_tier: "priority" }),
+        },
+      )
+      .result();
+    assert.equal(reply.stopReason, "stop", reply.errorMessage);
+  }
+  assert.deepEqual(tiers, ["ultrafast", undefined, undefined]);
+});

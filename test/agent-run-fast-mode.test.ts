@@ -11,6 +11,7 @@ import { defaultInteractiveThinkingLevel, getRequiredModel, modelSupportsFastMod
 import {
   applyFastSpeed,
   applyThinkingBinding,
+  buildModelRuntime,
   piUsageToCallUsage,
   withRequestHeaders,
   FAST_COST_MULTIPLIER,
@@ -632,4 +633,28 @@ test("compaction retries a refused summary on the configured fallback model", as
     payloads.map((p) => p.model),
     ["claude-sonnet-5", "gpt-6-sol"],
   );
+});
+
+test("a Claude model with server-side refusal fallback keeps its beta when QM sets the beta header", async (t) => {
+  const runtime = await buildModelRuntime({ anthropic: "sk-ant-test" });
+  const originalFetch = globalThis.fetch;
+  t.after(() => (globalThis.fetch = originalFetch));
+  let sent: { beta: string | null; fallbacks: unknown } | undefined;
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    sent = {
+      beta: new Headers(init?.headers).get("anthropic-beta"),
+      fallbacks: (JSON.parse(String(init?.body)) as { fallbacks?: unknown }).fallbacks,
+    };
+    return new Response("{}", { status: 400 });
+  }) as typeof fetch;
+  const fable = getRequiredModel("claude-fable-5", false) as Model<Api>;
+  await runtime
+    .streamSimple(
+      withRequestHeaders(fable, true, false),
+      { messages: [{ role: "user", content: "hi", timestamp: 0 }] },
+      { maxRetries: 0 },
+    )
+    .result();
+  assert.ok(sent?.fallbacks);
+  assert.ok(sent.beta?.split(",").includes("server-side-fallback-2026-07-01"), String(sent.beta));
 });
