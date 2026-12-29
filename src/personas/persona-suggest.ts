@@ -15,14 +15,12 @@ export interface SuggestStyle {
   botNames?: readonly string[];
 }
 
-const MAX_STYLE_NAMES = 20;
-
 function houseStyle(style: SuggestStyle | undefined): string {
   if (!style) return "";
   const lines = [
     style.orgName ? `organization: ${style.orgName}` : "",
     style.assistantName ? `assistant: ${style.assistantName}` : "",
-    style.botNames?.length ? `existing bots: ${style.botNames.slice(0, MAX_STYLE_NAMES).join(", ")}` : "",
+    style.botNames?.length ? `existing bots: ${style.botNames.join(", ")}` : "",
   ].filter(Boolean);
   return lines.length ? `<house_style>\n${untrustedText(lines.join("\n"))}\n</house_style>\n` : "";
 }
