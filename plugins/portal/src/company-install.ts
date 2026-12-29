@@ -1,4 +1,5 @@
 import type { ServerResponse } from "node:http";
+import { isTrustedPrincipalForIssuer } from "../../chassis/src/portal-identity.ts";
 import { errMessage } from "../../chassis/src/errors.ts";
 import { mintDesktopInstall, openDesktopInstall } from "./desktop-login.ts";
 import type { SessionClaims } from "./session.ts";
@@ -11,7 +12,7 @@ export interface CompanyInstallDeps {
   org: string;
   sessionMaxTtlS: number;
   companyTenant: CompanyTenantLookup | undefined;
-  trustedSubjectPrefix: string | undefined;
+  trustedIssuer: string | undefined;
   sendHtml: (res: ServerResponse, status: number, html: string) => void;
   signInErrorHtml: (detail: string) => string;
   noCompanyHtml: (signedIn: boolean) => string;
@@ -29,8 +30,8 @@ export function createCompanyInstall(deps: CompanyInstallDeps) {
   }
 
   function trustedSubject(session: SessionClaims | null): string | undefined {
-    if (!session || session.appOnly || !deps.trustedSubjectPrefix) return undefined;
-    return session.trustedSub?.startsWith(deps.trustedSubjectPrefix) ? session.trustedSub : undefined;
+    if (!session?.trustedSub || session.appOnly || !deps.trustedIssuer) return undefined;
+    return isTrustedPrincipalForIssuer(deps.trustedIssuer, session.trustedSub) ? session.trustedSub : undefined;
   }
 
   async function companySession(

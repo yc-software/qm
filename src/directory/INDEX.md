@@ -51,6 +51,7 @@ Two things live here. First, the directory store: a Postgres copy of the chat wo
 
 ## Already here, don't rebuild
 
+- `src/directory/person.ts#isTrustedSubject` recognises the namespace from `plugins/chassis/src/principal-id.ts#TRUSTED_SUBJECT_PREFIX`, not the sign-in method.
 - Comparing people: `src/directory/person.ts#samePerson` and `src/directory/person.ts#personKey`. They fold the id and follow principal links; `===` on raw ids does neither.
 - Every id of one person: `src/directory/person.ts#personIds` (canonical first, then aliases). For SQL roster matches use `src/directory/person.ts#rosterIds`, which adds the raw and folded forms.
 - Folding: `plugins/chassis/src/principal-id.ts#foldPrincipalId` (rule in `plugins/chassis/INDEX.md`), re-exported here. SQL twin: `src/identity/INDEX.md` (Already here).

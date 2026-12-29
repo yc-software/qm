@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { TRUSTED_SUBJECT_PREFIX } from "./principal-id.ts";
 import { open, seal } from "./sealed.ts";
 import { isTenantId } from "./tenant.ts";
 
@@ -7,7 +8,7 @@ export function issuerHash(issuer: string): string {
 }
 
 export function trustedPrincipalPrefix(issuer: string): string {
-  return `oidc:${issuerHash(issuer)}:`;
+  return `${TRUSTED_SUBJECT_PREFIX}${issuerHash(issuer)}:`;
 }
 
 export function encodeTrustedPrincipal(issuer: string, subject: string): string | undefined {

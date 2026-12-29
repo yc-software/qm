@@ -269,7 +269,7 @@ const companyInstall = createCompanyInstall({
   org: ORG,
   sessionMaxTtlS: SESSION_MAX_TTL_S,
   companyTenant,
-  trustedSubjectPrefix,
+  trustedIssuer: trustedOidc?.issuer,
   sendHtml: (res, status, html) => sendHtml(res, status, html),
   signInErrorHtml,
   noCompanyHtml,
