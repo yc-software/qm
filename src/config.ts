@@ -823,10 +823,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   };
 }
 
+const MAX_ARCHIVE_RETENTION_DAYS = 36_500;
+
 function sessionArchiveSettings(env: NodeJS.ProcessEnv): Pick<Config, "sessionArchiveRetentionDays"> {
   const days = numEnvStrict("SESSION_ARCHIVE_RETENTION_DAYS", env.SESSION_ARCHIVE_RETENTION_DAYS);
-  if (days !== undefined && !(Number.isSafeInteger(days) && days >= 0))
-    throw new Error("SESSION_ARCHIVE_RETENTION_DAYS must be a whole number of days, or 0 to keep archives forever");
+  if (days !== undefined && !(Number.isSafeInteger(days) && days >= 0 && days <= MAX_ARCHIVE_RETENTION_DAYS))
+    throw new Error(
+      `SESSION_ARCHIVE_RETENTION_DAYS must be a whole number of days up to ${MAX_ARCHIVE_RETENTION_DAYS}, or 0 to keep archives forever`,
+    );
   if (!boolEnvStrict("SESSION_ARCHIVES_ENABLED", env.SESSION_ARCHIVES_ENABLED)) return {};
   return { sessionArchiveRetentionDays: days ?? CONFIG_DEFAULTS.sessionArchiveRetentionDays };
 }

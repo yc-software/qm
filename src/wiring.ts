@@ -394,7 +394,12 @@ import { claimBarredBotJobs, createJobComputerSweep } from "./processes/job-comp
 import { createMonitorStore } from "./monitors/monitor-store.ts";
 import { createMonitorPoller } from "./monitors/monitor-poller.ts";
 import { createHarnessSessions, type HarnessSession, type HarnessSessions } from "./harness/harness-sessions.ts";
-import { createSessionArchives, type ArchiveExpiry, type SessionArchives } from "./harness/session-archive.ts";
+import {
+  createSessionArchives,
+  sweepExpiredArchives,
+  type ArchiveExpiry,
+  type SessionArchives,
+} from "./harness/session-archive.ts";
 import { createSkillSyncEngine } from "./skills/skill-sync-engine.ts";
 import { supportsProcessSessions, type SandboxHandle } from "./sandbox/sandbox.ts";
 import { finishProcessCredentials } from "./credentials/execute-files.ts";
@@ -2884,12 +2889,14 @@ export function buildApp(
           liveHarnessSessions: (scopeId) => harness.list(scopeId),
           collectorSource: () => readFile(join(config.skillsSeedDir, "harness/scripts/collect-logs.mjs"), "utf8"),
         });
-  const sessionArchiveSweeper =
-    sessionArchives &&
-    createSweeper(() => claimThenBind(archiveExpiries.claimTenants, () => sessionArchives.sweep()), 60 * 60_000, {
-      label: "session archive retention",
-      immediate: true,
-    });
+  const sessionArchiveSweeper = createSweeper(
+    () =>
+      claimThenBind(archiveExpiries.claimTenants, () =>
+        sweepExpiredArchives({ files, expiries: archiveExpiries }, Date.now()),
+      ),
+    60 * 60_000,
+    { label: "session archive retention", immediate: true },
+  );
   orchestratorDeps.harness = harness;
   runs.onTerminal((run) => {
     void harness.threadFreed(run.sessionId).catch(swallowAs("harness: deliver on turn end", undefined));

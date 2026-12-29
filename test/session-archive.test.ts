@@ -9,7 +9,7 @@ import { text } from "node:stream/consumers";
 import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
-import { createSessionArchives, type ArchiveExpiry } from "../src/harness/session-archive.ts";
+import { createSessionArchives, sweepExpiredArchives, type ArchiveExpiry } from "../src/harness/session-archive.ts";
 import type { SandboxResource } from "../src/sandbox/sandbox-resources.ts";
 import { scopeId } from "../src/types.ts";
 import { testDatabaseUrl, testMap } from "./support/test-database.ts";
@@ -30,10 +30,11 @@ let clock = Date.now();
 function archives(retentionDays: number) {
   const files = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
   const deliveries = createMemoryDeliveryStore();
+  const expiries = testMap<ArchiveExpiry>();
   const service = createSessionArchives({
     files,
     deliveries,
-    expiries: testMap<ArchiveExpiry>(),
+    expiries,
     retentionDays,
     webUrl: "https://qm.example",
     now: () => clock,
@@ -57,11 +58,11 @@ function archives(retentionDays: number) {
     liveHarnessSessions: async () => [],
     collectorSource: async () => readFileSync("skills-seed/harness/scripts/collect-logs.mjs", "utf8"),
   });
-  return { files, deliveries, service };
+  return { files, deliveries, service, sweep: () => sweepExpiredArchives({ files, expiries }, clock) };
 }
 
 test("an archive is saved once, linked in the thread, and deleted when its retention runs out", async () => {
-  const { files, deliveries, service } = archives(90);
+  const { files, deliveries, service, sweep } = archives(90);
   const archive = {
     ownerScopeId: owner,
     createdBy: "U1",
@@ -76,17 +77,18 @@ test("an archive is saved once, linked in the thread, and deleted when its reten
   assert.equal(posted.length, 1);
   assert.ok(posted[0]!.text.includes(`(${first.report.url})`) && posted[0]!.text.includes(`(${first.logs!.url})`));
 
-  assert.equal(await service.sweep(), 0);
+  assert.equal(await sweep(), 0);
   clock += 91 * 86_400_000;
-  assert.equal(await service.sweep(), 1);
+  assert.equal(await sweep(), 1);
   assert.equal(await files.get(first.report.id), null);
   assert.equal(await files.get(first.logs!.id), null);
 });
 
 test("a release notice from the computer's provider saves its logs; anyone else is refused", async () => {
-  const { files, service } = archives(0);
+  const { files, service, sweep } = archives(0);
   writeFileSync(join(root, "app.log"), "booted\nERROR password=hunter2hunter2 failed\n");
   assert.equal(await service.releaseNotice("box-1", "Bearer wrong", { reason: "idle" }), "unauthorized");
+  assert.equal(await service.releaseNotice("box-2", "Bearer wrong", { reason: "idle" }), "unauthorized");
   assert.equal(await service.releaseNotice("box-2", "Bearer ok", { reason: "idle" }), "not_found");
 
   const saved = await service.releaseNotice("box-1", "Bearer ok", { reason: "idle" });
@@ -94,5 +96,5 @@ test("a release notice from the computer's provider saves its logs; anyone else 
   const report = await text((await files.open(saved.report.id))!.stream);
   assert.ok(report.includes("ERROR password=[redacted] failed"), report);
   assert.ok(saved.logs);
-  assert.equal(await service.sweep(), 0);
+  assert.equal(await sweep(), 0);
 });

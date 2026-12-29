@@ -7,6 +7,7 @@ import type { Sandbox } from "../sandbox/sandbox.ts";
 import type { SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
 import type { Destination, ScopeId } from "../types.ts";
 import { fileWebUrl } from "../util/conversation-links.ts";
+import { reportFailure } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
 import type { HarnessSession } from "./harness-sessions.ts";
 
@@ -17,7 +18,7 @@ const MAX_LOGS_BYTES = 20 * 1024 * 1024;
 const MAX_REPORT_CHARS = 256 * 1024;
 const DAY_MS = 86_400_000;
 const SWEEP_BATCH = 100;
-const COLLECT_TIMEOUT_MS = 120_000;
+const COLLECT_TIMEOUT_MS = 90_000;
 export const SESSION_ARCHIVE_MAX_BODY_BYTES = Math.ceil((MAX_LOGS_BYTES * 4) / 3) + MAX_REPORT_CHARS * 4 + 4096;
 
 export const sessionArchiveBody = z.strictObject({
@@ -30,7 +31,14 @@ export const sessionArchiveBody = z.strictObject({
     .optional(),
 });
 
-export const releaseNoticeBody = z.strictObject({ reason: z.string().trim().min(1).max(300) });
+export const releaseNoticeBody = z.strictObject({
+  reason: z
+    .string()
+    .trim()
+    .min(1)
+    .max(300)
+    .refine((reason) => !reason.includes("<") && !reason.includes(">"), "reason may not contain < or >"),
+});
 
 export interface SessionArchive {
   ownerScopeId: ScopeId;
@@ -126,22 +134,13 @@ export function createSessionArchives(deps: SessionArchivesDeps) {
     return saved;
   }
 
-  async function sweep(): Promise<number> {
-    const due = (await deps.expiries.selectEntries({ limit: SWEEP_BATCH })).filter(
-      ([, entry]) => entry.expiresAt <= now(),
-    );
-    for (const [key, entry] of due) {
-      for (const id of entry.fileIds) await deps.files.delete(id);
-      await deps.expiries.delete(key);
-    }
-    return due.length;
-  }
-
   async function releaseNotice(
     computerId: string,
     authorization: string | undefined,
     notice: z.infer<typeof releaseNoticeBody>,
   ): Promise<"not_found" | "unauthorized" | "retired" | SavedArchive> {
+    const fromABackend = Object.values(deps.backends).some((b) => b.releaseNotices?.authorized(authorization));
+    if (!fromABackend) return "unauthorized";
     const [computer] = await deps.computers.getMany([computerId]);
     if (!computer) return "not_found";
     const notices = deps.backends[computer.backend]?.releaseNotices;
@@ -179,7 +178,6 @@ export function createSessionArchives(deps: SessionArchivesDeps) {
       if (!report)
         throw new Error(`collecting logs failed (exit ${ran.code}): ${(ran.stderr || ran.stdout).slice(-500)}`);
       const logs = await deps.sandbox.readFileBytes(handle, `${work}/out/logs.tar.gz`);
-      await deps.sandbox.run(handle, `rm -rf ${shq(dir)}`, { timeoutMs: 30_000 });
       const latest = sessions.toSorted((a, b) => b.createdAt - a.createdAt).find((s) => s.destination);
       return await save({
         ownerScopeId: computer.ownerScopeId,
@@ -197,5 +195,29 @@ export function createSessionArchives(deps: SessionArchivesDeps) {
     }
   }
 
-  return { save, sweep, releaseNotice, collectorSource: deps.collectorSource };
+  return { save, releaseNotice, collectorSource: deps.collectorSource };
+}
+
+export async function sweepExpiredArchives(
+  deps: { files: Pick<FileArtifactStore, "delete">; expiries: DurableMap<ArchiveExpiry> },
+  now: number,
+): Promise<number> {
+  let swept = 0;
+  for (;;) {
+    const due = (await deps.expiries.selectEntries({ limit: SWEEP_BATCH })).filter(
+      ([, entry]) => entry.expiresAt <= now,
+    );
+    let deleted = 0;
+    for (const [key, entry] of due) {
+      try {
+        for (const id of entry.fileIds) await deps.files.delete(id);
+        await deps.expiries.delete(key);
+        deleted++;
+      } catch (e) {
+        reportFailure("session archives: delete expired archive", e, key);
+      }
+    }
+    swept += deleted;
+    if (due.length < SWEEP_BATCH || deleted === 0) return swept;
+  }
 }
