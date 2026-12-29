@@ -155,9 +155,9 @@ describeTwoTenants("monitor, approval, skill and swarm sweeps bind each row's te
     const approvals = createApprovalStore(
       backing,
       {
-        enqueueMany: async (batch) => {
-          for (const delivery of batch) enqueued.push([delivery.destination.commandApprovalId, currentTenant()]);
-          return [];
+        enqueue: async (delivery) => {
+          enqueued.push([delivery.destination.commandApprovalId, currentTenant()]);
+          return { id: "d1" } as never;
         },
       },
       { slack: slackApprovalCardRoute },

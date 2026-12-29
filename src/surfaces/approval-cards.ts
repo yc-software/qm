@@ -70,7 +70,13 @@ export function fileApprovalBatch(
 }
 
 export function approvalsShown(calls: readonly PendingApproval[]): string {
-  const details = calls.map((p) => canonicalJson({ requestId: p.requestId, ...approvalFields(p) }));
+  const details = calls.map((p) =>
+    canonicalJson({
+      requestId: p.requestId,
+      ...approvalFields(p),
+      grantModes: { always: p.grantModes?.always !== false },
+    }),
+  );
   return hashId(details, 32);
 }
 

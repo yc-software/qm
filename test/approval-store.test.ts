@@ -61,7 +61,7 @@ for (const threadRef of ["dm:D1", "agent:main:subagent:child"]) {
 test("persisted approvals recover after enqueue failure and restart without failing the turn", async () => {
   const backing = testMap<PendingApprovalRecord>();
   const failed = createApprovalStore(backing, {
-    enqueueMany: async () => {
+    enqueue: async () => {
       throw new Error("delivery unavailable");
     },
   });
