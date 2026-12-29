@@ -173,7 +173,7 @@ function auditBrainRefusal(ctx: Pick<ApiCtx, "deps" | "tenant">, drop: SecretDro
   });
 }
 
-function dropScopeAuthorized(ctx: ApiCtx, rec: SecretDropRecord, claims?: CapabilityClaims): Promise<boolean> {
+function dropScopeAuthorized(ctx: ApiCtx, rec: SecretDropRecord, claims: CapabilityClaims): Promise<boolean> {
   const audienceScopeId = rec.audienceScopeId;
   if (!audienceScopeId || !isSharedScope(audienceScopeId)) return Promise.resolve(true);
   return ctx.app
@@ -188,12 +188,7 @@ function dropScopeAuthorized(ctx: ApiCtx, rec: SecretDropRecord, claims?: Capabi
     .catch(reportFailureAs("secret drop: conversation membership check", false));
 }
 
-async function dropLinkClaims(
-  ctx: ApiCtx,
-  dropId: string,
-  rec: SecretDropRecord,
-): Promise<CapabilityClaims | true | null> {
-  if (!rec.requiresToken) return true;
+async function dropLinkClaims(ctx: ApiCtx, dropId: string, rec: SecretDropRecord): Promise<CapabilityClaims | null> {
   const capSecret = ctx.capabilityKeys;
   const token = ctx.url.searchParams.get("t");
   if (!capSecret || !token) return null;
@@ -471,7 +466,6 @@ async function mintDrop(ctx: ApiCtx): Promise<void> {
           ...(dest.ok && dest.destination ? { destination: dest.destination } : {}),
           ...(capability.threadRef ? { threadRef: capability.threadRef } : {}),
         }),
-    requiresToken: true,
   });
   audit(ctx, {
     principalId: capability.actorId,
@@ -554,8 +548,8 @@ async function redeemDrop(ctx: ApiCtx): Promise<void> {
   const { secret, values } = body as { secret?: unknown; values?: unknown };
   const peeked = await deps.secretDrops.peek(params.id!);
   if (!peeked.ok) return sendJson(res, 404, { error: "not_found", message: dropGone(peeked.reason) });
-  const linkClaims = await dropLinkClaims(ctx, params.id!, peeked.rec);
-  if (!linkClaims) {
+  const attestation = await dropLinkClaims(ctx, params.id!, peeked.rec);
+  if (!attestation) {
     return sendJson(res, 404, {
       error: "not_found",
       message: "this drop link is invalid or was already used — ask the agent for a fresh one",
@@ -569,7 +563,6 @@ async function redeemDrop(ctx: ApiCtx): Promise<void> {
   }
   if (peeked.rec.orgId !== undefined && peeked.rec.orgId !== configOrgId())
     return sendJson(res, 404, { error: "not_found", message: "this drop link is for a different org" });
-  const attestation = linkClaims === true ? undefined : linkClaims;
   if (!peeked.rec.memoryBrain && !(await dropScopeAuthorized(ctx, peeked.rec, attestation))) {
     return sendJson(res, 409, {
       error: "scope_changed",
@@ -617,7 +610,7 @@ async function redeemDrop(ctx: ApiCtx): Promise<void> {
       audienceScopeId: drop.audienceScopeId,
       mode: drop.grantMode,
       purpose: drop.purpose,
-      ...(attestation?.botActor ? { botActor: true } : {}),
+      ...(attestation.botActor ? { botActor: true } : {}),
     });
     grantId = grant.id;
   }
@@ -644,7 +637,7 @@ async function redeemDrop(ctx: ApiCtx): Promise<void> {
         ...(meta.credentialHandle ? { credentialHandle: meta.credentialHandle } : {}),
         granted: !!grantId,
         ...(pending.length ? { pendingSiblings: pending } : {}),
-        ...(attestation?.botActor ? { botActor: true } : {}),
+        ...(attestation.botActor ? { botActor: true } : {}),
       });
     })().catch((e) => swallow("secret-drop: resolution fire failed", e));
   }

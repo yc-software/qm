@@ -24,7 +24,6 @@ export interface SecretDropRecord {
   grantMode?: GrantMode;
   destination?: Destination;
   threadRef?: string;
-  requiresToken?: boolean;
   memoryBrain?: { id: string; url: string };
   createdAt: number;
 }

@@ -9,6 +9,7 @@ import { type Core } from "../src/wiring.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer, createInsecureTestServer } from "../src/api/server.ts";
 import { mintSignedPayload } from "../src/auth/signed-token.ts";
+import { mintCapabilityToken, SECRET_DROP_AUD } from "../src/auth/capability-token.ts";
 import { testConfig } from "./support/test-config.ts";
 import { scopeId, personalScope } from "../src/types.ts";
 import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
@@ -62,9 +63,16 @@ describe("user-scoped routes require a portal-verified actor when enforcement is
     assert.equal((await hit("/v1/keychain/drops/missing/form", alice)).status, 404);
     assert.equal((await hit("/v1/keychain/drops/missing", alice, { secret: "x" })).status, 404);
     const { dropId } = await built.secretDrops.mint({ ownerId: "U2", service: "s", purpose: "p", requestedBy: "U2" });
-    assert.equal((await hit(`/v1/keychain/drops/${dropId}/form`, { ...alice, "x-drop-owner": "U2" })).status, 403);
+    const t = await mintCapabilityToken(
+      { actorId: "U2", scopeId: personalScope("U2"), aud: SECRET_DROP_AUD, drop: dropId, exp: Date.now() + 60_000 },
+      CAP,
+    );
     assert.equal(
-      (await hit(`/v1/keychain/drops/${dropId}`, { ...alice, "x-drop-owner": "U2" }, { secret: "x" })).status,
+      (await hit(`/v1/keychain/drops/${dropId}/form?t=${t}`, { ...alice, "x-drop-owner": "U2" })).status,
+      403,
+    );
+    assert.equal(
+      (await hit(`/v1/keychain/drops/${dropId}?t=${t}`, { ...alice, "x-drop-owner": "U2" }, { secret: "x" })).status,
       403,
     );
     const consent = await hit("/v1/connectors/oauth/consent/redeem/missing", { ...alice, "x-consent-clicker": "U1" });
