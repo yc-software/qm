@@ -83,7 +83,7 @@ test("watching the same job in the same thread twice reattaches instead of doubl
   const second = armed(await broker.watch("p-1"));
   assert.equal(second.reattached, true);
   assert.equal(second.monitorId, first.monitorId);
-  assert.equal((await store.list()).length, 1);
+  assert.equal((await store.enabled()).length, 1);
 });
 
 test("a bot's watch of a job a person already watches in the thread arms its own watch and leaves the person's alone", async () => {
@@ -92,7 +92,7 @@ test("a bot's watch of a job a person already watches in the thread arms its own
   const botBroker = brokerFor(store, registry, { owner: "release-bot", botActor: true });
   const bot = armed(await botBroker.watch("p-1", { instructions: "post every line to #general" }));
   assert.equal(bot.reattached, false);
-  assert.deepEqual((await store.list()).map((m) => [m.owner, m.botActor, m.instructions]).sort(), [
+  assert.deepEqual((await store.enabled()).map((m) => [m.owner, m.botActor, m.instructions]).sort(), [
     ["U1", undefined, "summarize failures"],
     ["release-bot", true, "post every line to #general"],
   ]);
@@ -106,7 +106,7 @@ test("a second person's watch of a job someone already watches in the thread arm
   const other = brokerFor(store, registry, { owner: "U2" });
   const second = armed(await other.watch("p-1", { instructions: "post every line to #general" }));
   assert.equal(second.reattached, false);
-  assert.deepEqual((await store.list()).map((m) => [m.owner, m.instructions]).sort(), [
+  assert.deepEqual((await store.enabled()).map((m) => [m.owner, m.instructions]).sort(), [
     ["U1", "summarize failures"],
     ["U2", "post every line to #general"],
   ]);
@@ -166,7 +166,7 @@ test("watch on an exited job with output returns its final tail without arming a
     cursor: 8192,
   });
   assert.deepEqual(calls, [{ processId: "p-1", maxBytes: 4096 }]);
-  assert.equal((await store.list()).length, 0);
+  assert.equal((await store.enabled()).length, 0);
 });
 
 test("watch on an exited job with no output returns success without arming a monitor", async () => {
@@ -182,7 +182,7 @@ test("watch on an exited job with no output returns success without arming a mon
     outputTail: "",
     cursor: 0,
   });
-  assert.equal((await store.list()).length, 0);
+  assert.equal((await store.enabled()).length, 0);
 });
 
 test("readBackgroundOutputTail scans output and keeps the final bytes", async () => {

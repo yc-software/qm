@@ -1,6 +1,5 @@
 import { isSystemActor, type Destination, type ScopeId } from "../types.ts";
 import { samePerson } from "../directory/person.ts";
-import { personOrOwningBot } from "../auth/capability-token.ts";
 import type { MonitorStore } from "./monitor-store.ts";
 import type { ProcessRegistry, ProcessStatus } from "../processes/process-registry.ts";
 import { errText } from "../util/errors.ts";
@@ -44,7 +43,6 @@ export interface MonitorBroker {
 }
 
 const EXPIRY_GRACE_MS = 5 * 60_000;
-const MAX_PATTERN_CHARS = 256;
 const WATCH_COMPLETED_TAIL_BYTES = 4 * 1024;
 
 export async function readBackgroundOutputTail(
@@ -74,8 +72,7 @@ export async function readBackgroundOutputTail(
 }
 
 export function compileMonitorPattern(pattern: string): (line: string) => boolean {
-  if (!pattern || pattern.length > MAX_PATTERN_CHARS)
-    throw new Error(`pattern must be 1-${MAX_PATTERN_CHARS} characters`);
+  if (!pattern) throw new Error("pattern must not be empty");
   if (/[\\[\](){}`*+?]/.test(pattern))
     throw new Error("pattern must use literal alternatives, with optional ^ and $ anchors");
   const alternatives = pattern.split("|").map((raw) => {
@@ -138,7 +135,7 @@ export function createMonitorBroker(deps: MonitorBrokerDeps): MonitorBroker {
           throw new Error(`invalid pattern: ${errText(e, "unsafe regex")}`, { cause: e });
         }
       }
-      const existing = (await deps.store.list()).find(
+      const existing = (await deps.store.ownedBy(deps.ownerScopeId)).find(
         (m) =>
           m.enabled &&
           m.processId === processId &&
@@ -174,10 +171,11 @@ export function createMonitorBroker(deps: MonitorBrokerDeps): MonitorBroker {
     async unwatch(monitorId) {
       const m = await deps.store.get(monitorId);
       if (!m || m.ownerScopeId !== deps.ownerScopeId) return { monitorId, removed: false };
-      const owns = async () => samePerson(m.owner, deps.owner);
-      const caller = { actorId: deps.owner, botActor: deps.botActor };
-      if (!(await personOrOwningBot(caller, owns, m)) || !(isSystemActor(m.owner) || (await owns())))
-        return { monitorId, removed: false, notYours: true };
+      const owns = samePerson(m.owner, deps.owner);
+      const allowed = deps.botActor
+        ? owns && m.botActor === true && !isSystemActor(deps.owner)
+        : owns || isSystemActor(m.owner);
+      if (!allowed) return { monitorId, removed: false, notYours: true };
       await deps.store.delete(monitorId);
       return { monitorId, removed: true };
     },

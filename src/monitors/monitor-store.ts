@@ -25,7 +25,6 @@ interface CreateMonitorInput extends CreateTriggerInput {
 export interface MonitorStore {
   create(input: CreateMonitorInput): Promise<Monitor>;
   get(id: string): Promise<Monitor | null>;
-  list(): Promise<Monitor[]>;
   ownedBy(scopeId: string): Promise<Monitor[]>;
   enabled(): Promise<Monitor[]>;
   claimEnabled(): Promise<Array<Monitor & { tenantId: string }>>;
@@ -64,6 +63,7 @@ function defunctBefore(cutoff: number): (m: Monitor) => boolean {
 }
 
 export function createMonitorStore(backing: DurableMap<Monitor>): MonitorStore {
+  const enabled = () => backing.select({ where: { field: "enabled", anyOfFold: ["true"] } });
   return {
     async create(input) {
       assertNoEscalation(input);
@@ -82,14 +82,11 @@ export function createMonitorStore(backing: DurableMap<Monitor>): MonitorStore {
       return monitor;
     },
     get: (id) => backing.get(id),
-    list: () => backing.all(),
     ownedBy: (scopeId) => ownedBy(backing, scopeId),
-    async enabled() {
-      return (await backing.all()).filter((m) => m.enabled);
-    },
+    enabled,
     async claimEnabled() {
       const claimed = await claimThenBind(backing.claimTenants, async () =>
-        (await backing.all()).filter((m) => m.enabled).map((m) => ({ ...m, tenantId: currentTenant() })),
+        (await enabled()).map((m) => ({ ...m, tenantId: currentTenant() })),
       );
       return claimed.flat();
     },
