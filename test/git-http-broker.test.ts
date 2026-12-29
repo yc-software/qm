@@ -184,6 +184,32 @@ test("git HTTP broker refuses encoded parent traversal past the repo path", asyn
   }
 });
 
+test("an armed push to GitLab reaches it whole, but never with push options", async () => {
+  const push = async (capabilities: string, autoPilot: true | undefined, refs = 1, end = "0000PACK") => {
+    const line = `${"a".repeat(40)} ${"b".repeat(40)} refs/heads/x\0 report-status ${capabilities}`;
+    const sent = `${(line.length + 4).toString(16).padStart(4, "0")}${line}`.repeat(refs) + end;
+    let received = "";
+    const deps = gitDeps({ host: "gitlab.com" }, [], {
+      gitHttpFetch: async (_url, init) => {
+        for await (const chunk of init.body!) received += chunk;
+        return { status: 200, headers: {}, body: null };
+      },
+    });
+    const c = ctx("/v1/credentials/git/gitlab/acme/repo.git/git-receive-pack", "POST", deps, Buffer.from(sent));
+    Object.assign(c.capability!, { autoPilot });
+    c.req = Object.assign(Readable.from([Buffer.from(sent.slice(0, 9)), Buffer.from(sent.slice(9))]), {
+      headers: c.req.headers,
+    }) as IncomingMessage;
+    await brokerGitHttp(c);
+    return [c.res.statusCode, received === sent, (await text(c.res)).split('"')[3]];
+  };
+  assert.deepEqual(await push("agent=git/2", true), [200, true, undefined]);
+  assert.deepEqual(await push("agent=git/2", true, 9000), [200, true, undefined]);
+  assert.deepEqual(await push("push-options", true), [403, false, "push_options_not_allowed"]);
+  assert.deepEqual(await push("agent=git/2", true, 1, "zzzz"), [403, false, "push_unreadable"]);
+  assert.deepEqual(await push("push-options", undefined), [200, true, undefined]);
+});
+
 test("git HTTP broker cannot use a Composio key for project-wide discovery or execution", async () => {
   for (const method of ["GET", "POST"]) {
     const seen: Array<{ url: string; headers: Record<string, string> }> = [];

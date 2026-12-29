@@ -435,6 +435,10 @@ export interface Keychain extends ServiceCredentialStore, ConnectorTokenStore {
     materialized: Extract<MaterializedCred, { kind: "file" }>,
     files: CredentialFile[],
   ): Promise<CredentialFileSave>;
+  refreshFiles(
+    materialized: Extract<MaterializedCred, { kind: "file" }>,
+    refresh: (stored: CredentialFile[]) => Promise<CredentialFile[] | undefined>,
+  ): Promise<CredentialFile[]>;
   writebackBaseline(
     source: FileCredentialSource,
     fileHashes: Record<string, string>,
@@ -962,6 +966,33 @@ export function createKeychain(deps: {
   const unexpiredAccessToken = async (rec: KeychainCredential) =>
     oauthExpired(rec, now(), oauthSkew) ? null : accessTokenOf(rec);
 
+  async function withStoredFiles<T>(
+    source: Pick<FileCredentialSource, "credentialId" | "ownerId">,
+    use: (current: KeychainCredential, files: CredentialFile[]) => Promise<T>,
+  ): Promise<T> {
+    return lock.withLock(`keychain-file-update:${source.credentialId}`, async () => {
+      const current = await deps.creds.get(source.credentialId);
+      if (!current) throw new KeychainError(410, "Credential was removed during execution");
+      if (current.kind !== "file" || !samePerson(current.ownerId, source.ownerId))
+        throw new KeychainError(409, "Credential changed during execution");
+      return use(current, (await decryptToFiles(current)).files);
+    });
+  }
+
+  async function storeFiles(current: KeychainCredential, files: CredentialFile[]): Promise<void> {
+    const secret = JSON.stringify(files);
+    const secretEnc = await secrets.put(secretName(current.id, "secret"), secret);
+    const written = await deps.creds.update(current.id, (latest) => ({
+      ...latest,
+      targets: files.map((file) => file.path),
+      secretEnc,
+      fingerprint: fingerprintOf(secret),
+      updatedAt: now(),
+    }));
+    await deleteDroppedSecrets(current, written, [secretEnc]);
+    if (!written) throw new KeychainError(410, "Credential was removed during execution");
+  }
+
   async function refreshAndStore(id: string, host: string, refresh: OAuthRefresh): Promise<string | null> {
     return lock.withLock(`keychain-connector-refresh:${id}`, async () => {
       const rec = await deps.creds.get(id);
@@ -1306,12 +1337,7 @@ export function createKeychain(deps: {
       const baseline = new Map(Object.entries(materialized.baseline ?? credentialFileHashes(materialized.files)));
       const ours = Object.entries(credentialFileHashes(normalized));
       if (ours.length === baseline.size && ours.every(([path, hash]) => baseline.get(path) === hash)) return unchanged;
-      return lock.withLock(`keychain-file-update:${materialized.credentialId}`, async () => {
-        const current = await deps.creds.get(materialized.credentialId);
-        if (!current) throw new KeychainError(410, "Credential was removed during execution");
-        if (current.kind !== "file" || !samePerson(current.ownerId, materialized.ownerId))
-          throw new KeychainError(409, "Credential changed during execution");
-        const currentFiles = (await decryptToFiles(current)).files;
+      return withStoredFiles(materialized, async (current, currentFiles) => {
         const merged = mergeCredentialFiles({
           baseline,
           stored: currentFiles,
@@ -1325,19 +1351,7 @@ export function createKeychain(deps: {
           );
           return { overruled: merged.overruled };
         }
-        if (fingerprint(next) !== fingerprint(currentFiles)) {
-          const secret = JSON.stringify(next);
-          const secretEnc = await secrets.put(secretName(current.id, "secret"), secret);
-          const written = await deps.creds.update(materialized.credentialId, (latest) => ({
-            ...latest,
-            targets: next.map((file) => file.path),
-            secretEnc,
-            fingerprint: fingerprintOf(secret),
-            updatedAt: now(),
-          }));
-          await deleteDroppedSecrets(current, written, [secretEnc]);
-          if (!written) throw new KeychainError(410, "Credential was removed during execution");
-        }
+        if (fingerprint(next) !== fingerprint(currentFiles)) await storeFiles(current, next);
         if (merged.overruled.length)
           console.warn(
             `[credentials] ${materialized.credentialId}: kept the stored version of ${merged.overruled.join(", ")} over a concurrent change`,
@@ -1347,6 +1361,16 @@ export function createKeychain(deps: {
             `[credentials] ${materialized.credentialId}: kept the ${kept} version of ${path} over a concurrent change because it expires later`,
           );
         return { overruled: merged.overruled };
+      });
+    },
+
+    async refreshFiles(materialized, refresh) {
+      return withStoredFiles(materialized, async (current, stored) => {
+        const fresh = await refresh(stored);
+        if (!fresh) return stored;
+        const next = checkedFiles(fresh);
+        await storeFiles(current, next);
+        return next;
       });
     },
 

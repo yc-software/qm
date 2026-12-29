@@ -210,7 +210,7 @@ export interface CommandCredential {
   handle: string;
   grantScope?: ScopeId;
   scratchOnly?: boolean;
-  github?: boolean;
+  gitToken?: boolean;
   env?: Array<{ key: string; value: string; secret?: boolean }>;
   resolve?: () => Promise<{
     commit?: () => Promise<void>;

@@ -38,30 +38,77 @@ function bodyField(body: string | undefined, key: string): unknown[] {
   return parsed && key in parsed ? [parsed[key]] : [];
 }
 
-function graphqlWrite(body: string | undefined): boolean {
+function graphqlWrite(url: URL, body: string | undefined): boolean {
+  if (isGitLab(url) && url.search) return true;
   try {
     return JSON.stringify(JSON.parse(body ?? "")).includes("mutation");
   } catch {
-    return Boolean(body?.includes("mutation"));
+    return isGitLab(url) || Boolean(body?.includes("mutation"));
   }
 }
 
 const onHost = (url: URL, host: string) => url.hostname === host || url.hostname.endsWith(`.${host}`);
 
+export const isGitLab = (url: URL) => onHost(url, "gitlab.com");
+
+const HELD_QUICK_ACTIONS = ["/merge", "/approve", "/submit_review"];
+
+function heldQuickAction(value: unknown): boolean {
+  if (typeof value === "string")
+    return value
+      .replaceAll("\r", "")
+      .split("\n")
+      .some((line) => HELD_QUICK_ACTIONS.includes(line.trim().toLowerCase().split(/\s/)[0]!));
+  return typeof value === "object" && value !== null && Object.values(value).some(heldQuickAction);
+}
+
+const GITLAB_PARENT_SEGMENTS = new Map([
+  ["projects", 2],
+  ["groups", 2],
+  ["users", 2],
+  ["service_accounts", 2],
+  ["user", 1],
+  ["manage", 1],
+]);
+
+function gitlabResource(path: string[]): string[] {
+  const [parent = "", ...rest] = path;
+  const skip = GITLAB_PARENT_SEGMENTS.get(segments(parent)[0] ?? "");
+  if (skip) return gitlabResource(rest.slice(skip - 1));
+  return segments(path.join("/")).map((segment) => segment.split(".")[0]!);
+}
+
+function gitlabHold(url: URL, body: string | undefined): string | undefined {
+  const path = gitlabResource(url.pathname.split("/").filter(Boolean).slice(2));
+  const resource = path[0] ?? "";
+  if (resource.endsWith("_tokens") || resource.endsWith("keys"))
+    return "an access token or key made here would let this computer merge without QM";
+  if (resource === "repository")
+    return "code leaves this computer only by git push, past the review gate, never by writing commits through the API";
+  const parsed = body ? json(body) : {};
+  if (url.search || !parsed) return "put a GitLab write's parameters in one JSON object body, not in the URL or a form";
+  if (heldQuickAction(parsed)) return `a note may not carry the quick actions ${HELD_QUICK_ACTIONS.join(", ")}`;
+  const action = resource === "merge_requests" ? path.at(-1) : undefined;
+  if (action === "approve" || "reviewer_state" in parsed) return "an approval is a person's to give";
+  if (resource === "merge_trains" || action === "merge")
+    return "auto-pilot merges only GitHub pull requests without a human";
+}
+
 function mergeRequest(method: string, url: URL, body: string | undefined): Merge | null {
   const segs = segments(url.pathname);
   const m = method.toUpperCase();
   const github = onHost(url, "github.com");
-  if (!github && !onHost(url, "gitlab.com")) return null;
-  if (m === "POST" && segs.at(-1) === "graphql" && graphqlWrite(body))
+  if (!github && !isGitLab(url)) return null;
+  if (m === "POST" && segs.at(-1)?.split(".")[0] === "graphql" && graphqlWrite(url, body))
     return {
       refused:
         "auto-pilot turns may only read GitHub and GitLab through GraphQL; make writes with the REST API, and a merge with the reviewed head as sha",
     };
-  if (!github)
-    return m === "PUT" && endsWith(segs, "projects", "merge_requests")
-      ? { refused: "auto-pilot merges only GitHub pull requests without a human" }
-      : null;
+  if (!github) {
+    if (m === "GET" || segs.at(-1) === "graphql") return null;
+    const refused = gitlabHold(url, body);
+    return refused ? { refused } : null;
+  }
   if (m === "POST" && segs.length >= 4 && segs.at(-1) === "merges" && segs.slice(0, -3).includes("repos"))
     return { refused: "a branch merge skips the pull request and its review" };
   const repo = segs.indexOf("repos");

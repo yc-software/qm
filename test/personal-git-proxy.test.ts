@@ -26,7 +26,7 @@ import type { ApiCtx, BaseCtx } from "../src/api/routes/route.ts";
 import { orgScope } from "../src/config.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import { credentialRoutes } from "../src/api/routes/credentials.ts";
-import { withoutGitHubTokens } from "../src/core/orchestrator/credential-catalog.ts";
+import { withoutGitTokens } from "../src/core/orchestrator/credential-catalog.ts";
 import { personalCredentialId } from "../src/credentials/personal-git.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
 import { newApprovalRecord } from "../src/core/orchestrator/approvals.ts";
@@ -1580,11 +1580,19 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   const storedRun = await built.runs?.get(claims.runId);
   assert.ok(storedRun);
   assert.equal(storedRun.sessionId, claims.threadRef);
-  const guarded = withoutGitHubTokens({
+  const guarded = withoutGitTokens({
     handle: "gh:1",
     resolve: async () => ({ env: [], files: { files: [{ path: "h", contentBase64: hosts }] } as never }),
   });
-  await assert.rejects(guarded.resolve!(), /auto-pilot keeps raw GitHub tokens off this computer, and gh:1 holds one/);
+  await assert.rejects(
+    guarded.resolve!(),
+    /auto-pilot keeps raw GitHub and GitLab tokens off this computer, and gh:1 holds one/,
+  );
+  const deploy = withoutGitTokens({
+    handle: "gh:2",
+    resolve: async () => ({ env: [{ key: "DEPLOY", value: "gldt-deploy-token" }] }),
+  });
+  await assert.rejects(deploy.resolve!(), /gh:2 holds one/);
   const ghLogin = credentialHandle(
     await built.keychain!.save({
       ownerId: "U1",
@@ -1598,12 +1606,15 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   const loginClaims = (await verifyCapabilityToken(loginEnv.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;
   assert.deepEqual(loginClaims.credentials, [ghLogin]);
   const fetched: string[] = [];
+  let oauth: object = {};
+  let oauthStatus = 429;
   const deps = {
     ...testCore(),
     keychain: built.keychain,
     brokerFetch: async (url: string, init: { method: string; headers: Record<string, string> }) => {
       fetched.push(`${init.method} ${url} ${init.headers.Authorization}`);
-      return { status: 200, text: async () => "{}" };
+      const renewing = url.endsWith("/oauth/token");
+      return { status: renewing ? oauthStatus : 200, text: async () => JSON.stringify(renewing ? oauth : {}) };
     },
   } as unknown as ServerDeps;
   const broker = async (method: string, url: string, body?: string, credential = github, capability = claims) => {
@@ -1628,6 +1639,28 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   assert.equal(await broker("PUT", merge, JSON.stringify({ sha: "c".repeat(40) })), 403);
   assert.equal(await broker("GET", "https://api.github.com/user", undefined, ghLogin, loginClaims), 200);
   assert.equal(await broker("PUT", merge, JSON.stringify({ sha: "c".repeat(40) }), ghLogin, loginClaims), 403);
+  const glab = credentialHandle(
+    await built.keychain!.save({
+      ownerId: "U1",
+      service: "glab",
+      target: ".config/glab-cli/config.yml",
+      secret:
+        "hosts:\n  gitlab.com:\n    token: old-access\n    oauth2_refresh_token: old-refresh\n    oauth2_expiry_date: 2026-01-01T00:00:00Z\n",
+    }),
+  );
+  const glabEnv = await execute(glab);
+  assert.ok(!JSON.stringify(glabEnv).includes("old-"));
+  const glabClaims = (await verifyCapabilityToken(glabEnv.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;
+  const gitlabUser = "https://gitlab.com/api/v4/user";
+  assert.equal(await broker("GET", gitlabUser, undefined, glab, glabClaims), 503);
+  oauthStatus = 400;
+  assert.equal(await broker("GET", gitlabUser, undefined, glab, glabClaims), 410);
+  oauthStatus = 200;
+  oauth = { access_token: "new-access", refresh_token: "new-refresh", expires_in: 7200 };
+  assert.deepEqual(
+    await Promise.all([1, 2].map(() => broker("GET", gitlabUser, undefined, glab, glabClaims))),
+    [200, 200],
+  );
   const broken = credentialHandle(
     await built.keychain!.save({
       ownerId: "U1",
@@ -1641,6 +1674,8 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   assert.deepEqual(fetched, [
     "GET https://api.github.com/user Bearer ghp-owner-token",
     "GET https://api.github.com/user Bearer gho-login-token",
+    ...[1, 2, 3].map(() => "POST https://gitlab.com/oauth/token undefined"),
+    ...[1, 2].map(() => `GET ${gitlabUser} Bearer new-access`),
   ]);
 });
 

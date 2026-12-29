@@ -20,6 +20,7 @@ import type { DecryptedServiceCredential, ServiceCredentialReader } from "../cre
 import { credentialInjectionError, credentialRequestHeaders } from "../credentials/credential-injection.ts";
 import {
   autoPilotMergeCheck,
+  isGitLab,
   mergeStatus,
   pullStatusRead,
   type ChangesAt,
@@ -543,7 +544,13 @@ export async function brokerCredentialCall(opts: {
   } else {
     result = await request(parsed, {
       method,
-      headers: brokerRequestHeaders(rec, callerHeaders(body.headers), actor),
+      headers: brokerRequestHeaders(
+        rec,
+        claims.autoPilot && method !== "GET" && isGitLab(parsed)
+          ? { "content-type": "application/json" }
+          : callerHeaders(body.headers),
+        actor,
+      ),
       ...(typeof body.body === "string" ? { body: body.body } : {}),
     });
   }

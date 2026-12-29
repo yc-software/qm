@@ -1,4 +1,5 @@
 import { orgId as configOrgId } from "../config.ts";
+import type { IncomingMessage } from "node:http";
 import { Readable } from "node:stream";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { scopeId as makeScopeId } from "../types.ts";
@@ -12,6 +13,7 @@ import {
   grantedCredential,
   UPSTREAM_UNREACHABLE,
 } from "./credential-broker.ts";
+import { isGitLab } from "../auto-pilot/merge-gate.ts";
 import { sendJson } from "./http.ts";
 import { relayStream } from "../../plugins/chassis/src/http.ts";
 import { tenantOf, type BaseCtx } from "./routes/route.ts";
@@ -158,6 +160,51 @@ function gitUrlFor(rec: DecryptedServiceCredential, upstreamPath: string, search
   return upstream;
 }
 
+const PKT_LENGTH_DIGITS = 4;
+
+class PushRefused extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+const unreadablePush = (why: string) =>
+  new PushRefused("push_unreadable", `QM checks a push to GitLab for push options, and this one ${why}`);
+
+async function* pushWithoutOptions(req: IncomingMessage) {
+  if (req.headers["content-encoding"]) throw unreadablePush("is compressed");
+  let held = Buffer.alloc(0);
+  let refsEnded = false;
+  for await (const chunk of req.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
+    if (refsEnded) {
+      yield chunk;
+      continue;
+    }
+    held = Buffer.concat([held, chunk]);
+    let at = 0;
+    while (held.length >= at + PKT_LENGTH_DIGITS) {
+      const length = Number(`0x${held.toString("latin1", at, at + PKT_LENGTH_DIGITS)}`);
+      refsEnded = length === 0;
+      if (refsEnded) break;
+      if (!Number.isInteger(length) || length < PKT_LENGTH_DIGITS) throw unreadablePush("has a malformed ref update");
+      if (held.length < at + length) break;
+      const [, capabilities] = held.toString("latin1", at, at + length).split("\0");
+      if (capabilities?.includes("push-options"))
+        throw new PushRefused(
+          "push_options_not_allowed",
+          "auto-pilot pushes to GitLab without push options, which can merge past the review; push without -o",
+        );
+      at += length;
+    }
+    const checked = refsEnded ? held : held.subarray(0, at);
+    if (checked.length) yield checked;
+    held = held.subarray(checked.length);
+  }
+  if (!refsEnded) throw unreadablePush("ended before its list of ref updates did");
+}
+
 export async function brokerGitHttp(ctx: BaseCtx): Promise<void> {
   const parsed = parseBrokerPath(ctx.pathname);
   if (!parsed) return sendJson(ctx.res, 404, { error: "not_found" });
@@ -211,6 +258,7 @@ export async function brokerGitHttp(ctx: BaseCtx): Promise<void> {
       rec.host,
     );
   }
+  const checkedPush = claims.autoPilot && isGitLab(upstream) && upstream.pathname.endsWith("/git-receive-pack");
   const capDenial = await admitBrokerDailyCall(tenantOf(ctx), slug, rec, ctx.deps.credentialUsage);
   if (capDenial)
     return sendDenied(ctx, claims, capDenial.status, capDenial.code, capDenial.message, slug, capDenial.host);
@@ -222,9 +270,11 @@ export async function brokerGitHttp(ctx: BaseCtx): Promise<void> {
     upstreamResp = await (ctx.deps.gitHttpFetch ?? realGitHttpFetch)(upstream.toString(), {
       method,
       headers,
-      ...(method === "POST" ? { body: ctx.req } : {}),
+      ...(method === "POST" ? { body: checkedPush ? Readable.from(pushWithoutOptions(ctx.req)) : ctx.req } : {}),
     });
   } catch (err) {
+    const refused = [err, (err as Error).cause].find((error) => error instanceof PushRefused);
+    if (refused) return sendDenied(ctx, claims, 403, refused.code, refused.message, slug, rec.host);
     if (err instanceof PrivateNetworkAddressError) {
       return sendDenied(ctx, claims, 403, "host_not_allowed", err.message, slug, rec.host);
     }

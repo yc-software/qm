@@ -1,8 +1,11 @@
-import { GITHUB_TOKEN_PREFIXES } from "../../plugins/chassis/src/redact-secrets.ts";
-import { parseDocument } from "yaml";
+import { GITHUB_TOKEN_PREFIXES, GITLAB_TOKEN_PREFIXES } from "../../plugins/chassis/src/redact-secrets.ts";
+import { isScalar, parseDocument } from "yaml";
+import type { BrokerFetch } from "../api/credential-broker.ts";
 import { samePerson } from "../directory/person.ts";
 import { personalScope } from "../types.ts";
+import { publicFetch } from "../util/network.ts";
 import {
+  type CredentialFile,
   credentialHandle,
   isValidCredentialSlug,
   type Keychain,
@@ -15,15 +18,39 @@ import {
 interface PersonalGitRemote {
   host: string;
   username: string;
+  services: readonly string[];
+  loginFiles: readonly string[];
+  tokenPath: readonly string[];
+  api: { host: string; allowedPathPrefixes?: string[] };
 }
 
-const GITHUB: PersonalGitRemote = { host: "github.com", username: "x-access-token" };
+const GITHUB: PersonalGitRemote = {
+  host: "github.com",
+  username: "x-access-token",
+  services: ["github", "gh"],
+  loginFiles: [".config/gh/hosts.yml"],
+  tokenPath: ["github.com", "oauth_token"],
+  api: { host: "api.github.com" },
+};
 
-const GH_CONFIG_DIR = ".config/gh/";
-const GH_LOGIN_FILE = `${GH_CONFIG_DIR}hosts.yml`;
+const GITLAB_HOST_PATH = ["hosts", "gitlab.com"];
+const GITLAB: PersonalGitRemote = {
+  host: "gitlab.com",
+  username: "oauth2",
+  services: ["gitlab", "glab"],
+  loginFiles: [
+    ".config/glab-cli/config.yml",
+    ".config/glab/config.yml",
+    "Library/Application Support/glab-cli/config.yml",
+  ],
+  tokenPath: [...GITLAB_HOST_PATH, "token"],
+  api: { host: "gitlab.com", allowedPathPrefixes: ["/api/"] },
+};
 
-const isGitHubService = (service: string | undefined): boolean =>
-  ["github", "gh"].includes(service?.trim().toLowerCase() ?? "");
+const REMOTES = [GITHUB, GITLAB];
+
+const isService = (remote: PersonalGitRemote, service: string | undefined): boolean =>
+  remote.services.includes(service?.trim().toLowerCase() ?? "");
 
 const credentialPaths = (credential: { target?: string; targets?: readonly string[] }): string[] =>
   [credential.target, ...(credential.targets ?? [])].filter((path) => path !== undefined);
@@ -32,21 +59,105 @@ export function personalGitRemote(
   credential: Pick<KeychainCredential, "service" | "kind" | "managed" | "fields" | "envKey" | "target" | "targets">,
 ): PersonalGitRemote | undefined {
   if (credential.managed || credential.fields?.length) return undefined;
-  if (credential.kind === "env") return isGitHubService(credential.service) && credential.envKey ? GITHUB : undefined;
-  const login = credential.kind === "file" && credentialPaths(credential).some((path) => path.endsWith(GH_LOGIN_FILE));
-  return login ? GITHUB : undefined;
+  if (credential.kind === "env")
+    return credential.envKey ? REMOTES.find((remote) => isService(remote, credential.service)) : undefined;
+  if (credential.kind !== "file") return undefined;
+  const paths = credentialPaths(credential);
+  return REMOTES.find((remote) => paths.some((path) => isLoginFile(remote, path)));
 }
 
-function personalGitSecret(materialized: MaterializedCred, envKey: string | undefined): string | undefined {
-  if (materialized.kind === "env") return materialized.env.find((entry) => entry.key === envKey)?.value;
-  const login = materialized.files.find((file) => file.path.endsWith(GH_LOGIN_FILE));
-  if (!login) return undefined;
-  const doc = parseDocument(Buffer.from(login.contentBase64, "base64").toString("utf8"), { prettyErrors: false });
+const isLoginFile = (remote: PersonalGitRemote, path: string): boolean =>
+  remote.loginFiles.some((file) => path.endsWith(file));
+
+function readLogin(remote: PersonalGitRemote, files: CredentialFile[]) {
+  const file = files.find(({ path }) => isLoginFile(remote, path));
+  if (!file) return undefined;
+  const doc = parseDocument(Buffer.from(file.contentBase64, "base64").toString("utf8"), { prettyErrors: false });
   if (doc.errors.length)
-    throw new KeychainError(422, `gh login hosts.yml is not valid YAML (${doc.errors.map((e) => e.code).join(", ")})`);
-  const hosts: unknown = doc.toJS();
-  const token = (hosts as Record<string, { oauth_token?: unknown } | undefined> | null)?.[GITHUB.host]?.oauth_token;
-  return typeof token === "string" && token ? token : undefined;
+    throw new KeychainError(
+      422,
+      `${remote.services[1]} login ${file.path.split("/").at(-1)} is not valid YAML (${doc.errors.map((e) => e.code).join(", ")})`,
+    );
+  const field = (path: readonly string[]): string | undefined => {
+    const node = doc.getIn(path, true);
+    return (isScalar(node) && (typeof node.value === "string" ? node.value : node.source)) || undefined;
+  };
+  return { file, doc, field };
+}
+
+const GLAB_CLIENT_ID = "41d48f9422ebd655dd9cf2947d6979681dfaddc6d0c56f7628f6ada59559af1e";
+const GLAB_REDIRECT_URI = "http://localhost:7171/auth/redirect";
+const REFRESH_EARLY_MS = 5 * 60_000;
+
+function expiringGitLabLogin(files: CredentialFile[]) {
+  const login = readLogin(GITLAB, files);
+  const expiry = Date.parse(login?.field([...GITLAB_HOST_PATH, "oauth2_expiry_date"]) ?? "");
+  const refreshToken = login?.field([...GITLAB_HOST_PATH, "oauth2_refresh_token"]);
+  return login && refreshToken && expiry - REFRESH_EARLY_MS <= Date.now() ? { ...login, refreshToken } : undefined;
+}
+
+interface Renewal {
+  access_token?: string;
+  refresh_token?: string;
+  expires_in?: number;
+  error?: string;
+}
+
+function renewal(text: string): Renewal | undefined {
+  try {
+    return JSON.parse(text) as Renewal;
+  } catch {
+    return undefined;
+  }
+}
+
+async function refreshedGitLabLogin(files: CredentialFile[], fetchImpl: BrokerFetch) {
+  const login = expiringGitLabLogin(files);
+  if (!login) return undefined;
+  const response = await fetchImpl(`https://${GITLAB.host}/oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      grant_type: "refresh_token",
+      refresh_token: login.refreshToken,
+      client_id: GLAB_CLIENT_ID,
+      redirect_uri: GLAB_REDIRECT_URI,
+    }),
+  });
+  const fresh = renewal(await response.text());
+  if (response.status !== 200 || !fresh?.access_token || !fresh.refresh_token || !Number.isFinite(fresh.expires_in)) {
+    const answer = `HTTP ${response.status}${fresh?.error ? `, ${fresh.error}` : ""}`;
+    throw response.status === 400 || response.status === 401
+      ? new KeychainError(
+          410,
+          `GitLab refused to renew the glab login (${answer}). Sign in again with glab auth login.`,
+        )
+      : new KeychainError(503, `GitLab could not renew the glab login (${answer}). Try again shortly.`);
+  }
+  const expiry = new Date(Date.now() + fresh.expires_in! * 1000).toISOString();
+  for (const [key, value] of [
+    ["token", fresh.access_token],
+    ["oauth2_refresh_token", fresh.refresh_token],
+    ["oauth2_expiry_date", expiry],
+  ])
+    login.doc.setIn([...GITLAB_HOST_PATH, key], login.doc.createNode(value));
+  const contentBase64 = Buffer.from(String(login.doc)).toString("base64");
+  return files.map((file) => (file === login.file ? { ...file, contentBase64 } : file));
+}
+
+async function personalGitSecret(
+  keychain: Keychain,
+  remote: PersonalGitRemote,
+  materialized: MaterializedCred,
+  envKey: string | undefined,
+  fetchImpl: BrokerFetch,
+): Promise<string | undefined> {
+  if (materialized.kind === "env") return materialized.env.find((entry) => entry.key === envKey)?.value;
+  const files =
+    remote === GITLAB && expiringGitLabLogin(materialized.files)
+      ? await keychain.refreshFiles(materialized, (current) => refreshedGitLabLogin(current, fetchImpl))
+      : materialized.files;
+  return readLogin(remote, files)?.field(remote.tokenPath);
 }
 
 function personalGitBasicCredential(remote: PersonalGitRemote, secret: string): string {
@@ -58,7 +169,12 @@ export function personalCredentialId(handle: string): string | undefined {
   return separator > 0 ? handle.slice(separator + 1) : undefined;
 }
 
-function personalGitHubReader(keychain: Keychain, actorId: string, use: "git" | "api"): ServiceCredentialReader {
+function personalGitReader(
+  keychain: Keychain,
+  actorId: string,
+  use: "git" | "api",
+  fetchImpl: BrokerFetch,
+): ServiceCredentialReader {
   return {
     async getServiceCredentialSecret(_orgScopeId, handle) {
       const id = personalCredentialId(handle);
@@ -69,7 +185,7 @@ function personalGitHubReader(keychain: Keychain, actorId: string, use: "git" | 
           : undefined;
       if (!credential || !remote) return null;
       const materialized = await keychain.materializeOwnById(actorId, credential.id, personalScope(actorId));
-      const secret = personalGitSecret(materialized, credential.envKey);
+      const secret = await personalGitSecret(keychain, remote, materialized, credential.envKey, fetchImpl);
       if (!secret) return null;
       const common = {
         slug: handle,
@@ -89,7 +205,7 @@ function personalGitHubReader(keychain: Keychain, actorId: string, use: "git" | 
         : {
             ...common,
             secret,
-            host: `api.${remote.host}`,
+            ...remote.api,
             injection: { scheme: "Bearer " },
             allowedMethods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
           };
@@ -99,31 +215,35 @@ function personalGitHubReader(keychain: Keychain, actorId: string, use: "git" | 
 
 export function brokerCredentialReader(
   slug: string,
-  stores: { serviceCreds: ServiceCredentialReader; keychain?: Keychain },
+  stores: { serviceCreds: ServiceCredentialReader; keychain?: Keychain; brokerFetch?: BrokerFetch },
   actorId: string,
   use: "git" | "api",
 ): ServiceCredentialReader | undefined {
   if (isValidCredentialSlug(slug)) return stores.serviceCreds;
-  return stores.keychain && personalGitHubReader(stores.keychain, actorId, use);
+  return stores.keychain && personalGitReader(stores.keychain, actorId, use, stores.brokerFetch ?? publicFetch);
 }
 
-const isGitHubHost = (host: string): boolean => {
+const isRemoteHost = (remote: PersonalGitRemote, host: string): boolean => {
   const name = host.trim().toLowerCase();
-  return name === "github.com" || name.endsWith(".github.com");
+  return name === remote.host || name.endsWith(`.${remote.host}`);
 };
 
-export function isGitHubCredential(credential: {
+const loginDirectory = (file: string): string => file.slice(0, file.lastIndexOf("/") + 1);
+
+export function isGitCredential(credential: {
   service?: string;
   host?: string;
   target?: string;
   targets?: readonly string[];
 }): boolean {
-  return (
-    isGitHubService(credential.service) ||
-    (credential.host !== undefined && isGitHubHost(credential.host)) ||
-    credentialPaths(credential).some((path) => path.includes(GH_CONFIG_DIR))
+  const paths = credentialPaths(credential);
+  return REMOTES.some(
+    (remote) =>
+      isService(remote, credential.service) ||
+      (credential.host !== undefined && isRemoteHost(remote, credential.host)) ||
+      remote.loginFiles.some((file) => paths.some((path) => path.includes(loginDirectory(file)))),
   );
 }
 
-export const carriesGitHubToken = (text: string): boolean =>
-  GITHUB_TOKEN_PREFIXES.some((prefix) => text.includes(prefix));
+export const carriesGitToken = (text: string): boolean =>
+  [...GITHUB_TOKEN_PREFIXES, ...GITLAB_TOKEN_PREFIXES].some((prefix) => text.includes(prefix));

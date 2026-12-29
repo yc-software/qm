@@ -782,8 +782,28 @@ test("an armed turn merges through the broker only the head core cleared", async
     ["POST", "https://api.github.com/repos/o/r/git/refs", JSON.stringify({ ref: "refs/heads/x", sha: cleared })],
   ] as const)
     assert.deepEqual(await call("github", method, url, body), held, `${url} ${body}`);
-  const gitlab = `https://gitlab.com/api/v4/projects/1/merge_requests/2/merge?sha=${cleared}`;
-  assert.deepEqual(await call("gitlab", "PUT", gitlab, undefined), held);
+  const gitlab = "https://gitlab.com/api/v4/projects/1";
+  for (const [method, url, body] of [
+    ["PUT", `${gitlab}/merge_requests/2/merge?sha=${cleared}`, undefined],
+    ["PUT", `${gitlab}/merge_requests/2/merge.json`, JSON.stringify({ sha: cleared })],
+    ["POST", `${gitlab}/merge_trains/merge_requests/2`, "{}"],
+    ["POST", `${gitlab}/merge_requests/2/notes`, '{"body":"done\\n/Merge "}'],
+    ["POST", `${gitlab}/merge_requests/2/notes?body=/merge`, "{}"],
+    ["POST", `${gitlab}/merge_requests/2/notes`, "body=/merge"],
+    ["POST", `${gitlab}/merge_requests/2/approve`, "{}"],
+    ["POST", `${gitlab}/repository/commits`, "{}"],
+    ["POST", `${gitlab}/access_tokens`, "{}"],
+    ["POST", `${gitlab}/deploy_tokens`, "{}"],
+    ["POST", `${gitlab}/deploy_keys.json`, "{}"],
+    ["POST", "https://gitlab.com/api/v4/user/keys", "{}"],
+    ["DELETE", "https://gitlab.com/api/v4/groups/1/service_accounts/2/personal_access_tokens/3", undefined],
+    ["POST", "https://gitlab.com/api/graphql", "query=%6Dutation"],
+  ] as const)
+    assert.deepEqual(await call("gitlab", method, url, body), held, `${url} ${body}`);
+  assert.deepEqual(await call("gitlab", "POST", `${gitlab}/merge_requests/2/notes`, '{"body":"see a/merge"}'), ok);
+  for (const name of ["MONKEYS", "repository"])
+    assert.deepEqual(await call("gitlab", "PUT", `${gitlab}/variables/${name}`, '{"value":"x"}'), ok);
+  assert.deepEqual(await call("github", "POST", "https://api.github.com/graphql?a=b", "{ viewer { login } }"), ok);
   assert.deepEqual(
     await call("github", "POST", "https://api.github.com/graphql", '{"query":"{ viewer { login } }"}'),
     ok,
