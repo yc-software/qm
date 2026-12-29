@@ -5,7 +5,11 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 export const GATEWAY_PROVIDER = "qm:gateway";
 export const GATEWAY_MODEL_PREFIX = "gateway/";
 
-export type GatewayModel = Model<Api> & { documentInput?: "pdf" | "files"; fastMode?: boolean };
+export type GatewayModel = Model<Api> & {
+  documentInput?: "pdf" | "files";
+  fastMode?: boolean;
+  upstreamProvider?: string;
+};
 
 const gateway: {
   models: Map<string, GatewayModel | EmbeddingModel>;

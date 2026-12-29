@@ -515,7 +515,7 @@ test("an admin owner's cron fire carries the owner's authority, including org-no
   assert.match(prompt.reply ?? "", /## Acting for an org admin/, "an admin owner's fire gets the admin plane");
 });
 
-test("an org admin's turn carries org-notebook write (token claim + prompt hint); a regular user's does not", async () => {
+test("an org admin's turn carries org-notebook write and the admin plane; a regular user's does not", async () => {
   const config = signedConfig();
   const { app, sandbox } = buildApp(config);
   const captured = captureProvision(sandbox);
@@ -539,19 +539,6 @@ test("an org admin's turn carries org-notebook write (token claim + prompt hint)
     adminTurn({ text: "!sysprompt", conversation: { kind: "dm", threadRef: "dm:admin-alice:t2" } }),
   );
   assert.match(adminPrompt.reply ?? "", /## Acting for an org admin/);
-  assert.match(adminPrompt.reply ?? "", /use the hand-off skill even if admin access could reach it/);
-  assert.match(adminPrompt.reply ?? "", /System administration is not limited to the admin dashboard/);
-  assert.match(adminPrompt.reply ?? "", /including resources owned by other users/);
-  assert.match(adminPrompt.reply ?? "", /Ordinary resource-owner restrictions do not by themselves prohibit/);
-  assert.match(
-    adminPrompt.reply ?? "",
-    /role changes wait on the admin's approval card, and impersonation is portal-only/,
-  );
-  assert.doesNotMatch(
-    adminPrompt.reply ?? "",
-    /private-content reads work only from a DM|bulk configuration imports require/,
-  );
-  assert.match(adminPrompt.reply ?? "", /"scope":"org"/, "the org-notebook option rides in the admin hint");
 
   captured.opts = undefined;
   assert.equal((await app.turn(dm("!run echo hi"))).status, "ok");
@@ -559,7 +546,7 @@ test("an org admin's turn carries org-notebook write (token claim + prompt hint)
   assert.equal(userClaims!.memory!.orgWrite, undefined, "a non-admin turn must not carry org write");
 
   const userPrompt = await app.turn(dm("!sysprompt"));
-  assert.doesNotMatch(userPrompt.reply ?? "", /## Acting for an org admin|System administration is not limited/);
+  assert.doesNotMatch(userPrompt.reply ?? "", /## Acting for an org admin/);
 });
 
 test("admin reach rides turns with person authority and an all-internal audience — direct, DM detection and guest-audience turns mint a powerless token", async () => {
@@ -567,174 +554,77 @@ test("admin reach rides turns with person authority and an all-internal audience
   const { app, sandbox } = buildApp(config);
   const captured = captureProvision(sandbox);
   const admin = { externalId: "admin-alice" };
+  const turnAs = (conversation: TurnRequest["conversation"], origin?: TurnRequest["origin"], text = "!run echo hi") =>
+    app.turn({ surface: origin ? "test" : "cron", actor: admin, conversation, text, origin });
+  const claimsFor = async (conversation: TurnRequest["conversation"], origin?: TurnRequest["origin"]) => {
+    captured.opts = undefined;
+    assert.equal((await turnAs(conversation, origin)).status, "ok");
+    return (await verifyCapabilityToken(captured.opts!.env!.AGENT_API_TOKEN!, TEST_CAPABILITY_SECRET))!;
+  };
 
-  assert.equal(
-    (
-      await app.turn({
-        surface: "cron",
-        actor: admin,
-        conversation: { kind: "dm", threadRef: "dm:admin-alice:auto" },
-        text: "!run echo hi",
-      })
-    ).status,
-    "ok",
-  );
-  let claims = await verifyCapabilityToken(captured.opts!.env!.AGENT_API_TOKEN!, TEST_CAPABILITY_SECRET);
-  assert.equal(claims!.personAuthority, undefined, "a direct-origin turn carries no person authority");
-  assert.equal(claims!.memory?.orgWrite, undefined);
-  const autoPrompt = await app.turn({
-    surface: "cron",
-    actor: admin,
-    conversation: { kind: "dm", threadRef: "dm:admin-alice:auto2" },
-    text: "!sysprompt",
-  });
+  let claims = await claimsFor({ kind: "dm", threadRef: "dm:admin-alice:auto" });
+  assert.equal(claims.personAuthority, undefined, "a direct-origin turn carries no person authority");
+  assert.equal(claims.memory?.orgWrite, undefined);
+  const autoPrompt = await turnAs({ kind: "dm", threadRef: "dm:admin-alice:auto2" }, undefined, "!sysprompt");
   assert.doesNotMatch(autoPrompt.reply ?? "", /The sender is an org admin\./);
 
-  captured.opts = undefined;
-  assert.equal(
-    (
-      await app.turn({
-        surface: "test",
-        actor: admin,
-        conversation: {
-          kind: "group",
-          threadRef: "grp:G1:det",
-          channelRef: "G1",
-          audience: [admin],
-          publishMembers: [admin, { externalId: "bob" }],
-        },
-        text: "!run echo hi",
-        origin: { kind: "ambient", live: true },
-      })
-    ).status,
-    "ok",
-  );
-  claims = await verifyCapabilityToken(captured.opts!.env!.AGENT_API_TOKEN!, TEST_CAPABILITY_SECRET);
-  assert.equal(claims!.personAuthority, true, "a live detection turn carries its author's authority");
-  assert.equal(claims!.internalAudience, true, "an all-internal roster attests an internal audience");
-  const threadPrompt = await app.turn({
-    surface: "test",
-    actor: admin,
-    conversation: {
-      kind: "group",
-      threadRef: "grp:G1:det",
-      channelRef: "G1",
-      audience: [admin],
-      publishMembers: [admin, { externalId: "bob" }],
-    },
-    text: "!sysprompt",
-    origin: { kind: "ambient", live: true },
-  });
+  const detection: TurnRequest["conversation"] = {
+    kind: "group",
+    threadRef: "grp:G1:det",
+    channelRef: "G1",
+    audience: [admin],
+    publishMembers: [admin, { externalId: "bob" }],
+  };
+  const live = { kind: "ambient", live: true } as const;
+  claims = await claimsFor(detection, live);
+  assert.equal(claims.personAuthority, true, "a live detection turn carries its author's authority");
+  assert.equal(claims.internalAudience, true, "an all-internal roster attests an internal audience");
+  const threadPrompt = await turnAs(detection, live, "!sysprompt");
   assert.match(threadPrompt.reply ?? "", /## Acting for an org admin/);
-  assert.match(threadPrompt.reply ?? "", /System administration is not limited to the admin dashboard/);
-  assert.match(threadPrompt.reply ?? "", /The sender is an org admin\./);
-  assert.equal(claims!.memory?.orgWrite, scopeId("org", "default-org"));
+  assert.equal(claims.memory?.orgWrite, scopeId("org", "default-org"));
 
-  captured.opts = undefined;
-  assert.equal(
-    (
-      await app.turn({
-        surface: "test",
-        actor: admin,
-        conversation: { kind: "dm", threadRef: "dm:admin-alice:det" },
-        text: "!run echo hi",
-        origin: { kind: "ambient", live: true },
-      })
-    ).status,
-    "ok",
-  );
-  claims = await verifyCapabilityToken(captured.opts!.env!.AGENT_API_TOKEN!, TEST_CAPABILITY_SECRET);
-  assert.equal(claims!.personAuthority, undefined, "a DM detection turn carries no person authority");
+  claims = await claimsFor({ kind: "dm", threadRef: "dm:admin-alice:det" }, live);
+  assert.equal(claims.personAuthority, undefined, "a DM detection turn carries no person authority");
 
-  captured.opts = undefined;
-  assert.equal(
-    (
-      await app.turn({
-        surface: "test",
-        actor: admin,
-        conversation: { kind: "group", threadRef: "grp:G2:det", channelRef: "G2", audience: [admin] },
-        text: "!run echo hi",
-        origin: { kind: "ambient", live: true },
-      })
-    ).status,
-    "ok",
-  );
-  claims = await verifyCapabilityToken(captured.opts!.env!.AGENT_API_TOKEN!, TEST_CAPABILITY_SECRET);
-  assert.equal(claims!.internalAudience, undefined, "an unattested room must not attest an internal audience");
+  claims = await claimsFor({ kind: "group", threadRef: "grp:G2:det", channelRef: "G2", audience: [admin] }, live);
+  assert.equal(claims.internalAudience, undefined, "an unattested room must not attest an internal audience");
 
-  captured.opts = undefined;
-  assert.equal(
-    (
-      await app.turn({
-        surface: "test",
-        actor: admin,
-        conversation: { kind: "dm", threadRef: "dm:admin-alice:det2" },
-        text: "!run echo hi",
-        origin: { kind: "ambient" },
-      })
-    ).status,
-    "ok",
-  );
-  claims = await verifyCapabilityToken(captured.opts!.env!.AGENT_API_TOKEN!, TEST_CAPABILITY_SECRET);
-  assert.equal(claims!.personAuthority, undefined, "a synthetic detection turn carries no person authority");
+  claims = await claimsFor({ kind: "dm", threadRef: "dm:admin-alice:det2" }, { kind: "ambient" });
+  assert.equal(claims.personAuthority, undefined, "a synthetic detection turn carries no person authority");
 
-  captured.opts = undefined;
-  assert.equal(
-    (
-      await app.turn({
-        surface: "test",
-        actor: admin,
-        conversation: {
-          kind: "channel",
-          threadRef: "ch:C9:t1",
-          channelRef: "C9",
-          audience: [admin],
-          publishMembers: [admin, { externalId: "visitor", isExternalGuest: true }],
-        },
-        text: "!run echo hi",
-        origin: { kind: "human" },
-      })
-    ).status,
-    "ok",
+  claims = await claimsFor(
+    {
+      kind: "channel",
+      threadRef: "ch:C9:t1",
+      channelRef: "C9",
+      audience: [admin],
+      publishMembers: [admin, { externalId: "visitor", isExternalGuest: true }],
+    },
+    { kind: "human" },
   );
-  claims = await verifyCapabilityToken(captured.opts!.env!.AGENT_API_TOKEN!, TEST_CAPABILITY_SECRET);
-  assert.equal(claims!.internalAudience, undefined, "a guest in the room means no internal audience");
-  assert.equal(claims!.personAuthority, undefined, "a guest in the room means no person authority on the token");
-  assert.equal(claims!.memory?.orgWrite, undefined);
+  assert.equal(claims.internalAudience, undefined, "a guest in the room means no internal audience");
+  assert.equal(claims.personAuthority, undefined, "a guest in the room means no person authority on the token");
+  assert.equal(claims.memory?.orgWrite, undefined);
 
   for (const publishMembers of [undefined, [] as { externalId: string; orgId: string }[]]) {
-    captured.opts = undefined;
-    assert.equal(
-      (
-        await app.turn({
-          surface: "test",
-          actor: admin,
-          conversation: {
-            kind: "channel",
-            threadRef: `ch:C10:${publishMembers ? "empty" : "absent"}`,
-            channelRef: "C10",
-            audience: [admin],
-            ...(publishMembers ? { publishMembers } : {}),
-          },
-          text: "!run echo hi",
-          origin: { kind: "human" },
-        })
-      ).status,
-      "ok",
+    claims = await claimsFor(
+      {
+        kind: "channel",
+        threadRef: `ch:C10:${publishMembers ? "empty" : "absent"}`,
+        channelRef: "C10",
+        audience: [admin],
+        ...(publishMembers ? { publishMembers } : {}),
+      },
+      { kind: "human" },
     );
-    claims = await verifyCapabilityToken(captured.opts!.env!.AGENT_API_TOKEN!, TEST_CAPABILITY_SECRET);
-    assert.equal(claims!.internalAudience, undefined, "unknown room membership must not attest an internal audience");
+    assert.equal(claims.internalAudience, undefined, "unknown room membership must not attest an internal audience");
     if (publishMembers === undefined) {
-      assert.equal(
-        claims!.members,
-        undefined,
-        "withheld publishMembers must not mint a scope-run cron member snapshot",
-      );
+      assert.equal(claims.members, undefined, "withheld publishMembers must not mint a scope-run cron member snapshot");
     } else {
-      assert.deepEqual(claims!.members, [], "empty publishMembers stays an empty scope-run snapshot");
+      assert.deepEqual(claims.members, [], "empty publishMembers stays an empty scope-run snapshot");
     }
     assert.deepEqual(
-      claims!.keychainMembers?.map((p) => p.id),
+      claims.keychainMembers?.map((p) => p.id),
       ["admin-alice"],
     );
   }

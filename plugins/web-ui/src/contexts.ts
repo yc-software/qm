@@ -20,7 +20,15 @@ import { actionSnippet, fieldSelect, formatBytes, menuSelect, relTime } from "./
 import { chatSurfaceMark } from "./surface-mark";
 import { icon } from "./icons";
 import { appState, replacePanePreservingFocus, switchView, syncUrlFromState } from "./shell";
-import { groupDmTitle, loadScopeSessions, openSession, refreshSessions, sessionsState, startNewChat } from "./sessions";
+import {
+  groupDmTitle,
+  loadScopeSessions,
+  openSession,
+  refreshSessions,
+  sessionsState,
+  sessionTitle,
+  startNewChat,
+} from "./sessions";
 import { activityOf, sidebarSessions, surfaceOf } from "./session-list";
 import type { WebhookView } from "./webhooks";
 import type { CronView } from "./crons";
@@ -464,16 +472,13 @@ function detailTpl(c: CoreContext): TemplateResult {
   `;
 }
 
+function resourcesEmpty(r: ScopeResourcesView): boolean {
+  return [r.files, r.webhooks, r.crons, r.apps, r.skills].every((list) => list.length === 0);
+}
+
 function scopeResourcesEmpty(scopeId: string): boolean {
   const r = contextsState.resourcesScope === scopeId ? contextsState.resources : null;
-  return Boolean(
-    r &&
-    r.files.length === 0 &&
-    r.webhooks.length === 0 &&
-    r.crons.length === 0 &&
-    r.apps.length === 0 &&
-    r.skills.length === 0,
-  );
+  return Boolean(r && resourcesEmpty(r));
 }
 
 function resourceSections(scopeId: string): TemplateResult | typeof nothing {
@@ -485,15 +490,7 @@ function resourceSections(scopeId: string): TemplateResult | typeof nothing {
       ? html`<div class="empty compact">Loading this context's files, webhooks, crons, apps and skills…</div>`
       : html``;
   }
-  if (
-    r.files.length === 0 &&
-    r.webhooks.length === 0 &&
-    r.crons.length === 0 &&
-    r.apps.length === 0 &&
-    r.skills.length === 0
-  ) {
-    return nothing;
-  }
+  if (resourcesEmpty(r)) return nothing;
   const manage = r.manageable;
   return html`
     ${r.files.length ? resourceGroup("Files", r.files.map(fileRow)) : nothing}
@@ -575,7 +572,7 @@ function resourceGroup(label: string, rows: TemplateResult[]): TemplateResult {
 
 function fileRow(f: ScopeFile): TemplateResult {
   return html`
-    <div class="context-session-row context-resource-row">
+    <div class="context-resource-row">
       <span class="context-session-title" dir="auto">${f.name}</span>
       <span class="context-session-meta">
         <span>${formatBytes(f.sizeBytes)}</span>
@@ -602,7 +599,7 @@ function webhookRow(w: WebhookView): TemplateResult {
   if (w.lastError) lastRun = "error";
   else if (w.lastFiredAt) lastRun = relTime(w.lastFiredAt);
   return html`
-    <div class="context-session-row context-resource-row">
+    <div class="context-resource-row">
       <span class="context-session-title">${actionSnippet(w.action)}</span>
       <span class="context-session-meta">
         <span class="badge">${w.verification.scheme}</span>
@@ -619,7 +616,7 @@ function cronRow(c: CronView, manage = false): TemplateResult {
   else if (c.enabled) status = "enabled";
   const busy = resourceBusy.has(`cron:${c.id}`);
   return html`
-    <div class="context-session-row context-resource-row">
+    <div class="context-resource-row">
       <span class="context-session-title" dir="auto">${c.title ?? actionSnippet(c.message ?? c.action ?? "")}</span>
       <span class="context-session-meta">
         <span class="badge">${cronScheduleSummary(c)}</span>
@@ -655,7 +652,7 @@ function cronRow(c: CronView, manage = false): TemplateResult {
 function skillRow(s: ScopeSkill, manage = false): TemplateResult {
   const busy = resourceBusy.has(`skill:${s.id}`);
   return html`
-    <div class="context-session-row context-resource-row">
+    <div class="context-resource-row">
       <span class="context-session-title" dir="auto">${s.name}</span>
       <span class="context-session-meta">
         ${s.description ? html`<span class="context-resource-desc">${s.description}</span>` : nothing}
@@ -679,7 +676,7 @@ function skillRow(s: ScopeSkill, manage = false): TemplateResult {
 
 function appRow(d: ScopeApp): TemplateResult {
   return html`
-    <div class="context-session-row context-resource-row">
+    <div class="context-resource-row">
       <span class="context-session-title" dir="auto">${d.name}</span>
       <span class="context-session-meta">
         <span class="badge">v${d.currentVersion}</span>
@@ -768,10 +765,9 @@ async function toggleScopePin(scopeId: string, sessionId: string, pinned: boolea
 
 function contextSessionRow(s: CoreSession, scopeId: string, pinned: boolean): TemplateResult {
   const readOnly = !s.canContinue;
-  const title = groupDmTitle(s);
   const rowBtn = html`
     <button class="context-session-row" type="button" @click=${() => void openFromContext(s)}>
-      <span class="context-session-title" dir="auto">${title}</span>
+      <span class="context-session-title" dir="auto">${groupDmTitle(s)}</span>
       <span class="context-session-meta">
         ${surfaceOf(s) === "chat" ? chatSurfaceMark(s, 13, "surface surface-mark") : html`<span class="badge">${surfaceOf(s)}</span>`}
         ${readOnly ? html`<span class="ro-lock" ${tip("Read-only. Replies happen on the original surface")}>${icon(Lock, 12)}</span>` : nothing}
@@ -786,7 +782,7 @@ function contextSessionRow(s: CoreSession, scopeId: string, pinned: boolean): Te
       ${pinToggleButton({
         pinned,
         busy: contextsState.pinsBusyId === s.id,
-        ariaLabel: pinned ? `Unpin ${title}` : `Pin ${title}`,
+        ariaLabel: `${pinned ? "Unpin" : "Pin"} ${sessionTitle(s)}`,
         tooltip: pinned ? "Unpin" : "Pin",
         onClick: () => void toggleScopePin(scopeId, s.id, pinned),
       })}

@@ -115,7 +115,7 @@ test("discovery follows the token's memory claims, including the org selector", 
   }
 });
 
-test("discovery for an org admin's turn with person authority includes the admin plane (current grant check), with guidance", async () => {
+test("discovery for an org admin's turn with person authority includes the admin plane (current grant check)", async () => {
   const s = await start();
   try {
     const { body } = await listApis(s.base, await capFor("admin-alice", { personAuthority: true }));
@@ -125,7 +125,6 @@ test("discovery for an org admin's turn with person authority includes the admin
     assert.ok(p.includes("/v1/admin/scopes/:scopeId/:resource"));
     assert.ok(p.includes("/v1/admin/users"));
     assert.ok(p.includes("/v1/admin/grants"));
-    assert.ok(body.guidance.some((g: string) => g.includes("confirm before any mutation")));
     assert.equal(p.filter((x: string) => x === "/v1/admin/whoami").length, 1, "whoami listed once, not duplicated");
     assert.equal(p.filter((x: string) => x === "/v1/admin/scopes").length, 1);
     const member = await listApis(s.base, await capFor("U1", { personAuthority: true }));
@@ -162,7 +161,7 @@ test("discovery requires a capability token", async () => {
   }
 });
 
-test("discovery advertises the deployment share endpoint, with guidance", async () => {
+test("discovery advertises the deployment share endpoint", async () => {
   const s = await start();
   try {
     const { body } = await listApis(s.base, await capFor("U1"));
@@ -171,10 +170,6 @@ test("discovery advertises the deployment share endpoint, with guidance", async 
     assert.ok(p.includes("/v1/apps/:id/git-url"), "git-url stays discoverable");
     assert.ok(p.includes("/v1/apps/:id"), "deployment detail is discoverable");
     assert.ok(p.includes("/v1/apps/:id/restore"), "restore is discoverable");
-    assert.ok(
-      body.guidance.some((g: string) => g.includes("POST /v1/shares/deploy/:id") && g.includes('scope:"org"')),
-      "share guidance is present",
-    );
   } finally {
     await s.close();
   }

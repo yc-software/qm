@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createPgPool, withPgTransaction, type Rows } from "../persistence/pg-pool.ts";
 import { foldPrincipalId } from "../directory/person.ts";
 import { ensureUserIn } from "../identity/user-store.ts";
-import type { ScopeId } from "../types.ts";
+import { scopeId, type ScopeId } from "../types.ts";
 import type { Icon } from "../util/icon.ts";
 import type { PersonaRole } from "./persona-schema.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -55,6 +55,10 @@ export interface PersonaAccessEntry {
   pinned?: boolean;
 }
 
+export function chatAccess(recipient: string): PersonaAccessEntry {
+  return { scopeId: scopeId("persona", recipient), role: "read" };
+}
+
 export class PersonaAccessInvalid extends Error {}
 
 export type PersonaSummary = Pick<Persona, "id" | "name" | "description">;
@@ -79,7 +83,7 @@ export interface PersonaStore {
   version(id: string, version: number): Promise<PersonaVersion | null>;
   remove(tenant: Tenant, id: string): Promise<boolean>;
   access(id: string): Promise<PersonaAccess[]>;
-  addChatAccess(tenant: Tenant, id: string, recipient: ScopeId, by: string): Promise<boolean>;
+  addChatAccess(tenant: Tenant, id: string, recipient: string, by: string): Promise<boolean>;
   replaceAccess(id: string, access: ReadonlyArray<PersonaAccessEntry>, by: string): Promise<void>;
   pinnedIn(scopes: readonly ScopeId[]): Promise<Map<ScopeId, string>>;
   sharedGrantees(tenant: Tenant, id?: string): Promise<ScopeId[]>;
@@ -309,14 +313,15 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
       }));
     },
     async addChatAccess(tenant, id, recipient, by) {
+      const grant = chatAccess(recipient);
       return pg.forTenant(tenant).transaction(async (db) => {
         const user = await ensureUserIn(db, foldPrincipalId(by));
         const { rowCount } = await db.query(
           `WITH recipient AS (SELECT id FROM personas WHERE tenant_id = $4 AND id = $5 FOR KEY SHARE),
-           grant_chat AS (INSERT INTO persona_access (persona_id, grantee_scope_id, role, granted_by)
-             SELECT $1, $2, 'read', $3 FROM recipient ON CONFLICT DO NOTHING)
+           grant_chat AS (INSERT INTO persona_access (tenant_id, persona_id, grantee_scope_id, role, granted_by)
+             SELECT $4, $1, $2, $6, $3 FROM recipient ON CONFLICT DO NOTHING)
            SELECT id FROM recipient`,
-          [id, recipient, user, tenant.id, recipient.slice("persona:".length)],
+          [id, grant.scopeId, user, tenant.id, recipient, grant.role],
         );
         return rowCount === 1;
       });

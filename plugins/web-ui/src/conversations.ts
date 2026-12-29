@@ -3,7 +3,7 @@ import { createComposerSurface, type ComposerOptions } from "./composer";
 import { imeComposing } from "./composer-input";
 import { densityTierFor, type DensityTier } from "./density";
 import { reportHandledError } from "./browser-errors";
-import { fetchSessionRow, subscribeDeliveries } from "./core-bridge";
+import { fetchSessionRow, reloadChatPref, subscribeDeliveries } from "./core-bridge";
 import { api } from "./core-fetch";
 import { handleDesktopSignal } from "./desktop-computer";
 import { applySessionState } from "./session-list";
@@ -196,9 +196,14 @@ export function ensureDeliveryStream(): void {
         if (event.notice) showReplyNotice(event.notice);
         return;
       }
-      const ui = event.ui as { kind?: string; callId?: string; stop?: boolean; list?: boolean } | undefined;
+      const ui = event.ui as
+        { kind?: string; key?: string; callId?: string; stop?: boolean; list?: boolean } | undefined;
       if (event.state === "ui" && ui?.kind === "desktop")
         return handleDesktopSignal(ui, (path, body) => api(path, { method: "POST", body: JSON.stringify(body) }));
+      if (event.state === "ui" && ui?.kind === "ui-state") {
+        window.dispatchEvent(new CustomEvent("ui-state-changed", { detail: ui.key }));
+        return reloadChatPref(ui.key);
+      }
       if (event.state === "ui") {
         handleUiSignal(event as Parameters<typeof handleUiSignal>[0], [...live], sessionsState.list);
         return;

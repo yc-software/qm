@@ -36,8 +36,6 @@ export async function discoverCanaryChannel(
     };
     if (!body.ok || !Array.isArray(body.channels)) throw new Error(`users.conversations failed: ${body.error}`);
     channels.push(...body.channels);
-    const dedicated = channels.find((c) => c.name === "dev-canary" && !c.is_archived);
-    if (dedicated) return dedicated;
     cursor = body.response_metadata?.next_cursor ?? "";
   } while (cursor);
   return pickCanaryChannel(channels);

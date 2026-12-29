@@ -1,3 +1,4 @@
+import type { PoolClient } from "pg";
 import type { ClaimedRow } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
 
@@ -55,27 +56,13 @@ export interface ActiveThread {
   lastActivityAt: number;
 }
 
-export interface IngestEvent extends SurfaceKey {
+export interface IngestEvent extends Partial<
+  Omit<CachedMessage, "container" | "ts" | "sub" | "replyCount" | "deletedAt" | "memoryClaimed">
+> {
   container: string;
   ts: string;
   sub?: string | null;
-  broadcast?: boolean;
-  subtype?: string;
-  authorId?: string;
-  botId?: string;
-  authorName?: string;
-  text?: string;
   raw?: Record<string, unknown>;
-  mentions?: Record<string, string>;
-  self?: boolean;
-  bot?: boolean;
-  mentionsSelf?: boolean;
-  editedAt?: number;
-  deleted?: boolean;
-  handled?: boolean;
-  ambientClaimed?: boolean;
-  createdAt?: number;
-  files?: Array<{ fileId: string; name?: string; title?: string; size?: number; mimetype?: string }>;
   members?: string[];
   containerName?: string;
   kind?: "channel" | "dm" | "group";
@@ -104,7 +91,6 @@ export interface ReadMessagesOpts extends SurfaceKey {
   after?: string;
   before?: string;
   includeDeleted?: boolean;
-  noFallback?: boolean;
   self?: boolean;
   engaged?: boolean;
 }
@@ -165,12 +151,12 @@ export interface MemoryClaimTarget {
   editedAt?: number;
 }
 
-export type LiveFallback = (container: string, opts: ReadMessagesOpts) => Promise<CachedMessage[] | null>;
+export type BeforeCommit = (client: PoolClient) => Promise<void>;
 
 export interface SurfaceCache {
   ingest(
     events: IngestEvent[],
-    opts?: { rooms?: readonly RoomHold[]; backfill?: boolean },
+    opts?: { rooms?: readonly RoomHold[]; backfill?: boolean; beforeCommit?: BeforeCommit },
   ): Promise<{ upserted: number }>;
   markHandled(container: string, ts: string, key?: SurfaceKey): Promise<void>;
   claimForAmbient(container: string, timestamps: string[], key?: SurfaceKey): Promise<string[]>;
@@ -197,7 +183,15 @@ export interface SurfaceCache {
   search(query: string, opts?: SearchOpts): Promise<CachedMessage[]>;
   recallRoomMessages(tenant: Tenant, input: RecallRoomMessagesInput): Promise<RecalledRoomMessage[]>;
   activeThreads(opts?: SurfaceKey & { container?: string; limit?: number }): Promise<ActiveThread[]>;
-  members(container: string, key?: SurfaceKey): Promise<string[]>;
+  members(container: string, key?: SurfaceKey, subset?: "internal"): Promise<string[]>;
+  observeGroupMembers(
+    tenant: Tenant,
+    container: string,
+    members: string[],
+    internalMembers: string[],
+    observedAt: number,
+    key: SurfaceKey,
+  ): Promise<void>;
   isMember(container: string, principalId: string, key?: SurfaceKey): Promise<boolean>;
   containerState(container: string, key?: SurfaceKey): Promise<ContainerState | null>;
   bots(container: string, key?: SurfaceKey): Promise<Array<{ id: string; name?: string }>>;

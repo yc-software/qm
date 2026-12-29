@@ -11,7 +11,15 @@ import {
   type QmConfig,
 } from "../config.ts";
 import { CliError, errMessage, step, warn } from "../log.ts";
-import { capture, deploymentSecretValue, flyBin, readEnvFile, trimTrailingSlashes, which } from "../util.ts";
+import {
+  capture,
+  deploymentSecretValue,
+  flyBin,
+  readEnvFile,
+  templatePath,
+  trimTrailingSlashes,
+  which,
+} from "../util.ts";
 import { serviceSecretLookup } from "../secrets.ts";
 import { emailTransportConfigured, smtpTlsMode, smtpTransport } from "../preflight.ts";
 
@@ -23,10 +31,8 @@ export function slackManifestBotScopes(manifest: string): string[] {
 
 export function requiredSlackScopes(configDir?: string): string[] {
   const local = configDir ? join(configDir, "slack-app-manifest.yml") : undefined;
-  const sourceTemplate = new URL("../../templates/slack-manifest.json", import.meta.url);
-  const packagedTemplate = new URL("../../../templates/slack-manifest.json", import.meta.url);
-  const templatePath = existsSync(sourceTemplate) ? sourceTemplate : packagedTemplate;
-  const path = local && existsSync(local) ? local : templatePath;
+  const template = templatePath("slack-manifest.json");
+  const path = local && existsSync(local) ? local : template;
   let scopes: string[];
   try {
     scopes = slackManifestBotScopes(readFileSync(path, "utf8"));
@@ -39,9 +45,7 @@ export function requiredSlackScopes(configDir?: string): string[] {
     );
   }
   if (path === local) {
-    const behind = slackManifestBotScopes(readFileSync(templatePath, "utf8")).filter(
-      (scope) => !scopes.includes(scope),
-    );
+    const behind = slackManifestBotScopes(readFileSync(template, "utf8")).filter((scope) => !scopes.includes(scope));
     if (behind.length)
       warn(
         `slack-app-manifest.yml lacks bot scopes the current slack plugin uses (${behind.join(", ")}) — merge them from the CLI's template and reinstall the app`,

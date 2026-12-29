@@ -3,12 +3,11 @@ import type { Webhook } from "../../triggers/types.ts";
 import { WEBHOOK_SCHEMES } from "../../webhooks/verifiers.ts";
 import type { CreateWebhookInput, WebhookPatch } from "../../webhooks/webhook-store.ts";
 import { errMessage } from "../../util/errors.ts";
-import { administersWebhook, editWebhook } from "../control-service.ts";
 import { readRawBody, sendJson } from "../http.ts";
 import { bearerToken } from "../request-tenant.ts";
 import { isObj } from "./shared.ts";
 import { withInternalAudience, type ApiCtx, type BaseCtx, type Route } from "./route.ts";
-import { actionApproved } from "../action-approval.ts";
+import { actionApproved, routeSignOff } from "../action-approval.ts";
 import { personalScope } from "../../types.ts";
 
 const FILTERS_MESSAGE = "every filter requires a non-empty path and at least one non-empty value";
@@ -172,39 +171,33 @@ async function listWebhooks(ctx: ApiCtx): Promise<void> {
 }
 
 async function listWebhookEvents(ctx: ApiCtx): Promise<void> {
-  const { res, app, deps, params, capability, actor, url } = ctx;
-  if (capability) {
-    const r = await deps.control.listWebhookEvents(params.id!, capability);
-    if (!r.ok) return sendJson(res, 404, { error: "not_found" });
-    return sendJson(res, 200, { events: r.events });
-  }
-  const webhook = await app.getWebhook(params.id!);
+  const { res, deps, params, capability, actor, url } = ctx;
   const viewer = actor?.p ?? url.searchParams.get("viewer");
-  if (!viewer || !webhook || !(await administersWebhook(app, webhook, { actorId: viewer }))) {
-    return sendJson(res, 404, { error: "not_found" });
-  }
-  return sendJson(res, 200, { events: await app.listWebhookEvents(webhook.id, viewer) });
+  if (!capability && !viewer) return sendJson(res, 404, { error: "not_found" });
+  const r = await deps.control.listWebhookEvents(params.id!, capability ?? { actorId: viewer! });
+  if (!r.ok) return sendJson(res, 404, { error: "not_found" });
+  return sendJson(res, 200, { events: r.events });
 }
 
 async function setWebhookEnabled(ctx: ApiCtx, enabled: boolean): Promise<void> {
-  const { res, app, deps, params, capability, actor, url } = ctx;
-  if (capability) {
-    const r = await deps.control.setWebhookEnabled(params.id!, enabled, capability);
-    if (!r.ok) return sendJson(res, WEBHOOK_ERROR_STATUS[r.code] ?? 400, { error: r.code, message: r.message });
-    return sendJson(res, 200, { ok: true });
-  }
-  const id = params.id!;
-  const webhook = await app.getWebhook(id);
+  const { res, deps, params, capability, actor, url } = ctx;
   const principalId = actor?.p ?? url.searchParams.get("principalId");
-  if (!webhook || !principalId || !(await administersWebhook(app, webhook, { actorId: principalId }))) {
-    return sendJson(res, 404, { error: "not_found" });
-  }
-  await app.setWebhookEnabled(id, enabled);
+  if (!capability && !principalId) return sendJson(res, 404, { error: "not_found" });
+  const { signOff, held } = routeSignOff(ctx);
+  const r = await deps.control.setWebhookEnabled(
+    params.id!,
+    enabled,
+    capability ?? { actorId: principalId! },
+    ({ summary }) => signOff(summary),
+  );
+  if (held()) return;
+  if (!r.ok && !capability) return sendJson(res, 404, { error: "not_found" });
+  if (!r.ok) return sendJson(res, WEBHOOK_ERROR_STATUS[r.code] ?? 400, { error: r.code, message: r.message });
   return sendJson(res, 200, { ok: true });
 }
 
 async function updateWebhook(ctx: ApiCtx): Promise<void> {
-  const { res, app, deps, params, capability, actor, url, body } = ctx;
+  const { res, deps, params, capability, actor, url, body } = ctx;
   const patch: WebhookPatch = {};
   for (const field of ["title", "action"] as const) {
     const value = isObj(body) ? body[field] : undefined;
@@ -219,9 +212,14 @@ async function updateWebhook(ctx: ApiCtx): Promise<void> {
   }
   const principalId = actor?.p ?? url.searchParams.get("principalId");
   if (!capability && !principalId) return sendJson(res, 404, { error: "not_found" });
-  const r = capability
-    ? await deps.control.updateWebhook(params.id!, patch, capability)
-    : await editWebhook(app, params.id!, patch, { actorId: principalId! });
+  const { signOff, held } = routeSignOff(ctx);
+  const r = await deps.control.updateWebhook(
+    params.id!,
+    patch,
+    capability ?? { actorId: principalId! },
+    ({ summary }) => signOff(summary),
+  );
+  if (held()) return;
   if (!r.ok) return sendJson(res, WEBHOOK_ERROR_STATUS[r.code] ?? 400, { error: r.code, message: r.message });
   return sendJson(res, 200, { webhook: redactWebhook(r.webhook), url: inboundUrl(deps.publicUrl, r.webhook.id) });
 }

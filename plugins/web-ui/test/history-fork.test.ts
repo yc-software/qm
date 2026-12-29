@@ -3,6 +3,7 @@ import { item } from "./item-fixture.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
+import type { createForkOriginController as CreateForkOriginController } from "../src/fork-origin.ts";
 import {
   currentEarlierCount,
   forkOriginDetails,
@@ -10,6 +11,26 @@ import {
   inheritedTranscript,
   loadInheritedTranscript,
 } from "../src/core-bridge.ts";
+
+const dom = new JSDOM('<!doctype html><main id="chat"></main>');
+Object.defineProperty(globalThis, "document", { configurable: true, value: dom.window.document });
+Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: dom.window.HTMLElement });
+Object.defineProperty(globalThis, "Event", { configurable: true, value: dom.window.Event });
+const [{ render }, { createForkOriginController, forkOriginView }] = await Promise.all([
+  import("lit"),
+  import("../src/fork-origin.ts"),
+]);
+
+type ForkOptions = Parameters<typeof CreateForkOriginController<Item>>[0];
+
+const forkController = (options: Pick<ForkOptions, "state" | "load"> & Partial<ForkOptions>) =>
+  createForkOriginController<Item>({
+    navigate: async () => {},
+    current: () => true,
+    redraw: () => {},
+    setError: () => {},
+    ...options,
+  });
 
 test("fork provenance separates inherited items at the boundary", () => {
   const items: Item[] = [
@@ -103,21 +124,9 @@ test("currentEarlierCount hides inherited items from the earlier-messages count"
 });
 
 test("a stale show load never lands on the next fork; reset revives the control", async () => {
-  const dom = new JSDOM("<!doctype html><main></main>");
-  Object.defineProperty(globalThis, "document", { configurable: true, value: dom.window.document });
-  Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: dom.window.HTMLElement });
-  Object.defineProperty(globalThis, "Event", { configurable: true, value: dom.window.Event });
-  const { createForkOriginController } = await import("../src/fork-origin.ts");
   const state = { inheritedMessages: [] as Item[], inheritedLoaded: false, inheritedExpanded: false };
   const pending: Array<(items: Item[]) => void> = [];
-  const controller = createForkOriginController<Item>({
-    state,
-    load: () => new Promise((resolve) => pending.push(resolve)),
-    navigate: async () => {},
-    current: () => true,
-    redraw: () => {},
-    setError: () => {},
-  });
+  const controller = forkController({ state, load: () => new Promise((resolve) => pending.push(resolve)) });
   const firstToggle = controller.toggle();
   assert.equal(pending.length, 1);
   controller.reset();
@@ -135,15 +144,12 @@ test("a stale show load never lands on the next fork; reset revives the control"
 });
 
 test("a failed show load surfaces an error instead of dying silently", async () => {
-  const { createForkOriginController } = await import("../src/fork-origin.ts");
   const state = { inheritedMessages: [] as Item[], inheritedLoaded: false, inheritedExpanded: false };
   let error = "";
   let redraws = 0;
-  const controller = createForkOriginController<Item>({
+  const controller = forkController({
     state,
     load: () => Promise.reject(new Error("boom")),
-    navigate: async () => {},
-    current: () => true,
     redraw: () => {
       redraws++;
     },
@@ -156,13 +162,9 @@ test("a failed show load surfaces an error instead of dying silently", async () 
   assert.ok(redraws >= 1);
   assert.equal(state.inheritedExpanded, false, "a failed load never expands");
   assert.equal(state.inheritedLoaded, false);
-  const ok = createForkOriginController<Item>({
+  const ok = forkController({
     state,
     load: async () => [item("UserMessage", { createdAt: 1, seq: 0, text: "old" }) as Item],
-    navigate: async () => {},
-    current: () => true,
-    redraw: () => {},
-    setError: () => {},
   });
   await ok.toggle();
   assert.equal(state.inheritedLoaded, true);
@@ -170,16 +172,12 @@ test("a failed show load surfaces an error instead of dying silently", async () 
 });
 
 test("a successful show clears a prior error; an in-flight load survives non-reset redraws", async () => {
-  const { createForkOriginController } = await import("../src/fork-origin.ts");
   const state = { inheritedMessages: [] as Item[], inheritedLoaded: false, inheritedExpanded: false };
   let error = "sticky old failure";
   let resolveLoad: ((items: Item[]) => void) | null = null;
-  const controller = createForkOriginController<Item>({
+  const controller = forkController({
     state,
     load: () => new Promise((resolve) => (resolveLoad = resolve)),
-    navigate: async () => {},
-    current: () => true,
-    redraw: () => {},
     setError: (value) => {
       error = value;
     },
@@ -208,14 +206,6 @@ test("fork origin remains visible when a deep-link tail contains only post-fork 
 });
 
 test("fork origin DOM navigates, reports access failure once, pages, toggles, survives refresh, and resets", async () => {
-  const dom = new JSDOM('<!doctype html><main id="chat"></main>');
-  Object.defineProperty(globalThis, "document", { configurable: true, value: dom.window.document });
-  Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: dom.window.HTMLElement });
-  Object.defineProperty(globalThis, "Event", { configurable: true, value: dom.window.Event });
-  const [{ render }, { createForkOriginController, forkOriginView }] = await Promise.all([
-    import("lit"),
-    import("../src/fork-origin.ts"),
-  ]);
   const host = dom.window.document.querySelector<HTMLElement>("#chat")!;
   const session = {
     id: "fork",
@@ -239,14 +229,13 @@ test("fork origin DOM navigates, reports access failure once, pages, toggles, su
           earlierItems: 0,
         };
   };
-  const controller = createForkOriginController({
+  const controller = forkController({
     state,
     load: () => loadInheritedTranscript(session, [], fetcher as never),
     navigate: async () => {
       navigations++;
       if (navigationFails) throw new Error("denied");
     },
-    current: () => true,
     redraw: () => draw(),
     setError: (value) => {
       error = value;

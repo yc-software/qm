@@ -283,9 +283,9 @@ test("spend: malformed windows are rejected instead of silently defaulted", asyn
       "from=2026-01-06&to=2026-01-05",
       "bucket=fortnight",
       "format=xlsx",
-      "breakdown=provider",
+      "breakdown=payer",
       "breakdown=",
-      "format=csv&breakdown=provider",
+      "format=csv&breakdown=payer",
       "to=99999999999999999999",
     ]) {
       const r = await get(s.base, `/v1/admin/spend?${query}`);
@@ -400,6 +400,36 @@ test("spend: model CSV selects the model breakdown with its own filename", async
       json.models.reduce((sum: number, m: any) => sum + m.costUsd, 0),
       json.org.costUsd,
     );
+  } finally {
+    await s.close();
+  }
+});
+
+test("spend: provider breakdown splits the org total by provider and payer, with unrecorded calls unknown", async () => {
+  const store = createPostgresSessionStore(testDatabaseUrl(), { now: () => Date.UTC(2026, 0, 5, 12) });
+  const s = start(store);
+  try {
+    const scope = scopeId("personal", "alice");
+    for (const [costUsd, transport] of [
+      [4, { provider: "anthropic", billing: "model_gateway" }],
+      [2, { provider: "anthropic", billing: "org_key" }],
+      [1, { modelId: "mock" }],
+      [0.5, undefined],
+    ] as const)
+      await bill(store, "dm:alice:priced", "dm", scope, { costUsd }, "mock", transport);
+    const query = "/v1/admin/spend?from=2026-01-05&to=2026-01-06&breakdown=provider";
+    const json = await getJson(s.base, query);
+    assert.deepEqual(
+      json.providers.map((p: any) => [p.provider, p.billing, p.costUsd, p.calls]),
+      [
+        ["anthropic", "model_gateway", 4, 1],
+        ["anthropic", "org_key", 2, 1],
+        [null, null, 1.5, 2],
+      ],
+    );
+    const csv = await (await get(s.base, `${query}&format=csv`)).text();
+    assert.match(csv, /^provider,billing,live_usd,.*\r\nanthropic,model_gateway,4,.*\r\nanthropic,org_key,2,/);
+    assert.match(csv, /\r\nUnknown,Unknown,1\.5,/);
   } finally {
     await s.close();
   }

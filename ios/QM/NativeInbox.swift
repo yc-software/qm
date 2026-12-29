@@ -478,11 +478,10 @@ final class InboxDetailModel {
   var draft: NativeInboxDraft {
     .init(text: text, to: to, cc: cc, subject: subject, proposalAt: proposalAt)
   }
-  private var savedText = ""
-  private var savedTo = ""
-  private var savedCC = ""
-  private var savedSubject = ""
-  var dirty: Bool { text != savedText || to != savedTo || cc != savedCC || subject != savedSubject }
+  private var saved = NativeInboxDraft(text: "", to: "", cc: "", subject: "", proposalAt: nil)
+  var dirty: Bool {
+    text != saved.text || to != saved.to || cc != saved.cc || subject != saved.subject
+  }
   var path: String { "api/loops/\(item.loopId.apiComponent)/items/\(item.id.apiComponent)" }
   var canPrioritize: Bool {
     !item.handled && (inbox?.prioritizes(item) ?? (item.triage?.priority != nil))
@@ -508,10 +507,7 @@ final class InboxDetailModel {
       self.error = error.localizedDescription
       return
     }
-    text = savedText
-    to = savedTo
-    cc = savedCC
-    subject = savedSubject
+    restore(saved)
     await load()
   }
   func load(refreshSource: Bool = false) async {
@@ -526,13 +522,7 @@ final class InboxDetailModel {
       if !restored {
         let record = drafts.read()
         followup = record.text
-        if let saved = record.inbox {
-          text = saved.text
-          to = saved.to
-          cc = saved.cc
-          subject = saved.subject
-          proposalAt = saved.proposalAt
-        }
+        if let stored = record.inbox { restore(stored) }
         restored = true
       }
       error = nil
@@ -549,11 +539,15 @@ final class InboxDetailModel {
     to = (item.proposal?.data.to ?? item.sourcePayload.gmail?.to ?? []).joined(separator: ", ")
     cc = (item.proposal?.data.cc ?? item.sourcePayload.gmail?.cc ?? []).joined(separator: ", ")
     subject = item.proposal?.data.subject ?? item.sourcePayload.gmail?.subject ?? ""
-    savedText = text
-    savedTo = to
-    savedCC = cc
-    savedSubject = subject
     proposalAt = item.proposal?.at
+    saved = draft
+  }
+  private func restore(_ value: NativeInboxDraft) {
+    text = value.text
+    to = value.to
+    cc = value.cc
+    subject = value.subject
+    proposalAt = value.proposalAt
   }
   func requestDraft() async -> Bool {
     await action(
@@ -579,12 +573,11 @@ final class InboxDetailModel {
       var body: [String: Any] = ["kind": kind]
       var args = args
       if kind == "send" || kind == "edit" {
+        let recipients = { (value: String) in
+          [value.trimmingCharacters(in: .whitespacesAndNewlines)].filter { !$0.isEmpty }
+        }
         args["proposal"] = [
-          "body": text,
-          "to": to.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? [] : [to.trimmingCharacters(in: .whitespacesAndNewlines)],
-          "cc": cc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? [] : [cc.trimmingCharacters(in: .whitespacesAndNewlines)], "subject": subject,
+          "body": text, "to": recipients(to), "cc": recipients(cc), "subject": subject,
         ]
         if let proposalAt { args["expectedProposalAt"] = proposalAt }
       }
