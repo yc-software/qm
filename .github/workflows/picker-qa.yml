@@ -1,0 +1,51 @@
+name: Live picker simulator QA
+on:
+  push:
+    branches: [scratch/ios-picker-live-5694]
+permissions:
+  contents: read
+jobs:
+  picker:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+          fetch-depth: 10
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version-file: .node-version
+      - name: Verify tested code and start isolated Postgres
+        run: |
+          set -euo pipefail
+          git diff --exit-code 5b40c989d7cb0042b7d83216f0616e58784c1cfd HEAD -- ios src plugins db
+          brew install postgresql@16 xcodegen
+          export PATH="$(brew --prefix postgresql@16)/bin:$PATH"
+          initdb -D "$RUNNER_TEMP/pgpicker" -U postgres --no-locale --encoding=UTF8
+          pg_ctl -D "$RUNNER_TEMP/pgpicker" -o "-k /tmp -h 127.0.0.1 -p 55439" -l "$RUNNER_TEMP/pg.log" start
+          createdb -h 127.0.0.1 -p 55439 -U postgres picker_qa
+          npm ci --no-audit --no-fund
+      - name: Host the PR sheet and ChatModel in a simulator-only app
+        run: |
+          set -euo pipefail
+          cd ios
+          mkdir PickerUITests
+          cp ../.github/picker-qa/PickerUITests.swift PickerUITests/
+          cp ../.github/picker-qa/PickerHost.swift QM/
+          sed -i '' '/^@main$/d' QM/QMApp.swift
+          ruby -ryaml -e '
+            spec = YAML.load_file("project.yml")
+            spec["targets"]["PickerUITests"] = {"type"=>"bundle.ui-testing", "platform"=>"iOS", "sources"=>["PickerUITests"], "dependencies"=>[{"target"=>"QM"}], "settings"=>{"base"=>{"TEST_TARGET_NAME"=>"QM", "PRODUCT_BUNDLE_IDENTIFIER"=>"org.qm.PickerUITests"}}}
+            spec["schemes"]["QM"]["test"]["targets"] << "PickerUITests"
+            File.write("project.yml", YAML.dump(spec))'
+          xcodegen generate
+      - name: Verify repeated opens and selection across delayed and failed live reads
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl bootstatus "$device" -b
+          node .github/picker-qa/core.mjs "$device" 2>&1 | awk '
+            /PICKER_FIXTURE|portal_session/ {next}
+            /CORE |QA: |iOS request [0-9]|Delivering|Saved expanded|Holding unmodified|Simulating a network|Verified four|Test Case|TEST (SUCCEEDED|FAILED)/ {print "::notice::" $0; next}
+            /error:|failed|Error:|Assertion|XCTAssert/ {print "::warning::" substr($0,1,600)}'
