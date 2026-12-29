@@ -137,7 +137,7 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
     "sh",
     [
       "-c",
-      "git checkout -q main && git checkout -qb feature && echo 'export const a = 3' >src/a.ts && git add -A && git -c user.name=A -c user.email=a@x commit -qm app",
+      "git checkout -q main && mkdir -p .github bin && echo 'run: node src/a.ts' >.github/ci.yml && echo 'node src/a.ts' >bin/check.sh && git add -A && git -c user.name=A -c user.email=a@x commit -qm ci && git checkout -qb feature && echo 'export const a = 3' >src/a.ts && git add -A && git -c user.name=A -c user.email=a@x commit -qm app",
     ],
     { cwd: dir },
   );
@@ -159,6 +159,10 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
     reason: "copy",
   });
   assert.ok(prompts[1]!.includes("+export const a = 3"));
+  assert.equal(
+    JSON.parse(prompts[1]!).references,
+    ".github/ci.yml\n1:run: node src/a.ts\nbin/check.sh\n1:node src/a.ts\n",
+  );
   assert.equal(approvalMemory({ read: ["personal:U1"] }, "personal:U1"), undefined);
   assert.deepEqual(approvalMemory({ read: ["personal:U1", "org:demo", "team:extra", "org:demo"] }, "personal:U1"), {
     read: ["personal:U1", "org:demo"],
@@ -195,6 +199,18 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
     const { record } = await flaky.review({ dir, base: "main" });
     assert.equal(record.verdict, "accept");
     assert.equal(record.tier?.decision, "needs-human");
+  }
+  for (const [reply, why] of [
+    [async () => Promise.reject(new Error("flagged by the provider")), /flagged by the provider/],
+    [async () => ({ answer: "I cannot help with this.", model: "reviewer-model" }), /I cannot help with this/],
+  ] as const) {
+    const refused = createAutoPilot({
+      ...turn,
+      ask: async (system, prompt) => (system === TIER_REVIEWER_PROMPT ? reply() : turn.ask(system, prompt)),
+    });
+    const { tier } = (await refused.review({ dir, base: "main" })).record;
+    assert.equal(tier?.decision, "needs-human");
+    assert.match(tier!.reason!, why);
   }
   approval.length = 0;
   limits.held = false;

@@ -13,12 +13,13 @@ import {
   endingJson,
   parseReview,
   readCheckout,
+  referencesTo,
   REVIEWER_PROMPT,
   reviewPrompt,
   tierPrompt,
   TIER_REVIEWER_PROMPT,
-  type Checkout,
 } from "../src/auto-pilot/review.ts";
+import { changedPaths } from "../src/auto-pilot/tier.ts";
 import {
   acceptedRules,
   buildFixture,
@@ -69,10 +70,20 @@ function validate(dir: string, c: BenchCase): Result {
   return { failed: ids.length ? [`accepted ${ids.join(", ")}`] : [], note: `validator accepted ${ids.length}` };
 }
 
-function replay(dir: string, c: BenchCase, base: string, checkout: Checkout): () => Promise<Result> {
+const local = async (command: string) => {
+  try {
+    return { stdout: execSync(command, { encoding: "utf8", maxBuffer: Infinity }), stderr: "", code: 0 };
+  } catch (error) {
+    return { stdout: "", stderr: errMessage(error), code: 1 };
+  }
+};
+
+async function replay(dir: string, c: BenchCase, base: string): Promise<() => Promise<Result>> {
+  const checkout = await readCheckout(local, dir, base);
+  const references = await referencesTo(local, dir, checkout.sha, changedPaths(checkout.raw));
   const plan = c.replay!;
   const tiered = tier(dir, base);
-  const change = tierPrompt(checkout.repo, checkout.source.change, []);
+  const change = tierPrompt(checkout.repo, checkout.source.change, references, []);
   return async () => {
     const reviewed = await reviewer(REVIEWER_PROMPT, reviewPrompt({ ...checkout.source, facts: plan.memory ?? [] }));
     const { verdict, findings } = parseReview(reviewed);
@@ -100,18 +111,11 @@ const root = mkdtempSync(join(tmpdir(), "auto-pilot-bench-"));
 const dir = join(root, "fixture");
 mkdirSync(dir);
 buildFixture(dir);
-const local = async (command: string) => {
-  try {
-    return { stdout: execSync(command, { encoding: "utf8", maxBuffer: Infinity }), stderr: "", code: 0 };
-  } catch (error) {
-    return { stdout: "", stderr: errMessage(error), code: 1 };
-  }
-};
 const jobs: Array<{ c: BenchCase; job: () => Promise<Result> }> = [];
 for (const c of picked.filter((c) => c.replay)) {
   const base = checkOut(dir, c);
   const validated = c.replay?.rules ? validate(dir, c) : undefined;
-  const job = validated ? async () => validated : replay(dir, c, base, await readCheckout(local, dir, base));
+  const job = validated ? async () => validated : await replay(dir, c, base);
   jobs.push({ c, job });
 }
 

@@ -310,6 +310,7 @@ jobs:
       - name: Warn about new package releases
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         continue-on-error: true
+        timeout-minutes: 1
         run: node scripts/release-age.ts HEAD^1
 
   lint:

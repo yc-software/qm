@@ -3,18 +3,20 @@ import type { DeployFile } from "../deploy/deploy-service.ts";
 import { errMessage, swallow } from "../util/errors.ts";
 import { countTokensUntilOverBudget } from "../util/tokens.ts";
 import { HOLD_REVIEW, type ApprovalPolicy } from "./approval-policy.ts";
-import { tierOf, protectedPaths, type Tier } from "./tier.ts";
+import { changedPaths, tierOf, protectedPaths, type Tier } from "./tier.ts";
 import {
   cleared,
   endingJson,
   findingText,
   parseReview,
   readCheckout,
+  referencesTo,
   repoFacts,
   REVIEWER_PROMPT,
   reviewPrompt,
   tierPrompt,
   TIER_REVIEWER_PROMPT,
+  type Checkout,
   type ReviewRecord,
   type ReviewSource,
   type ReviewStore,
@@ -79,15 +81,31 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
     return asked;
   }
 
-  async function decide(tier: Tier, change: ReviewSource["change"], rules: ApprovalRules): Promise<Tier> {
+  async function decide(
+    tier: Tier,
+    change: ReviewSource["change"],
+    references: () => Promise<string>,
+    rules: ApprovalRules,
+  ): Promise<Tier> {
     if (tier.label !== "review") return tier;
     if ("problem" in rules)
       return {
         label: "needs-human",
         reasons: [`QM could not read this repo's auto-approval policy: ${rules.problem}`],
       };
-    const prompt = tierPrompt(rules.repo, change, rules.policy);
-    const { label, reason } = endingJson((await ask(TIER_REVIEWER_PROMPT, prompt)).answer, "label");
+    let answer = "";
+    let verdict: Record<string, unknown>;
+    try {
+      const prompt = tierPrompt(rules.repo, change, await references(), rules.policy);
+      ({ answer } = await ask(TIER_REVIEWER_PROMPT, prompt));
+      verdict = endingJson(answer, "label");
+    } catch (error) {
+      if (turn.signal?.aborted) throw error;
+      swallow("auto-pilot tier review", error);
+      const problem = [errMessage(error), answer].filter(Boolean).join(": ");
+      return { ...tier, decision: "needs-human", reason: `The tier review did not finish: ${problem}` };
+    }
+    const { label, reason } = verdict;
     if (label === "low-risk" && (rules.guidance || rules.holds.length)) {
       const limits = {
         repo: rules.repo,
@@ -121,14 +139,15 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
     id: string,
     subject: ReviewRecord["subject"],
     source: ReviewSource,
-    raw?: string,
+    checkout?: Checkout,
     approval?: ApprovalRules,
+    references: () => Promise<string> = async () => "",
   ) {
     const asked = await ask(REVIEWER_PROMPT, reviewPrompt(source));
     const review = parseReview(asked.answer);
     const tier =
-      raw !== undefined && approval && review.verdict === "accept"
-        ? await decide(tierOf(raw), source.change, approval)
+      checkout && approval && review.verdict === "accept"
+        ? await decide(tierOf(checkout.raw), source.change, references, approval)
         : undefined;
     const record: ReviewRecord = {
       id,
@@ -185,7 +204,8 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
         const files = await turn.collect(request.publishDir, request.sandboxId);
         return { record: await reviewContent(files, request.publishDir) };
       }
-      const checkout = await readCheckout(await turn.run(request.sandboxId), request.dir, request.base);
+      const run = await turn.run(request.sandboxId);
+      const checkout = await readCheckout(run, request.dir, request.base);
       const [memory, approval] = await Promise.all([
         guardrailFacts(checkout.repo).then(
           (facts) => ({ facts }),
@@ -197,8 +217,9 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
         checkout.sha,
         { kind: "commit", repo: checkout.repo, base: checkout.base, from: checkout.from },
         { ...checkout.source, facts: memory.facts },
-        checkout.raw,
+        checkout,
         approval,
+        () => referencesTo(run, request.dir, checkout.sha, changedPaths(checkout.raw)),
       );
       const count = memory.facts.length + checkout.source.carried.length;
       return { record, repoGuardrails: { count, ...("problem" in memory ? { memoryProblem: memory.problem } : {}) } };

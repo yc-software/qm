@@ -1,44 +1,57 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { parseEnv } from "node:util";
+import { forEachConcurrent } from "../src/util/async.ts";
 import { errMessage } from "../src/util/errors.ts";
 
 type Locked = { name?: string; version?: string; resolved?: string };
-type Release = { name: string; version: string };
 
 const REGISTRY = "https://registry.npmjs.org/";
+const NPM_DEFAULT_SOCKETS = 15;
 const DAY_MS = 86_400_000;
-const LOOKUPS_AT_ONCE = 8;
 
-export function newReleases(before: string | undefined, after: string): Release[] {
-  const releases = (lock: string | undefined) => {
-    const { packages = {} } = JSON.parse(lock ?? "{}") as { packages?: Record<string, Locked> };
-    return new Map(
-      Object.entries(packages).flatMap(([path, { name = path.split("node_modules/").at(-1)!, version, resolved }]) =>
-        version && resolved?.startsWith(REGISTRY) ? [[`${name}@${version}`, { name, version }] as const] : [],
-      ),
-    );
-  };
-  const known = releases(before);
-  return [...releases(after)].flatMap(([id, release]) => (known.has(id) ? [] : [release]));
+function releases(lock: string | undefined): Map<string, Set<string>> {
+  const { packages = {} } = JSON.parse(lock ?? "{}") as { packages?: Record<string, Locked> };
+  const versions = new Map<string, Set<string>>();
+  for (const [path, { name = path.split("node_modules/").at(-1)!, version, resolved }] of Object.entries(packages))
+    if (version && resolved?.startsWith(REGISTRY)) versions.set(name, (versions.get(name) ?? new Set()).add(version));
+  return versions;
 }
 
-export async function ageWarning(
-  { name, version }: Release,
+export function newReleases(changes: Array<{ before?: string; after: string }>): Map<string, Set<string>> {
+  const added = new Map<string, Set<string>>();
+  for (const { before, after } of changes) {
+    const known = releases(before);
+    for (const [name, versions] of releases(after)) {
+      const fresh = [...versions].filter((version) => !known.get(name)?.has(version));
+      if (fresh.length) added.set(name, new Set([...(added.get(name) ?? []), ...fresh]));
+    }
+  }
+  return added;
+}
+
+export async function ageWarnings(
+  name: string,
+  versions: Iterable<string>,
   minimumDays: number,
   now: number,
   lookUp: typeof fetch = fetch,
-): Promise<string | undefined> {
-  const id = `${name}@${version}`;
+): Promise<string[]> {
+  const undated = (version: string, why: string) => `Could not check when ${name}@${version} was released: ${why}`;
   try {
-    const response = await lookUp(REGISTRY + encodeURIComponent(name), { signal: AbortSignal.timeout(15_000) });
+    const response = await lookUp(REGISTRY + encodeURIComponent(name));
     if (!response.ok) throw new Error(`the registry answered HTTP ${response.status}`);
-    const { time } = (await response.json()) as { time?: Record<string, string> };
-    const days = (now - Date.parse(time?.[version] ?? "")) / DAY_MS;
-    if (Number.isNaN(days)) throw new Error("the registry gave no release date");
-    if (days >= minimumDays) return undefined;
-    return `${id} was released ${days.toFixed(1)} days ago. This repository waits ${minimumDays} days before using a new release.`;
+    const { time = {} } = (await response.json()) as { time?: Record<string, string> };
+    return [...versions].flatMap((version) => {
+      const days = (now - Date.parse(time[version] ?? "")) / DAY_MS;
+      if (Number.isNaN(days)) return [undated(version, "the registry gave no release date")];
+      if (days >= minimumDays) return [];
+      return [
+        `${name}@${version} was released ${days.toFixed(1)} days ago. This repository waits ${minimumDays} days before using a new release.`,
+      ];
+    });
   } catch (error) {
-    return `Could not check when ${id} was released: ${errMessage(error)}`;
+    return [...versions].map((version) => undated(version, errMessage(error)));
   }
 }
 
@@ -47,29 +60,34 @@ export const annotation = (text: string) =>
 
 if (import.meta.main) {
   const base = process.argv[2] ?? "HEAD^1";
-  const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 1 << 28 });
-  const minimumDays = Number(/^min-release-age=(\d+)$/m.exec(readFileSync(".npmrc", "utf8"))?.[1]);
+  const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", maxBuffer: Infinity });
+  const minimumDays = Number(parseEnv(readFileSync(".npmrc", "utf8"))["min-release-age"]);
   if (!minimumDays) throw new Error(".npmrc sets no min-release-age");
-  const lockfiles = (ref: string) =>
-    git("ls-tree", "-r", "-z", "--name-only", ref)
+  const changed = (filter: string) =>
+    git(
+      "diff",
+      "--name-only",
+      "-z",
+      "--no-renames",
+      `--diff-filter=${filter}`,
+      base,
+      "HEAD",
+      "--",
+      ":(glob)**/package-lock.json",
+    )
       .split("\0")
-      .filter((path) => path.split("/").at(-1) === "package-lock.json");
-  const old = new Set(lockfiles(base));
-  const found = new Map<string, Release>();
-  for (const path of lockfiles("HEAD")) {
-    const before = old.has(path) ? git("show", `${base}:${path}`) : undefined;
-    for (const release of newReleases(before, git("show", `HEAD:${path}`)))
-      found.set(`${release.name}@${release.version}`, release);
-  }
-  const releases = [...found.values()];
-  let warnings = 0;
-  for (let at = 0; at < releases.length; at += LOOKUPS_AT_ONCE) {
-    const batch = releases.slice(at, at + LOOKUPS_AT_ONCE);
-    for (const warning of await Promise.all(batch.map((release) => ageWarning(release, minimumDays, Date.now())))) {
-      if (!warning) continue;
-      warnings++;
+      .filter(Boolean);
+  const after = (path: string) => git("show", `HEAD:${path}`);
+  const added = newReleases([
+    ...changed("A").map((path) => ({ after: after(path) })),
+    ...changed("M").map((path) => ({ before: git("show", `${base}:${path}`), after: after(path) })),
+  ]);
+  let count = 0;
+  await forEachConcurrent([...added], NPM_DEFAULT_SOCKETS, async ([name, versions]) => {
+    for (const warning of await ageWarnings(name, versions, minimumDays, Date.now())) {
+      count++;
       console.log(annotation(warning));
     }
-  }
-  console.log(`Checked the release date of ${releases.length} new package versions: ${warnings} warnings.`);
+  });
+  console.log(`Checked the release dates of ${added.size} packages with new versions: ${count} warnings.`);
 }

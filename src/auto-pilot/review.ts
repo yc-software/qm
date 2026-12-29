@@ -58,8 +58,8 @@ export interface ReviewSource {
 
 const document = ({ name, body }: Document) => `<document name="${name}">\n${body.trimEnd()}\n</document>`;
 
-export function tierPrompt(repo: string, change: Document, organizationOverrides: string[]) {
-  return JSON.stringify({ repo: repo.toLowerCase(), organizationOverrides, change });
+export function tierPrompt(repo: string, change: Document, references: string, organizationOverrides: string[]) {
+  return JSON.stringify({ repo: repo.toLowerCase(), organizationOverrides, change, references });
 }
 
 export function reviewPrompt(source: ReviewSource): string {
@@ -170,6 +170,34 @@ const ascii = (text: string) => {
   return n;
 };
 
+async function readWhole(run: Run, commands: string[]): Promise<string> {
+  const marker = `--qm-whole-${randomBytes(8).toString("hex")}--`;
+  const output = await ok(
+    run,
+    [
+      `f=$(mktemp) || exit`,
+      `trap 'rm -f "$f"' EXIT`,
+      `{`,
+      ...commands,
+      `} >"$f" || exit`,
+      `cat "$f" && printf '\\n%s end %s\\n' ${shq(marker)} "$(LC_ALL=C tr -cd '\\000-\\177' <"$f" | wc -c)"`,
+    ].join("\n"),
+  );
+  const end = output.lastIndexOf(`\n${marker} end `);
+  const read = output.slice(0, Math.max(end, 0));
+  if (end < 0 || Number(output.slice(end + marker.length + 6).trim()) !== ascii(read))
+    throw new Error("the computer cut the checkout's output short, so it was not reviewed");
+  return read;
+}
+
+export async function referencesTo(run: Run, dir: string, sha: string, changed: string[]): Promise<string> {
+  const git = `git -C ${shq(dir)} -c core.quotePath=false`;
+  const lines = await readWhole(run, [
+    `printf '%s\\n' ${changed.map(shq).join(" ")} | ${git} grep -n --heading -I -F -f - ${sha} -- ':(top,exclude,glob)**/INDEX.md' ':(top,exclude,glob)**/*-lock.json' || [ $? -eq 1 ] || exit`,
+  ]);
+  return lines.replaceAll(`${sha}:`, "");
+}
+
 export async function readCheckout(run: Run, dir: string, base?: string): Promise<Checkout> {
   const git = `git -C ${shq(dir)} -c core.quotePath=false`;
   const [sha = "", top = "", baseSha = ""] = (
@@ -199,21 +227,7 @@ export async function readCheckout(run: Run, dir: string, base?: string): Promis
     ),
     ...(baseSha ? [each(`${git} ls-tree -r --name-only ${baseSha} -- .auto-pilot`, baseSha, "repo guardrails: ")] : []),
   ];
-  const output = await ok(
-    run,
-    [
-      `f=$(mktemp) || exit`,
-      `trap 'rm -f "$f"' EXIT`,
-      `{`,
-      ...sections,
-      `} >"$f" || exit`,
-      `cat "$f" && printf '\\n%s end %s\\n' ${shq(marker)} "$(LC_ALL=C tr -cd '\\000-\\177' <"$f" | wc -c)"`,
-    ].join("\n"),
-  );
-  const end = output.lastIndexOf(`\n${marker} end `);
-  const read = output.slice(0, Math.max(end, 0));
-  if (end < 0 || Number(output.slice(end + marker.length + 6).trim()) !== ascii(read))
-    throw new Error("the computer cut the checkout's output short, so it was not reviewed");
+  const read = await readWhole(run, sections);
   const [raw, change, ...rest] = read
     .split(`\n${marker} `)
     .slice(1)

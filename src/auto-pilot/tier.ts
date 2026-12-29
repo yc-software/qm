@@ -1,5 +1,5 @@
 const protectedDirectories = new Set(
-  ".auto-pilot auto-pilot .github .gitlab workflows auth authentication authorization security secrets credentials crypto infra infrastructure deploy deployment migrations terraform helm k8s kubernetes".split(
+  ".github .gitlab .auto-pilot auto-pilot workflows infra infrastructure deploy deployment terraform helm k8s kubernetes auth authentication authorization security secrets credentials crypto migrations".split(
     " ",
   ),
 );
@@ -9,7 +9,7 @@ const LINK_MODES = ["120000", "160000"];
 export const protectedPaths = {
   directories: [...protectedDirectories],
   names: [...protectedNames],
-  prefixes: ["dockerfile", "compose.", ".env"],
+  prefixes: ["dockerfile", "compose.", ".gitlab-ci", ".env"],
   suffixes: [".tf", ".tfvars"],
   modes: LINK_MODES,
 };
@@ -21,26 +21,37 @@ export interface Tier {
   reason?: string;
 }
 
-function protectedPath(path: string): boolean {
-  const segments = path.split("/");
-  const name = segments.at(-1)!.toLowerCase();
+function protectedPath(path: string) {
+  const parts = path.toLowerCase().split("/");
+  const name = parts.pop()!;
   return (
     protectedNames.has(name) ||
     protectedPaths.prefixes.some((prefix) => name.startsWith(prefix)) ||
     protectedPaths.suffixes.some((suffix) => name.endsWith(suffix)) ||
-    segments.slice(0, -1).some((part) => protectedDirectories.has(part.toLowerCase()))
+    parts.some((part) => protectedDirectories.has(part))
   );
 }
 
-export function tierOf(rawDiff: string): Tier {
+function changes(rawDiff: string) {
   const fields = rawDiff.split("\0");
-  const held: string[] = [];
-  const allowed: string[] = [];
+  const found: Array<{ paths: string[]; link: boolean }> = [];
   for (let at = 0; at < fields.length; at++) {
     if (!fields[at]!.startsWith(":")) continue;
     const [oldMode, newMode, , , status = ""] = fields[at]!.slice(1).split(" ");
-    const paths = "RC".includes(status[0] ?? "") ? [fields[++at]!, fields[++at]!] : [fields[++at]!];
-    const link = [oldMode, newMode].some((mode) => LINK_MODES.includes(mode ?? ""));
+    found.push({
+      paths: "RC".includes(status[0] ?? "") ? [fields[++at]!, fields[++at]!] : [fields[++at]!],
+      link: [oldMode, newMode].some((mode) => LINK_MODES.includes(mode ?? "")),
+    });
+  }
+  return found;
+}
+
+export const changedPaths = (rawDiff: string) => [...new Set(changes(rawDiff).flatMap(({ paths }) => paths))];
+
+export function tierOf(rawDiff: string): Tier {
+  const held: string[] = [];
+  const allowed: string[] = [];
+  for (const { paths, link } of changes(rawDiff)) {
     for (const path of paths) {
       const shown = paths.length > 1 && path === paths[0] ? `${path} (renamed to ${paths[1]})` : path;
       if (link) held.push(`${shown}: symbolic link or submodule`);
