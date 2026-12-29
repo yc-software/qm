@@ -78,7 +78,7 @@ Open the pull request (`POST .../pulls`) and read its state (`GET .../pulls/<num
 
 ## 3. Ask the person, or leave it for a maintainer
 
-An up-front instruction such as “build this and merge it when green” already covers the PRs opened to do that work, from this turn, a turn woken by your subagent, or the PR's watch. The broker links each PR to that request when it is opened, then checks the person's later messages and the finished change. Submit without asking again. Only ask if the broker returns `merge_consent_required`, which it does when the person asked only for a change, a PR or a draft, or when the change goes beyond what they asked for.
+An up-front instruction such as “build this and merge it when green” already covers the PRs opened to do that work, from this turn, a turn woken by your subagent, or the PR's watch. The broker links each PR to that request when it is opened, then checks the person's later messages, any Stop and the finished change, for a low-risk change too. Submit without asking again. Only ask if the broker returns `merge_consent_required`, which it does when the person asked only for a change, a PR or a draft, or when the change goes beyond what they asked for.
 
 Otherwise, a short answer requires a registered merge question. A direct instruction like “merge these” requires the same prior binding to the person, conversation, reviewed head and base, from a broker-verified status list instead of a question. The broker checks the visible references against that registration and the PRs independently identified from the person's instruction. Neither the list nor a bare “yes” grants permission. Without prior evidence or an up-front instruction for a PR opened here, ask even if the person supplied a URL.
 

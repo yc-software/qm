@@ -4,19 +4,26 @@ import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import { subscribePostgresChannel } from "../persistence/postgres-listener.ts";
 import type { ChatInput, RunSignal, RunSignalStore, SignalOutcome, SignalReplayOutcome } from "./run-signal-store.ts";
 import { spokenByPerson } from "../core/turn-origin.ts";
-import { PERSON_STOPS } from "../sessions/session-syscalls.ts";
+import { ANCESTOR_STOP, PERSON_STOPS } from "../sessions/session-syscalls.ts";
 import { claimRows } from "../tenants/claim.ts";
 
 const CHANNEL = "run_signals";
 
-export const CHAT_INPUTS = `WITH RECURSIVE tree AS (
-           SELECT id, thread_ref FROM sessions WHERE tenant_id=$1 AND thread_ref=($3::text[])[1]
+const STOP_REASONS = PERSON_STOPS.map((reason) => `'${reason}'`).join(", ");
+
+export const CHAT_INPUTS = `WITH RECURSIVE stopped AS (
+           SELECT s.id AS stop, w.id, w.request::jsonb->>'delegatingRunId' AS source
+           FROM runs asked
+           JOIN run_signals s ON s.tenant_id=$1 AND s.kind='abort' AND s.created_at >= asked.created_at
+             AND s.payload->>'reason' IN (${STOP_REASONS}) AND s.payload->'botRunsOnly' IS DISTINCT FROM 'true'
+           JOIN runs r ON r.tenant_id=$1 AND r.id=s.run_id
+           LEFT JOIN sessions child ON child.tenant_id=$1 AND child.thread_ref=r.session_id AND s.payload->>'reason'='${ANCESTOR_STOP}'
+           LEFT JOIN sessions stopped_parent ON stopped_parent.tenant_id=$1 AND stopped_parent.id=child.parent_session_id
+           JOIN runs w ON w.tenant_id=$1 AND w.session_id IN (r.session_id, stopped_parent.thread_ref) AND w.created_at >= asked.created_at
+           WHERE asked.tenant_id=$1 AND asked.id=($2::text[])[1]
            UNION
-           SELECT c.id, c.thread_ref FROM tree t JOIN sessions c ON c.tenant_id=$1 AND c.parent_session_id=t.id
-         ), later AS (
-           SELECT r.id FROM tree t JOIN runs r ON r.tenant_id=$1 AND r.session_id=t.thread_ref
-           WHERE r.finished_at IS NULL
-              OR r.finished_at >= (SELECT created_at FROM runs WHERE tenant_id=$1 AND id=($2::text[])[1])
+           SELECT t.stop, r.id, r.request::jsonb->>'delegatingRunId'
+           FROM stopped t JOIN runs r ON r.tenant_id=$1 AND r.id=t.source
          ), active AS (
            SELECT id, seq, status, request::jsonb AS req, created_at
            FROM runs WHERE tenant_id=$1 AND session_id=ANY($3::text[]) AND status IN ('pending','running')
@@ -25,7 +32,7 @@ export const CHAT_INPUTS = `WITH RECURSIVE tree AS (
            SELECT id, seq, status, request::jsonb, created_at FROM runs
            JOIN jsonb_each_text($4::jsonb) t ON id=t.key AND turn_user_seq=t.value::bigint
            WHERE tenant_id=$1 AND session_id=($3::text[])[1]
-             AND ((status='done' AND NOT (id=ANY($2::text[]))) OR (status='running' AND id=($2::text[])[2]))
+             AND id IS DISTINCT FROM ($2::text[])[1] AND (status='done' OR (status='running' AND id=($2::text[])[2]))
          ), inputs AS (
            SELECT id, run_id, CASE WHEN kind IN ('steer','abort') THEN kind ELSE 'unknown' END AS kind,
                   text, payload->>'ts' AS ts, consumed_at IS NULL AS pending,
@@ -35,8 +42,7 @@ export const CHAT_INPUTS = `WITH RECURSIVE tree AS (
                   CASE WHEN consumed_at IS NOT NULL AND replay_outcome->>'kind'='replayed' THEN replay_outcome->>'runId' END AS "replayedTo"
            FROM run_signals WHERE tenant_id=$1 AND kind <> 'client_result'
              AND (run_id=ANY($2::text[] || ARRAY(SELECT id FROM active))
-               OR (kind='abort' AND payload->>'reason' IN (${PERSON_STOPS.map((reason) => `'${reason}'`).join(", ")}) AND payload->'botRunsOnly' IS DISTINCT FROM 'true' AND run_id IN (SELECT id FROM later)
-                 AND created_at >= (SELECT created_at FROM runs WHERE tenant_id=$1 AND id=($2::text[])[1])))
+               OR id IN (SELECT stop FROM stopped WHERE stopped.id=($2::text[])[1]))
            UNION ALL
            SELECT seq, id, status, CASE WHEN status='done' OR id=ANY($2::text[]) THEN req->>'text' ELSE COALESCE(req->>'displayText',req->>'text') END, NULL, status<>'done', req, req->'origin', true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL FROM active
          )

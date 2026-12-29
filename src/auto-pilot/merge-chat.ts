@@ -29,13 +29,23 @@ type Asked = { actor: { id: string }; threadRef: string };
 export const hasFiles = ({ body: { attachments } }: Item) =>
   attachments != null && (!Array.isArray(attachments) || attachments.length > 0);
 
-export async function ownWordsBefore(tenant: Tenant, signals: ChatSignals, items: Item[], { actor, threadRef }: Asked) {
+export async function ownWordsBefore(
+  tenant: Tenant,
+  signals: ChatSignals,
+  items: Item[],
+  { actor, threadRef }: Asked,
+): Promise<{ text: string; dropped?: string }> {
   const said = items.filter(spoke);
-  const first = said[0]?.turnId;
-  if (!first || !said.every((item) => samePerson(typedBy(item), actor.id) && !hasFiles(item))) return "";
+  if (!said.length) return { text: "" };
+  const drop = (dropped: string) => ({ text: "", dropped });
+  const first = said[0]!.turnId;
+  if (!first) return drop("the first has no recorded turn");
+  if (!said.every((item) => samePerson(typedBy(item), actor.id))) return drop("someone else also spoke");
+  if (said.some(hasFiles)) return drop("one has attachments");
   const since = await signals.chatSignals(tenant, [first, first], [threadRef, threadRef]);
-  if (since.some(({ kind }) => kind === "abort")) return "";
-  return JSON.stringify(visibleMessages(items).map(({ role, text }) => [role === "assistant" ? "QM" : "person", text]));
+  if (since.some(({ kind }) => kind === "abort")) return drop("work was stopped after them");
+  const lines = visibleMessages(items).map(({ role, text }) => [role === "assistant" ? "QM" : "person", text]);
+  return { text: JSON.stringify(lines) };
 }
 
 export async function chatBefore(

@@ -26,7 +26,7 @@ export function createMergeQuestionStore(pg: PgPool) {
   const resolving = new Map<string, Promise<Record<string, unknown>>>();
   async function matches(
     tenant: Tenant,
-    question: MergeQuestion | Pick<MergeQuestion, "key" | "threadRef" | "actorId">,
+    question: MergeQuestion | Pick<MergeQuestion, "key" | "threadRef">,
     repliedAt: number,
   ) {
     const [row] = await pg.forTenant(tenant).q(

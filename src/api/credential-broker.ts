@@ -384,6 +384,7 @@ export async function brokerCredentialCall(opts: {
   recordPullRead?: (verify: () => Promise<ReviewedTarget | undefined>) => Promise<void>;
   approvalRevision?: (repo: string) => Promise<string>;
   approvedMerge?: ConsentCheck;
+  upFrontApproval?: ConsentCheck;
 }): Promise<BrokerResult> {
   const { tenant, claims, body, orgScopeId, reader, fetchImpl } = opts;
   const slug = typeof body.credential === "string" ? body.credential : "";
@@ -527,9 +528,10 @@ export async function brokerCredentialCall(opts: {
     };
   }
   const cronId = cronIdOf(claims.threadRef);
-  if (opts.approvedMerge && merge && !cronId) {
-    const current = await opts.approvedMerge(merge.target);
-    if (current !== true) {
+  const approval = opts.approvedMerge ?? opts.upFrontApproval;
+  if (approval && merge && !merge.readyPullId && !cronId) {
+    const current = await approval(merge.target, merge.changesAt);
+    if (current !== true && "refusal" in current) {
       const { error, message } = current.refusal;
       return { ...deny(refusalStatus(current), error, message, rec.host), json: current.refusal };
     }

@@ -63,12 +63,14 @@ export async function compareRevisions(
     `<work>\n${untrustedText(work)}\n</work>\n<revisions>\n${untrustedText(delta.join("\n"))}\n</revisions>`,
   );
   if (!scope) return { hold: "no model is available to compare revisions" };
+  const unreadable = `QM could not read the scope comparison from ${scope.model}: ${scope.answer}`;
   try {
     const { routine, reason } = endingJson(scope.answer, "routine");
     if (routine === true) return true;
+    if (routine !== false) return { hold: unreadable };
     const why = typeof reason === "string" && reason.trim() ? reason : "the revision may change scope";
-    return routine === false ? { why, model: scope.model } : { why };
+    return { why, model: scope.model };
   } catch {
-    return { hold: `QM could not read the scope comparison: ${scope.answer}` };
+    return { hold: unreadable };
   }
 }

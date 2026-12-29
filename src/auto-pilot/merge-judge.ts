@@ -3,6 +3,10 @@ import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
 import { pullIdentity, pullRef, requestedPulls, reassessAfterHours } from "./merge-context.ts";
 import { endingJson } from "./review.ts";
 import type { AskReviewer } from "./service.ts";
+import type { chatBefore } from "./merge-chat.ts";
+import type { MergeQuestionStore } from "./merge-questions.ts";
+import type { Run } from "../runs/run-store.ts";
+import type { Tenant } from "../tenants/context.ts";
 import { errorCategory } from "../util/errors.ts";
 import { untrustedText } from "../util/text.ts";
 
@@ -22,7 +26,34 @@ export function describeMerge(target: MergeTarget): string {
   return `${pullRef(target)} at ${target.sha}`;
 }
 
-export async function judgeMergeConsent(
+export type Chat = Exclude<Awaited<ReturnType<typeof chatBefore>>, { why: string }>;
+export type Recorded = Exclude<Awaited<ReturnType<MergeQuestionStore["matches"]>>, string | null>;
+
+export function chatJudge(
+  tenant: Tenant,
+  questions: MergeQuestionStore,
+  ask: AskReviewer,
+  target: ReviewedTarget,
+  chat: Chat,
+  replied: Run,
+  proposal: Recorded | null,
+  opened = false,
+) {
+  const started = Date.now();
+  const hours = (at: number) => Math.floor((started - at) / 3_600_000);
+  const prior = opened ? `opened:${pullIdentity(target)}` : (chat.questionRunId ?? "");
+  const context = {
+    scope: (resolve: () => Promise<Record<string, unknown>>, evidence: string, age: number) =>
+      questions.scope(tenant, replied, prior, proposal, chat.text, evidence, age, resolve),
+    age: hours(replied.createdAt),
+    question: proposal,
+    questionAge: hours(proposal?.at ?? replied.createdAt),
+    opened,
+  };
+  return (pending: string) => judgeMergeConsent(ask, target, chat.text, chat.reply.text ?? "", context, pending);
+}
+
+async function judgeMergeConsent(
   ask: AskReviewer,
   target: ReviewedTarget,
   chat: string,

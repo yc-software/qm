@@ -1,22 +1,26 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ChangesAt, ReviewedTarget } from "./merge-gate.ts";
-import { liveBrokerRun, brokerChatRun, originalChatReply, watchChatRun } from "./broker-chat-run.ts";
-import { openedRequest, requestEvidence, pullIdentity, pullRef } from "./merge-context.ts";
+import { brokerRun, liveBrokerRun, brokerChatRun, originalChatReply, openingChatRun } from "./broker-chat-run.ts";
+import { requestEvidence, pullIdentity, pullRef } from "./merge-context.ts";
+import { upFrontRequest, type NoUpFrontApproval } from "./merge-opened.ts";
 import { compareRevisions } from "./revision-evidence.ts";
-import { describeMerge, judgeMergeConsent } from "./merge-judge.ts";
+import { chatJudge, describeMerge, type Chat, type Recorded } from "./merge-judge.ts";
 import type { AskReviewer } from "./service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { chatBefore, followUps, followUpTimeline, type ChatSignals } from "./merge-chat.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
-import { delegatedAuthorization } from "../sessions/session-syscalls.ts";
+import { delegatedAuthorization, sessionTreeRoot } from "../sessions/session-syscalls.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 
 type Refusal = { refusal: { error: string; message: string; reason?: string } };
 export const refusalStatus = ({ refusal }: Refusal) => (refusal.error === "consent_used" ? 409 : 403);
-export const NO_UP_FRONT_REQUEST = "no_up_front_request";
-export type ConsentCheck = (current: ReviewedTarget) => Promise<true | Refusal>;
+export type ConsentCheck = (
+  current: ReviewedTarget,
+  changesAt?: ChangesAt,
+) => Promise<true | Refusal | { absent: string }>;
+type Consent = { consent: ConsentCheck } | Refusal;
 
 type ChatDeps = {
   questions: MergeQuestionStore;
@@ -26,43 +30,18 @@ type ChatDeps = {
   ask?: AskReviewer;
   questionOnly?: boolean;
   changesAt: ChangesAt | undefined;
-  watch?: { threadRef?: string | undefined; hold?: string; lowRisk?: true };
+  watch?: { threadRef?: string | undefined; hold?: string };
+  lowRisk?: true;
 };
 
-type Chat = Exclude<Awaited<ReturnType<typeof chatBefore>>, { why: string }>;
-type Recorded = Exclude<Awaited<ReturnType<MergeQuestionStore["matches"]>>, string | null>;
 type FollowUps = Exclude<Awaited<ReturnType<typeof followUps>>, { why: string }>;
-
-function chatJudge(
-  tenant: Tenant,
-  questions: MergeQuestionStore,
-  ask: AskReviewer,
-  target: ReviewedTarget,
-  chat: Chat,
-  replied: Run,
-  proposal: Recorded | null,
-  opened = false,
-) {
-  const started = Date.now();
-  const hours = (at: number) => Math.floor((started - at) / 3_600_000);
-  const prior = opened ? `opened:${pullIdentity(target)}` : (chat.questionRunId ?? "");
-  const context = {
-    scope: (resolve: () => Promise<Record<string, unknown>>, evidence: string, age: number) =>
-      questions.scope(tenant, replied, prior, proposal, chat.text, evidence, age, resolve),
-    age: hours(replied.createdAt),
-    question: proposal,
-    questionAge: hours(proposal?.at ?? replied.createdAt),
-    opened,
-  };
-  return (pending: string) => judgeMergeConsent(ask, target, chat.text, chat.reply.text ?? "", context, pending);
-}
 
 export async function chatMergeConsent(
   tenant: Tenant,
   deps: ChatDeps,
   claims: Pick<CapabilityClaims, "actorId" | "chatReplyRunId" | "runId" | "runLeaseToken" | "threadRef" | "exp">,
   target: ReviewedTarget,
-): Promise<{ consent: ConsentCheck } | Refusal> {
+): Promise<Consent> {
   const refuse = (reason: string, recorded = false) => ({
     refusal: {
       error: recorded ? "merge_consent_required" : "auto_pilot_merge_held",
@@ -73,7 +52,8 @@ export async function chatMergeConsent(
         : `Leave the PR open: ${reason}.`,
     },
   });
-  const liveRun = () => liveBrokerRun(deps.runs, claims);
+  const lenient = deps.lowRisk && !deps.watch;
+  const liveRun = () => (lenient ? brokerRun : liveBrokerRun)(deps.runs, claims);
   const run = await liveRun();
   if (!run) return refuse("this turn's run is no longer live");
   const question = (id: string, threadRef: string) => ({
@@ -110,7 +90,7 @@ export async function chatMergeConsent(
     direct?: { save: () => Promise<boolean> } | null;
     original: (live: Run) => Promise<Run | null | undefined>;
     opened?: true;
-  }): Promise<{ consent: ConsentCheck } | Refusal> => {
+  }): Promise<Consent> => {
     const { recorded, replied, chat, judge, initial, source, direct, original: originalOf, opened } = basis;
     const spent = async () => {
       const reason = await deps.questions.spent(tenant, replied.id, recorded);
@@ -188,7 +168,7 @@ export async function chatMergeConsent(
         }
         if (Date.now() >= deadline) break;
         if (latest.evidence.length === verified.length) {
-          if (deps.watch?.lowRisk) return true;
+          if (deps.lowRisk) return true;
           const claim = await deps.questions.claim(
             tenant,
             recorded,
@@ -217,28 +197,19 @@ export async function chatMergeConsent(
   };
   const conversation = async (live: Run) => {
     if (deps.watch) return deps.watch.threadRef;
-    if (!claims.chatReplyRunId) return;
-    if (!live.request.approval) return (await watchChatRun(deps, live, claims.chatReplyRunId))?.sessionId;
-    const answered = await originalChatReply(deps.runs, live, claims.chatReplyRunId);
-    return answered && validContinuation(live, answered) ? answered.sessionId : undefined;
+    if (deps.lowRisk) {
+      const session = await deps.sessions.getByThread(live.sessionId);
+      return session && (await sessionTreeRoot(deps.sessions, session)).threadRef;
+    }
+    return claims.chatReplyRunId && (await openingChatRun(deps, live, claims.chatReplyRunId))?.sessionId;
   };
-  const fromOpened = async (): Promise<
-    { consent: ConsentCheck } | Refusal | { why: string; absent?: true; disclosure?: string | undefined }
-  > => {
+  const fromOpened = async (): Promise<Consent | NoUpFrontApproval> => {
     const threadRef = await conversation(run);
     if (!threadRef)
       return { why: deps.watch?.hold ?? "this turn does not answer the person's own message", absent: true };
-    const opened = await openedRequest(tenant, deps, threadRef, claims.actorId, target);
-    if (!opened) return { why: "no request is recorded as opening this PR", absent: true };
-    if (typeof opened === "string") return { why: opened };
+    const opened = await upFrontRequest(tenant, { ...deps, ask, lenient }, threadRef, claims.actorId, target);
+    if ("why" in opened) return opened.unread ? refuse(opened.why) : opened;
     const { recorded, replied, chat } = opened;
-    const spent = await deps.questions.spent(tenant, replied.id, recorded);
-    if (spent) return { why: spent, disclosure: spent };
-    const judge = chatJudge(tenant, deps.questions, ask, target, chat, replied, null, true);
-    const decision = await judge("");
-    if (decision.unread) return refuse(decision.reason);
-    if (decision.consent === "ask") return { why: decision.reason };
-    if (!decision.consent) return { why: decision.reason, absent: true };
     const initial = await followUps(tenant, deps, chat, run, replied);
     if ("why" in initial) {
       if (initial.stopped) await withdrawStopped(replied, recorded, initial.why);
@@ -248,18 +219,15 @@ export async function chatMergeConsent(
     }
     return settle({
       ...opened,
-      judge,
       initial,
       opened: true,
       original: async (live) => ((await conversation(live)) === threadRef ? deps.runs.get(replied.id) : null),
     });
   };
-  if (!claims.chatReplyRunId) {
-    const upFront = await fromOpened();
-    if (!("why" in upFront)) return upFront;
-    if (upFront.absent && deps.watch?.lowRisk) return { refusal: { error: NO_UP_FRONT_REQUEST, message: upFront.why } };
-    return askAgain(upFront.why, run, upFront.disclosure);
-  }
+  const first = deps.lowRisk || !claims.chatReplyRunId ? await fromOpened() : undefined;
+  if (first && !("why" in first)) return first;
+  if (first?.absent && deps.lowRisk) return { consent: async () => ({ absent: first.why }) };
+  if (!claims.chatReplyRunId) return askAgain(first!.why, run, first!.disclosure);
   const replyId = claims.chatReplyRunId;
   const replyFor = (live: Run) => originalChatReply(deps.runs, live, replyId);
   const replied = await replyFor(run);
@@ -285,7 +253,7 @@ export async function chatMergeConsent(
   const matched = proposal && pullIdentity(proposal) === pullIdentity(target) ? proposal : null;
   if (deps.questionOnly && matched && run.id !== replied.id)
     return refuse("a continuation cannot prepare another question for this reply");
-  const upFront = matched ? undefined : await fromOpened();
+  const upFront = matched ? undefined : (first ?? (await fromOpened()));
   if (upFront && !("why" in upFront)) return upFront;
   const delegated = !matched && run.sessionId !== replied.sessionId && !!run.request.delegatingRunId;
   if (delegated && !(await brokerChatRun(deps, run, replyId)))

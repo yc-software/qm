@@ -4,15 +4,16 @@ import type { Run, RunStore } from "../runs/run-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { delegatedAuthorization, isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 
-export async function liveBrokerRun(
-  runs: Pick<RunStore, "get">,
-  claims: Pick<CapabilityClaims, "actorId" | "runId" | "runLeaseToken" | "threadRef">,
-) {
+type RunClaims = Pick<CapabilityClaims, "actorId" | "runId" | "runLeaseToken" | "threadRef">;
+
+export async function brokerRun(runs: Pick<RunStore, "get">, claims: RunClaims) {
   const run = claims.runId ? await runs.get(claims.runId) : undefined;
-  return run &&
-    run.request.actor.id === claims.actorId &&
-    run.sessionId === claims.threadRef &&
-    run.status === "running" &&
+  return run?.request.actor.id === claims.actorId && run.sessionId === claims.threadRef ? run : undefined;
+}
+
+export async function liveBrokerRun(runs: Pick<RunStore, "get">, claims: RunClaims) {
+  const run = await brokerRun(runs, claims);
+  return run?.status === "running" &&
     run.leaseToken &&
     run.leaseToken === claims.runLeaseToken &&
     (run.leaseExpiresAt ?? 0) > Date.now()
@@ -25,10 +26,17 @@ type BrokerChatDeps = {
   sessions: Pick<SessionStore, "get" | "getByThread">;
 };
 
-export async function watchChatRun(deps: BrokerChatDeps, live: Run, replyId: string) {
+async function watchChatRun(deps: BrokerChatDeps, live: Run, replyId: string) {
   if (live.id === replyId) return brokerChatRun(deps, live, replyId);
   if (live.request.conversation.threadRef !== live.sessionId) return;
   return delegationReply(deps, live, replyId);
+}
+
+export async function openingChatRun(deps: BrokerChatDeps, live: Run, replyId: string) {
+  const { approval } = live.request;
+  if (!approval) return watchChatRun(deps, live, replyId);
+  const answered = await originalChatReply(deps.runs, live, replyId);
+  return approval.approved && answered?.sessionId === live.sessionId ? answered : undefined;
 }
 
 export async function delegatedChatRun(deps: BrokerChatDeps, live: Run, replyId?: string) {
