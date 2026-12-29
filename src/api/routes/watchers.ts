@@ -28,7 +28,12 @@ async function manage(ctx: ApiCtx) {
 
 async function manageAsAdmin(ctx: ApiCtx) {
   const authz = await requireScopedAdmin(ctx);
-  if (authz) return manageScope(ctx, authz.actor.id, authz.scope, true);
+  if (!authz) return;
+  const { actor, scope } = authz;
+  if (ctx.method === "POST") return manageScope(ctx, actor.id, scope, true);
+  audit(ctx, { principalId: actor.id, action: "watchers.read", resource: "watchers", scopeLabel: scope });
+  const watches = await ctx.deps.watchers.listScope(tenantOf(ctx), scope);
+  return sendJson(ctx.res, 200, { scopeId: scope, watches });
 }
 
 async function manageScope(ctx: ApiCtx, actor: string, scope: ScopeId, admin = false) {
@@ -37,10 +42,6 @@ async function manageScope(ctx: ApiCtx, actor: string, scope: ScopeId, admin = f
   const group = parseScopeId(scope).kind === "group";
   try {
     if (ctx.method === "GET") {
-      if (admin) {
-        audit(ctx, { principalId: actor, action: "watchers.read", resource: "watchers", scopeLabel: scope });
-        return sendJson(res, 200, { scopeId: scope, watches: await watchers.listScope(tenantOf(ctx), scope) });
-      }
       const accounts = !group && (await watchAccounts(ctx));
       if (accounts) return sendJson(res, 200, accounts);
       const watches = await watchers.list(tenantOf(ctx), actor, scope);
