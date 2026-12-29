@@ -46,6 +46,13 @@ test("update merges fields; recordImport stamps lastImport", async () => {
   });
 });
 
+test("rejecting an MCP ref leaves the entire pack unchanged", async () => {
+  const store = createSkillPackStore({ backing: testMap() });
+  const pack = await store.create({ ...base, kind: "mcp", url: "tools", ref: "" });
+  await assert.rejects(store.update(pack.id, { ref: "main", url: "other" }, "u2"), /an mcp pack has no ref/);
+  assert.deepEqual(await store.get(pack.id), pack);
+});
+
 test("update throws on an unknown id; remove deletes", async () => {
   const store = createSkillPackStore({ backing: testMap() });
   await assert.rejects(() => store.update("nope", { ref: "x" }, "u1"));

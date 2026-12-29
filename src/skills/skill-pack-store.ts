@@ -38,6 +38,8 @@ export interface SkillPack {
 export type NewSkillPack = Omit<SkillPack, "id" | "createdAt" | "lastImport" | "sourceEditedBy">;
 export type SkillPackPatch = Partial<Pick<SkillPack, "url" | "ref" | "syncMode" | "trustTier" | "subset" | "config">>;
 
+export class InvalidPackRef extends Error {}
+
 export interface SkillPackStore {
   create(input: NewSkillPack): Promise<SkillPack>;
   get(id: string): Promise<SkillPack | null>;
@@ -52,8 +54,7 @@ export interface SkillPackStore {
 export function createSkillPackStore(opts: { backing: DurableMap<SkillPack>; now?: () => number }): SkillPackStore {
   const packs = opts.backing;
   const now = opts.now ?? (() => Date.now());
-  async function merge(id: string, patch: Partial<SkillPack>): Promise<SkillPack> {
-    const merged = await packs.merge(id, patch);
+  function requirePack(id: string, merged: SkillPack | null): SkillPack {
     if (!merged) throw new Error(`unknown skill pack: ${id}`);
     return merged;
   }
@@ -67,20 +68,23 @@ export function createSkillPackStore(opts: { backing: DurableMap<SkillPack>; now
     list: () => packs.all(),
     claimTenants: () => packs.claimTenants(),
     async update(id, patch, editor) {
-      if (!("url" in patch || "ref" in patch)) return merge(id, patch);
-      const merged = await packs.update(id, (current) => {
-        const next = { ...current, ...patch };
-        if (next.url !== current.url || next.ref !== current.ref) next.sourceEditedBy = editor;
-        return next;
-      });
-      if (!merged) throw new Error(`unknown skill pack: ${id}`);
-      return merged;
+      const merged =
+        "url" in patch || "ref" in patch
+          ? await packs.update(id, (current) => {
+              if (current.kind === "mcp" && patch.ref !== undefined) throw new InvalidPackRef("an mcp pack has no ref");
+              const next = { ...current, ...patch };
+              if (next.url !== current.url || next.ref !== current.ref) next.sourceEditedBy = editor;
+              return next;
+            })
+          : await packs.merge(id, patch);
+      return requirePack(id, merged);
     },
     async updateStatus(id, { available, updateAvailable }) {
-      return merge(id, {
+      const merged = await packs.merge(id, {
         ...(available !== undefined && { available }),
         ...(updateAvailable !== undefined && { updateAvailable }),
       });
+      return requirePack(id, merged);
     },
     remove: (id) => packs.delete(id),
     async recordImport(id, result) {
