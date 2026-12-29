@@ -1,5 +1,3 @@
-import { constants } from "node:os";
-
 export interface OutgoingEmail {
   to: string;
   subject: string;
@@ -12,22 +10,11 @@ export interface Mailer {
 }
 
 export class ResendError extends Error {
-  constructor(status: number, name: unknown) {
-    const reason = [
-      "validation_error",
-      "invalid_api_key",
-      "missing_api_key",
-      "application_error",
-      "security_error",
-      "restricted_api_key",
-      "daily_quota_exceeded",
-      "monthly_quota_exceeded",
-      "rate_limit_exceeded",
-    ].find((category) => category === name);
+  constructor(status: number) {
     super(
       status >= 200 && status < 300
         ? `Invalid Resend response (HTTP ${status})`
-        : `HTTP ${status}${reason ? ` (${reason})` : ""} — see https://resend.com/logs`,
+        : `HTTP ${status} — see https://resend.com/logs`,
     );
   }
 }
@@ -50,18 +37,9 @@ export function resendMailer(apiKey: string, from: string, fetchImpl: typeof fet
         }),
         signal: AbortSignal.timeout(RESEND_TIMEOUT_MS),
       });
-      const body = (await r.json().catch((error) => {
-        const code = error?.cause?.code ?? error?.code;
-        const reason =
-          typeof code === "string" && Object.hasOwn(constants.errno, code)
-            ? code
-            : (["TimeoutError", "AbortError", "SyntaxError"].find((name) => name === error?.name) ??
-              "response read failed");
-        console.warn(`[resend] HTTP ${r.status}: ${reason}`);
-        return {};
-      })) as { id?: unknown; name?: unknown } | null;
-      if (!r.ok || body === null) throw new ResendError(r.status, body?.name);
-      return typeof body.id === "string" ? body.id.trim() : "";
+      const body: unknown = await r.json().catch(() => ({}));
+      if (!r.ok || body === null) throw new ResendError(r.status);
+      return typeof body === "object" && "id" in body && typeof body.id === "string" ? body.id.trim() : "";
     },
   };
 }

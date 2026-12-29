@@ -38,7 +38,7 @@ Primitives that prove who is calling core. Nothing here decides which route acce
 
 ## State
 
-- Table `source_auth_replay` (`src/auth/replay-dedupe.ts#source_auth_replay`): one row per claimed id with its expiry. Shared by every one-time check: source auth stores the request signature; other callers prefix their ids (`possession:`, `oauth:`, `authbroker:`, `trusted-admin:`, `trusted-self-serve:`, `invite:`, `deployment-live-smoke:`). Not every row is short-lived: `src/api/routes/deployment-live-smoke.ts#REQUEST_EXPIRY` is in the year 9999.
+- Table `source_auth_replay` (`src/auth/replay-dedupe.ts#source_auth_replay`): one row per claimed id or pending invitation receipt with its expiry. Shared by every one-time check: source auth stores the request signature; other callers prefix their ids (`possession:`, `oauth:`, `authbroker:`, `trusted-admin:`, `trusted-self-serve:`, `invite-accepted:`, `deployment-live-smoke:`). Not every row is short-lived: `src/api/routes/deployment-live-smoke.ts#REQUEST_EXPIRY` is in the year 9999.
 - Table `auth_broker_sessions` (`src/auth/broker-sessions.ts#auth_broker_sessions`): sign-in sessions keyed by the SHA-256 of the token; the token itself is not stored. `create` first deletes every expired row.
 - Neither table has a tenant column (`db/schema.sql#CREATE TABLE public.source_auth_replay`, `db/schema.sql#CREATE TABLE public.auth_broker_sessions`); their rows are shared by all tenants.
 - In memory only: each AWS role broker caches vended credentials per session name and reuses them until five minutes before expiry (`src/auth/aws-role-broker.ts#refreshMargin`).
@@ -89,7 +89,8 @@ Primitives that prove who is calling core. Nothing here decides which route acce
 - `verifySignedPayload` treats any token that is not three dot-separated parts as the two-part `payload.signature` form, with a base64url or hex HMAC (`src/auth/signed-token.ts#verifyLegacyPayload`). The portal's identity header depends on this branch.
 - `verifyKeyHolderPayload` trusts the key embedded in the token: it proves possession of that key and nothing about who holds it. The caller turns the key thumbprint into an installation id (`src/surfaces/desktop-calls.ts#desktopInstallationIdOf`).
 - `possession-proof.ts` takes its window from `src/auth/source-auth.ts#SOURCE_AUTH_REPLAY_WINDOW_MS`; changing that constant changes both checks.
-- The replay store enforces expiry only by pruning, on a claim, at most once a minute per process, by the real clock (`src/auth/replay-dedupe.ts#PRUNE_INTERVAL_MS`). An id past its expiry is still refused until some process prunes it. The `now` option of `createSourceAuth` does not reach the store.
+- `src/auth/replay-dedupe.ts#createInvitationReceipts` records a tenant-qualified nonce on mail acceptance. Redemption deletes one unexpired row atomically; missing or expired rows fail closed.
+- Ordinary replay claims enforce expiry only by pruning, on a claim, at most once a minute per process, by the real clock (`src/auth/replay-dedupe.ts#PRUNE_INTERVAL_MS`). An id past its expiry is still refused until some process prunes it. The `now` option of `createSourceAuth` does not reach the store.
 - The exported constant `SANDBOX_CAPABILITY_TTL_MS` is the built-in default, used as a fallback; the configured value is `src/config.ts#sandboxCapabilityTtlMs`.
 - A room token may carry no `members` or `keychainMembers` (see `src/core/orchestrator/INDEX.md`); `hydrateCapabilityMembers` restores `members` only.
 - `selfReadAudience` with no capability (a browser or source-auth caller) answers "own private" (`src/auth/self-read-audience.ts#if (!capability)`).

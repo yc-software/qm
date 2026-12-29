@@ -23,7 +23,7 @@ Routes, in `handle` order:
    - `GET /auth/tenant?q=`, `POST /auth/tenant` (`plugins/portal/src/tenant-choice.ts#search`, `plugins/portal/src/tenant-choice.ts#choose`): workspace picker.
    - `GET /auth/host?to=<app URL>` (`plugins/portal/src/app-handoff.ts#start`): start a member sign-in for one app host. The app sends the browser back to `/auth/host` for confirmation before the final visit to `/auth/handoff`. Each host checks its own short-lived browser cookie (`plugins/portal/src/session.ts#handoffCookiePrefix`).
    - `GET|POST /auth/desktop?challenge=&state=`, `POST /auth/desktop/redeem` (`plugins/portal/src/index.ts#desktopLogin`): native-app sign-in. Clients: `desktop/login.mjs#createLogin`, `ios/QM/SignIn.swift#auth/desktop`.
-   - `GET|POST /auth/invite` (`plugins/portal/src/index.ts#inviteLogin`): redeems an invitation at core `/v1/auth/invitations/redeem`. The link is minted in `src/api/routes/admin/users.ts#auth/invite`.
+   - `GET|POST /auth/invite` (`plugins/portal/src/index.ts#inviteLogin`): redeems an invitation at core `/v1/auth/invitations/redeem`. `src/admin/invite-email.ts#sendInvitation` mints the emailed link. Redemption requires an unspent receipt (`src/api/routes/auth-broker.ts#invitationReceipts.consume`).
    - `GET|POST /auth/admin-login` (`plugins/portal/src/index.ts#adminLogin`): redeems a link minted by `cli/src/commands/admin-login.ts#adminLoginUrl`.
    - `POST /auth/logout[?everywhere=1]`, `GET /auth/signed-out` (`plugins/portal/src/index.ts#/auth/logout`).
 6. Broker: `GET|POST <AUTH_BROKER_PREFIX>/authorize` and `/verify` only (`plugins/portal/src/index.ts#BROKER_PUBLIC_ROUTES`), relayed to `AUTH_BROKER_UPSTREAM`.
