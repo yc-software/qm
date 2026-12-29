@@ -10,6 +10,7 @@ import { runtimeForFire, type RuntimeCheck } from "../cron/runtime.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { rosterAdmits, type CurrentScopeMembers } from "../resolution/scope-membership.ts";
+import { isSharedChatScope } from "../sessions/shared-chat.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import { claimRows, inTenant, type ClaimedRow } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -94,6 +95,7 @@ export function createWatchers(deps: {
   lock: AdvisoryLock;
   workers: number;
   active: (owner: string) => Promise<boolean>;
+  isOrgAdmin: (owner: string) => Promise<boolean>;
   app: Pick<App, "turn">;
 }) {
   const { store, lock, workers, connector } = deps;
@@ -105,10 +107,13 @@ export function createWatchers(deps: {
     if (
       kind !== "group" ||
       !members ||
-      !rosterAdmits(
-        members.map((m) => m.id),
-        owner,
-        scope,
+      !(
+        rosterAdmits(
+          members.map((m) => m.id),
+          owner,
+          scope,
+        ) ||
+        (!isSharedChatScope(scope) && (await deps.isOrgAdmin(owner)))
       )
     )
       throw new Error("Group membership not verified.");
@@ -146,7 +151,7 @@ export function createWatchers(deps: {
         throw new Error("Watch conflict");
       const replace = !!previous && contentPart(previous.source) !== contentPart(source);
       if (replace && instruction === null) throw new Error("Pause with the current source.");
-      await conversation(owner, ownerScopeId);
+      if (instruction !== null) await conversation(owner, ownerScopeId);
       if (runtime) {
         const problem = validateRuntimeChoice(runtime) ?? (await deps.runtimeError(ownerScopeId, runtime));
         if (problem) throw new Error(problem);
@@ -396,6 +401,37 @@ export function createWatchers(deps: {
     }
     return summaries;
   }
+  async function listScope(tenant: Tenant, scope: ScopeId, owner?: string): Promise<WatcherView[]> {
+    const rows = await store.select({
+      where: {
+        field: "ownerScopeId",
+        anyOfFold: [scope],
+        ...(owner !== undefined && { and: { field: "owner", anyOfFold: [owner] } }),
+      },
+    });
+    const watches = rows.filter((w) => w.ownerScopeId === scope && (owner === undefined || w.owner === owner));
+    const health = await deliveryHealth(
+      tenant,
+      watches.map((w) => w.id),
+    );
+    return watches.map((w) => {
+      const h = health.get(w.id);
+      const deliveredCount = h?.deliveredCount ?? 0;
+      const undeliveredCount = h?.undeliveredCount ?? 0;
+      const unresolvedDeliveryError =
+        h?.lastUndeliveredError && (h.lastDeliveredAt === undefined || (h.lastUndeliveredAt ?? 0) > h.lastDeliveredAt)
+          ? h.lastUndeliveredError
+          : undefined;
+      const lastError = w.lastError ?? unresolvedDeliveryError;
+      return {
+        ...w,
+        deliveredCount,
+        undeliveredCount,
+        ...(h?.lastDeliveredAt !== undefined ? { lastDeliveredAt: h.lastDeliveredAt } : {}),
+        ...(lastError !== undefined ? { lastError } : {}),
+      };
+    });
+  }
   return {
     async admit(
       tenant: Tenant,
@@ -442,32 +478,9 @@ export function createWatchers(deps: {
     },
     async list(tenant: Tenant, owner: string, scope = personalScope(owner)): Promise<WatcherView[]> {
       await conversation(owner, scope);
-      const rows = await store.select({
-        where: { field: "ownerScopeId", anyOfFold: [scope], and: { field: "owner", anyOfFold: [owner] } },
-      });
-      const watches = rows.filter((w) => w.ownerScopeId === scope && w.owner === owner);
-      const health = await deliveryHealth(
-        tenant,
-        watches.map((w) => w.id),
-      );
-      return watches.map((w) => {
-        const h = health.get(w.id);
-        const deliveredCount = h?.deliveredCount ?? 0;
-        const undeliveredCount = h?.undeliveredCount ?? 0;
-        const unresolvedDeliveryError =
-          h?.lastUndeliveredError && (h.lastDeliveredAt === undefined || (h.lastUndeliveredAt ?? 0) > h.lastDeliveredAt)
-            ? h.lastUndeliveredError
-            : undefined;
-        const lastError = w.lastError ?? unresolvedDeliveryError;
-        return {
-          ...w,
-          deliveredCount,
-          undeliveredCount,
-          ...(h?.lastDeliveredAt !== undefined ? { lastDeliveredAt: h.lastDeliveredAt } : {}),
-          ...(lastError !== undefined ? { lastError } : {}),
-        };
-      });
+      return listScope(tenant, scope, owner);
     },
+    listScope,
     save,
     notify: (route: string) => scan(route),
     run: (row: ClaimedRow | null) => (row ? sync(row, true) : scan()),
