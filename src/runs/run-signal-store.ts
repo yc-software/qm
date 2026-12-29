@@ -44,9 +44,16 @@ export function classifySteerResult(steered: Pick<SteerResult, "terminal" | "out
 
 export type ChatInput = Pick<
   TurnRequest,
-  "origin" | "surface" | "sessionSenderId" | "delegatingRunId" | "botActor" | "envelopeWrapped" | "proactiveOpener"
+  | "origin"
+  | "surface"
+  | "sessionSenderId"
+  | "delegatingRunId"
+  | "botActor"
+  | "envelopeWrapped"
+  | "displayText"
+  | "proactiveOpener"
 > & {
-  kind: "steer" | "abort" | "unknown" | "pending" | "running" | "done";
+  kind: "steer" | "abort" | "unknown" | "pending" | "running" | "done" | "unrecorded";
   runId: string;
   ts: string | null;
   createdAt: number;

@@ -154,11 +154,15 @@ export async function chatMergeConsent(
     concerns.add(decision.reason);
   }
   const followUpHold = async (update: Parameters<typeof followUpTimeline>[2]) => {
-    const pending = await judge(await followUpTimeline(deps.sessions, chat.reply, update));
-    if (pending.consent === true) return;
-    if (!pending.withdrawal) return refuse(pending.reason);
-    await deps.questions.withdraw(tenant, replyId, recorded, pending.withdrawal);
-    return (await spent()) ?? refuse(pending.reason);
+    const own = update.evidence.filter(({ from }) => from === "person");
+    const views = own.length < update.evidence.length ? [own, update.evidence] : [own];
+    for (const evidence of views.filter((view) => view.length > 1)) {
+      const pending = await judge(await followUpTimeline(deps.sessions, chat.reply, { ...update, evidence }));
+      if (pending.consent === true) continue;
+      if (!pending.withdrawal) return refuse(pending.reason);
+      await deps.questions.withdraw(tenant, replyId, recorded, pending.withdrawal);
+      return (await spent()) ?? refuse(pending.reason);
+    }
   };
   if (initial.evidence.length > 1) {
     const held = await followUpHold(initial);

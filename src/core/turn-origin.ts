@@ -44,7 +44,13 @@ export function personSpokeTurn(
 export function answersPersonInChat(
   input: { origin: TurnOrigin; surface?: string } & Pick<
     TurnRequest,
-    "sessionSenderId" | "delegatingRunId" | "botActor" | "approval" | "proactiveOpener" | "envelopeWrapped"
+    | "sessionSenderId"
+    | "delegatingRunId"
+    | "botActor"
+    | "approval"
+    | "proactiveOpener"
+    | "envelopeWrapped"
+    | "displayText"
   >,
   conversationKind: Conversation["kind"],
 ): boolean {
@@ -54,7 +60,7 @@ export function answersPersonInChat(
     !input.botActor &&
     !input.approval &&
     !input.proactiveOpener &&
-    !input.envelopeWrapped
+    (!input.envelopeWrapped || !!input.displayText?.trim())
   );
 }
 

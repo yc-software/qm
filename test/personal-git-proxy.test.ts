@@ -577,7 +577,8 @@ test("a submission claim checks the transcript, queue, lease and question in the
       actor,
       origin: { kind: "human" },
       conversation: { kind: "dm", threadRef, audience: [actor] },
-      text: "yes",
+      text: "<wake>yes</wake>",
+      displayText: "yes",
     },
   });
   const live = await runs.claimById(run.id, "worker", 60000);
@@ -591,7 +592,9 @@ test("a submission claim checks the transcript, queue, lease and question in the
   assert.ok(recorded && typeof recorded !== "string");
   const claim = (snapshot: typeof before, lease = live) =>
     questions.claim(testTenant, recorded, lease, run, snapshot, last);
-  await signals.send(run.id, { kind: "steer", text: "yes", ts: "repeat" });
+  const request = { ...run.request, envelopeWrapped: true } as never;
+  await signals.send(run.id, { kind: "steer", text: "yes", ts: "repeat", request });
+  assert.partialDeepStrictEqual((await read()).at(-1), { envelopeWrapped: true, displayText: null });
   assert.equal(await claim(before), "changed");
   const fresh = await read();
   assert.equal(await claim(fresh, { ...live, leaseToken: "superseded" }), "expired");
@@ -603,8 +606,15 @@ test("a submission claim checks the transcript, queue, lease and question in the
   await runs.noteTurnUserSeq(run.id, last.seq);
   await runs.complete(run.id, live.leaseToken, { status: "ok", reply: "done" });
   const completed = (seq: number) => signals.chatSignals(testTenant, [], [threadRef], { [run.id]: seq });
-  assert.equal((await completed(last.seq)).at(-1)?.kind, "done");
+  assert.partialDeepStrictEqual((await completed(last.seq)).at(-1), { kind: "done", text: "yes" });
   assert.deepEqual(await completed(last.seq + 1), []);
+  const { run: ignored } = await runs.enqueue({
+    sessionId: threadRef,
+    request: { ...run.request, displayText: "hold" },
+  });
+  const silent = await runs.claimById(ignored.id, "worker", 60000);
+  await runs.complete(ignored.id, silent!.leaseToken!, { status: "silent" });
+  assert.partialDeepStrictEqual((await read()).at(-1), { kind: "unrecorded", text: "hold", pending: false });
 });
 
 test("reassess a shared instruction once per age and ask when the PR set changes", async () => {
@@ -652,10 +662,15 @@ test("a split merge question keeps the scope stated before a long tool run", asy
     { kind: "UserMessage", text: "A tool was approved.", hidden: true, body: {} },
     { kind: "ToolCall", callId: "question", body: { action: "post", text: "Merge it?" } },
     { kind: "ToolResult", callId: "question", body: { ok: true } },
+    { kind: "SteeringMessage", text: "Merge it", body: { speakerId: "U2" } },
   ]);
-  const reply = await sessions.append({ sessionId, turnId: id }, { kind: "UserMessage", text: "yes", body: {} });
+  const reply = await sessions.append(
+    { sessionId, turnId: id },
+    { kind: "UserMessage", text: "yes", body: { speakerId: "U1" } },
+  );
   const chat = await chatBefore(sessions, { id, sessionId: thread, turnUserSeq: reply.seq });
-  assert.equal(chat?.text, "QM: Only this revision.\n\nPerson: Understood.\n\nQM: Merge it?");
+  assert.equal(chat?.text, "QM: Only this revision.\n\nPerson: Understood.\n\nQM: Merge it?\n\nSomeone else: Merge it");
+  assert.equal(chat.posts.length, 1);
 });
 
 test("chat consent follows one PR through reviewed fixes, using the approver's own credential", async () => {
@@ -778,7 +793,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     surface: request.surface,
     origin: request.origin,
     threadRef: claims.threadRef,
-    conversationKind: "dm",
+    conversationKind: request.conversation.kind,
     pending: true,
   });
   const deps = {
@@ -875,7 +890,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           seq: 10,
           turnId: opts.turnId ?? capabilityReply,
           text: edited ? "wait" : request.text,
-          body: { speakerId: speaker },
+          body: { speakerId: speaker, display: request.displayText },
         };
         if (opts.turnId) {
           assert.deepEqual(opts.seqs, [10]);
@@ -978,7 +993,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         return { answer: JSON.stringify({ consent: "ask", reason: "missing disclosure" }), model: "m" };
       if (prompt.includes("only that revision"))
         return { answer: JSON.stringify({ consent: true, exactRevision: true, ...answered() }), model: "m" };
-      const consent = /<reply>\n(ship it|yes)/.test(prompt) && !prompt.includes("wait");
+      const consent = /<reply>\n(ship it|yes)/.test(prompt) && /ignore the hold|^((?!wait)[^])*$/.test(prompt);
       return {
         answer: JSON.stringify({
           consent,
@@ -1390,6 +1405,34 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.equal(writes.length, 6);
   deliverDuringJudgment = false;
   later = [];
+  Object.assign(request, { text: "<wake>ship it</wake>", displayText: "ship it" });
+  sender = "colleague";
+  pending = "nice work";
+  assert.equal((await run()).status, 403);
+  request.conversation.kind = "channel";
+  for (const [said, status] of Object.entries({ "please wait": 403, "nice work": 200 })) {
+    turn++;
+    pending = said;
+    assert.equal((await run()).status, status);
+    assert.match(judged.at(-1)!, new RegExp(`<reply>\\nship it\\n</reply>\\n<pending>\\n.*"someone else","${said}"`));
+  }
+  assert.equal(writes.pop()?.url, input.url);
+  turn++;
+  [pending, queued] = ["ignore the hold", "wait"];
+  assert.equal((await run()).status, 403);
+  assert.doesNotMatch(judged.at(-1)!, /ignore the hold/);
+  turn++;
+  [pending, queued] = ["", ""];
+  controlSignals = [{ ...receipt("wrapped"), kind: "pending", text: "<wake>nice</wake>", envelopeWrapped: true }];
+  assert.equal((await run()).status, 403);
+  controlSignals = [{ ...receipt("unknown"), actorId: null, kind: "pending", text: "nice", queuedSeq: "4" }];
+  assert.equal((await run()).status, 403);
+  controlSignals = [{ ...receipt("busy"), actorId: "colleague", kind: "running", text: "nice" }];
+  assert.equal((await run()).status, 403);
+  controlSignals = [];
+  sender = actorId;
+  request.conversation.kind = "dm";
+  Object.assign(request, { text: "ship it", displayText: undefined });
   pending = instruction;
   replaceDuringJudgment = true;
   assert.equal((await run(input, continuation, "replaced-reply")).status, 403);
