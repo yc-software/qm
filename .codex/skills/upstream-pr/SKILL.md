@@ -15,8 +15,7 @@ Upstream qm is shared with organizations other than yours, and anything pushed t
 permanent: it stays reachable by SHA in every clone and fork even after a deleted branch or
 a force-push. Treat a leak as unrecoverable and spend the effort before the push.
 
-See [`deploy/layers/README.md`](../../../deploy/layers/README.md) for the boundary, and the
-`update-qm` skill for syncing the other direction.
+See the `update-qm` skill for syncing the other direction.
 
 ## Where the branch will go
 
@@ -105,9 +104,7 @@ git log --name-status --no-renames --format='' upstream/main..HEAD \
 ```
 
 On any hit, stop and rebuild the branch. No PR to upstream legitimately touches an
-organization's layer directory. The shared `deploy/layers/README.md` is core and may
-change, which is why the pattern matches only paths inside an organization's
-subdirectory.
+organization's layer directory.
 
 **2. No private organization identifiers in content, messages, or authorship.** Build the
 term list from the private deployment and local core changes, wherever they live: `qm.config.jsonc` has the org slug and public URL host,

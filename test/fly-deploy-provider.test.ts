@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -224,14 +224,10 @@ function version(snapshotDir: string, over: Partial<AppVersion> = {}): AppVersio
   return { version: 1, createdAt: 0, entrypoint: "node server.js", snapshotDir, env: { API_KEY: "secret" }, ...over };
 }
 
-const machineCreate = (
-  calls: FlyCall[],
-): { region: string; config: FlyMachineConfig; skip_service_registration: true } =>
-  calls.find((c) => c.method === "POST" && c.path.endsWith("/machines"))!.body as unknown as {
-    region: string;
-    config: FlyMachineConfig;
-    skip_service_registration: true;
-  };
+type MachineCreate = { region: string; config: FlyMachineConfig; skip_service_registration: true };
+
+const machineCreate = (calls: FlyCall[]): MachineCreate =>
+  calls.find((c) => c.method === "POST" && c.path.endsWith("/machines"))!.body as unknown as MachineCreate;
 
 test("apply: creates an isolated Fly app, injects the snapshot, and returns private Flycast ingress", async () => {
   const { fetchImpl, calls } = fakeFly();
@@ -365,15 +361,10 @@ test("apply: the previous version stays up until its healthy replacement is read
   assert.deepEqual([...machines.keys()], ["machine-1"]);
 });
 
-test("apply: a failed stale cleanup leaves the old machine cordoned, never mixed into traffic", async () => {
+test("apply: a failed stale cleanup leaves the old machine cordoned, never mixed into traffic", async (t) => {
   const fake = fakeFly({ existingMachines: ["machine-old"], destroyMachineStatus: 500 });
-  const logged = console.warn;
-  console.warn = () => {};
-  try {
-    await provider(fake.fetchImpl).apply(publishedApp(ID), version(snapshot({ "index.html": "hi" })));
-  } finally {
-    console.warn = logged;
-  }
+  t.mock.method(console, "warn", () => {});
+  await provider(fake.fetchImpl).apply(publishedApp(ID), version(snapshot({ "index.html": "hi" })));
   assert.deepEqual([...fake.machines.keys()], ["machine-old", "machine-1"]);
   assert.deepEqual([...fake.cordoned], ["machine-old"]);
 });
@@ -744,21 +735,21 @@ test("shared ports preserve an existing owner's claim and survive provider recre
     existingApp: { name: "company-app", network: "company-app", organization: { slug: ORG } },
     ips: ["fdaa:1:2:3::1"],
   });
-  const portStore = testMap<string>();
-  const first = 20000 + (createHash("sha256").update(ID).digest().readUInt32BE(0) % 45536);
-  await portStore.put(`company-app:${first}`, "existing-owner");
-  const options = {
+  const options = (portStore = testMap<string>()) => ({
     sharedAppName: "company-app",
     portStore,
     configStore: testMap<FlyMachineConfig>(),
     dataVolumeSizeGb: 1,
-  };
+  });
   const d = publishedApp(ID),
     v = version(snapshot({ "server.js": "good" }));
-  const endpoint = await provider(fake.fetchImpl, options).apply(d, v);
+  const first = (await provider(fake.fetchImpl, options()).apply(d, v)).port;
+  const shared = options();
+  await shared.portStore.put(`company-app:${first}`, "existing-owner");
+  const endpoint = await provider(fake.fetchImpl, shared).apply(d, v);
   assert.notEqual(endpoint.port, first);
-  assert.equal(await portStore.get(`company-app:${first}`), "existing-owner");
-  assert.deepEqual(await provider(fake.fetchImpl, options).apply(d, v), endpoint);
+  assert.equal(await shared.portStore.get(`company-app:${first}`), "existing-owner");
+  assert.deepEqual(await provider(fake.fetchImpl, shared).apply(d, v), endpoint);
 });
 
 test("shared publishing requires pre-provisioned app and ingress without creating either", async () => {

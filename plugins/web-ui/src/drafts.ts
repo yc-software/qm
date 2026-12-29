@@ -1,6 +1,7 @@
+import { reportHandledError } from "./browser-errors.ts";
+
 const DRAFTS_STORAGE_KEY = "web-ui:drafts";
 const DRAFTS_CAP = 30;
-const DRAFT_MAX_CHARS = 20_000;
 const PERSIST_DEBOUNCE_MS = 400;
 
 let cache: Map<string, string> | null = null;
@@ -53,8 +54,8 @@ function persistNow(): void {
     const raw = JSON.stringify([...cache]);
     localStorage.setItem(DRAFTS_STORAGE_KEY, raw);
     cachedRaw = raw;
-  } catch {
-    void 0;
+  } catch (err) {
+    reportHandledError("web:drafts_persist", err);
   }
 }
 
@@ -97,7 +98,7 @@ export function saveDraft(key: string, text: string): void {
   const drafts = loadDrafts();
   drafts.delete(key);
   if (text.trim()) {
-    drafts.set(key, text.slice(0, DRAFT_MAX_CHARS));
+    drafts.set(key, text);
     while (drafts.size > DRAFTS_CAP) drafts.delete(drafts.keys().next().value as string);
   }
   schedulePersist();

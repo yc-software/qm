@@ -16,7 +16,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { withDeploymentLock } from "../src/state.ts";
+import { readDeploymentState, withDeploymentLock } from "../src/state.ts";
+import { setEnv, tempDir } from "./fly-fixture.ts";
 import { hurryLockClock } from "./lock-fixture.ts";
 import { deployment } from "./render-fixture.ts";
 
@@ -187,4 +188,12 @@ await createRenderBackend(${JSON.stringify(d.ctx)}).up({ dryRun: false });`,
   await exited;
   await assert.rejects(async () => d.backend.down({}), /No Render resource record exists/);
   assert.equal(existsSync(path), false);
+});
+
+test("a corrupt deployment state file is an error, not missing state", (t) => {
+  const dir = tempDir(t);
+  setEnv(t, "XDG_CONFIG_HOME", dir);
+  mkdirSync(join(dir, "qm", "deployments", "acme"), { recursive: true });
+  writeFileSync(join(dir, "qm", "deployments", "acme", "state.json"), "{");
+  assert.throws(() => readDeploymentState("acme"), /state\.json is not valid deployment state/);
 });

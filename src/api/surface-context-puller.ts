@@ -2,12 +2,14 @@ import type { SurfaceContextQuery, SurfaceContextResult } from "../reach/reach.t
 import type { SurfaceContextPuller } from "../core/orchestrator.ts";
 import type { TurnRequest } from "../types.ts";
 import { CONTEXT_REQUEST_EXPIRY_MS } from "./app-types.ts";
+import { explicitTenantId } from "../tenants/context.ts";
 import { sleep } from "../util/async.ts";
 import { errMessage, swallow } from "../util/errors.ts";
 
 export const FULFILL_WAIT_MS = 25_000;
 export const SURFACE_FILE_WAIT_MS = CONTEXT_REQUEST_EXPIRY_MS;
 export const FULFILL_POLL_MS = 100;
+const MAX_ROSTER_DETECTION_LAG_MS = 1_000;
 
 interface SurfaceContextApp {
   createContextRequest(source: string, query: SurfaceContextQuery): Promise<{ id: string }>;
@@ -21,12 +23,14 @@ export type ContextOutcome =
 export async function awaitContextOutcome(
   app: Pick<SurfaceContextApp, "getContextRequest" | "deleteContextRequest">,
   requestId: string,
-  opts: { waitMs: number; pollMs: number },
+  opts: { waitMs: number; pollMs: number; backoff?: boolean },
 ): Promise<ContextOutcome> {
   const deadline = Date.now() + opts.waitMs;
+  let delay = opts.pollMs;
   try {
     while (Date.now() < deadline) {
-      await sleep(opts.pollMs);
+      await sleep(opts.backoff ? Math.min(delay, Math.max(0, deadline - Date.now())) : delay);
+      if (opts.backoff) delay = Math.min(delay * 2, MAX_ROSTER_DETECTION_LAG_MS);
       const row = await app.getContextRequest(requestId);
       if (!row) return { status: "timeout" };
       if (row.status === "done") return { status: "done", result: row.result ?? { messages: [] } };
@@ -49,16 +53,27 @@ export function createSurfaceContextPuller(
 ): SurfaceContextPuller {
   const waitMs = opts.waitMs ?? FULFILL_WAIT_MS;
   const pollMs = opts.pollMs ?? FULFILL_POLL_MS;
+  const refreshes = new Map<string, Promise<SurfaceContextResult | null>>();
   const parkAndWait = async (source: string, query: SurfaceContextQuery): Promise<SurfaceContextResult | null> => {
     const request = await app.createContextRequest(source, query);
-    const outcome = await awaitContextOutcome(app, request.id, { waitMs, pollMs });
+    const outcome = await awaitContextOutcome(app, request.id, { waitMs, pollMs, backoff: query.syncDirectory });
     if (outcome.status === "done") return outcome.result;
+    if (query.syncDirectory)
+      console.warn("roster refresh", query.channelId, outcome.status, outcome.status === "failed" ? outcome.error : "");
     if (outcome.status === "failed" && outcome.error) return { messages: [], note: outcome.error };
     return null;
   };
   return {
-    async pull(source, query): Promise<SurfaceContextResult | null> {
-      return parkAndWait(source, query);
+    async pull(source, query, tenant): Promise<SurfaceContextResult | null> {
+      if (!query.syncDirectory || !query.channelId || !tenant) return parkAndWait(source, query);
+      const key = JSON.stringify([explicitTenantId(tenant), source, query.channelId]);
+      const pending = refreshes.get(key);
+      if (pending) return pending;
+      const refresh = parkAndWait(source, query).finally(() => {
+        refreshes.delete(key);
+      });
+      refreshes.set(key, refresh);
+      return refresh;
     },
     async searchLive(source, query): Promise<SurfaceContextResult | null> {
       const token = await opts.searchToken?.(source, query.viewer);
@@ -76,7 +91,7 @@ export async function pullSurfaceFiles(
   const count = fileIds.length;
   if (!count) return {};
   const result = await createSurfaceContextPuller(app, { waitMs: SURFACE_FILE_WAIT_MS })
-    .pull(source, { conversationTarget, count: 1, fileIds: [...fileIds] })
+    .pull(source, { conversationTarget, ownRoom: true, count: 1, fileIds: [...fileIds] })
     .catch((e: unknown): SurfaceContextResult => {
       swallow("surface-context: files", e);
       return { messages: [], note: errMessage(e) };

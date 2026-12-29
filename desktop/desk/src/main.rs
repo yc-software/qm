@@ -33,7 +33,7 @@ mod microphone;
 #[cfg(not(target_os = "macos"))]
 mod microphone {
     pub fn watch() -> Result<(), String> {
-        Err("desk microphone needs macOS 14.2 or later".into())
+        Err(crate::MICROPHONE_NEEDS.into())
     }
 }
 
@@ -53,6 +53,7 @@ use base64::Engine;
 use protocol::*;
 use std::io::{BufRead, Write};
 
+const MICROPHONE_NEEDS: &str = "meeting detection needs macOS 14.2 or later";
 const USAGE: &str = "usage:
   desk permissions [--prompt] [--only accessibility|screen_recording|input_monitoring]
   desk apps
@@ -61,7 +62,7 @@ const USAGE: &str = "usage:
   desk press-menu <app> <menu> <item>...
   desk observe <app> [--png out.png]
   desk act <app> '<actions json>' [--png out.png]
-  desk serve            JSON lines on stdin/stdout (see PROTOCOL.md)
+  desk serve            JSON lines on stdin/stdout
   desk microphone       one JSON line whenever the apps using audio input change
   desk whisper <model> <vad model>  transcribe the speech in JSON lines of 16 kHz PCM on stdin to JSON lines of text";
 
@@ -250,7 +251,7 @@ fn send(out: &mut impl Write, resp: &Response) -> Result<(), String> {
 }
 
 fn arrived(lines: &mut impl Iterator<Item = std::io::Result<String>>, id: u64) -> Result<(), Failure> {
-    let line = lines.next().and_then(Result::ok).unwrap_or_default();
+    let line = lines.next().transpose().map_err(|e| Failure::new(ErrorCode::ActionFailed, e.to_string()))?.unwrap_or_default();
     match serde_json::from_str::<Request>(&line) {
         Ok(Request { id: got, cmd: Command::Arrived }) if got == id => Ok(()),
         _ => Err(Failure::new(ErrorCode::BadRequest, format!("expected arrived for request {id}"))),

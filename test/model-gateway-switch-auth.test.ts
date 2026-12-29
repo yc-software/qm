@@ -11,7 +11,7 @@ test("a gateway-only session can switch models mid-turn across providers", async
   const dir = mkdtempSync(join(tmpdir(), "gateway-switch-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const from = getRequiredModel("claude-opus-4-5", false);
-  const to = getRequiredModel("gpt-5", false);
+  const to = getRequiredModel("gpt-5.4", false);
   const modelRuntime = await buildModelRuntime(
     {},
     {

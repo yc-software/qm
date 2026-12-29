@@ -4,6 +4,7 @@ import type { Loop, LoopItem, LoopSourcePayload } from "../../loops/types.ts";
 import { isAccountType } from "../../connectors/oauth.ts";
 import { canonicalJson } from "../../../cli/src/canonical-json.ts";
 import { errMessage } from "../../util/errors.ts";
+import { MAX_INBOUND_FILES } from "../../core/attachments.ts";
 import { publicFetch } from "../../util/network.ts";
 import { refuseWithoutPerson, sendJson } from "../http.ts";
 import { carriesPersonAuthority } from "../artifact-share.ts";
@@ -36,7 +37,6 @@ import { normalizeSchedule, validateUserSchedule } from "../../cron/schedule.ts"
 const MAX_ITEMS_PER_INGEST = 50;
 const MAX_SOURCE_PAYLOAD_BYTES = 64_000;
 const MAX_PROPOSAL_BYTES = 32_000;
-const MAX_FOLLOWUP_CHARS = 4_000;
 
 function jsonSize(value: unknown): number {
   return JSON.stringify(value)?.length ?? 0;
@@ -235,11 +235,7 @@ async function serveItemImage(ctx: ApiCtx): Promise<void> {
 async function getItem(ctx: ApiCtx): Promise<void> {
   const loaded = await loadItem(ctx, loadAdministrable);
   if (!loaded) return;
-  sendJson(
-    ctx.res,
-    200,
-    await itemDetail(ctx, loaded.deps, loaded.loop, (await loaded.deps.items.get(loaded.item.id)) ?? loaded.item),
-  );
+  sendJson(ctx.res, 200, await itemDetail(ctx, loaded.deps, loaded.loop, loaded.item));
 }
 
 async function itemDetail(ctx: ApiCtx, deps: LoopServiceDeps, loop: Loop, item: LoopItem) {
@@ -414,7 +410,7 @@ const followUpOptionsSchema = z.object({
         sizeBytes: z.int().min(1).max(1_000_000_000),
       }),
     )
-    .max(10)
+    .max(MAX_INBOUND_FILES)
     .optional(),
 });
 
@@ -432,12 +428,6 @@ async function followUpOnItem(ctx: ApiCtx): Promise<void> {
   const message = typeof body.message === "string" ? body.message.trim() : "";
   if (!message && !options.attachments?.length)
     return sendJson(ctx.res, 400, { error: "bad_request", message: "message required" });
-  if (message.length > MAX_FOLLOWUP_CHARS) {
-    return sendJson(ctx.res, 400, {
-      error: "bad_request",
-      message: `message must be under ${MAX_FOLLOWUP_CHARS} chars`,
-    });
-  }
   if (typeof body.expectedProposalAt === "number" && item.proposal?.at !== body.expectedProposalAt) {
     return sendJson(ctx.res, 409, {
       error: "draft_changed",
@@ -514,7 +504,7 @@ export async function ensureSentChat(ctx: ApiCtx): Promise<void> {
     sentChat: true,
   } as LoopSourcePayload;
   const defaults = await ensureDefaultInboxLoops(deps.store, owner);
-  const loop = defaults.find((entry) => entry.sources?.includes("gmail"))!;
+  const loop = defaults.find((entry) => entry.surface === "inbox:gmail")!;
   const dedupeKey = accountType === "default" ? `sent-chat:${threadId}` : `sent-chat:${accountType}:${threadId}`;
   const id = loopItemId(loop.id, dedupeKey);
   let item = await deps.items.get(id);

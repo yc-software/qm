@@ -93,8 +93,7 @@ For deployments outside the checkout, substitute their config paths. If a config
 an unsupported contract major, adapting it is part of the sync. Verify non-trivial behavior
 changes in a live dev instance before opening the PR, per AGENTS.md. Production service
 builds must use `--build-from` against this checkout (or deliberately published custom
-images); merging source does not update published runtime images. See the README source
-deployment procedure.
+images); merging source does not update published runtime images.
 
 ## Open the PR
 
@@ -133,7 +132,8 @@ fork never received will fail until those are supplied.
 
 - `git push --mirror` to seed or update a source fork. It copies unrelated branches and
   tags, leaves initial default-branch selection implicit, and can delete destination-only
-  refs. Seed only `main` and explicitly set the default branch as the README shows.
+  refs. Seed only `main` and explicitly set the default branch with
+  `gh repo edit <org>/<repo> --default-branch main`.
 - Pushing a branch whose history contains organization commits to upstream. The
   `upstream-pr` skill pushes upstream only from branches cut fresh from `upstream/main`
   and scrubbed.

@@ -266,6 +266,23 @@ class FakeCore implements SlackCoreClient {
   async externalSlackParticipants(): Promise<boolean> {
     return this.externalParticipants;
   }
+  mayTrust = false;
+  readonly trusted = new Set<string | undefined>();
+  async outsiderAccess(_room: string, outsiders: readonly (string | undefined)[]) {
+    if (this.externalParticipants || outsiders.every((key) => this.trusted.has(key))) return "allowed" as const;
+    return outsiders.includes(undefined) ? ("blocked" as const) : ("askable" as const);
+  }
+  async mayTrustOutsiders(): Promise<boolean> {
+    return this.mayTrust;
+  }
+  async trustOutsiders(
+    _tenant: unknown,
+    _actor: unknown,
+    _room: string,
+    outsiders: readonly (string | undefined)[],
+  ): Promise<void> {
+    for (const key of outsiders) this.trusted.add(key);
+  }
   async ackEmojiOverride(): Promise<string[] | null> {
     return null;
   }
@@ -274,7 +291,7 @@ class FakeCore implements SlackCoreClient {
     this.publishedEmojiCatalogs.push(emoji);
   }
   async surfaceHeaderFacts(): Promise<{ agentLabel?: string; modelName: string }> {
-    return { agentLabel: "Quartermaster", modelName: "Claude Opus 4.8" };
+    return { agentLabel: "Assistant", modelName: "Claude Opus 4.8" };
   }
   onScopeModelChanged(listener: (scope: any) => void): void {
     this.modelChangeListeners.push(listener);
@@ -470,9 +487,8 @@ test("config is all-or-nothing and numeric tuning fails closed", () => {
     SLACK_APP_TOKEN: "xapp",
     SLACK_USER_SNAPSHOT_TTL_MS: "-1",
     SLACK_CHANNEL_MEMBERS_TTL_MS: "NaN",
-    SLACK_MAX_PRIVATE_CHANNELS: "10",
   });
-  assert.deepEqual(config, { botToken: "xoxb", appToken: "xapp", maxPrivateChannels: 10 });
+  assert.deepEqual(config, { botToken: "xoxb", appToken: "xapp" });
 });
 
 test("a core failure the user is told about counts as handled; a quiet one reports failure and forgets the dedup key", async () => {
@@ -1217,6 +1233,51 @@ test("a Slack Connect mention is refused ephemerally and never mirrored", async 
     assert.equal(f.client.posts.length, 0);
     assert.equal(f.client.ephemerals.length, 1);
     assert.match(f.client.ephemerals[0].text, /isn't fully internal/);
+  } finally {
+    await f.stop();
+  }
+});
+
+test("a refusal offers trust only to someone who may give it, and a click covers only the people it named", async () => {
+  const f = await fixture();
+  const mention = (ts: string) =>
+    f.app.emitEvent("app_mention", { channel: "CX", channel_type: "channel", user: "U1", text: "<@UBOT> hi", ts });
+  const press = async (value: string) => {
+    const replies: any[] = [];
+    for (const { pattern, handler } of f.app.actionHandlers)
+      if (pattern === "outsiders_trust")
+        await withTenant(TENANT, () =>
+          handler({
+            ack: async () => {},
+            body: { user: { id: "U1" }, channel: { id: "CX" } },
+            action: { action_id: "outsiders_trust", value },
+            client: f.client,
+            respond: async (body: any) => void replies.push(body),
+          }),
+        );
+    return replies[0].text;
+  };
+  const offered = () => f.client.ephemerals.at(-1).blocks?.[1].elements[0].value;
+  try {
+    await mention("104.1");
+    assert.match(f.client.ephemerals.at(-1).text, /<@UX>/);
+    assert.equal(offered(), undefined);
+    f.core.mayTrust = true;
+    await mention("104.2");
+    const first = offered();
+    f.client.usersById.set("UY", { id: "UY", team_id: "T2", name: "eve", profile: { display_name: "Eve" } });
+    f.client.membersByChannel.set("CX", ["U1", "UX", "UY", "UBOT"]);
+    assert.match(await press(first), /changed/);
+    assert.equal(f.core.trusted.size, 0);
+    await mention("104.3");
+    assert.match(await press(offered()), /^Trusted/);
+    await mention("104.4");
+    assert.equal(f.core.turns.length, 1);
+    f.client.usersById.set("UZ", { id: "UZ", team_id: "T3", name: "sam", profile: { display_name: "Sam" } });
+    f.client.membersByChannel.set("CX", ["U1", "UX", "UY", "UZ", "UBOT"]);
+    await mention("104.5");
+    assert.equal(f.core.turns.length, 1);
+    assert.match(f.client.ephemerals.at(-1).text, /<@UZ>/);
   } finally {
     await f.stop();
   }

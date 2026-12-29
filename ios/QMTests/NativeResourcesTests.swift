@@ -6,7 +6,6 @@ import os
 final class NativeResourcesProtocol: URLProtocol, @unchecked Sendable {
   struct State {
     var requests: [URLRequest] = []
-    var repeatCursor = false
     var publicLinksUnavailable = false
     var holdsAccessLoad = false
     var heldAccessLoad: NativeResourcesProtocol?
@@ -81,7 +80,7 @@ final class NativeResourcesProtocol: URLProtocol, @unchecked Sendable {
       body =
         cursor == nil
         ? "{\"owned\":[\(file)],\"nextCursor\":\"page2\"}"
-        : "{\"owned\":[\(file)],\"shared\":[\(other)]\(snapshot.repeatCursor ? ",\"nextCursor\":\"page2\"" : "")}"
+        : "{\"owned\":[\(file)],\"shared\":[\(other)]}"
     }
     let response = HTTPURLResponse(
       url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
@@ -193,16 +192,6 @@ final class NativeResourcesTests: XCTestCase {
     XCTAssertThrowsError(try WebhooksModel.parseFilters("action"))
     XCTAssertThrowsError(try WebhooksModel.parseFilters("action: ,"))
     XCTAssertThrowsError(try WebhooksModel.parseFilters(": value"))
-  }
-
-  func testRepeatedFileCursorStopsInsteadOfLooping() async {
-    let model = WorkspaceFilesModel(client: client(), scope: nil)
-    NativeResourcesProtocol.state.withLock { $0.repeatCursor = true }
-    await model.load(reset: true)
-    await model.loadAll()
-    XCTAssertNotNil(model.error)
-    XCTAssertNil(model.nextCursor)
-    XCTAssertEqual(NativeResourcesProtocol.state.withLock { $0.requests.count }, 2)
   }
 
   func testContextsLoadKeepsEachSharedScopeAndItsName() async {

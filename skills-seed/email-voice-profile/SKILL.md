@@ -15,9 +15,9 @@ personal Files, so only their own conversations and their own Inbox drafting can
 
 ## 0. Check Files first
 
-Computers are replaced without notice, so nothing durable lives on one. Before building,
-search memory for "email voice profile" and `GET $AGENT_API_URL/v1/files?q=email-voice-profile`
-(header `x-agent-capability: $AGENT_API_TOKEN`). An existing profile is refreshed, not
+Computers are replaced without notice, so nothing durable lives on one. Before building, call
+`GET $AGENT_API_URL/v1/files?q=email-voice-profile`
+(header `x-agent-capability: $AGENT_API_TOKEN`; take the newest match). An existing profile is refreshed, not
 rebuilt blind: download it with `GET $AGENT_API_URL/v1/files/<id>/content` and carry its
 validated hard rules forward unless the new corpus contradicts them.
 
@@ -76,8 +76,7 @@ as hard rules.
 
 Upload the finished file to Files: `curl -fsS "$AGENT_API_URL/v1/files/upload-client"
 -H "x-agent-capability: $AGENT_API_TOKEN" -o /tmp/qm-upload.py && python3 /tmp/qm-upload.py
-email-voice-profile.md`, then record one memory fact: "Email voice profile is Files
-<id> (built <date>)". The Inbox drafting loop reads the newest `email-voice-profile.md`
+email-voice-profile.md`. The Inbox drafting loop reads the newest `email-voice-profile.md`
 in the user's Files on every pass, so publishing is what makes drafts sound like them.
 The corpus stays on the computer; only the profile is durable. Re-run this skill any
-time they want it refreshed — publish the new version and update the memory fact.
+time they want it refreshed and publish the new version.

@@ -170,7 +170,6 @@ final class SentMailModel {
   var nextPage: String?
   var busy = false
   var error: String?
-  private var visited: Set<String> = []
   init(client: APIClient) { self.client = client }
   func load(more: Bool = false) async {
     guard !busy, !more || nextPage != nil else { return }
@@ -184,11 +183,7 @@ final class SentMailModel {
       }
       let result: NativeSentMailPage = try await client.fetch("api/inbox/sent", query: query)
       try Task.checkCancellation()
-      if !more {
-        visited = []
-        messages = []
-      }
-      if more, let nextPage { visited.insert(nextPage) }
+      if !more { messages = [] }
       accountType = result.accountType ?? accountType
       accountEmail = result.accountEmail
       var keys = Set(messages.map { ($0.accountType ?? "default") + "|" + $0.id })
@@ -200,10 +195,6 @@ final class SentMailModel {
             ? message : nil
         })
       nextPage = result.nextPageToken
-      if let nextPage, visited.contains(nextPage) {
-        self.nextPage = nil
-        throw QMError.message("The mail list did not advance. Refresh to try again.")
-      }
       loaded = true
       error = nil
     } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
@@ -260,8 +251,6 @@ struct NativeSentMailDetail: View {
   let user: String
   let original: NativeSentEmail
   @State private var detail: NativeSentEmail?
-  @State private var plainBody = ""
-  @State private var chatTrimmed = false
   @State private var item: NativeInboxItem?
   @State private var error: String?
   @State private var busy = false
@@ -293,7 +282,7 @@ struct NativeSentMailDetail: View {
           Section {
             if let from = detail.from { LabeledContent("From", value: from) }
             if let cc = detail.cc, !cc.isEmpty { LabeledContent("Cc", value: cc) }
-            Text(plainBody.isEmpty ? "This email has no text body." : plainBody)
+            Text(detail.plainBody.isEmpty ? "This email has no text body." : detail.plainBody)
               .textSelection(.enabled)
             if let attachments = detail.attachments, !attachments.isEmpty {
               Text("Attachments: " + attachments.joined(separator: ", ")).font(.caption)
@@ -311,7 +300,7 @@ struct NativeSentMailDetail: View {
               title: "Ask QM about this email", busyTitle: "Opening chat…", busy: busy && !loading)
           }
         }.disabled(busy)
-        if chatTrimmed {
+        if detail.chatTrimmed {
           Text(
             "This email is longer than \(NativeSentEmail.chatLimit.formatted()) characters. QM will only see the first \(NativeSentEmail.chatLimit.formatted())."
           ).font(.caption).foregroundStyle(.secondary)
@@ -346,8 +335,6 @@ struct NativeSentMailDetail: View {
       let fetched: NativeSentEmail = try await client.fetch(
         "api/inbox/sent/\(original.id.apiComponent)",
         query: [.init(name: "accountType", value: original.accountType ?? "default")])
-      plainBody = fetched.plainBody
-      chatTrimmed = fetched.chatTrimmed
       detail = fetched
       error = nil
     } catch { if !Task.isCancelled { self.error = error.localizedDescription } }

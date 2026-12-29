@@ -5,7 +5,6 @@ import type { RunStore, Run } from "../runs/run-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { assertSwarmRun, type SwarmRunFence } from "./swarm-fence.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
-import { jsonbStringify } from "../util/text.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { currentTenant } from "../tenants/context.ts";
 
@@ -75,15 +74,8 @@ export interface Swarm {
 
 export type SwarmControlState = "active" | "paused" | "stopped";
 
-const memberIndex = new WeakMap<SwarmMember[], Map<string, SwarmMember>>();
-
 export function memberById(swarm: Swarm, id: string): SwarmMember | undefined {
-  let index = memberIndex.get(swarm.members);
-  if (!index || index.size !== swarm.members.length) {
-    index = new Map(swarm.members.map((member) => [member.id, member]));
-    memberIndex.set(swarm.members, index);
-  }
-  return index.get(id);
+  return swarm.members.find((member) => member.id === id);
 }
 
 export function controlState(swarm: Swarm, memberId: string): SwarmControlState {
@@ -153,7 +145,6 @@ export function createSwarmStore(
     if (!authority) throw new Error("swarm run validation unavailable");
     const pg = authority.pg;
     if (pg) {
-      await backing.get(id);
       return withPgTransaction(await pg.pool(), async (client) => {
         await client.query("SET LOCAL lock_timeout = '10s'");
         await client.query("SET LOCAL statement_timeout = '15s'");
@@ -168,18 +159,9 @@ export function createSwarmStore(
           [fence.sessionId, fence.scopeId, fence.threadRef],
         );
         if (!session.rowCount) throw new Error("capability session mismatch");
-        await client.query(
-          "INSERT INTO durable_map_versions (tbl,v) VALUES ('swarms',1) ON CONFLICT (tenant_id, tbl) DO UPDATE SET v=durable_map_versions.v+1",
-        );
-        const current = await client.query<{ json: SwarmStorage }>("SELECT json FROM swarms WHERE id=$1 FOR UPDATE", [
-          id,
-        ]);
-        const next = mutate(current.rows[0]?.json ?? null);
-        await client.query(
-          "INSERT INTO swarms (id,json) VALUES ($1,$2) ON CONFLICT (tenant_id, id) DO UPDATE SET json=EXCLUDED.json",
-          [id, jsonbStringify(next)],
-        );
+        const [next] = await backing.mutateMany([{ id, apply: mutate }], client);
         assertSwarmRun(fence, run);
+        if (!next) throw new Error("swarm not found");
         return next;
       });
     }

@@ -33,6 +33,7 @@ export interface RegistryBrain {
   label: string;
   updatedAt: number;
   updatedBy: string;
+  updatedByAgent?: true;
 }
 
 interface RegistryBinding {
@@ -299,6 +300,7 @@ export interface RegistryChange extends RegistryContext {
   actor: string;
   now: number;
   clientSecretRef?: string;
+  viaAgent?: boolean;
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -324,7 +326,7 @@ function publicUrl(url: string): void {
   const { protocol, hostname } = new URL(url);
   if (protocol !== "https:" || isPrivateHost(hostname))
     throw invalid(
-      `url (${protocol}//${hostname}) must use HTTPS at a public address: QM never calls a registry brain on a private network (docs/memory-providers.md#memory-registry)`,
+      `url (${protocol}//${hostname}) must use HTTPS at a public address: QM never calls a registry brain on a private network`,
     );
 }
 
@@ -367,6 +369,7 @@ export function putBrain(
     label: text(body.label ?? existing?.label, "label"),
     updatedAt: change.now,
     updatedBy: change.actor,
+    ...(change.viaAgent ? { updatedByAgent: true as const } : {}),
   };
   checkClient(brain, registeredClients(record, change.overlayClients));
   try {

@@ -373,6 +373,8 @@ test("spend totals are cached per tenant", async () => {
     scopeId: scopeId("org", "acme"),
     origin: "conversation",
     cronId: null,
+    billing: null,
+    provider: null,
     calls: 1,
     costUsd: 9,
     input: 0,

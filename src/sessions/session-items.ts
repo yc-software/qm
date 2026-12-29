@@ -94,6 +94,8 @@ function transcriptItemPredicate(alias: string): string {
   )`;
 }
 
+const ASSISTANT_POSTS = `i.kind='AgentMessage' OR (i.kind='ToolCall' AND i.body->>'action'='post')`;
+
 export function createSessionItems(deps: {
   db: PgPool;
   now: () => number;
@@ -152,8 +154,8 @@ export function createSessionItems(deps: {
       sql += ` AND i.external_id = ANY($${params.length}::text[]) AND i.kind = 'UserMessage' AND ${receipt("i")}`;
     }
     if (opts?.messagesOnly === "user") sql += ` AND i.kind IN ${USER_KINDS} AND i.variant IS NULL`;
-    else if (opts?.messagesOnly === "chat")
-      sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind='AgentMessage' OR (i.kind='ToolCall' AND i.body->>'action'='post'))`;
+    else if (opts?.messagesOnly === "assistant") sql += ` AND (${ASSISTANT_POSTS})`;
+    else if (opts?.messagesOnly === "chat") sql += ` AND (i.kind IN ${USER_KINDS} OR ${ASSISTANT_POSTS})`;
     else if (opts?.messagesOnly)
       sql += " AND i.kind IN ('UserMessage', 'SteeringMessage', 'AgentMessage') AND i.variant IS NULL";
     if (opts?.resultsFor) {
@@ -165,6 +167,10 @@ export function createSessionItems(deps: {
     if (opts?.beforeSeq !== undefined) {
       params.push(opts.beforeSeq);
       sql += ` AND i.seq < $${params.length}`;
+    }
+    if (opts?.createdThrough !== undefined) {
+      params.push(opts.createdThrough);
+      sql += ` AND i.created_at <= ${tsOf(`$${params.length}`)}`;
     }
     if (opts?.turnId !== undefined) {
       params.push(opts.turnId);

@@ -183,7 +183,9 @@ test("clearing the query cancels pending and in-flight searches", async () => {
   assert.doesNotMatch(results(), searching);
 });
 
-test("Enter on another control or while searching opens or asks nothing unintended", async () => {
+test("search leaves composition keys to the IME and ignores Enter outside the input or while loading", async () => {
+  for (const init of [{ isComposing: true }, { keyCode: 229 }])
+    for (const key of ["Enter", "ArrowDown", "ArrowUp", "Escape"]) assert.equal(press(key, init), true);
   for (const control of document.querySelectorAll(".chat-search-cancel, .chat-search-row:not(.selected)"))
     assert.equal(press("Enter", {}, control) && press("ArrowDown", {}, control) && press("Tab", {}, control), true);
   input()!.focus();

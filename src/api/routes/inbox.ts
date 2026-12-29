@@ -16,6 +16,7 @@ import { forInboxLoopsPeople, inboxPreviewEnabled } from "./loops.ts";
 import { cronSummary } from "./loop-items.ts";
 import { isObj } from "./shared.ts";
 import { withActor, type ApiCtx, type Route } from "./route.ts";
+import { DEFAULT_INBOX_FILTER, INBOX_FILTERS } from "../../surfaces/user-settings.ts";
 
 interface InboxView {
   status: number;
@@ -26,7 +27,7 @@ function reply(status: number, body: Record<string, unknown>): InboxView {
   return { status, body };
 }
 
-type InboxFilter = "human" | "all" | "triaged";
+type InboxFilter = (typeof INBOX_FILTERS)[number];
 
 function inboxItemVisible(item: Pick<LoopItemSummary, "verdict" | "sourcePayload">, filter: InboxFilter): boolean {
   const state = item.verdict?.state;
@@ -111,10 +112,10 @@ export async function inboxView(ctx: ApiCtx): Promise<InboxView | null> {
     });
   }
   const requestedFilter = ctx.url.searchParams.get("filter");
-  if (requestedFilter !== null && !["all", "human", "triaged"].includes(requestedFilter))
+  if (requestedFilter !== null && !(INBOX_FILTERS as readonly string[]).includes(requestedFilter))
     return reply(400, { error: "invalid_filter" });
   const savedFilter = requestedFilter ?? (await preferences.get(uiStateId(acting.actorId, "inbox-filter")))?.value;
-  const inboxFilter: InboxFilter = savedFilter === "all" || savedFilter === "triaged" ? savedFilter : "human";
+  const inboxFilter: InboxFilter = INBOX_FILTERS.find((f) => f === savedFilter) ?? DEFAULT_INBOX_FILTER;
   const loopsById = new Map(selected.map((loop) => [loop.id, loop]));
   const handled = ctx.url.searchParams.get("view") === "handled";
   const sent = ctx.url.searchParams.get("view") === "sent";

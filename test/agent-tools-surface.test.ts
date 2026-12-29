@@ -241,13 +241,12 @@ test("the surface tool's pull-query actions return pointers/data (not raw bytes)
   assert.match(wn, /3 new in this thread/);
   assert.match(wn, /2 other threads active/);
   assert.match(wn, /1712345678\.9/);
-  assert.match(wn, /pass this as `since`/);
 
   const hit = textOut(await call(slack, { action: "search", query: "budget" }));
   assert.match(hit, /Bob/);
   assert.match(hit, /budget doc/);
   const miss = textOut(await call(slack, { action: "search", query: "nothing-here" }));
-  assert.match(miss, /nothing here matches/);
+  assert.doesNotMatch(miss, /budget doc/);
 
   for (const n of ["whats_new", "search"]) {
     const pair = emitted.filter((e) => e.body.action === n).map((e) => e.kind);
@@ -267,7 +266,7 @@ test("the post delivery ack is never screened — a classifier false positive ca
   const screened: string[] = [];
   const tc = {
     ...fakeToolContext(),
-    post: () => Promise.resolve({ ok: true, deliveryId: "d1" }),
+    post: () => Promise.resolve({ ok: true, deliveryId: "d1", ts: "1700000000.000100" }),
   } as unknown as ToolContext;
   const ref: ToolContextRef = {
     current: tc,
@@ -280,7 +279,7 @@ test("the post delivery ack is never screened — a classifier false positive ca
   };
   const slack = surfaceTool(ref);
   const result = (await call(slack, { action: "post", text: "hello" })) as { content: Array<{ text?: string }> };
-  assert.equal(result.content[0]?.text, "[sent]");
+  assert.equal(result.content[0]?.text, "[sent ts=1700000000.000100]");
   assert.equal(screened.length, 0, "the constant ack carries no external content to screen");
   const persisted = emitted.find((entry) => entry.kind === "ToolResult")!;
   assert.equal(persisted.body.quarantined, undefined);

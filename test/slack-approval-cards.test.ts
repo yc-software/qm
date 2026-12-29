@@ -24,7 +24,13 @@ function cardLines(msg: { blocks: Array<Record<string, any>> }): string[] {
 }
 
 test("a card offers Allow, Always allow with no dialog, and Decline, and says what Always covers", () => {
-  const card = { requestId: "req-1", command: "git push", reason: "force push", grantCovers: "Commands matching git*" };
+  const card = {
+    requestId: "req-1",
+    completeText: "command" as const,
+    command: "git push",
+    reason: "force push",
+    grantCovers: "Commands matching git*",
+  };
   const value = approvalCardValue("req-1", ["req-1"]);
   assert.deepEqual(parseApprovalCardValue(value), { cardId: "req-1", shown: value.slice(6) });
   const open = approvalMessage([card]);
@@ -50,22 +56,13 @@ test("a card offers Allow, Always allow with no dialog, and Decline, and says wh
     assert.deepEqual(offered(card, { ...other, ...narrower }), ["hilo_allow_once", "hilo_deny"]);
 });
 
-test("a huge command and request stay within Slack's limits on the card, which can still be allowed", () => {
-  const huge = { requestId: "req-1", command: "x".repeat(60000), reason: "writes files" };
-  const msg = approvalMessage([{ ...huge, purpose: "because ".repeat(2000), summary: "y".repeat(5000) }]);
-  const texts = (value: unknown): string[] => {
-    if (typeof value === "string") return [value];
-    return value && typeof value === "object" ? Object.values(value).flatMap(texts) : [];
-  };
-  assert.ok([msg.text, ...texts(msg.blocks)].every((text) => text.length <= 3000));
-  assert.deepEqual(
-    buttons(msg).map((b) => b.action_id),
-    ["hilo_allow_once", "hilo_deny", "hilo_review"],
-  );
-});
-
 test("a command card leads with what the agent said it is for, then QM's reading, the command and why it was flagged", () => {
-  const push = { requestId: "req-1", command: "git push --force origin main", reason: "force push" };
+  const push = {
+    requestId: "req-1",
+    completeText: "command" as const,
+    command: "git push --force origin main",
+    reason: "force push",
+  };
   const purpose = "Overwrite the stale main after rebasing the hotfix";
   const summary = "Force-pushes local main over the remote branch.";
   const fact = "`git push --force origin main` · Flagged as: force push";
@@ -297,6 +294,25 @@ test("whatever the card cuts is whole behind Review: a long one-line command, a 
   assert.equal(buttons(cut).at(-1).action_id, "hilo_review");
   const wordy = { ...purposedCall, purpose: `${"why ".repeat(900)}the end` };
   assert.ok(!JSON.stringify(approvalMessage([wordy]).blocks).includes("the end"));
+  const texts = (value: unknown): string[] => {
+    if (typeof value === "string") return [value];
+    return value && typeof value === "object" ? Object.values(value).flatMap(texts) : [];
+  };
+  const huge = approvalMessage([
+    {
+      requestId: "req-1",
+      completeText: "command",
+      command: "x".repeat(60_000),
+      reason: "writes files",
+      purpose: wordy.purpose,
+      summary: "y".repeat(5_000),
+    },
+  ]);
+  assert.ok(texts(huge).every((text) => text.length <= 3000));
+  assert.deepEqual(
+    buttons(huge).map((b) => b.action_id),
+    ["hilo_allow_once", "hilo_deny", "hilo_review"],
+  );
   const modal = approvalReviewView([wordy, { ...wordy, requestId: "req-2" }], at) as any;
   assert.equal(JSON.stringify(modal.blocks).split("the end").length, 2, "the request the card cut is there once");
   const text = `${"status ".repeat(100)}ETA is ~2 weeks. ${"more ".repeat(300)}the last sentence`;
