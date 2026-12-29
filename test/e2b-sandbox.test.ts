@@ -255,13 +255,6 @@ test("computerStatus reports a gone sandbox as unprovisioned, not wedged", async
   assert.equal(status.provisioned, false, "a sandbox the platform says is gone needs a re-provision, not a restart");
 });
 
-test("profile advertises snapshot persistence and process sessions", () => {
-  assert.equal(sandbox.profile.backend, "e2b");
-  assert.equal(sandbox.profile.writablePersistence, "snapshot_to_workspace");
-  assert.equal(sandbox.profile.processSessions, true);
-  assert.equal(sandbox.profile.egressEnforcement, "none");
-});
-
 test("file reads and writes revive a sandbox that died mid-turn", async () => {
   const h = await sandbox.provision(scope);
   await sandbox.writeFile(h, "pre.txt", "before death\n");

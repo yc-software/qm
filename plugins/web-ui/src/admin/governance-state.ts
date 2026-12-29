@@ -3,13 +3,67 @@ import { errChain } from "../../../chassis/src/errors.ts";
 export type Rule = { id: number; pattern: string; decision: string; reason: string };
 export type Bot = { id: number; botId: string; name: string; on: boolean };
 let nextId = 0;
-const fieldNames: Record<string, Record<string, string>> = {
-  "security-posture": { "security-posture": "posture" },
-  "sharing-posture": { "sharing-posture": "posture" },
-  "org-ambient": { "governance-org-ambient": "on" },
-  "ambient-policy": { "ambient-enabled": "ambientEnabled", "ambient-orders": "orders" },
-  egress: { egress: "allowedHosts", "egress-deny": "deniedHosts" },
-  "command-policy": {},
+const collectors: Record<string, (s: GovernanceState, validate: boolean) => Record<string, any>> = {
+  "command-policy": (s, validate) => ({
+    mode: s.draft.mode || "denylist",
+    rules: s.rules
+      .filter((r) => r.pattern.trim())
+      .map((r) => {
+        const error = validate && patternError(r.pattern);
+        if (error) throw new Error("Fix the highlighted regular expression before saving: " + error);
+        return {
+          pattern: r.pattern.trim(),
+          decision: r.decision,
+          ...(r.reason.trim() ? { reason: r.reason.trim() } : {}),
+        };
+      }),
+  }),
+  "ambient-policy": (s, validate) => {
+    const bots: Record<string, any> = {};
+    const seen = new Set<string>();
+    for (const bot of s.bots) {
+      const botId = bot.botId.trim();
+      if (validate && seen.has(botId)) throw new Error(`Bot ${botId} is listed twice.`);
+      seen.add(botId);
+      if (!bot.on) continue;
+      if (validate && !/^\S+$/.test(botId))
+        throw new Error(`"${botId}" isn't a bot ID. Use the ID shown for the bot, like B0123456789.`);
+      bots[botId] = bot.name ? { name: bot.name } : {};
+    }
+    return {
+      orders: s.draft.orders || "",
+      bots,
+      ambientEnabled: s.draft.ambientEnabled ?? null,
+      baseUpdatedAt: s.draft.baseUpdatedAt || 0,
+    };
+  },
+  egress: (s, validate) => {
+    const parse = (raw: string, label: string) =>
+      [
+        ...new Set(
+          (raw || "")
+            .split("\n")
+            .map((h) => h.trim().toLowerCase())
+            .filter(Boolean),
+        ),
+      ].map((host) => {
+        if (
+          validate &&
+          (/\s|:\/\/|[/@?#]/.test(host) ||
+            host.startsWith(".") ||
+            host.endsWith(".") ||
+            !/^[a-z0-9:[\]._-]+$/.test(host))
+        )
+          throw new Error(label + ' contains invalid host "' + host + '". Use hostnames or IPs, not URLs.');
+        return host;
+      });
+    const allowedHosts = parse(s.draft.allowedHosts, "Allowlist");
+    const deniedHosts = parse(s.draft.deniedHosts, "Denylist");
+    const overlap = allowedHosts.find((host) => deniedHosts.includes(host));
+    if (validate && overlap)
+      throw new Error(`Host "${overlap}" appears in both lists. Remove it from one list before saving.`);
+    return { allowedHosts, deniedHosts };
+  },
 };
 export class GovernanceState extends SettingState {
   rules: Rule[] = [];
@@ -20,21 +74,6 @@ export class GovernanceState extends SettingState {
   denyEditor = false;
   scope = "";
   context: Record<string, any> = {};
-  get dirty() {
-    try {
-      this.collect();
-    } catch {
-      return true;
-    }
-    return JSON.stringify(this.collect(false)) !== this.baseline;
-  }
-  value(id: string) {
-    return this.draft[fieldNames[this.key]?.[id]] ?? "";
-  }
-  change(id: string, value: unknown) {
-    this.draft[fieldNames[this.key][id]] = value;
-    this.changed();
-  }
   load(body: Record<string, any>, context = this.context, scope = this.scope) {
     this.context = context;
     this.scope = scope;
@@ -68,69 +107,7 @@ export class GovernanceState extends SettingState {
     this.loaded();
   }
   collect(validate = true): Record<string, any> {
-    if (this.key === "command-policy") {
-      const rules = this.rules
-        .filter((r) => r.pattern.trim())
-        .map((r) => {
-          if (validate) {
-            const error = patternError(r.pattern);
-            if (error) throw new Error("Fix the highlighted regular expression before saving: " + error);
-          }
-          return {
-            pattern: r.pattern.trim(),
-            decision: r.decision,
-            ...(r.reason.trim() ? { reason: r.reason.trim() } : {}),
-          };
-        });
-      return { mode: this.draft.mode || "denylist", rules };
-    }
-    if (this.key === "ambient-policy") {
-      const bots: Record<string, any> = {};
-      const seen = new Set<string>();
-      for (const bot of this.bots) {
-        const botId = bot.botId.trim();
-        if (validate && seen.has(botId)) throw new Error(`Bot ${botId} is listed twice.`);
-        seen.add(botId);
-        if (!bot.on) continue;
-        if (validate && !/^\S+$/.test(botId))
-          throw new Error(`"${botId}" isn't a bot ID. Use the ID shown for the bot, like B0123456789.`);
-        bots[botId] = bot.name ? { name: bot.name } : {};
-      }
-      return {
-        orders: this.draft.orders || "",
-        bots,
-        ambientEnabled: this.draft.ambientEnabled ?? null,
-        baseUpdatedAt: this.draft.baseUpdatedAt || 0,
-      };
-    }
-    if (this.key === "egress") {
-      const parse = (raw: string, label: string) =>
-        [
-          ...new Set(
-            (raw || "")
-              .split("\n")
-              .map((s) => s.trim().toLowerCase())
-              .filter(Boolean),
-          ),
-        ].map((host) => {
-          if (
-            validate &&
-            (/\s|:\/\/|[/@?#]/.test(host) ||
-              host.startsWith(".") ||
-              host.endsWith(".") ||
-              !/^[a-z0-9:[\]._-]+$/.test(host))
-          )
-            throw new Error(label + ' contains invalid host "' + host + '". Use hostnames or IPs, not URLs.');
-          return host;
-        });
-      const allowedHosts = parse(this.draft.allowedHosts, "Allowlist");
-      const deniedHosts = parse(this.draft.deniedHosts, "Denylist");
-      const overlap = allowedHosts.find((host) => deniedHosts.includes(host));
-      if (validate && overlap)
-        throw new Error(`Host "${overlap}" appears in both lists. Remove it from one list before saving.`);
-      return { allowedHosts, deniedHosts };
-    }
-    return structuredClone(this.draft);
+    return collectors[this.key]?.(this, validate) ?? structuredClone(this.draft);
   }
   get warnings(): string[] {
     if (this.key === "egress") {
@@ -162,7 +139,12 @@ export function patternError(pattern: string): string {
     return errChain(error);
   }
 }
-export const states = new Map(Object.keys(fieldNames).map((key) => [key, new GovernanceState(key)]));
+export const states = new Map(
+  ["security-posture", "sharing-posture", "org-ambient", "ambient-policy", "command-policy", "egress"].map((key) => [
+    key,
+    new GovernanceState(key),
+  ]),
+);
 export function load(data: Record<string, any>, scope: string, only?: string) {
   const resources: Record<string, [boolean, Record<string, any>]> = {
     "security-posture": ["securityPosture" in data, { posture: data.securityPosture || "auto" }],

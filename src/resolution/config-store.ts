@@ -55,6 +55,7 @@ interface PersistedModelAccount extends PersistedScopedFlag {
 }
 
 export type PersistedScopedFlag = ScopedRow<"on", boolean>;
+export type OutsiderAccess = "allowed" | "askable" | "blocked";
 export interface PersistedBaseModel {
   scopeId: ScopeId;
   embeddingModelId?: string;
@@ -103,6 +104,7 @@ export interface OrgBranding {
   markUrl?: string;
   selfLabel?: string;
   orgName?: string;
+  greeting?: string;
   supportSlackUrl?: string;
 }
 export interface PersistedDeploymentIdentity {
@@ -143,8 +145,9 @@ export interface ScopedConfigStore {
   setApprovalGrantModes(id: ScopeId, modes: ApprovalGrantModes): Promise<void>;
   getEgress(id: ScopeId): EgressPolicy | null;
   setEgress(id: ScopeId, policy: EgressPolicy): Promise<void>;
-  setExternalSlackParticipants(id: ScopeId, on: boolean): Promise<void>;
-  getExternalSlackParticipantsDurable(id: ScopeId): Promise<boolean>;
+  setExternalSlackParticipants(id: ScopeId, on: boolean | null, outsiders?: readonly string[]): Promise<void>;
+  getExternalSlackParticipantsDurable(id: ScopeId): Promise<boolean | null>;
+  outsiderAccess(id: ScopeId, outsiders: readonly (string | undefined)[]): Promise<OutsiderAccess>;
   getChannelHeaderPin(id: ScopeId): boolean;
   setChannelHeaderPin(id: ScopeId, on: boolean | null): Promise<void>;
   getChannelHeaderPinDurable(id: ScopeId): Promise<boolean>;
@@ -214,7 +217,7 @@ export interface ConfigStoreMaps {
   sharingPostures?: DurableMap<PersistedSharingPosture>;
   approvalGrantModes?: DurableMap<PersistedApprovalGrantModes>;
   egressPolicies?: DurableMap<PersistedEgressPolicy>;
-  externalSlackParticipants?: DurableMap<PersistedScopedFlag>;
+  externalSlackParticipants?: DurableMap<PersistedScopedFlag & { outsiders?: readonly string[] }>;
   channelHeaderPin?: DurableMap<PersistedScopedFlag>;
   baseModels?: DurableMap<PersistedBaseModel>;
   orgAmbient?: DurableMap<PersistedScopedFlag>;
@@ -276,6 +279,7 @@ export function createConfigStore(
     secrets?: SecretStoreFactory;
     defaultSecurityPosture?: SecurityPosture;
     defaultSharingPosture?: SharingPosture;
+    trustedOutsiders?: () => Promise<readonly string[]>;
   },
 ): ScopedConfigStore {
   const tenantState = perTenant<{
@@ -351,7 +355,11 @@ export function createConfigStore(
     sharingPostures: field("sharingPostures", "posture"),
     approvalGrantModes: field("approvalGrantModes", "modes"),
     egressPolicies: field("egressPolicies", "policy"),
-    externalSlackParticipants: field("externalSlackParticipants", "on"),
+    externalSlackParticipants: setting(
+      "externalSlackParticipants",
+      ({ on, outsiders }) => ({ on, outsiders }),
+      (id, value) => ({ scopeId: id, ...value }),
+    ),
     channelHeaderPin: field("channelHeaderPin", "on"),
     orgAmbient: field("orgAmbient", "on", true),
     interactiveFastMode: field("interactiveFastMode", "on", true),
@@ -581,10 +589,21 @@ export function createConfigStore(
       settings.approvalGrantModes.set(id, { session: !!modes.session, always: !!modes.always }),
     getEgress: (id) => settings.egressPolicies.get(id) ?? (id === org ? orgDefaultEgress : null),
     setEgress: (id, policy) => settings.egressPolicies.set(id, policy),
-    setExternalSlackParticipants: (id, on) => settings.externalSlackParticipants.set(id, on),
+    setExternalSlackParticipants: (id, on, outsiders) =>
+      settings.externalSlackParticipants.set(id, on === null ? null : { on, outsiders }),
     getExternalSlackParticipantsDurable: async (id) =>
-      ((await settings.externalSlackParticipants.durable(org)) ?? false) ||
-      ((await settings.externalSlackParticipants.durable(id)) ?? false),
+      (await settings.externalSlackParticipants.durable(id))?.on ?? null,
+    async outsiderAccess(id, outsiders) {
+      const [everywhere, room] = await Promise.all([
+        settings.externalSlackParticipants.durable(org),
+        settings.externalSlackParticipants.durable(id),
+      ]);
+      if (everywhere) return everywhere.on ? "allowed" : "blocked";
+      if (outsiders.includes(undefined)) return "blocked";
+      const installed = room?.on === false ? [] : ((await opts.trustedOutsiders?.()) ?? []);
+      const trusted = new Set([...installed, ...(room?.outsiders ?? [])]);
+      return outsiders.every((key) => trusted.has(key!)) ? "allowed" : "askable";
+    },
     getChannelHeaderPin: (id) => settings.channelHeaderPin.get(id) ?? settings.channelHeaderPin.get(org) ?? false,
     async setChannelHeaderPin(id, on) {
       await settings.channelHeaderPin.set(id, on);

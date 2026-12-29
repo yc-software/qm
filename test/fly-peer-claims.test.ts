@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import type { DescribeTasksCommandOutput } from "@aws-sdk/client-ecs";
 import {
   claimFlyPeer,
   createEcsTaskStopped,
@@ -61,7 +62,7 @@ test("ECS termination requires the exact task and STOPPED status without failure
     [{ tasks: [{ taskArn: "other", lastStatus: "STOPPED" }] }, false],
     [{ tasks: [] }, false],
     [{ failures: [{ arn: "owner", reason: "MISSING" }] }, false],
-  ] satisfies Array<[Partial<import("@aws-sdk/client-ecs").DescribeTasksCommandOutput>, boolean]>) {
+  ] satisfies Array<[Partial<DescribeTasksCommandOutput>, boolean]>) {
     const stopped = createEcsTaskStopped({
       cluster: "company",
       describe: async (command) => {
@@ -69,7 +70,7 @@ test("ECS termination requires the exact task and STOPPED status without failure
         return {
           $metadata: {},
           ...structuredClone(response),
-        } as import("@aws-sdk/client-ecs").DescribeTasksCommandOutput;
+        } as DescribeTasksCommandOutput;
       },
     });
     assert.equal(await stopped("owner"), expected);

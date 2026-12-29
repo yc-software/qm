@@ -101,7 +101,7 @@ test("mirror and live render the same allowed message subtypes", async () => {
     const serializer = createConversationSerializer({
       ids,
       directory,
-      externalParticipantsEnabled: async () => false,
+      outsiderAccess: async () => "blocked" as const,
       readHistory: createSlackHistoryReader({ core: reader, ids, ...allow }),
     });
     const result = await serializer.serializeSlackConversation(
@@ -184,7 +184,7 @@ test("event mirroring preserves mention IDs for current-context rendering", asyn
     const serializer = createConversationSerializer({
       ids,
       directory: mentionDirectory,
-      externalParticipantsEnabled: async () => true,
+      outsiderAccess: async () => "allowed" as const,
       readHistory,
     });
     const page = await readHistory({ conversations: { history: async () => ({ messages: [raw] }) } }, "C");
@@ -245,7 +245,7 @@ test("bot and attachment presentation metadata roundtrip", async () => {
       const serializer = createConversationSerializer({
         ids,
         directory,
-        externalParticipantsEnabled: async () => true,
+        outsiderAccess: async () => "allowed" as const,
         readHistory: createSlackHistoryReader({ core: reader, ids, ...allow }),
       });
       const result = await serializer.serializeSlackConversation(

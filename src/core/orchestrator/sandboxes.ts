@@ -63,6 +63,8 @@ export interface TurnSandboxContext {
   egressTokenForTurn: string | undefined;
   egressTokenForPolicy: (policy: Resolution["egress"]) => Promise<string | undefined>;
   openResourceAccess?: boolean;
+  webhookTurn?: boolean;
+  internalAudience?: boolean;
   visibleSkillsForTurn: (sources?: readonly string[]) => Promise<SkillResolution[]>;
   reviewGate: boolean;
 }
@@ -170,8 +172,10 @@ async function releasePool(t: TurnPool): Promise<void> {
     }
   let live: Promise<Set<string | undefined>> | undefined;
   const hasLiveJob = async (handle: SandboxHandle): Promise<boolean> => {
-    if (!deps.processes || !handle.resourceId) return false;
-    live ??= deps.processes.listLive().then((processes) => new Set(processes.map((p) => p.sandboxId)));
+    if (!handle.resourceId) return false;
+    live ??= Promise.all([deps.processes?.listLive() ?? [], deps.harness?.list(scopeId) ?? []]).then(
+      ([processes, sessions]) => new Set([...processes, ...sessions].map((work) => work.sandboxId)),
+    );
     return (await live).has(handle.resourceId);
   };
   const released = await Promise.allSettled(
@@ -467,14 +471,17 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
     return handle;
   };
   const writableScopeId = resolution.writableScopeId;
-  const { accessResource, usableResources, jobComputerPlan } = createTurnSandboxAccess({
+  const { accessResource, usableResources, jobComputerPlan, memberTurn } = createTurnSandboxAccess({
     deps,
     actor,
     resolution,
     scopeId,
     audienceScopeId: ctx.audienceScopeId,
     openResourceAccess,
+    botActor: input.botActor,
     botMayUse,
+    internalAudience: ctx.internalAudience === true,
+    webhook: ctx.webhookTurn === true,
   });
   const provisionJobComputer = async (): Promise<SandboxHandle> => {
     const resources = deps.sandboxResources!;
@@ -554,6 +561,7 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
     provisionJobSandbox,
     accessResource,
     usableResources,
+    memberTurn,
     provisionResource,
     useSkill: turnSkills.useSkill,
     reclaimBox,

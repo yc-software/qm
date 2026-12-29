@@ -20,7 +20,7 @@ struct ShellNav: View {
   @Binding var page: ShellPage
   let blankChat: Bool
   let waiting: Int
-  let onNew: () -> Void
+  let onNew: (NewChatMode?) -> Void
 
   private var selected: ShellNavItem {
     if showingConversations { return .conversations }
@@ -55,7 +55,7 @@ struct ShellNav: View {
       UIImpactFeedbackGenerator(style: .light).impactOccurred()
       switch target {
       case .conversations: showingConversations = true
-      case .new: onNew()
+      case .new: onNew(nil)
       case .voice:
         page = .voice
         showingConversations = false
@@ -78,6 +78,22 @@ struct ShellNav: View {
         .contentShape(Rectangle())
     }
     .buttonStyle(NavPressStyle())
+    .contentShape(.contextMenuPreview, Capsule())
+    .contextMenu {
+      if target == .new {
+        ForEach(NewChatMode.allCases, id: \.self) { mode in
+          Button {
+            onNew(mode)
+          } label: {
+            Label {
+              Text(mode.title)
+            } icon: {
+              mode.icon
+            }
+          }
+        }
+      }
+    }
     .foregroundStyle(QMTheme.ink.opacity(isSelected ? 1 : 0.6))
     .accessibilityLabel(label)
     .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -121,7 +137,7 @@ struct ShellChrome: ViewModifier {
   @Binding var showingConversations: Bool
   @Binding var page: ShellPage
   let blankChat: Bool
-  let onNew: () -> Void
+  let onNew: (NewChatMode?) -> Void
   @State private var keyboardUp = false
   @Environment(\.scenePhase) private var phase
 

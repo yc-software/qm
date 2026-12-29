@@ -136,7 +136,7 @@ export function buildEventWakeEnvelope(o: EventWakeEnvelopeOpts): string {
   ].join("\n");
 }
 
-const WAKE_EVENT_CHARS = 16_000;
+export const WAKE_EVENT_CHARS = 16_000;
 
 export function capWakeEvent(text: string, keep: "head" | "tail"): string {
   let slice = keep === "tail" ? text.slice(-WAKE_EVENT_CHARS) : text.slice(0, WAKE_EVENT_CHARS);

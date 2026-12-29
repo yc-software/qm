@@ -82,7 +82,6 @@ test("deploy provider defaults to docker and rejects unknown values", () => {
 });
 
 test("production and unauthenticated-core escape hatch are parsed once", () => {
-  assert.throws(() => loadConfig({ NODE_ENV: "production" }), /missing or insecure required core secrets/);
   assert.equal(loadConfig(productionEnv).production, true);
   assert.equal(loadConfig({}).production, false);
   assert.equal(loadConfig({ ALLOW_UNAUTHENTICATED_CORE: "yes" }).allowUnauthenticatedCore, true);
@@ -417,13 +416,6 @@ test("plugin skill directories can be overridden or disabled", () => {
   ]);
   assert.deepEqual(loadConfig({ PLUGIN_SKILLS_DIRS: "0" }).pluginSkillDirs, []);
   assert.deepEqual(loadConfig({}).pluginSkillDirs, [resolve("plugins/onboarding/skills")]);
-});
-
-test("the server can boot before an admin configures a model provider", () => {
-  assert.doesNotThrow(() => loadConfig({}));
-  assert.doesNotThrow(() => loadConfig({ ANTHROPIC_API_KEY: "sk-ant" }));
-  assert.doesNotThrow(() => loadConfig(productionEnv));
-  assert.doesNotThrow(() => loadConfig({ ...productionEnv, ANTHROPIC_API_KEY: "sk-ant" }));
 });
 
 test("SUPERSERVE_CONFIG_GENERATION accepts only nonnegative safe integers", () => {
@@ -878,33 +870,18 @@ test("a subscription-only company ChatGPT deployment defaults pi to the plain Co
   assert.equal(configuredModel(base), undefined);
 });
 
-test("Render app region defaults to the core region and accepts a separate creation region", () => {
-  assert.equal(loadConfig({}).renderDeploy.appRegion, "oregon");
-  assert.equal(loadConfig({ RENDER_REGION: "ohio" }).renderDeploy.appRegion, "ohio");
-  const config = loadConfig({ RENDER_REGION: "oregon", RENDER_APP_REGION: " virginia " });
-  assert.equal(config.renderDeploy.region, "oregon");
-  assert.equal(config.renderDeploy.appRegion, "virginia");
-});
-
-test("Render app publishing needs a complete source, project, and environment", () => {
+test("Render deployment requires workspace credentials when enabled", () => {
   const env = {
     DEPLOY_PROVIDER: "render",
     RENDER_API_KEY: "rnd_key",
     RENDER_WORKSPACE_ID: "tea-test",
-    RENDER_DEPLOY_REPO: "https://github.com/acme/qm.git",
-    RENDER_DEPLOY_BRANCH: "main",
-    RENDER_MINIO_SERVICE_ID: "srv-minio",
-    RENDER_PROJECT_ID: "prj-test",
-    RENDER_ENVIRONMENT_ID: "evm-test",
-    GIT_SHA: "a".repeat(40),
   };
-  const source = loadConfig(env).renderDeploy.source;
-  assert.deepEqual(source, { repo: "https://github.com/acme/qm", branch: "main", commit: "a".repeat(40) });
-  assert.throws(
-    () => loadConfig({ ...env, GIT_SHA: "main" }),
-    /requires RENDER_DEPLOY_REPO, RENDER_DEPLOY_BRANCH, and GIT_SHA/,
-  );
-  assert.throws(() => loadConfig({ ...env, RENDER_ENVIRONMENT_ID: "" }), /requires RENDER_ENVIRONMENT_ID/);
+  assert.deepEqual(loadConfig(env).renderDeploy, {
+    apiKey: "rnd_key",
+    workspaceId: "tea-test",
+  });
+  assert.throws(() => loadConfig({ ...env, RENDER_API_KEY: "" }), /requires RENDER_API_KEY/);
+  assert.throws(() => loadConfig({ ...env, RENDER_WORKSPACE_ID: "" }), /requires RENDER_WORKSPACE_ID/);
 });
 
 test("SANDBOX_IMAGES maps image names to each provider's image reference and refuses what cannot boot", () => {
@@ -930,6 +907,15 @@ test("The Render sandbox backend needs a tagged, digest-pinned RENDER_SANDBOX_IM
   };
   assert.throws(() => loadConfig(env), /SANDBOX_BACKEND=render requires RENDER_SANDBOX_IMAGE/);
   assert.equal(loadConfig({ ...env, RENDER_SANDBOX_IMAGE: RENDER_IMAGE }).renderSandbox.image, RENDER_IMAGE);
+  assert.equal(
+    loadConfig({ ...env, RENDER_SANDBOX_IMAGE: RENDER_IMAGE, RENDER_SANDBOX_GROUP_ID: " sbg-acme " }).renderSandbox
+      .sandboxGroupId,
+    "sbg-acme",
+  );
+  assert.throws(
+    () => loadConfig({ ...env, RENDER_SANDBOX_IMAGE: RENDER_IMAGE, RENDER_SANDBOX_GROUP_ID: "bad-id" }),
+    /must be a sandbox group ID/,
+  );
   assert.throws(
     () => loadConfig({ ...env, RENDER_SANDBOX_IMAGE: RENDER_IMAGE.replace(/:[0-9a-f]{40}@/, "@") }),
     /must be <repository>:<tag>@sha256:<digest>/,

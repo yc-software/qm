@@ -17,11 +17,10 @@ import { CommandDenied } from "../../tools/primitives.ts";
 import { MaskedExecutionError } from "../../security/secret-masking.ts";
 import { tempPathBeside } from "../../sandbox/exec-file-ops.ts";
 import { errMessage } from "../../util/errors.ts";
-import { shq } from "../../util/shell.ts";
+import { SHELL_ARG_MAX_BYTES, shq } from "../../util/shell.ts";
 import { sandboxSelector, text, type ToolKit } from "./kit.ts";
 
 const EDIT_ROOT = "/code";
-const SHELL_ARG_MAX_BYTES = 128 * 1024;
 const PAYLOAD_CHUNK_BYTES = SHELL_ARG_MAX_BYTES / 2;
 const GUIDE_NAMES = ["AGENTS.md", "CLAUDE.md"];
 

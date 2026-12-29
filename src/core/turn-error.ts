@@ -1,5 +1,5 @@
 import type { MessageSource } from "../../plugins/chassis/src/client-surface.ts";
-import { headSlice } from "../util/text.ts";
+import { headSlice } from "../../plugins/chassis/src/text.ts";
 import type { NewItem } from "../sessions/items.ts";
 import type { TurnResult } from "../types.ts";
 
