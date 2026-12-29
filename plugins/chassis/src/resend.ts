@@ -10,11 +10,17 @@ export interface Mailer {
 }
 
 export class ResendError extends Error {
-  constructor(status: number) {
+  constructor(status: number, body: unknown) {
+    const code =
+      body && typeof body === "object" && "name" in body
+        ? ["validation_error", "rate_limit_exceeded", "daily_quota_exceeded", "monthly_quota_exceeded"].find(
+            (name) => name === body.name,
+          )
+        : undefined;
     super(
       status >= 200 && status < 300
         ? `Invalid Resend response (HTTP ${status})`
-        : `HTTP ${status} — see https://resend.com/logs`,
+        : `HTTP ${status}${code ? ` (${code})` : ""} — see https://resend.com/logs`,
     );
   }
 }
@@ -38,7 +44,7 @@ export function resendMailer(apiKey: string, from: string, fetchImpl: typeof fet
         signal: AbortSignal.timeout(RESEND_TIMEOUT_MS),
       });
       const body: unknown = await r.json().catch(() => ({}));
-      if (!r.ok || body === null) throw new ResendError(r.status);
+      if (!r.ok || body === null) throw new ResendError(r.status, body);
       return typeof body === "object" && "id" in body && typeof body.id === "string" ? body.id.trim() : "";
     },
   };

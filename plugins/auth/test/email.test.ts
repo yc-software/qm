@@ -77,7 +77,7 @@ test("the Resend transport reports the provider's message id and surfaces refusa
   const refused = resendMailer(cfg.resendApiKey, cfg.emailFrom, async () =>
     Response.json({ name: "validation_error", message: message.text }, { status: 403 }),
   );
-  await assert.rejects(refused.send(message), { message: "HTTP 403 — see https://resend.com/logs" });
+  await assert.rejects(refused.send(message), { message: "HTTP 403 (validation_error) — see https://resend.com/logs" });
   const invalid = resendMailer(cfg.resendApiKey, cfg.emailFrom, async () => Response.json(null));
   await assert.rejects(invalid.send(message), { message: "Invalid Resend response (HTTP 200)" });
   const unreadable = resendMailer(cfg.resendApiKey, cfg.emailFrom, async () => new Response("not JSON"));

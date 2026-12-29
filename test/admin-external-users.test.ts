@@ -402,7 +402,7 @@ test("with a mailer the invitation goes out carrying the sign-in URL and brand; 
   let refusedText = "";
   const mailer = resendMailer("test", "invite@corp.example", async (_, init) => {
     refusedText = JSON.parse(String(init?.body)).text;
-    return Response.json({ message: init?.body }, { status: 403 });
+    return Response.json({ name: init?.body, message: init?.body }, { status: 403 });
   });
   const f = start({ mailer });
   try {
