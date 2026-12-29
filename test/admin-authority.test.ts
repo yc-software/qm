@@ -1,12 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createCanManageScope } from "../src/resolution/scope-membership.ts";
-import {
-  administersCron,
-  canAdministerWebhook,
-  canAdministerCron,
-  cronTaskRewrite,
-} from "../src/api/control-service.ts";
+import { canAdministerWebhook } from "../src/api/control-service.ts";
+import { administersCron, canAdministerCron, cronTaskRewrite } from "../src/api/cron-administration.ts";
 import type { Cron, Webhook } from "../src/triggers/types.ts";
 import { scopeId } from "../src/types.ts";
 

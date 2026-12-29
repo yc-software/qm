@@ -200,7 +200,15 @@ export interface SurfaceCache {
   search(query: string, opts?: SearchOpts): Promise<CachedMessage[]>;
   recallRoomMessages(tenant: Tenant, input: RecallRoomMessagesInput): Promise<RecalledRoomMessage[]>;
   activeThreads(opts?: SurfaceKey & { container?: string; limit?: number }): Promise<ActiveThread[]>;
-  members(container: string, key?: SurfaceKey): Promise<string[]>;
+  members(container: string, key?: SurfaceKey, subset?: "internal"): Promise<string[]>;
+  observeGroupMembers(
+    tenant: Tenant,
+    container: string,
+    members: string[],
+    internalMembers: string[],
+    observedAt: number,
+    key: SurfaceKey,
+  ): Promise<void>;
   isMember(container: string, principalId: string, key?: SurfaceKey): Promise<boolean>;
   containerState(container: string, key?: SurfaceKey): Promise<ContainerState | null>;
   bots(container: string, key?: SurfaceKey): Promise<Array<{ id: string; name?: string }>>;

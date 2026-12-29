@@ -30,6 +30,9 @@ export interface TurnSkillsContext {
   provision: () => Promise<SandboxHandle>;
 }
 
+const treeIdentity = (skill: { id: string; version: number; signature: string }) =>
+  hashId([skill.id, String(skill.version), skill.signature], 16);
+
 export function createTurnSkills(ctx: TurnSkillsContext) {
   const {
     tenant,
@@ -42,8 +45,7 @@ export function createTurnSkills(ctx: TurnSkillsContext) {
     provisionResource,
     provision,
   } = ctx;
-  const skillsRoot = (r: SkillResolution) =>
-    `${SKILLS_ROOT}/${turnSessionKey}/${hashId([r.skill!.id, String(r.skill!.version)], 16)}`;
+  const skillsRoot = (r: SkillResolution) => `${SKILLS_ROOT}/${turnSessionKey}/${treeIdentity(r.skill!)}`;
   const laidTrees = new Set<string>();
   const materializeSkillTree = async (handle: SandboxHandle, r: SkillResolution): Promise<void> => {
     const treeKey = `${handle.resourceId ?? handle.id}:${skillDir(skillsRoot(r), r)}`;
@@ -110,7 +112,7 @@ export function createTurnSkills(ctx: TurnSkillsContext) {
   };
   const pruneSkills = async (handle: SandboxHandle): Promise<void> => {
     const visible = (await visibleSkillsForTurn()).flatMap((r) => (r.skill ? [r.skill, ...r.shadowed] : []));
-    const keep = new Set(visible.map((skill) => hashId([skill.id, String(skill.version)], 16)));
+    const keep = new Set(visible.map(treeIdentity));
     const stale = new Set<string>();
     const listed = await deps.sandbox
       .listDir(handle, SKILLS_ROOT)

@@ -815,7 +815,7 @@ export interface App {
   channelRosters(tenant: Tenant, channelIds: readonly string[]): Promise<Map<string, string[]>>;
   recordPrincipalDelivery(deliveryId: string, recipientThreadRef: string): Promise<void>;
   reachNow(input: ReachNowInput): Promise<ReachNowResult>;
-  resolveReachTarget(target: ReachTarget, authorityId: string, openGroupFor?: Tenant): Promise<ReachResolution>;
+  resolveReachTarget(target: ReachTarget, authorityId: string, tenant: Tenant): Promise<ReachResolution>;
   deploy(input: DeployInput): Promise<PublishedApp>;
   redeploy(id: string, input: RedeployInput): Promise<PublishedApp>;
   listApps(): Promise<PublishedApp[]>;

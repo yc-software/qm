@@ -1,6 +1,6 @@
 import { createSelfApiCall, type SelfApiResponse } from "./self-api.ts";
 import { Type, type TSchema } from "typebox";
-import { Check } from "typebox/value";
+import { Errors } from "typebox/value";
 import { isObj } from "../util/objects.ts";
 import { compactItem, type Item } from "../sessions/items.ts";
 
@@ -292,7 +292,9 @@ export function createAdminCall(baseUrl: string, capability: string): AdminCall 
     const op = Object.hasOwn(adminOperations, String(action))
       ? adminOperations[action as keyof typeof adminOperations]
       : undefined;
-    if (!op || !Check(op.parameters, params)) throw new Error("Invalid admin action or arguments");
+    if (!op) throw new Error("Invalid admin action");
+    const [invalid] = Errors(op.parameters, params);
+    if (invalid) throw new Error(`Invalid admin arguments: ${invalid.instancePath || "/"} ${invalid.message}`);
     if (action === "configure" && (params.resource === "service-credentials" || params.resource === "connectors"))
       throw new Error("Secret-bearing configuration uses the existing admin self-API, not native tool arguments");
     if (action === "session" && params.limit === undefined) params.limit = 50;

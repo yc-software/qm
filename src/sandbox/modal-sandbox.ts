@@ -302,7 +302,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
     if (marked.exitCode !== 0) {
       sessionByName.delete(name);
       await terminateOrphan();
-      throw new Error(`modal provision: could not mark the sandbox hydrated: ${marked.stderr.slice(0, 200)}`);
+      throw new Error(`modal provision: could not mark the sandbox hydrated: ${marked.stderr}`);
     }
     await store.merge(scope, { hydrationPending: false });
     sessionByName.set(name, session);

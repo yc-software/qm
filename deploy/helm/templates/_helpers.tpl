@@ -60,7 +60,7 @@ app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- else -}}
 {{- $tag := .service.tag | default .root.Values.image.tag -}}
 {{- if not $tag -}}
-{{- fail (printf "Set services.%s.imageRef (full tag or digest reference) or image.tag to images built from this checkout; see deploy/helm/README.md" .name) -}}
+{{- fail (printf "Set services.%s.imageRef (full tag or digest reference) or image.tag to images built from this checkout" .name) -}}
 {{- end -}}
 {{- printf "%s%s%s:%s" .root.Values.image.repository (.root.Values.image.separator | default "/") .service.image $tag -}}
 {{- end -}}

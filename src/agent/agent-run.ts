@@ -17,7 +17,7 @@ import {
   type SteerIntake,
 } from "./turn-support.ts";
 import { createTurnDocumentInputs, type DocumentModel, type SourceMessage } from "./document-inputs.ts";
-import { guardOutputBudget, sanitizeLlmPayload, trimPayloadToByteBudget } from "./provider-payload.ts";
+import { billedTransport, guardOutputBudget, sanitizeLlmPayload, trimPayloadToByteBudget } from "./provider-payload.ts";
 import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -59,7 +59,14 @@ import {
   type ModelGatewayTransportConfig,
   type ModelRequestPurpose,
 } from "../model/provider-endpoints.ts";
-import { createModelRoutes, routeLabel, type ModelRoute, type ModelRoutes } from "../model/model-route.ts";
+import {
+  createModelRoutes,
+  modelBilling,
+  routeLabel,
+  type ModelBilling,
+  type ModelRoute,
+  type ModelRoutes,
+} from "../model/model-route.ts";
 import {
   type Agent,
   type CompactInput,
@@ -73,6 +80,7 @@ import {
 } from "./agent.ts";
 import {
   coreToolOptions,
+  type CoreToolOptions,
   createAgentTools,
   endedOnPurpose,
   pauseStampAfterToolCall,
@@ -142,19 +150,12 @@ import {
 import { createFloorCapPolicy, createGrindMeter, enforceGoal, goalFloorUnmet, type GovernorVerdict } from "./goal.ts";
 import { steeringCheckpoints } from "../decisions/steer.ts";
 
-export interface AgentOptions {
+export interface AgentOptions extends Omit<CoreToolOptions, "sessionTools" | "mcpTools" | "sandboxCapabilityTtlMs"> {
   routes?: ModelRoutes;
   titleModelId?: string;
   tempDirPrefix?: string;
   captureRequests?: boolean;
-  controlTools?: boolean;
-  memorySizedBackends?: string[];
-  sandboxImages?: string[];
   turnWallClockMs?: number;
-  execTimeoutMs?: number;
-  execTimeoutCeilingMs?: number;
-  backgroundJobTtlMs?: number;
-  backgroundJobTtlMaxMs?: number;
   signals?: RunSignalStore;
 }
 
@@ -229,7 +230,7 @@ function removeIsolatedDirs(dirs: { agentDir: string; ephemeralCwd?: string }): 
 export async function oneShot(
   prefix: string,
   model: Model<Api>,
-  keys: ProviderKeys | string,
+  keys: ProviderKeys,
   systemPrompt: string,
   prompt: string,
   opts?: {
@@ -238,6 +239,7 @@ export async function oneShot(
     purpose?: ModelRequestPurpose;
     thinkingLevel?: ModelThinkingLevel;
     recordLlmRequest?: (rec: TurnLlmRequestRecord) => void | Promise<void>;
+    billing?: ModelBilling;
   },
 ): Promise<string | undefined> {
   const modelRuntime = await buildModelRuntime(keys, opts?.modelGateway, opts?.purpose);
@@ -274,7 +276,7 @@ export async function oneShot(
         const record = opts.recordLlmRequest;
         const call = event.message;
         const at = step++;
-        recorded = recorded.then(() => recordOneShotCall(record, call, at, model));
+        recorded = recorded.then(() => recordOneShotCall(record, call, at, model, opts.billing));
       }
     });
     try {
@@ -299,6 +301,7 @@ async function recordOneShotCall(
   call: AssistantMessage,
   step: number,
   model: Model<Api>,
+  billing: ModelBilling | undefined,
 ): Promise<void> {
   try {
     await record({
@@ -306,6 +309,7 @@ async function recordOneShotCall(
       step,
       model: model.id,
       truncated: false,
+      ...(billing ? { transport: billedTransport(model, billing) } : {}),
       usage: piUsageToCallUsage(call.usage, model, false, (call as { serviceTier?: string }).serviceTier),
     });
   } catch (e) {
@@ -329,22 +333,22 @@ export function createAgent(opts?: AgentOptions): Agent {
     return createAgentTools(ref, {
       sessionTools: Boolean(turn.tools.sessionSyscalls),
       delegateWork: turn.delegateWork === true,
-      ...(turn.mcpTools?.length ? { mcpTools: turn.mcpTools } : {}),
       controlTools,
-      ...(turn.surfaceTools ? { surfaceTools: true } : {}),
-      ...(turn.surfaceName ? { surfaceName: turn.surfaceName } : {}),
-      ...(turn.surfacePrompt ? { surfacePrompt: turn.surfacePrompt } : {}),
-      ...(turn.clientTools?.length ? { clientTools: turn.clientTools } : {}),
-      ...(turn.readOnly ? { readOnly: true } : {}),
-      ...(turn.ephemeral ? { ephemeral: true } : {}),
-      ...(turn.botActor ? { botActor: true } : {}),
-      ...(turn.memoryNotebookOnly ? { memoryNotebookOnly: true } : {}),
-      ...(opts?.execTimeoutMs !== undefined ? { execTimeoutMs: opts.execTimeoutMs } : {}),
-      ...(opts?.execTimeoutCeilingMs !== undefined ? { execTimeoutCeilingMs: opts.execTimeoutCeilingMs } : {}),
-      ...(opts?.backgroundJobTtlMs !== undefined ? { backgroundJobTtlMs: opts.backgroundJobTtlMs } : {}),
-      ...(opts?.backgroundJobTtlMaxMs !== undefined ? { backgroundJobTtlMaxMs: opts.backgroundJobTtlMaxMs } : {}),
-      ...(opts?.memorySizedBackends?.length ? { memorySizedBackends: opts.memorySizedBackends } : {}),
-      ...(opts?.sandboxImages?.length ? { sandboxImages: opts.sandboxImages } : {}),
+      mcpTools: turn.mcpTools,
+      surfaceTools: turn.surfaceTools,
+      surfaceName: turn.surfaceName || undefined,
+      surfacePrompt: turn.surfacePrompt,
+      clientTools: turn.clientTools,
+      readOnly: turn.readOnly,
+      ephemeral: turn.ephemeral,
+      botActor: turn.botActor,
+      memoryNotebookOnly: turn.memoryNotebookOnly,
+      execTimeoutMs: opts?.execTimeoutMs,
+      execTimeoutCeilingMs: opts?.execTimeoutCeilingMs,
+      backgroundJobTtlMs: opts?.backgroundJobTtlMs,
+      backgroundJobTtlMaxMs: opts?.backgroundJobTtlMaxMs,
+      memorySizedBackends: opts?.memorySizedBackends,
+      sandboxImages: opts?.sandboxImages,
     });
   }
   async function createTurnSession(
@@ -401,7 +405,9 @@ export function createAgent(opts?: AgentOptions): Agent {
       ref.firstTokenPhase = startPhase("model.first_token");
       applyFastSpeed(payload, ref.fast, (model as { api?: string } | undefined)?.api);
       applyReasoningMode(payload, model as Model<Api>, ref.effortLevel);
-      const capturedPayload = ref.llmCapture ? sanitizeLlmPayload(payload, model) : undefined;
+      const gateway = modelGatewayRequest(route.gateway, model as Model<Api>);
+      const billing = modelBilling(!!gateway, route.billing === "personal_account");
+      const capturedPayload = ref.llmCapture ? sanitizeLlmPayload(payload, model, billing) : undefined;
       let finalPayload = await applyDocumentInputs(
         payload,
         model as DocumentModel,
@@ -417,7 +423,6 @@ export function createAgent(opts?: AgentOptions): Agent {
         );
       }
       try {
-        const gateway = modelGatewayRequest(route.gateway, model as Model<Api>);
         finalPayload = trimPayloadToByteBudget(finalPayload, gateway ? 9_000_000 : undefined);
       } catch (e) {
         swallow("pi: request byte budget", e);
@@ -439,7 +444,7 @@ export function createAgent(opts?: AgentOptions): Agent {
 
   const agent: Agent = {
     async runTurn(dispatched: AgentTurnInput): Promise<AgentTurnResult> {
-      const route = await sessionRoute(dispatched);
+      const route = dispatched.modelRoute ?? (await sessionRoute(dispatched));
       const desiredModelId = route.modelId;
       const wantFast = wantsFastMode(dispatched.runtime?.fastMode, desiredModelId);
       const ref = turnToolRef(dispatched);
@@ -1091,6 +1096,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         (await oneShot("pi-detect", route.model, route.keys, detectSystemPrompt, prompt, {
           modelGateway: route.gateway,
           purpose: "detect",
+          billing: route.billing,
           ...(detect.recordLlmRequest ? { recordLlmRequest: detect.recordLlmRequest } : {}),
         })) ?? ""
       ).trim();
@@ -1185,6 +1191,7 @@ export function createAgent(opts?: AgentOptions): Agent {
           model: route.modelId,
           promptEnvelope: { system: systemPrompt, messages: [{ role: "user", content: payload }] },
           truncated: false,
+          transport: billedTransport(route.model, route.billing),
         });
         return parseSecurityScreenVerdict(
           await oneShot("pi-security-screen", route.model, route.keys, systemPrompt, payload, {

@@ -69,12 +69,6 @@ export function cronName(cron: Row | null | undefined) {
   return cron.title || cron.message || headSlice(String(cron.action || "").split("\n")[0]!, 96) || "Cron " + cron.id;
 }
 
-const matchesKind = (row: Row, kind: string) => {
-  if (kind === "conversation") return row.category !== "background";
-  if (kind === "cron") return row.origin?.kind === "cron";
-  return row.category === "background" && row.origin?.kind !== "cron";
-};
-
 function background(row: Row) {
   if (row.origin?.kind === "cron") return cronName(row.origin.cron);
   const kind = String(row.kind || row.type);
@@ -125,7 +119,7 @@ export async function mount(page: AdminPage) {
   if (kind === "cron") path += "&origin=cron" + (cron ? `&cron=${encodeURIComponent(cron)}` : "");
   if (kind === "background") path += "&origin=other_background";
   const draw = (d: Row | null, body: unknown) => {
-    const sessions: Row[] = (d?.sessions || []).filter((row: Row) => matchesKind(row, kind));
+    const sessions: Row[] = d?.sessions || [];
     const header = cron
       ? pageHeader({
           back: { label: "Cron runs", href: list({ cron: null }) },

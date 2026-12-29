@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import { open, seal } from "../../chassis/src/sealed.ts";
 import { deriveKey, readCookie } from "../src/session.ts";
-import { coreEmailAdmission, coreEmailAllowed } from "../../chassis/src/external-members.ts";
+import { coreEmailAdmission } from "../../chassis/src/external-members.ts";
 
 const secret = "app-only-session-test-secret";
 const origin = "http://portal.test";
@@ -103,7 +103,7 @@ async function signIn(cookie = "") {
 test("core lookup preserves app-only admission and boolean broker compatibility", async () => {
   admission = { allowed: true, appOnly: true };
   assert.deepEqual(await coreEmailAdmission(upstreamUrl, undefined, email), admission);
-  assert.equal(await coreEmailAllowed(upstreamUrl, undefined, email), true);
+  assert.equal((await coreEmailAdmission(upstreamUrl, undefined, email)).allowed, true);
   admission = { allowed: true };
   assert.deepEqual(await coreEmailAdmission(upstreamUrl, undefined, email), admission);
   for (const invalid of [{ allowed: false, appOnly: true }, { allowed: true, appOnly: "true" }, null]) {

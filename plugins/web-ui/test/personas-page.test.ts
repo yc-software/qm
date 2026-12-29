@@ -1081,6 +1081,15 @@ test("bot page shows Pinned above Chats, toggles scope pins for editors only, an
 
   const reader = await mountPage("p-cy");
   assert.equal(reader.main.querySelector(".pin-btn"), null);
+
+  const { contextsState, renderContexts } = await vite.ssrLoadModule("/src/contexts.ts");
+  const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
+  sessionsState.list = [{ ...recent, title: "", type: "group", channelName: "mpdm-ada--bo-1" }];
+  appState.currentView = "contexts";
+  contextsState.selected = "personal:tester";
+  await renderContexts();
+  await settle();
+  assert.ok(reader.main.querySelector('[aria-label="Pin ada, bo"]'));
   sessionsState.list = [];
 });
 

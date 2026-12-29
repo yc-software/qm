@@ -19,12 +19,16 @@ import {
 import { personalScope } from "../src/types.ts";
 import { sse } from "./support/gateway-stream.ts";
 
-test("modelSupportsFastMode allows only the documented direct Opus ids", () => {
-  for (const id of ["claude-opus-5-5", "claude-opus-5"]) {
-    assert.equal(modelSupportsFastMode(id), true, `${id} should support fast mode`);
+test("fast mode needs a supported model and an explicit opt-in", () => {
+  for (const id of ["claude-opus-5-5", "claude-opus-5", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]) {
+    assert.equal(modelSupportsFastMode(id), true, id);
+    assert.equal(wantsFastMode(true, id), true, id);
+    assert.equal(wantsFastMode(false, id), false, id);
+    assert.equal(wantsFastMode(undefined, id), false, id);
   }
-  for (const id of ["claude-sonnet-4-6", undefined]) {
-    assert.equal(modelSupportsFastMode(id as string | undefined), false, `${String(id)} must not support fast mode`);
+  for (const id of ["claude-sonnet-4-6", "claude-sonnet-5", undefined]) {
+    assert.equal(modelSupportsFastMode(id), false, String(id));
+    assert.equal(wantsFastMode(true, id), false, String(id));
   }
 });
 
@@ -37,12 +41,6 @@ test('applyFastSpeed injects service_tier:"priority" for OpenAI-API models', () 
   const off = { model: "gpt-5.6-sol", input: [] } as Record<string, unknown>;
   applyFastSpeed(off, false, "openai-responses");
   assert.equal("service_tier" in off, false);
-});
-
-test("modelSupportsFastMode covers the GPT-5.6 family (priority tier)", () => {
-  for (const id of ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]) {
-    assert.equal(modelSupportsFastMode(id), true, id);
-  }
 });
 
 test('applyFastSpeed injects speed:"fast" into the body only when fast is requested', () => {
@@ -65,13 +63,6 @@ test("applyFastSpeed never throws on non-object payloads", () => {
 test("defaultInteractiveThinkingLevel keeps human turns light by provider", () => {
   assert.equal(defaultInteractiveThinkingLevel({ provider: "anthropic", api: "anthropic-messages" }), "low");
   assert.equal(defaultInteractiveThinkingLevel({ provider: "openai", api: "openai-responses" }), "auto");
-});
-
-test("fast mode requires an explicit opt-in on a supported model", () => {
-  assert.equal(wantsFastMode(undefined, "claude-opus-5"), false);
-  assert.equal(wantsFastMode(false, "claude-opus-5"), false);
-  assert.equal(wantsFastMode(true, "claude-opus-5"), true);
-  assert.equal(wantsFastMode(true, "claude-sonnet-5"), false);
 });
 
 test("auto resets a reused Anthropic session to its interactive default", () => {
@@ -380,6 +371,7 @@ for (const [name, gateway, fastMode, expected, echoedTier] of [
     assert.equal(payloads.length, 1);
     assert.equal(payloads[0]?.service_tier, fastMode ? "priority" : undefined);
     assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.transport?.billing, gateway ? "model_gateway" : "personal_account");
     const { costUsd, ...tokens } = rows[0]!.usage!;
     assertUsd(costUsd, expected);
     assert.deepEqual(tokens, ASTRA_TOKENS);
@@ -475,6 +467,39 @@ test("a refusal fallback prices each step on its actual model and tier", async (
   assertUsd(rows[0]!.usage!.costUsd, 0.03);
   assertUsd(rows[1]!.usage!.costUsd, 0.15);
 });
+
+for (const [fallback, sent, billing] of [
+  ["claude-opus-5", "claude-opus-5", "org_key"],
+  ["claude-fable-5-2", "anthropic/claude-fable-5-2", "model_gateway"],
+] as const) {
+  test(`a refusal fallback to ${fallback} records the ${billing} payer its request reached, even once the org saves its own key`, async () => {
+    let refused = false;
+    const { rows, payloads } = await runTurn(
+      `refusal-fallback-billing-${fallback}`,
+      "claude-sonnet-5",
+      false,
+      (_payload, index) => {
+        refused = true;
+        return index === 0
+          ? anthropicReply("", ANTHROPIC_WIRE_USAGE, "refusal")
+          : anthropicReply("recovered", ANTHROPIC_WIRE_USAGE);
+      },
+      true,
+      {
+        resolveFallbackRuntime: () => ({ modelId: fallback }),
+        ownProviders: async () => new Set(refused ? ["anthropic"] : []),
+      },
+    );
+    assert.equal(payloads[1]?.model, sent);
+    assert.deepEqual(
+      rows.map((r) => [r.model, r.transport?.billing, r.transport?.provider]),
+      [
+        ["claude-sonnet-5", "model_gateway", "anthropic"],
+        [fallback, billing, "anthropic"],
+      ],
+    );
+  });
+}
 
 for (const gateway of [true, false]) {
   test(`Ultrafast prices a successful turn exactly once through ${gateway ? "gateway" : "direct"}`, async () => {

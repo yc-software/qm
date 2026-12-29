@@ -160,11 +160,10 @@ enum TapKind {
     Retained(i32),
 }
 
-struct TapContext {
-    context: Option<Arc<Context>>,
-    retained: Option<Arc<RetainedState>>,
-    activity: Option<(Arc<Registry>, Arc<AtomicBool>)>,
-    kind: TapKind,
+enum TapContext {
+    Focus(Arc<Context>, TapKind),
+    Retained(Arc<RetainedState>, i32),
+    Activity(Arc<Registry>, Arc<AtomicBool>),
 }
 
 struct Tap {
@@ -176,12 +175,16 @@ struct Tap {
 
 impl Tap {
     fn new(context: Arc<Context>, kind: TapKind) -> Result<Self, String> {
-        Self::create(TapContext { context: Some(context), retained: None, activity: None, kind })
+        Self::create(TapContext::Focus(context, kind))
     }
 
     fn create(callback: TapContext) -> Result<Self, String> {
         let mut callback = Box::new(callback);
-        let kind = callback.kind;
+        let kind = match *callback {
+            TapContext::Focus(_, kind) => kind,
+            TapContext::Retained(_, pid) => TapKind::Retained(pid),
+            TapContext::Activity(..) => TapKind::Intervention,
+        };
         let info = (&mut *callback as *mut TapContext).cast();
         let keys = (1 << 10) | (1 << 11) | (1 << 12);
         let port = unsafe {
@@ -248,34 +251,39 @@ impl Context {
             }
         }
     }
+
+    fn check(&self) -> Result<(), Failure> {
+        let failure =
+            self.failure.lock().map_err(|_| Failure::new(ErrorCode::ActionFailed, "Focus protection state is unavailable; stopped"))?;
+        failure.as_ref().map_or(Ok(()), |message| Err(Failure::new(ErrorCode::ActionFailed, message.clone())))
+    }
 }
 
 unsafe extern "C-unwind" fn receive(_: CGEventTapProxy, kind: CGEventType, event: NonNull<CGEvent>, info: *mut c_void) -> *mut CGEvent {
-    let callback = unsafe { &*(info as *const TapContext) };
-    if let Some(retained) = &callback.retained {
-        return retained.receive(callback.kind, kind, unsafe { event.as_ref() }, event.as_ptr());
-    }
-    if let Some((activity, failed)) = &callback.activity {
-        if kind.0 >= u32::MAX - 1 {
-            failed.store(true, Ordering::Release);
+    let (context, tap) = match unsafe { &*(info as *const TapContext) } {
+        TapContext::Retained(retained, pid) => return retained.receive(*pid, kind, unsafe { event.as_ref() }, event.as_ptr()),
+        TapContext::Activity(activity, failed) => {
+            if kind.0 >= u32::MAX - 1 {
+                failed.store(true, Ordering::Release);
+                return event.as_ptr();
+            }
+            let value = unsafe { event.as_ref() };
+            let source = CGEvent::integer_value_field(Some(value), CGEventField::EventSourceUnixProcessID) as i32;
+            if source != std::process::id() as i32 && matches!(kind.0, 1 | 3 | 25 | 22 | 10) {
+                let destination = CGEvent::integer_value_field(Some(value), CGEventField::EventTargetUnixProcessID) as i32;
+                let window = CGEvent::integer_value_field(Some(value), CGEventField(51));
+                let pid = u32::try_from(window)
+                    .ok()
+                    .filter(|id| *id != 0)
+                    .and_then(crate::mac::input_window_geometry)
+                    .map(|(owner, _)| owner)
+                    .unwrap_or(destination);
+                activity.record(pid, Instant::now());
+            }
             return event.as_ptr();
         }
-        let value = unsafe { event.as_ref() };
-        let source = CGEvent::integer_value_field(Some(value), CGEventField::EventSourceUnixProcessID) as i32;
-        if source != std::process::id() as i32 && matches!(kind.0, 1 | 3 | 25 | 22 | 10) {
-            let destination = CGEvent::integer_value_field(Some(value), CGEventField::EventTargetUnixProcessID) as i32;
-            let window = CGEvent::integer_value_field(Some(value), CGEventField(51));
-            let pid = u32::try_from(window)
-                .ok()
-                .filter(|id| *id != 0)
-                .and_then(crate::mac::input_window_geometry)
-                .map(|(owner, _)| owner)
-                .unwrap_or(destination);
-            activity.record(pid, Instant::now());
-        }
-        return event.as_ptr();
-    }
-    let context = callback.context.as_ref().unwrap();
+        TapContext::Focus(context, tap) => (context, *tap),
+    };
     let original = event.as_ptr();
     if kind.0 >= u32::MAX - 1 {
         context.fail("Focus protection event tap was disabled; stopped");
@@ -295,14 +303,14 @@ unsafe extern "C-unwind" fn receive(_: CGEventTapProxy, kind: CGEventType, event
     if crate::cancellation::cancelled() {
         scope.yield_to_user();
     }
-    let decision = if matches!(callback.kind, TapKind::Notifications) && kind.0 == PROCESS_NOTIFICATION {
+    let decision = if matches!(tap, TapKind::Notifications) && kind.0 == PROCESS_NOTIFICATION {
         scope.notification(
             destination,
             field(NOTIFICATION_SUBTYPE),
             i32::try_from(field(FOCUS_SUBJECT_PID)).unwrap_or(-1),
             field(FOCUS_THEFT_ID),
         )
-    } else if matches!(callback.kind, TapKind::Keyboard(pid) if pid == destination) {
+    } else if matches!(tap, TapKind::Keyboard(pid) if pid == destination) {
         if matches!(kind.0, 10..=12) {
             scope.keyboard(source, destination)
         } else {
@@ -423,8 +431,7 @@ impl ActivityWatcher {
         let quit = Arc::clone(&stop);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let thread = thread::spawn(move || {
-            let tap =
-                Tap::create(TapContext { context: None, retained: None, activity: Some((activity, tapped)), kind: TapKind::Intervention });
+            let tap = Tap::create(TapContext::Activity(activity, tapped));
             let Ok(_tap) = tap else {
                 let _ = ready_tx.send(Err(tap.err().unwrap()));
                 return;
@@ -511,8 +518,8 @@ impl Intervention {
                             if registered.contains(&pid) {
                                 return Ok(());
                             }
-                            if pid <= 0 || registered.len() >= 32 {
-                                return Err("Focus target registration limit reached or PID invalid".into());
+                            if pid <= 0 {
+                                return Err("Focus target PID invalid".into());
                             }
                             let tap = Tap::new(Arc::clone(&callback_context), TapKind::Keyboard(pid))?;
                             callback_context.scope.lock().map_err(|_| "Focus protection state is unavailable".to_string())?.include(pid);
@@ -547,28 +554,13 @@ impl Intervention {
     }
 
     pub fn check(&self) -> Result<(), Failure> {
-        let failure = self
-            .context
-            .failure
-            .lock()
-            .map_err(|_| Failure::new(ErrorCode::ActionFailed, "Focus protection state is unavailable; stopped"))?;
-        if let Some(message) = failure.as_ref() {
-            return Err(Failure::new(ErrorCode::ActionFailed, message.clone()));
-        }
-        Ok(())
+        self.context.check()
     }
 }
 
 pub fn check_current() -> Result<(), Failure> {
     let active = ACTIVE.lock().map_err(|_| Failure::new(ErrorCode::ActionFailed, "Focus protection state is unavailable; stopped"))?;
-    if let Some(context) = active.as_ref() {
-        let failure =
-            context.failure.lock().map_err(|_| Failure::new(ErrorCode::ActionFailed, "Focus protection state is unavailable; stopped"))?;
-        if let Some(message) = failure.as_ref() {
-            return Err(Failure::new(ErrorCode::ActionFailed, message.clone()));
-        }
-    }
-    Ok(())
+    active.as_ref().map_or(Ok(()), |context| context.check())
 }
 
 impl Drop for Intervention {
@@ -628,11 +620,7 @@ impl RetainedState {
     }
 
     pub fn same_process(&self) -> bool {
-        objc2::rc::autoreleasepool(|_| {
-            objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(self.pid)
-                .filter(|app| !app.isTerminated())
-                .is_some_and(|app| app.launchDate().map(|d| d.timeIntervalSinceReferenceDate()) == self.launched)
-        })
+        process_identity(self.pid) == Some(self.launched)
     }
 
     pub fn ready(&self, window: u32) -> Result<bool, Failure> {
@@ -677,13 +665,10 @@ impl RetainedState {
         }
     }
 
-    fn receive(&self, tap: TapKind, kind: CGEventType, event: &CGEvent, original: *mut CGEvent) -> *mut CGEvent {
+    fn receive(&self, pid: i32, kind: CGEventType, event: &CGEvent, original: *mut CGEvent) -> *mut CGEvent {
         if !self.same_process() {
             return original;
         }
-        let TapKind::Retained(pid) = tap else {
-            return original;
-        };
         let identity = process_identity(pid);
         if identity.is_none() || self.owners.lock().ok().and_then(|owners| owners.get(&pid).copied()) != identity {
             return original;
@@ -749,11 +734,7 @@ pub struct Retained {
 impl Retained {
     pub fn begin(pid: i32) -> Result<Self, Failure> {
         let (registrations, requests) = mpsc::channel();
-        let launched = objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
-            .filter(|app| !app.isTerminated())
-            .ok_or_else(|| Failure::new(ErrorCode::ActionFailed, "Target process exited"))?
-            .launchDate()
-            .map(|d| d.timeIntervalSinceReferenceDate());
+        let launched = process_identity(pid).ok_or_else(|| Failure::new(ErrorCode::ActionFailed, "Target process exited"))?;
         let state = Arc::new(RetainedState {
             pid,
             launched,
@@ -772,14 +753,7 @@ impl Retained {
             if let Ok(mut runloop) = callback.runloop.lock() {
                 *runloop = Some(CFRunLoop::get_current());
             }
-            let create = |pid| {
-                Tap::create(TapContext {
-                    context: None,
-                    retained: Some(Arc::clone(&callback)),
-                    activity: None,
-                    kind: TapKind::Retained(pid),
-                })
-            };
+            let create = |pid| Tap::create(TapContext::Retained(Arc::clone(&callback), pid));
             let Some(_observer) = crate::mac::menu_observer(pid, Arc::clone(&callback)) else {
                 let _ = send.send(Err("Cannot observe target menu lifecycle".to_string()));
                 return;
@@ -799,8 +773,8 @@ impl Retained {
                 while let Ok((owner, ack)) = requests.try_recv() {
                     let result = if registered.contains(&owner) {
                         Ok(())
-                    } else if owner <= 0 || registered.len() >= 32 {
-                        Err("Menu target registration limit reached".into())
+                    } else if owner <= 0 {
+                        Err("Menu target PID invalid".into())
                     } else {
                         process_identity(owner).ok_or_else(|| "Menu target exited".to_string()).and_then(|identity| {
                             create(owner).map(|tap| {
@@ -884,12 +858,7 @@ mod activity_watcher_tests {
     use super::*;
 
     fn watcher(failed: &Arc<AtomicBool>) -> (ActivityWatcher, Box<TapContext>) {
-        let context = Box::new(TapContext {
-            context: None,
-            retained: None,
-            activity: Some((Arc::new(Registry::default()), Arc::clone(failed))),
-            kind: TapKind::Intervention,
-        });
+        let context = Box::new(TapContext::Activity(Arc::new(Registry::default()), Arc::clone(failed)));
         (ActivityWatcher { stop: Arc::new(AtomicBool::new(false)), failed: Arc::clone(failed), thread: None }, context)
     }
 

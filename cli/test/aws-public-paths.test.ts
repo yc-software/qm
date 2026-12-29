@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assertAwsPublicRouting } from "../src/backends/aws.ts";
+import { assertAwsPublicRouting } from "../src/backends/aws-routing-checks.ts";
 import { loadConfigAt } from "../src/config.ts";
 import { terraformVars } from "../src/terraform.ts";
 

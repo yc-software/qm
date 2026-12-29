@@ -1,6 +1,14 @@
+.bot-details,
+.bot-rail {
+  --list-bg: var(--background);
+}
 .sidebar .list {
   padding-right: 4px;
   --list-heading: color-mix(in srgb, var(--foreground) 50%, var(--muted-foreground));
+}
+.sidebar .list,
+.bot-details,
+.bot-rail {
   --row-hover: color-mix(in srgb, var(--foreground) 5.5%, var(--list-bg));
   --row-active: color-mix(in srgb, var(--foreground) 10%, var(--list-bg));
   --row-quiet: color-mix(in srgb, var(--foreground) 84%, var(--muted-foreground));
@@ -37,18 +45,21 @@
   }
 }
 
-.list-label {
+.list-label,
+.recent-project-toggle {
   display: flex;
   align-items: center;
   gap: 10px;
   min-height: 24px;
-  margin-top: 16px;
   padding: 0 9px 0 11px;
-  box-sizing: border-box;
   color: var(--list-heading);
+  letter-spacing: 0.01em;
+}
+.list-label {
+  margin-top: 16px;
+  box-sizing: border-box;
   font-size: 11.5px;
   font-weight: 600;
-  letter-spacing: 0.01em;
   user-select: none;
 }
 .detach-drop-zone + .list-label,
@@ -286,8 +297,6 @@ a.chat-row-open {
 }
 .recent-project.session-drop-over {
   border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--primary) 9%, transparent);
-  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--primary) 40%, transparent);
   transition:
     background-color 0.12s ease,
     box-shadow 0.12s ease;
@@ -303,7 +312,10 @@ a.chat-row-open {
   transition: background-color 0.14s ease;
 }
 .recent-project-head:hover,
-.recent-project-head:has(:focus-visible) {
+.recent-project-head:has(:focus-visible),
+.bot-contact-head:hover,
+.bot-contact-head:has(:focus-visible),
+.bot-contact-head.menu-open {
   --row-solid: var(--row-hover);
   background: var(--row-hover);
 }
@@ -311,21 +323,14 @@ a.chat-row-open {
   margin-top: 2px;
 }
 .recent-project-toggle {
-  display: flex;
   flex: 1;
-  align-items: center;
-  gap: 10px;
   min-width: 0;
-  min-height: 24px;
-  padding: 0 9px 0 11px;
   border: 0;
   border-radius: inherit;
   background: transparent;
-  color: var(--list-heading);
   font: inherit;
   font-size: 11.5px;
   font-weight: 600;
-  letter-spacing: 0.01em;
   text-align: left;
   cursor: pointer;
   transition: color 0.14s ease;
@@ -682,13 +687,6 @@ a.chat-row-open {
   }
 }
 
-.bot-details,
-.bot-rail {
-  --list-bg: var(--background);
-  --row-hover: color-mix(in srgb, var(--foreground) 5.5%, var(--list-bg));
-  --row-active: color-mix(in srgb, var(--foreground) 9%, var(--list-bg));
-  --row-quiet: color-mix(in srgb, var(--foreground) 84%, var(--muted-foreground));
-}
 .bot-rail {
   display: none;
   flex: none;
@@ -796,16 +794,11 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
   border-radius: 8px;
   transition: background-color 0.14s ease;
 }
-.bot-contact-head:hover,
-.bot-contact-head:has(:focus-visible),
-.bot-contact-head.menu-open {
-  --row-solid: var(--row-hover);
-  background: var(--row-hover);
-}
 .bot-contact-head.active {
   --row-solid: var(--row-active);
   background: var(--row-active);
 }
+.recent-project.session-drop-over,
 .bot-contact-head.session-drop-over,
 .bot-rail .archived-toggle.session-drop-over {
   background: color-mix(in srgb, var(--primary) 9%, transparent);
@@ -863,8 +856,6 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
   color: var(--muted-foreground);
   font-size: var(--font-12);
 }
-/* Unread dot sits at the right end of the preview line so it lines up on every row,
-   whatever the width of the timestamp above it. */
 .bot-contact-bottom {
   display: flex;
   align-items: center;

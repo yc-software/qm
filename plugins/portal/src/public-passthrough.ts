@@ -54,8 +54,16 @@ export function matchPublicPassthrough(method: string, pathname: string): Public
   ) {
     return { headers: WEBHOOK_HEADERS, forwardSearch: true };
   }
+  if (method === "POST" && isReleaseNotice(pathname)) return { headers: BEARER_HOST_HEADERS, forwardSearch: false };
   if (method === "GET" && pathname === "/v1/slack/oauth/callback") {
     return { headers: FORWARD_OAUTH_HEADERS, forwardSearch: true };
   }
   return null;
+}
+
+function isReleaseNotice(pathname: string): boolean {
+  const [empty, v1, sandboxes, id, notice, ...rest] = pathname.split("/");
+  return (
+    empty === "" && v1 === "v1" && sandboxes === "sandboxes" && !!id && notice === "release-notice" && !rest.length
+  );
 }

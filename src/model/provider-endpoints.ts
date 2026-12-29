@@ -31,6 +31,7 @@ export function gatewayRoot(url: string): string {
 }
 
 export interface ModelGatewayTransportConfig {
+  name?: string;
   url: string;
   apiKey: string;
   apiKeyHeader: string;

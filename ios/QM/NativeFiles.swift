@@ -273,39 +273,32 @@ struct WorkspaceFileRow: View {
 struct NativeFileLibrary: View {
   let client: APIClient
   @State private var scope = ""
-  @State private var contexts: [WorkspaceContext] = []
-  @State private var error: String?
-  @State private var scopeLoads = 0
+  @State private var contexts: ContextsModel
+  init(client: APIClient) {
+    self.client = client
+    _contexts = State(initialValue: ContextsModel(client: client))
+  }
   var body: some View {
     NativeFilesView(client: client, scope: scope.isEmpty ? nil : scope).id(scope)
       .toolbar {
         ToolbarItem(placement: .topBarTrailing) {
           Menu {
-            if scopeLoads > 0 { Text("Loading scopes") }
+            if contexts.loading { Text("Loading scopes") }
             Picker("Scope", selection: $scope) {
               Text("All accessible files").tag("")
-              ForEach(contexts) { Text($0.title).tag($0.scopeId) }
+              ForEach(contexts.contexts) { Text($0.title).tag($0.scopeId) }
             }
-            if let error {
+            if let error = contexts.error {
               Text(error)
-              Button("Retry scopes") { Task { await load() } }
+              Button("Retry scopes") { Task { await contexts.load() } }
             }
           } label: {
             Label(
-              contexts.first { $0.scopeId == scope }?.title ?? "All scopes",
+              contexts.contexts.first { $0.scopeId == scope }?.title ?? "All scopes",
               systemImage: "line.3.horizontal.decrease")
           }
-          .accessibilityValue(scopeLoads > 0 ? "Loading scopes" : "")
+          .accessibilityValue(contexts.loading ? "Loading scopes" : "")
         }
-      }.task { await load() }
-  }
-  private func load() async {
-    scopeLoads += 1
-    defer { scopeLoads -= 1 }
-    do {
-      let result: WorkspaceContexts = try await client.fetch("api/contexts")
-      contexts = result.contexts
-      error = nil
-    } catch { self.error = error.localizedDescription }
+      }.task { await contexts.load() }
   }
 }

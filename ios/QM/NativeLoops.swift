@@ -314,7 +314,8 @@ struct NativeLoopDetailView: View {
   @State private var model: LoopDetailModel
   @State private var editing = false
   @State private var adding = false
-  @State private var confirm: String?
+  private enum LoopChange: String { case fire, autopilot, manual, enabled, paused, archived }
+  @State private var confirm: LoopChange?
   @State private var editingIcon = false
   @State private var readingPlaybook = false
   @State private var triage: NativeLoopTriage?
@@ -338,18 +339,15 @@ struct NativeLoopDetailView: View {
           LabeledContent("In progress", value: String(detail.vitals.queue.inProgress))
           LabeledContent("Awaiting review", value: String(detail.vitals.openOutputs))
           Button(detail.loop.state == "enabled" ? "Pause loop" : detail.loop.enablingTitle) {
-            confirm = detail.loop.state == "enabled" ? "paused" : "enabled"
+            confirm = detail.loop.state == "enabled" ? .paused : .enabled
           }
           if !detail.loop.archived {
-            Button("Run now", systemImage: "play") { confirm = "fire" }
-            Button("Archive loop", role: .destructive) { confirm = "archived" }
+            Button("Run now", systemImage: "play") { confirm = .fire }
+            Button("Archive loop", role: .destructive) { confirm = .archived }
             if !detail.loop.shipActions.isEmpty {
-              Button(
-                detail.loop.shipActions.allSatisfy { $0.gate == "auto" }
-                  ? "Turn off autopilot" : "Turn on autopilot"
-              ) {
-                confirm =
-                  detail.loop.shipActions.allSatisfy { $0.gate == "auto" } ? "manual" : "autopilot"
+              let autopilot = detail.loop.shipActions.allSatisfy { $0.gate == "auto" }
+              Button(autopilot ? "Turn off autopilot" : "Turn on autopilot") {
+                confirm = autopilot ? .manual : .autopilot
               }
             }
           }
@@ -460,18 +458,18 @@ struct NativeLoopDetailView: View {
       }
     } message: {
       Text(
-        confirm == "autopilot"
+        confirm == .autopilot
           ? "QM will perform this loop’s configured actions automatically, without waiting for review."
-          : confirm == "fire"
+          : confirm == .fire
             ? "QM will process the loop’s work now."
             : "This changes how the loop processes and delivers work.")
     }
   }
-  private func title(_ action: String) -> String {
+  private func title(_ action: LoopChange) -> String {
     switch action {
-    case "fire": "Run now"
-    case "autopilot": "Enable autopilot"
-    case "enabled": model.detail?.loop.enablingTitle ?? "Confirm"
+    case .fire: "Run now"
+    case .autopilot: "Enable autopilot"
+    case .enabled: model.detail?.loop.enablingTitle ?? "Confirm"
     default: "Confirm"
     }
   }
@@ -494,13 +492,14 @@ struct NativeLoopDetailView: View {
       if let reason = item.parkedReason { Text(reason).foregroundStyle(QMTheme.warning) }
     }
   }
-  private func perform(_ action: String) async {
-    if action == "fire" {
+  private func perform(_ action: LoopChange) async {
+    switch action {
+    case .fire:
       _ = await model.mutate("/fire")
-    } else if ["autopilot", "manual"].contains(action) {
-      _ = await model.mutate("/autopilot", body: ["enabled": action == "autopilot"])
-    } else {
-      _ = await model.setState(action)
+    case .autopilot, .manual:
+      _ = await model.mutate("/autopilot", body: ["enabled": action == .autopilot])
+    case .enabled, .paused, .archived:
+      _ = await model.setState(action.rawValue)
     }
   }
 }

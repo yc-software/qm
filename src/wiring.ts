@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { createMergeQuestionStore } from "./auto-pilot/merge-questions.ts";
 import type { ReviewRecord } from "./auto-pilot/review.ts";
 import { assertReviewFits } from "./auto-pilot/service.ts";
@@ -26,7 +27,6 @@ import { createApprovalStore } from "./surfaces/approval-store.ts";
 import { createApprovalContinuation, createExpiredApprovalWake } from "./triggers/approval-continuation.ts";
 import { createRenderDeployProvider, type StoredRenderDeploy } from "./deploy/render-deploy-provider.ts";
 import { createRenderDeployArtifacts, type StoredRenderDeployCredential } from "./deploy/render-deploy-artifacts.ts";
-import { createRenderAppStorage, type StoredRenderAppStorage } from "./deploy/render-app-storage.ts";
 import { createVaultSecretStores } from "./credentials/vault-secret-store.ts";
 import { createEncryptedSecretStore, type SecretStoreFactory } from "./credentials/secret-store.ts";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -47,6 +47,7 @@ import { loadConnectorSdk } from "./sandbox/connector-sdk.ts";
 import { createFlyTunnelManager, parseFlyWireguardPeers } from "./deploy/fly-tunnel-manager.ts";
 import type { FlyPeerClaim } from "./deploy/fly-peer-claims.ts";
 import { createPostgresNotifyBus } from "./persistence/postgres-notify-bus.ts";
+import { createInstallSetting } from "./persistence/install-setting.ts";
 import { emitRunReasoning, emitRunText, reasoningKey, type RunStreamEvent } from "./runs/run-stream-events.ts";
 import { createPostgresResourceSearch } from "./search/resource-search.ts";
 import { createSessionMailbox, type SessionMessage } from "./sessions/session-mailbox.ts";
@@ -93,6 +94,7 @@ import { createAwsRoleBroker, type AwsRoleBroker } from "./auth/aws-role-broker.
 import type { SessionShare, SessionShareStore } from "./sessions/session-share.ts";
 import { createModelOverlayStore } from "./model/model-overlay-store.ts";
 import { mkdirSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import type { StagedEnvelope } from "./slack/envelope-staging.ts";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
@@ -391,6 +393,13 @@ import { createProcessReaper, createReaperKillHook, type ProcessReaper } from ".
 import { claimBarredBotJobs, createJobComputerSweep } from "./processes/job-computers.ts";
 import { createMonitorStore } from "./monitors/monitor-store.ts";
 import { createMonitorPoller } from "./monitors/monitor-poller.ts";
+import { createHarnessSessions, type HarnessSession, type HarnessSessions } from "./harness/harness-sessions.ts";
+import {
+  createSessionArchives,
+  sweepExpiredArchives,
+  type ArchiveExpiry,
+  type SessionArchives,
+} from "./harness/session-archive.ts";
 import { createSkillSyncEngine } from "./skills/skill-sync-engine.ts";
 import { supportsProcessSessions, type SandboxHandle } from "./sandbox/sandbox.ts";
 import { finishProcessCredentials } from "./credentials/execute-files.ts";
@@ -415,7 +424,8 @@ import { createSlackCoreClient, type SlackCoreClient } from "./api/slack-core-cl
 import { createSurfaceContextPuller } from "./api/surface-context-puller.ts";
 import { createEngagedRegistry } from "./wake/engaged-registry.ts";
 import { createWakeSweep, type WakeSweep } from "./wake/sweep.ts";
-import { createPostgresSurfaceCache, type SurfaceCache } from "./surface-cache/surface-cache.ts";
+import { createPostgresSurfaceCache, type LiveFallback, type SurfaceCache } from "./surface-cache/surface-cache.ts";
+import type { ContextWireMessage } from "./surfaces/context-window.ts";
 import { createPostgresChannelPolicyStore, type ChannelPolicyStore } from "./surface-cache/channel-policy-store.ts";
 import {
   createPostgresAmbientJudgmentStore,
@@ -547,6 +557,8 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   connectionWake: ConnectionWake;
   loopIngress: LoopIngressService;
   watchers: ReturnType<typeof createWatchers>;
+  harness: HarnessSessions;
+  sessionArchives?: SessionArchives;
   gmailPubSub?: Config["gmailPubSub"];
   composioWebhookSecret?: string;
   budget: BudgetTracker | undefined;
@@ -692,6 +704,7 @@ export function buildApp(
   const pgArtifactMap = createPostgresMapFactory(databaseUrl);
   const artifactMap = <T>(table: string, indexedFields?: readonly Extract<keyof T, string>[]): DurableMap<T> =>
     pgArtifactMap.map<T>(table, indexedFields);
+  const harnessStore = artifactMap<HarnessSession>("harness_sessions", ["ownerScopeId"]);
   const processMap = <T>(table: string): DurableMap<T> =>
     createPostgresMap<T>(pgArtifactMap.pool, table, [], { tenanted: false });
   setProviderBaseUrls(config.providerBaseUrls);
@@ -757,6 +770,9 @@ export function buildApp(
     defaultSharingPosture: config.sharingPosture,
     connectorSecretKey,
     secrets: secretStore,
+    trustedOutsiders: createInstallSetting(pgArtifactMap.pool, "trusted_slack_outsiders", (value) =>
+      z.array(z.string()).parse(value ?? []),
+    ),
   });
   const skillPacks = createSkillPackStore({ backing: artifactMap<SkillPack>("skill_packs") });
   const skillBundles = createSkillBundleStore({ backing: artifactMap<SkillBundle>("skill_bundles") });
@@ -980,7 +996,11 @@ export function buildApp(
   const renderCleanup = artifactMap<StoredRenderCleanup>("render_sandbox_cleanup");
   const renderClient =
     config.renderSandbox.apiKey && config.renderSandbox.workspaceId && config.renderSandbox.image
-      ? createSdkRenderClient({ apiKey: config.renderSandbox.apiKey, workspaceId: config.renderSandbox.workspaceId })
+      ? createSdkRenderClient({
+          apiKey: config.renderSandbox.apiKey,
+          workspaceId: config.renderSandbox.workspaceId,
+          ...(config.renderSandbox.sandboxGroupId ? { sandboxGroupId: config.renderSandbox.sandboxGroupId } : {}),
+        })
       : undefined;
   const renderBaseStore = processMap<StoredRenderBase>("render_sandbox_bases");
   const renderImages = [
@@ -993,8 +1013,10 @@ export function buildApp(
       store: renderBaseStore,
       image,
       ...(chosenImage ? { chosenImage } : {}),
+      ...(config.renderSandbox.sandboxGroupId ? { sandboxGroupId: config.renderSandbox.sandboxGroupId } : {}),
       keepImages: renderImages,
-      hold: (work) => leaderLease.hold(`render:sandbox-base:${image}`, work),
+      hold: (work) =>
+        leaderLease.hold(`render:sandbox-base:${config.renderSandbox.sandboxGroupId ?? "default"}:${image}`, work),
       onError: sandboxOnError,
     });
   const renderBase =
@@ -1208,6 +1230,7 @@ export function buildApp(
       installFiles: () => deploymentLayer.installFiles,
       blobStaging: { blobTransfer, ...controlPlaneOpts(config) },
       creatorOf: (scope) => sandboxResources.creatorOf(scope),
+      createdBy: (scope) => sandboxResources.createdBy(scope),
       onError: sandboxOnError,
     }),
   );
@@ -1258,6 +1281,11 @@ export function buildApp(
     beforeRetire: async (record) => {
       if ((await processes?.listLive())?.some((process) => process.sandboxId === record.id))
         throw new Error("stop this sandbox's background jobs before retiring it");
+      if ((await harnessStore.entries()).some(([, session]) => session.enabled && session.sandboxId === record.id))
+        throw new Error("stop the Claude Code session running on this sandbox before retiring it");
+      await sessionArchives
+        ?.beforeRetire(record)
+        .catch((error) => reportFailure("session archive: before retire", error, record.id));
     },
     provisionOptions: async (scopeId) => {
       const secret = config.capabilitySecret ?? config.signingSecret;
@@ -1314,16 +1342,14 @@ export function buildApp(
     lock: advisoryLock,
     refreshConnector: (() => {
       const base = makeRefresh({ resolveClient });
+      const subscriptions = new Map([
+        ["auth.openai.com", refreshChatGPTTokens],
+        ["claude.ai", refreshClaudeTokens],
+      ]);
       return async (host: string, token: OAuthToken, ctx?: { accountType?: string; clientRef?: string }) => {
-        if (token.refreshToken && host === "auth.openai.com") {
-          const fresh = await refreshChatGPTTokens(token.refreshToken);
-          return oauthTokenFromUserTokens(fresh);
-        }
-        if (token.refreshToken && host === "claude.ai") {
-          const fresh = await refreshClaudeTokens(token.refreshToken);
-          return oauthTokenFromUserTokens(fresh);
-        }
-        return base(host, token, ctx);
+        const subscription = subscriptions.get(host);
+        if (!subscription || !token.refreshToken) return base(host, token, ctx);
+        return oauthTokenFromUserTokens(await subscription(token.refreshToken));
       };
     })(),
   });
@@ -1598,6 +1624,7 @@ export function buildApp(
       return routed.choice;
     },
     resolveSessionRuntime,
+    (route) => modelRoutes.session(route),
   );
 
   if (config.securityScreen === "off" || config.securityScreenClassifier !== "model") {
@@ -1744,6 +1771,42 @@ export function buildApp(
       ...(byteBucket ? { archiveBytes: durableBytes("deploy-git/", "deploy-git") } : {}),
     },
   });
+  const deployGitSecret = config.signingSecret;
+  const deployGitBase = config.apiBaseUrl;
+  const deployAppEnv =
+    deployGitSecret && deployGitBase
+      ? {
+          appEnv: async (publishedApp: PublishedApp): Promise<Record<string, string>> => {
+            const orgScope = scopeId("org", config.orgId);
+            const tenant = ambientTenant();
+            const credentials = appCredentialSlugs(
+              await serviceCreds.listServiceCredentials(orgScope),
+              await appCredentialGrants(publishedApp, {
+                tenant,
+                orgScope,
+                acl,
+                teams,
+              }),
+            );
+            return {
+              VIEWER_IDENTITY_KEY: viewerIdentityKey(deployGitSecret, publishedApp.id),
+              AGENT_API_URL: deployGitBase,
+              AGENT_CREDENTIAL_TOKEN: await mintCapabilityToken(
+                {
+                  actorId: publishedApp.createdBy,
+                  scopeId: personalScope(publishedApp.createdBy),
+                  aud: CREDENTIAL_BROKER_AUD,
+                  credentials,
+                  deployment: publishedApp.id,
+                  exp: Date.now() + APP_CREDENTIAL_TTL_MS,
+                },
+                config.capabilitySecret ?? deployGitSecret,
+                config.capabilityTokenCompression,
+              ),
+            };
+          },
+        }
+      : {};
   const renderDeployBodies = artifactMap<StoredRenderDeploy>("render_deploy_bodies");
   const renderArtifacts =
     config.deployProvider === "render"
@@ -1756,31 +1819,24 @@ export function buildApp(
       : undefined;
   const buildRenderDeploy = (): DeployProvider => {
     const render = config.renderDeploy;
-    if (!config.s3Bucket || !config.s3Endpoint || !render.source || !render.environmentId || !renderArtifacts)
+    if (!render.apiKey || !render.workspaceId || !config.apiBaseUrl || !config.signingSecret || !renderArtifacts)
       throw new Error(
-        "Render app deployment requires the QM database, storage, Git source, environment, and credential keys",
+        "Render app deployment requires RENDER_API_KEY, RENDER_WORKSPACE_ID, PUBLIC_API_URL, and CORE_SIGNING_SECRET",
       );
-    const storage = createRenderAppStorage({
-      apiKey: render.apiKey,
-      workspaceId: render.workspaceId,
-      environmentId: render.environmentId,
-      minioServiceId: render.minioServiceId,
-      endpoint: config.s3Endpoint,
-      bucket: config.s3Bucket,
-      prefix: config.s3Prefix,
-      region: config.s3Region,
-      store: artifactMap<StoredRenderAppStorage>("render_app_storage"),
-      keyMaterial: connectorSecretKey,
-      secrets: secretStore,
-    });
+    const sharedClient =
+      renderClient &&
+      config.renderSandbox.apiKey === render.apiKey &&
+      config.renderSandbox.workspaceId === render.workspaceId
+        ? renderClient
+        : undefined;
     return createRenderDeployProvider({
       ...render,
-      source: render.source,
-      environmentId: render.environmentId,
+      ...(sharedClient ? { sandboxClient: sharedClient } : {}),
       store: renderDeployBodies,
+      ...deployAppEnv,
       artifacts: renderArtifacts,
       advisoryLock,
-      resources: storage,
+      onError: sandboxOnError,
     });
   };
   const buildAwsDeploy = (): DeployProvider =>
@@ -1951,8 +2007,6 @@ export function buildApp(
     identity.isInternal(identity.classify(actorId)) &&
     ((await isOrgAdmin(actorId)) || (await canWriteScope(actorId, scopeId)));
   membership.managesArtifactHome = managesArtifactHome;
-  const deployGitSecret = config.signingSecret;
-  const deployGitBase = config.apiBaseUrl;
   const deliveries = withOffChatRecipients(
     withWebTranscriptDeliveries(createPostgresDeliveryStore(databaseUrl), sessions, runs, sessionStateBus),
     {
@@ -1982,54 +2036,16 @@ export function buildApp(
       (identity.isInternal(identity.classify(email)) && identity.externalMember(email) !== undefined),
     managesArtifactHome,
     isOrgAdmin,
-    ...(deployGitSecret && deployGitBase
-      ? {
-          appEnv: async (publishedApp: PublishedApp): Promise<Record<string, string>> => {
-            const orgScope = scopeId("org", config.orgId);
-            const tenant = ambientTenant();
-            const credentials = appCredentialSlugs(
-              await serviceCreds.listServiceCredentials(orgScope),
-              await appCredentialGrants(publishedApp, {
-                tenant,
-                orgScope,
-                acl,
-                teams,
-              }),
-            );
-            return {
-              VIEWER_IDENTITY_KEY: viewerIdentityKey(deployGitSecret, publishedApp.id),
-              AGENT_API_URL: deployGitBase,
-              AGENT_CREDENTIAL_TOKEN: await mintCapabilityToken(
-                {
-                  actorId: publishedApp.createdBy,
-                  scopeId: personalScope(publishedApp.createdBy),
-                  aud: CREDENTIAL_BROKER_AUD,
-                  credentials,
-                  deployment: publishedApp.id,
-                  exp: Date.now() + APP_CREDENTIAL_TTL_MS,
-                },
-                config.capabilitySecret ?? deployGitSecret,
-                config.capabilityTokenCompression,
-              ),
-            };
-          },
-        }
-      : {}),
+    ...deployAppEnv,
   });
   const environments = createPostgresEnvironmentStore(databaseUrl);
   const monitors = createMonitorStore(artifactMap<Monitor>("monitors", ["ownerScopeId"]));
   const loopStore = createLoopStore(artifactMap<Loop>("loops"));
   const loopItemsMap = artifactMap<LoopItem>("loop_items", ["loopId"]);
-  const loopOwnerCache = new Map<string, string>();
   const publishLoopEvent = (event: import("./loops/ledger-events.ts").LedgerEvent): void => {
     void (async () => {
       const tenantId = boundTenant() ?? bootTenant();
-      const cacheKey = `${tenantId ?? ""}\0${event.loopId}`;
-      let owner = loopOwnerCache.get(cacheKey);
-      if (owner === undefined) {
-        owner = (await loopStore.get(event.loopId))?.owner ?? "";
-        loopOwnerCache.set(cacheKey, owner);
-      }
+      const owner = (await loopStore.get(event.loopId))?.owner;
       if (owner) ledgerEventBus.emit({ ...event, owner, ...(tenantId ? { tenantId } : {}) });
     })().catch(reportFailureAs("loops: publish ledger event", undefined, event.loopId));
   };
@@ -2159,11 +2175,12 @@ export function buildApp(
     modelCredentialFetch: overrides.modelCredentialFetch,
     refreshModels,
     userModelCredentials,
+    modelRoutes,
   };
   const personalAuthorization = async () => {
-    const { actorId, personalKeys } = currentModelRequestContext();
+    const { actorId, modelAccount, personalKeys } = currentModelRequestContext();
     return personalKeys && actorId
-      ? (await personalRuntimeAccess({ deps: runtimeDeps }, actorId))?.authorize
+      ? (await personalRuntimeAccess({ deps: runtimeDeps }, actorId, modelAccount))?.authorize
       : undefined;
   };
   const sessionMailbox = createSessionMailbox(artifactMap<SessionMessage>("session_mailbox", ["recipientId", "wake"]));
@@ -2448,30 +2465,19 @@ export function buildApp(
         lastReapAt = Date.now();
       });
   };
-  const liveFallback = async (
-    container: string,
-    opts?: { limit?: number; surface?: string },
-  ): Promise<Array<{
-    container: string;
-    ts: string;
-    authorId?: string;
-    authorName?: string;
-    text: string;
-    createdAt: number;
-  }> | null> => {
+  const liveFallback: LiveFallback = async (container, opts) => {
     const puller = orchestratorDeps.surfaceContext;
-    if (!puller || (opts?.surface ?? "slack") !== "slack") return null;
+    if (!puller || (opts.surface ?? "slack") !== "slack") return null;
     const result = await puller.pull("slack", {
       conversationTarget: container,
-      ...(opts?.limit !== undefined ? { count: opts.limit } : {}),
+      ...(opts.limit !== undefined ? { count: opts.limit } : {}),
     });
     if (!result) return null;
-    return (result.messages as Array<Record<string, unknown>>).map((m) => ({
+    return (result.messages as ContextWireMessage[]).map(({ ts, author, text }) => ({
       container,
-      ts: String(m.ts ?? ""),
-      ...(m.authorId ? { authorId: String(m.authorId) } : {}),
-      ...((m.author ?? m.authorName) ? { authorName: String(m.author ?? m.authorName) } : {}),
-      text: String(m.text ?? ""),
+      ts,
+      authorName: author,
+      text,
       createdAt: Date.now(),
     }));
   };
@@ -2495,6 +2501,7 @@ export function buildApp(
     advisoryLock,
     monitors,
     featureFlags,
+    harness: { list: (scopeId: string) => harness.list(scopeId) },
   };
   const appDeps: AppDeps = {
     ...(config.genericChat?.webContinuation ? { linkedWebContinuation: { issuer: config.genericChat.issuer } } : {}),
@@ -2616,6 +2623,8 @@ export function buildApp(
     app,
   });
   const slackCore = createSlackCoreClient({
+    admin,
+    auditLog,
     enqueueCheck: jobQueue.enqueueCheck,
     shutdown: () => turnWaitShutdown.signal,
     identity,
@@ -2853,6 +2862,56 @@ export function buildApp(
     sessions,
     resolveRecipient,
   };
+  const harness = createHarnessSessions({
+    store: harnessStore,
+    sandbox,
+    warmEveryMs: Math.min(
+      config.backgroundJobTtlMaxMs / 2,
+      ...Object.values(sandboxBackends).map((s) => (s.profile.suspendsAfterIdleMs ?? Infinity) / 3),
+    ),
+    trigger: triggerDeps,
+    deliveries,
+    commandBus: createPostgresNotifyBus<{ id: string }>(databaseUrl, "qm_harness_command", "harness commands"),
+    eventBus: createPostgresNotifyBus<{ id: string }>(databaseUrl, "qm_harness_event", "harness events"),
+    busy: async (threadRef) => (await runs.inFlightForThread(threadRef)).length > 0,
+    bridgeSource: () => readFile(join(config.skillsSeedDir, "harness/scripts/bridge.mjs"), "utf8"),
+  });
+  const archiveExpiries = artifactMap<ArchiveExpiry>("session_archive_expiries");
+  const sessionArchives =
+    config.sessionArchiveRetentionDays === undefined
+      ? undefined
+      : createSessionArchives({
+          files,
+          deliveries,
+          expiries: archiveExpiries,
+          retentionDays: config.sessionArchiveRetentionDays,
+          webUrl: config.publicWebUrl ?? config.publicUrl,
+          sandbox,
+          computers: sandboxResources,
+          backends: sandboxBackends,
+          liveHarnessSessions: (scopeId) => harness.list(scopeId),
+          collectorSource: () => readFile(join(config.skillsSeedDir, "harness/scripts/collect-logs.mjs"), "utf8"),
+        });
+  const sessionArchiveSweeper = createSweeper(
+    () =>
+      claimThenBind(archiveExpiries.claimTenants, () =>
+        sweepExpiredArchives({ files, expiries: archiveExpiries }, Date.now()),
+      ),
+    60 * 60_000,
+    { label: "session archive retention", immediate: true },
+  );
+  orchestratorDeps.harness = harness;
+  runs.onTerminal((run) => {
+    void harness.threadFreed(run.sessionId).catch(swallowAs("harness: deliver on turn end", undefined));
+  });
+  const harnessWakeSweeper = createSweeper(
+    () =>
+      advisoryLock.tryWithLock("harness-wake-redrive", () =>
+        claimThenBind(harnessStore.claimTenants, () => harness.sweep()),
+      ),
+    60_000,
+    { label: "harness-wakes" },
+  );
   const continueApproval = createApprovalContinuation({ ...triggerDeps, approvals });
   const expiredApprovalWake = createExpiredApprovalWake(triggerDeps);
   const askResolution = (ask: KeychainAsk, grant?: KeychainGrant) =>
@@ -2939,6 +2998,7 @@ export function buildApp(
   const managedCronServices = () => [memoryTidy, suggestedActivities, todos];
   const scheduler = createScheduler({
     admittedWork,
+    surfaceCache,
     skipFire: async (cron) => {
       for (const service of managedCronServices()) {
         const reason = await service.skipFire(cron);
@@ -3227,6 +3287,7 @@ export function buildApp(
     passiveChannelCaptureSweeper,
     blobSweeper,
     composioReturnSweeper,
+    sessionArchiveSweeper,
     approvalExpirySweeper,
     fileUploads,
     fileEditBlobSweeper,
@@ -3243,6 +3304,7 @@ export function buildApp(
     approvalDeliverySweeper,
     webTranscriptSweeper,
     heldPushSweeper,
+    harnessWakeSweeper,
     partner?.relay,
     ando.relay,
     teamsRuntime.relay,
@@ -3398,6 +3460,8 @@ export function buildApp(
     teamsActivities: teamsInbound.handle,
     loopIngress,
     watchers,
+    harness,
+    ...(sessionArchives ? { sessionArchives } : {}),
     gmailPubSub: config.gmailPubSub,
     composioWebhookSecret: config.composioWebhookSecret,
     credentialUsage,
