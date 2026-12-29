@@ -17,7 +17,7 @@ Auto-pilot approval [*] <rule for every repo>
 
 - **Organization notebook:** the policy. Its rules replace the default criteria where they differ, so they can allow more or less. Only people who can write the organization notebook can set them.
 - **Conversation notebook and standing guidance:** holds only. They can require a person, never override a higher hold. Honor narrower requests and channel instructions separately.
-- **What always needs a human:** the `defaultPolicy` text that action `policy` returns is the only definition. QM's tier model applies it to what a change does, not to where its files are.
+- **What always needs a human:** the `defaultPolicy` text that action `policy` returns is the only definition, and no rule loosens what it says a person always decides. QM's tier model applies it to what a change does, not to where its files are.
 
 When someone asks to add, change or remove a rule, save it in the notebook they name; a rule meant to loosen goes in the organization's notebook.
 
