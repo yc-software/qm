@@ -74,20 +74,15 @@ test("the Resend transport reports the provider's message id and surfaces refusa
   });
 
   const message = { to: "a@b.test", subject: "s", text: "t", html: "h" };
-  for (const [reason, category] of [
-    ["The example.test domain is not verified.", "domain_not_verified"],
-    [`You can only send testing emails to your own email address (${message.to}).`, "testing_only"],
-    ["You have reached the inboxes included in your plan.", "inbox_limit"],
-    ["Your team has 52,310 contacts, above your plan's limit of 50,000.", "contact_limit"],
-    ["The example.test domain has been registered already.", "domain_already_registered"],
-    ["API key is invalid", "invalid_api_key"],
-    [message.to, "validation_error"],
+  for (const [reason, status] of [
+    ["The example.test domain is not verified.", 403],
+    [`You can only send testing emails to your own email address (${message.to}).`, 403],
+    ["API key is invalid", 401],
   ] as const) {
-    const status = category === "invalid_api_key" ? 401 : 403;
     const refused = resendMailer(cfg.resendApiKey, cfg.emailFrom, async () =>
       Response.json({ name: "validation_error", message: reason }, { status }),
     );
-    await assert.rejects(refused.send(message), { message: `HTTP ${status} (${category})` });
+    await assert.rejects(refused.send(message), { message: `HTTP ${status} (validation_error)` });
   }
   for (const [name, status] of [
     ["rate_limit_exceeded", 429],

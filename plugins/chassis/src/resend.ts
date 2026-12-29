@@ -65,18 +65,6 @@ const NETWORK_ERRORS = [
   "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
 ];
 
-function resendCategory(name: unknown, message: unknown) {
-  if (name === "validation_error" && typeof message === "string") {
-    if (message === "API key is invalid") return "invalid_api_key";
-    if (message.includes(" domain is not verified")) return "domain_not_verified";
-    if (message.includes(" domain has been registered already")) return "domain_already_registered";
-    if (message.startsWith("You can only send testing emails to your own email address")) return "testing_only";
-    if (message.startsWith("You have reached the inboxes included in your plan")) return "inbox_limit";
-    if (message.includes(" contacts, above your plan's limit")) return "contact_limit";
-  }
-  return RESEND_ERRORS.find((value) => value === name);
-}
-
 export function mailDeliveryFailure(error: unknown): string {
   if (error instanceof ResendError) return error.message;
   if (!(error instanceof Error)) return "send failed";
@@ -113,9 +101,9 @@ export function resendMailer(apiKey: string, from: string, fetchImpl: typeof fet
       } catch (error) {
         throw new ResendError(mailDeliveryFailure(error));
       }
-      const body = (await r.json().catch(() => ({}))) as { id?: string; name?: unknown; message?: unknown } | null;
+      const body = (await r.json().catch(() => ({}))) as { id?: string; name?: unknown } | null;
       if (!r.ok) {
-        const category = resendCategory(body?.name, body?.message);
+        const category = RESEND_ERRORS.find((name) => name === body?.name);
         throw new ResendError(category ? `HTTP ${r.status} (${category})` : `HTTP ${r.status}`);
       }
       if (body === null) throw new ResendError("Invalid Resend response");
