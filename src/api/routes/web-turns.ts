@@ -257,7 +257,9 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
   const threadRef = linkedRef ?? webThreadRef(p.threadRef) ?? `web:${user}:default`;
   const attachments = attachmentsOf(p.attachments);
   const approval = approvalOf(p.approval);
-  if (approval && refuseUnlessPresent(ctx.actor, ctx.res)) return;
+  if ((approval || (p.midTurn === "steer" && ctx.actor?.token)) && refuseUnlessPresent(ctx.actor, ctx.res)) return;
+  const declines = p.declinePendingApprovals === true;
+  if (declines && ctx.actor?.token && refuseUnlessPresent(ctx.actor, ctx.res)) return;
   const proactiveOpener = p.proactiveOpener === true;
   if (!text.trim() && attachments.length === 0 && !approval && !proactiveOpener)
     return sendJson(ctx.res, 400, { error: "empty message" });
@@ -289,7 +291,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
         idempotencyKey,
         midTurn: "queue",
         ...modelOptions,
-        ...(p.declinePendingApprovals === true ? { declinePendingApprovals: true } : {}),
+        ...(declines ? { declinePendingApprovals: true } : {}),
       },
       { linkedWebContinuation: true },
     );
@@ -339,7 +341,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
       ...(privateConversation && surfaceBriefing ? { surfaceBriefing } : {}),
       ...(attachments.length ? { attachments } : {}),
       ...(approval ? { approval } : {}),
-      ...(p.declinePendingApprovals === true && !approval && !ctx.actor?.imp ? { declinePendingApprovals: true } : {}),
+      ...(declines && !approval && !ctx.actor?.imp ? { declinePendingApprovals: true } : {}),
       ...(ephemeral ? { ephemeral: true } : {}),
       ...(fireAndForget ? { fireAndForget: true } : {}),
       ...(proactiveOpener ? { proactiveOpener: true } : {}),

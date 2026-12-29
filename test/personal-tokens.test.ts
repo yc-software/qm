@@ -67,6 +67,8 @@ test("a personal token starts and continues sessions as its owner, and nothing t
     ["GET", "/api/admin/whoami"],
     ["POST", "/api/approvals/any", { approved: true }],
     ["POST", "/api/turn", { approval: { requestId: "any", approved: true } }],
+    ["POST", "/api/turn", { text: "Hi", declinePendingApprovals: true }],
+    ["POST", "/api/turn", { text: "Hi", midTurn: "steer" }],
     ["POST", "/api/keychain/approvals/any", { decision: "once" }],
     ["POST", "/api/desktop/calls/any/claim", {}],
     ["POST", "/api/runs/any/signal", { kind: "steer", text: "Use my Mac" }],

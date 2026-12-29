@@ -7,9 +7,10 @@ interface Session {
   scopeId: string;
 }
 
-interface Run {
+interface TurnResult {
   status: string;
-  result: { status: string; reply?: string; reason?: string } | null;
+  reply?: string;
+  reason?: string;
 }
 
 export async function runChat(text: string | undefined, sessionId: string | undefined): Promise<void> {
@@ -35,19 +36,19 @@ export async function runChat(text: string | undefined, sessionId: string | unde
       });
   const link = new URL(`/s/${session.id}`, QM_URL).href;
   console.error(dim(`session ${session.id} · ${link}`));
-  const { runId, status } = await call<{ runId?: string; status: string }>("/api/turn", {
+  const turn = await call<TurnResult & { runId?: string }>("/api/turn", {
     text,
     threadRef: session.threadRef,
     scopeId: session.scopeId,
   });
-  if (!runId) return note(status);
-  let run = await call<Run>(`/api/runs/${runId}`);
-  while (!run.result && run.status !== "failed" && run.status !== "done") {
-    await sleep(1000);
-    run = await call<Run>(`/api/runs/${runId}`);
+  let result: TurnResult | null = turn.runId ? null : turn;
+  while (!result) {
+    const run = await call<{ status: string; result: TurnResult | null }>(`/api/runs/${turn.runId}`);
+    result = run.result ?? (run.status === "failed" || run.status === "done" ? { status: run.status } : null);
+    if (!result) await sleep(1000);
   }
-  if (run.result?.reply) note(run.result.reply);
-  if (run.result?.status === "pending_approval") throw new CliError(`QM needs your approval to continue: ${link}`);
-  if (run.status === "failed" || run.result?.status === "failed" || run.result?.status === "refused")
-    throw new CliError(run.result?.reason ?? `the run failed: ${link}`);
+  if (result.reply) note(result.reply);
+  if (result.status === "pending_approval") throw new CliError(`QM needs your approval to continue: ${link}`);
+  if (result.status === "failed" || result.status === "refused")
+    throw new CliError(result.reason ?? `the turn ${result.status}: ${link}`);
 }
