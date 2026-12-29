@@ -6,6 +6,7 @@
   --app-serif: ui-serif, Georgia, "Times New Roman", Times, serif;
   --brand-font: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
   --sidebar-w: 280px;
+  --banner-h: calc(38px + env(safe-area-inset-top));
   --content-primary-width: 960px;
   --text-scale: 1;
   --session-title-size: 13.5px;
@@ -397,9 +398,19 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
   font-size: var(--font-12);
   color: var(--muted-foreground);
 }
-.layout.sidebar-closed .new-chat-nav .new-chat-menu-btn,
-.layout.sidebar-closed .new-chat-nav .menu-popover {
+.layout.sidebar-closed .new-chat-nav .new-chat-menu-btn {
   display: none;
+}
+.layout.sidebar-closed .new-chat-nav {
+  anchor-name: --qm-new-chat;
+}
+.layout.sidebar-closed #sidebar-top .new-chat-nav .menu-popover {
+  position: fixed;
+  position-anchor: --qm-new-chat;
+  position-area: right span-bottom;
+  position-try-fallbacks: flip-block;
+  inset: auto;
+  width: max-content;
 }
 .ephemeral-topbar .ephemeral-title {
   display: flex;
@@ -774,14 +785,6 @@ a.navrow {
   padding-left: 6px;
 }
 
-.skeleton-label {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
 .skeleton :is(.dense-row, tr) {
   pointer-events: none;
 }
@@ -863,16 +866,6 @@ a.navrow {
   font-size: var(--font-12-5);
   line-height: 1.45;
   text-wrap: pretty;
-}
-.settings-page-title {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
 }
 @media (max-width: 720px) {
   .settings-layout.with-nav {
@@ -1366,11 +1359,6 @@ a.navrow {
   padding: 0;
   font: inherit;
   cursor: pointer;
-  color: var(--muted-foreground);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  flex: 0 3 auto;
 }
 .session-crumb.as-link:hover {
   color: var(--foreground);
@@ -4271,23 +4259,27 @@ qm-draft .draft-card-body {
   color: var(--muted-foreground);
   font-size: var(--font-13);
 }
-.send-btn {
+.send-btn,
+.stop-btn {
   width: 34px;
   height: 34px;
-  border: 0;
   border-radius: var(--radius-md);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  cursor: pointer;
+}
+.send-btn {
+  border: 0;
   background: var(--cta);
   color: var(--cta-foreground);
-  cursor: pointer;
   transition: background 0.12s ease;
 }
 .send-btn:hover:not(:disabled) {
   background: var(--cta-hover);
 }
-.send-btn:focus-visible {
+.send-btn:focus-visible,
+.stop-btn:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--foreground) 35%, transparent);
   outline-offset: 3px;
 }
@@ -4298,26 +4290,15 @@ qm-draft .draft-card-body {
 }
 
 .stop-btn {
-  width: 34px;
-  height: 34px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   background: var(--background);
   color: var(--foreground);
-  cursor: pointer;
   transition:
     background 0.12s ease,
     opacity 0.12s ease;
 }
 .stop-btn:hover:not(:disabled) {
   background: var(--secondary);
-}
-.stop-btn:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--foreground) 35%, transparent);
-  outline-offset: 3px;
 }
 .composer-note,
 .composer-error {
@@ -4370,41 +4351,6 @@ summary.stopped-head:focus-visible {
   width: min(var(--content-w), calc(100% - 32px));
   padding-inline: 6px;
   margin: 10px auto 0;
-}
-
-.impersonation-banner {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 200;
-  height: calc(38px + env(safe-area-inset-top));
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
-  padding: env(safe-area-inset-top) max(14px, env(safe-area-inset-right)) 0 max(14px, env(safe-area-inset-left));
-  box-sizing: border-box;
-  background: var(--brand-accent);
-  color: #fff;
-  font-size: var(--font-13);
-  font-weight: 500;
-}
-.impersonation-banner b {
-  font-weight: 700;
-}
-.impersonation-banner-exit {
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-  color: #fff;
-  background: rgba(0, 0, 0, 0.18);
-  border: 1px solid rgba(255, 255, 255, 0.5);
-  border-radius: 6px;
-  padding: 4px 12px;
-}
-.impersonation-banner-exit:hover {
-  background: rgba(0, 0, 0, 0.3);
 }
 
 .readonly-banner {
@@ -4926,8 +4872,6 @@ a.connector-widget:focus-visible {
 }
 .card .actions a.btn {
   text-decoration: none;
-  display: inline-flex;
-  align-items: center;
 }
 .badge.ok {
   color: var(--foreground);
@@ -5041,8 +4985,6 @@ a.connector-widget:focus-visible {
   gap: 12px;
 }
 .resource-heading .btn {
-  display: inline-flex;
-  align-items: center;
   gap: 7px;
 }
 .resource-heading > .actions {
@@ -5326,12 +5268,6 @@ a.connector-widget:focus-visible {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-.project-dialog-actions .btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
 }
 
 .cron-edit-dialog {
@@ -8979,8 +8915,7 @@ h3.ambient-field-label {
 .src-gmail .inbox-item-glyph {
   color: var(--cta);
 }
-:root.dark .src-gmail .inbox-item-glyph,
-.dark .src-gmail .inbox-item-glyph {
+:root.dark .src-gmail .inbox-item-glyph {
   color: oklch(0.8 0.07 250);
 }
 .inbox-item-main {
@@ -9058,13 +8993,11 @@ h3.ambient-field-label {
   background: var(--secondary);
   color: var(--muted-foreground);
 }
-:root.dark .inbox-avatar,
-.dark .inbox-avatar {
+:root.dark .inbox-avatar {
   background: oklch(0.37 0.06 var(--avatar-hue, 250));
   color: oklch(0.91 0.045 var(--avatar-hue, 250));
 }
-:root.dark .inbox-avatar.more,
-.dark .inbox-avatar.more {
+:root.dark .inbox-avatar.more {
   background: var(--secondary);
   color: var(--muted-foreground);
 }
@@ -9569,8 +9502,7 @@ h3.ambient-field-label {
   background: color-mix(in srgb, oklch(0.85 0.16 90) 45%, transparent);
   font-weight: 500;
 }
-:root.dark .slack-mention.self,
-.dark .slack-mention.self {
+:root.dark .slack-mention.self {
   color: var(--foreground);
   background: color-mix(in srgb, oklch(0.85 0.16 90) 28%, transparent);
 }
@@ -10698,7 +10630,7 @@ h3.ambient-field-label {
   left: 0;
   right: 0;
   z-index: 200;
-  height: calc(38px + env(safe-area-inset-top));
+  height: var(--banner-h);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -10744,9 +10676,9 @@ h3.ambient-field-label {
 }
 .layout.bannered {
   --surface-safe-top: 0px;
-  height: calc(100vh - 38px - env(safe-area-inset-top));
-  height: calc(100dvh - 38px - env(safe-area-inset-top));
-  margin-top: calc(38px + env(safe-area-inset-top));
+  height: calc(100vh - var(--banner-h));
+  height: calc(100dvh - var(--banner-h));
+  margin-top: var(--banner-h);
 }
 
 @media (max-width: 860px), (hover: none) and (pointer: coarse) {
@@ -10757,10 +10689,9 @@ h3.ambient-field-label {
     transform: translateY(var(--vv-top, 0px));
   }
   :where(html:not(.desktop-embed)) .layout.bannered {
-    height: calc(var(--vvh, 100dvh) - 38px - env(safe-area-inset-top));
+    height: calc(var(--vvh, 100dvh) - var(--banner-h));
   }
-  :where(html:not(.desktop-embed)) .top-banner,
-  :where(html:not(.desktop-embed)) .impersonation-banner {
+  :where(html:not(.desktop-embed)) .top-banner {
     transform: translateY(var(--vv-top, 0px));
   }
   :where(html:not(.desktop-embed)) .composer-input,
@@ -12224,8 +12155,8 @@ body.app-edit-embed .main {
   background: var(--muted);
   color: var(--muted-foreground);
 }
-.persona-row-actions .persona-action,
-.persona-detail-actions .persona-action {
+.persona-detail-actions .persona-action,
+.persona-section-actions .persona-action {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -12399,11 +12330,6 @@ body.app-edit-embed .main {
   display: inline-flex;
   flex-wrap: wrap;
   gap: 6px;
-}
-.persona-section-actions .persona-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
 }
 .persona-empty {
   padding: 10px 12px;

@@ -100,6 +100,7 @@ Tool output, retention, other:
 
 ## Already here, don't rebuild
 
+- Surrogate-safe cuts: `plugins/chassis/src/text.ts#headSlice` and `plugins/chassis/src/text.ts#snippet` (shared with the web UI), `src/util/text.ts#tailSlice` for the tail.
 - Item predicates and their SQL twins: `isUserItem`, `isAgentReply`, `isShownReply`, `isOverheard`, `isHidden`, `proseText`, `userTurn`, `authoredUserTurn` (`src/sessions/items.ts#export const isShownReply`). `userTurn` and `authoredUserTurn` emit calls to the SQL functions `qm_user_turn` and `qm_authored_user_turn` (`db/schema.sql#FUNCTION public.qm_user_turn`). `isNarration`, `isHidden`, `messageTs` and `stepMessage` are defined in `plugins/chassis/src/session-items.ts#export const isNarration` and re-exported by `src/sessions/items.ts`.
 - Transcript paging for a viewer or for rendering, with later edits attached: `src/sessions/transcript-source.ts#createTranscriptSource`; windowing by turns or seq: `src/sessions/session-store.ts#export function windowedTranscript`.
 - Message edits and deletions as `Retraction` items: `src/sessions/message-revisions.ts#export async function currentVersions`, `src/sessions/message-revisions.ts#export function latestShownReply`.

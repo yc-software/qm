@@ -241,6 +241,12 @@ export interface Sandbox {
   teardown(handle: SandboxHandle, opts?: TeardownOptions): Promise<void>;
   destroyScope?(scopeId: string): Promise<void>;
   reapDeepIdle?(idleMs: number, devIdleMs?: number): Promise<{ reaped: number }>;
+  releaseNotices?: ReleaseNotices;
+}
+
+export interface ReleaseNotices {
+  authorized(authorization: string | undefined): boolean;
+  logPaths: readonly string[];
 }
 
 export class CapabilityUnsupportedError extends Error {

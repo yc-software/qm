@@ -19,6 +19,7 @@ const TABLES: Record<RowKey, string> = {
   share: "session_shares",
   secret_drop: "secret_drops",
   consent_link: "consent_links",
+  sandbox: "sandbox_resources",
 };
 
 const request = (host = "core.test") => ({ headers: { host }, resume() {} }) as unknown as IncomingMessage;

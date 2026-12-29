@@ -142,7 +142,7 @@ Teams:
 | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `src/surfaces/contract.ts`           | The `Surface` contract types and small helpers.                                                                                                                 |
 | `src/surfaces/registry.ts`           | `createSurfaceRegistry` (unique kinds), `turnCapabilities`, `editableIn`, `surfaceToolPrompt`, `threadTargetIn`, constant `SLACK`.                              |
-| `src/surfaces/slack/adapter.ts`      | The Slack `Surface`: capabilities, prompt hints, `post`, `threadTarget`. Exports `createSlackSurface`, `slackSurfaceOrigin`.                                    |
+| `src/surfaces/slack/adapter.ts`      | The Slack `Surface`: capabilities, prompt hints, `post`, mirror-only `threadTarget`. Exports `createSlackSurface`, `slackSurfaceOrigin`.                        |
 | `src/surfaces/turn-driver.ts`        | `runSurfaceTurn` and the `SurfaceTransport` and `SurfaceTurn` interfaces. Exports `HANDOFF_INSTRUCTION`, `statusPlaceholderKey`.                                |
 | `src/surfaces/turn-flow.ts`          | `createTurnFlow`: submit, wait, ack, in-flight pins, and small turn helpers.                                                                                    |
 | `src/surfaces/turn-presenters.ts`    | Ack presenter (delayed reaction, first-block ack) and goal-notice presenter.                                                                                    |

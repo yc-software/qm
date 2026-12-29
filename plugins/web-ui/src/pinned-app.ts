@@ -164,17 +164,8 @@ function manageApp(app: FramedApp): void {
   switchView("apps");
 }
 
-function confirmReset(): void {
-  if (confirm(`Go back to QM's ${page.title} app? Your changes stay in its version history.`)) void load(true);
-}
-
-function confirmUpdate(): void {
-  if (
-    confirm(
-      `Replace your customized ${page.title} app with QM's latest version? Your changes stay in its version history.`,
-    )
-  )
-    void load(true);
+function confirmReplace(question: string): void {
+  if (confirm(`${question} Your changes stay in its version history.`)) void load(true);
 }
 
 const owns = (app: FramedApp | null): boolean => app?.permission === "write";
@@ -304,7 +295,7 @@ function headTpl(app: FramedApp | null, framed: boolean, chats: boolean): Templa
       ${
         app && owns(app)
           ? html`${action("Versions", icon(History, 15), () => manageApp(app))}
-            ${page.customized && !page.resetting ? action("Reset", icon(RotateCcw, 15), confirmReset) : nothing}`
+            ${page.customized && !page.resetting ? action("Reset", icon(RotateCcw, 15), () => confirmReplace(`Go back to QM's ${page.title} app?`)) : nothing}`
           : nothing
       }
       ${
@@ -371,7 +362,14 @@ function framedTpl(app: FramedApp, chats: boolean): TemplateResult {
       page.updateAvailable
         ? notice(
             `QM has a newer ${page.title} app. Yours is customized, so it hasn't changed.`,
-            html`<button class="btn" type="button" ?disabled=${page.resetting} @click=${confirmUpdate}>Update</button>`,
+            html`<button
+              class="btn"
+              type="button"
+              ?disabled=${page.resetting}
+              @click=${() => confirmReplace(`Replace your customized ${page.title} app with QM's latest version?`)}
+            >
+              Update
+            </button>`,
           )
         : nothing
     }

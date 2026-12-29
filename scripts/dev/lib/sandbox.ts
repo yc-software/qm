@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { run } from "./proc.ts";
 import { ensureDockerDaemon } from "./postgres.ts";
-import { bestEffortValue, sleep } from "./util.ts";
+import { sleep } from "./util.ts";
 import type { DevSandboxBackend, DevSandboxChoice } from "./types.ts";
 
 export interface SandboxResolution {
@@ -220,13 +220,10 @@ export async function startQuickTunnel(
   child.unref();
   if (!child.pid) return null;
   for (let i = 0; i < 20; i++) {
-    const url = bestEffortValue(
-      () =>
-        readFileSync(logPath)
-          .subarray(logStart)
-          .toString("utf8")
-          .match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/)?.[0] ?? "",
-    );
+    const url = readFileSync(logPath)
+      .subarray(logStart)
+      .toString("utf8")
+      .match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/)?.[0];
     if (url) {
       log(`agent self-API tunnel: ${url} -> :${corePort} (lets the sandbox reach this core for crons/sends)`);
       return { pid: child.pid, url };

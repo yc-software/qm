@@ -56,8 +56,8 @@ class McpToken extends LitElement {
         <div class="settings-row-title">Personal MCP token</div>
         <div class="settings-row-note">
           Use <code>${location.origin}/mcp</code> with bearer authentication in Claude Code or Codex. The token can list
-          your crons and web apps, and run your connected apps, including actions that change data. A new token replaces
-          the previous one.
+          your crons and web apps, read from your connected apps, and call your connector tools. Anything that needs
+          approval still runs in QM. A new token replaces the previous one.
         </div>
         ${
           this.manual && this.token

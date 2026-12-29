@@ -157,11 +157,13 @@ async function serve(base: BaseCtx): Promise<void> {
       "call_composio_tool",
       {
         description:
-          "Run a tool on your connected account, using the account ID and the exact slug and version from list_composio_tools. May change external data.",
+          "Run a read-only tool on your connected account, using the account ID and the exact slug and version from list_composio_tools. A tool that changes data has to run in QM.",
         inputSchema: { accountId: z.string(), tool: z.string(), version: z.string(), arguments: args },
-        annotations: { destructiveHint: true },
+        annotations: read,
       },
-      reported("call_composio_tool", (input: unknown) => api("POST", "/v1/composio/execute", input).then(apiResult)),
+      reported("call_composio_tool", (input: Record<string, unknown>) =>
+        api("POST", "/v1/composio/execute", { ...input, readOnly: true }).then(apiResult),
+      ),
     );
   }
   server.registerTool(

@@ -90,10 +90,10 @@ export function createSlackHistoryReader(deps: {
     pageLimit = 200,
   ): Promise<{ messages: CachedMessage[]; hasMore: boolean }> {
     const read = deps.core.readSurfaceMessages!;
-    const options = { limit: pageLimit + 1, noFallback: true, ...(before ? { before } : {}) };
+    const options = { limit: pageLimit + 1, ...(before ? { before } : {}) };
     if (threadTs) {
       const [parents, replies] = await Promise.all([
-        read(channel, { at: threadTs, noFallback: true, ...(before ? { before } : {}) }),
+        read(channel, { at: threadTs, ...(before ? { before } : {}) }),
         read(channel, { ...options, sub: threadTs, oldestFirst: true }),
       ]);
       const rows = [...parents, ...replies];
@@ -208,7 +208,6 @@ export function createSlackHistoryReader(deps: {
           timestamps: page.raw.flatMap((m) => (m.ts ? [m.ts] : [])),
           limit: page.raw.length,
           includeDeleted: true,
-          noFallback: true,
         });
         for (const row of stored) if (row.deleted) deleted.add(row.ts);
       }

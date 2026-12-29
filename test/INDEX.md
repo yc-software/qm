@@ -95,6 +95,7 @@ Live runner:
 
 ## Already here, don't rebuild
 
+- Surrogate-safe cuts in test text: `plugins/chassis/src/text.ts#headSlice` for the head, `src/util/text.ts#tailSlice` for the tail.
 - Mock agent vocabulary: the `!command` branches in `test/support/mock-agent.ts#runTurn` (for example `!run`, `!boom`, `!hold <name>`, `!sysprompt`, `!post`). Anything else replies `You said: ` followed by the input and environment text.
 - Mock side models (`judge`, `screenSecurity`, `summarizeApproval`, `generateTitle`) in `test/support/mock-agent.ts` react to trigger text in their input, such as `!security-risk`.
 - Reading the assembled system prompt outside a whole app: `test/support/prompt-modes.ts#sysprompt`.
@@ -187,7 +188,7 @@ Live runner:
 | `test/support/live-run.ts`                         | Run-store helpers. Exports `testRuns`, `startedBy`, `holdThread`, `liveRun`, `liveRunStore`, `liveRunClaims`, `liveRunBinding`.                                                                                                                                  |
 | `test/support/loop-services.ts`                    | `LoopServiceDeps` on Postgres stores with a stub fire service. Exports `loopServices`, `fakeFire`.                                                                                                                                                               |
 | `test/support/materialize-grant.ts`                | Prepares and commits a keychain materialization in one call. Exports `materializeGrant`.                                                                                                                                                                         |
-| `test/support/mcp-test-server.ts`                  | Real MCP server over Streamable HTTP with auth options. Exports `startMcpTestServer`, `loopbackFetch`, `routedTo`, `closedPort`.                                                                                                                                 |
+| `test/support/mcp-test-server.ts`                  | Real MCP server over Streamable HTTP with auth options and the skills extension. Exports `startMcpTestServer`, `loopbackFetch`, `routedTo`, `closedPort`.                                                                                                        |
 | `test/support/memory-registry.ts`                  | A memory registry store with no record. Exports `emptyMemoryRegistry`.                                                                                                                                                                                           |
 | `test/support/memory-stub.ts`                      | A `MemoryService` that recalls and captures nothing, with overrides. Exports `memoryStub`.                                                                                                                                                                       |
 | `test/support/mock-agent.ts`                       | Scripted `Agent` driven by `!commands`. Exports `createMockAgent`, `mockHeldTurns`.                                                                                                                                                                              |

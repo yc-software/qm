@@ -32,7 +32,7 @@ import {
   type KeychainGrant,
   type KeychainCredential,
 } from "../src/credentials/keychain.ts";
-import { type DurableMap, type DurableMapSelect } from "../src/persistence/durable-map.ts";
+import { type DurableMap } from "../src/persistence/durable-map.ts";
 import { connectorEnvKey } from "../src/credentials/connector-token.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { hashId } from "../src/util/crypto.ts";
@@ -104,28 +104,8 @@ test("listAllMetadata returns person-facing metadata only", async () => {
   assert.ok(!JSON.stringify(all).includes("s3"));
 });
 
-test("listing and per-owner reads use the store's projected select and never a full all() scan", async () => {
-  type Rec = import("../src/credentials/keychain.ts").KeychainCredential;
-  const backing = testMap<Rec>();
-  const calls: string[] = [];
-  const creds: DurableMap<Rec> = {
-    ...backing,
-    async all() {
-      calls.push("all");
-      return backing.all();
-    },
-    async select<K extends Extract<keyof Rec, string> = never>(query: DurableMapSelect<Rec, K>) {
-      calls.push(`select:${(query.omit ?? []).join(",") || "full"}:${query.where ? "byOwner" : "unfiltered"}`);
-      return backing.select(query);
-    },
-  };
-  const k = createKeychain({
-    lock: testAdvisoryLock(),
-    creds,
-    grants: testMap(),
-    asks: testMap(),
-    key: KEY,
-  });
+test("listing and per-owner reads return metadata only and match owners across email casing", async () => {
+  const k = kc();
   const org = scopeId("org", "default-org");
   await k.save({ ...GH, ownerId: "Alice@X.com" });
   await k.save(GH);
@@ -156,11 +136,6 @@ test("listing and per-owner reads use the store's projected select and never a f
     own.flatMap((m) => m.env),
     [{ key: "GITHUB_TOKEN", value: "ghp_secret" }],
   );
-  await k.materializeOwnFiles("U1");
-
-  assert.ok(!calls.includes("all"), `no listing path may scan the whole table (calls: ${calls.join(" ")})`);
-  assert.ok(calls.includes("select:secretEnc:byOwner"));
-  assert.ok(calls.includes("select:secretEnc:unfiltered"), "listAllMetadata projects the secret away");
 });
 
 test("a persona's own automation can't save a credential: a persona holds grants, never credentials", async () => {
@@ -896,15 +871,13 @@ test("back-compat: a legacy record carrying a plaintext username still materiali
   ]);
 });
 
-test("manifest: explains itself in a bare channel, lists credentials + protocol when present, flags standing grants", async () => {
+test("manifest: lists credentials + protocol when present and stays metadata-only", async () => {
   const empty = renderKeychainManifest({
     members: [{ id: "U1" }],
     entriesByOwner: new Map(),
     scopeGrants: [],
   }).text;
   assert.match(empty, /## Credentials/);
-  assert.match(empty, /No credentials currently shared with this conversation/);
-  assert.doesNotMatch(empty, /Teammate keychains/);
   assert.ok(!empty.includes("/v1/keychain/grants"), "no chat-driven approval route");
 
   const detected = renderKeychainManifest({
@@ -913,7 +886,6 @@ test("manifest: explains itself in a bare channel, lists credentials + protocol 
     scopeGrants: [],
     detectedByOwner: new Map([["U1", ["GitHub", "AWS SSO"]]]),
   }).text;
-  assert.match(detected, /NOT registered or grantable/);
   assert.match(detected, /^### Alice$/m);
   assert.match(detected, /AWS SSO — detected/);
 

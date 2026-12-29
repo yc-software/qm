@@ -46,7 +46,7 @@ test("a personal MCP client lists the person's crons and apps and runs their con
     toolkit: { slug: "crm" },
     status: "ACTIVE",
   });
-  const tool = { slug: "CRM_GET", toolkit: { slug: "crm" }, version: "v1" };
+  const tool = { slug: "CRM_GET", toolkit: { slug: "crm" }, version: "v1", tags: ["readOnlyHint"] };
   const executions: unknown[] = [];
   const port = await freePort();
   const base = "http://127.0.0.1:" + port;
@@ -61,6 +61,7 @@ test("a personal MCP client lists the person's crons and apps and runs their con
       if (path.endsWith("/connected_accounts")) return Response.json({ items: [account(alice), account("bob")] });
       if (path.endsWith("/tools")) return Response.json({ items: [tool] });
       if (path.includes("/connected_accounts/")) return Response.json(account(path.endsWith("bob") ? "bob" : alice));
+      if (path.endsWith("CRM_SEND")) return Response.json({ ...tool, slug: "CRM_SEND", tags: ["createHint"] });
       if (!init?.body) return Response.json(tool);
       executions.push(JSON.parse(String(init.body)));
       return Response.json({ successful: true, data: { rows: 3 } });
@@ -112,9 +113,10 @@ test("a personal MCP client lists the person's crons and apps and runs their con
     ["ca_" + alice],
   );
   assert.match(JSON.stringify(await call("list_composio_tools", { toolkit: "crm" })), /CRM_GET/);
-  const run = (accountId: string) =>
-    call("call_composio_tool", { accountId, tool: tool.slug, version: tool.version, arguments: { scope: "all" } });
+  const run = (accountId: string, slug = tool.slug) =>
+    call("call_composio_tool", { accountId, tool: slug, version: tool.version, arguments: { scope: "all" } });
   await assert.rejects(run("ca_bob"), /connection_not_authorized/);
+  await assert.rejects(run("ca_" + alice, "CRM_SEND"), /approval_required/);
   assert.deepEqual((await run("ca_" + alice)).data, { rows: 3 });
   assert.equal(executions.length, 1);
   assert.deepEqual((executions[0] as { arguments: unknown }).arguments, { scope: "all" });

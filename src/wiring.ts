@@ -394,6 +394,12 @@ import { claimBarredBotJobs, createJobComputerSweep } from "./processes/job-comp
 import { createMonitorStore } from "./monitors/monitor-store.ts";
 import { createMonitorPoller } from "./monitors/monitor-poller.ts";
 import { createHarnessSessions, type HarnessSession, type HarnessSessions } from "./harness/harness-sessions.ts";
+import {
+  createSessionArchives,
+  sweepExpiredArchives,
+  type ArchiveExpiry,
+  type SessionArchives,
+} from "./harness/session-archive.ts";
 import { createSkillSyncEngine } from "./skills/skill-sync-engine.ts";
 import { supportsProcessSessions, type SandboxHandle } from "./sandbox/sandbox.ts";
 import { finishProcessCredentials } from "./credentials/execute-files.ts";
@@ -418,8 +424,7 @@ import { createSlackCoreClient, type SlackCoreClient } from "./api/slack-core-cl
 import { createSurfaceContextPuller } from "./api/surface-context-puller.ts";
 import { createEngagedRegistry } from "./wake/engaged-registry.ts";
 import { createWakeSweep, type WakeSweep } from "./wake/sweep.ts";
-import { createPostgresSurfaceCache, type LiveFallback, type SurfaceCache } from "./surface-cache/surface-cache.ts";
-import type { ContextWireMessage } from "./surfaces/context-window.ts";
+import { createPostgresSurfaceCache, type SurfaceCache } from "./surface-cache/surface-cache.ts";
 import { createPostgresChannelPolicyStore, type ChannelPolicyStore } from "./surface-cache/channel-policy-store.ts";
 import {
   createPostgresAmbientJudgmentStore,
@@ -552,6 +557,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   loopIngress: LoopIngressService;
   watchers: ReturnType<typeof createWatchers>;
   harness: HarnessSessions;
+  sessionArchives?: SessionArchives;
   gmailPubSub?: Config["gmailPubSub"];
   composioWebhookSecret?: string;
   budget: BudgetTracker | undefined;
@@ -1277,6 +1283,9 @@ export function buildApp(
         throw new Error("stop this sandbox's background jobs before retiring it");
       if ((await harnessStore.entries()).some(([, session]) => session.enabled && session.sandboxId === record.id))
         throw new Error("stop the Claude Code session running on this sandbox before retiring it");
+      await sessionArchives
+        ?.beforeRetire(record)
+        .catch((error) => reportFailure("session archive: before retire", error, record.id));
     },
     provisionOptions: async (scopeId) => {
       const secret = config.capabilitySecret ?? config.signingSecret;
@@ -2456,25 +2465,8 @@ export function buildApp(
         lastReapAt = Date.now();
       });
   };
-  const liveFallback: LiveFallback = async (container, opts) => {
-    const puller = orchestratorDeps.surfaceContext;
-    if (!puller || (opts.surface ?? "slack") !== "slack") return null;
-    const result = await puller.pull("slack", {
-      conversationTarget: container,
-      ...(opts.limit !== undefined ? { count: opts.limit } : {}),
-    });
-    if (!result) return null;
-    return (result.messages as ContextWireMessage[]).map(({ ts, author, text }) => ({
-      container,
-      ts,
-      authorName: author,
-      text,
-      createdAt: Date.now(),
-    }));
-  };
   const passiveMemoryEnabled = config.memoryCapture !== "off" && config.memoryStrategy !== "agent-only";
   const surfaceCache: SurfaceCache = createPostgresSurfaceCache(databaseUrl, {
-    liveFallback,
     claimMemoryOnIngest: !passiveMemoryEnabled,
   });
   const channelPolicy: ChannelPolicyStore = createPostgresChannelPolicyStore(databaseUrl);
@@ -2867,6 +2859,30 @@ export function buildApp(
     busy: async (threadRef) => (await runs.inFlightForThread(threadRef)).length > 0,
     bridgeSource: () => readFile(join(config.skillsSeedDir, "harness/scripts/bridge.mjs"), "utf8"),
   });
+  const archiveExpiries = artifactMap<ArchiveExpiry>("session_archive_expiries");
+  const sessionArchives =
+    config.sessionArchiveRetentionDays === undefined
+      ? undefined
+      : createSessionArchives({
+          files,
+          deliveries,
+          expiries: archiveExpiries,
+          retentionDays: config.sessionArchiveRetentionDays,
+          webUrl: config.publicWebUrl ?? config.publicUrl,
+          sandbox,
+          computers: sandboxResources,
+          backends: sandboxBackends,
+          liveHarnessSessions: (scopeId) => harness.list(scopeId),
+          collectorSource: () => readFile(join(config.skillsSeedDir, "harness/scripts/collect-logs.mjs"), "utf8"),
+        });
+  const sessionArchiveSweeper = createSweeper(
+    () =>
+      claimThenBind(archiveExpiries.claimTenants, () =>
+        sweepExpiredArchives({ files, expiries: archiveExpiries }, Date.now()),
+      ),
+    60 * 60_000,
+    { label: "session archive retention", immediate: true },
+  );
   orchestratorDeps.harness = harness;
   runs.onTerminal((run) => {
     void harness.threadFreed(run.sessionId).catch(swallowAs("harness: deliver on turn end", undefined));
@@ -3254,6 +3270,7 @@ export function buildApp(
     passiveChannelCaptureSweeper,
     blobSweeper,
     composioReturnSweeper,
+    sessionArchiveSweeper,
     approvalExpirySweeper,
     fileUploads,
     fileEditBlobSweeper,
@@ -3427,6 +3444,7 @@ export function buildApp(
     loopIngress,
     watchers,
     harness,
+    ...(sessionArchives ? { sessionArchives } : {}),
     gmailPubSub: config.gmailPubSub,
     composioWebhookSecret: config.composioWebhookSecret,
     credentialUsage,

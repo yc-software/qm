@@ -8,6 +8,7 @@ Covers: `src/core/`
 
 - `src/core/orchestrator.ts#createOrchestrator`: called once, at `src/wiring.ts#createOrchestrator(orchestratorDeps)`. Returns the four methods of `src/core/orchestrator/types.ts#export interface Orchestrator`, each run inside `withModelRequestContext`.
 - `handleTurn` (`src/core/orchestrator.ts#async handleTurn`): the only caller outside tests is `src/runs/worker.ts#deps.orchestrator.handleTurn`. The worker adds `runId`, `attempt`, `runLeaseToken`, `finalAttempt`, `resumeCause`, `runStartedAt`, `cancel`, `shutdown` and `park` to the stored request.
+- `handleTurn` passes the turn's default destination to `createToolContext` as `computerOrigin` (`src/core/orchestrator.ts#computerOrigin: defaultDestination`), so computers the turn creates remember the thread they were made from.
 - The steps `handleTurn` calls, in order: `src/core/orchestrator/INDEX.md` (Entry points).
 - `handleTurn` returns early with `refused`, `silent`, `react`, `queued` (shutdown) or `pending_approval`. In its `catch`, `NeedsApproval`, `CommandDenied`, a roster change and a model-budget error become results; every other error is rethrown to the worker.
 - `screenSecuritySteer` (`src/core/orchestrator.ts#async screenSecuritySteer`): screens a message that arrives while a turn is running. Called by `src/core/orchestrator/intake.ts#createSteerPreparer` and, for swarm messages, by `src/core/orchestrator.ts#screenSwarmMessage`. Returns `allow`, `block` or `unscreened`.
@@ -80,6 +81,7 @@ Limits:
 
 ## Already here, don't rebuild
 
+- Surrogate-safe head cut for titles and error text: `plugins/chassis/src/text.ts#headSlice`.
 - Approval identifiers: `src/core/approval-id.ts#commandApprovalId` (per session, command, key and run), `src/core/approval-id.ts#inputApprovalId` (held input), `src/core/approval-id.ts#toolCallApprovalKey`, `src/core/approval-id.ts#toolGrantKey`, `src/core/approval-id.ts#approvalCardId` (the 12-character card id matched when a card is withdrawn).
 - Redacting an approval for display: `src/core/approval-requester.ts#visibleApproval` (masks secrets in the command, `matched`, `summary` and call input, and sets `incompleteInput` when the shown input is not the full input); one string: `src/core/approval-requester.ts#screenApprovalText`.
 - Who started a turn. Three lookalikes: `src/core/turn-origin.ts#isPersonAuthored` (origin kind `human` or `direct`); `src/core/turn-origin.ts#spokenByPerson` (`human` or live `ambient`); `src/core/turn-origin.ts#personSpokeTurn` (not a session turn, and `human` or live `ambient` outside a DM). `src/core/turn-origin.ts#isSessionTurn` is true when the request carries a `sessionSenderId` or a `delegatingRunId`.

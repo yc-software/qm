@@ -42,13 +42,13 @@ const GRANT_ROUTES: AgentApiRoute[] = [
 
 const FAMILIES: AgentApiFamily[] = [
   {
-    guidance: "Read the harness skill before driving Claude Code.",
+    guidance: "Read the harness skill before driving Claude Code or saving a coding session's logs.",
     routes: [
       {
         method: "POST",
         path: "/v1/harness-sessions",
         summary:
-          "{purpose, cwd, model, smallModel, sandboxId?} records a Claude Code session driven from this conversation and returns a shell script; pipe it to bash on that computer to install and start the session's bridge. Its questions, finished turns, errors and crash exits wake this conversation once it is between turns.",
+          "{purpose, cwd, model, smallModel, sandboxId?, archivePaths?} records a Claude Code session driven from this conversation and returns a shell script; pipe it to bash on that computer to install and start the session's bridge. Its questions, finished turns, errors and crash exits wake this conversation once it is between turns. On stop the bridge saves the transcript, its own log and any archivePaths changed during the session to Files and links them in this thread.",
       },
       { method: "GET", path: "/v1/harness-sessions", summary: "this scope's live harness sessions" },
       {
@@ -68,6 +68,18 @@ const FAMILIES: AgentApiFamily[] = [
         summary:
           "{after?, timeoutSeconds?} blocks until it connects, asks, wants a permission, finishes a turn, errors or exits; returns {session, events, timedOut} and marks those events seen so they wake nothing later",
       },
+      {
+        method: "GET",
+        path: "/v1/session-archives/collector",
+        summary:
+          "download collect-logs.mjs; run it with node on the coding computer (--label, --claude-session/--codex-session <id>, --harness-dir, --path <file|dir|dir/*.log>, --since <ISO time>) to scrub, bound and upload that session's logs and a report of problems hit",
+      },
+      {
+        method: "POST",
+        path: "/v1/session-archives",
+        summary:
+          "{archiveId, label?, report, logs? (base64 tar.gz)} — what the collector sends: saves both to this conversation's Files and links them in this thread; returns {report, logs} with ids and urls",
+      },
     ],
   },
   {
@@ -77,13 +89,13 @@ const FAMILIES: AgentApiFamily[] = [
         method: "GET",
         path: "/v1/watchers",
         summary:
-          "Your Gmail and Slack watches in this chat and their health. In private use ?accounts=slack for the workspace ID.",
+          "Your Gmail and Slack watches in this chat and their health (destination, deliveredCount, undeliveredCount, lastDeliveredAt, lastReceivedAt, lastError). In private use ?accounts=slack for the workspace ID.",
       },
       {
         method: "POST",
         path: "/v1/watchers",
         summary:
-          'One wake per batch. {source,instruction:string|null,runtime?:{modelId,effortLevel?,fastMode?}|null}. Replace the instruction (null pauses), preserve other requests. Omit runtime to keep it, null resets. Private: {kind:"slack",teamId,channelId} for an internal channel you and QM belong to, or {kind:"gmail",accountId,email,topic? (direct),webhook?:true (app)}. Group DM: {kind:"gmail",grantId,email} with a standing grant here. See google-workspace.',
+          'One wake per batch. {source,instruction:string|null,runtime?:{modelId,effortLevel?,fastMode?}|null,destinationKey?:string|null}. Replace the instruction (null pauses), preserve other requests. Omit runtime or destinationKey to keep it, null resets (destination defaults to this conversation or the owner\'s DM). Private: {kind:"slack",teamId,channelId} for an internal channel you and QM belong to, or {kind:"gmail",accountId,email,topic? (direct),webhook?:true (app)}. Group DM: {kind:"gmail",grantId,email} with a standing grant here. See google-workspace.',
       },
     ],
   },
