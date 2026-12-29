@@ -806,6 +806,12 @@ test("legacy sandbox scope defaults are parsed for upgrade", () => {
     assert.throws(() => loadConfig({ ...credentials, SANDBOX_SCOPE_BACKENDS: value }));
 });
 
+test("closed sandbox backends are parsed, and the default backend cannot be closed", () => {
+  const env = { SANDBOX_BACKEND: "aws", SANDBOX_CLOSED_BACKENDS: "sprites, modal" };
+  assert.deepEqual(loadConfig(env).closedSandboxBackends, ["sprites", "modal"]);
+  assert.throws(() => loadConfig({ ...env, SANDBOX_CLOSED_BACKENDS: "aws" }), /default SANDBOX_BACKEND/);
+});
+
 test("a background deployment id requires an independent deployment control secret", () => {
   const env = {
     BACKGROUND_DEPLOYMENT_ID: "core:release-a",

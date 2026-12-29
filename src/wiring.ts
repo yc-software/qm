@@ -1238,6 +1238,7 @@ export function buildApp(
   const sandboxResources = createSandboxResources({
     records: sandboxRecords,
     images: config.sandboxImages,
+    closedBackends: config.closedSandboxBackends,
     loads: artifactMap<LoadSample>("sandbox_loads"),
     defaults: sandboxDefaults,
     upgrade: async () => {

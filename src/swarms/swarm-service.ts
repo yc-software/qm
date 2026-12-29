@@ -12,6 +12,7 @@ import {
   SandboxAccessError,
   type SandboxResource,
   type SandboxResources,
+  preferredBackend,
 } from "../sandbox/sandbox-resources.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { hiddenFromBotWork } from "../sessions/session-syscalls.ts";
@@ -407,8 +408,7 @@ export function createSwarmService(deps: {
       throw new Error("run scope mismatch");
     const source = run.request;
     const inventory = await deps.sandboxes.list(auth.actorId, session.scopeId);
-    const selected = inventory.sandboxes.find((box) => box.id === inventory.defaultSandboxId);
-    const requested = backend ?? selected?.backend ?? (await deps.sandboxes.defaultBackend());
+    const requested = backend ?? (await preferredBackend(deps.sandboxes, session.scopeId));
     const provider = inventory.providers.find((item) => item.name === requested);
     if (!provider || !provider.actions.includes("create") || !provider.actions.includes("retire"))
       throw new Error("sandbox backend must support creating and retiring workers");
