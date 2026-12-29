@@ -648,8 +648,8 @@ test("a shared thread keeps one byte-identical system prompt until compaction or
   await keychain.save({ ownerId: actor.id, service: "stripe", secret: "s2", envKey: "PERSONAL_STRIPE_KEY" });
   let activePersona: { id: string; name: string; instructions: string } | null = null;
   const personas: OrchestratorDeps["personas"] = {
-    forTurn: (...args) => personas!.forAccess(...args),
-    forAccess: async () =>
+    readableScopes: async () => new Set(activePersona ? [scopeId("persona", activePersona.id)] : []),
+    forTurn: async () =>
       activePersona && {
         persona: { ...activePersona, description: "", createdBy: actor.id, createdAt: 1, updatedAt: 1, version: 1 },
         scope: scopeId("persona", activePersona.id),

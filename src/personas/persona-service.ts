@@ -135,14 +135,21 @@ export interface PersonaService {
     actorId: string,
     contextScope: ScopeId,
   ): Promise<WornPersona | "deleted" | "access denied">;
-  forTurn: PersonaService["forAccess"];
-  forAccess(
+  readableScopes(
+    ids: readonly string[],
+    actorId: string,
+    contextScope: ScopeId,
+    context: PersonaAccessContext,
+  ): Promise<Set<ScopeId>>;
+  forTurn(
     personaId: string | undefined,
     actorId: string,
     contextScope: ScopeId,
-    context: { tenant: Tenant } | { tenant: Tenant; via: readonly string[]; scopes: readonly ScopeId[] },
+    context: PersonaAccessContext,
   ): Promise<PersonaForTurn | string | null>;
 }
+
+type PersonaAccessContext = { tenant: Tenant } | { tenant: Tenant; via: readonly string[]; scopes: readonly ScopeId[] };
 
 export async function unsharedAppRefusal(
   personas: Pick<PersonaService, "role"> | undefined,
@@ -242,7 +249,7 @@ export function createPersonaService(deps: {
     principalId: string,
     contextScope?: ScopeId,
     tenant = ambientTenant(),
-    id?: string,
+    ids?: readonly string[],
     onlyScopes?: readonly ScopeId[],
   ): Promise<{ tenant: Tenant; grantees: ScopeId[] }> {
     const activePerson = Boolean(principalId.trim()) && !isSystemActor(principalId) && deps.isActive(principalId);
@@ -261,10 +268,22 @@ export function createPersonaService(deps: {
         ...(activePerson ? personIds(principalId).map((id) => scopeId("personal", id)) : []),
         ...(activePerson ? [deps.orgScope] : []),
         ...teams.map((team) => scopeId("team", team.id)),
-        ...(await deps.memberOf(principalId, await store.sharedGrantees(tenant, id))),
+        ...(await deps.memberOf(principalId, await store.sharedGrantees(tenant, ids))),
         ...(isSharedScope(contextScope) ? [contextScope!] : []),
       ],
     };
+  }
+
+  async function consultationIds(
+    context: Extract<PersonaAccessContext, { via: readonly string[] }>,
+    ids: readonly string[],
+  ) {
+    let sources = context.scopes;
+    for (const id of context.via) {
+      if (!(await store.readableIds(context.tenant, [id], sources)).length) return [];
+      sources = [personaScope(id)];
+    }
+    return store.readableIds(context.tenant, ids, sources);
   }
 
   function allowedOwnPersonaId(principalId: string, onlyScopes?: readonly ScopeId[]): string | undefined {
@@ -288,7 +307,7 @@ export function createPersonaService(deps: {
     onlyScopes?: readonly ScopeId[],
     tenant?: Tenant,
   ): Promise<{ tenant: Tenant; role: PersonaRole } | null> {
-    const access = await granteeScopes(principalId, contextScope, tenant, personaId, onlyScopes);
+    const access = await granteeScopes(principalId, contextScope, tenant, [personaId], onlyScopes);
     const held = access.grantees.length ? (await store.roles(access.grantees, personaId)).get(personaId) : undefined;
     const role = held ?? (allowedOwnPersonaId(principalId, onlyScopes) === personaId ? "read" : null);
     return role ? { tenant: access.tenant, role } : null;
@@ -552,22 +571,24 @@ export function createPersonaService(deps: {
       if (!grant) return "access denied";
       return wornPersona(persona, await slackAccount(personaId, grant.tenant));
     },
-    async forTurn(personaId, actorId, contextScope, context) {
-      const turn = await this.forAccess(personaId, actorId, contextScope, context);
-      if (!turn || typeof turn === "string") return turn;
-      const app = await slackAccount(turn.persona.id, context.tenant);
-      return app ? { ...turn, app } : turn;
+    async readableScopes(ids, actorId, contextScope, context) {
+      const readable =
+        "via" in context
+          ? await consultationIds(context, ids)
+          : await store.readableIds(
+              context.tenant,
+              ids,
+              (await granteeScopes(actorId, contextScope, context.tenant, ids)).grantees,
+              ownPersonaId(actorId),
+            );
+      return new Set(readable.map(personaScope));
     },
-    async forAccess(personaId, actorId, contextScope, context) {
+    async forTurn(personaId, actorId, contextScope, context) {
       const consultation = "via" in context ? context : undefined;
       if (consultation) {
         if (!personaId) return "This consultation no longer has a target bot.";
-        let sources = consultation.scopes;
-        for (const id of [...consultation.via, personaId]) {
-          if ((await store.consultation(consultation.tenant, personaScope(id), sources))?.id !== id)
-            return "This conversation no longer has access to the bot.";
-          sources = [personaScope(id)];
-        }
+        if (!(await consultationIds(consultation, [personaId])).length)
+          return "This conversation no longer has access to the bot.";
       }
       const own = personaId !== undefined && actsAsScope(actorId, personaScope(personaId));
       const pinnedHere = isSharedScope(contextScope)
@@ -580,7 +601,8 @@ export function createPersonaService(deps: {
       if (!persona) return "This conversation's persona was deleted, so this turn runs without one.";
       if (!consultation && !own && !(await grantFor(actorId, personaId, contextScope, undefined, context.tenant)))
         return `This conversation uses the persona "${persona.name}", but the person who sent this message has no access to it, so this turn runs without it.`;
-      return { persona, scope: personaScope(personaId), ...(pinned ? { pinned: true } : {}) };
+      const app = await slackAccount(personaId, context.tenant);
+      return { persona, scope: personaScope(personaId), ...(pinned ? { pinned: true } : {}), ...(app ? { app } : {}) };
     },
   };
 }

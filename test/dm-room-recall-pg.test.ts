@@ -191,7 +191,7 @@ test("v2 DM room recall outcomes, prior delta, freshness, and no external routin
   let readable = ["ops", "other"];
   const personas = {
     summaries: async () => readable.map((id) => ({ id, name: id, description: "" })),
-    forAccess: async () => null,
+    readableScopes: async () => new Set<ScopeId>(),
   };
   await f.seed(
     `INSERT INTO project_bot_map(project_id,bot_id,action) VALUES ('old-ops','ops','create');
@@ -215,7 +215,10 @@ test("v2 DM room recall outcomes, prior delta, freshness, and no external routin
   assert.doesNotMatch((await botDm.readMemory(ALICE_PERSONAL)) ?? "", /FROM_OPS/);
 
   const t1 = await f.runTurn(routed, "yard", {
-    personas: { summaries: () => Promise.reject(new Error("Bot list unavailable")), forAccess: async () => null },
+    personas: {
+      summaries: () => Promise.reject(new Error("Bot list unavailable")),
+      readableScopes: async () => new Set<ScopeId>(),
+    },
   });
   const dm = t1.ctx;
   assert.deepEqual(dm.memoryAccess?.read, [ALICE_PERSONAL, ORG_SCOPE]);

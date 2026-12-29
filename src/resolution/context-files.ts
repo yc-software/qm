@@ -96,7 +96,7 @@ export interface SharedFileAccessInput {
   files: FileArtifactStore;
   config?: Pick<ScopedConfigStore, "resolveSharingPostureDurable">;
   isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;
-  personas?: Pick<PersonaService, "forAccess">;
+  personas?: Pick<PersonaService, "readableScopes">;
   personaConsultation?: () => Promise<{ tenant: Tenant; via: readonly string[]; scopes: readonly ScopeId[] }>;
   auditLog?: AuditLog;
   onCarriedRead: (ownerScopeId: ScopeId, fileId: string) => void;
@@ -141,22 +141,16 @@ export function createSharedFileAccess(input: SharedFileAccessInput) {
       personaScopes.length && input.personas
         ? (async () => {
             const consultation = input.personaConsultation ? await input.personaConsultation() : undefined;
-            const kept = await Promise.all(
-              personaScopes.map(async (scope) => {
-                const { kind, ref } = parseScopeId(scope);
-                const worn =
-                  kind === "persona" && ref
-                    ? await input.personas!.forAccess(
-                        ref,
-                        input.actor.id,
-                        input.targetScope,
-                        consultation ?? { tenant: input.tenant },
-                      )
-                    : null;
-                return worn && typeof worn === "object" ? scope : null;
-              }),
+            const ids = personaScopes.flatMap((scope) => {
+              const { kind, ref } = parseScopeId(scope);
+              return kind === "persona" && ref ? [ref] : [];
+            });
+            return input.personas!.readableScopes(
+              ids,
+              input.actor.id,
+              input.targetScope,
+              consultation ?? { tenant: input.tenant },
             );
-            return new Set(kept.filter((s): s is ScopeId => s !== null));
           })()
         : new Set<ScopeId>(),
     ]);
