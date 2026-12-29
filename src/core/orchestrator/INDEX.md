@@ -8,6 +8,8 @@ Turn flags (`external`, `strictReadOnly`, `enforceScreen`, `personAuthorityTurn`
 
 ## Entry points
 
+- `src/core/orchestrator/types.ts#SurfaceContextPuller` accepts an explicit tenant for coalescing channel roster refreshes; it is not part of the surface query payload.
+
 In the order `handleTurn` calls them, unless another caller is named.
 
 - Admission: `src/core/orchestrator/admit.ts#sharedChatInput` (re-homes a DM request for a shared chat onto its group), `src/core/orchestrator/admit.ts#admitSubagentSession`, `src/core/orchestrator/admit.ts#createManagedRoster` (roster-version check and write guard for managed groups), `src/core/orchestrator/admit.ts#admitSharedChat`, `src/core/orchestrator/admit.ts#admitAudienceAndBudget`, `src/core/orchestrator/admit.ts#checkSpendLimit`. Each check yields a refusal `TurnResult` or lets the turn pass.
@@ -85,6 +87,7 @@ Model, history, replies:
 - Pre-turn compaction starts above 90% of the history budget, background compaction above 70% (`src/agent/context-compaction.ts#COMPACT_HARD_FRACTION`, `src/agent/context-compaction.ts#COMPACT_SOFT_FRACTION`). The budget comes from `deps.agent.contextTokenBudget`, else at most 120,000 tokens (`src/core/orchestrator/compaction.ts#MAX_CONTEXT_TOKENS`). Managed-group scopes are never summarized by a model call (`src/core/orchestrator/compaction.ts#summarizerFor`).
 - Interim replies are not enqueued on web, in `strictReadOnly`, or without a destination. On a surface-tools turn they go out only if the turn was addressed and nothing is posted yet (`src/core/orchestrator/reply-check.ts#interimReplyDelivery`).
 - Next-prompt suggestions require `deps.agent.suggestNextPrompt` and a transcript whose last visible entry is an assistant reply (`src/core/orchestrator/turn-helpers.ts#renderNextPromptTranscript`). On the person's own main chat only items after the last clear are read (`src/core/orchestrator/next-prompt.ts#sinceClear`).
+- Admission refuses a conversation with outsiders unless the request already runs as external, or the surface supports outside participants and `outsiderAccess` answers `allowed` for that room and those people (`src/core/orchestrator/admit.ts#deps.config.outsiderAccess`). An admitted room's roster block tells the agent that outsiders read what it posts (`src/core/orchestrator/prompt-blocks.ts#export function renderConversationRoster`, passed by `src/core/orchestrator/turn-prompt.ts#renderConversationRoster(rosterMembers, outsiders)`). `outsiderKey` survives the turn's round trip to an assertion (`src/core/orchestrator/turn-helpers.ts#p.outsiderKey`).
 
 ## State
 
@@ -101,6 +104,7 @@ Model, history, replies:
 
 ## Already here, don't rebuild
 
+- Surrogate-safe cuts: `plugins/chassis/src/text.ts#headSlice`, and `plugins/chassis/src/text.ts#snippet` for a one-line preview ending in `…`.
 - Idempotent delivery keys for one turn: `src/core/orchestrator/turn-helpers.ts#turnPostKeys`. Counting which surface posts a partial turn already made: `src/core/orchestrator/turn-helpers.ts#surfaceEnqueues`.
 - Turning an input back into a storable `TurnRequest`: `src/core/orchestrator/turn-helpers.ts#replayableRequest`. It keeps `modelAccount`, so a replay stays on the account the message was sent on.
 - Screening long text in chunks with a single combined verdict: `src/core/orchestrator/security-screen.ts#screenChunks`.

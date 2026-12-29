@@ -14,7 +14,8 @@ export type TenantKey =
   | "slack_bridge"
   | "app_host"
   | "ando_workspace"
-  | "teams_tenant";
+  | "teams_tenant"
+  | "sandbox";
 
 export interface TenantLookup {
   tenantFor(key: TenantKey, value: string | undefined): Promise<string | undefined>;

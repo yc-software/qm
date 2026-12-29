@@ -8,6 +8,7 @@ Covers: `src/core/`
 
 - `src/core/orchestrator.ts#createOrchestrator`: called once, at `src/wiring.ts#createOrchestrator(orchestratorDeps)`. Returns the four methods of `src/core/orchestrator/types.ts#export interface Orchestrator`, each run inside `withModelRequestContext`.
 - `handleTurn` (`src/core/orchestrator.ts#async handleTurn`): the only caller outside tests is `src/runs/worker.ts#deps.orchestrator.handleTurn`. The worker adds `runId`, `attempt`, `runLeaseToken`, `finalAttempt`, `resumeCause`, `runStartedAt`, `cancel`, `shutdown` and `park` to the stored request.
+- `handleTurn` passes the turn's default destination to `createToolContext` as `computerOrigin` (`src/core/orchestrator.ts#computerOrigin: defaultDestination`), so computers the turn creates remember the thread they were made from.
 - The steps `handleTurn` calls, in order: `src/core/orchestrator/INDEX.md` (Entry points).
 - `handleTurn` returns early with `refused`, `silent`, `react`, `queued` (shutdown) or `pending_approval`. In its `catch`, `NeedsApproval`, `CommandDenied`, a roster change and a model-budget error become results; every other error is rethrown to the worker.
 - `screenSecuritySteer` (`src/core/orchestrator.ts#async screenSecuritySteer`): screens a message that arrives while a turn is running. Called by `src/core/orchestrator/intake.ts#createSteerPreparer` and, for swarm messages, by `src/core/orchestrator.ts#screenSwarmMessage`. Returns `allow`, `block` or `unscreened`.
@@ -63,6 +64,7 @@ Limits:
 - Documents (`src/core/documents.ts#loadDocumentInputs`): defaults of 10 documents and 8,000,000 bytes per call (`src/core/documents.ts#MAX_DOCUMENTS`, `src/core/documents.ts#MAX_DOCUMENT_BYTES`) plus a token budget; `handleTurn` shares one budget across the turn and its steers (`src/core/orchestrator.ts#documentRoom`). A document over budget is replaced by a notice with its Files id (`src/core/documents.ts#documentStub`). Content is withheld when sha256, size, mimetype, owner scope or `enabled` changed, or when the post-load authorization recheck fails (`src/core/documents.ts#recheckAuthorizedArtifacts`).
 - Document text (`src/core/documents.ts#documentText`): text formats are decoded as strict UTF-8; `pdf docx pptx xlsx odt odp ods rtf` go through `officeparser` in a worker with a 10 s timeout and a 192 MB heap, OCR off (`src/core/documents.ts#OFFICE_FALLBACK_EXTENSIONS`). Any other format throws `this file format requires a provider with native file input support`. Text is cut at 200,000 characters (`src/core/documents.ts#MAX_DOCUMENT_TEXT_CHARS`).
 - Side-chat context (`src/core/side-chat-context.ts#sideChatContext`) is included only when every audience member is a participant of the parent and of that side chat (`src/core/side-chat-context.ts#hasAllPeople`), only for non-expanded side chats in the parent's scope, and is trimmed oldest-first to the token budget.
+- The prompt's roster says outsiders are reading when identity finds anyone in the audience who is not internal (`src/core/orchestrator.ts#outsiders: !deps.identity.audienceIsAllInternal`).
 
 ## State
 
@@ -79,6 +81,7 @@ Limits:
 
 ## Already here, don't rebuild
 
+- Surrogate-safe head cut for titles and error text: `plugins/chassis/src/text.ts#headSlice`.
 - Approval identifiers: `src/core/approval-id.ts#commandApprovalId` (per session, command, key and run), `src/core/approval-id.ts#inputApprovalId` (held input), `src/core/approval-id.ts#toolCallApprovalKey`, `src/core/approval-id.ts#toolGrantKey`, `src/core/approval-id.ts#approvalCardId` (the 12-character card id matched when a card is withdrawn).
 - Redacting an approval for display: `src/core/approval-requester.ts#visibleApproval` (masks secrets in the command, `matched`, `summary` and call input, and sets `incompleteInput` when the shown input is not the full input); one string: `src/core/approval-requester.ts#screenApprovalText`.
 - Who started a turn. Three lookalikes: `src/core/turn-origin.ts#isPersonAuthored` (origin kind `human` or `direct`); `src/core/turn-origin.ts#spokenByPerson` (`human` or live `ambient`); `src/core/turn-origin.ts#personSpokeTurn` (not a session turn, and `human` or live `ambient` outside a DM). `src/core/turn-origin.ts#isSessionTurn` is true when the request carries a `sessionSenderId` or a `delegatingRunId`.

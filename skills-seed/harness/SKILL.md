@@ -11,6 +11,7 @@ You stay the person's point of contact; Claude Code does the hands-on work on a 
 
 1. On the computer that will run it (`execute` with its `sandbox_id`), create the session and pipe the reply to bash, naming the checkout and the models (pick both from `GET $MODEL_GATEWAY_URL/v1/models`; Claude Code runs on the company's models, never a personal key):
    `curl -fsS -X POST -H "x-agent-capability: $AGENT_API_TOKEN" -H 'content-type: application/json' "$AGENT_API_URL/v1/harness-sessions" -d '{"purpose":"<short task>","sandboxId":"<this computer's id>","cwd":"<repo checkout>","model":"<model id>","smallModel":"<model id>"}' | bash`
+   On a computer whose app logs matter (a dev box), add `"archivePaths":["<log file, directory or dir/*.log>", …]`.
    It prints the session id, installs the bridge, starts it in the background (it outlives your turn and restarts after a crash) and prints `connected to core` once core has heard from it; the status message then reads "connected". Core keeps the computer running while the session lives, and the bridge stops by itself when the session ends. If curl fails, run it again without `| bash` to see what core said.
    Claude Code works in the resolved path of `cwd`, so when it runs through a symlink, its tool calls and `started` event show the target path; both name the same checkout.
 2. Send the task as the first command (below). Write it like a brief to a capable colleague: goal, constraints, how to check the work.
@@ -47,6 +48,14 @@ If you end your turn instead, the same news wakes this conversation once it is b
 - Replies in this thread while it runs are usually meant for it. Relay them as `steer`, naming who said it, unless they are clearly addressed to you; say what you sent.
 - After a finished turn, check the work (diff, tests) before telling the person it is done. Steer it rather than redoing its work yourself.
 - Stop the session when the task is done or abandoned, before you end the turn that finishes the work.
+
+## Saving the logs
+
+The detailed logs live only on the computer, so save them before it goes. (When this deployment does not save session logs, these routes answer 404 `session_archives_off`; skip this section.) A `stop` does it for a harness session: the bridge collects Claude Code's transcript (subagents included), its own event log and any `archivePaths` changed during the session, scrubs secrets, bounds the size, and core saves the bundle and a report of problems hit to Files and links both in this thread.
+
+For any other coding session (your own commands, Codex), run the collector on that computer when the work ends. Retiring a computer saves the logs its provider names on its own.
+`curl -fsS -H "x-agent-capability: $AGENT_API_TOKEN" "$AGENT_API_URL/v1/session-archives/collector" -o /tmp/collect-logs.mjs && node /tmp/collect-logs.mjs --label "<feature>" --since <ISO start of the work> [--claude-session <id>] [--codex-session <id>] [--path <log path>]…`
+It prints the saved files; core posts the links in this thread, so don't repeat them. Read the report before you tell the person the work went smoothly.
 
 ## Engineer joins
 

@@ -27,16 +27,25 @@ import { ownerUrl, TEST_TENANT } from "./support/test-tenant.ts";
 import { orgId } from "../src/config.ts";
 import { testCore } from "./support/build-app.ts";
 import { seal } from "../plugins/chassis/src/sealed.ts";
-import { deriveKey } from "../plugins/portal/src/session.ts";
+import { appSessionKey, deriveKey } from "../plugins/portal/src/session.ts";
 
 const SESSION_SECRET = "portal-session-secret";
 const LOGIN_URL = "https://portal.example.com";
 const auditLog = { record() {}, events: async () => [], tail: async () => [] };
 
-function portalSession(claims: { t?: string }): string {
+function portalSession(claims: { t?: string }, host?: string): string {
+  const key = host ? appSessionKey(SESSION_SECRET, host) : deriveKey(SESSION_SECRET, "portal.session.v1");
   const now = Math.floor(Date.now() / 1000);
-  const session = { k: "session", sub: "alice@example.com", org: orgId(), iat: now, exp: now + 3600, ...claims };
-  return `portal_session=${seal(session, deriveKey(SESSION_SECRET, "portal.session.v1"))}`;
+  const body = {
+    k: "session",
+    sub: "alice@example.com",
+    org: orgId(),
+    iat: now,
+    exp: now + 3600,
+    ...claims,
+    appOnly: host ? true : undefined,
+  };
+  return `portal_session=${seal(body, key)}`;
 }
 
 function get(port: number, host: string, path: string, cookie?: string) {
@@ -145,6 +154,11 @@ test("a <handle>-<app> host serves the handle's own app, refuses other companies
     const own = await get(port, host, "/reports", portalSession({ t: TEST_TENANT }));
     assert.equal(own.status, 200);
     assert.equal(own.body, "UPSTREAM OK");
+    const member = await get(port, host, "/reports", portalSession({ t: TEST_TENANT }, host));
+    assert.equal(member.body, "UPSTREAM OK");
+    const other = await get(port, host, "/reports", portalSession({ t: TEST_TENANT }, "other.apps.example.com"));
+    assert.equal(other.status, 302);
+    assert.equal(other.location, (await get(port, host, "/reports")).location);
     assert.equal(
       (await get(port, host, "/reports", `${portalSession({ t: randomUUID() })}; ${portalSession({ t: TEST_TENANT })}`))
         .status,

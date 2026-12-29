@@ -55,6 +55,7 @@ function appWithFakeRuntime() {
     scopeId("org", "default-org"),
   );
   const app = createApp({
+    contextRequests: testMap(),
     deploy,
     acl,
     directory,
@@ -87,6 +88,40 @@ test("reachApp: org → any non-empty principal; personal → owner only; empty/
   assert.equal((await app.reachApp(personal.id, "U2")).status, "denied");
 
   assert.equal((await app.reachApp("no-such-id", "U1")).status, "not_found");
+});
+
+test("reach refuses Slack Connect channels and channels whose roster isn't confirmed all-internal", async () => {
+  const { app, directory } = appWithFakeRuntime();
+  const channels = ["eng", "partner", "guests", "new"].map((name, i) => ({
+    channelId: `C${i}`,
+    name,
+    isExternal: i === 1,
+  }));
+  await storeChannels(directory, channels, [], undefined, ["C0", "C1"]);
+  const refreshed: string[] = [];
+  app.onContextRequestCreated(async ({ id, query }) => {
+    if (query.syncDirectory && query.channelId) refreshed.push(query.channelId);
+    if (query.channelId === "C2") {
+      await app.fulfillContextRequest(id, { error: "roster unavailable" });
+      return;
+    }
+    if (query.channelId === "C3") await storeChannels(directory, channels, [], undefined, ["C0", "C1", "C3"]);
+    await app.fulfillContextRequest(id, { result: { messages: [] } });
+  });
+  const results = await Promise.all(
+    [...channels, channels[2]!].map(({ name }) => app.resolveReachTarget({ channel: name }, "U2", tenant)),
+  );
+  const errors = results.map((r) => (r.ok ? "ok" : r.error));
+  assert.deepEqual(errors, [
+    "ok",
+    "internal_audience_required",
+    "internal_audience_required",
+    "ok",
+    "internal_audience_required",
+  ]);
+  assert.deepEqual(refreshed.sort(), ["C2", "C3"]);
+  assert.equal((await app.resolveReachTarget({ channel: "guests" }, "U2", tenant)).ok, false);
+  assert.deepEqual(refreshed, ["C2", "C3", "C2"]);
 });
 
 test("reachApp: a team-owned app is denied (membership ingress is a follow-up)", async () => {

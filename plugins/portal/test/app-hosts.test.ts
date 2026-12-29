@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { open, seal } from "../../chassis/src/sealed.ts";
-import { deriveKey, readCookie } from "../src/session.ts";
+import { appSessionKey, deriveKey, readCookie } from "../src/session.ts";
 
 const secret = "app-hosts-session-test-secret";
 const sessionKey = deriveKey(secret, "portal.session.v1");
@@ -75,10 +75,15 @@ interface HostResponse {
   cookies: string[];
 }
 
-function onHost(host: string, path: string, cookie = ""): Promise<HostResponse> {
+function onHost(host: string, path: string, cookie = "", headers: Record<string, string> = {}): Promise<HostResponse> {
   return new Promise((resolve, reject) => {
     const req = request(
-      { host: "127.0.0.1", port, path, headers: { host, accept: "text/html", ...(cookie ? { cookie } : {}) } },
+      {
+        host: "127.0.0.1",
+        port,
+        path,
+        headers: { host, accept: "text/html", ...headers, ...(cookie ? { cookie } : {}) },
+      },
       (res) => {
         res.resume();
         res.on("end", () =>
@@ -128,16 +133,37 @@ test("a shared-host session hands off to its own company's app host as a host-on
   const start = await onHost("mt.qm.test", `/auth/host?to=${encodeURIComponent(to)}`, session(alpha));
   assert.equal(start.status, 302);
   assert.match(start.location, /^http:\/\/nitroduck-dash\.qm\.test\/auth\/handoff\?token=/);
-  const handoff = start.location.slice("http://nitroduck-dash.qm.test".length);
-  assert.equal((await onHost("beta7-dash.qm.test", handoff)).status, 400);
-  const landed = await onHost("nitroduck-dash.qm.test", handoff);
+  const host = "nitroduck-dash.qm.test";
+  const path = (r: HostResponse) => new URL(r.location).pathname + new URL(r.location).search;
+  const binding = (r: HostResponse) => r.cookies[0]!.split(";")[0]!;
+  const prepare = await onHost(host, path(start));
+  assert.equal(minted(prepare), undefined);
+  assert.equal(new URL(prepare.location).host, "mt.qm.test");
+  assert.equal((await onHost("mt.qm.test", path(prepare), session(alpha))).status, 400);
+  const confirmed = await onHost("mt.qm.test", path(prepare), `${session(alpha)}; ${binding(start)}`);
+  const handoff = path(confirmed);
+  assert.equal((await onHost("beta7-dash.qm.test", handoff, binding(prepare))).status, 400);
+  assert.equal((await onHost(host, handoff)).status, 400);
+  assert.equal((await onHost(host, handoff, `${binding(prepare)}x`)).status, 400);
+  const landed = await onHost(host, handoff, binding(prepare));
   assert.equal(landed.status, 302);
   assert.equal(landed.location, "/reports?dpl_signin=1");
   const cookie = minted(landed)!;
   assert.doesNotMatch(cookie, /domain=/i);
-  const claims = open(readCookie(cookie.split(";")[0], "portal_session"), sessionKey);
-  assert.equal(claims?.t, alpha);
-  assert.equal((await onHost("nitroduck-dash.qm.test", handoff)).status, 400);
+  for (const name of ["portal_session", "portal_session_x"]) {
+    const value = readCookie(landed.cookies.join("; "), name);
+    assert.equal(open(value, sessionKey), null);
+    assert.equal(open(value, appSessionKey(secret, "nitroduck-other.qm.test")), null);
+    const claims = open(value, appSessionKey(secret, host));
+    assert.equal(claims?.t, alpha);
+    assert.equal(claims?.appOnly, true);
+  }
+  assert.equal((await onHost(host, handoff, binding(prepare))).status, 400);
+});
+
+test("app hosts refuse service worker script requests before proxying", async () => {
+  const r = await onHost("nitroduck-dash.qm.test", "/worker.js", "", { "sec-fetch-dest": "serviceworker" });
+  assert.equal(r.status, 403);
 });
 
 test("another company's app host gets no handoff and is sent to sign in", async () => {

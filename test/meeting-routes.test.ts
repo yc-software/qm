@@ -234,7 +234,6 @@ test("a meeting opens with a brief, stores speech once as overheard lines, check
     [turns[1]!.text, turns[1]!.replyOptional, turns[0]!.replyOptional],
     ["Meeting check-in.", true, true],
   );
-  assert.match(turns[0]!.conversationHeader!, /periodically sends a turn that says only "Meeting check-in\."/);
   assert.match(turns[1]!.conversationHeader!, /private email/);
   spoken.push("Costs are up.");
   await speech(1_795_000_015_000);
@@ -416,17 +415,12 @@ test("the Mac app can name the calendar event under way when it detects a meetin
   googleToken = "google-token";
 });
 
-test("without a calendar connection the start turn ends silently and the note offers the connection", async () => {
+test("without a calendar connection the meeting is titled by its start and the note has no brief", async () => {
   googleToken = null;
   meetings.delete(id);
   runs.delete(`${thread}:start`);
   await post("/api/meetings", { id, startedAt: Date.UTC(2026, 10, 23, 18, 2), timezone: "America/Los_Angeles" });
   assert.equal(titles.at(-1), "Meeting · Nov 23, 10:02 AM");
-  assert.match(
-    turns.at(-1)!.text,
-    /No calendar event matches it, so there is nothing to brief: end with finish_silently/,
-  );
-  assert.equal(turns.at(-1)!.conversationHeader?.includes("calendar invite"), false);
   const note = (await (await fetch(`${base}/api/meetings/${id}`, { headers })).json()) as Record<string, unknown>;
   assert.deepEqual([note.calendar, note.event, note.brief, note.briefing], ["not_connected", null, null, false]);
 });

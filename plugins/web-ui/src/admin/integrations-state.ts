@@ -34,7 +34,7 @@ export const states = new Map(
 );
 export function loadScope(data: any, scope: string) {
   for (const [key, field, draft] of [
-    ["external-slack-participants", "externalSlackParticipants", { on: !!data.externalSlackParticipants }],
+    ["external-slack-participants", "externalSlackParticipants", { on: data.externalSlackParticipants ?? null }],
     ["channel-header-pin-default", "channelHeaderPinDefault", { on: !!data.channelHeaderPinDefault }],
     ["ack-emoji", "ackEmoji", { names: [...(data.ackEmoji || [])] }],
   ] as const)

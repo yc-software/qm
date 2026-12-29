@@ -171,7 +171,7 @@ test("manage an app only from its guest chat as its owner", async () => {
       extra: { deploy, createdBy, writableScopeId, allowGuestActions: async () => true },
     }).ctx;
   const owner = caller("U1");
-  const apps = createAgentTools({ current: owner }).find((tool) => tool.name === "apps");
+  const apps = createAgentTools({ current: owner }, { controlTools: true }).find((tool) => tool.name === "apps");
   const publish = { dir: "app", entrypoint: "node server.js", name: "site", sandboxId: "sb1" };
   await assert.rejects(owner.publish({ ...publish, name: undefined }), /app name/);
   const { id } = await owner.publish(publish);
@@ -186,6 +186,7 @@ test("manage an app only from its guest chat as its owner", async () => {
     await assert.rejects(other.manageApp!("archive", id), /your own app/);
     await assert.rejects(other.publish({ ...publish, expected: { id, version: 2 } }), /your own app/);
   }
+  assert.match(textOut(await call(apps, { action: "share", id, toScope: "org", move: true })), /Invalid arguments/);
   await call(apps, { action: "archive", id });
   assert.equal((await deploy.getApp(id))?.status, "archived");
   await call(apps, { action: "restore", id });

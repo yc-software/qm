@@ -280,3 +280,36 @@ test("a session dragged from a bot's panel onto another bot moves there, and ont
     await h.close();
   }
 });
+
+test("hovering New session in the bots layout offers only Hidden chat and Fire and forget", async () => {
+  const h = await harness({
+    path: "/",
+    listSessions: [],
+    api: (path) =>
+      path === "/me"
+        ? Response.json({ user: "tester", personalScope: "personal:tester", org: "test", permissions: ["bot-first"] })
+        : undefined,
+  });
+  try {
+    h.releaseSessions();
+    await h.boot();
+    const nav = document.querySelector<HTMLElement>(".new-chat-nav")!;
+    const menu = nav.querySelector<HTMLElement>(".menu-popover")!;
+    const hover = (type: string) => nav.dispatchEvent(new window.PointerEvent(type, { pointerType: "mouse" }));
+    hover("pointerenter");
+    assert.equal(menu.hidden, false);
+    const options = [...menu.querySelectorAll<HTMLButtonElement>("button")];
+    assert.deepEqual(
+      options.map((option) => option.textContent?.trim()),
+      ["Hidden chat", "Fire and forget"],
+    );
+    hover("pointerleave");
+    assert.equal(menu.hidden, true);
+    hover("pointerenter");
+    options[0]!.click();
+    assert.equal(menu.hidden, true);
+    await settle(() => /Not saved to history/.test(h.mainText()));
+  } finally {
+    await h.close();
+  }
+});

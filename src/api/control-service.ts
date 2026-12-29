@@ -105,6 +105,7 @@ export type CronCreateResult =
         | "ambiguous_recipient"
         | "channel_not_found"
         | "ambiguous_channel"
+        | "internal_audience_required"
         | "group_not_found"
         | "not_a_member"
         | "identity_unverified"
@@ -347,20 +348,18 @@ function withDefaultTimezone(schedule: CronSchedule, cap: CapabilityClaims): Cro
   return { ...schedule, timezone: tz };
 }
 
-function hasCronPatchField(req: CronPatchRequest): boolean {
-  return (
-    req.runtime !== undefined ||
-    req.title !== undefined ||
-    req.action !== undefined ||
-    req.text !== undefined ||
-    req.schedule !== undefined ||
-    req.enabled !== undefined ||
-    req.archived !== undefined ||
-    req.unfurlLinks !== undefined ||
-    req.session !== undefined ||
-    req.script !== undefined
-  );
-}
+const CRON_PATCH_FIELDS = [
+  "runtime",
+  "title",
+  "action",
+  "text",
+  "schedule",
+  "enabled",
+  "archived",
+  "unfurlLinks",
+  "session",
+  "script",
+] as const satisfies ReadonlyArray<keyof CronPatchRequest>;
 
 function conversationSessionRef(
   capability: Pick<CapabilityClaims, "threadRef" | "origin" | "scopeId">,
@@ -381,13 +380,8 @@ function patchFromCronPatchRequest(
   req: CronPatchRequest,
   capability: CapabilityClaims,
 ): CronPatch | ControlErr<"bad_request"> {
-  if (!hasCronPatchField(req)) {
-    return {
-      ok: false,
-      code: "bad_request",
-      message: CRON_PATCH_NOTHING_TO_CHANGE,
-    };
-  }
+  if (CRON_PATCH_FIELDS.every((field) => req[field] === undefined))
+    return { ok: false, code: "bad_request", message: CRON_PATCH_NOTHING_TO_CHANGE };
   if (req.action !== undefined && req.text !== undefined) return TASK_AND_TEXT;
   if (req.unfurlLinks !== undefined && !before.destination) return UNFURL_WITHOUT_DESTINATION;
   const sessionRef = req.session ? conversationSessionRef(capability, before.ownerScopeId) : undefined;
@@ -593,6 +587,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
             ...(hasParticipants ? { participants: req.participants } : {}),
           },
           capability.actorId,
+          tenant,
         );
         if (!r.ok) {
           return {
