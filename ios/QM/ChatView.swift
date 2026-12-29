@@ -4,6 +4,7 @@ import SwiftUI
 struct ChatView: View {
   @State private var model: ChatModel
   var initialSequence: Int? = nil
+  let onFired: () -> Void
   @State private var targetSequence: Int?
   @State private var pinsExpanded = false
   @State private var dictation: NativeDictationModel
@@ -44,8 +45,9 @@ struct ChatView: View {
   @Environment(\.shellNavRoom) private var navRoom
 
   init(
-    model: ChatModel, initialSequence: Int? = nil
+    model: ChatModel, initialSequence: Int? = nil, onFired: @escaping () -> Void = {}
   ) {
+    self.onFired = onFired
     _model = State(initialValue: model)
     _dictation = State(
       initialValue: NativeDictationModel(
@@ -167,7 +169,10 @@ struct ChatView: View {
   }
 
   private var navigationTitleText: String {
-    model.conversation.localOnly == true ? "" : model.conversation.label
+    if model.conversation.newChatMode == .hidden, !model.messages.isEmpty {
+      return NewChatMode.hidden.title
+    }
+    return model.conversation.localOnly == true ? "" : model.conversation.label
   }
 
   var body: some View {
@@ -315,7 +320,9 @@ struct ChatView: View {
             showingAgents = true
           }
         }
-        if model.conversation.surface == "web", model.conversation.canReply {
+        if model.conversation.surface == "web", model.conversation.canReply,
+          model.conversation.newChatMode == nil
+        {
           NavigationLink {
             VoiceView(client: model.client, conversation: model.conversation)
           } label: {
@@ -537,12 +544,17 @@ struct ChatView: View {
         {
           // A quiet greeting, ChatGPT-style, centred in the space above the composer.
           VStack(spacing: 20) {
-            Text("What shall we work on?")
-              .font(.custom("IowanOldStyle-Roman", size: 28, relativeTo: .title))
-              .foregroundStyle(QMTheme.ink)
-              .multilineTextAlignment(.center)
-              .frame(maxWidth: .infinity)
-            if model.draft.isEmpty, model.attachments.isEmpty, model.conversation.canReply,
+            if let mode = model.conversation.newChatMode {
+              NewChatModeGreeting(mode: mode)
+            } else {
+              Text("What shall we work on?")
+                .font(.custom("IowanOldStyle-Roman", size: 28, relativeTo: .title))
+                .foregroundStyle(QMTheme.ink)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+            }
+            if model.conversation.newChatMode == nil, model.draft.isEmpty,
+              model.attachments.isEmpty, model.conversation.canReply,
               let identity, !model.conversation.isShared
             {
               NativeSuggestedActivities(model: suggestions, identity: identity) { activity in
@@ -809,9 +821,9 @@ struct ChatView: View {
     targetSequence = nil
     proxy.scrollTo("transcript", anchor: .bottom)
     Task {
-      guard await model.send(decliningApprovals: !declined.isEmpty), !declined.isEmpty else {
-        return
-      }
+      guard await model.send(decliningApprovals: !declined.isEmpty) else { return }
+      if model.conversation.newChatMode == .fireAndForget { onFired() }
+      guard !declined.isEmpty else { return }
       approvalReceipt = NativeApprovalReceipt(declined, approved: false, scope: "once")
     }
   }

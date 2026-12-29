@@ -187,6 +187,12 @@ struct RootView: View {
       homePath = []
       showingConversations = true
     }
+    .onChange(of: selectedConversation?.threadRef) { _, threadRef in
+      if threadRef != model.hiddenThread { model.clearHiddenChat() }
+    }
+    .onChange(of: page) { _, page in
+      if page != .main, selectedConversation?.newChatMode == .hidden { selectedConversation = nil }
+    }
     .modifier(
       ConversationDrawerEffects(
         isOpen: $showingConversations, selected: selectedConversation,
@@ -310,7 +316,12 @@ struct RootView: View {
           ChatView(
             model: ChatModel(
               conversation: conversation, client: client, user: identity.user,
-              knownSession: conversation.localOnly != true))
+              knownSession: conversation.localOnly != true),
+            onFired: {
+              if selectedConversation?.id == conversation.id {
+                selectedConversation = model.newConversation()
+              }
+            })
         }
         .modifier(NavRoom(composer: true))
         .id(conversation.id)
@@ -324,11 +335,11 @@ struct RootView: View {
 
   private var blankChat: Bool { page == .main && selectedConversation?.localOnly == true }
 
-  private func newChat() {
+  private func newChat(_ mode: NewChatMode?) {
     // Already on a blank chat: just bring it back instead of doing nothing.
-    if blankChat {
+    if mode == nil, blankChat, selectedConversation?.newChatMode == nil {
       showingConversations = false
-    } else if let conversation = model.newConversation() {
+    } else if let conversation = model.newConversation(mode) {
       open(conversation)
     }
   }
