@@ -81,6 +81,7 @@ Limits:
 
 ## Already here, don't rebuild
 
+- Surrogate-safe head cut for titles and error text: `plugins/chassis/src/text.ts#headSlice`.
 - Approval identifiers: `src/core/approval-id.ts#commandApprovalId` (per session, command, key and run), `src/core/approval-id.ts#inputApprovalId` (held input), `src/core/approval-id.ts#toolCallApprovalKey`, `src/core/approval-id.ts#toolGrantKey`, `src/core/approval-id.ts#approvalCardId` (the 12-character card id matched when a card is withdrawn).
 - Redacting an approval for display: `src/core/approval-requester.ts#visibleApproval` (masks secrets in the command, `matched`, `summary` and call input, and sets `incompleteInput` when the shown input is not the full input); one string: `src/core/approval-requester.ts#screenApprovalText`.
 - Who started a turn. Three lookalikes: `src/core/turn-origin.ts#isPersonAuthored` (origin kind `human` or `direct`); `src/core/turn-origin.ts#spokenByPerson` (`human` or live `ambient`); `src/core/turn-origin.ts#personSpokeTurn` (not a session turn, and `human` or live `ambient` outside a DM). `src/core/turn-origin.ts#isSessionTurn` is true when the request carries a `sessionSenderId` or a `delegatingRunId`.
