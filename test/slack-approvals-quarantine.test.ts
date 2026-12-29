@@ -7,8 +7,16 @@ import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
 import type { TurnResult } from "../src/types.ts";
 import { approvalCardValue } from "../src/surfaces/approval-cards.ts";
 
-const shown = approvalCardValue("req-1", ["req-1"]);
+const card = {
+  requestId: "req-1",
+  command: "rm -rf /tmp/x",
+  completeText: "command" as const,
+  reason: "destructive",
+  grantCovers: "Example / files",
+  grantCaution: "Example caution.",
+};
 const noAlways = { card: { grantModes: { session: true, always: false } } };
+const shown = approvalCardValue("req-1", [{ ...card, ...noAlways.card }]);
 const unofferedAlways = { action_id: "hilo_allow_always" };
 
 type ActionHandler = (args: any) => Promise<void>;
@@ -39,8 +47,7 @@ function fixture(
     getApproval: async () => {
       const seen = submitted.length;
       await results.hold?.("lookup");
-      if (!seen) throw new Error("the click is answered from memory");
-      return results.held ? { requestId: "req-1" } : null;
+      return !seen || results.held ? { ...card, ...results.card } : null;
     },
   } as unknown as SlackCoreClient;
   const flow = createTurnFlow(core, "slack");
@@ -57,8 +64,7 @@ function fixture(
   });
   const handlers: Array<{ pattern: RegExp; handler: ActionHandler }> = [];
   approvals.registerActions({ action: (pattern, handler) => void handlers.push({ pattern, handler }) });
-  const card = { requestId: "req-1", command: "rm -rf /tmp/x", reason: "destructive", grantCovers: "Example / files" };
-  approvals.rememberSlackApprovals([{ ...card, grantCaution: "Example caution.", ...results.card }], {
+  approvals.rememberSlackApprovals([{ ...card, ...results.card }], {
     requesterId: "U1",
     channel: "D1",
     approvalChannel: "D1",
@@ -94,7 +100,7 @@ function fixture(
     await handlers[0]!.handler({
       ack: async () => {},
       body: { user: { id: "U1" }, channel: { id: "D1" }, message: { ts: "1.0", blocks: results.posted } },
-      action: { value: shown, ...action },
+      action: { value: approvalCardValue("req-1", [{ ...card, ...results.card }]), ...action },
       client,
     });
   };
@@ -302,6 +308,7 @@ test("a recovered approval for a web-started turn settles on its card and posts 
   const core = {
     getApproval: async () => ({
       command: "deploy",
+      completeText: "command" as const,
       reason: "needs approval",
       request: {
         surface: "web",
@@ -336,7 +343,12 @@ test("a recovered approval for a web-started turn settles on its card and posts 
       .handler({
         ack: async () => {},
         body: { user: { id: "U1" }, channel: { id: "D1" }, message: { ts: "1.0" } },
-        action: { action_id: actionId, value: approvalCardValue(requestId, [requestId]) },
+        action: {
+          action_id: actionId,
+          value: approvalCardValue(requestId, [
+            { requestId, completeText: "command" as const, command: "deploy", reason: "needs approval" },
+          ]),
+        },
         client,
       });
     assert.deepEqual(
