@@ -169,6 +169,7 @@ interface BrokerDenial {
   code: string;
   message: string;
   host: string;
+  detail?: string;
 }
 
 function brokerMethodAllowed(method: string, allowedMethods?: string[]): boolean {
@@ -278,7 +279,8 @@ export async function grantedCredential(
     rec = await reader.getServiceCredentialSecret(orgScopeId, slug);
   } catch (error) {
     if (!(error instanceof KeychainError)) throw error;
-    return { status: error.status, code: "credential_unavailable", message: error.message, host: "" };
+    const code = "credential_unavailable";
+    return { status: error.status, code, message: error.message, host: "", detail: `${code}: ${error.message}` };
   }
   if (!rec || !rec.enabled || rec.delivery === "env")
     return {
@@ -403,8 +405,8 @@ export async function brokerCredentialCall(opts: {
       ...(detail === undefined ? {} : { detail }),
     });
   };
-  const deny = (httpStatus: number, code: string, message: string, host: string): BrokerResult => {
-    log("denied", host, code);
+  const deny = (httpStatus: number, code: string, message: string, host: string, detail = code): BrokerResult => {
+    log("denied", host, detail);
     return { status: httpStatus, json: { error: code, message } };
   };
 
@@ -412,7 +414,7 @@ export async function brokerCredentialCall(opts: {
     return { status: 400, json: { error: "bad_request", message: "credential (slug) and url are required" } };
   }
   const grant = await grantedCredential(claims, slug, reader, orgScopeId, opts.appBorrows);
-  if (!grant.rec) return deny(grant.status, grant.code, grant.message, grant.host);
+  if (!grant.rec) return deny(grant.status, grant.code, grant.message, grant.host, grant.detail);
   const { rec, actor } = grant;
   let parsed: URL;
   try {

@@ -93,7 +93,7 @@ function responseHeaders(headers: Record<string, string> | undefined): Record<st
   return proxyHeaders(headers ?? {}, ["content-encoding", "content-length"]);
 }
 
-function recordDenied(ctx: BaseCtx, claims: CapabilityClaims, slug: string, host: string, code: string): void {
+function recordDenied(ctx: BaseCtx, claims: CapabilityClaims, slug: string, host: string, detail: string): void {
   ctx.deps.credentialUsage.record(tenantOf(ctx), {
     slug,
     host,
@@ -108,7 +108,7 @@ function recordDenied(ctx: BaseCtx, claims: CapabilityClaims, slug: string, host
     resource: slug || "(none)",
     scopeLabel: claims.scopeId,
     status: "denied",
-    detail: code,
+    detail,
   });
 }
 
@@ -120,8 +120,9 @@ function sendDenied(
   message: string,
   slug: string,
   host: string,
+  detail = code,
 ): void {
-  recordDenied(ctx, claims, slug, host, code);
+  recordDenied(ctx, claims, slug, host, detail);
   sendJson(ctx.res, status, { error: code, message });
 }
 
@@ -218,7 +219,8 @@ export async function brokerGitHttp(ctx: BaseCtx): Promise<void> {
   const reader = brokerCredentialReader(slug, ctx.deps, claims.actorId, "git");
   if (!reader) return sendJson(ctx.res, 404, { error: "not_found" });
   const grant = await grantedCredential(claims, slug, reader, makeScopeId("org", configOrgId()), appBorrows(ctx));
-  if (!grant.rec) return sendDenied(ctx, claims, grant.status, grant.code, grant.message, slug, grant.host);
+  if (!grant.rec)
+    return sendDenied(ctx, claims, grant.status, grant.code, grant.message, slug, grant.host, grant.detail);
   const { rec, actor } = grant;
   if (!rec.host) return sendDenied(ctx, claims, 403, "host_not_allowed", "credential host is invalid", slug, rec.host);
   let upstream: URL;
@@ -274,7 +276,10 @@ export async function brokerGitHttp(ctx: BaseCtx): Promise<void> {
     });
   } catch (err) {
     const refused = [err, (err as Error).cause].find((error) => error instanceof PushRefused);
-    if (refused) return sendDenied(ctx, claims, 403, refused.code, refused.message, slug, rec.host);
+    if (refused) {
+      const { code, message } = refused;
+      return sendDenied(ctx, claims, 403, code, message, slug, rec.host, `${code}: ${message}`);
+    }
     if (err instanceof PrivateNetworkAddressError) {
       return sendDenied(ctx, claims, 403, "host_not_allowed", err.message, slug, rec.host);
     }

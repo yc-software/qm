@@ -24,7 +24,7 @@ import { connectorEnvKey } from "./connector-token.ts";
 import { connectorHostLabel } from "../connectors/oauth.ts";
 import { credentialAuthFields, credentialInjectionError, type CredentialInjection } from "./credential-injection.ts";
 import { claimThenBind } from "../tenants/claim.ts";
-import { personalGitRemote } from "./personal-git.ts";
+import { gitConfigEnv, personalGitRemote } from "./personal-git.ts";
 import { currentTenant } from "../tenants/context.ts";
 import { singleLine } from "../util/text.ts";
 
@@ -1785,14 +1785,14 @@ export function fileCredentialEnvironment(files: CredentialFile[], home: string)
     [/^\.aws\/credentials$/, "AWS_SHARED_CREDENTIALS_FILE"],
     [/^\.aws\/config$/, "AWS_CONFIG_FILE"],
     [/^\.kube\/config$/, "KUBECONFIG"],
-    [/^\.config\/gh\/hosts\.yml$/, "GH_CONFIG_DIR", true],
-    [/^(?:\.config\/(?:glab-cli|glab)|Library\/Application Support\/glab-cli)\/config\.yml$/, "GLAB_CONFIG_DIR", true],
     [/^\.docker\/config\.json$/, "DOCKER_CONFIG", true],
     [/^\.npmrc$/, "NPM_CONFIG_USERCONFIG"],
     [/^\.netrc$/, "NETRC"],
   ];
   for (const file of files) {
     const rel = homeRelativePath(file.path);
+    const git = gitConfigEnv(rel);
+    if (git) env[git] ??= `${home}/${rel.slice(0, rel.lastIndexOf("/"))}`;
     for (const [pattern, key, directory] of pointers) {
       if (pattern.test(rel) && !(key in env)) env[key] = `${home}/${directory ? rel.replace(/\/[^/]*$/, "") : rel}`;
     }
@@ -1910,7 +1910,7 @@ function credentialLine(c: KeychainCredentialMeta, now: number): CredentialLine 
   const git = personalGitRemote(c);
   return {
     label: visibleCredentialLabel(c) ?? c.service,
-    use: git ? `${use}; git proxy ${git.host} (github-gitlab skill), never a token in a remote URL` : use,
+    use: git ? `${use}; git proxy ${git.host}` : use,
     expired: c.kind !== "file" && typeof c.expiresAt === "number" && c.expiresAt < now,
   };
 }
@@ -2109,7 +2109,7 @@ export function renderKeychainManifest(
     }
   const lines = [
     "## Credentials",
-    "Select handles in execute.credentials. Send tokens yourself (connectors as `Authorization: Bearer`); proxy handles via the use-shared-credential skill.",
+    "Select handles in execute.credentials. Send tokens yourself (connectors as `Authorization: Bearer`); proxy handles via the use-shared-credential skill, and `git proxy` ones via the github-gitlab skill, never a token in a remote URL.",
   ];
   const manifestEntries: KeychainManifestEntry[] = [];
   const owners = [...groups.keys()].sort(

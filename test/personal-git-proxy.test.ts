@@ -1607,13 +1607,16 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   assert.deepEqual(loginClaims.credentials, [ghLogin]);
   const fetched: string[] = [];
   let oauth: object = {};
-  let oauthStatus = 429;
+  let oauthStatus = 0;
+  const denied: string[] = [];
   const deps = {
     ...testCore(),
     keychain: built.keychain,
+    auditLog: { record: (_t: unknown, e: { detail?: string }) => e.detail && denied.push(e.detail) },
     brokerFetch: async (url: string, init: { method: string; headers: Record<string, string> }) => {
       fetched.push(`${init.method} ${url} ${init.headers.Authorization}`);
       const renewing = url.endsWith("/oauth/token");
+      if (renewing && !oauthStatus) throw new Error("socket hang up");
       return { status: renewing ? oauthStatus : 200, text: async () => JSON.stringify(renewing ? oauth : {}) };
     },
   } as unknown as ServerDeps;
@@ -1652,10 +1655,18 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   assert.ok(!JSON.stringify(glabEnv).includes("old-"));
   const glabClaims = (await verifyCapabilityToken(glabEnv.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;
   const gitlabUser = "https://gitlab.com/api/v4/user";
-  assert.equal(await broker("GET", gitlabUser, undefined, glab, glabClaims), 503);
-  oauthStatus = 400;
-  assert.equal(await broker("GET", gitlabUser, undefined, glab, glabClaims), 410);
-  oauthStatus = 200;
+  denied.length = 0;
+  for (const [status, answer, why] of [
+    [0, 503, /credential_unavailable: .*socket hang up/],
+    [429, 503, /credential_unavailable: .*HTTP 429/],
+    [400, 410, /refused.*HTTP 400, invalid_grant/],
+    [200, 410, /unusable.*HTTP 200/],
+  ] as const) {
+    oauthStatus = status;
+    oauth = status === 400 ? { error: "invalid_grant" } : {};
+    assert.equal(await broker("GET", gitlabUser, undefined, glab, glabClaims), answer);
+    assert.match(denied.pop() ?? "", why);
+  }
   oauth = { access_token: "new-access", refresh_token: "new-refresh", expires_in: 7200 };
   assert.deepEqual(
     await Promise.all([1, 2].map(() => broker("GET", gitlabUser, undefined, glab, glabClaims))),
@@ -1674,7 +1685,7 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   assert.deepEqual(fetched, [
     "GET https://api.github.com/user Bearer ghp-owner-token",
     "GET https://api.github.com/user Bearer gho-login-token",
-    ...[1, 2, 3].map(() => "POST https://gitlab.com/oauth/token undefined"),
+    ...[1, 2, 3, 4, 5].map(() => "POST https://gitlab.com/oauth/token undefined"),
     ...[1, 2].map(() => `GET ${gitlabUser} Bearer new-access`),
   ]);
 });

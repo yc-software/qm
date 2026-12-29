@@ -51,7 +51,7 @@ const onHost = (url: URL, host: string) => url.hostname === host || url.hostname
 
 export const isGitLab = (url: URL) => onHost(url, "gitlab.com");
 
-const HELD_QUICK_ACTIONS = ["/merge", "/approve", "/submit_review"];
+const HELD_QUICK_ACTIONS = ["/merge", "/approve", "/submit_review", "/tag"];
 
 function heldQuickAction(value: unknown): boolean {
   if (typeof value === "string")
@@ -83,7 +83,8 @@ function gitlabHold(url: URL, body: string | undefined): string | undefined {
   const resource = path[0] ?? "";
   if (resource.endsWith("_tokens") || resource.endsWith("keys"))
     return "an access token or key made here would let this computer merge without QM";
-  if (resource === "repository")
+  const comment = path[1] === "commits" && ["comments", "discussions", "notes"].includes(path.at(-1)!);
+  if (resource === "repository" && !comment)
     return "code leaves this computer only by git push, past the review gate, never by writing commits through the API";
   const parsed = body ? json(body) : {};
   if (url.search || !parsed) return "put a GitLab write's parameters in one JSON object body, not in the URL or a form";
@@ -99,13 +100,14 @@ function mergeRequest(method: string, url: URL, body: string | undefined): Merge
   const m = method.toUpperCase();
   const github = onHost(url, "github.com");
   if (!github && !isGitLab(url)) return null;
-  if (m === "POST" && segs.at(-1)?.split(".")[0] === "graphql" && graphqlWrite(url, body))
+  const endpoint = github ? segs.at(-1) : segs.at(-1)?.split(".")[0];
+  if (m === "POST" && endpoint === "graphql" && graphqlWrite(url, body))
     return {
       refused:
         "auto-pilot turns may only read GitHub and GitLab through GraphQL; make writes with the REST API, and a merge with the reviewed head as sha",
     };
   if (!github) {
-    if (m === "GET" || segs.at(-1) === "graphql") return null;
+    if (m === "GET" || endpoint === "graphql") return null;
     const refused = gitlabHold(url, body);
     return refused ? { refused } : null;
   }

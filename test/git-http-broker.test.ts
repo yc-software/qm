@@ -189,7 +189,9 @@ test("an armed push to GitLab reaches it whole, but never with push options", as
     const line = `${"a".repeat(40)} ${"b".repeat(40)} refs/heads/x\0 report-status ${capabilities}`;
     const sent = `${(line.length + 4).toString(16).padStart(4, "0")}${line}`.repeat(refs) + end;
     let received = "";
+    let audited: string | undefined;
     const deps = gitDeps({ host: "gitlab.com" }, [], {
+      auditLog: { record: (_t: unknown, e: { detail?: string }) => (audited = e.detail) } as never,
       gitHttpFetch: async (_url, init) => {
         for await (const chunk of init.body!) received += chunk;
         return { status: 200, headers: {}, body: null };
@@ -201,7 +203,9 @@ test("an armed push to GitLab reaches it whole, but never with push options", as
       headers: c.req.headers,
     }) as IncomingMessage;
     await brokerGitHttp(c);
-    return [c.res.statusCode, received === sent, (await text(c.res)).split('"')[3]];
+    const { error, message } = JSON.parse((await text(c.res)) || "{}");
+    assert.equal(audited, error && `${error}: ${message}`);
+    return [c.res.statusCode, received === sent, error];
   };
   assert.deepEqual(await push("agent=git/2", true), [200, true, undefined]);
   assert.deepEqual(await push("agent=git/2", true, 9000), [200, true, undefined]);

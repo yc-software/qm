@@ -792,6 +792,8 @@ test("an armed turn merges through the broker only the head core cleared", async
     ["POST", `${gitlab}/merge_requests/2/notes`, "body=/merge"],
     ["POST", `${gitlab}/merge_requests/2/approve`, "{}"],
     ["POST", `${gitlab}/repository/commits`, "{}"],
+    ["POST", `${gitlab}/repository/commits/a%2Fcomments/cherry_pick`, '{"branch":"main"}'],
+    ["POST", `${gitlab}/repository/commits/${cleared}/comments`, '{"note":"/tag v1"}'],
     ["POST", `${gitlab}/access_tokens`, "{}"],
     ["POST", `${gitlab}/deploy_tokens`, "{}"],
     ["POST", `${gitlab}/deploy_keys.json`, "{}"],
@@ -801,6 +803,10 @@ test("an armed turn merges through the broker only the head core cleared", async
   ] as const)
     assert.deepEqual(await call("gitlab", method, url, body), held, `${url} ${body}`);
   assert.deepEqual(await call("gitlab", "POST", `${gitlab}/merge_requests/2/notes`, '{"body":"see a/merge"}'), ok);
+  assert.deepEqual(
+    await call("gitlab", "POST", `${gitlab}/repository/commits/${cleared}/comments`, '{"note":"x"}'),
+    ok,
+  );
   for (const name of ["MONKEYS", "repository"])
     assert.deepEqual(await call("gitlab", "PUT", `${gitlab}/variables/${name}`, '{"value":"x"}'), ok);
   assert.deepEqual(await call("github", "POST", "https://api.github.com/graphql?a=b", "{ viewer { login } }"), ok);

@@ -3,6 +3,7 @@ import { isScalar, parseDocument } from "yaml";
 import type { BrokerFetch } from "../api/credential-broker.ts";
 import { samePerson } from "../directory/person.ts";
 import { personalScope } from "../types.ts";
+import { errMessage } from "../util/errors.ts";
 import { publicFetch } from "../util/network.ts";
 import {
   type CredentialFile,
@@ -20,6 +21,7 @@ interface PersonalGitRemote {
   username: string;
   services: readonly string[];
   loginFiles: readonly string[];
+  configEnv: string;
   tokenPath: readonly string[];
   api: { host: string; allowedPathPrefixes?: string[] };
 }
@@ -29,6 +31,7 @@ const GITHUB: PersonalGitRemote = {
   username: "x-access-token",
   services: ["github", "gh"],
   loginFiles: [".config/gh/hosts.yml"],
+  configEnv: "GH_CONFIG_DIR",
   tokenPath: ["github.com", "oauth_token"],
   api: { host: "api.github.com" },
 };
@@ -43,11 +46,15 @@ const GITLAB: PersonalGitRemote = {
     ".config/glab/config.yml",
     "Library/Application Support/glab-cli/config.yml",
   ],
+  configEnv: "GLAB_CONFIG_DIR",
   tokenPath: [...GITLAB_HOST_PATH, "token"],
   api: { host: "gitlab.com", allowedPathPrefixes: ["/api/"] },
 };
 
 const REMOTES = [GITHUB, GITLAB];
+
+export const gitConfigEnv = (path: string): string | undefined =>
+  REMOTES.find((remote) => remote.loginFiles.includes(path))?.configEnv;
 
 const isService = (remote: PersonalGitRemote, service: string | undefined): boolean =>
   remote.services.includes(service?.trim().toLowerCase() ?? "");
@@ -80,7 +87,9 @@ function readLogin(remote: PersonalGitRemote, files: CredentialFile[]) {
     );
   const field = (path: readonly string[]): string | undefined => {
     const node = doc.getIn(path, true);
-    return (isScalar(node) && (typeof node.value === "string" ? node.value : node.source)) || undefined;
+    if (!isScalar(node)) return undefined;
+    const text = remote === GITLAB ? node.source : node.value;
+    return typeof text === "string" && text ? text : undefined;
   };
   return { file, doc, field };
 }
@@ -114,7 +123,7 @@ function renewal(text: string): Renewal | undefined {
 async function refreshedGitLabLogin(files: CredentialFile[], fetchImpl: BrokerFetch) {
   const login = expiringGitLabLogin(files);
   if (!login) return undefined;
-  const response = await fetchImpl(`https://${GITLAB.host}/oauth/token`, {
+  const { status, text } = await fetchImpl(`https://${GITLAB.host}/oauth/token`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -123,16 +132,19 @@ async function refreshedGitLabLogin(files: CredentialFile[], fetchImpl: BrokerFe
       client_id: GLAB_CLIENT_ID,
       redirect_uri: GLAB_REDIRECT_URI,
     }),
-  });
-  const fresh = renewal(await response.text());
-  if (response.status !== 200 || !fresh?.access_token || !fresh.refresh_token || !Number.isFinite(fresh.expires_in)) {
-    const answer = `HTTP ${response.status}${fresh?.error ? `, ${fresh.error}` : ""}`;
-    throw response.status === 400 || response.status === 401
-      ? new KeychainError(
-          410,
-          `GitLab refused to renew the glab login (${answer}). Sign in again with glab auth login.`,
-        )
-      : new KeychainError(503, `GitLab could not renew the glab login (${answer}). Try again shortly.`);
+  })
+    .then(async (response) => ({ status: response.status, text: await response.text() }))
+    .catch((error: unknown) => {
+      throw new KeychainError(503, `GitLab could not be reached to renew the glab login: ${errMessage(error)}`);
+    });
+  const fresh = renewal(text);
+  const answer = `HTTP ${status}${fresh?.error ? `, ${fresh.error}` : ""}`;
+  if (status !== 200 && status !== 400 && status !== 401)
+    throw new KeychainError(503, `GitLab could not renew the glab login (${answer}). Try again shortly.`);
+  if (status !== 200 || !fresh?.access_token || !fresh.refresh_token || !Number.isFinite(fresh.expires_in)) {
+    const why =
+      status === 200 ? "GitLab's renewal of the glab login was unusable" : "GitLab refused to renew the glab login";
+    throw new KeychainError(410, `${why} (${answer}). Sign in again with glab auth login.`);
   }
   const expiry = new Date(Date.now() + fresh.expires_in! * 1000).toISOString();
   for (const [key, value] of [
