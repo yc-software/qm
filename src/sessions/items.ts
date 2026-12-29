@@ -83,10 +83,9 @@ export function storedItem<K extends ItemKind>(
 export const USER_ITEM_KINDS: readonly string[] = ["UserMessage", "SteeringMessage"];
 export const USER_KINDS = `(${USER_ITEM_KINDS.map((kind) => `'${kind}'`).join(", ")})`;
 export const TENANT = "qm_bound_tenant()";
-export const userTurn = (col: string): string =>
-  `${col}.kind IN ${USER_KINDS} AND NOT (${col}.body @> '{"overheard":true}')`;
+export const userTurn = (col: string): string => `qm_user_turn(${col}.kind, ${col}.body)`;
 export const authoredUserTurn = (col: string): string =>
-  `${col}.author IS NOT NULL AND ${col}.author NOT LIKE 'system:%' AND ${userTurn(col)}`;
+  `qm_authored_user_turn(${col}.author, ${col}.kind, ${col}.body)`;
 export const placedSeq = (item: Pick<Item, "seq" | "targetSeq">): number => item.targetSeq ?? item.seq;
 export const isUserItem = (item: Pick<Item, "kind">): item is Item<"UserMessage" | "SteeringMessage"> =>
   USER_ITEM_KINDS.includes(item.kind);

@@ -3,9 +3,8 @@ import { activitySeq, type RunActivityEntry } from "./items.ts";
 
 export function messageLinkSeq(search: string): number | null {
   const value = new URLSearchParams(search).get("seq");
-  if (value === null || !/^(0|[1-9]\d*)$/.test(value)) return null;
   const seq = Number(value);
-  return Number.isSafeInteger(seq) ? seq : null;
+  return Number.isSafeInteger(seq) && seq >= 0 && String(seq) === value ? seq : null;
 }
 
 export async function loadMessageTranscript(

@@ -6,26 +6,30 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { itemsToMessages, type AssistantWork } from "../src/core-bridge.ts";
 
+const post = (
+  seq: number,
+  createdAt: number,
+  call: Record<string, unknown>,
+  result: Record<string, unknown> = { ok: true },
+  resultText = "[sent]",
+): Item[] => [
+  item("ToolCall", { createdAt, seq, tool: "web", callId: `c${seq}`, body: { action: "post", ...call } }),
+  item("ToolResult", {
+    createdAt: createdAt + 10,
+    seq: seq + 1,
+    tool: "web",
+    callId: `c${seq}`,
+    text: resultText,
+    isError: result.ok === false,
+    body: { action: "post", ...result },
+  }),
+];
+
 test("a surface post renders as the reply bubble; the closing self-log demotes to work narration", () => {
   const items: Item[] = [
     item("UserMessage", { createdAt: 100, seq: 0, text: "<wake…>", body: { display: "any policies?" } }),
     item("Reasoning", { createdAt: 105, seq: 1, text: "I should summarize the policies." }),
-    item("ToolCall", {
-      createdAt: 110,
-      seq: 2,
-      tool: "web",
-      callId: "c1",
-      body: { action: "post", text: "Yes — conversation boundaries, credentials, least access." },
-    }),
-    item("ToolResult", {
-      createdAt: 120,
-      seq: 3,
-      tool: "web",
-      callId: "c1",
-      text: "[sent]",
-      isError: false,
-      body: { action: "post", ok: true },
-    }),
+    ...post(2, 110, { text: "Yes — conversation boundaries, credentials, least access." }),
     item("AgentMessage", { createdAt: 130, seq: 4, text: "Replied in thread with a policy summary." }),
   ];
   const msgs = itemsToMessages(items, MODEL);
@@ -49,16 +53,7 @@ test("a surface post renders as the reply bubble; the closing self-log demotes t
 test("a legacy bytes-only post entry keeps the old rendering (work row + closing text as reply)", () => {
   const items: Item[] = [
     item("UserMessage", { createdAt: 100, seq: 0, text: "hi" }),
-    item("ToolCall", { createdAt: 110, seq: 2, tool: "web", callId: "c1", body: { action: "post", bytes: 873 } }),
-    item("ToolResult", {
-      createdAt: 120,
-      seq: 3,
-      tool: "web",
-      callId: "c1",
-      text: "[sent]",
-      isError: false,
-      body: { action: "post", ok: true },
-    }),
+    ...post(2, 110, { bytes: 873 }),
     item("AgentMessage", { createdAt: 130, seq: 4, text: "Replied in thread." }),
   ];
   const msgs = itemsToMessages(items, MODEL);
@@ -80,22 +75,7 @@ test("a failed text-less post (missing_text) stays visible as a failed work row"
       isError: true,
       body: { action: "post", error: "missing_text" },
     }),
-    item("ToolCall", {
-      createdAt: 150,
-      seq: 6,
-      tool: "web",
-      callId: "c3",
-      body: { action: "post", text: "second try" },
-    }),
-    item("ToolResult", {
-      createdAt: 160,
-      seq: 7,
-      tool: "web",
-      callId: "c3",
-      text: "[sent]",
-      isError: false,
-      body: { action: "post", ok: true },
-    }),
+    ...post(6, 150, { text: "second try" }),
     item("AgentMessage", { createdAt: 170, seq: 8, text: "Recovered and replied." }),
   ];
   const msgs = itemsToMessages(items, MODEL);
@@ -110,22 +90,7 @@ test("a failed text-less post (missing_text) stays visible as a failed work row"
 test("a FAILED post never renders as a delivered reply — its rows stay in the work timeline and the closing text stays the reply", () => {
   const items: Item[] = [
     item("UserMessage", { createdAt: 100, seq: 0, text: "hi" }),
-    item("ToolCall", {
-      createdAt: 110,
-      seq: 1,
-      tool: "web",
-      callId: "c1",
-      body: { action: "post", text: "undelivered answer" },
-    }),
-    item("ToolResult", {
-      createdAt: 120,
-      seq: 2,
-      tool: "web",
-      callId: "c1",
-      text: "[not sent] delivery failed",
-      isError: true,
-      body: { action: "post", ok: false },
-    }),
+    ...post(1, 110, { text: "undelivered answer" }, { ok: false }, "[not sent] delivery failed"),
     item("AgentMessage", { createdAt: 130, seq: 3, text: "I couldn't deliver that reply — the send failed." }),
   ];
   const msgs = itemsToMessages(items, MODEL);
@@ -160,22 +125,7 @@ test("an interrupted post (no result) renders as a work row, not a sent bubble",
 test("a posted turn that closes empty is NOT promoted — the post bubble is already the reply", () => {
   const items: Item[] = [
     item("UserMessage", { createdAt: 100, seq: 0, text: "<wake…>", body: { display: "any policies?" } }),
-    item("ToolCall", {
-      createdAt: 110,
-      seq: 1,
-      tool: "web",
-      callId: "c1",
-      body: { action: "post", text: "Yes — three of them." },
-    }),
-    item("ToolResult", {
-      createdAt: 120,
-      seq: 2,
-      tool: "web",
-      callId: "c1",
-      text: "[sent]",
-      isError: false,
-      body: { action: "post", ok: true },
-    }),
+    ...post(1, 110, { text: "Yes — three of them." }),
     item("AgentMessage", { createdAt: 130, seq: 3, variant: "narration", text: "Logged the summary for follow-up." }),
     item("ToolCall", { createdAt: 140, seq: 4, tool: "execute", body: { command: "echo done" } }),
     item("ToolResult", { createdAt: 150, seq: 5, tool: "execute", body: { code: 0 } }),
@@ -343,22 +293,7 @@ test("an explicit stay_silent decline stays collapsed — narration is not promo
 test("posted state does not leak across a hidden turn boundary — the next turn's reply stays visible", () => {
   const items: Item[] = [
     item("UserMessage", { createdAt: 100, seq: 1, text: "<wake…>", body: { display: "any policies?" } }),
-    item("ToolCall", {
-      createdAt: 110,
-      seq: 2,
-      tool: "web",
-      callId: "c1",
-      body: { action: "post", text: "Yes — three of them." },
-    }),
-    item("ToolResult", {
-      createdAt: 120,
-      seq: 3,
-      tool: "web",
-      callId: "c1",
-      text: "[sent]",
-      isError: false,
-      body: { action: "post", ok: true },
-    }),
+    ...post(2, 110, { text: "Yes — three of them." }),
     item("AgentMessage", { createdAt: 130, seq: 4, text: "" }),
     item("UserMessage", { createdAt: 140, seq: 5, text: "[keychain wake] credential arrived", hidden: true }),
     item("ToolCall", { createdAt: 150, seq: 6, tool: "execute", body: { command: "use-credential" } }),
@@ -461,26 +396,12 @@ test("a turn resumed past a hidden note renders as one block with the real reply
 test("a file-only post (empty text) still renders its delivered files", () => {
   const items: Item[] = [
     item("UserMessage", { createdAt: 100, seq: 0, text: "just send the file" }),
-    item("ToolCall", {
-      createdAt: 110,
-      seq: 1,
-      tool: "web",
-      callId: "c2",
-      body: { action: "post", text: "", files: ["out/report.pdf"] },
-    }),
-    item("ToolResult", {
-      createdAt: 120,
-      seq: 2,
-      tool: "web",
-      callId: "c2",
-      text: "[sent]",
-      isError: false,
-      body: {
-        action: "post",
-        ok: true,
-        files: [{ name: "report.pdf", mimetype: "application/pdf", sizeBytes: 512, artifactId: "art-7" }],
-      },
-    }),
+    ...post(
+      1,
+      110,
+      { text: "", files: ["out/report.pdf"] },
+      { ok: true, files: [{ name: "report.pdf", mimetype: "application/pdf", sizeBytes: 512, artifactId: "art-7" }] },
+    ),
   ];
   const msgs = itemsToMessages(items, MODEL);
   const reply = msgs[1] as AssistantWork & { content: Array<{ text?: string }> };
@@ -496,33 +417,18 @@ test("a file-only post (empty text) still renders its delivered files", () => {
 test("a surface post's sent files render as delivered files on the reply bubble", () => {
   const items: Item[] = [
     item("UserMessage", { createdAt: 100, seq: 0, text: "send the drafts" }),
-    item("ToolCall", {
-      createdAt: 110,
-      seq: 1,
-      tool: "web",
-      callId: "c1",
-      body: {
-        action: "post",
-        text: "Here they are — profiles A/B/C.",
-        files: ["qm-brand/profile_A.png", "qm-brand/profile_B.png"],
-      },
-    }),
-    item("ToolResult", {
-      createdAt: 120,
-      seq: 2,
-      tool: "web",
-      callId: "c1",
-      text: "[sent]",
-      isError: false,
-      body: {
-        action: "post",
+    ...post(
+      1,
+      110,
+      { text: "Here they are — profiles A/B/C.", files: ["qm-brand/profile_A.png", "qm-brand/profile_B.png"] },
+      {
         ok: true,
         files: [
           { name: "profile_A.png", mimetype: "image/png", sizeBytes: 28720, artifactId: "art-1" },
           { name: "profile_B.png", mimetype: "image/png", sizeBytes: 21922, artifactId: "art-2" },
         ],
       },
-    }),
+    ),
   ];
   const msgs = itemsToMessages(items, MODEL);
   const reply = msgs[1] as AssistantWork & { content: Array<{ text?: string }> };

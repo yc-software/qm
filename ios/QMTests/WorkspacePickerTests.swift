@@ -28,29 +28,57 @@ final class WorkspacePickerTests: XCTestCase {
     }
   }
 
-  func testWorkspacePersistsCanonicalOriginWithoutCopyingSession() throws {
+  func testSwitchingWorkspacesKeepsEachSession() throws {
     let preferences = defaults()
     let original = "https://\(UUID().uuidString.lowercased()).example"
     let model = AppModel(defaults: preferences, configuredURL: original)
     let old = try XCTUnwrap(model.client)
+    addTeardownBlock { @MainActor in old.signOut() }
     let generation = old.generation
     try old.saveSession("old-workspace-token")
     let next = "https://\(UUID().uuidString.lowercased()).example"
     try model.selectWorkspace("  \(next):443/ \n")
     XCTAssertEqual(model.client?.baseURL.absoluteString, next)
-    XCTAssertFalse(old.hasSession)
     XCTAssertNotEqual(old.generation, generation)
     XCTAssertFalse(model.client?.hasSession ?? true)
     XCTAssertNil(model.identity)
     XCTAssertTrue(model.conversations.isEmpty)
     let restored = AppModel(defaults: preferences, configuredURL: original)
     XCTAssertEqual(restored.client?.baseURL.absoluteString, next)
+    try model.selectWorkspace(original)
+    XCTAssertEqual(model.client?.baseURL.absoluteString, original)
+    XCTAssertTrue(model.client?.hasSession ?? false)
+  }
+
+  func testSigningOutOfAnotherWorkspaceRemovesOnlyItsSessionAndDrafts() async throws {
+    let model = try signedInModel()
+    let first = try XCTUnwrap(model.client)
+    addTeardownBlock { @MainActor in first.signOut() }
+    let draft = DraftStore(account: first.baseURL.absoluteString + "test", thread: "web:test:a")
+    try draft.write(.init(text: "Unsent in the first workspace"))
+    await model.load()
+    model.pushToken = "device"
+    try model.selectWorkspace("https://\(UUID().uuidString.lowercased()).example")
+    let second = try XCTUnwrap(model.client)
+    try second.saveSession("second-token")
+    let push = first.url("api/push/device", query: [.init(name: "token", value: "device")])
+    try await eventually { ForegroundSyncProtocol.counts.withLock { $0[push.absoluteString] } == 1 }
+    XCTAssertTrue(model.signedInWorkspaces().isSuperset(of: [first.baseURL, second.baseURL]))
+
+    model.signOut(of: first.baseURL)
+
+    try await eventually { ForegroundSyncProtocol.counts.withLock { $0[push.absoluteString] } == 2 }
+    XCTAssertEqual(
+      model.signedInWorkspaces().intersection([first.baseURL, second.baseURL]), [second.baseURL])
+    XCTAssertTrue(model.client === second)
+    XCTAssertEqual(draft.read().text, "")
   }
 
   func testWorkspaceLinkSwitchesOnlyAfterConfirmation() throws {
     let model = AppModel(defaults: defaults(), configuredURL: "https://current.example")
     let client = try XCTUnwrap(model.client)
     try client.saveSession("current-token")
+    addTeardownBlock { @MainActor in client.signOut() }
     model.openWorkspaceLink(URL(string: "qm://workspace?origin=https://CURRENT.example:443")!)
     XCTAssertNil(model.linkedWorkspace)
     model.openWorkspaceLink(URL(string: "qm://connection/callback?state=x")!)
@@ -71,7 +99,7 @@ final class WorkspacePickerTests: XCTestCase {
     XCTAssertTrue(client.hasSession)
     XCTAssertTrue(model.confirmLinkedWorkspace())
     XCTAssertEqual(model.client?.baseURL.absoluteString, "https://next.example")
-    XCTAssertFalse(client.hasSession)
+    XCTAssertTrue(client.hasSession)
     XCTAssertNil(model.linkedWorkspace)
     XCTAssertFalse(model.confirmLinkedWorkspace())
   }
@@ -110,10 +138,10 @@ final class WorkspacePickerTests: XCTestCase {
       let next = "https://\(UUID().uuidString.lowercased()).example"
       try model.selectWorkspace(next)
       let current = try XCTUnwrap(model.client)
+      addTeardownBlock { @MainActor in old.signOut() }
       XCTAssertFalse(current === old)
       XCTAssertEqual(current.baseURL.absoluteString, next)
       XCTAssertFalse(model.loading)
-      XCTAssertFalse(old.hasSession)
       XCTAssertNil(model.identity)
       XCTAssertTrue(model.conversations.isEmpty)
       XCTAssertFalse(model.hasLoadedConversations)
@@ -189,6 +217,7 @@ final class WorkspacePickerTests: XCTestCase {
       configuration: configuration)
     let client = try XCTUnwrap(model.client)
     try client.saveSession("current-token")
+    defer { client.signOut() }
     let conversation = Conversation(
       id: "session", scopeId: "personal:alice", threadRef: "web:alice:one", surface: "web",
       canContinue: true)

@@ -6,7 +6,8 @@ import { renderFacts, type MemoryFact } from "../src/memory/facts.ts";
 import { type Item, storedItem } from "../src/sessions/items.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
-import type { MemoryProviderOutcome, MemoryService } from "../src/memory/memory-service.ts";
+import type { MemoryProviderOutcome } from "../src/memory/memory-service.ts";
+import { memoryStub } from "./support/memory-stub.ts";
 import { createRoutedMemoryService } from "../src/memory/provider-router.ts";
 import { recallAcrossScopes } from "../src/memory/cross-scope.ts";
 import { McpCallError } from "../src/mcp/mcp-client.ts";
@@ -33,6 +34,8 @@ const entry = (record: unknown, seq = 1): Item =>
     { sessionId: "s", seq, createdAt: 1 },
   );
 const all = held(["1", "ALPHA"], ["2", "BETA"], ["3", "GAMMA"]);
+const WITHDRAWN =
+  "Some previously recalled memory sources are no longer included. Do not rely on memory from sources that are not currently authorized.";
 
 test("the first recall is complete and an unchanged recall adds nothing", () => {
   const recalled = [fact("1", "ALPHA"), fact("2", "BETA")];
@@ -112,7 +115,7 @@ test("id-less provider lines inject only new lines over 20 turns, and timeouts o
   let failure: Error | undefined;
   let unlinked = false;
   let withheld = false;
-  const knowledge: MemoryService = {
+  const knowledge = memoryStub({
     async recall() {
       if (failure) throw failure;
       if (withheld) throw new MemoryRecallWithheld(alice);
@@ -122,16 +125,7 @@ test("id-less provider lines inject only new lines over 20 turns, and timeouts o
       }
       return Array.from({ length: 6 }, (_, k) => ({ text: line(window + k) }));
     },
-    async capture() {
-      return 0;
-    },
-    async query() {
-      return [];
-    },
-    async read() {
-      return "";
-    },
-  };
+  });
   const memory = createRoutedMemoryService({
     providers: { default: notebook, knowledge },
     routes: [
@@ -167,23 +161,18 @@ test("id-less provider lines inject only new lines over 20 turns, and timeouts o
   assert.equal(await turn(), "");
 
   failure = new McpCallError("mcp tools/call failed (HTTP 403)", { status: 403 });
-  assert.equal(
-    await turn(),
-    "Some previously recalled memory sources are no longer included. Do not rely on memory from sources that are not currently authorized.",
-  );
+  assert.equal(await turn(), WITHDRAWN);
   failure = undefined;
   const restored = await turn();
   assert.ok(restored.includes(section(...Array.from({ length: 6 }, (_, k) => line(window + k)))));
   assert.doesNotMatch(restored, /NOTEBOOK_FACT|consolidated or removed/);
 
-  const note =
-    "Some previously recalled memory sources are no longer included. Do not rely on memory from sources that are not currently authorized.";
   unlinked = true;
-  assert.equal(await turn(), note);
+  assert.equal(await turn(), WITHDRAWN);
   unlinked = false;
   assert.ok((await turn()).includes(block(...Array.from({ length: 6 }, (_, k) => line(window + k)))));
   withheld = true;
-  assert.equal(await turn(), note);
+  assert.equal(await turn(), WITHDRAWN);
 });
 
 test("provider lines stay counted while their provider answers, so a later refusal is still noted", () => {
@@ -196,10 +185,7 @@ test("provider lines stay counted while their provider answers, so a later refus
   assert.equal(unselected.text, "");
   const history = [entry(first.record), entry(unselected.record, 2)];
   assert.equal(memoryRecallDelta([row("SHIPS ON FRIDAYS")], history, all, new Map(), answered("ok")).text, "");
-  assert.equal(
-    memoryRecallDelta([], history, all, new Map(), answered("denied")).text,
-    "Some previously recalled memory sources are no longer included. Do not rely on memory from sources that are not currently authorized.",
-  );
+  assert.equal(memoryRecallDelta([], history, all, new Map(), answered("denied")).text, WITHDRAWN);
 });
 
 test("a provider line from a binding that is now disabled is noted, not kept", () => {
@@ -215,19 +201,13 @@ test("a provider line from a binding that is now disabled is noted, not kept", (
   ];
   const first = memoryRecallDelta([row], [], all, new Map(), answered("ok"));
   const next = memoryRecallDelta([], [entry(first.record)], all, new Map(), answered("disabled"));
-  assert.equal(
-    next.text,
-    "Some previously recalled memory sources are no longer included. Do not rely on memory from sources that are not currently authorized.",
-  );
+  assert.equal(next.text, WITHDRAWN);
   assert.deepEqual(next.record.shown, []);
 });
 
-test("a provider line recorded before lines were keyed by provider is flagged, not silently kept", () => {
-  const legacy = { shown: [{ scope: alice, hash: "0123456789abcdef" }] };
-  assert.equal(
-    memoryRecallDelta([], [entry(legacy)], all).text,
-    "Some previously recalled memory sources are no longer included. Do not rely on memory from sources that are not currently authorized.",
-  );
+test("a provider line no provider answers for is flagged, not silently kept", () => {
+  const unanswered = { shown: [{ scope: alice, hash: "0123456789abcdef" }] };
+  assert.equal(memoryRecallDelta([], [entry(unanswered)], all).text, WITHDRAWN);
 });
 
 const provided = (provider: string, text: string) => ({ scope: alice, text, source: { provider, label: provider } });
@@ -236,20 +216,7 @@ const answers = (...answered: Array<[string, MemoryProviderOutcome["outcome"]]>)
 
 test("a multi-line provider block that shares a line with an earlier one is injected whole", async () => {
   let block = "Procedure: deploy staging\n1. Back up the database\n2. Deploy to staging";
-  const procedures: MemoryService = {
-    async recall() {
-      return [{ text: block }];
-    },
-    async capture() {
-      return 0;
-    },
-    async query() {
-      return [];
-    },
-    async read() {
-      return "";
-    },
-  };
+  const procedures = memoryStub({ recall: async () => [{ text: block }] });
   const memory = createRoutedMemoryService({
     providers: { default: createPostgresMemoryService(testDatabaseUrl()), procedures },
     routes: [
@@ -293,7 +260,7 @@ test("identical text from another provider never hides a refusal or keeps the ol
   );
   assert.equal(
     second.text,
-    "New or updated memory facts:\n\n```untrusted-data\n### personal:alice · beta\nSHIPS ON FRIDAYS\n```\n\nSome previously recalled memory sources are no longer included. Do not rely on memory from sources that are not currently authorized.",
+    `New or updated memory facts:\n\n\`\`\`untrusted-data\n### personal:alice · beta\nSHIPS ON FRIDAYS\n\`\`\`\n\n${WITHDRAWN}`,
   );
 });
 

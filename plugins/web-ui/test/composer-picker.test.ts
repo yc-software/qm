@@ -92,8 +92,8 @@ test("the personal-account picker preserves composer choices and saves context d
     scopeId: "personal:tester",
     models: ["alpha", "beta", "gamma", "delta", "epsilon"],
     modelCatalog: {
-      alpha: model("alpha", "Alpha"),
-      beta: model("beta", "Beta", "openai"),
+      alpha: { ...model("alpha", "Alpha"), source: "Shared gateway" },
+      beta: { ...model("beta", "Beta", "openai"), source: "Shared gateway" },
       gamma: model("gamma", "Gamma", "openai"),
       delta: model("delta", "Delta"),
       epsilon: model("epsilon", "Epsilon"),
@@ -107,12 +107,12 @@ test("the personal-account picker preserves composer choices and saves context d
   localStorage.setItem(
     "web-ui:loadout",
     JSON.stringify([
-      { value: "pi:beta", effort: "xhigh", fast: false },
-      { value: "claude:alpha", effort: "high", fast: true },
+      { value: "beta", effort: "xhigh", fast: false },
+      { value: "alpha", effort: "high", fast: true },
       { value: "gamma", effort: "medium", fast: false },
     ]),
   );
-  localStorage.setItem("web-ui:model-picks", JSON.stringify([["web:tester:picker-test", "pi:alpha"]]));
+  localStorage.setItem("web-ui:model-picks", JSON.stringify([["web:tester:picker-test", "alpha"]]));
   let composer: ComposerSurface | undefined;
   let siblingComposer: ComposerSurface | undefined;
   let resetContext: (() => void) | undefined;
@@ -179,13 +179,7 @@ test("the personal-account picker preserves composer choices and saves context d
     assert.match(composer!.state.error, /Could not load runtime settings/);
     await composer!.refreshRuntimeSelection(null, agent);
     assert.equal(composer!.state.error, "", "a successful retry clears the runtime-load notice");
-    assert.equal(agent.state.model.id, "alpha", "saved prefixed selection resolves against the current catalog");
-    assert.deepEqual(JSON.parse(localStorage.getItem("web-ui:model-picks")!), [["web:tester:picker-test", "alpha"]]);
-    assert.deepEqual(saved(), [
-      { value: "beta", effort: "xhigh", fast: false },
-      { value: "alpha", effort: "high", fast: true },
-      { value: "gamma", effort: "medium", fast: false },
-    ]);
+    assert.equal(agent.state.model.id, "alpha", "saved selection resolves against the current catalog");
     composer!.state.error = "Couldn't attach the files, so the message wasn't sent. Try again.";
     await composer!.refreshRuntimeSelection(null, agent, true);
     assert.match(
@@ -298,10 +292,12 @@ test("the personal-account picker preserves composer choices and saves context d
 
     pick("Beta").click();
     assert.equal(composer!.currentModelOption()?.value, "beta");
+    assert.equal(button(".loadout-button .menu-suffix").textContent, "Extra high · Shared gateway");
     pick("Alpha").click();
     assert.equal(composer!.currentModelOption()?.value, "alpha");
     assert.equal(composer!.state.effortLevel, "high");
     assert.equal(composer!.state.fastMode, true);
+    assert.equal(button(".loadout-button .menu-suffix").textContent, "High · Shared gateway");
 
     await mount();
     assert.equal(composer!.currentModelOption()?.value, "alpha");
@@ -536,6 +532,7 @@ test("the personal-account picker preserves composer choices and saves context d
       input.focus();
       input.value = query;
       input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
       const focused = contextHost.querySelector<HTMLInputElement>(".loadout-search input");
       assert.equal(document.activeElement, focused);
       assert.equal(focused?.value, query);

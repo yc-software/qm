@@ -71,7 +71,7 @@ describe("surface-context pulls", async () => {
       const { requests } = (await res.json()) as { requests: Array<{ id: string; query: any }> };
       if (requests.length) {
         const r = requests[0]!;
-        const ok = await signedPost(`/v1/surface-context/${r.id}/result`, answer(r.query));
+        const ok = await signedPost(`/v1/surface-context/${r.id}/result`, await answer(r.query));
         assert.equal(ok.status, 200);
         return r.query;
       }
@@ -593,18 +593,12 @@ describe("surface-context pulls", async () => {
     assert.equal((await fetchDl(((await sameRes.json()) as any).download)).status, 200);
     await setMembers(["U1", "U-member"]);
     const raceAsk = post("/v1/surface-file", { channel: "#eng", ts: "2.0" }, { "x-agent-capability": await blobCap() });
-    for (let i = 0; i < 40; i++) {
-      const reqs = ((await (await signedGet(pendingPath())).json()) as { requests: Array<{ id: string }> }).requests;
-      if (!reqs.length) {
-        await new Promise((r) => setTimeout(r, 25));
-        continue;
-      }
+    await fulfillNext(async () => {
       await setMembers(["U1", "U-member", "U-guest"]);
-      await signedPost(`/v1/surface-context/${reqs[0]!.id}/result`, {
+      return {
         attachments: [{ blobId: bWait, name: "w.txt", sizeBytes: 4 }],
-      });
-      break;
-    }
+      };
+    });
     const raceRes = await raceAsk;
     assert.deepEqual([raceRes.status, ((await raceRes.json()) as any).error], [403, "internal_audience_required"]);
     const bPriv = await stage("priv");
@@ -631,16 +625,10 @@ describe("surface-context pulls", async () => {
     assert.deepEqual([privDenied.status, ((await privDenied.json()) as any).error], [403, "not_visible"]);
     await setMembers(["U1", "U-member"]);
     const errRace = post("/v1/surface-file", { channel: "#eng", ts: "4.0" }, { "x-agent-capability": await blobCap() });
-    for (let i = 0; i < 40; i++) {
-      const reqs = ((await (await signedGet(pendingPath())).json()) as { requests: Array<{ id: string }> }).requests;
-      if (!reqs.length) {
-        await new Promise((r) => setTimeout(r, 25));
-        continue;
-      }
+    await fulfillNext(async () => {
       await setMembers(["U1", "U-member", "U-guest"]);
-      await signedPost(`/v1/surface-context/${reqs[0]!.id}/result`, { error: "pick one: secret-plan.pdf" });
-      break;
-    }
+      return { error: "pick one: secret-plan.pdf" };
+    });
     const errRaceRes = await errRace;
     assert.deepEqual(
       [errRaceRes.status, ((await errRaceRes.json()) as any).error],
@@ -648,16 +636,10 @@ describe("surface-context pulls", async () => {
     );
     await setMembers(["U1", "U-member"]);
     const removedAsk = post("/v1/surface-context", { count: 2 }, { "x-agent-capability": await blobCap() });
-    for (let i = 0; i < 40; i++) {
-      const reqs = ((await (await signedGet(pendingPath())).json()) as { requests: Array<{ id: string }> }).requests;
-      if (!reqs.length) {
-        await new Promise((r) => setTimeout(r, 25));
-        continue;
-      }
+    await fulfillNext(async () => {
       await setMembers(["U-member"]);
-      await signedPost(`/v1/surface-context/${reqs[0]!.id}/result`, { messages: [{ ts: "1.0", text: "hi" }] });
-      break;
-    }
+      return { messages: [{ ts: "1.0", text: "hi" }] };
+    });
     const removedRes = await removedAsk;
     assert.deepEqual([removedRes.status, ((await removedRes.json()) as any).error], [403, "forbidden"]);
   });

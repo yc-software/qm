@@ -7,6 +7,7 @@ export interface Me {
   browserErrors?: { dsn: string; release?: string; tracesSampleRate?: number };
   analytics?: { module: string; options?: unknown };
   companyName?: string | null;
+  greeting?: string;
   workspace?: string | null;
   welcome?: ActivitySeeds;
   suggestedActivities?: SuggestedActivity[];
@@ -68,6 +69,8 @@ export const appState = {
 export function freshThreadRef(): string {
   return `web:${appState.me?.user ?? "anon"}:${crypto.randomUUID()}`;
 }
+
+export const DEFAULT_GREETING = "What can I help with?";
 
 export function orgName(fallback = "your organization"): string {
   return appState.me?.companyName?.trim() || fallback;

@@ -27,7 +27,7 @@ test("prompt inventories keep identical bytes across permutations, including cap
   const ids = Array.from({ length: 105 }, (_, i) => `id-${String(i).padStart(3, "0")}`);
   checkOrder<DirectoryMember>(
     ids.map((id) => ({ principalId: id, displayName: "Same name", type: "internal" })),
-    renderConversationRoster,
+    (items) => renderConversationRoster(items),
   );
   checkOrder<CandidateDestination>(
     ids.map((id) => ({ key: id, label: id, type: "slack", target: id })),

@@ -81,6 +81,7 @@ export async function writeRegistry(
           ...registry,
           actor,
           now: Date.now(),
+          viaAgent: Boolean(ctx.capability),
           ...(clientSecretRef ? { clientSecretRef } : {}),
         }),
       secret,

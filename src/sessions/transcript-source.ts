@@ -15,6 +15,10 @@ export interface TranscriptSource {
 const emptyWindowStart = (opts?: GetItemsOptions): number =>
   Math.min(opts?.sinceSeq ?? Infinity, opts?.beforeSeq ?? Infinity, Number.MAX_SAFE_INTEGER);
 
+export function transcriptPage(sessions: TranscriptStore, sessionId: string, opts?: GetItemsOptions) {
+  return sessions.getItems(sessionId, { ...opts, transcript: true });
+}
+
 export function createTranscriptSource(sessions: TranscriptStore): TranscriptSource {
   const read = async (
     sessionId: string,
@@ -23,7 +27,7 @@ export function createTranscriptSource(sessions: TranscriptStore): TranscriptSou
   ): Promise<TranscriptRead> => {
     const load = (o: GetItemsOptions) =>
       principalId === undefined
-        ? sessions.getItems(sessionId, { ...o, transcript: true })
+        ? transcriptPage(sessions, sessionId, o)
         : sessions.visibleItems(sessionId, principalId, { ...o, transcript: true });
     const page = await load(opts ?? {});
     const laterEdits =

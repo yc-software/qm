@@ -58,6 +58,7 @@ test("/me describes the signed-in person, the company and the web app's settings
   });
   await built.config.setBranding(orgScope() as ScopeId, {
     orgName: " Acme ",
+    greeting: " Welcome back ",
     markUrl: "https://acme.example/logo",
     supportSlackUrl: " https://acme.slack.com/archives/C1 ",
   });
@@ -67,6 +68,7 @@ test("/me describes the signed-in person, the company and the web app's settings
     personalScope: personalScope("bob@example.com"),
     org: orgId(),
     companyName: "Acme",
+    greeting: "Welcome back",
     companyLogoUrl: "https://acme.example/logo",
     workspace: null,
     analytics: { module: "https://cdn.example.com/analytics.js", options: { key: "public" } },

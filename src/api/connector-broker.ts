@@ -1,7 +1,7 @@
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { lentConnectors, type PublishedApp } from "../deploy/deploy-store.ts";
 import { tokenFor, type ConnectorTokenSource } from "../loops/sources/adapter.ts";
-import { KeychainError, turnScopeGrants, type Keychain } from "../credentials/keychain.ts";
+import { KeychainError, standingConnectorGrant, type Keychain } from "../credentials/keychain.ts";
 import { PrivateNetworkAddressError } from "../util/network.ts";
 import {
   brokerAuditError,
@@ -63,16 +63,7 @@ export async function brokerConnectorCall(opts: {
   const granted =
     lent || publishedApp.public
       ? undefined
-      : (
-          await turnScopeGrants(
-            opts.tokens,
-            publishedApp.ownerScopeId,
-            undefined,
-            false,
-            ({ grant, credential }) =>
-              grant.mode === "standing" && credential.managed === "connector" && credential.host === host,
-          )
-        )[0];
+      : await standingConnectorGrant(opts.tokens, publishedApp.ownerScopeId, host);
   if (!lent && !granted)
     return deny(
       403,
@@ -91,7 +82,7 @@ export async function brokerConnectorCall(opts: {
     else {
       const prepared = await opts.tokens.prepareMaterialize(
         granted.grant.id,
-        granted.grantScope,
+        publishedApp.ownerScopeId,
         publishedApp.createdBy,
       );
       await prepared.commit();

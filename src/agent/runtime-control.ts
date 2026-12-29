@@ -1,8 +1,15 @@
 import type { RuntimeChoice } from "./agent.ts";
-import type { RuntimeService } from "./runtime-types.ts";
+import type { RuntimeService, RuntimeServiceOptions } from "./runtime-types.ts";
 import type { App } from "../api/app.ts";
-import { runtimeConfigBody, validateRuntimeChoice, type RuntimeDeps } from "../api/runtime-config.ts";
+import {
+  personalRuntimeAccess,
+  runtimeConfigBody,
+  validateRuntimeChoice,
+  withPersonalSources,
+  type RuntimeDeps,
+} from "../api/runtime-config.ts";
 import { carriesPersonAuthority } from "../api/artifact-share.ts";
+import { currentModelRequestContext } from "../model/request-context.ts";
 import { parseScopeId } from "../types.ts";
 import { supportedEffortLevel } from "../model/pi-models.ts";
 
@@ -11,12 +18,7 @@ export function createRuntimeService(deps: RuntimeDeps, app: Pick<App, "authoriz
     claims,
     active,
     request,
-    authorizeChoice,
-    individualAuth,
-    signal,
-    cronFire = false,
-    purpose,
-    defaults,
+    { authorizeChoice, individualAuth, signal, cronFire, purpose, defaults }: RuntimeServiceOptions = {},
   ) => {
     if (!deps.config) return { ok: false, error: "runtime_unavailable" };
     const scope = parseScopeId(claims.scopeId);
@@ -28,13 +30,13 @@ export function createRuntimeService(deps: RuntimeDeps, app: Pick<App, "authoriz
       return { ok: false, error: "forbidden" };
     await deps.refreshModels?.();
     purpose ??= cronFire ? "cron" : undefined;
-    const snapshot = await runtimeConfigBody(
-      { deps },
-      claims.scopeId,
-      individualAuth ? authorizeChoice : undefined,
-      purpose,
-      defaults,
-    );
+    const [offered, personal] = await Promise.all([
+      runtimeConfigBody({ deps }, claims.scopeId, individualAuth ? authorizeChoice : undefined, purpose, defaults),
+      individualAuth
+        ? personalRuntimeAccess({ deps }, claims.actorId, currentModelRequestContext().modelAccount)
+        : undefined,
+    ]);
+    const snapshot = personal ? withPersonalSources(offered, personal.route) : offered;
     if (request.action === "get")
       return {
         ok: true,

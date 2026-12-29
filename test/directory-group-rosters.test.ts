@@ -25,7 +25,7 @@ describeTwoTenants("group observations", (db) => {
 
 test("group rosters come back in one read with Slack photos, skipping unknown groups", async () => {
   const store = createPostgresDirectoryStore(testDatabaseUrl());
-  await store.replace([
+  await store.replace(testTenant, [
     {
       principalId: "U_ALICE",
       displayName: "alice",

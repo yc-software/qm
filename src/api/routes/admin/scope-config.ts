@@ -150,7 +150,8 @@ export async function listAdminScopes(ctx: ApiCtx): Promise<void> {
   const view = ctx.url.searchParams.get("view");
   if (view === "picker") return pickScopes(ctx);
   const flagTargets = view === "flag-targets";
-  const [crons, publishedApps, skills, environmentRows, environmentScopes] = await Promise.all([
+  const [sessionScopes, crons, publishedApps, skills, environmentRows, environmentScopes] = await Promise.all([
+    deps.sessions.distinctScopes(),
     app.listCrons(),
     app.listApps(),
     app.listSkills(),
@@ -171,7 +172,7 @@ export async function listAdminScopes(ctx: ApiCtx): Promise<void> {
     ...environments.flatMap((environment) => environment.attachedScopes),
     ...(environmentScopes ?? []),
   ];
-  const labels = await discoverScopes(app, deps, tenantOf(ctx), owners, { flagTargets });
+  const labels = await discoverScopes(app, deps, tenantOf(ctx), owners, { flagTargets, sessionScopes });
   if (flagTargets)
     return sendJson(res, 200, {
       scopes: [...labels].map(([scopeId, label]) => ({ scopeId, label: label || scopeId })),
@@ -368,7 +369,6 @@ async function scopeEgress(deps: ApiCtx["deps"], targetScope: string) {
       backend: scopeProfile?.backend ?? deps.sandboxBackend,
       declaredFidelity: declaredEgress,
       effectiveFidelity: effectiveEgressFidelity,
-      fidelity: effectiveEgressFidelity,
       active: effectiveEgressFidelity === "domain",
       reason: egressReason,
     },
@@ -436,25 +436,15 @@ export async function getScopeConfig(ctx: ApiCtx): Promise<void> {
   const requestedView = url.searchParams.get("view");
   if (requestedView !== null && !Object.hasOwn(SETTINGS_RESOURCES, requestedView))
     return sendJson(res, 400, { error: "bad_request", message: "Unknown settings view" });
-  const started = performance.now();
-  const timings: Record<string, number> = {};
-  const read = async <T>(name: string, load: () => T | Promise<T>): Promise<T> => {
-    const start = performance.now();
-    try {
-      return await load();
-    } finally {
-      timings[name] = performance.now() - start;
-    }
-  };
-  const actor = await read("authorize", () => authorizeAdmin(ctx, targetScope));
+  const actor = await authorizeAdmin(ctx, targetScope);
   if (!actor) return;
   const view = requestedView as SettingsView | null;
   const includes = (...views: SettingsView[]) => view === null || views.includes(view);
   const needsModels = includes("models", "governance", "onboarding");
   const needsConfig = view !== "credentials" && view !== "connectors";
   await Promise.all([
-    needsConfig ? read("config", () => deps.config.refreshScope(targetScope)) : undefined,
-    needsModels ? read("modelRegistry", () => deps.refreshModels()) : undefined,
+    needsConfig ? deps.config.refreshScope(targetScope) : undefined,
+    needsModels ? deps.refreshModels() : undefined,
   ]);
   audit(ctx, { principalId: actor.id, action: "config.read", resource: "config", scopeLabel: targetScope });
   const selectedKeys: readonly string[] | undefined = view === null ? undefined : SETTINGS_RESOURCES[view];
@@ -470,42 +460,18 @@ export async function getScopeConfig(ctx: ApiCtx): Promise<void> {
     sharingPostureOverride,
     egress,
   ] = await Promise.all([
-    Promise.all(
-      resources.map(
-        async (r) => [r.readKey!, await read(r.readKey!, () => r.get!(deps, targetScope, tenantOf(ctx)))] as const,
-      ),
-    ),
-    view === "connectors" ? {} : read("environment", () => scopeEnvironmentMetadata(deps, targetScope)),
-    includes("credentials")
-      ? read("credentials", () => scopeServiceCredentials(deps, tenantOf(ctx), targetScope))
-      : undefined,
-    includes("credentials") && parseScopeId(targetScope).kind === "org"
-      ? read("people", () => deps.directory.list())
-      : undefined,
-    includes("credentials") && parseScopeId(targetScope).kind === "org"
-      ? read("channels", () => deps.directory.listChannels?.())
-      : undefined,
+    Promise.all(resources.map(async (r) => [r.readKey!, await r.get!(deps, targetScope, tenantOf(ctx))] as const)),
+    view === "connectors" ? {} : scopeEnvironmentMetadata(deps, targetScope),
+    includes("credentials") ? scopeServiceCredentials(deps, tenantOf(ctx), targetScope) : undefined,
+    includes("credentials") && parseScopeId(targetScope).kind === "org" ? deps.directory.list() : undefined,
+    includes("credentials") && parseScopeId(targetScope).kind === "org" ? deps.directory.listChannels?.() : undefined,
     includes("governance") ? deps.config.getSharingPostureOwnDurable(targetScope) : undefined,
     includes("governance") ? scopeEgress(deps, targetScope) : undefined,
   ]);
   const values = Object.fromEntries(entries);
   const modelOptions = needsModels
-    ? await read("modelOptions", () =>
-        scopeModelOptions(deps, values, view !== null && url.searchParams.get("catalog") !== "refresh"),
-      )
+    ? await scopeModelOptions(deps, values, view !== null && url.searchParams.get("catalog") !== "refresh")
     : undefined;
-  res.setHeader(
-    "server-timing",
-    Object.entries(timings)
-      .map(([name, duration]) => `${name};dur=${duration.toFixed(1)}`)
-      .join(", "),
-  );
-  const elapsed = performance.now() - started;
-  if (view && url.searchParams.get("catalog") !== "refresh" && elapsed > 500)
-    console.warn(
-      "[admin-settings] load budget exceeded",
-      JSON.stringify({ view, durationMs: Math.round(elapsed), timings }),
-    );
   return sendJson(res, 200, {
     scopeId: targetScope,
     ...environmentMetadata,

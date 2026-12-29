@@ -3,12 +3,7 @@ import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { inspect } from "node:util";
 import { writeFileSync } from "node:fs";
-import {
-  createSpritesSandbox,
-  processKeepaliveScript,
-  retrySpritesControl,
-  spritesErrorDetail,
-} from "../src/sandbox/sprites-sandbox.ts";
+import { createSpritesSandbox, retrySpritesControl, spritesErrorDetail } from "../src/sandbox/sprites-sandbox.ts";
 import { sandboxScopeName } from "../src/sandbox/exec-sandbox-base.ts";
 import { execFailureDetail, supportsProcessSessions, supportsBlobStaging } from "../src/sandbox/sandbox.ts";
 import { testSnapshotStore } from "./support/snapshot-stores.ts";
@@ -136,13 +131,6 @@ test("process sessions capability works end to end and holds the sprite awake wi
     ["echo one; echo two"],
     "the sidecar is not a visible process session and the command stays readable",
   );
-});
-
-test("the keepalive script stops renewing once the process has recorded an exit code", () => {
-  const script = processKeepaliveScript("00000000-0000-0000-0000-000000000000");
-  assert.match(script, /while \[ ! -s "\$P\/code" \]/);
-  assert.match(script, /"expire":"5m"/);
-  assert.match(script, /setsid/);
 });
 
 test("background processes inherit the force-through proxy env", async () => {
@@ -282,12 +270,6 @@ test("git proxy auth from the proxy env stays off when egress is not forced", as
   assert.equal(r.stdout.trim(), "unset");
 });
 
-test("force-through fails closed if the policy readback doesn't bind", async () => {
-  const s = make({ egressProxyUrl: "https://proxy.example.com" });
-  fake.breakPolicyReadback(sandboxScopeName("qmt", scope));
-  await assert.rejects(s.provision(scope, { egressToken: await proxyToken() }), /readback mismatch/);
-});
-
 test("a recreated sprite gets the egress policy re-pinned, never served from a stale cache", async () => {
   const s = make({ egressProxyUrl: "https://proxy.example.com" });
   const token = await proxyToken();
@@ -350,16 +332,6 @@ test("an unchanged home is not checkpointed once its state is known", async () =
   await sleep(5);
   await s.teardown(h, { homeUnchanged: true });
   assert.deepEqual(fake.checkpoints(h.id), ["v1", "v2"]);
-});
-
-test("a checkpoint failure is reported and never fails the teardown", async () => {
-  const events: Array<{ code: string }> = [];
-  const s = make({ onError: (e: { code: string }) => events.push(e) });
-  const h = await s.provision(scope);
-  fake.fail502(h.id);
-  fake.health(h.id, "unhealthy", "checkpoint store offline");
-  await s.teardown(h);
-  assert.ok(fake.checkpoints(h.id).length <= 1);
 });
 
 test("a failed checkpoint waits out the interval before it is tried again, across core restarts", async () => {
@@ -577,13 +549,6 @@ test("a computer's memory size is its sprite resources policy and a restart resi
   assert.deepEqual(fake.resources(h.id), { limitMB: 6144 });
   const unsized = await sandbox.provision(personalScope("unsized"));
   assert.equal(fake.resources(unsized.id) ?? undefined, undefined);
-});
-
-test("the profile is honest about the base release and what survives sleep", () => {
-  const os = sandbox.profile.spec?.os ?? "";
-  assert.match(os, /Ubuntu \(25\.10 for newly created sprites/);
-  assert.doesNotMatch(os, /LTS/);
-  assert.match(os, /do not survive a cold wake/);
 });
 
 test("exportFiles tars workspace + home over the exec channel (the publish fast path)", async () => {

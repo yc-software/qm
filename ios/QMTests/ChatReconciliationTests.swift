@@ -13,10 +13,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
   func testBurstPublishesAllTextAndTerminalCannotBeOverwrittenByDelayedPartial() async throws {
     let probe = PublishProbe()
     let chat = try chat("stream-burst", probe: probe)
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     let clock = chat.client.baseURL.host!
     await chat.resume()
     await until { chat.partial.count == 200 }
@@ -37,7 +33,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testRefusedRunKeepsItsReasonInTheTranscriptAcrossRefreshes() async throws {
     let chat = try chat("outcome-refused")
-    defer { chat.client.signOut() }
     await chat.resume()
     await until { chat.activeRunID == nil && chat.messages.last?.role == "error" }
     await chat.refresh()
@@ -48,7 +43,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testStoppedRunShowsAStopMarkerAndNoPlaceholderReply() async throws {
     let chat = try chat("outcome-stopped")
-    defer { chat.client.signOut() }
     await chat.resume()
     await until { chat.activeRunID == nil && chat.messages.last?.notice != nil }
     await chat.refresh()
@@ -60,7 +54,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testPausingStreamPreventsDelayedTextPublication() async throws {
     let chat = try chat("stream-burst")
-    defer { chat.client.signOut() }
     await chat.resume()
     let events = key(chat, "/api/runs/run/events")
     await stub { $0.loaded[events] == 1 }
@@ -74,13 +67,9 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testCachedHistoryTracksEntryChangesAndPreservesItDuringStreaming() throws {
     let chat = try chat("cached-history")
-    defer { chat.client.signOut() }
-    let entry = try JSONDecoder().decode(
-      Item.self,
-      from: Data(
-        #"{"seq":1,"createdAt":1,"kind":"UserMessage","text":"Question","body":{"speakerId":"alice"}}"#
-          .utf8))
-    chat.items = [entry]
+    chat.items = try decodeItems(
+      #"[{"seq":1,"createdAt":1,"kind":"UserMessage","text":"Question","body":{"speakerId":"alice"}}]"#
+    )
     XCTAssertEqual(chat.messages.map(\.text), ["Question"])
     chat.partial = "Streaming"
     XCTAssertEqual(chat.messages.map(\.text), ["Question"])
@@ -91,10 +80,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testStalledReconnectDoesNotOverwriteRecoveredPartial() async throws {
     let chat = try chat("reconnect-stall")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     let events = key(chat, "/api/runs/run/events")
     await stub { $0.received[events] == 2 }
@@ -103,7 +88,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testExistingSessionWaitsForSuccessfulHistoryBeforeShowingEmptyState() async throws {
     let chat = try chat("empty-history")
-    defer { chat.client.signOut() }
     XCTAssertFalse(chat.hasLoadedTranscript)
     let view = ChatView(model: chat)
     XCTAssertTrue(view.showsInitialHistoryPlaceholder)
@@ -116,7 +100,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testFailedHistoryDoesNotBecomeAConfirmedEmptyConversation() async throws {
     let chat = try chat("missing-history")
-    defer { chat.client.signOut() }
     let loaded = await chat.refresh()
     XCTAssertFalse(loaded)
     XCTAssertFalse(chat.hasLoadedTranscript)
@@ -127,7 +110,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testNewConversationCanShowWelcomeImmediately() throws {
     let existing = try chat("new-history")
-    defer { existing.client.signOut() }
     let fresh = ChatModel(
       conversation: existing.conversation, client: existing.client, user: "test",
       knownSession: false)
@@ -138,7 +120,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testInitialHistoryPlaceholderDoesNotCoverExistingOrPendingContent() throws {
     let chat = try chat("initial-history-content")
-    defer { chat.client.signOut() }
     let view = ChatView(model: chat)
     XCTAssertTrue(view.showsInitialHistoryPlaceholder)
 
@@ -154,21 +135,15 @@ final class ChatReconciliationTests: ChatStubTestCase {
     chat.pending = PendingSend(text: "Saved message", idempotencyKey: "saved")
     XCTAssertFalse(view.showsInitialHistoryPlaceholder)
     chat.pending = nil
-    chat.items = try JSONDecoder().decode(
-      [Item].self,
-      from: Data(
-        #"[{"seq":1,"createdAt":1000,"kind":"UserMessage","text":"Existing message","body":{"speakerId":"alice"}}]"#
-          .utf8))
+    chat.items = try decodeItems(
+      #"[{"seq":1,"createdAt":1000,"kind":"UserMessage","text":"Existing message","body":{"speakerId":"alice"}}]"#
+    )
     XCTAssertFalse(view.showsInitialHistoryPlaceholder)
     XCTAssertEqual(chat.messages.first?.text, "Existing message")
   }
 
   func testRecordedPostSuppressesActiveStreamingCopy() async throws {
     let chat = try chat("posted-active")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     await until { !chat.partial.isEmpty }
     XCTAssertEqual(chat.partial, "Answer")
@@ -178,10 +153,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testReplyCompleteKeepsFollowingReasoningAndFinalResult() async throws {
     let chat = try chat("reply-complete")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     await until { chat.liveReasoning.first?.text == "Checking another issue" }
     XCTAssertEqual(chat.activeRunID, "run")
@@ -193,10 +164,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testResumeSnapshotWithoutPartialKeepsAlreadyVisibleText() async throws {
     let chat = try chat("resume-empty")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     await until { chat.partial == "Already visible" }
     chat.pause()
@@ -208,10 +175,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testRecordedPostSuppressesCompletedFallbackWhenFinalRefreshFails() async throws {
     let chat = try chat("posted-finish")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     await until { chat.activeRunID == nil && chat.reconnecting }
     XCTAssertNil(chat.activeRunID)
@@ -224,10 +187,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testRecordedPostRetainsLaterActivityAcrossSuccessfulStaleRefreshes() async throws {
     let chat = try chat("posted-lag")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     await until { chat.activeRunID == nil && chat.messages.last?.activity.count == 2 }
     XCTAssertNil(chat.activeRunID)
@@ -242,15 +201,12 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testInheritedHistoryLoadsAtTheForkBoundaryWithoutFetchingCurrentPages() async throws {
     let chat = try chat("fork-history")
-    defer { chat.client.signOut() }
     chat.conversation.forkedFrom = .init(sessionId: "source", title: "Original")
     chat.conversation.forkBoundarySeq = 5
     chat.earlierItems = 9999
-    chat.items = try JSONDecoder().decode(
-      [Item].self,
-      from: Data(
-        #"[{"seq":10000,"createdAt":10000,"kind":"UserMessage","text":"Latest question","body":{"speakerId":"alice"}}]"#
-          .utf8))
+    chat.items = try decodeItems(
+      #"[{"seq":10000,"createdAt":10000,"kind":"UserMessage","text":"Latest question","body":{"speakerId":"alice"}}]"#
+    )
     await chat.loadInheritedHistory()
     XCTAssertNil(chat.error)
     XCTAssertEqual(
@@ -267,7 +223,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testInheritedHistoryCanRetryAfterFailure() async throws {
     let chat = try chat("fork-history-retry")
-    defer { chat.client.signOut() }
     chat.conversation.forkedFrom = .init(sessionId: "source", title: "Original")
     chat.conversation.forkBoundarySeq = 5
     await chat.loadInheritedHistory()
@@ -282,14 +237,11 @@ final class ChatReconciliationTests: ChatStubTestCase {
   func testDelayedHistoryLoadingPreservesAFailedFollowUp() async throws {
     for inherited in [true, false] {
       let chat = try chat("fork-history-held")
-      defer { chat.client.signOut() }
       chat.conversation.forkedFrom = .init(sessionId: "source", title: "Original")
       chat.conversation.forkBoundarySeq = 5
-      chat.items = try JSONDecoder().decode(
-        [Item].self,
-        from: Data(
-          #"[{"seq":6,"createdAt":6,"kind":"UserMessage","text":"Latest question","body":{"speakerId":"alice"}}]"#
-            .utf8))
+      chat.items = try decodeItems(
+        #"[{"seq":6,"createdAt":6,"kind":"UserMessage","text":"Latest question","body":{"speakerId":"alice"}}]"#
+      )
       let loading = Task {
         if inherited { await chat.loadInheritedHistory() } else { await chat.loadEarlier() }
       }
@@ -312,10 +264,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testCompletedReplyRetainsActivityWhileTranscriptHistoryLags() async throws {
     let chat = try chat("activity-lag")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     await until { chat.messages.last?.role == "assistant" }
     XCTAssertEqual(chat.messages.map(\.text), ["Question", "Answer"])
@@ -326,10 +274,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testCompletedReplyIsVisibleWithoutActiveStatusWhileHistoryRefreshWaits() async throws {
     let chat = try chat("finish-held")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     let history = key(chat, "/api/sessions/chat")
     await stub { $0.received[history, default: 0] >= 2 }
@@ -345,10 +289,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testFinalReplyRemainsVisibleAfterCommentaryWhileHistoryRefreshWaits() async throws {
     let chat = try chat("phase-finish-held")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     let history = key(chat, "/api/sessions/chat")
     await stub { $0.received[history, default: 0] >= 2 }
@@ -363,10 +303,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testFinalTranscriptNeverAppearsBesideStreamingCopyWhileApprovalsArePending() async throws {
     let chat = try chat("delayed")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     let answer = Sighting()
     let invariant = watch {
       guard chatMessages(chat.items).contains(where: { $0.role == "assistant" }) else { return }
@@ -390,10 +326,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testApprovalsFailureCannotResurrectStreamingCopy() async throws {
     let chat = try chat("failure")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     await until { chat.reconnecting }
     XCTAssertEqual(chatMessages(chat.items).last?.text, "Answer")
@@ -403,10 +335,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testMessageSentDuringActiveRunWaitsInTheQueue() async throws {
     let chat = try chat("active-failure")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     await until { chat.partial == "Still writing" }
     chat.draft = "Next"
@@ -418,10 +346,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testSteeredQueuedMessageStaysVisibleUntilTheRunRecordsIt() async throws {
     let chat = try chat("steered-live")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     await chat.queue.refresh()
     XCTAssertEqual(chat.queue.inputs.map(\.text), ["Change course"])
@@ -435,10 +359,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testCompetingIdleRefreshCannotResurrectStreamingCopy() async throws {
     let chat = try chat("idle")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     let approvals = key(chat, "/api/sessions/chat/approvals")
     await stub { $0.received[approvals] == 2 }
@@ -449,10 +369,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testCompletedReplayWithoutRunIDReconcilesBeforeFailedApprovals() async throws {
     let chat = try chat("replay-failure")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     chat.draft = "Question"
     let sending = Task { await chat.send() }
@@ -470,10 +386,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testStaleActivityCannotRestartCompletedRun() async throws {
     let chat = try chat("stale")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     await until { chat.items.count == 2 }
     await chat.reconcileActivity(.init(runId: "run", queued: []))
@@ -484,10 +396,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testPreviousRunCompletingDuringQueuedSubmissionKeepsItsOwnIdentity() async throws {
     let chat = try chat("overlap-completing")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     let recorded = Sighting()
     let invariant = watch {
       let answers = chat.messages.filter { $0.role == "assistant" && $0.text == "Answer" }
@@ -514,10 +422,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testAcceptedInputStaysVisibleUntilHistoryRecordsItsRun() async throws {
     let chat = try chat("accepted")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     chat.draft = "Question"
     await chat.send()
     XCTAssertTrue(chat.items.isEmpty)
@@ -528,32 +432,24 @@ final class ChatReconciliationTests: ChatStubTestCase {
   }
 
   func testIdenticalRepliesAcrossSeparateRunsRemainVisible() throws {
-    let items = try JSONDecoder().decode(
-      [Item].self,
-      from: Data(
-        #"""
-        [{"seq":1,"createdAt":1,"kind":"UserMessage","turnId":"old","text":"Repeat","body":{"speakerId":"alice"}},{"seq":2,"createdAt":2,"kind":"AgentMessage","text":"Same answer","body":{}},{"seq":3,"createdAt":3,"kind":"UserMessage","turnId":"new","text":"Repeat","body":{"speakerId":"alice"}}]
-        """#.utf8))
+    let items = try decodeItems(
+      #"""
+      [{"seq":1,"createdAt":1,"kind":"UserMessage","turnId":"old","text":"Repeat","body":{"speakerId":"alice"}},{"seq":2,"createdAt":2,"kind":"AgentMessage","text":"Same answer","body":{}},{"seq":3,"createdAt":3,"kind":"UserMessage","turnId":"new","text":"Repeat","body":{"speakerId":"alice"}}]
+      """#)
     XCTAssertTrue(hasRecordedRunReply(items, runID: "old"))
     XCTAssertFalse(hasRecordedRunReply(items, runID: "new"))
     XCTAssertEqual(chatMessages(items).count, 3)
   }
 
   func testSteeringWithoutRunIDKeepsTheActiveRunAssociation() throws {
-    let items = try JSONDecoder().decode(
-      [Item].self,
-      from: Data(
-        #"""
-        [{"seq":1,"createdAt":1,"kind":"UserMessage","turnId":"run","text":"Start","body":{"speakerId":"alice"}},{"seq":2,"createdAt":2,"kind":"SteeringMessage","text":"Steer","body":{}},{"seq":3,"createdAt":3,"kind":"AgentMessage","text":"Done","body":{}}]
-        """#.utf8))
+    let items = try decodeItems(
+      #"""
+      [{"seq":1,"createdAt":1,"kind":"UserMessage","turnId":"run","text":"Start","body":{"speakerId":"alice"}},{"seq":2,"createdAt":2,"kind":"SteeringMessage","text":"Steer","body":{}},{"seq":3,"createdAt":3,"kind":"AgentMessage","text":"Done","body":{}}]
+      """#)
     XCTAssertTrue(hasRecordedRunReply(items, runID: "run"))
   }
   func testWithdrawnQueueInputDoesNotReappearWhenActiveRunFinishes() async throws {
     let chat = try chat("overlap")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     chat.draft = "Next"
     await chat.send()
@@ -569,10 +465,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testUnavailableActivityPreservesKnownActiveStreamAfterQueueSubmission() async throws {
     let chat = try chat("active-failure")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     await until { chat.partial == "Still writing" }
     XCTAssertEqual(chat.partial, "Still writing")
@@ -587,7 +479,6 @@ final class ChatReconciliationTests: ChatStubTestCase {
 
   func testGoalFollowsEachTranscriptRefreshInsteadOfTheListRow() async throws {
     let chat = try chat("goal-page", goal: .init(objective: "Ship the release"))
-    defer { chat.client.signOut() }
     XCTAssertEqual(chat.goal?.paused, false)
 
     await chat.refresh()

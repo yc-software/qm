@@ -256,6 +256,7 @@ test("addConversationBlocks omits credentials with unscreened service and strips
     deps: {} as Parameters<typeof addConversationBlocks>[0]["deps"],
     actor: { id: "U1", type: "internal", displayName: "Bob" },
     external: false,
+    outsiders: false,
     turnContextBlocks: blocks,
     credentialDescriptions: [
       ...[own, ok, late, edited, serviceEdited].map((c) => ({

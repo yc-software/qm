@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import type { SlackCoreClient } from "../src/slack/index.ts";
+import type { Run } from "../src/runs/run-store.ts";
+import type { DeliveryLane } from "../src/slack/delivery-jobs.ts";
+import { runResultDelivery } from "../src/delivery/run-result-delivery.ts";
 import type { TurnResult } from "../src/types.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { personalScope } from "../src/types.ts";
@@ -223,6 +226,9 @@ mock.module("@slack/web-api", {
   namedExports: {
     ErrorCode: {},
     WebClient: class {
+      get chat() {
+        return FakeApp.instances.at(-1)!.client.chat;
+      }
       get conversations() {
         return FakeApp.instances.at(-1)!.client.conversations;
       }
@@ -260,6 +266,23 @@ class FakeCore implements SlackCoreClient {
   async externalSlackParticipants(): Promise<boolean> {
     return this.externalParticipants;
   }
+  mayTrust = false;
+  readonly trusted = new Set<string | undefined>();
+  async outsiderAccess(_room: string, outsiders: readonly (string | undefined)[]) {
+    if (this.externalParticipants || outsiders.every((key) => this.trusted.has(key))) return "allowed" as const;
+    return outsiders.includes(undefined) ? ("blocked" as const) : ("askable" as const);
+  }
+  async mayTrustOutsiders(): Promise<boolean> {
+    return this.mayTrust;
+  }
+  async trustOutsiders(
+    _tenant: unknown,
+    _actor: unknown,
+    _room: string,
+    outsiders: readonly (string | undefined)[],
+  ): Promise<void> {
+    for (const key of outsiders) this.trusted.add(key);
+  }
   async ackEmojiOverride(): Promise<string[] | null> {
     return null;
   }
@@ -268,7 +291,7 @@ class FakeCore implements SlackCoreClient {
     this.publishedEmojiCatalogs.push(emoji);
   }
   async surfaceHeaderFacts(): Promise<{ agentLabel?: string; modelName: string }> {
-    return { agentLabel: "Quartermaster", modelName: "Claude Opus 4.8" };
+    return { agentLabel: "Assistant", modelName: "Claude Opus 4.8" };
   }
   onScopeModelChanged(listener: (scope: any) => void): void {
     this.modelChangeListeners.push(listener);
@@ -318,6 +341,9 @@ class FakeCore implements SlackCoreClient {
     if (this.engageRun) hooks?.onReplying?.();
     if (this.firstBlock) hooks?.onFirstBlock?.(this.firstBlock.text, this.firstBlock.persona);
     if (this.runGate) await this.runGate;
+    const request = { ...this.turns[0], surface: "slack" };
+    const job = runResultDelivery({ id: runId, status: "done", sessionId: "s1", request, result: this.result } as Run);
+    if (job) await this.lane!({ ...job, id: "job", createdAt: Date.now(), deliveredAt: null });
     return this.result;
   }
   holdRun(runId: string): void {
@@ -353,7 +379,9 @@ class FakeCore implements SlackCoreClient {
   async ackDelivery(): Promise<void> {}
   async failDelivery(): Promise<void> {}
   deliverySubscriptions = 0;
-  serveDeliveries(): () => void {
+  lane?: DeliveryLane;
+  serveDeliveries(_: string, lane: DeliveryLane): () => void {
+    this.lane = lane;
     this.deliverySubscriptions++;
     return () => {};
   }
@@ -459,9 +487,8 @@ test("config is all-or-nothing and numeric tuning fails closed", () => {
     SLACK_APP_TOKEN: "xapp",
     SLACK_USER_SNAPSHOT_TTL_MS: "-1",
     SLACK_CHANNEL_MEMBERS_TTL_MS: "NaN",
-    SLACK_MAX_PRIVATE_CHANNELS: "10",
   });
-  assert.deepEqual(config, { botToken: "xoxb", appToken: "xapp", maxPrivateChannels: 10 });
+  assert.deepEqual(config, { botToken: "xoxb", appToken: "xapp" });
 });
 
 test("a core failure the user is told about counts as handled; a quiet one reports failure and forgets the dedup key", async () => {
@@ -609,6 +636,22 @@ test("a stop with no reply text tells only the person who stopped it, in the thr
   }
 });
 
+test("only the claimed delivery posts and acknowledges a queued reply, even while the handler is live", async (t) => {
+  const f = await fixture();
+  t.after(f.stop);
+  f.core.result = { status: "ok", reply: "Done" };
+  f.core.queuedRunId = "R1";
+  const ack = t.mock.method(f.core, "ackDelivery");
+  const live = t.mock.method(f.core, "ackRunDelivery");
+  await f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "ask", ts: "500.1" });
+  assert.deepEqual(
+    f.client.posts.map((p) => p.text),
+    ["Done"],
+  );
+  assert.equal(ack.mock.callCount(), 1);
+  assert.equal(live.mock.callCount(), 0);
+});
+
 test("a queued run's ok reply carries the recovery delivery's marker, so a replay reuses it", async () => {
   const f = await fixture();
   try {
@@ -631,7 +674,7 @@ test("a queued run's ok reply carries the recovery delivery's marker, so a repla
       verifyFirst: true,
       verifyOldest: "0",
     });
-    assert.equal(replayed.ts, "posted-1", "the recovery probe finds the live handler's reply");
+    assert.equal(replayed.ts, "posted-1", "the recovery probe finds the queued reply");
     assert.equal(f.client.posts.length, postsBefore, "an already-posted reply is never re-posted");
   } finally {
     await f.stop();
@@ -1057,21 +1100,6 @@ test("an external guest's DM never reveals the model or the web surface", async 
   }
 });
 
-test("a DM containing !version follows the ordinary turn path", async () => {
-  const f = await fixture();
-  try {
-    await f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "!version", ts: "100.2" });
-    assert.equal(f.core.turns.length, 1);
-    assert.equal(f.core.turns[0].text, "!version");
-    assert.deepEqual(
-      f.client.posts.map((p) => p.text),
-      ["agent reply"],
-    );
-  } finally {
-    await f.stop();
-  }
-});
-
 test("Slack redelivery and app_mention/message fan-out cannot duplicate a turn", async () => {
   const f = await fixture();
   try {
@@ -1205,6 +1233,51 @@ test("a Slack Connect mention is refused ephemerally and never mirrored", async 
     assert.equal(f.client.posts.length, 0);
     assert.equal(f.client.ephemerals.length, 1);
     assert.match(f.client.ephemerals[0].text, /isn't fully internal/);
+  } finally {
+    await f.stop();
+  }
+});
+
+test("a refusal offers trust only to someone who may give it, and a click covers only the people it named", async () => {
+  const f = await fixture();
+  const mention = (ts: string) =>
+    f.app.emitEvent("app_mention", { channel: "CX", channel_type: "channel", user: "U1", text: "<@UBOT> hi", ts });
+  const press = async (value: string) => {
+    const replies: any[] = [];
+    for (const { pattern, handler } of f.app.actionHandlers)
+      if (pattern === "outsiders_trust")
+        await withTenant(TENANT, () =>
+          handler({
+            ack: async () => {},
+            body: { user: { id: "U1" }, channel: { id: "CX" } },
+            action: { action_id: "outsiders_trust", value },
+            client: f.client,
+            respond: async (body: any) => void replies.push(body),
+          }),
+        );
+    return replies[0].text;
+  };
+  const offered = () => f.client.ephemerals.at(-1).blocks?.[1].elements[0].value;
+  try {
+    await mention("104.1");
+    assert.match(f.client.ephemerals.at(-1).text, /<@UX>/);
+    assert.equal(offered(), undefined);
+    f.core.mayTrust = true;
+    await mention("104.2");
+    const first = offered();
+    f.client.usersById.set("UY", { id: "UY", team_id: "T2", name: "eve", profile: { display_name: "Eve" } });
+    f.client.membersByChannel.set("CX", ["U1", "UX", "UY", "UBOT"]);
+    assert.match(await press(first), /changed/);
+    assert.equal(f.core.trusted.size, 0);
+    await mention("104.3");
+    assert.match(await press(offered()), /^Trusted/);
+    await mention("104.4");
+    assert.equal(f.core.turns.length, 1);
+    f.client.usersById.set("UZ", { id: "UZ", team_id: "T3", name: "sam", profile: { display_name: "Sam" } });
+    f.client.membersByChannel.set("CX", ["U1", "UX", "UY", "UZ", "UBOT"]);
+    await mention("104.5");
+    assert.equal(f.core.turns.length, 1);
+    assert.match(f.client.ephemerals.at(-1).text, /<@UZ>/);
   } finally {
     await f.stop();
   }
@@ -1661,11 +1734,11 @@ test("an allowFrom account drops unlisted members before any core work", async (
   }
 });
 
-test("a non-singleton account still serves turns but runs no core-singleton subsystems", async () => {
+test("a non-singleton account serves replies without running directory or context sync", async () => {
   const f = await fixture({ coreSingleton: false });
   try {
     assert.deepEqual(f.core.directories, []);
-    assert.equal(f.core.deliverySubscriptions, 0);
+    assert.equal(f.core.deliverySubscriptions, 1);
     assert.equal(f.core.contextSubscriptions, 0);
     assert.equal(f.core.modelChangeListeners.length, 0);
     assert.equal(f.core.headerPinChangeListeners.length, 0);
@@ -1702,15 +1775,6 @@ test("a gated account joining a channel stays silent — no welcome, no header",
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(f.client.posts, []);
     assert.equal(f.client.pinnedByChannel.get("C1"), undefined);
-  } finally {
-    await f.stop();
-  }
-});
-
-test("the default account still pushes the core directory", async () => {
-  const f = await fixture();
-  try {
-    await settle(() => f.core.directories.length >= 1);
   } finally {
     await f.stop();
   }

@@ -38,6 +38,8 @@ export async function startSession(
   const current = async () => (await sessions.get(out.session.id)) ?? out.session;
   if (!input.text) return { session: await current() };
   const scope = parseScopeId(out.session.scopeId);
+  const origin = input.origin && sessionTurnOrigin(input.origin, input.text);
+  if (origin?.kind === "automation") delete origin.destination;
   const turn = await app.turn({
     surface: "web",
     actor: { externalId: actorId },
@@ -49,7 +51,7 @@ export async function startSession(
     },
     text: input.text,
     ...(input.reportTo ? { reportTo: input.reportTo } : {}),
-    ...(input.origin ? { origin: sessionTurnOrigin(input.origin, input.text) } : {}),
+    ...(origin ? { origin } : {}),
     ...(input.sessionSenderId ? { sessionSenderId: input.sessionSenderId } : {}),
     ...(input.delegatingRunId ? { delegatingRunId: input.delegatingRunId } : {}),
     spawned: true,

@@ -96,27 +96,21 @@ final class ForegroundSyncTests: XCTestCase {
     try await hosting(controller) { _ in try await action(controller) }
   }
 
-  private func capture(_ controller: UIViewController, named name: String) {
-    controller.view.layoutIfNeeded()
-    let image = UIGraphicsImageRenderer(bounds: controller.view.bounds).image { _ in
-      controller.view.drawHierarchy(in: controller.view.bounds, afterScreenUpdates: true)
-    }
-    let attachment = XCTAttachment(image: image)
-    attachment.name = name
-    attachment.lifetime = .keepAlways
-    add(attachment)
-  }
-
-  func testSavedSessionRecoversOnForegroundAfterWorkspaceConnectionFails() async throws {
+  private func signedInModel() throws -> (AppModel, APIClient) {
     let suite = UUID().uuidString
     let defaults = UserDefaults(suiteName: suite)!
-    defer { defaults.removePersistentDomain(forName: suite) }
+    addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
     let model = AppModel(
       defaults: defaults, configuredURL: "https://\(UUID().uuidString).example",
       configuration: configuration())
     let client = try XCTUnwrap(model.client)
     try client.saveSession("test")
-    defer { model.signOut() }
+    addTeardownBlock { @MainActor in client.signOut() }
+    return (model, client)
+  }
+
+  func testSavedSessionRecoversOnForegroundAfterWorkspaceConnectionFails() async throws {
+    let (model, client) = try signedInModel()
     let identityKey = client.url("me").absoluteString
     ForegroundSyncProtocol.statusCodes.withLock { $0[identityKey] = [1: 503] }
 
@@ -125,7 +119,7 @@ final class ForegroundSyncTests: XCTestCase {
       XCTAssertTrue(client.hasSession)
       XCTAssertNil(model.identity)
       XCTAssertEqual(ForegroundSyncProtocol.counts.withLock { $0[identityKey] }, 1)
-      self.capture(controller, named: "Saved sign-in during workspace interruption")
+      self.capture(controller.view, named: "Saved sign-in during workspace interruption")
 
       controller.rootView.phase = .background
       try await Task.sleep(for: .milliseconds(100))
@@ -137,20 +131,12 @@ final class ForegroundSyncTests: XCTestCase {
       XCTAssertNil(model.error)
       XCTAssertTrue(client.hasSession)
       XCTAssertEqual(ForegroundSyncProtocol.counts.withLock { $0[identityKey] }, 2)
-      self.capture(controller, named: "Workspace recovered without signing in again")
+      self.capture(controller.view, named: "Workspace recovered without signing in again")
     }
   }
 
   func testExpiredSavedSessionStopsReconnecting() async throws {
-    let suite = UUID().uuidString
-    let defaults = UserDefaults(suiteName: suite)!
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let model = AppModel(
-      defaults: defaults, configuredURL: "https://\(UUID().uuidString).example",
-      configuration: configuration())
-    let client = try XCTUnwrap(model.client)
-    try client.saveSession("test")
-    defer { model.signOut() }
+    let (model, client) = try signedInModel()
     let identityKey = client.url("me").absoluteString
     ForegroundSyncProtocol.statusCodes.withLock { $0[identityKey] = [1: 401] }
 
@@ -171,15 +157,7 @@ final class ForegroundSyncTests: XCTestCase {
   }
 
   func testConversationPlaceholdersOnlyCoverInitialLoadAndResetWithWorkspace() async throws {
-    let suite = UUID().uuidString
-    let defaults = UserDefaults(suiteName: suite)!
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let model = AppModel(
-      defaults: defaults, configuredURL: "https://\(UUID().uuidString).example",
-      configuration: configuration())
-    let client = try XCTUnwrap(model.client)
-    try client.saveSession("test")
-    defer { model.signOut() }
+    let (model, client) = try signedInModel()
     let key = client.url("api/sessions").absoluteString
     ForegroundSyncProtocol.held.withLock { $0[key] = 1 }
     let first = Task { await model.load() }
@@ -212,15 +190,7 @@ final class ForegroundSyncTests: XCTestCase {
   }
 
   func testFailedInitialLoadKeepsErrorVisibleDuringQuietPoll() async throws {
-    let suite = UUID().uuidString
-    let defaults = UserDefaults(suiteName: suite)!
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let model = AppModel(
-      defaults: defaults, configuredURL: "https://\(UUID().uuidString).example",
-      configuration: configuration())
-    let client = try XCTUnwrap(model.client)
-    try client.saveSession("test")
-    defer { model.signOut() }
+    let (model, client) = try signedInModel()
     let key = client.url("api/sessions").absoluteString
     ForegroundSyncProtocol.statusCodes.withLock { $0[key] = [1: 503] }
 
@@ -247,15 +217,7 @@ final class ForegroundSyncTests: XCTestCase {
   func testVisibleHistoryReceivesNewConversationsAndApprovalStateAndStopsWhenCancelled()
     async throws
   {
-    let suite = UUID().uuidString
-    let defaults = UserDefaults(suiteName: suite)!
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let model = AppModel(
-      defaults: defaults, configuredURL: "https://\(UUID().uuidString).example",
-      configuration: configuration())
-    let client = try XCTUnwrap(model.client)
-    try client.saveSession("test")
-    defer { model.signOut() }
+    let (model, client) = try signedInModel()
     let key = client.url("api/sessions").absoluteString
     ForegroundSyncProtocol.held.withLock { $0[key] = 3 }
     let watch = Task { await model.watchConversations(interval: .milliseconds(20)) }

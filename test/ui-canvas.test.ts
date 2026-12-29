@@ -194,6 +194,31 @@ describe("ui canvas and ui observe", () => {
     }
   });
 
+  it("lets the agent read and set only its person's own ui-state and tells their open app", async () => {
+    const own = { principalId: "U2", key: "always-steer", value: true };
+    assert.equal((await body(agent("PUT", "/v1/ui-state", own, { sessionId }))).ok, true);
+    assert.equal((await built.uiState.get(uiStateId("U1", "always-steer")))?.value, true);
+    assert.equal(await built.uiState.get(uiStateId("U2", "always-steer")), null);
+    assert.equal((await body(agent("GET", "/v1/ui-state?key=always-steer&principalId=U2"))).value, true);
+    assert.deepEqual(events.at(-1)!.ui, { kind: "ui-state", key: "always-steer" });
+    const { settings } = await body(agent("GET", "/v1/ui-state"));
+    assert.deepEqual(settings.map((s: { key: string; value?: unknown }) => [s.key, s.value]).slice(0, 2), [
+      ["always-steer", true],
+      ["pin-latest-prompt", undefined],
+    ]);
+    for (const bad of [
+      { key: "always-steer", value: "yes" },
+      { key: "split-canvas", value: {} },
+    ])
+      assert.equal((await agent("PUT", "/v1/ui-state", bad)).status, 400);
+    const browserBad = { principalId: "U1", key: "always-steer", value: "yes" };
+    assert.equal((await source("PUT", "/v1/ui-state", browserBad)).status, 400);
+    for (const extra of [{ personAuthority: false }, { botActor: true }]) {
+      assert.equal((await agent("PUT", "/v1/ui-state", { key: "always-steer", value: false }, extra)).status, 403);
+      assert.equal((await agent("GET", "/v1/ui-state?key=always-steer", undefined, extra)).status, 403);
+    }
+  });
+
   it("restricts canvas and observe routes to the person's own web conversations", async () => {
     await agent("POST", "/v1/ui/canvas", { alwaysOn: true, html: "<p>mine</p>", js: "1" });
     await seedMembers(built.app, [testMember("U1")]);

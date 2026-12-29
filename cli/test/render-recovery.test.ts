@@ -160,39 +160,29 @@ test("Render permits cleanup after a rejected service creation", async (t) => {
   assert.equal(d.saved().releases[0].commit, "b".repeat(40));
 });
 
-test("Render retains the creation request when its recovery lookup fails", async (t) => {
-  const { d, c } = fakeRender(t);
-  c.intercept = ({ path, method }) => {
-    if (path === "/projects" && method === "POST") throw new TypeError("connection closed");
-    return undefined;
-  };
-  await assert.rejects(d.backend.up({ dryRun: false }), /connection closed/);
-  c.intercept = ({ path, method }) =>
-    path === "/projects" && method === "GET" ? new Response(null, { status: 503 }) : undefined;
-  const mark = c.calls.length;
-  await assert.rejects(d.backend.up({ dryRun: false }), /HTTP 503/);
-  assert.deepEqual(d.saved().pendingCreate, { collection: "projects", name: "acme-qm" });
-  assert.deepEqual(writes(c.calls.slice(mark)), []);
-  c.intercept = undefined;
-  await assert.rejects(d.backend.up({ dryRun: false }), /creation of acme-qm is unresolved/);
-  assert.deepEqual(d.saved().pendingCreate, { collection: "projects", name: "acme-qm" });
-});
-
-test("Render retains the creation request when its recovery lookup returns an empty body", async (t) => {
-  const { d, c } = fakeRender(t);
-  c.intercept = ({ path, method }) => {
-    if (path === "/projects" && method === "POST") throw new TypeError("connection closed");
-    return undefined;
-  };
-  await assert.rejects(d.backend.up({ dryRun: false }), /connection closed/);
-  c.intercept = ({ path, method }) =>
-    path === "/projects" && method === "GET" ? new Response(null, { status: 200 }) : undefined;
-  const mark = c.calls.length;
-  await assert.rejects(d.backend.up({ dryRun: false }), /invalid list response/);
-  await assert.rejects(async () => d.backend.down({ purge: true }), /invalid list response/);
-  assert.deepEqual(d.saved().pendingCreate, { collection: "projects", name: "acme-qm" });
-  assert.deepEqual(writes(c.calls.slice(mark)), []);
-});
+for (const [status, error] of [
+  [503, /HTTP 503/],
+  [200, /invalid list response/],
+] as const) {
+  test(`Render retains the creation request when its recovery lookup answers ${status} without a list`, async (t) => {
+    const { d, c } = fakeRender(t);
+    c.intercept = ({ path, method }) => {
+      if (path === "/projects" && method === "POST") throw new TypeError("connection closed");
+      return undefined;
+    };
+    await assert.rejects(d.backend.up({ dryRun: false }), /connection closed/);
+    c.intercept = ({ path, method }) =>
+      path === "/projects" && method === "GET" ? new Response(null, { status }) : undefined;
+    const mark = c.calls.length;
+    await assert.rejects(d.backend.up({ dryRun: false }), error);
+    await assert.rejects(async () => d.backend.down({ purge: true }), error);
+    assert.deepEqual(d.saved().pendingCreate, { collection: "projects", name: "acme-qm" });
+    assert.deepEqual(writes(c.calls.slice(mark)), []);
+    c.intercept = undefined;
+    await assert.rejects(d.backend.up({ dryRun: false }), /creation of acme-qm is unresolved/);
+    assert.deepEqual(d.saved().pendingCreate, { collection: "projects", name: "acme-qm" });
+  });
+}
 
 test("Render records a resource after its accepted creation response is lost", async (t) => {
   const { d, c } = fakeRender(t);
@@ -429,38 +419,37 @@ for (const resource of ["retained", "deleted", "rejected"]) {
   });
 }
 
-test("Render retries a rejected resume without losing retained storage credentials", async (t) => {
-  const { d, c } = await deployedRender(t);
-  const password = c.envs.get("srv-acme-minio")!.MINIO_ROOT_PASSWORD;
-  await d.backend.down({});
-  c.intercept = ({ path }) =>
-    path === "/services/srv-acme-minio/resume" ? new Response(null, { status: 429 }) : undefined;
-  await assert.rejects(d.backend.up({ dryRun: false }), /HTTP 429/);
-  c.intercept = undefined;
-  await d.backend.up({ dryRun: false });
-  assert.equal(c.envs.get("srv-acme-minio")!.MINIO_ROOT_PASSWORD, password);
-});
-
-test("Render retries a resume after a lost connection and retains storage credentials", async (t) => {
-  const { d, c } = await deployedRender(t);
-  const storage = { ...c.envs.get("srv-acme-minio")! };
-  await d.backend.down({});
-  c.intercept = ({ path, method }) => {
-    if (path !== "/services/srv-acme-minio/resume" || method !== "POST") return undefined;
-    throw new TypeError("connection closed");
-  };
-  await assert.rejects(d.backend.up({ dryRun: false }), /connection closed/);
-  assert.equal(c.services.get("srv-acme-minio")!.suspended, "suspended");
-  c.intercept = undefined;
-  const backend = hostingProvider("render").createBackend(d.ctx);
-  await backend.up({ dryRun: false });
-  assert.equal(c.envs.get("srv-acme-minio")!.MINIO_ROOT_PASSWORD, storage.MINIO_ROOT_PASSWORD);
-  assert.equal(c.envs.get("srv-acme-minio")!.QM_STORAGE_SECRET_KEY, storage.QM_STORAGE_SECRET_KEY);
-  assert.equal(c.calls.filter((call) => call.path === "/services/srv-acme-minio/resume").length, 2);
-  await backend.down({ purge: true });
-  assert.equal(c.services.size, 0);
-  assert.equal(c.database, undefined);
-});
+for (const [failure, fail, error] of [
+  ["a rejected resume", () => new Response(null, { status: 429 }), /HTTP 429/],
+  [
+    "a resume lost its connection",
+    () => {
+      throw new TypeError("connection closed");
+    },
+    /connection closed/,
+  ],
+] as const) {
+  test(`Render retries after ${failure} and retains storage credentials`, async (t) => {
+    const { d, c } = await deployedRender(t);
+    const storage = { ...c.envs.get("srv-acme-minio")! };
+    const resumes = () => c.calls.filter((call) => call.path === "/services/srv-acme-minio/resume").length;
+    await d.backend.down({});
+    c.intercept = ({ path, method }) =>
+      path === "/services/srv-acme-minio/resume" && method === "POST" ? fail() : undefined;
+    await assert.rejects(d.backend.up({ dryRun: false }), error);
+    assert.equal(c.services.get("srv-acme-minio")!.suspended, "suspended");
+    c.intercept = undefined;
+    const backend = hostingProvider("render").createBackend(d.ctx);
+    const before = resumes();
+    await backend.up({ dryRun: false });
+    assert.equal(c.envs.get("srv-acme-minio")!.MINIO_ROOT_PASSWORD, storage.MINIO_ROOT_PASSWORD);
+    assert.equal(c.envs.get("srv-acme-minio")!.QM_STORAGE_SECRET_KEY, storage.QM_STORAGE_SECRET_KEY);
+    assert.equal(resumes(), before + 1);
+    await backend.down({ purge: true });
+    assert.equal(c.services.size, 0);
+    assert.equal(c.database, undefined);
+  });
+}
 
 test("Render records a service after its creation reply is lost and ignores same-named services elsewhere", async (t) => {
   const { d, c } = await deployedRender(t);

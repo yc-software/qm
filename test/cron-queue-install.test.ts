@@ -21,13 +21,22 @@ test("the owner installs the cron queue at migrate time and the app login only u
   const owner = createPgPool(ownerUrl(databaseUrl).toString());
   await grantAppRole((text, params) => owner.q(text, params), APP_ROLE, "pgboss").finally(() => owner.close());
   await installCronQueue(appUrl(databaseUrl));
-  const queue = createPgBossCronQueue(appUrl(databaseUrl));
+  const schedule = { name: "reconcile", cron: "*/10 * * * *" };
+  const queue = createPgBossCronQueue(appUrl(databaseUrl), undefined, 1, { ...schedule, run: async () => {} });
   try {
     await queue.start(handlers);
     await queue.enqueueFire({ tenantId: TEST_TENANT, cronId: "c1", scheduledAt: Date.now() });
     await settle(async () => fired.length > 0);
     assert.deepEqual(fired, ["c1"]);
+    await queue.stopClaims!().then(() => queue.enqueueCheck([{ tenantId: TEST_TENANT, id: "w1" }]));
   } finally {
     await queue.stop();
+  }
+  const db = createPgPool(appUrl(databaseUrl));
+  const schedules = () => db.q("SELECT cron FROM pgboss.schedule WHERE name=$1", [schedule.name]);
+  try {
+    assert.deepEqual(await schedules(), [{ cron: schedule.cron }]);
+  } finally {
+    await db.close();
   }
 });

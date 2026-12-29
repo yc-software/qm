@@ -8,7 +8,7 @@ const ACCENT_RE = /^#([0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 const MARK_URL_RE = /^https:\/\/[^\s"'()\\;]+$/;
 const MARK_URL_CAP = 500;
 
-export function cleanBrandingLabel(value: unknown, cap: number): string | undefined {
+export function cleanBrandingLabel(value: unknown, cap?: number): string | undefined {
   const cleaned = (typeof value === "string" ? value : "").replace(LABEL_STRIP, "").trim();
   return [...cleaned].slice(0, cap).join("") || undefined;
 }
@@ -24,6 +24,7 @@ export function sanitizeBranding(raw: {
   markUrl?: unknown;
   selfLabel?: unknown;
   orgName?: unknown;
+  greeting?: unknown;
   supportSlackUrl?: unknown;
 }): OrgBranding | undefined {
   const accentRaw = (typeof raw.accent === "string" ? raw.accent : "").replace(LABEL_STRIP, "").trim();
@@ -34,12 +35,14 @@ export function sanitizeBranding(raw: {
   const supportSlackUrl = cleanBrandingUrl(raw.supportSlackUrl);
   const selfLabel = cleanBrandingLabel(raw.selfLabel, 40);
   const orgName = cleanBrandingLabel(raw.orgName, 40);
+  const greeting = cleanBrandingLabel(raw.greeting);
   const branding: OrgBranding = {
     ...(accent ? { accent } : {}),
     ...(mark ? { mark } : {}),
     ...(markUrl ? { markUrl } : {}),
     ...(selfLabel ? { selfLabel } : {}),
     ...(orgName ? { orgName } : {}),
+    ...(greeting ? { greeting } : {}),
     ...(supportSlackUrl ? { supportSlackUrl } : {}),
   };
   return Object.keys(branding).length ? branding : undefined;
@@ -55,12 +58,10 @@ export async function resolveBranding(
     : null;
   return (
     sanitizeBranding({
-      accent: stored?.accent ?? dflt?.accent,
-      mark: stored?.mark ?? dflt?.mark,
-      markUrl: stored?.markUrl ?? dflt?.markUrl,
-      selfLabel: stored?.selfLabel ?? dflt?.selfLabel,
-      orgName: stored?.orgName ?? tenantSettings().brandName ?? dflt?.orgName,
-      supportSlackUrl: stored?.supportSlackUrl ?? dflt?.supportSlackUrl,
+      ...dflt,
+      orgName: tenantSettings().brandName ?? dflt?.orgName,
+      greeting: undefined,
+      ...stored,
     }) ?? {}
   );
 }
