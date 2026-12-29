@@ -585,7 +585,8 @@ async function proxyReach(
     relayWebSocket(res, ctx.upgrade, target, "deployment-websocket");
     return;
   }
-  if (/(?:^|,)\s*chunked\s*$/i.test(String(req.headers["transfer-encoding"] ?? ""))) {
+  const transferCodings = String(req.headers["transfer-encoding"] ?? "").split(",");
+  if (transferCodings.at(-1)?.trim().toLowerCase() === "chunked") {
     try {
       bufferedBody = await readBodyBytes(req, PROXY_BUFFER_MAX_BYTES);
     } catch (e) {
@@ -1147,21 +1148,20 @@ function gitTokenFrom(ctx: BaseCtx): string | null {
   return ctx.url.searchParams.get("token") ?? ctx.url.searchParams.get("access_token");
 }
 
-function gitAuthError(message = "app git token required") {
-  const body = Buffer.from(JSON.stringify({ error: "unauthorized", message }));
+function gitError(message: string, status = 401) {
+  const body = Buffer.from(JSON.stringify({ error: status === 401 ? "unauthorized" : "forbidden", message }));
   return {
-    status: 401,
+    status,
     headers: {
       "content-type": "application/json",
-      "www-authenticate": 'Basic realm="app git"',
+      ...(status === 401 ? { "www-authenticate": 'Basic realm="app git"' } : {}),
       "content-length": String(body.length),
     },
     body,
   };
 }
 
-function rejectGitAuth(res: BaseCtx["res"], message = "app git token required"): void {
-  const r = gitAuthError(message);
+function sendGitResult(res: BaseCtx["res"], r: { status: number; headers: Record<string, string>; body: Buffer }) {
   res.writeHead(r.status, r.headers);
   res.end(r.body);
 }
@@ -1251,21 +1251,30 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
   if (ctx.signingKeys) {
     const token = gitTokenFrom(ctx);
     access = token ? await verifyDeployGitAccess(ctx.signingKeys, token) : null;
-    if (!access) return rejectGitAuth(ctx.res);
+    if (!access) return sendGitResult(ctx.res, gitError("app git token required"));
     if (access.deploymentId !== parts.id)
       return sendJson(ctx.res, 403, { error: "forbidden", message: "token is for a different app" });
     if (isPush && access.permission !== "write")
       return sendJson(ctx.res, 403, { error: "forbidden", message: "app git token is read-only" });
-    if (
-      access.principalId &&
-      !(await ctx.app.authorizesAppGitAccess(parts.id, access.principalId, access.permission, access))
-    ) {
-      return sendJson(ctx.res, 403, { error: "forbidden", message: "app git access has been revoked" });
-    }
     if (isPush && !access.principalId) {
       return sendJson(ctx.res, 403, { error: "forbidden", message: "app git write access has been revoked" });
     }
   }
+  const accessDenied = async (permission: "read" | "write") => {
+    if (!access) return null;
+    if (
+      access.principalId &&
+      !(await ctx.app.authorizesAppGitAccess(parts.id, access.principalId, permission, access))
+    ) {
+      return gitError(
+        permission === "write" ? "app git write access has been revoked" : "app git access has been revoked",
+        403,
+      );
+    }
+    return Date.now() >= access.exp ? gitError("app git token expired") : null;
+  };
+  const initiallyDenied = await accessDenied(access?.permission ?? "read");
+  if (initiallyDenied) return sendGitResult(ctx.res, initiallyDenied);
   const repoPath = await ctx.app.appGitRepoPath(parts.id);
   if (!repoPath) return sendJson(ctx.res, 404, { error: "not_found" });
   try {
@@ -1279,24 +1288,6 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
         contentType: typeof ctx.req.headers["content-type"] === "string" ? ctx.req.headers["content-type"] : undefined,
         body,
       });
-    const recheckAccess = async (permission: "read" | "write") => {
-      if (!access) return null;
-      if (Date.now() >= access.exp) return gitAuthError("app git token expired");
-      if (
-        access.principalId &&
-        !(await ctx.app.authorizesAppGitAccess(parts.id, access.principalId, permission, access))
-      ) {
-        const message =
-          permission === "write" ? "app git write access has been revoked" : "app git access has been revoked";
-        const body = Buffer.from(JSON.stringify({ error: "forbidden", message }));
-        return {
-          status: 403,
-          headers: { "content-type": "application/json", "content-length": String(body.length) },
-          body,
-        };
-      }
-      return Date.now() >= access.exp ? gitAuthError("app git token expired") : null;
-    };
     const isPushPost = parts.tail === "git-receive-pack";
     let result: Awaited<ReturnType<typeof runBackend>> | null;
     if (isPushPost) {
@@ -1304,7 +1295,7 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
         parts.id,
         access?.principalId,
         async () => {
-          const denied = await recheckAccess("write");
+          const denied = await accessDenied("write");
           if (denied) return { result: denied, ok: false };
           const r = await runBackend();
           return { result: r, ok: r.status >= 200 && r.status < 300 };
@@ -1313,14 +1304,13 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
       );
     } else {
       let denied: Awaited<ReturnType<typeof runBackend>> | null = null;
-      if (ctx.method === "POST") denied = await recheckAccess(access?.permission ?? "read");
-      else if (access && Date.now() >= access.exp) denied = gitAuthError("app git token expired");
+      if (ctx.method === "POST") denied = await accessDenied(access?.permission ?? "read");
+      else if (access && Date.now() >= access.exp) denied = gitError("app git token expired");
       result = denied ?? (await runBackend());
     }
     if (!result)
       return sendJson(ctx.res, 403, { error: "forbidden", message: "app git write access has been revoked" });
-    ctx.res.writeHead(result.status, result.headers);
-    ctx.res.end(result.body);
+    sendGitResult(ctx.res, result);
   } catch (e) {
     console.error("[deploy-git] request failed:", errMessage(e));
     return sendJson(ctx.res, 500, { error: "git_failed", message: "app git request failed" });
@@ -1411,11 +1401,10 @@ async function listApps(ctx: ApiCtx): Promise<void> {
 }
 
 function textContentType(contentType: string): boolean {
-  return (
-    /^text\//i.test(contentType) ||
-    /(?:^|\/)(?:json|xml|javascript)(?:;|$)/i.test(contentType) ||
-    /\+(?:json|xml)(?:;|$)/i.test(contentType)
-  );
+  const [mediaType = ""] = contentType.split(";");
+  const [type = "", subtype = type] = mediaType.trim().toLowerCase().split("/");
+  const suffix = subtype.split("+").at(-1) ?? "";
+  return type === "text" || ["json", "xml", "javascript"].includes(subtype) || ["json", "xml"].includes(suffix);
 }
 
 const LOGS_DEFAULT_TAIL_LINES = 200;
@@ -1537,10 +1526,11 @@ async function appManager(ctx: ApiCtx, id: string): Promise<AppGitCaller | null>
   return viewer?.actorId && (await ctx.app.canManageApp(id, viewer, ctx.capability?.scopeId)) ? viewer : null;
 }
 
-async function managedAppId(ctx: ApiCtx, verb?: string): Promise<string | null> {
+async function managedApp(ctx: ApiCtx, verb?: string) {
   const id = await appId(ctx.app, ctx.params.id!);
+  const viewer = id && (await appManager(ctx, id));
+  if (id && viewer) return { id, viewer };
   if (!id) sendJson(ctx.res, 404, { error: "not_found" });
-  else if (await appManager(ctx, id)) return id;
   else
     sendJson(ctx.res, 403, {
       error: "forbidden",
@@ -1548,6 +1538,8 @@ async function managedAppId(ctx: ApiCtx, verb?: string): Promise<string | null> 
     });
   return null;
 }
+
+const managedAppId = async (ctx: ApiCtx, verb?: string) => (await managedApp(ctx, verb))?.id ?? null;
 
 async function sendAppChange(ctx: ApiCtx, failure: string, change: () => Promise<object>): Promise<void> {
   try {
@@ -1611,12 +1603,10 @@ export const renameApp = (ctx: ApiCtx) => updateAppName(ctx, "name");
 export const setAppDisplayName = (ctx: ApiCtx) => updateAppName(ctx, "displayName");
 
 async function updateAppName(ctx: ApiCtx, field: "name" | "displayName"): Promise<void> {
-  const { res, app, params, body } = ctx;
-  const id = await appId(app, params.id!);
-  if (!id) return sendJson(res, 404, { error: "not_found" });
-  const viewer = await appManager(ctx, id);
-  if (!viewer)
-    return sendJson(res, 403, { error: "forbidden", message: "only someone who manages this app can rename it" });
+  const { res, app, body } = ctx;
+  const managed = await managedApp(ctx, "rename it");
+  if (!managed) return;
+  const { id, viewer } = managed;
   const permission = await app.appGitPermissionFor(id, viewer);
   if (!permission) return sendJson(res, 404, { error: "not_found" });
   const value = isObj(body) && body[field];
