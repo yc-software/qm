@@ -80,7 +80,7 @@ test("pinned pack: clears a stale updateAvailable when HEAD == pinned commit", a
   const packs = createSkillPackStore({ backing: testMap() });
   const s = await packs.create({ ...base, syncMode: "pinned", ref: "c1" });
   await packs.recordImport(s.id, { at: 0, commit: "c1", status: "ok" });
-  await packs.updateStatus(s.id, { updateAvailable: true });
+  await packs.updateStatus(s.id, { updateAvailable: true, available: 3 });
   const engine = createSkillSyncEngine({
     ...singleProcessDeps(),
     packs,
@@ -89,6 +89,7 @@ test("pinned pack: clears a stale updateAvailable when HEAD == pinned commit", a
   });
   await engine.tick();
   assert.equal((await packs.get(s.id))?.updateAvailable, false, "no advance ⇒ flag cleared");
+  assert.equal((await packs.get(s.id))?.available, 3);
 });
 
 test("one failing pack never aborts the tick", async () => {

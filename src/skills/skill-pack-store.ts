@@ -71,7 +71,10 @@ export function createSkillPackStore(opts: { backing: DurableMap<SkillPack>; now
       return merged;
     },
     async updateStatus(id, { available, updateAvailable }) {
-      const merged = await packs.merge(id, { available, updateAvailable });
+      const merged = await packs.merge(id, {
+        ...(available !== undefined && { available }),
+        ...(updateAvailable !== undefined && { updateAvailable }),
+      });
       if (!merged) throw new Error(`unknown skill pack: ${id}`);
       return merged;
     },
