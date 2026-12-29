@@ -221,9 +221,11 @@ export function personaSlackSection(
       </div>`;
     }
     if (status?.inactive && !current.showSetup) {
-      const reconnect = canAdd
+      const reconnect = isOrgAdmin
         ? "Reconnect this app in your organization's Slack workspace."
-        : "Ask an org admin to reconnect this Slack app.";
+        : canAdd
+          ? "Create a new app, or ask an org admin to reconnect the existing one."
+          : "Ask an org admin to reconnect this Slack app.";
       return html`<div class="hint">
           ${status.workspaceRequired ? "Connect the organization's Slack workspace first." : reconnect}
         </div>

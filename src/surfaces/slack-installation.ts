@@ -1006,7 +1006,7 @@ export function createSlackInstallationStore(
     },
 
     async hasPersonaApp(personaId, source) {
-      return isActiveConnected((await personaRecord(personaId, source)).record);
+      return isActiveConnected((await personaRecord(personaId, source, "delivery")).record);
     },
 
     receiver(target, signingSecret, staging, version) {

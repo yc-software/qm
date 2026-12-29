@@ -170,6 +170,7 @@ Model, history, replies:
 
 ## Traps
 
+- `src/core/orchestrator/types.ts#forAccess` lets the resolver verify file permissions without resolving a Slack delivery identity.
 - `src/core/orchestrator/credential-catalog.ts#registerServiceCredentials` runs at setup with an empty handle list, then again for each command with the handles that command names (`src/core/orchestrator.ts#resolveCommandCredentials`). The broker token lists only the handles of that call (`src/core/orchestrator/credential-catalog.ts#brokerSlugs`).
 - A disallowed "session" or "always" choice returns status `pending_approval`, not `refused` (`src/core/orchestrator/approvals.ts#grant_mode_disabled`).
 - `src/core/orchestrator/admit.ts#admitSharedChat` answers with the membership-changed refusal when a shared chat is addressed as a non-group conversation.

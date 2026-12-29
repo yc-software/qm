@@ -96,7 +96,7 @@ export interface SharedFileAccessInput {
   files: FileArtifactStore;
   config?: Pick<ScopedConfigStore, "resolveSharingPostureDurable">;
   isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;
-  personas?: Pick<PersonaService, "forTurn">;
+  personas?: Pick<PersonaService, "forAccess">;
   personaConsultation?: () => Promise<{ tenant: Tenant; via: readonly string[]; scopes: readonly ScopeId[] }>;
   auditLog?: AuditLog;
   onCarriedRead: (ownerScopeId: ScopeId, fileId: string) => void;
@@ -146,7 +146,7 @@ export function createSharedFileAccess(input: SharedFileAccessInput) {
                 const { kind, ref } = parseScopeId(scope);
                 const worn =
                   kind === "persona" && ref
-                    ? await input.personas!.forTurn(
+                    ? await input.personas!.forAccess(
                         ref,
                         input.actor.id,
                         input.targetScope,

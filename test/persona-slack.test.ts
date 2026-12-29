@@ -345,7 +345,8 @@ describe("unified slackInstallationStore provisioning", () => {
         publicUrl: "https://qm.example.com",
         fetchImpl: async (_, init) => {
           const token = new Headers(init?.headers).get("authorization");
-          if (token === "Bearer xoxb-base" && ++baseLookups === 1) throw new Error("unavailable");
+          if (token === "Bearer xoxb-down" || (token === "Bearer xoxb-base" && ++baseLookups === 1))
+            throw new Error("unavailable");
           return Response.json({
             ok: true,
             team_id: token === "Bearer xoxb-other" ? "T2" : "T0BYO",
@@ -369,6 +370,9 @@ describe("unified slackInstallationStore provisioning", () => {
       assert.equal(await store.hasPersonaApp(manual.personaId, workspace), true);
       assert.equal(await store.hasPersonaApp(manual.personaId, { ...workspace }), true);
       assert.equal(baseLookups, 2);
+      await store.set({ botToken: "xoxb-down", teamId: "T0BYO", updatedBy: "admin" });
+      assert.equal(await store.hasPersonaApp(manual.personaId, workspace), false);
+      await assert.rejects(statusFor(), /unavailable/);
       await store.set({ botToken: "xoxb-other", teamId: "T2", updatedBy: "admin" });
       await assert.rejects(store.attachHttpApp({ ...manual, workspace }), /workspace/);
       assert.deepEqual(await store.listPersonaApps(workspace), []);

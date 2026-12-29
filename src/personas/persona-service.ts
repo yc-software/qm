@@ -130,7 +130,8 @@ export interface PersonaService {
   startOnDefaultModel<S extends Pick<Session, "id" | "runtime" | "scopeId">>(session: S, personaId: string): Promise<S>;
   adopt<S extends Pick<Session, "id" | "runtime" | "scopeId">>(session: S, personaId: string): Promise<S>;
   pinnedIn(scopes: readonly ScopeId[]): Promise<Map<ScopeId, string>>;
-  forTurn(
+  forTurn: PersonaService["forAccess"];
+  forAccess(
     personaId: string | undefined,
     actorId: string,
     contextScope: ScopeId,
@@ -533,6 +534,11 @@ export function createPersonaService(deps: {
     adopt,
     pinnedIn: (scopes) => store.pinnedIn(scopes),
     async forTurn(personaId, actorId, contextScope, context) {
+      const turn = await this.forAccess(personaId, actorId, contextScope, context);
+      if (!turn || typeof turn === "string" || !(await deps.hasApp?.(turn.persona.id, context.tenant))) return turn;
+      return { ...turn, app: personaSlackAccount(turn.persona.id) };
+    },
+    async forAccess(personaId, actorId, contextScope, context) {
       const consultation = "via" in context ? context : undefined;
       if (consultation) {
         if (!personaId) return "This consultation no longer has a target bot.";
@@ -554,8 +560,7 @@ export function createPersonaService(deps: {
       if (!persona) return "This conversation's persona was deleted, so this turn runs without one.";
       if (!consultation && !own && !(await role(actorId, personaId, contextScope)))
         return `This conversation uses the persona "${persona.name}", but the person who sent this message has no access to it, so this turn runs without it.`;
-      const app = (await deps.hasApp?.(personaId, context.tenant)) ? personaSlackAccount(personaId) : undefined;
-      return { persona, scope: personaScope(personaId), ...(app ? { app } : {}), ...(pinned ? { pinned: true } : {}) };
+      return { persona, scope: personaScope(personaId), ...(pinned ? { pinned: true } : {}) };
     },
   };
 }

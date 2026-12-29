@@ -192,7 +192,7 @@ Teams:
 
 ## Traps
 
-- Persona installations without `personaWorkspace` stay inactive until reconnected. A cold verification cache can return 503 until the current base installation is verified. A stale receiver or conflicting workspace identity returns 403 before dispatch.
+- Persona installations without `personaWorkspace` stay inactive until reconnected. A cold verification cache can return 503 until the current base installation is verified. A stale receiver returns 503; a conflicting workspace identity returns 403 before dispatch.
 
 - Nothing under `src`, `plugins`, `cli` or `scripts` calls `Surface.post`, `Surface.native`, `Surface.mention`, `Surface.principalFor` or `SurfaceRegistry.list`; only `test/surfaces-contract.test.ts` and `test/generic-chat-surface.test.ts` do. The surface tools enqueue deliveries themselves (`src/surfaces/surface-tools.ts#reachEnqueue`).
 - The registry holds no `web` surface (`src/wiring.ts#createSurfaceRegistry`). For a destination type without a registered surface, the capability helpers see `undefined`: not text-only, not mirrored, and editable only when the type is `group`.

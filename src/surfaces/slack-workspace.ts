@@ -97,7 +97,7 @@ export function createWorkspacePolicy(
     if (!source) return undefined;
     const stored = snapshot === undefined ? await map.get(keyFor()) : snapshot;
     const base = isActiveConnected(stored) ? stored : null;
-    const fallback = workspaceFallbackToken(!!stored, source.envBotToken);
+    const fallback = workspaceFallbackToken(isInstallationRecord(stored), source.envBotToken);
     if (!base && !fallback) return undefined;
     const cache = cached(source.tenant);
     const version = base?.version ?? "environment";
@@ -128,15 +128,18 @@ export function createWorkspacePolicy(
         throw new Error("Connect the organization's Slack workspace first.");
       return workspace;
     },
-    async personaRecord(personaId: string, source?: SlackWorkspaceSource, purpose?: "status" | "event") {
+    async personaRecord(personaId: string, source?: SlackWorkspaceSource, purpose?: "status" | "event" | "delivery") {
       const rows = await map.getMany([keyFor(), keyFor(personaId)]);
       const record = rows.find((item) => isInstallationRecord(item) && item.personaId === personaId);
       const base = rows.find((item) => isInstallationRecord(item) && !item.personaId);
       const app = isInstallationRecord(record) && !record.disabled ? record : null;
-      const workspace =
+      const verification =
         purpose === "status" || app?.personaWorkspace
-          ? await approvedWorkspace(source, base ?? null, purpose === "event")
+          ? approvedWorkspace(source, base ?? null, purpose === "event")
           : undefined;
+      const workspace = await (purpose === "delivery"
+        ? verification?.catch(swallowAs("slack: verify persona workspace for delivery", undefined))
+        : verification);
       const reason = app && personaBindingError(app, workspace);
       return { record: reason ? null : app, reason, inactive: Boolean(reason), workspace };
     },
