@@ -52,6 +52,11 @@ export interface SkillPackStore {
 export function createSkillPackStore(opts: { backing: DurableMap<SkillPack>; now?: () => number }): SkillPackStore {
   const packs = opts.backing;
   const now = opts.now ?? (() => Date.now());
+  async function merge(id: string, patch: Partial<SkillPack>): Promise<SkillPack> {
+    const merged = await packs.merge(id, patch);
+    if (!merged) throw new Error(`unknown skill pack: ${id}`);
+    return merged;
+  }
   return {
     async create(input) {
       const pack: SkillPack = { ...input, id: randomUUID(), createdAt: now() };
@@ -62,6 +67,7 @@ export function createSkillPackStore(opts: { backing: DurableMap<SkillPack>; now
     list: () => packs.all(),
     claimTenants: () => packs.claimTenants(),
     async update(id, patch, editor) {
+      if (!("url" in patch || "ref" in patch)) return merge(id, patch);
       const merged = await packs.update(id, (current) => {
         const next = { ...current, ...patch };
         if (next.url !== current.url || next.ref !== current.ref) next.sourceEditedBy = editor;
@@ -71,12 +77,10 @@ export function createSkillPackStore(opts: { backing: DurableMap<SkillPack>; now
       return merged;
     },
     async updateStatus(id, { available, updateAvailable }) {
-      const merged = await packs.merge(id, {
+      return merge(id, {
         ...(available !== undefined && { available }),
         ...(updateAvailable !== undefined && { updateAvailable }),
       });
-      if (!merged) throw new Error(`unknown skill pack: ${id}`);
-      return merged;
     },
     remove: (id) => packs.delete(id),
     async recordImport(id, result) {
