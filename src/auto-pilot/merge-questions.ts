@@ -14,6 +14,7 @@ interface MergeQuestion extends ReviewedTarget {
   threadRef: string;
   actorId: string;
   disclosure?: string;
+  replyRunId?: string;
 }
 
 export const mergeClaimKey = (id: string, q: Pick<MergeQuestion, "owner" | "repo" | "number">) =>
@@ -36,7 +37,7 @@ export function createMergeQuestionStore(pg: PgPool) {
     if (!row) return null;
     const recorded = row.json as MergeQuestion & { at: number };
     if (row.same_pr !== true) return "the merge question is ambiguous or belongs to a different PR or person";
-    const { sha, at, disclosure } = recorded;
+    const { sha, at, disclosure, replyRunId } = recorded;
     if (
       typeof recorded.owner !== "string" ||
       typeof recorded.repo !== "string" ||
@@ -45,7 +46,8 @@ export function createMergeQuestionStore(pg: PgPool) {
       typeof recorded.from !== "string" ||
       !Number.isSafeInteger(at) ||
       !(at <= repliedAt && repliedAt <= Date.now()) ||
-      (disclosure !== undefined && typeof disclosure !== "string")
+      (disclosure !== undefined && typeof disclosure !== "string") ||
+      (replyRunId !== undefined && typeof replyRunId !== "string")
     )
       return "the question or reply has invalid evidence or timestamps";
     return recorded;
@@ -137,7 +139,7 @@ export function createMergeQuestionStore(pg: PgPool) {
           [reply.sessionId, live.sessionId],
           jsonbStringify(completed),
           key,
-          reply.createdAt,
+          question.replyRunId === reply.id ? question.at : reply.createdAt,
           live.id,
           live.leaseToken,
           question.key,
@@ -154,20 +156,21 @@ export function createMergeQuestionStore(pg: PgPool) {
       return row!.unchanged === true ? "used" : "changed";
     },
     async spent(tenant: Tenant, replyId: string, pull: Pick<MergeQuestion, "owner" | "repo" | "number">) {
-      const rows = await pg
+      const [row] = await pg
         .forTenant(tenant)
-        .q(`SELECT json ? 'withdrawn' AS withdrawn FROM idempotency WHERE tenant_id=$1 AND id=$2`, [
+        .q(`SELECT json->'withdrawn' AS withdrawn FROM idempotency WHERE tenant_id=$1 AND id=$2`, [
           tenant.id,
           mergeClaimKey(replyId, pull),
         ]);
-      if (!rows[0]) return;
-      return rows[0].withdrawn === true ? "withdrawn" : "used";
+      if (!row) return;
+      if (!row.withdrawn) return "this reply already approved a merge";
+      return (row.withdrawn as { reason: string }).reason || "this approval was withdrawn";
     },
     async withdraw(
       tenant: Tenant,
       replyId: string,
       pull: Pick<MergeQuestion, "owner" | "repo" | "number">,
-      withdrawn: { reason: string; model: string },
+      withdrawn: { reason: string; model?: string },
     ) {
       const key = mergeClaimKey(replyId, pull);
       await pg

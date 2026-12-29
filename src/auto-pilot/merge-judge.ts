@@ -12,7 +12,11 @@ const MERGE_CONSENT_PROMPT = readFileSync(new URL("./merge-consent.md", import.m
 );
 const MERGE_PROPOSAL_PROMPT =
   MERGE_CONSENT_PROMPT + "\n" + readFileSync(new URL("./merge-proposal.md", import.meta.url), "utf8");
+const MERGE_OPENED_PROMPT =
+  MERGE_CONSENT_PROMPT + "\n" + readFileSync(new URL("./merge-opened.md", import.meta.url), "utf8");
 const MERGE_FOLLOW_UP_PROMPT = readFileSync(new URL("./merge-follow-up.md", import.meta.url), "utf8");
+const MERGE_OPENED_FOLLOW_UP_PROMPT =
+  MERGE_FOLLOW_UP_PROMPT + "\n" + readFileSync(new URL("./merge-opened-later.md", import.meta.url), "utf8");
 
 export function describeMerge(target: MergeTarget): string {
   return `${pullRef(target)} at ${target.sha}`;
@@ -27,6 +31,7 @@ export async function judgeMergeConsent(
     question: (ReviewedTarget & { disclosure?: string; at: number }) | null;
     questionAge: number;
     age: number;
+    opened?: boolean;
     scope: (
       resolve: () => Promise<Record<string, unknown>>,
       evidence: string,
@@ -34,7 +39,12 @@ export async function judgeMergeConsent(
     ) => Promise<Record<string, unknown>>;
   },
   pending: string,
-): Promise<{ consent: boolean | "ask"; reason: string; withdrawal?: { reason: string; model: string } }> {
+): Promise<{
+  consent: boolean | "ask";
+  reason: string;
+  withdrawal?: { reason: string; model: string };
+  unread?: true;
+}> {
   const { question } = context;
   const prompt = [
     ...(pending ? [`<merge>${describeMerge(target)}</merge>`] : []),
@@ -44,6 +54,7 @@ export async function judgeMergeConsent(
           question
             ? `Recorded proposal: ${describeMerge(question)}, ${context.questionAge} hours ago.`
             : "No recorded proposal.",
+          ...(context.opened ? [`Opened for this request: ${pullRef(target)}.`] : []),
           ...(question?.disclosure
             ? [`<required_disclosure>${untrustedText(question.disclosure)}</required_disclosure>`]
             : []),
@@ -54,8 +65,10 @@ export async function judgeMergeConsent(
     ...(pending ? [`<pending>\n${untrustedText(pending)}\n</pending>`] : []),
   ].join("\n");
   const resolve = async (): Promise<Record<string, unknown>> => {
-    const instructions = question ? MERGE_PROPOSAL_PROMPT : MERGE_CONSENT_PROMPT;
-    const judged = await ask(pending ? MERGE_FOLLOW_UP_PROMPT : instructions, prompt);
+    let instructions = question ? MERGE_PROPOSAL_PROMPT : MERGE_CONSENT_PROMPT;
+    if (context.opened) instructions = MERGE_OPENED_PROMPT;
+    if (pending) instructions = context.opened ? MERGE_OPENED_FOLLOW_UP_PROMPT : MERGE_FOLLOW_UP_PROMPT;
+    const judged = await ask(instructions, prompt);
     if (!judged) return { reason: "no model is available to read the reply" };
     let decision: Record<string, unknown> = {};
     const unreadable = "QM could not read a merge decision from the response";
@@ -128,6 +141,7 @@ export async function judgeMergeConsent(
   return {
     consent: consent === "ask" ? consent : consent === true,
     ...(withdrawal ? { withdrawal: withdrawal as { reason: string; model: string } } : {}),
+    ...(consent === undefined ? { unread: true as const } : {}),
     reason: typeof reason === "string" ? reason : "the judge gave no reason",
   };
 }

@@ -5,6 +5,8 @@ import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { installPrincipalLinks } from "../src/directory/person.ts";
 import { chatBefore } from "../src/auto-pilot/merge-chat.ts";
+import type { Run } from "../src/runs/run-store.ts";
+import { readApprovalPolicy } from "../src/auto-pilot/approval-policy.ts";
 import { brokerChatRun } from "../src/auto-pilot/broker-chat-run.ts";
 import { PARENT_INTERRUPT, USER_STOP } from "../src/sessions/session-syscalls.ts";
 import assert from "node:assert/strict";
@@ -491,8 +493,6 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   assert.equal(await send({ number: 45 }, delegated), true);
   const deferred = await childControl.createCron(testTenant, extraCheck, childClaims);
   assert.ok(!deferred.ok && !deferred.message.includes(monitored.id) && deferred.message.includes(uncertain.id));
-  await built.signals.send(opened.run.id, { kind: "abort", reason: USER_STOP });
-  assert.equal(await send({ number: 77 }, delegated), undefined);
   answer = "offline";
   const warnings = t.mock.method(console, "warn", () => {});
   assert.equal(await send({ number: 47 }), true);
@@ -543,6 +543,245 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   await built.sessions.setParentSession(child.id, null);
   assert.equal(await send({ number: 52 }, resumed), true);
   assert.equal((await jobs()).length, 6);
+  await built.sessions.setParentSession(child.id, session.id);
+  const { runId, runLeaseToken } = resumed as { runId: string; runLeaseToken: string };
+  await built.runs.complete(runId, runLeaseToken, { status: "ok", reply: "Opened" });
+  const { run: again } = await built.runs.enqueue({ sessionId: threadRef, request: run.request });
+  const asked = await built.runs.claimById(again.id, "worker", 60000);
+  const said = { kind: "UserMessage" as const, text: run.request.text, body: { speakerId: who.id } };
+  const { seq } = await built.sessions.append({ sessionId: session.id, turnId: again.id }, said);
+  await built.runs.noteTurnUserSeq(again.id, seq);
+  const request = { ...opened.run.request, delegatingRunId: again.id };
+  const { run: last } = await built.runs.enqueue({ sessionId: childRef, request });
+  const lastLease = (await built.runs.claimById(last.id, "worker", 60000))!.leaseToken!;
+  const stopped = { threadRef: childRef, runId: last.id, runLeaseToken: lastLease, chatReplyRunId: again.id };
+  const direct = { runId: again.id, runLeaseToken: asked!.leaseToken!, chatReplyRunId: again.id };
+  assert.equal(typeof (await send({ number: 76 }, stopped)), "string", "an earlier Stop does not reach a new request");
+  await built.signals.send(last.id, { kind: "abort", reason: USER_STOP });
+  assert.equal(await send({ number: 77 }, stopped), undefined);
+  assert.equal(await send({ number: 78 }, direct), undefined, "a Stop on a subagent reaches the conversation");
+  assert.equal((await jobs()).length, 7);
+});
+
+test("an up-front merge request covers the PR it opened, from a wake or its watch, until a later message or Stop", async () => {
+  const { built, github } = await setup();
+  const actor = { id: "U1", type: "internal" as const },
+    scope = scopeId("personal", actor.id),
+    sha = "c".repeat(40),
+    from = "a".repeat(40);
+  const review = (await clearedReview(sha, from).get(sha))!;
+  let within: unknown = true;
+  let reconsidered = false;
+  let readable = true;
+  let queued = false;
+  let judged = 0;
+  let claiming: (() => Promise<unknown>) | undefined;
+  const questions = built.mergeQuestions!;
+  const claim: typeof questions.claim = async (...evidence) => {
+    await claiming?.();
+    return questions.claim(...evidence);
+  };
+  let writes = 0;
+  let number = 0;
+  const upstream: BrokerFetch = async (url, init) => {
+    if (init.method === "PUT") writes++;
+    if (init.method === "POST" && url.endsWith("/pulls")) {
+      const repo = { full_name: "o/r" };
+      const pull = { number, state: "open", draft: false, base: { repo }, head: { repo, sha } };
+      return { status: 201, text: async () => JSON.stringify(pull) };
+    }
+    if (String(init.body).includes("enqueuePullRequest(")) {
+      writes++;
+      const data = { enqueuePullRequest: { mergeQueueEntry: { id: "entry" } } };
+      return { status: 200, text: async () => JSON.stringify({ data }) };
+    }
+    const files = [{ filename: "a.ts", status: "added", patch: "+1" }];
+    const compared = { merge_base_commit: { sha: from }, files };
+    return {
+      status: 200,
+      text: async () => JSON.stringify(url.endsWith("/graphql") ? githubPull(sha, from, queued) : compared),
+    };
+  };
+  const ask = async (_: string, prompt: string) => {
+    judged++;
+    if (!readable) return { model: "test", answer: "unclear" };
+    let answer: object = { consent: prompt.includes("merge it when green"), requests: [`o/r#${number}`] };
+    if (prompt.includes("maybe merge")) answer = { consent: "ask" };
+    if (prompt.includes("<revisions>")) answer = { routine: within, reason: "adds billing" };
+    else if (prompt.includes("<pending>"))
+      answer = { consent: reconsidered || !prompt.includes("hold off"), reason: "asked to hold" };
+    return { model: "test", answer: prompt.startsWith("{") ? "submit" : JSON.stringify(answer) };
+  };
+  async function kickoff(text: string, tier: "low-risk" | "needs-human" = "needs-human") {
+    number++;
+    const audience = { audienceScopeId: scope, internalAudience: true };
+    const claims = { actorId: actor.id, scopeId: scope, personAuthority: true, autoPilot: true, ...audience };
+    const memory = { read: [scope, orgScope()] };
+    const { revision } = await readApprovalPolicy(
+      testTenant,
+      "o/r",
+      claims as never,
+      built.memory,
+      built.config,
+      memory,
+    );
+    const judged = { ...review, approvalRevision: revision, tier: { ...review.tier!, decision: tier } };
+    await built.autoPilotReviews!.put(sha, judged);
+    const threadRef = randomUUID();
+    const session = await built.sessions.getOrCreateByThread(threadRef, "dm", scope, undefined, "web");
+    await built.sessions.addParticipant(session.id, actor.id);
+    const act = (run: Run, lease: string, inThread: string) => {
+      const call = async (body: object, chatReplyRunId?: string) => {
+        const { res, out } = fakeRes();
+        const capability = {
+          ...claims,
+          chatReplyRunId,
+          memory,
+          credentials: [github],
+          threadRef: inThread,
+          runId: run.id,
+          runLeaseToken: lease,
+        };
+        await credentialRoutes[0]!.handle({
+          tenant: testTenant,
+          body: { credential: github, ...body },
+          capability: { ...capability, exp: Date.now() + 60000 },
+          res,
+          req: {},
+          app: built.app,
+          deps: {
+            ...built,
+            mergeQuestions: { ...questions, claim },
+            brokerFetch: upstream,
+            autoPilotAsk: ask,
+            control: createControlService(built.app, built.scheduler),
+          },
+        } as unknown as ApiCtx);
+        return out;
+      };
+      return { run, call, finish: () => built.runs.complete(run.id, lease, { status: "ok", reply: "done" }) };
+    };
+    const queue = (said: string, extra: object = {}, inThread = threadRef) => {
+      const conversation = { kind: "dm" as const, threadRef: inThread, audience: [actor] };
+      const request = { actor, surface: "web", origin: { kind: "human" as const }, conversation, text: said, ...extra };
+      return built.runs.enqueue({ sessionId: inThread, request });
+    };
+    const start = async (said: string, extra: object = {}, inThread = threadRef) => {
+      const { run } = await queue(said, extra, inThread);
+      const lease = (await built.runs.claimById(run.id, "test", 60000))!.leaseToken!;
+      const item = { kind: "UserMessage" as const, text: said, body: { speakerId: actor.id } };
+      if (inThread === threadRef) {
+        const saved = await built.sessions.append({ sessionId: session.id, turnId: run.id }, { ...item, ...extra });
+        await built.runs.noteTurnUserSeq(run.id, saved.seq);
+      }
+      return act(run, lease, inThread);
+    };
+    const first = await start(text);
+    const opened = await first.call({ method: "POST", url: "https://api.github.com/repos/o/r/pulls" }, first.run.id);
+    const { watchId } = opened.body as { watchId: string };
+    assert.ok(watchId, JSON.stringify(opened));
+    await first.finish();
+    const put = {
+      method: "PUT",
+      url: `https://api.github.com/repos/o/r/pulls/${number}/merge`,
+      body: JSON.stringify({ sha }),
+    };
+    return {
+      id: first.run.id,
+      queue,
+      start,
+      say: async (said: string) => (await start(said)).finish(),
+      live: async (said: string) => {
+        const turn = await start(said);
+        return (await turn.call(put, turn.run.id)).status;
+      },
+      wake: async () => {
+        const child = await built.sessions.getOrCreateByThread(`agent:main:subagent:${randomUUID()}`, "dm", scope);
+        await built.sessions.setParentSession(child.id, session.id);
+        await built.sessions.setSpawnMeta(child.id, { ...first.run.request, surface: "web" });
+        const origin = { sessionSenderId: session.id, delegatingRunId: first.run.id };
+        const conversation = { ...first.run.request.conversation, threadRef: child.threadRef };
+        const request = { ...first.run.request, ...origin, origin: { kind: "automation" as const }, conversation };
+        const { run } = await built.runs.enqueue({ sessionId: child.threadRef, request });
+        const from = { ...request, runId: run.id };
+        const mail = { ...built, mailbox: createSessionMailbox(testMap<SessionMessage>()), maxAttempts: 3 };
+        await wakeOwnParent(mail, child.id, session, from, { id: child.id, text: "Checks are green" });
+        const [queued] = await built.runs.inFlightForThread(threadRef);
+        const woken = (await built.runs.claimById(queued!.id, "parent", 60000))!;
+        return (await act(woken, woken.leaseToken!, threadRef).call(put, first.run.id)).status;
+      },
+      watch: async () => {
+        const fire = await start("Check", { origin: { kind: "automation" } }, `cron:${watchId}:fire:${randomUUID()}`);
+        const { status, body } = await fire.call(put);
+        await fire.finish();
+        return status === 200
+          ? "merged"
+          : (body as { reason?: string; message: string }).reason || JSON.stringify(body);
+      },
+    };
+  }
+  const request = "Build it and merge it when green";
+  const thanked = await kickoff(request);
+  await thanked.say("thanks");
+  judged = 0;
+  assert.equal(await thanked.watch(), "merged");
+  assert.equal(judged, 3, "the request, the later message and the change are each judged once");
+  assert.match(await thanked.watch(), /already/, "one request merges once");
+  assert.equal(await (await kickoff(request)).live("how is it going?"), 200);
+  assert.equal(await (await kickoff(request)).wake(), 200);
+  assert.equal(await (await kickoff("Build it and open a PR")).wake(), 403);
+  assert.match(await (await kickoff("Build it and open a PR")).watch(), /did not authorize/);
+  for (const tier of ["needs-human", "low-risk"] as const) {
+    const held = await kickoff(request, tier);
+    await held.queue("hold off for now");
+    assert.match(await held.watch(), /asked to hold/, "a queued withdrawal holds");
+    reconsidered = true;
+    assert.match(await held.watch(), /asked to hold/, "a later judgement never revives a withdrawn request");
+    reconsidered = false;
+    const busy = await kickoff(request, tier);
+    const turn = await busy.start("thanks");
+    assert.match(await busy.watch(), /another personal turn is running/);
+    await turn.finish();
+    readable = false;
+    assert.match(await busy.watch(), /could not read/);
+    readable = true;
+    within = "true";
+    assert.match(await busy.watch(), /adds billing/);
+    within = true;
+    queued = true;
+    assert.equal(
+      await busy.watch(),
+      "merged",
+      "a passing hold does not cost the approval, and the merge queue takes it",
+    );
+    queued = false;
+    const stopped = await kickoff(request, tier);
+    await built.signals.send(stopped.id, { kind: "abort", reason: USER_STOP });
+    assert.match(await stopped.watch(), /stopped by user/);
+    within = false;
+    const wider = await kickoff(request, tier);
+    assert.match(await wider.watch(), /adds billing/, "work beyond the request returns to the person");
+    within = true;
+    assert.match(await wider.watch(), /adds billing/);
+  }
+  const late = await kickoff(request);
+  claiming = () => late.say("thanks");
+  assert.match(await late.watch(), /another message arrived/, "a message during submission stops the write");
+  claiming = undefined;
+  assert.equal(await late.watch(), "merged", "and does not use up the approval");
+  const halted = await kickoff(request);
+  claiming = () => built.signals.send(halted.id, { kind: "abort", reason: USER_STOP });
+  assert.match(await halted.watch(), /stopped by user/);
+  claiming = undefined;
+  await testPgPool().query("DELETE FROM run_signals WHERE run_id = $1", [halted.id]);
+  assert.match(await halted.watch(), /stopped by user/, "a Stop during submission is remembered");
+  const unclear = await kickoff("Build it and maybe merge", "low-risk");
+  assert.match(await unclear.watch(), /needs clarification/, "an unclear request is not treated as no request");
+  const standing = await kickoff("Build it and open a PR", "low-risk");
+  await standing.queue("thanks");
+  assert.match(await standing.watch(), /new instructions/, "only an up-front request reads past a later message");
+  assert.equal(await (await kickoff("Build it and open a PR", "low-risk")).watch(), "merged");
+  assert.equal(writes, 7);
 });
 
 test("a submission claim checks the transcript, queue, lease and question in the same statement", async () => {
@@ -791,7 +1030,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         (await built.idempotency.once(mergeClaimKey(reply.id, q), async () => {})) ? "claimed" : "used",
       withdraw: async () => {},
       spent: async (_t: unknown, id: string, q: Parameters<typeof mergeClaimKey>[1]) =>
-        (await built.idempotency.committed(mergeClaimKey(id, q))) ? "used" : undefined,
+        (await built.idempotency.committed(mergeClaimKey(id, q))) ? "this reply already approved a merge" : undefined,
     },
     signals: {
       chatSignals: async (_tenant: typeof testTenant, ids: string[]) => {

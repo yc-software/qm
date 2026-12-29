@@ -8,7 +8,7 @@ import {
 import { personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { brokerConnectorCall } from "../connector-broker.ts";
 import { watchCreatedPull, watchFailure } from "../../auto-pilot/watch-created-pull.ts";
-import { watchSubmissionHold } from "../../auto-pilot/watch-submission.ts";
+import { scheduledMergeHold, watchSubmissionHold } from "../../auto-pilot/watch-submission.ts";
 import { sendJson } from "../http.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { orgId as configOrgId } from "../../config.ts";
@@ -17,6 +17,9 @@ import type { BaseCtx } from "./route.ts";
 import { brokerCredentialReader, personalCredentialId } from "../../credentials/personal-git.ts";
 import { readApprovalPolicy } from "../../auto-pilot/approval-policy.ts";
 import { memoryForRequest } from "./memory-access.ts";
+import { cronIdOf } from "../../sessions/session-store.ts";
+import type { ReviewedTarget } from "../../auto-pilot/merge-gate.ts";
+import type { MergeQuestionStore } from "../../auto-pilot/merge-questions.ts";
 import { recordMergeContext } from "../../auto-pilot/merge-context.ts";
 import { chatMergeConsent, refusalStatus, type ConsentCheck } from "../../auto-pilot/merge-consent.ts";
 
@@ -63,6 +66,20 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       capability?.memory,
     );
   const questions = typeof slug === "string" && personalCredentialId(slug) ? deps.mergeQuestions : undefined;
+  const consentFor = (
+    questions: MergeQuestionStore,
+    target: ReviewedTarget,
+    options: Pick<Parameters<typeof chatMergeConsent>[1], "changesAt" | "questionOnly" | "watch">,
+  ) => {
+    const ask = deps.autoPilotAsk ? { ask: deps.autoPilotAsk } : {};
+    const { runs, sessions, signals } = deps;
+    return chatMergeConsent(
+      tenantOf(ctx),
+      { runs, sessions, signals, questions, ...ask, ...options },
+      capability!,
+      target,
+    );
+  };
   const call = (approvedMerge?: ConsentCheck) =>
     brokerCredentialCall({
       tenant: tenantOf(ctx),
@@ -71,10 +88,16 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       orgScopeId: orgScope,
       reader,
       appBorrows: appBorrows(ctx),
-      scheduledSubmission: async (id, target, mode) => {
+      scheduledSubmission: async (id, target, mode, changesAt) => {
         const watch = await deps.crons.get(id);
-        const decision = await watchSubmissionHold(watch, deps.sessions, capability!, target);
-        if (decision !== true) return decision;
+        let approve: Parameters<typeof scheduledMergeHold>[6];
+        if (approvedMerge) approve = async () => ({ consent: approvedMerge });
+        else if (questions && mode !== "ready") {
+          const standing = { changesAt, watch: { threadRef: watch?.sessionRef, lowRisk: true as const } };
+          approve = () => consentFor(questions, target, standing);
+        }
+        const hold = await scheduledMergeHold(tenantOf(ctx), deps, watch, capability!, target, mode, approve);
+        if (hold !== true) return hold;
         return (
           (await deps.crons.admitWatchWrite(watch!, mode)) ||
           "Watch changed, already attempted, or lacks queue follow-up. Check status; do not retry."
@@ -107,20 +130,14 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
   if (result.mergeContext) await recordMergeContext(tenantOf(ctx), questions, deps, capability, result.mergeContext);
   const target = result.mergeQuestion ?? result.mergeConsent;
   if (!target) return sendJson(res, result.status, result.json);
-  const decision = await chatMergeConsent(
-    tenantOf(ctx),
-    {
-      runs: deps.runs,
-      sessions: deps.sessions,
-      questions,
-      signals: deps.signals,
-      changesAt: result.changesAt,
-      questionOnly: !!result.mergeQuestion,
-      ...(deps.autoPilotAsk ? { ask: deps.autoPilotAsk } : {}),
-    },
-    capability,
-    target,
-  );
+  const cronId = cronIdOf(capability.threadRef);
+  const watch = cronId ? await deps.crons.get(cronId) : null;
+  const hold = cronId && (await watchSubmissionHold(watch, deps.sessions, capability, target));
+  const decision = await consentFor(questions, target, {
+    changesAt: result.changesAt,
+    questionOnly: !!result.mergeQuestion,
+    ...(hold ? { watch: hold === true ? { threadRef: watch!.sessionRef! } : { hold } } : {}),
+  });
   if ("refusal" in decision) return sendJson(res, refusalStatus(decision), decision.refusal);
   if (!result.mergeConsent) return sendJson(res, result.status, result.json);
   const personal = personalScope(capability.actorId);

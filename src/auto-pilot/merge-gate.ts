@@ -252,6 +252,15 @@ function reviewedChanges(compared: Comparison, base: string, sha: string) {
 export type ReviewedTarget = MergeTarget & { from: string };
 export type ChangesAt = (target: ReviewedTarget) => Promise<ReturnType<typeof reviewedChanges>>;
 
+export function changesIn(github: GitHubRequest, slug: string, target?: ReviewedTarget, known?: Comparison): ChangesAt {
+  return async ({ sha, from }) => {
+    if (!isCommit(sha) || !isCommit(from)) return { why: "invalid revision for comparison" };
+    const diff =
+      known && sha === target?.sha && from === target.from ? known : await compareBase(github, slug, from, sha);
+    return reviewedChanges(diff, from, sha);
+  };
+}
+
 type MergeCheck =
   | string
   | {
@@ -309,12 +318,7 @@ export async function autoPilotMergeCheck(
   return {
     target,
     needsConsent,
-    async changesAt({ sha, from }) {
-      if (!isCommit(sha) || !isCommit(from)) return { why: "invalid revision for comparison" };
-      const diff =
-        sha === head && from === target.from && compared ? compared : await compareBase(github, slug, from, sha);
-      return reviewedChanges(diff, from, sha);
-    },
+    changesAt: changesIn(github, slug, target, compared),
     ...(pr.isMergeQueueEnabled ? { queuePullId: pr.id } : {}),
   };
 }

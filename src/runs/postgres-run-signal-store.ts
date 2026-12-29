@@ -4,18 +4,28 @@ import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import { subscribePostgresChannel } from "../persistence/postgres-listener.ts";
 import type { ChatInput, RunSignal, RunSignalStore, SignalOutcome, SignalReplayOutcome } from "./run-signal-store.ts";
 import { spokenByPerson } from "../core/turn-origin.ts";
+import { PERSON_STOPS } from "../sessions/session-syscalls.ts";
 import { claimRows } from "../tenants/claim.ts";
 
 const CHANNEL = "run_signals";
 
-export const CHAT_INPUTS = `WITH active AS (
+export const CHAT_INPUTS = `WITH RECURSIVE tree AS (
+           SELECT id, thread_ref FROM sessions WHERE tenant_id=$1 AND thread_ref=($3::text[])[1]
+           UNION
+           SELECT c.id, c.thread_ref FROM tree t JOIN sessions c ON c.tenant_id=$1 AND c.parent_session_id=t.id
+         ), later AS (
+           SELECT r.id FROM tree t JOIN runs r ON r.tenant_id=$1 AND r.session_id=t.thread_ref
+           WHERE r.finished_at IS NULL
+              OR r.finished_at >= (SELECT created_at FROM runs WHERE tenant_id=$1 AND id=($2::text[])[1])
+         ), active AS (
            SELECT id, seq, status, request::jsonb AS req, created_at
            FROM runs WHERE tenant_id=$1 AND session_id=ANY($3::text[]) AND status IN ('pending','running')
              AND NOT (id=ANY($2::text[]))
            UNION ALL
            SELECT id, seq, status, request::jsonb, created_at FROM runs
            JOIN jsonb_each_text($4::jsonb) t ON id=t.key AND turn_user_seq=t.value::bigint
-           WHERE tenant_id=$1 AND session_id=($3::text[])[1] AND status='done' AND NOT (id=ANY($2::text[]))
+           WHERE tenant_id=$1 AND session_id=($3::text[])[1]
+             AND ((status='done' AND NOT (id=ANY($2::text[]))) OR (status='running' AND id=($2::text[])[2]))
          ), inputs AS (
            SELECT id, run_id, CASE WHEN kind IN ('steer','abort') THEN kind ELSE 'unknown' END AS kind,
                   text, payload->>'ts' AS ts, consumed_at IS NULL AS pending,
@@ -24,9 +34,11 @@ export const CHAT_INPUTS = `WITH active AS (
                   payload->'botRunsOnly' AS "botRunsOnly", payload->>'queuedSeq' AS "queuedSeq",
                   CASE WHEN consumed_at IS NOT NULL AND replay_outcome->>'kind'='replayed' THEN replay_outcome->>'runId' END AS "replayedTo"
            FROM run_signals WHERE tenant_id=$1 AND kind <> 'client_result'
-             AND run_id=ANY($2::text[] || ARRAY(SELECT id FROM active))
+             AND (run_id=ANY($2::text[] || ARRAY(SELECT id FROM active))
+               OR (kind='abort' AND payload->>'reason' IN (${PERSON_STOPS.map((reason) => `'${reason}'`).join(", ")}) AND payload->'botRunsOnly' IS DISTINCT FROM 'true' AND run_id IN (SELECT id FROM later)
+                 AND created_at >= (SELECT created_at FROM runs WHERE tenant_id=$1 AND id=($2::text[])[1])))
            UNION ALL
-           SELECT seq, id, status, CASE WHEN status='done' THEN req->>'text' ELSE COALESCE(req->>'displayText',req->>'text') END, NULL, status<>'done', req, req->'origin', true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL FROM active
+           SELECT seq, id, status, CASE WHEN status='done' OR id=ANY($2::text[]) THEN req->>'text' ELSE COALESCE(req->>'displayText',req->>'text') END, NULL, status<>'done', req, req->'origin', true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL FROM active
          )
          SELECT run_id AS "runId", kind, text, ts, pending, scope, reason, "queuedRunId", "botRunsOnly", "queuedSeq", "replayedTo", created_at::float8 AS "createdAt", origin, req->>'surface' AS surface,
                 req->'actor'->>(CASE WHEN queued THEN 'id' ELSE 'externalId' END) AS "actorId",

@@ -602,6 +602,7 @@ export const PARENT_INTERRUPT = "by the parent agent";
 export const ANCESTOR_STOP = "because the parent session was stopped";
 export const USER_STOP = "by user";
 export const USER_STOP_ALL = "by user (subagents too)";
+export const PERSON_STOPS: readonly string[] = [USER_STOP, USER_STOP_ALL, ANCESTOR_STOP];
 
 type StopRequest = { reason?: string | undefined; scope?: StopScope; botRunsOnly?: boolean };
 

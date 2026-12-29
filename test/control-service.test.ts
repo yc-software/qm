@@ -19,7 +19,7 @@ import { buildApp } from "./support/build-app.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import { scopeId, type ScopeId, personalScope } from "../src/types.ts";
 import { CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability-token.ts";
-import { watchSubmissionHold } from "../src/auto-pilot/watch-submission.ts";
+import { conversationChanged, watchSubmissionHold } from "../src/auto-pilot/watch-submission.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { runNowSettled } from "./support/settle.ts";
@@ -125,8 +125,9 @@ test("a later message in the original session holds a scheduled submission even 
   assert.match(String(await allowed(42, { ...made.cron, nextFireAt: undefined })), /stopped/);
   const { watchKey: _key, ...unkeyed } = made.cron;
   assert.match(String(await allowed(42, unkeyed)), /Only a PR watch/);
+  assert.equal(await conversationChanged(testTenant, built, made.cron), undefined);
   await say("cancel that merge");
-  assert.match(String(await allowed()), /new instructions/);
+  assert.match(String(await conversationChanged(testTenant, built, made.cron)), /new instructions/);
 });
 
 test("a watch cannot be granted or moved outside its session even by its owner", async () => {

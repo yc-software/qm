@@ -20,6 +20,7 @@ import type { DecryptedServiceCredential, ServiceCredentialReader } from "../cre
 import { credentialInjectionError, credentialRequestHeaders } from "../credentials/credential-injection.ts";
 import {
   autoPilotMergeCheck,
+  changesIn,
   mergeStatus,
   pullStatusRead,
   type ChangesAt,
@@ -365,7 +366,12 @@ export async function admitBrokerDailyCall(
 
 export async function brokerCredentialCall(opts: {
   tenant: Tenant;
-  scheduledSubmission?: (id: string, target: ReviewedTarget, mode: WatchWrite) => Promise<true | string>;
+  scheduledSubmission?: (
+    id: string,
+    target: ReviewedTarget,
+    mode: WatchWrite,
+    changesAt?: ChangesAt,
+  ) => Promise<true | string>;
   claims: CapabilityClaims;
   body: BrokerRequest;
   orgScopeId: ScopeId;
@@ -421,13 +427,14 @@ export async function brokerCredentialCall(opts: {
   }
   const policyDenial = brokerRequestDenial(rec, method, parsed, body.headers);
   if (policyDenial) return deny(policyDenial.status, policyDenial.code, policyDenial.message, policyDenial.host);
-  let scheduledWrite: { id: string; target: ReviewedTarget; mode: WatchWrite } | undefined;
+  let scheduledWrite:
+    { id: string; target: ReviewedTarget; mode: WatchWrite; changesAt: ChangesAt | undefined } | undefined;
   const request = async (url: URL, init: Parameters<BrokerFetch>[1]): Promise<BrokerResult> => {
     const capDenial = await admitBrokerDailyCall(tenant, slug, rec, opts.usage);
     if (capDenial) return deny(capDenial.status, capDenial.code, capDenial.message, capDenial.host);
-    if (scheduledWrite) {
-      const { id, target, mode } = scheduledWrite;
-      const decision = await opts.scheduledSubmission?.(id, target, mode);
+    if (scheduledWrite && init.method !== "GET") {
+      const { id, target, mode, changesAt } = scheduledWrite;
+      const decision = await opts.scheduledSubmission?.(id, target, mode, changesAt);
       if (decision !== true)
         return deny(403, "auto_pilot_merge_held", decision ?? "Could not verify the PR watch.", rec.host);
     }
@@ -472,6 +479,7 @@ export async function brokerCredentialCall(opts: {
     return {
       ...deny(403, "auto_pilot_merge_held", "A personal merge question is required.", rec.host),
       mergeQuestion: { ...target, from: review.subject.from! },
+      changesAt: changesIn(github, review.slug),
     };
   }
   const verifiedContext = async (target: MergeTarget, base: unknown, mergeUrl?: URL) => {
@@ -518,19 +526,19 @@ export async function brokerCredentialCall(opts: {
       ...(merge.changesAt ? { changesAt: merge.changesAt } : {}),
     };
   }
-  if (opts.approvedMerge && merge) {
+  const cronId = cronIdOf(claims.threadRef);
+  if (opts.approvedMerge && merge && !cronId) {
     const current = await opts.approvedMerge(merge.target);
     if (current !== true) {
       const { error, message } = current.refusal;
       return { ...deny(refusalStatus(current), error, message, rec.host), json: current.refusal };
     }
   }
-  const cronId = cronIdOf(claims.threadRef);
   if (merge && cronId) {
     let mode: WatchWrite = "direct";
     if (merge.readyPullId) mode = "ready";
     else if (merge.queuePullId) mode = "queue";
-    scheduledWrite = { id: cronId, target: merge.target, mode };
+    scheduledWrite = { id: cronId, target: merge.target, mode, changesAt: merge.changesAt };
   }
   let result: BrokerResult;
   let action = opts.approvedMerge ? "credential.broker.merge_consent" : undefined;

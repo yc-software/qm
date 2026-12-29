@@ -72,7 +72,7 @@ A run is one queued agent turn: a row in Postgres table `runs` holding the turn 
 | `src/runs/instance-registry.ts`           | SQL for `instance_heartbeats`: `createPostgresInstanceRegistry` (`beat`, `retire`) and `createNoopInstanceRegistry`.                                               |
 | `src/runs/instrument.ts`                  | Side-effect module: initializes error reporting for service `worker`.                                                                                              |
 | `src/runs/postgres-run-activity-store.ts` | `createPostgresRunActivityStore`: append and list on `run_activity`, prunes rows past the TTL.                                                                     |
-| `src/runs/postgres-run-signal-store.ts`   | `createPostgresRunSignalStore`: SQL for `run_signals` and a shared LISTEN on `run_signals`. Exports the `CHAT_INPUTS` query.                                       |
+| `src/runs/postgres-run-signal-store.ts`   | `createPostgresRunSignalStore`: SQL for `run_signals` and a shared LISTEN on `run_signals`. Exports `CHAT_INPUTS`, which includes subagent stops.                  |
 | `src/runs/postgres-run-store.ts`          | `createPostgresRunStore`: enqueue, claim, heartbeat, release, complete, fail, reap, withdraw, `steerQueued`. Also `lockThreadsRuns`, `purgeRunChildren`.           |
 | `src/runs/postgres-session-state-bus.ts`  | `createPostgresSessionStateBus` on channel `session_state`; `encodeWirePayload` fits events under the NOTIFY cap.                                                  |
 | `src/runs/reaper.ts`                      | `createReaper`: leader-leased sweeper over `reapExpired`; records each reap in the error log. `REAPER_LEASE_KEY`.                                                  |

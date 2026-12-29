@@ -5,7 +5,7 @@ import type { ChatInput, RunSignalStore } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
 import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
 import { visibleMessages } from "../sessions/session-share.ts";
-import { PARENT_INTERRUPT, USER_STOP, USER_STOP_ALL } from "../sessions/session-syscalls.ts";
+import { PARENT_INTERRUPT, PERSON_STOPS } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 
@@ -22,6 +22,20 @@ async function postResults(
   if (!resultsFor.length) return [];
   const range = beforeSeq === undefined ? {} : { beforeSeq };
   return sessions.getItems(sessionId, { resultsFor, sinceSeq: page[0]!.seq, ...range });
+}
+
+type Asked = { actor: { id: string }; threadRef: string };
+
+export const hasFiles = ({ body: { attachments } }: Item) =>
+  attachments != null && (!Array.isArray(attachments) || attachments.length > 0);
+
+export async function ownWordsBefore(tenant: Tenant, signals: ChatSignals, items: Item[], { actor, threadRef }: Asked) {
+  const said = items.filter(spoke);
+  const first = said[0]?.turnId;
+  if (!first || !said.every((item) => samePerson(typedBy(item), actor.id) && !hasFiles(item))) return "";
+  const since = await signals.chatSignals(tenant, [first, first], [threadRef, threadRef]);
+  if (since.some(({ kind }) => kind === "abort")) return "";
+  return JSON.stringify(visibleMessages(items).map(({ role, text }) => [role === "assistant" ? "QM" : "person", text]));
 }
 
 export async function chatBefore(
@@ -58,11 +72,11 @@ export async function chatBefore(
       const start = shown.findIndex((message) => message.turnId === questionRunId && message.role === "assistant");
       if (start < 0) return { why: "the question disappeared when reading the full turn" } as const;
       const context = shown.slice(start);
-      const text = context
-        .map((message) => `${message.role === "assistant" ? "QM" : "Person"}: ${message.text}`)
-        .join("\n\n");
       return {
-        text,
+        text: context
+          .map((message) => `${message.role === "assistant" ? "QM" : "Person"}: ${message.text}`)
+          .join("\n\n"),
+        items,
         questionRunId,
         posts: context
           .slice(context.findLastIndex((m) => m.role === "user") + 1)
@@ -71,7 +85,7 @@ export async function chatBefore(
         reply,
       };
     }
-    if (!startSeq) return { why: "no visible merge question or status precedes the reply" } as const;
+    if (!startSeq) return { text: "", items, posts: [], sessionId: session.id, reply };
     beforeSeq = startSeq;
     if (!page.length) span *= 2;
   }
@@ -122,7 +136,7 @@ export async function followUps(
   signal?: AbortSignal,
 ): Promise<
   | { evidence: Reply[]; userItems: Item[]; inputs: ChatInput[]; lastUserItem: Item; completed: Record<string, number> }
-  | { why: string; stopped?: true }
+  | { why: string; stopped?: true; running?: true }
 > {
   const { actor, conversation, text } = replied.request;
   const pages: Item[][] = [];
@@ -171,7 +185,8 @@ export async function followUps(
   const active = new Map(inputs.filter((i) => i.kind === "pending" || i.kind === "running").map((i) => [i.runId, i]));
   const replays = new Map<string, ChatInput>();
   for (const input of inputs) {
-    const { kind, runId, ts, origin, replayedTo } = input;
+    const { runId, ts, origin, replayedTo } = input;
+    const kind = input.kind === "running" && runId === run.id ? "done" : input.kind;
     const target = active.get(runId);
     if (kind === "abort") {
       if (input.botRunsOnly === true && target?.botActor === true) continue;
@@ -182,7 +197,8 @@ export async function followUps(
         input.reason === PARENT_INTERRUPT
       )
         continue;
-      if (input.reason === USER_STOP || input.reason === USER_STOP_ALL) return { why: input.reason, stopped: true };
+      if (PERSON_STOPS.includes(input.reason ?? ""))
+        return { why: `the work was stopped ${input.reason}`, stopped: true };
       return { why: "the run was stopped" };
     }
     if (kind === "unknown") return { why: "unverified steering receipt" };
@@ -201,7 +217,7 @@ export async function followUps(
     if (origin?.kind === "automation" && origin.mixedAmbientBatch)
       return { why: "an ambient batch contains both bot and personal messages" };
     if ((input.botActor && origin?.kind !== "ambient") || (origin && runStarter(input, false) !== "person")) continue;
-    if (kind === "running") return { why: "another personal turn is running in this conversation" };
+    if (kind === "running") return { why: "another personal turn is running in this conversation", running: true };
     if (!origin || !answersPersonInChat({ ...input, origin }, input.conversationKind))
       return { why: "a follow-up is not an addressed chat reply" };
     if (!samePerson(input.actorId, actor.id) || (saved && !samePerson(typedBy(item), actor.id)))
@@ -209,9 +225,7 @@ export async function followUps(
     if (input.threadRef !== conversation.threadRef || input.conversationKind !== conversation.kind)
       return { why: "the follow-up is from another conversation" };
     if (!input.text || (kind === "steer" && !ts)) return { why: "missing chat identity or text" };
-    const files = saved ? item.body.attachments : null;
-    if (input.attachments || (files != null && (!Array.isArray(files) || files.length)))
-      return { why: "the reply has attachments" };
+    if (input.attachments || (saved && hasFiles(item))) return { why: "the reply has attachments" };
     const queuedSteer =
       kind === "steer" &&
       target?.kind === "pending" &&
