@@ -48,6 +48,8 @@ Missing services:
 
 Sign-off, admin and self-API:
 
+- `src/tools/admin.ts#slack_installation` reads installation metadata. Starting or deleting a Slack installation is a portal operation, not an admin tool action.
+
 - A sign-off is asked under the key `signoff:` plus a hash of the step key, matched exactly, with no session or always grant (`src/tools/sign-off.ts#inTurnSignOff`).
 - `createAdminCall` accepts only an action that is a key of `adminOperations` (`src/tools/admin.ts#Invalid admin action`), with arguments that match that operation's schema; extra properties fail, and the error names the first failing path (`src/tools/admin.ts#Invalid admin arguments`). `configure` refuses the `service-credentials` and `connectors` resources (`src/tools/admin.ts#Secret-bearing configuration`). It makes no authority check: it sends an HTTP request to `/v1/admin/...` with the turn's capability token. The routes are declared in `src/api/routes/admin.ts#/v1/admin/`.
 - `createSelfApiCall` refuses paths with a `.` or `..` segment and does not follow redirects. A call with `approvedRequestId` runs in-process through `InProcessApi.listener` and throws when there is none (`src/tools/self-api.ts#approved requests run only inside core`). `createAdminCall` builds its client without a listener and never passes an approved id.

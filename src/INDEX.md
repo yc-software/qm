@@ -27,6 +27,8 @@ This index describes the files directly in `src/` and the one-file directories (
 
 ## Can and can't
 
+- `src/wiring.ts#memberCheck` refreshes identity once per chat roster and supplies a synchronous membership check shared by partner chat, Discord, Teams and Ando.
+
 Boot and configuration
 
 - Can't build an app without Postgres and a connector key, in any `NODE_ENV`: `buildApp` throws (`src/wiring.ts#DATABASE_URL is required`, `src/wiring.ts#CONNECTOR_SECRET_KEY is required`). The key must differ from the signing, capability and portal-identity secrets and the two `_PREVIOUS` secrets (`src/wiring.ts#CONNECTOR_SECRET_KEY must differ from`).

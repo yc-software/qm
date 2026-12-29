@@ -39,6 +39,8 @@ A tenant is one workspace's partition of the database: a row in `tenants` with a
 
 ## State
 
+- `src/tenants/settings.ts#orgAdminVerified` is an optional literal `true` on the Microsoft Teams connection. Only an org admin save sets it; owner saves omit it.
+
 - Table `tenants` (`id`, `created_at`, `settings` jsonb; `db/schema.sql#CREATE TABLE public.tenants`): written by `src/tenants/operator.ts#createTenant`, `src/tenants/operator.ts#setTenantSetting`, and SQL functions called from here (`db/schema.sql#qm_self_serve_tenant`, `db/schema.sql#qm_self_serve_provisioned`) and from other directories (`qm_set_tenant_handle`, `qm_set_tenant_teams`, `qm_set_discord_settings`); read by `src/tenants/settings.ts#loadTenantSettings`.
 - A database built from `db/schema.sql` starts with one `tenants` row (`db/schema.sql#INSERT INTO public.tenants DEFAULT VALUES`), so it has a boot tenant until a second tenant is created.
 - Table `tenant_external_orgs`: binds an external `(issuer, org id)` to one tenant, written inside `qm_self_serve_tenant`. A self-serve tenant starts with `brandName`, a claimed `handle`, `serving: false` and `deploymentModelKey: false`; `qm_self_serve_provisioned` stamps `provisioned_at` and sets `modelGatewayKey` and `serving: true`.
