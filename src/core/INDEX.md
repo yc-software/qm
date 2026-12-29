@@ -8,6 +8,7 @@ Covers: `src/core/`
 
 - `src/core/orchestrator.ts#createOrchestrator`: called once, at `src/wiring.ts#createOrchestrator(orchestratorDeps)`. Returns the four methods of `src/core/orchestrator/types.ts#export interface Orchestrator`, each run inside `withModelRequestContext`.
 - `handleTurn` (`src/core/orchestrator.ts#async handleTurn`): the only caller outside tests is `src/runs/worker.ts#deps.orchestrator.handleTurn`. The worker adds `runId`, `attempt`, `runLeaseToken`, `finalAttempt`, `resumeCause`, `runStartedAt`, `cancel`, `shutdown` and `park` to the stored request.
+- `handleTurn` passes the turn's default destination to `createToolContext` as `computerOrigin` (`src/core/orchestrator.ts#computerOrigin: defaultDestination`), so computers the turn creates remember the thread they were made from.
 - The steps `handleTurn` calls, in order: `src/core/orchestrator/INDEX.md` (Entry points).
 - `handleTurn` returns early with `refused`, `silent`, `react`, `queued` (shutdown) or `pending_approval`. In its `catch`, `NeedsApproval`, `CommandDenied`, a roster change and a model-budget error become results; every other error is rethrown to the worker.
 - `screenSecuritySteer` (`src/core/orchestrator.ts#async screenSecuritySteer`): screens a message that arrives while a turn is running. Called by `src/core/orchestrator/intake.ts#createSteerPreparer` and, for swarm messages, by `src/core/orchestrator.ts#screenSwarmMessage`. Returns `allow`, `block` or `unscreened`.
