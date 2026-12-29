@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { CONFIG_FILENAME, loadConfigAt } from "../src/config.ts";
 import { dockerUp } from "../src/backends/docker.ts";
 import { captureOutputAsync } from "./console-capture.ts";
@@ -45,7 +46,7 @@ async function plan(configDir: string, opts: { sandboxDir?: string } = {}): Prom
     const lines = await captureOutputAsync(() =>
       dockerUp(config, configDir, { dryRun: true, ...(opts.sandboxDir ? { sandboxDir: opts.sandboxDir } : {}) }),
     );
-    return lines.join("\n").replace(/\x1b\[[0-9;]*m/g, "");
+    return stripVTControlCharacters(lines.join("\n"));
   } finally {
     if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
     else process.env.XDG_CONFIG_HOME = prevXdg;

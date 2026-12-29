@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { createServer, connect } from "node:net";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createInterface, emitKeypressEvents } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -22,6 +23,7 @@ const SYNC_BATCH = 200;
 const RESTART_MAX_MS = 60_000;
 const CONNECT_WAIT_MS = 30_000;
 const QUESTION_WAIT_S = 7 * 24 * 60 * 60;
+const ARCHIVE_WAIT_MS = 5 * 60_000;
 
 const {
   positionals: [verb],
@@ -36,6 +38,7 @@ const {
     "model-token": { type: "string" },
     model: { type: "string" },
     "small-model": { type: "string" },
+    "archive-path": { type: "string", multiple: true, default: [] },
     after: { type: "string", default: "0" },
     json: { type: "boolean", default: false },
   },
@@ -96,6 +99,7 @@ function init() {
     model: flags.model,
     smallModel: flags["small-model"],
     modelBaseUrl: MODEL_GATEWAY_URL,
+    archivePaths: flags["archive-path"],
     ...(committer && { committer }),
   });
   writeFileSync(paths.modelToken, flags["model-token"], { mode: 0o600 });
@@ -342,9 +346,43 @@ async function run() {
         pending.delete(id);
         req.resolve({ behavior: "deny", message: "Session stopped." });
       }
-      emit("exited", { reason: cmd.reason ?? "stopped" });
       q?.close();
+      await archive();
+      emit("exited", { reason: cmd.reason ?? "stopped" });
     }
+  }
+
+  async function archive() {
+    const collector = fileURLToPath(new URL("./collect-logs.mjs", import.meta.url));
+    if (!existsSync(collector)) return;
+    const since = readEvents()[0]?.at;
+    const child = spawn(
+      process.execPath,
+      [
+        collector,
+        "--harness-dir",
+        dir,
+        ...(state.nativeSessionId ? ["--claude-session", state.nativeSessionId] : []),
+        ...(config.archivePaths ?? []).flatMap((path) => ["--path", path]),
+        ...(since ? ["--since", new Date(since).toISOString()] : []),
+        "--upload",
+        new URL("archive", config.syncUrl).href,
+        "--auth",
+        "bearer",
+      ],
+      { env: { ...process.env, QM_ARCHIVE_TOKEN: config.token }, stdio: ["ignore", "ignore", "inherit"] },
+    );
+    const timer = setTimeout(() => child.kill("SIGTERM"), ARCHIVE_WAIT_MS);
+    const code = await new Promise((done) =>
+      child
+        .on("exit", (exit, signal) => done(exit ?? signal))
+        .on("error", (error) => {
+          console.error(`starting the log collector failed: ${error.message}`);
+          done(-1);
+        }),
+    );
+    clearTimeout(timer);
+    if (code !== 0) emit("error", { message: `saving this session's logs failed (exit ${code}); bridge.log has why` });
   }
 
   function flushHeld() {

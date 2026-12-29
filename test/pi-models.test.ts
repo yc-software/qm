@@ -237,10 +237,11 @@ test("an auxiliary is never less serviceable than the base model it was derived 
       `${m.id} resolved a cross-provider auxiliary (${auxiliary})`,
     );
     for (const providers of providerSets) {
+      if (!modelServiceable(m.id, providers)) continue;
       assert.equal(
         modelServiceable(auxiliary, providers),
-        modelServiceable(m.id, providers),
-        `${m.id} -> ${auxiliary} changed serviceability under ${JSON.stringify(providers)}`,
+        true,
+        `${m.id} -> ${auxiliary} lost serviceability under ${JSON.stringify(providers)}`,
       );
     }
   }

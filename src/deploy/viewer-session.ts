@@ -1,11 +1,11 @@
-import { deriveKey, openSession, sessionLifetime } from "../../plugins/portal/src/session.ts";
+import { appSessionKey, deriveKey, openSession, sessionLifetime } from "../../plugins/portal/src/session.ts";
 import { orgId } from "../config.ts";
 
 export const FRAME_SESSION_COOKIE = "portal_session_x";
 
 export interface PortalViewerSession {
   sub: string;
-  appOnly: boolean;
+  kind: "portal" | "app-member" | "guest";
   t?: string;
 }
 
@@ -15,8 +15,9 @@ export function portalSession(
   now = Date.now(),
   maxAgeSeconds = sessionLifetime().max,
   match?: (session: PortalViewerSession) => boolean,
+  host?: string,
 ): PortalViewerSession | null {
-  return portalSessionFrom(cookieHeader, "portal_session", secret, now, maxAgeSeconds, match);
+  return portalSessionFrom(cookieHeader, "portal_session", secret, now, maxAgeSeconds, match, host);
 }
 
 export function portalSessionFrom(
@@ -26,16 +27,20 @@ export function portalSessionFrom(
   now = Date.now(),
   maxAgeSeconds = sessionLifetime().max,
   match?: (session: PortalViewerSession) => boolean,
+  host?: string,
 ): PortalViewerSession | null {
   const key = deriveKey(secret, "portal.session.v1");
+  const hostKey = host ? appSessionKey(secret, host) : undefined;
   const expectedOrg = orgId();
   let fallback: PortalViewerSession | null = null;
   for (const token of readCookies(cookieHeader, name)) {
-    const session = openSession(token, key, now, expectedOrg, maxAgeSeconds);
-    if (!session) continue;
+    const member = hostKey && openSession(token, hostKey, now, expectedOrg, maxAgeSeconds);
+    const session = member ?? openSession(token, key, now, expectedOrg, maxAgeSeconds);
+    if (!session || (member && (!member.appOnly || !member.t))) continue;
+    const portalKind = session.appOnly ? "guest" : "portal";
     const viewer: PortalViewerSession = {
       sub: session.sub,
-      appOnly: session.appOnly === true,
+      kind: member ? "app-member" : portalKind,
       ...(session.t !== undefined ? { t: session.t } : {}),
     };
     if (!match || match(viewer)) return viewer;

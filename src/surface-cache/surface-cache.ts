@@ -8,7 +8,6 @@ import { fold } from "../identity/user-tenancy.ts";
 import type {
   CachedMessage,
   ContainerState,
-  LiveFallback,
   IngestEvent,
   RecalledRoomMessage,
   RecallRoomMessagesInput,
@@ -22,7 +21,6 @@ export type {
   CachedMessage,
   ContainerSummary,
   IngestEvent,
-  LiveFallback,
   ReadMessagesOpts,
   SearchOpts,
   SurfaceCache,
@@ -33,6 +31,7 @@ const DEFAULT_READ_LIMIT = 100;
 const MAX_READ_LIMIT = 500;
 const DEFAULT_SEARCH_LIMIT = 50;
 const DEFAULT_THREADS_LIMIT = 50;
+const PASSIVE_MEMORY_BATCH_LIMIT = 50;
 
 function normalizeEvent(event: IngestEvent): IngestEvent {
   return JSON.parse(jsonbStringify(event)) as IngestEvent;
@@ -118,13 +117,12 @@ const PASSIVE_MEMORY_PREDICATE = [
 
 export function createPostgresSurfaceCache(
   connectionString: string,
-  opts: { liveFallback?: LiveFallback; claimMemoryOnIngest?: boolean } = {},
+  opts: { claimMemoryOnIngest?: boolean } = {},
 ): SurfaceCache {
   const orgId = configOrgId();
   const pg = createPgPool(connectionString);
   const { q, pool, close } = pg;
 
-  const liveFallback = opts.liveFallback;
   const claimMemoryOnIngest = opts.claimMemoryOnIngest === true;
 
   function rowToMessage(r: Record<string, unknown>): CachedMessage {
@@ -410,7 +408,7 @@ export function createPostgresSurfaceCache(
           rooms.map((r) => r.surface),
           rooms.map((r) => r.account),
           rooms.map((r) => r.container),
-          DEFAULT_SEARCH_LIMIT,
+          PASSIVE_MEMORY_BATCH_LIMIT,
         ],
       );
       for (const r of rows) {
@@ -455,7 +453,7 @@ export function createPostgresSurfaceCache(
           rooms.map((r) => r.surface),
           rooms.map((r) => r.account),
           rooms.map((r) => r.container),
-          DEFAULT_SEARCH_LIMIT,
+          PASSIVE_MEMORY_BATCH_LIMIT,
         ],
       );
     },
@@ -553,10 +551,6 @@ export function createPostgresSurfaceCache(
       );
       const hit = rows.map(rowToMessage);
       if (!opts.oldestFirst) hit.reverse();
-      if (hit.length === 0 && liveFallback && !opts.noFallback && !opts.before) {
-        const live = await liveFallback(container, opts);
-        if (live) return live;
-      }
       return hit;
     },
 
