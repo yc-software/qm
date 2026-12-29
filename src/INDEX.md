@@ -105,6 +105,7 @@ Feature flags, teams and the rest
 - `keychain`, `serviceCreds` and `connectorTokens` are three views of one `createKeychain` store: `serviceCreds` adds deployment broker credentials, `connectorTokens` adds an operator-token fallback (`src/wiring.ts#withDeploymentCredentials`, `src/wiring.ts#withOperatorTokenFallback`).
 - Test wrappers of `buildApp` and how they differ: `test/INDEX.md` (Lookalikes).
 - The scheduler receives `surfaceCache` in `src/wiring.ts#const scheduler = createScheduler` to verify guest chat membership at fire time. The cache is built with only `claimMemoryOnIngest` (`src/wiring.ts#createPostgresSurfaceCache(databaseUrl`); a mirror miss returns no rows rather than reading a surface live.
+- `createWatchers` receives `isOrgAdmin`, so an org admin can own a watch in a group they are not in (`src/wiring.ts#createWatchers`; rules in `src/triggers/INDEX.md`).
 - Two `ControlService` instances over the same `App`: one for agent tools (`src/wiring.ts#orchestratorDeps.control`), one for HTTP routes (`src/api/server.ts#createControlService(app, deps.scheduler)`).
 - Three things named org scope: `src/config.ts#export function orgScope` (reads `process.env`), the `orgScope` constant in `buildApp` (from `config.orgId`), and the one inside `createFeatureFlagStore` (calls `orgId()`).
 
