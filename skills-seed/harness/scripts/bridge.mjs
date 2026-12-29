@@ -23,8 +23,6 @@ const SYNC_BATCH = 200;
 const RESTART_MAX_MS = 60_000;
 const CONNECT_WAIT_MS = 30_000;
 const QUESTION_WAIT_S = 7 * 24 * 60 * 60;
-// The collector reads, scrubs and uploads up to 20 MiB; past five minutes it is stuck, and the
-// session's stop must still report exited.
 const ARCHIVE_WAIT_MS = 5 * 60_000;
 
 const {

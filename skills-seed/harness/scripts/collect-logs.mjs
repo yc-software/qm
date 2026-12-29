@@ -19,17 +19,10 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-// Size bounds the archive is asked to keep. A file over head + tail keeps its start (how the
-// session began) and its larger end (where it failed); the report says how much was cut.
 const FILE_HEAD_BYTES = 1024 * 1024;
 const FILE_TAIL_BYTES = 4 * 1024 * 1024;
-// Uncompressed budget before tar: room for several capped files, so the gzip (logs compress
-// roughly 3-5x) usually lands under UPLOAD_BYTES; anything left out is listed in the report.
 const TOTAL_BYTES = 48 * 1024 * 1024;
-// Core's per-archive logs limit (MAX_LOGS_BYTES in src/harness/session-archive.ts).
 const UPLOAD_BYTES = 20 * 1024 * 1024;
-// The report is read in a thread and by the next agent; it lists the first problems and the
-// exact count of the rest, which stay in the logs.
 const REPORT_ITEMS = 40;
 const REPORT_LINE_CHARS = 300;
 const HARNESS_SECRETS = new Set(["config.json", "model-token", "attach.sock", "supervisor.pid"]);
@@ -172,7 +165,6 @@ function readBounded(path) {
   }
 }
 
-// Follows a symlink only for the path it was named by, so a link back up the tree cannot loop.
 function walk(path, named = true) {
   let stat;
   try {
