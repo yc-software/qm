@@ -154,6 +154,8 @@ Terms. A tenant is one row of `tenants`. Most tables carry `tenant_id`, defaulti
 | `db/migrations/0071-participants-mixed-email.sql`                          | Concurrent partial index `participants_by_tenant_mixed_email` on email principals that are not lower-case.                                                                                     |
 | `db/migrations/0072-render-sandbox-namespace-and-e2b-deploy-bodies.sql`    | Durable maps `render_sandbox_namespace` and `e2b_deploy_bodies` with RLS and claim functions.                                                                                                  |
 | `db/migrations/0073-drop-render-app-storage.sql`                           | Refuses while Render Web Service app rows remain; strips old fields from `render_deploy_bodies`; drops `render_app_storage` and its claim functions.                                           |
+| `db/migrations/0078-watcher-destination-backfill.sql`                      | Backfills `watchers.json->'destination'` to the owner's principal DM where missing and bumps `durable_map_versions` for `watchers`.                                                            |
+| `db/migrations/0079-watch-receipts-health-index.sql`                       | Concurrent partial index `watch_receipts_watch_run` on `watch_receipts (tenant_id, watch_id, run_key) WHERE run_key IS NOT NULL`.                                                              |
 
 ## Tests
 

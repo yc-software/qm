@@ -159,6 +159,7 @@ struct WorkspaceInlineImages: InlineImageProvider {
       try Task.checkCancellation()
       return Image(image, scale: 1, label: Text(label))
     } catch {
+      Log.background.failure("Inline image", error)
       return Image(systemName: "photo.badge.exclamationmark")
     }
   }

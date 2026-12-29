@@ -44,7 +44,7 @@ A "chat host" is an external chat product that sends QM normalized events (messa
 
 ## State
 
-- No tables of its own. Inbound messages, deletions (as tombstones) and the agent's own posts and edits are written to the surface cache through `App.ingestSurfaceEvents`; lookups go through `readMessages`. A row's `ts` is `<epoch seconds>.<message id zero-padded to 20 digits>`.
+- No tables of its own. Inbound messages, deletions (as tombstones) and the agent's own posts and edits are written to the surface cache through `App.ingestSurfaceEvents`; lookups go through `readMessages`, which reads the mirror only. A row's `ts` is `<epoch seconds>.<message id zero-padded to 20 digits>`.
 - Deliveries are enqueued with `src/reach/reach.ts#reachEnqueue` (`Surface.post`, notices) and consumed by each host's relay.
 - Signed partner group events also update the full and internal rosters on the message container before deciding whether to act, including reactions, buttons and empty rosters (`src/surfaces/generic-chat/inbound.ts#recordGroup`).
 - Group rosters are reported through `registerGroup`, wired to `directory.upsertGroup` (`src/wiring.ts#registerGroup`). Passing no members invalidates the roster: open group, guests, a conflicting author, no humans, or a failed classification. A signed partner message edit or deletion that omits its author also invalidates the directory. Other events with an unlisted internal actor leave an otherwise internal directory roster alone.

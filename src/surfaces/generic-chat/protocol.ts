@@ -217,7 +217,6 @@ export async function findMessage(
     ...(opts.self ? { self: true } : {}),
     ...(opts.includeDeleted ? { includeDeleted: true } : {}),
     limit: 1,
-    noFallback: true,
   });
   return hit;
 }
