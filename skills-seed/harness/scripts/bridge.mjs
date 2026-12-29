@@ -375,7 +375,14 @@ async function run() {
       { env: { ...process.env, QM_ARCHIVE_TOKEN: config.token }, stdio: ["ignore", "ignore", "inherit"] },
     );
     const timer = setTimeout(() => child.kill("SIGTERM"), ARCHIVE_WAIT_MS);
-    const code = await new Promise((done) => child.on("exit", done).on("error", () => done(-1)));
+    const code = await new Promise((done) =>
+      child
+        .on("exit", (exit, signal) => done(exit ?? signal))
+        .on("error", (error) => {
+          console.error(`starting the log collector failed: ${error.message}`);
+          done(-1);
+        }),
+    );
     clearTimeout(timer);
     if (code !== 0) emit("error", { message: `saving this session's logs failed (exit ${code}); bridge.log has why` });
   }

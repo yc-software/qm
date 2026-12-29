@@ -27,7 +27,13 @@ export const SESSION_ARCHIVE_MAX_BODY_BYTES = Math.ceil((MAX_LOGS_BYTES * 4) / 3
 
 export const sessionArchiveBody = z.strictObject({
   archiveId: z.uuid(),
-  label: z.string().trim().min(1).max(300).optional(),
+  // Only names the archive in its thread post; a long one is cut, not refused, so the logs still save.
+  label: z
+    .string()
+    .trim()
+    .min(1)
+    .transform((label) => label.slice(0, 300))
+    .optional(),
   report: z.string().min(1).max(MAX_REPORT_CHARS),
   logs: z
     .base64()
@@ -199,7 +205,9 @@ export function createSessionArchives(deps: SessionArchivesDeps) {
         },
       });
     } finally {
-      await deps.sandbox.teardown(handle, { keepWarm: true });
+      await deps.sandbox
+        .teardown(handle, { keepWarm: true })
+        .catch((error) => reportFailure("session archive: teardown", error, computer.id));
     }
   }
 
