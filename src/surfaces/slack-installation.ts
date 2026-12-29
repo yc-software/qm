@@ -853,9 +853,10 @@ export function createSlackInstallationStore(
     },
 
     async setAppIcon(input) {
-      const rec = input.personaId
-        ? (await personaRecord(input.personaId, input.workspace)).record
-        : await map.get(orgId);
+      const { record: rec, reason } = input.personaId
+        ? await personaRecord(input.personaId, input.workspace)
+        : { record: await map.get(orgId), reason: undefined };
+      if (reason) console.warn(`[slack] persona=${input.personaId} icon sync skipped: ${reason}`);
       if (!isInstallationRecord(rec) || rec.disabled || !rec.appId) return null;
       if (!(await getStoredConfigToken())) return null;
       const accessToken = resolveConfigAccessToken(undefined, false, input.updatedBy);
