@@ -6,7 +6,7 @@ Covers: `test/`
 
 ## Entry points
 
-`test/slack-index.integration.test.ts#Slack app posts naming a member` checks app posts and typed member messages in both identity modes.
+`test/slack-index.integration.test.ts#Slack app posts naming a member` checks app posts and typed member messages in both identity modes. `test/slack-mirror-backfill.test.ts#live text refresh` checks that history updates preserve known bot authorship.
 
 `test/slack-verified-channel.test.ts#roster refresh bounds` checks concurrent Slack lookups and repeated IDs at two roster sizes.
 
