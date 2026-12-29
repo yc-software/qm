@@ -6,8 +6,7 @@ import { canonicalJson } from "../../../cli/src/canonical-json.ts";
 import { errMessage } from "../../util/errors.ts";
 import { MAX_INBOUND_FILES } from "../../core/attachments.ts";
 import { publicFetch } from "../../util/network.ts";
-import { refuseWithoutPerson, sendJson } from "../http.ts";
-import { carriesPersonAuthority } from "../artifact-share.ts";
+import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
 import { withActor, withInternalAudience, type ApiCtx, type Route } from "./route.ts";
 import {
@@ -113,7 +112,7 @@ async function listItems(ctx: ApiCtx): Promise<void> {
 }
 
 async function ingestItems(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadLoopForWork(ctx);
+  const loaded = await loadLoopForWork(ctx, "stage");
   if (!loaded) return;
   const { deps, loop } = loaded;
   if (!ctx.capability) {
@@ -258,9 +257,8 @@ function proposalFrom(item: LoopItem, raw: unknown): LoopSourcePayload | null {
 }
 
 async function actOnItem(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadItem(ctx, loadLoopForWork);
+  const loaded = await loadItem(ctx, (request) => loadLoopForWork(request, "action"));
   if (!loaded) return;
-  if (ctx.capability && !carriesPersonAuthority(ctx.capability)) return refuseWithoutPerson(ctx.res);
   const { deps, loop } = loaded;
   let item = loaded.item;
   const body = isObj(ctx.body) ? ctx.body : {};
@@ -411,7 +409,7 @@ const followUpOptionsSchema = z.object({
 });
 
 async function followUpOnItem(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadItem(ctx, loadLoopForWork);
+  const loaded = await loadItem(ctx, (request) => loadLoopForWork(request, "stage"));
   if (!loaded) return;
   const { deps, loop, item } = loaded;
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;

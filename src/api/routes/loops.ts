@@ -16,9 +16,10 @@ import type { CronStore } from "../../cron/cron-store.ts";
 import { DEFAULT_CRON_TIMEZONE, userScheduleFromBody, validateUserSchedule } from "../../cron/schedule.ts";
 import type { ScopedConfigStore } from "../../resolution/config-store.ts";
 import { errMessage, reportFailure, swallow } from "../../util/errors.ts";
-import { refuseImpersonated, sendJson } from "../http.ts";
+import { sendJson } from "../http.ts";
 import {
   actingPrincipal,
+  authorizeDefinition,
   loadAdministrable,
   loadOwnedLoop,
   loadLoopForWork,
@@ -172,8 +173,7 @@ async function createLoop(ctx: ApiCtx): Promise<void> {
   const deps = ctx.deps.loops;
   const acting = actingPrincipal(ctx);
   if (!acting) return;
-  if (ctx.actor?.imp) return refuseImpersonated(ctx.res);
-  if (ctx.capability && !ctx.capability.botActor && !(await requireSignOff(ctx, "Create a loop", true))) return;
+  if (!(await authorizeDefinition(ctx, "Create a loop"))) return;
   const b = isObj(ctx.body) ? ctx.body : {};
   if (typeof b.name !== "string" || !b.name.trim())
     return sendJson(ctx.res, 400, { error: "bad_request", message: "name required" });
@@ -316,13 +316,7 @@ async function patchLoop(ctx: ApiCtx): Promise<void> {
   const stopping = Object.keys(b).length === 1 && (b.state === "paused" || b.state === "archived");
   const loaded = stopping ? await loadAdministrable(ctx) : await loadOwnedLoop(ctx);
   if (!loaded) return;
-  if (
-    !stopping &&
-    ctx.capability &&
-    !ctx.capability.botActor &&
-    !(await requireSignOff(ctx, "Change a loop definition", true))
-  )
-    return;
+  if (!stopping && !(await authorizeDefinition(ctx, "Change a loop definition"))) return;
   const { deps, loop, acting } = loaded;
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;
   const { value: fields, invalid } = loopFieldsFromBody(ctx, b, true);
@@ -448,7 +442,7 @@ async function previewLoopTriage(ctx: ApiCtx): Promise<void> {
 }
 
 async function fireLoopNow(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadLoopForWork(ctx);
+  const loaded = await loadLoopForWork(ctx, "stage");
   if (!loaded) return;
   const { deps, loop } = loaded;
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;

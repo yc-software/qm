@@ -380,7 +380,15 @@ test("send posts through the source adapter, records the outcome, and refuses a 
   const ingest = { items: [{ ...ITEM, slack: { ...ITEM.slack, ts: "1.3" } }] };
   await call(w, { method: "POST", path: `/v1/loops/${loop.id}/items`, body: ingest, capability: bot });
   const botItem = (await w.loops.items.byLoop(loop.id)).find((entry) => entry.id !== item.id)!;
-  const action = `/v1/loops/${loop.id}/items/${botItem.id}/action`;
+  const path = `/v1/loops/${loop.id}/items/${botItem.id}`;
+  const follow = await call(w, {
+    method: "POST",
+    path: `${path}/followup`,
+    body: { message: "Revise." },
+    capability: bot,
+  });
+  assert.equal(follow.status, 200);
+  const action = `${path}/action`;
   const botSend = await call(w, { method: "POST", path: action, body: { kind: "send" }, capability: bot });
   assert.deepEqual([botSend.status, w.sent.length], [403, 1]);
 });

@@ -88,10 +88,19 @@ export async function loadOwnedLoop(ctx: ApiCtx) {
   return loaded && (await requireLoopOwner(ctx, loaded.loop, loaded.acting.actorId)) ? loaded : null;
 }
 
-export async function loadLoopForWork(ctx: ApiCtx) {
+export async function authorizeDefinition(ctx: ApiCtx, summary: string): Promise<boolean> {
+  if (ctx.actor?.imp) {
+    refuseImpersonated(ctx.res);
+    return false;
+  }
+  return !ctx.capability || ctx.capability.botActor === true || requireSignOff(ctx, summary, true);
+}
+
+export async function loadLoopForWork(ctx: ApiCtx, operation: "stage" | "action") {
   const loaded = await loadOwnedLoop(ctx);
   if (!loaded) return null;
-  if (ctx.capability && !ctx.capability.botActor && !carriesPersonAuthority(ctx.capability)) {
+  const botStage = operation === "stage" && ctx.capability?.botActor === true;
+  if (ctx.capability && !botStage && !carriesPersonAuthority(ctx.capability)) {
     refuseWithoutPerson(ctx.res);
     return null;
   }

@@ -447,6 +447,8 @@ test("a Slack bot's turn raises approval cards at its loop's ship gates", async 
   const created = await bot("POST", "/v1/loops", CREATE);
   assert.equal(created.status, 200);
   const id = (created.body as { loop: { id: string } }).loop.id;
+  assert.equal((await bot("PATCH", `/v1/loops/${id}`, { playbook: "Review release notes." })).status, 200);
+  assert.equal((await bot("POST", `/v1/loops/${id}/fire`)).status, 200);
   const grant = await bot("POST", `/v1/loops/${id}/grants`, { shipAction: "open_pr" });
   const autopilot = await bot("POST", `/v1/loops/${id}/autopilot`, { enabled: true });
   const decision = await bot("POST", `/v1/loops/${id}/outputs/o1/decide`, { decision: "ship" });
