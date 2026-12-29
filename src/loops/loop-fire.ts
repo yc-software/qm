@@ -260,13 +260,12 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     const previous = loop.health;
     const quarantine = verdict.actions.some((action) => action.type === "quarantine");
     if (quarantine) {
-      const quarantineLoop = async () => {
-        if (sweepAt !== undefined) {
-          const current = await deps.loops.get(loop.id);
-          if (!current || !isStale(current, sweepAt) || current.lastFiredAt !== loop.lastFiredAt) return false;
-        }
-        return deps.loops.setState(loop.id, "quarantined");
-      };
+      const quarantineLoop = () =>
+        deps.loops.setState(
+          loop.id,
+          "quarantined",
+          (current) => sweepAt === undefined || (isStale(current, sweepAt) && current.lastFiredAt === loop.lastFiredAt),
+        );
       const changed =
         sweepAt !== undefined && deps.lock
           ? await deps.lock.tryWithLock(`loop-lifecycle:${loop.id}`, quarantineLoop)

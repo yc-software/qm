@@ -69,7 +69,7 @@ export interface LoopStore {
   list(): Promise<Loop[]>;
   claimTenants(): Promise<ClaimedRow[]>;
   update(id: string, patch: LoopPatch): Promise<Loop | null>;
-  setState(id: string, state: LoopState): Promise<Loop | null>;
+  setState(id: string, state: LoopState, when?: (current: Loop) => boolean): Promise<Loop | null>;
   setHealth(id: string, health: LoopHealth, reason?: string, throttle?: boolean): Promise<Loop | null>;
   recordFireOutcome(id: string, outcome: FireOutcome): Promise<Loop | null>;
   recordScan(id: string, startedAt: number): Promise<Loop | null>;
@@ -234,7 +234,12 @@ export function createLoopStore(backing: DurableMap<Loop>): LoopStore {
         return { ...loop, ...fields };
       });
     },
-    setState: (id, state) => merge(id, stateFields(state)),
+    async setState(id, state, when) {
+      const [updated] = await backing.mutateMany([
+        { id, apply: (loop) => (loop && (!when || when(loop)) ? { ...loop, ...stateFields(state) } : null) },
+      ]);
+      return updated ?? null;
+    },
     setHealth: (id, health, reason, throttle) =>
       merge(id, { health, healthReason: reason, throttle: throttle || undefined }),
     async recordFireOutcome(id, outcome) {
