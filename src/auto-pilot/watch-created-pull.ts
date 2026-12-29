@@ -179,7 +179,7 @@ export async function watchCreatedPull(
   claims: CapabilityClaims,
   request: BrokerRequest,
   result: BrokerResult,
-  opening: { forget: () => Promise<void> } | undefined,
+  forgetOpening: (() => Promise<void>) | undefined,
   policyFor: (repo: string) => Promise<ApprovalPolicy>,
   disconnect?: AbortSignal,
 ) {
@@ -205,7 +205,7 @@ export async function watchCreatedPull(
   if (run && deps.mergeQuestions) {
     const opened = { ...target, from: isCommit(pr.base?.sha) ? pr.base.sha : sha };
     await recordOpenedPull(tenant, deps.mergeQuestions, run, opened).catch(failed("opened PR record"));
-    await opening?.forget().catch(failed("PR opening record"));
+    await forgetOpening?.().catch(failed("PR opening record"));
   }
   if (live.request.approval || typeof request.credential !== "string" || !personalCredentialId(request.credential))
     return;

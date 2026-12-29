@@ -3,7 +3,7 @@ import type { Tenant } from "../tenants/context.ts";
 import { swallow } from "../util/errors.ts";
 import { chatBefore, ownWordsBefore, type ChatSignals } from "./merge-chat.ts";
 import { personalRequest, pullIdentity } from "./merge-context.ts";
-import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
+import type { MergeTarget, PullOrigin, ReviewedTarget } from "./merge-gate.ts";
 import { chatJudge } from "./merge-judge.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
 import type { AskReviewer } from "./service.ts";
@@ -24,14 +24,19 @@ function openingKey({ owner, repo }: Repo, head: string) {
 }
 
 export async function recordOpening(tenant: Tenant, questions: MergeQuestionStore, run: Run, repo: Repo, head: string) {
-  const key = openingKey(repo, head);
   const { id: replyRunId, sessionId: threadRef, request } = run;
-  const added = await questions.open(tenant, key, threadRef, { actorId: request.actor.id, replyRunId });
-  return { added, forget: () => questions.forget(tenant, key, threadRef) };
+  return questions.open(tenant, openingKey(repo, head), { threadRef, actorId: request.actor.id, replyRunId });
 }
 
-export const adoptOpening = (tenant: Tenant, questions: MergeQuestionStore, target: ReviewedTarget, head: string) =>
-  questions.adopt(tenant, openingKey(target, head), sameCase(target), (threadRef) => openedKey(threadRef, target));
+export const adoptOpening = (
+  tenant: Tenant,
+  questions: MergeQuestionStore,
+  target: ReviewedTarget,
+  { head, createdAt }: PullOrigin,
+) =>
+  questions.adopt(tenant, openingKey(target, head), sameCase(target), createdAt, (threadRef) =>
+    openedKey(threadRef, target),
+  );
 
 export async function recordOpenedPull(
   tenant: Tenant,
@@ -76,7 +81,12 @@ export async function upFrontRequest(
   const spent = await questions.spent(tenant, replied.id, recorded);
   if (spent) return no(spent, { disclosure: spent });
   const asked = { actor: replied.request.actor, threadRef };
-  const { text, turns, dropped, stopped } = await ownWordsBefore(tenant, deps.signals, before.items, asked);
+  const { text, turns, dropped, stopped, stoppedByPerson } = await ownWordsBefore(
+    tenant,
+    deps.signals,
+    before.items,
+    asked,
+  );
   const chat = { ...before, text, turns, askedAt: text ? before.items[0]!.createdAt : replied.createdAt };
   const judge = chatJudge(tenant, questions, deps.ask, target, chat, replied, null, true);
   const { consent, reason, unread } = await judge("");
@@ -95,7 +105,11 @@ export async function upFrontRequest(
       true,
     )("");
     if (whole.unread) return no(whole.reason, { unread: true });
-    if (whole.consent) return no("the work was stopped after this merge was asked for");
+    if (whole.consent) {
+      const reason = "the work was stopped after this merge was asked for";
+      if (stoppedByPerson) await questions.withdraw(tenant, replied.id, recorded, { reason });
+      return no(reason);
+    }
   }
   return no(why, consent === "ask" ? {} : { absent: true });
 }

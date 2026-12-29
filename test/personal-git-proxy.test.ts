@@ -605,6 +605,7 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   let drafted = false;
   let claiming: (() => Promise<unknown>) | undefined;
   let lost = false;
+  let createdAt = 0;
   const queries = t.mock.method(pg.Client.prototype, "query");
   const questions = built.mergeQuestions!;
   const claim: typeof questions.claim = async (...evidence) => {
@@ -632,7 +633,11 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
     const files = [{ filename: "a.ts", status: "added", patch: "+1" }];
     const compared = { merge_base_commit: { sha: from }, files };
     const pull = githubPull(sha, from, queued);
-    Object.assign(pull.data.repository.pullRequest, { headRefName: `b${number}`, headRepositoryOwner: { login: "O" } });
+    Object.assign(pull.data.repository.pullRequest, {
+      createdAt: new Date(createdAt || Date.now()),
+      headRefName: `b${number}`,
+      headRepositoryOwner: { login: "O" },
+    });
     return { status: 200, text: async () => JSON.stringify(url.endsWith("/graphql") ? pull : compared) };
   };
   const ask = async (_: string, prompt: string) => {
@@ -853,6 +858,10 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   await unlinked.say("hold off");
   assert.equal(await unlinked.live("thanks"), 409, "a failed link write still ties the PR to its request");
   assert.equal(await (await kickoff(request)).live("thanks"), 200);
+  const elsewhere = await kickoff(request);
+  createdAt = Date.now() - 3_600_000;
+  assert.equal(await elsewhere.live("thanks"), 403, "a PR created at another time does not take its link");
+  createdAt = 0;
   lost = false;
   const clarified = await kickoff("Use the second option", "needs-human", request);
   assert.equal(enrolled, true, "enrollment reads the earlier messages the merge will read");
@@ -882,8 +891,11 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
       const asked = await kickoff("Use the second option", "low-risk", request, ...Array(more).fill("Use blue"));
       queries.mock.resetCalls();
       assert.equal(await asked[submit]("thanks"), submit === "watch" ? "merged" : 200);
-      reads.push(queries.mock.calls.filter(({ arguments: [q] }) => JSON.stringify(q).includes("asked AS")).length);
+      reads.push(
+        queries.mock.calls.filter(({ arguments: [q] }) => JSON.stringify(q).includes("RECURSIVE asked AS")).length,
+      );
     }
+    assert.ok(reads[0]);
     assert.equal(reads[0], reads[1], "earlier messages add no Stop queries");
   }
   const { run: chore } = await clarified.queue("Tidy up", { origin: { kind: "automation" } });
@@ -901,6 +913,11 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   const forget = "DELETE FROM run_signals WHERE tenant_id = $1 AND run_id = $2";
   assert.equal((await db.query(forget, [testTenant.id, halted.id])).rowCount, 1);
   assert.match(await halted.watch(), /stopped by user/, "a Stop during submission is remembered");
+  const ended = await kickoff("Use the second option", "low-risk", request);
+  await built.signals.send(ended.id, { kind: "abort", reason: USER_STOP });
+  assert.match(await ended.watch(), /stopped after this merge was asked for/);
+  assert.equal((await db.query(forget, [testTenant.id, ended.id])).rowCount, 1);
+  assert.notEqual(await ended.watch(), "merged", "and so is one that dropped the earlier messages");
   const unclear = await kickoff("Build it and maybe merge", "low-risk");
   assert.match(await unclear.watch(), /needs clarification/, "an unclear request is not treated as no request");
   const standing = await kickoff("Build it and open a PR", "low-risk");
@@ -936,6 +953,16 @@ test("a submission claim checks the transcript, queue, lease and question in the
   const reserve = (candidate: typeof one) => questions.record(testTenant, candidate, true);
   assert.deepEqual((await Promise.all([reserve(one), reserve(two)])).sort(), [false, true]);
   assert.ok(await questions.record(testTenant, q));
+  const branch = `chat-pr-opening:${randomUUID()}`;
+  const open = (replyRunId: string) => questions.open(testTenant, branch, { threadRef, actorId: actor.id, replyRunId });
+  await open("sent");
+  await (
+    await open("refused")
+  )();
+  const key = `chat-pr-opened:${randomUUID()}`;
+  await questions.adopt(testTenant, branch, q, Date.now(), () => key);
+  const linked = await questions.matches(testTenant, { key, threadRef }, Date.now());
+  assert.partialDeepStrictEqual(linked, { replyRunId: "sent" }, "a refused retry keeps the first attempt's link");
   const request = {
     actor,
     origin: { kind: "human" as const },

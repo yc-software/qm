@@ -55,7 +55,7 @@ export async function ownWordsBefore(
   signals: ChatSignals,
   items: Item[],
   { actor, threadRef }: Asked,
-): Promise<{ text: string; turns: string[]; dropped?: string; stopped?: string }> {
+): Promise<{ text: string; turns: string[]; dropped?: string; stopped?: string; stoppedByPerson?: boolean }> {
   const said = items.filter(spoke);
   const turns = [...new Set(said.flatMap(({ turnId }) => turnId ?? []))];
   if (!said.length) return { text: "", turns };
@@ -64,7 +64,9 @@ export async function ownWordsBefore(
   const [first, ...rest] = turns;
   const stopped = first && stopIn(await signals.chatSignals(tenant, [first, first, ...rest], [threadRef, threadRef]));
   const drop = (dropped: string) =>
-    stopped ? { text: "", turns: [], dropped, stopped: text } : { text: "", turns, dropped };
+    stopped
+      ? { text: "", turns: [], dropped, stopped: text, stoppedByPerson: stopped.stopped === true }
+      : { text: "", turns, dropped };
   if (said.some(({ turnId }) => !turnId)) return drop("one has no recorded turn");
   if (!said.every((item) => samePerson(typedBy(item), actor.id))) return drop("someone else also spoke");
   if (said.some(hasFiles)) return drop("one has attachments");

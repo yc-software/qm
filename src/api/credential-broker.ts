@@ -28,6 +28,7 @@ import {
   verifiedPullContext,
   reviewedHead,
   type ReviewedTarget,
+  type PullOrigin,
 } from "../auto-pilot/merge-gate.ts";
 import { enqueuePull, markReady, type GitHubRequest } from "../auto-pilot/github-merge.ts";
 import { refusalStatus, type ConsentCheck } from "../auto-pilot/merge-consent.ts";
@@ -384,7 +385,7 @@ export async function brokerCredentialCall(opts: {
   recordPullRead?: (verify: () => Promise<ReviewedTarget | undefined>) => Promise<void>;
   approvalRevision?: (repo: string) => Promise<string>;
   approvedMerge?: ConsentCheck;
-  adoptOpening?: (target: ReviewedTarget, head: string) => Promise<void>;
+  adoptOpening?: (target: ReviewedTarget, origin: PullOrigin) => Promise<void>;
   upFrontApproval?: ConsentCheck;
 }): Promise<BrokerResult> {
   const { tenant, claims, body, orgScopeId, reader, fetchImpl } = opts;
@@ -520,7 +521,7 @@ export async function brokerCredentialCall(opts: {
   if (typeof merge === "string") return deny(403, "auto_pilot_merge_held", merge, rec.host);
   if (!merge && opts.approvedMerge)
     return deny(403, "auto_pilot_merge_held", "Only a reviewed GitHub pull request can use consent.", rec.host);
-  if (merge?.headLabel) await opts.adoptOpening?.(merge.target, merge.headLabel);
+  if (merge?.origin) await opts.adoptOpening?.(merge.target, merge.origin);
   if (merge?.needsConsent && !opts.approvedMerge) {
     const reason = `auto-pilot holds this merge: commit ${merge.target.sha} needs a person to approve this merge.`;
     return {

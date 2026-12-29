@@ -9,6 +9,7 @@ import { personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { brokerConnectorCall } from "../connector-broker.ts";
 import { openPull, watchCreatedPull, watchFailure } from "../../auto-pilot/watch-created-pull.ts";
 import { watchHold, watchSubmissionHold } from "../../auto-pilot/watch-submission.ts";
+import { swallowAs } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { orgId as configOrgId } from "../../config.ts";
@@ -113,7 +114,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       },
       upFrontApproval,
       ...(deps.mergeQuestions
-        ? { adoptOpening: (target, head) => adoptOpening(tenantOf(ctx), deps.mergeQuestions!, target, head) }
+        ? { adoptOpening: (target, origin) => adoptOpening(tenantOf(ctx), deps.mergeQuestions!, target, origin) }
         : {}),
       fetchImpl: deps.brokerFetch ?? realBrokerFetch,
       usage: deps.credentialUsage,
@@ -125,10 +126,11 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       ...(deps.autoPilotReviews ? { reviews: deps.autoPilotReviews } : {}),
       ...(approvedMerge ? { approvedMerge } : {}),
     });
-  const opening = capability ? await openPull(tenantOf(ctx), deps, capability, body as BrokerRequest) : undefined;
+  const forgetOpening = capability ? await openPull(tenantOf(ctx), deps, capability, body as BrokerRequest) : undefined;
   const result = await call();
   const answered = upstreamStatus(result);
-  if (opening?.added && answered >= 400 && answered < 500) await opening.forget();
+  if (answered >= 400 && answered < 500)
+    await forgetOpening?.().catch(swallowAs("auto-pilot: PR opening cleanup", undefined));
   if (capability && answered === 201) {
     const enrollment = await watchCreatedPull(
       tenantOf(ctx),
@@ -136,7 +138,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       capability,
       body as BrokerRequest,
       result,
-      opening,
+      forgetOpening,
       policyFor,
       ctx.req && "signal" in ctx.req && ctx.req.signal instanceof AbortSignal ? ctx.req.signal : undefined,
     ).catch((error: unknown) => watchFailure(error, capability.runId));

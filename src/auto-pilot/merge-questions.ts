@@ -7,7 +7,7 @@ import type { Tenant } from "../tenants/context.ts";
 import { jsonbStringify } from "../util/text.ts";
 import type { ReviewedTarget } from "./merge-gate.ts";
 import { pullRef, reassessScope } from "./merge-context.ts";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 interface MergeQuestion extends ReviewedTarget {
   key: string;
@@ -25,7 +25,9 @@ interface ChatEvidence {
   boundary?: UnansweredBoundary;
 }
 
-type Opening = { actorId: string; replyRunId: string };
+type Opening = { threadRef: string; actorId: string; replyRunId: string };
+
+const CREATED_WITHIN_MS = 2 * 60_000;
 
 export const mergeClaimKey = (id: string, q: Pick<MergeQuestion, "owner" | "repo" | "number">) =>
   `chat-merge:${id}:${pullRef(q)}`;
@@ -197,39 +199,45 @@ export function createMergeQuestionStore(pg: PgPool) {
           jsonbStringify({ key, at: Date.now(), withdrawn }),
         ]);
     },
-    async open(tenant: Tenant, key: string, threadRef: string, opening: Opening) {
+    async open(tenant: Tenant, key: string, opening: Opening) {
       const at = Date.now();
-      const [row] = await pg.forTenant(tenant).q(
+      const id = randomUUID();
+      const db = pg.forTenant(tenant);
+      await db.q(
         `INSERT INTO idempotency AS kept (tenant_id,id,json) VALUES ($1,$2,$3) ON CONFLICT (tenant_id,id) DO UPDATE
-         SET json=EXCLUDED.json || jsonb_build_object('openings',EXCLUDED.json->'openings' || (kept.json->'openings'))
-         RETURNING json->'openings'->$4 = $3::jsonb->'openings'->$4 AS added`,
-        [tenant.id, key, jsonbStringify({ key, at, openings: { [threadRef]: { ...opening, at } } }), threadRef],
+         SET json=EXCLUDED.json || jsonb_build_object('openings',(kept.json->'openings') || (EXCLUDED.json->'openings'))`,
+        [tenant.id, key, jsonbStringify({ key, at, openings: { [id]: { ...opening, at } } })],
       );
-      return row!.added === true;
+      return async () => {
+        await db.q(`UPDATE idempotency SET json=json #- ARRAY['openings',$3] WHERE tenant_id=$1 AND id=$2`, [
+          tenant.id,
+          key,
+          id,
+        ]);
+      };
     },
-    async adopt(tenant: Tenant, key: string, target: ReviewedTarget, openedAs: (threadRef: string) => string) {
+    async adopt(
+      tenant: Tenant,
+      key: string,
+      target: ReviewedTarget,
+      createdAt: number,
+      openedAs: (threadRef: string) => string,
+    ) {
       const db = pg.forTenant(tenant);
       const [row] = await db.q(`SELECT json->'openings' AS openings FROM idempotency WHERE tenant_id=$1 AND id=$2`, [
         tenant.id,
         key,
       ]);
-      const openings = Object.entries((row?.openings ?? {}) as Record<string, Opening & { at: number }>);
-      if (!openings.length) return;
-      const opened = openings.map(([threadRef, o]) => ({ ...o, ...target, threadRef, key: openedAs(threadRef) }));
+      const opened = Object.values((row?.openings ?? {}) as Record<string, Opening & { at: number }>)
+        .filter(({ at }) => Math.abs(createdAt - at) <= CREATED_WITHIN_MS)
+        .sort((a, b) => b.at - a.at)
+        .map((opening) => ({ ...opening, ...target, key: openedAs(opening.threadRef) }));
+      if (!opened.length) return;
       await db.q(
         `INSERT INTO idempotency (tenant_id,id,json) SELECT $1, o->>'key', o FROM jsonb_array_elements($2::jsonb) o
          ON CONFLICT (tenant_id,id) DO NOTHING`,
         [tenant.id, jsonbStringify(opened)],
       );
-    },
-    async forget(tenant: Tenant, key: string, threadRef: string) {
-      await pg
-        .forTenant(tenant)
-        .q(`UPDATE idempotency SET json=json #- ARRAY['openings',$3] WHERE tenant_id=$1 AND id=$2`, [
-          tenant.id,
-          key,
-          threadRef,
-        ]);
     },
     async record(tenant: Tenant, question: MergeQuestion, questionOnly = false): Promise<boolean> {
       const at = Date.now();

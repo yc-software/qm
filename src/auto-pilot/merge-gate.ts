@@ -261,11 +261,13 @@ export function changesIn(github: GitHubRequest, slug: string, target?: Reviewed
   };
 }
 
+export type PullOrigin = { head: string; createdAt: number };
+
 type MergeCheck =
   | string
   | {
       target: ReviewedTarget;
-      headLabel?: string;
+      origin?: PullOrigin;
       needsConsent: boolean;
       queuePullId?: string;
       readyPullId?: string;
@@ -318,7 +320,9 @@ export async function autoPilotMergeCheck(
   }
   return {
     target,
-    ...(pr.headRepositoryOwner ? { headLabel: `${pr.headRepositoryOwner.login}:${pr.headRefName}` } : {}),
+    ...(pr.headRepositoryOwner
+      ? { origin: { head: `${pr.headRepositoryOwner.login}:${pr.headRefName}`, createdAt: Date.parse(pr.createdAt) } }
+      : {}),
     needsConsent,
     changesAt: changesIn(github, slug, target, compared),
     ...(pr.isMergeQueueEnabled ? { queuePullId: pr.id } : {}),

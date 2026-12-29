@@ -7,7 +7,7 @@ const githubGraphqlConnectionMaximum = 100;
 const pullQuery = `query ReviewedPull($owner: String!, $repo: String!, $number: Int!, $gate: Boolean!, $after: String, $checksAfter: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      id state headRefOid baseRefOid isMergeQueueEnabled isInMergeQueue isDraft autoMergeRequest { enabledAt } headRefName headRepositoryOwner { login }
+      id state headRefOid baseRefOid isMergeQueueEnabled isInMergeQueue isDraft autoMergeRequest { enabledAt } createdAt headRefName headRepositoryOwner { login }
       ... @include(if: $gate) {
         mergeStateStatus
         statusCheckRollup {
@@ -128,6 +128,7 @@ async function pullPage(
           isInMergeQueue: boolean;
           isDraft: boolean;
           autoMergeRequest: { enabledAt: string } | null;
+          createdAt: string;
           headRefName: string;
           headRepositoryOwner: { login: string } | null;
           mergeStateStatus: string;
