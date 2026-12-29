@@ -2601,6 +2601,7 @@ export function buildApp(
     runtimeError: (scope, runtime) => availableRuntimeError({ deps: runtimeDeps }, scope, runtime),
     connector: watchConnectors({ directory, keychain, identity, acl, serviceCreds, auditLog }, config),
     active: (owner) => activePrincipal({ identity }, owner),
+    isOrgAdmin,
     lock: advisoryLock,
     app,
   });
