@@ -2,6 +2,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type } from "typebox";
+import { createParser } from "eventsource-parser";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
   calculateCost,
@@ -118,12 +119,43 @@ function withoutServiceTier(body: RequestInit["body"]): string | undefined {
   return JSON.stringify(parsed);
 }
 
+const OPENING_STREAM_EVENTS = new Set(["response.created", "response.in_progress", "response.queued"]);
+
+async function openingStreamEvent(response: Response): Promise<unknown> {
+  const reader = response.clone().body?.getReader();
+  if (!reader) return undefined;
+  const decoder = new TextDecoder();
+  let first: unknown;
+  const parser = createParser({
+    onEvent: (message) => {
+      if (first !== undefined) return;
+      let data: unknown;
+      try {
+        data = JSON.parse(message.data);
+      } catch {
+        data = null;
+      }
+      if (!isRecord(data) || !OPENING_STREAM_EVENTS.has(String(data.type))) first = data;
+    },
+  });
+  while (first === undefined) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parser.feed(decoder.decode(value, { stream: true }));
+  }
+  void reader.cancel();
+  return first;
+}
+
 async function refusesServiceTier(response: Response): Promise<boolean> {
-  if (response.status !== 400) return false;
-  const parsed = await response
-    .clone()
-    .json()
-    .catch(() => undefined);
+  let parsed: unknown;
+  if (response.status === 400)
+    parsed = await response
+      .clone()
+      .json()
+      .catch(() => undefined);
+  else if (response.ok && response.headers.get("content-type")?.includes("text/event-stream"))
+    parsed = await openingStreamEvent(response);
   const error = isRecord(parsed) && isRecord(parsed.error) ? parsed.error : undefined;
   return error?.param === "service_tier" || String(error?.message ?? "").includes("service_tier");
 }
@@ -144,9 +176,9 @@ function defaultTierOnRefusal(
       if (body !== undefined) return resend(input, init, body);
     }
     const response = await send(input, init);
-    if (!init || !(await refusesServiceTier(response))) return response;
-    const body = withoutServiceTier(init.body);
-    if (body === undefined) return response;
+    const body = init ? withoutServiceTier(init.body) : undefined;
+    if (!init || body === undefined || !(await refusesServiceTier(response))) return response;
+    void response.body?.cancel();
     refusedProviders.add(provider);
     console.error(`[model] ${provider} refused the requested service tier on this key; resending on the default tier`);
     return resend(input, init, body);
