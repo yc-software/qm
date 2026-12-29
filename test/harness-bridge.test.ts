@@ -10,12 +10,21 @@ import { promisify } from "node:util";
 
 const bridge = fileURLToPath(new URL("../skills-seed/harness/scripts/bridge.mjs", import.meta.url));
 
-const stubSdk = `import { existsSync, writeFileSync } from "node:fs";
+const collector = fileURLToPath(new URL("../skills-seed/harness/scripts/collect-logs.mjs", import.meta.url));
+
+const stubSdk = `import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 export function query({ prompt, options }) {
   process.emitWarning("canUseTool will not be invoked", { code: "CLAUDE_SDK_CAN_USE_TOOL_SHADOWED" });
   if (!existsSync(options.cwd + "/crashed")) process.exit(writeFileSync(options.cwd + "/crashed", "") ?? 1);
   const run = (async function* () {
     for await (const message of prompt) {
+      const project = process.env.HOME + "/.claude/projects/p";
+      mkdirSync(project, { recursive: true });
+      const failed = { type: "tool_result", tool_use_id: "u1", is_error: true, content: 'boom glpat-abcdefghijkl1234 {"password": "hunter2hunter2"}' };
+      writeFileSync(project + "/cc-1.jsonl", [
+        { type: "assistant", message: { content: [{ type: "tool_use", id: "u1", name: "Bash", input: { command: "make" } }] } },
+        { type: "user", message: { content: [failed] } },
+      ].map((l) => JSON.stringify(l)).join("\\n"));
       yield { type: "system", subtype: "init", session_id: "cc-1", model: "m", cwd: options.cwd };
       yield { type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: '{"command":"ls"}' }] } };
       const signal = new AbortController().signal;
@@ -36,6 +45,7 @@ test("the bridge restarts after a crash, replays its log after core was down and
   const sdk = join(root, "bin/node_modules/@anthropic-ai/claude-agent-sdk");
   mkdirSync(sdk, { recursive: true });
   copyFileSync(bridge, join(root, "bin/bridge.mjs"));
+  copyFileSync(collector, join(root, "bin/collect-logs.mjs"));
   writeFileSync(
     join(sdk, "package.json"),
     '{"name":"@anthropic-ai/claude-agent-sdk","type":"module","main":"index.mjs"}',
@@ -45,9 +55,14 @@ test("the bridge restarts after a crash, replays its log after core was down and
   const received = new Map<number, Record<string, unknown>>();
   const commands: Array<Record<string, unknown>> = [{ seq: 1, type: "steer", text: "go", by: "qm", onBehalfOf: "U1" }];
   let calls = 0;
+  let archived: { report: string; logs: string; auth?: string } | undefined;
   const server = createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
+    if (req.url === "/archive") {
+      archived = { ...(JSON.parse(raw) as { report: string; logs: string }), auth: req.headers.authorization };
+      return res.writeHead(201, { "content-type": "application/json" }).end("{}");
+    }
     if (++calls <= 2) return res.writeHead(503).end("down");
     const body = JSON.parse(raw) as { events: Array<Record<string, unknown> & { seq: number }>; commandCursor: number };
     for (const e of body.events) received.set(e.seq, e);
@@ -78,6 +93,7 @@ test("the bridge restarts after a crash, replays its log after core was down and
   const env = {
     ...process.env,
     GIT_CONFIG_GLOBAL: gitConfig,
+    HOME: root,
     NODE_USE_ENV_PROXY: "",
     MODEL_GATEWAY_URL: "http://127.0.0.1:9",
   };
@@ -142,4 +158,17 @@ test("the bridge restarts after a crash, replays its log after core was down and
   );
   const log = execFileSync("node", [script, "log", "--dir", dir, "--json"], { env, encoding: "utf8" });
   assert.equal(log.trim().split("\n").length, 11);
+
+  assert.equal(archived?.auth, "Bearer t");
+  assert.match(archived!.report, /tool error in Bash \{"command":"make"\}: boom \[redacted\]/);
+  const unpacked = join(root, "unpacked");
+  mkdirSync(unpacked);
+  writeFileSync(join(root, "logs.tar.gz"), Buffer.from(archived!.logs, "base64"));
+  execFileSync("tar", ["-xzf", join(root, "logs.tar.gz"), "-C", unpacked]);
+  const transcript = readFileSync(join(unpacked, "logs/claude-code/p/cc-1.jsonl"), "utf8");
+  assert.ok(
+    transcript.includes("boom [redacted]") && !transcript.includes("glpat-") && !transcript.includes("hunter2"),
+  );
+  assert.ok(existsSync(join(unpacked, "logs/harness/state/events.jsonl")));
+  assert.ok(!existsSync(join(unpacked, "logs/harness/state/config.json")));
 });

@@ -2865,6 +2865,7 @@ export function buildApp(
     eventBus: createPostgresNotifyBus<{ id: string }>(databaseUrl, "qm_harness_event", "harness events"),
     busy: async (threadRef) => (await runs.inFlightForThread(threadRef)).length > 0,
     bridgeSource: () => readFile(join(config.skillsSeedDir, "harness/scripts/bridge.mjs"), "utf8"),
+    collectorSource: () => readFile(join(config.skillsSeedDir, "harness/scripts/collect-logs.mjs"), "utf8"),
   });
   orchestratorDeps.harness = harness;
   runs.onTerminal((run) => {

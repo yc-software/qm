@@ -7,8 +7,17 @@ import {
   HARNESS_WAIT_DEFAULT_SECONDS,
 } from "../../harness/harness-sessions.ts";
 import { harnessLaunchScript, HARNESS_SYNC_PATH } from "../../harness/harness-launch.ts";
+import {
+  HARNESS_ARCHIVE_PATH,
+  saveSessionArchive,
+  SESSION_ARCHIVE_MAX_BODY_BYTES,
+  SESSION_ARCHIVE_PATH,
+  sessionArchiveBody,
+  type SessionArchive,
+} from "../../harness/session-archive.ts";
 import { capabilityComputerRefusal, SandboxAccessError } from "../../sandbox/sandbox-resources.ts";
 import { sendJson } from "../http.ts";
+import { scopeAuthorized, uploadScope } from "./file-uploads.ts";
 import { audit } from "./shared.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
@@ -19,6 +28,7 @@ const createBody = z.strictObject({
   cwd: z.string().min(1),
   model: z.string().min(1),
   smallModel: z.string().min(1),
+  archivePaths: z.array(z.string().min(1)).default([]),
 });
 
 const commandBody = z.strictObject({
@@ -54,7 +64,7 @@ async function create(ctx: ApiCtx) {
     });
   const parsed = createBody.safeParse(ctx.body);
   if (!parsed.success) return sendJson(res, 400, { error: "bad_request", message: parsed.error.message });
-  const { sandboxId, cwd, model, smallModel, ...fields } = parsed.data;
+  const { sandboxId, cwd, model, smallModel, archivePaths, ...fields } = parsed.data;
   const computer = await (
     sandboxId
       ? deps.sandboxResources.access(capability.actorId, sandboxId)
@@ -101,9 +111,11 @@ async function create(ctx: ApiCtx) {
   const script = harnessLaunchScript({
     sessionId: session.id,
     bridgeSource: await deps.harness.bridgeSource(),
+    collectorSource: await deps.harness.collectorSource(),
     cwd,
     model,
     smallModel,
+    archivePaths,
     token: await sessionToken(HARNESS_BRIDGE_AUD),
     modelToken: await sessionToken(SANDBOX_MODEL_AUD),
   });
@@ -172,8 +184,72 @@ async function sync(ctx: ApiCtx) {
   return result ? sendJson(res, 200, result) : sendJson(res, 410, { error: "gone" });
 }
 
+async function archive(ctx: ApiCtx, input: Omit<SessionArchive, "body" | "label"> & { label?: string }) {
+  const parsed = sessionArchiveBody.safeParse(ctx.body);
+  if (!parsed.success) return sendJson(ctx.res, 400, { error: "bad_request", message: parsed.error.message });
+  const saved = await saveSessionArchive(
+    { files: ctx.deps.files, deliveries: ctx.deps.deliveries, webUrl: ctx.deps.portalUrl ?? ctx.deps.publicUrl },
+    { ...input, label: input.label ?? parsed.data.label ?? "coding session", body: parsed.data },
+  );
+  audit(ctx, {
+    principalId: input.createdBy,
+    action: "session.archive",
+    resource: saved.report.id,
+    scopeLabel: input.ownerScopeId,
+  });
+  return sendJson(ctx.res, 201, saved);
+}
+
+async function archiveFromConversation(ctx: ApiCtx) {
+  const { capability } = ctx;
+  if (!capability?.threadRef) return sendJson(ctx.res, 403, { error: "conversation_token_required" });
+  const scope = uploadScope(capability, capability.actorId);
+  if (!scope || !(await scopeAuthorized(ctx, capability.actorId, scope)))
+    return sendJson(ctx.res, 403, { error: "forbidden" });
+  return archive(ctx, {
+    ownerScopeId: scope,
+    createdBy: capability.actorId,
+    ...(capability.destination ? { destination: capability.destination } : {}),
+  });
+}
+
+async function archiveFromBridge(ctx: ApiCtx) {
+  const { capability, deps, res } = ctx;
+  const id = capability?.harness;
+  if (!capability || !id) return sendJson(res, 403, { error: "forbidden" });
+  const session = await deps.harness.get(id);
+  if (!session || session.ownerScopeId !== capability.scopeId || !samePerson(session.owner, capability.actorId))
+    return sendJson(res, 410, { error: "gone" });
+  return archive(ctx, {
+    ownerScopeId: session.ownerScopeId,
+    createdBy: session.owner,
+    ...(session.destination ? { destination: session.destination } : {}),
+    label: `Claude Code: ${session.purpose}`,
+  });
+}
+
+async function collector(ctx: ApiCtx) {
+  ctx.res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "private, max-age=300" });
+  ctx.res.end(await ctx.deps.harness.collectorSource());
+}
+
 export const harnessSessionRoutes: ReadonlyArray<Route<ApiCtx>> = [
   { method: "POST", path: HARNESS_SYNC_PATH, auth: { aud: HARNESS_BRIDGE_AUD, bearer: true }, handle: sync },
+  {
+    method: "POST",
+    path: HARNESS_ARCHIVE_PATH,
+    auth: { aud: HARNESS_BRIDGE_AUD, bearer: true },
+    maxBodyBytes: SESSION_ARCHIVE_MAX_BODY_BYTES,
+    handle: archiveFromBridge,
+  },
+  {
+    method: "POST",
+    path: SESSION_ARCHIVE_PATH,
+    auth: "either",
+    maxBodyBytes: SESSION_ARCHIVE_MAX_BODY_BYTES,
+    handle: archiveFromConversation,
+  },
+  { method: "GET", path: `${SESSION_ARCHIVE_PATH}/collector`, auth: "either", handle: collector },
   { method: "POST", path: "/v1/harness-sessions", auth: "either", handle: create },
   { method: "GET", path: "/v1/harness-sessions", auth: "either", handle: list },
   { method: "GET", path: "/v1/harness-sessions/:id", auth: "either", handle: read },

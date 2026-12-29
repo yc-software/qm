@@ -253,6 +253,7 @@ export function createHarnessSessions(deps: {
   eventBus: EventBus<{ id: string }>;
   busy: (threadRef: string) => Promise<boolean>;
   bridgeSource: () => Promise<string>;
+  collectorSource: () => Promise<string>;
   sandbox?: Pick<Sandbox, "provision" | "teardown">;
   warmEveryMs?: number;
   now?: () => number;
@@ -376,6 +377,7 @@ export function createHarnessSessions(deps: {
       return rows.filter((s) => s.enabled);
     },
     bridgeSource: deps.bridgeSource,
+    collectorSource: deps.collectorSource,
     async threadFreed(threadRef: string): Promise<void> {
       const held = await store.selectEntries({ where: { field: "threadRef", anyOfFold: [threadRef] } });
       for (const [id, s] of held) if (s.wakes.length) await deliver(id);

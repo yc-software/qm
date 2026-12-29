@@ -21,6 +21,7 @@ function setup(now = Date.now) {
     eventBus: createMemoryEventBus<{ id: string }>("harness events"),
     busy: async () => thread.busy,
     bridgeSource: async () => "",
+    collectorSource: async () => "",
     longPollMs: 60_000,
     trigger: {
       deliveries,
