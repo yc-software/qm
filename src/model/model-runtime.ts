@@ -36,6 +36,7 @@ import {
   modelRequestOverrides,
   modelSupportsFastMode,
   resolveModel,
+  sendsServiceTier,
 } from "./pi-models.ts";
 import { captureProviderResponse } from "./provider-capture.ts";
 import { providerTurnError } from "./provider-error.ts";
@@ -186,7 +187,7 @@ export async function buildModelRuntime(
         }
         body = { ...body, ...modelRequestOverrides(model.id), model: await target() };
       }
-      if (request || model.provider !== "openai" || !isRecord(body) || !("service_tier" in body)) return body;
+      if (sendsServiceTier(model.provider, !!request) || !isRecord(body) || !("service_tier" in body)) return body;
       const { service_tier: _ownKeysGetTheDefaultTier, ...rest } = body;
       return rest;
     };
@@ -294,12 +295,8 @@ function scaleCost<T>(cost: T, factor: number): T {
   return out as T;
 }
 
-export function wantsFastMode(
-  fastMode: boolean | undefined,
-  modelId: string | undefined,
-  directModel?: Pick<Model<Api>, "provider">,
-): boolean {
-  return fastMode === true && modelSupportsFastMode(modelId) && directModel?.provider !== "openai";
+export function wantsFastMode(fastMode: boolean | undefined, modelId: string | undefined, sendsTier = true): boolean {
+  return fastMode === true && modelSupportsFastMode(modelId) && sendsTier;
 }
 
 function thinkingBindingApplies(model: Pick<Model<Api>, "api" | "compat"> | undefined): boolean {

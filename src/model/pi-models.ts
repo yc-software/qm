@@ -467,6 +467,10 @@ export function getRequiredModel(id: string, useOrgEndpoints = true): PiModel {
   return model;
 }
 
+export function sendsServiceTier(provider: string | undefined, viaGateway: boolean): boolean {
+  return viaGateway || provider !== "openai";
+}
+
 export function modelSupportsFastMode(modelId: string | undefined): boolean {
   if (!modelId) return false;
   if (modelId.startsWith(CODEX_SUBSCRIPTION_PREFIX))

@@ -53,6 +53,7 @@ import {
   resolveModel,
   contextTokenBudgetForModel,
   modelHasPrices,
+  sendsServiceTier,
 } from "../model/pi-models.ts";
 import {
   modelGatewayRequest,
@@ -449,7 +450,7 @@ export function createAgent(opts?: AgentOptions): Agent {
       const wantFast = wantsFastMode(
         dispatched.runtime?.fastMode,
         desiredModelId,
-        route.billing === "model_gateway" ? undefined : route.model,
+        sendsServiceTier(route.model.provider, route.billing === "model_gateway"),
       );
       const ref = turnToolRef(dispatched);
       let activeSteps: StepRecorder | undefined;
@@ -758,7 +759,7 @@ export function createAgent(opts?: AgentOptions): Agent {
             const wantFast = wantsFastMode(
               fallback.runtime.fastMode ?? turn.runtime?.fastMode,
               fallback.modelId,
-              fallback.billing === "model_gateway" ? undefined : fallback.model,
+              sendsServiceTier(fallback.model.provider, fallback.billing === "model_gateway"),
             );
             await entry.agentSession.setModel(
               withRequestHeaders(fallback.model, fallback.billing !== "model_gateway", wantFast),

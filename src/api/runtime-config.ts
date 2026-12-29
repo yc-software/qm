@@ -27,6 +27,7 @@ import {
   THINKING_LEVELS,
   modelServiceable,
   resolveModel,
+  sendsServiceTier,
   type ModelProviderAvailability,
 } from "../model/pi-models.ts";
 import { builtInModelCatalog, selectableCatalog, selectableModelCatalog } from "../model/model-catalog.ts";
@@ -140,7 +141,7 @@ export async function userRuntimeConfigBody(
     ...personal,
     fastModeModelIds: personal.fastModeModelIds.filter((id) => {
       const routed = access.route(id);
-      return !(routed?.kind === "apikey" && routed.provider === "openai");
+      return routed?.kind !== "apikey" || sendsServiceTier(routed.provider, false);
     }),
   };
   const route = access.route(snapshot.effective.modelId);
@@ -226,9 +227,9 @@ export async function runtimeConfigBody(
   }
   const billing = (id: string) =>
     modelBilling(!!managedKeys.modelIds?.has(companyModelId(id, managedKeys)), !!authorizeChoice);
-  const viaOwnOpenAIKey = (id: string) => {
+  const sendsTier = (id: string) => {
     const served = companyModelId(id, managedKeys);
-    return resolveModel(served)?.provider === "openai" && !managedKeys.modelIds?.has(served);
+    return sendsServiceTier(resolveModel(served)?.provider, !!managedKeys.modelIds?.has(served));
   };
   const catalog = Object.entries(modelCatalogFor(new Set(models)));
   const payers = authorizeChoice
@@ -254,7 +255,7 @@ export async function runtimeConfigBody(
         }
       : {}),
     upgradeAvailable: Boolean(scopeOverride && scopeOverride.orgRevision !== orgDefault.revision),
-    fastModeModelIds: fastModeModelIds().filter((id) => !viaOwnOpenAIKey(id)),
+    fastModeModelIds: fastModeModelIds().filter(sendsTier),
     interactiveFastMode: await config.getInteractiveFastModeDurable(),
   };
 }
