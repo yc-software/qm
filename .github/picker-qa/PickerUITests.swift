@@ -57,5 +57,27 @@ final class PickerUITests: XCTestCase {
     XCTAssertTrue(picker.waitForExistence(timeout: 6))
     XCTAssertEqual(picker.label, "Pick: Sonnet 5")
     print("QA: selected cached Sonnet 5 after a 503 on third open")
+    XCTAssertTrue(app.staticTexts["3 models, auto default"].exists)
+    app.buttons["Reload chat"].tap()
+    XCTAssertTrue(app.buttons["Reading"].waitForExistence(timeout: 3))
+    picker.tap()
+    XCTAssertTrue(sonnet.waitForExistence(timeout: 5))
+    sonnet.tap()
+    let bar = app.navigationBars["Sonnet 5"]
+    XCTAssertTrue(bar.waitForExistence(timeout: 4))
+    let high = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "High")).firstMatch
+    let highDefault = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@", "High", "Default")).firstMatch
+    XCTAssertTrue(high.waitForExistence(timeout: 3))
+    XCTAssertFalse(highDefault.exists)
+    print("QA: opened cached Sonnet 5 effort screen before the newer response")
+    XCTAssertTrue(highDefault.waitForExistence(timeout: 20))
+    print("QA: High gained the Default label without leaving the effort screen")
+    bar.buttons.firstMatch.tap()
+    XCTAssertTrue(close.waitForExistence(timeout: 5))
+    close.tap()
+    XCTAssertTrue(app.buttons["Completed"].waitForExistence(timeout: 12))
+    XCTAssertTrue(app.staticTexts["4 models, high default"].waitForExistence(timeout: 3))
+    XCTAssertEqual(picker.label, "Pick: Sonnet 5")
+    print("QA: late three-model chat result did not overwrite four-model picker result or high default")
   }
 }

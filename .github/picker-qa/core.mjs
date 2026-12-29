@@ -16,6 +16,9 @@ const url = "http://127.0.0.1:18570";
 const route = "/api/runtime-config?scopeId=personal%3Aalice";
 const initial = ["claude-opus-5-5", "claude-sonnet-5"];
 const expanded = [...initial, "claude-opus-5-6"];
+const latest = [...expanded, "claude-haiku-5-5"];
+const changed = Promise.withResolvers();
+const sent = Promise.withResolvers();
 await seedTestTenant(db);
 const cfg = testConfig({
   databaseUrl: appUrl(db),
@@ -42,10 +45,17 @@ const get = async (session, models) => {
     response.status,
     config.scopeId,
     config.effective.modelId,
-    config.models.map((id) => config.modelCatalog[id].label),
+    config.effective.effortLevel,
+    config.models.map((id) => config.modelCatalog[id].label).join(", "),
   );
   assert.deepEqual([...config.models].sort(), [...models].sort());
-  assert.equal(config.effective.modelId, initial[0]);
+  if (models === latest) {
+    assert.equal(config.effective.modelId, initial[1]);
+    assert.equal(config.effective.effortLevel, "high");
+  } else {
+    assert.equal(config.effective.modelId, initial[0]);
+    assert.notEqual(config.effective.effortLevel, "high");
+  }
   return data;
 };
 assert.equal((await fetch(endpoint)).status, 401);
@@ -64,7 +74,22 @@ const network = transport(async (req, res) => {
   }
   const index = ++calls;
   console.log(new Date().toISOString(), "iOS request", index, path.pathname);
-  const body = await get(req.headers.cookie, index <= 2 ? initial : expanded);
+  if (index === 6) await changed.promise;
+  const body = await get(req.headers.cookie, index <= 2 ? initial : index === 6 ? latest : expanded);
+  if (index === 5) {
+    await setModels(latest);
+    await withTenant(TEST_TENANT, () =>
+      built.config.setRuntimeSelection("org:default-org", {
+        modelId: initial[1],
+        effortLevel: "high",
+        fastMode: false,
+      }),
+    );
+    changed.resolve();
+    await sent.promise;
+    await wait(4000);
+  }
+  if (index === 6) await wait(12000);
   if (index === 2) {
     await setModels(expanded);
     console.log("Saved expanded workspace allowlist to Postgres after first picker read");
@@ -81,15 +106,18 @@ const network = transport(async (req, res) => {
   }
   console.log(new Date().toISOString(), "Delivering", index);
   res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" }).end(body);
+  if (index === 6) sent.resolve();
 });
 network.listen(18570, "127.0.0.1");
 await once(network, "listening");
 if (process.argv[2] === "rehearse") {
-  for (let i = 1; i <= 4; i++) {
+  const fetchOne = async (i) => {
     const response = await fetch(url + route, { headers: { cookie } });
     assert.equal(response.status, i === 4 ? 503 : 200);
     await response.text();
-  }
+  };
+  for (let i = 1; i <= 4; i++) await fetchOne(i);
+  await Promise.all([fetchOne(5), fetchOne(6)]);
 } else {
   assert.match(process.argv[2], /^[A-Fa-f0-9-]{36}$/);
   const test = spawn(
@@ -115,6 +143,6 @@ if (process.argv[2] === "rehearse") {
   const [status] = await once(test, "exit");
   assert.equal(status, 0);
 }
-assert.equal(calls, 4);
-console.log("Verified four runtime reads: chat, open, reopen, reopen with outage");
+assert.equal(calls, 6);
+console.log("Verified six live runtime reads including overlapping chat and picker requests");
 process.exit(0);

@@ -5,14 +5,27 @@ struct PickerHost: App {
   @State private var model: ChatModel?
   @State private var presented = false
   @State private var failure = ""
+  @State private var reload = "Reload chat"
 
   var body: some Scene {
     WindowGroup {
       Group {
         if let model {
-          Button("Pick: \(model.runtimeLabel)") { presented = true }
-            .accessibilityIdentifier("picker")
-            .modelPicker(isPresented: $presented, model: model)
+          VStack(spacing: 32) {
+            Button("Pick: \(model.runtimeLabel)") { presented = true }
+              .accessibilityIdentifier("picker")
+              .modelPicker(isPresented: $presented, model: model)
+            Button(reload) {
+              Task {
+                reload = "Reading"
+                await model.loadRuntime()
+                reload = "Completed"
+              }
+            }
+            if let config = model.runtimeConfiguration {
+              Text("\(config.models.count) models, \(config.effective.effortLevel ?? "auto") default")
+            }
+          }
         } else {
           Text(failure.isEmpty ? "Loading" : failure)
         }

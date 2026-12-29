@@ -47,5 +47,6 @@ jobs:
           xcrun simctl bootstatus "$device" -b
           QM_BOOT_TENANT_TEST_FILE=.github/picker-qa/core.mjs node test/support/boot-tenant-entry.ts "$device" 2>&1 | awk '
             /PICKER_FIXTURE|portal_session/ {next}
-            /CORE |QA: |iOS request [0-9]|Delivering|Saved expanded|Holding unmodified|Simulating a network|Verified four|Test Case|TEST (SUCCEEDED|FAILED)/ {print "::notice::" $0; next}
-            /error:|failed|Error:|Assertion|XCTAssert/ {print "::warning::" substr($0,1,600)}'
+            /CORE |QA: |iOS request [0-9]|Delivering|Saved expanded|Holding unmodified|Simulating a network|Verified six|Test Case|TEST (SUCCEEDED|FAILED)/ {print $0; summary=summary $0 "%0A"; next}
+            /error:|failed|Error:|Assertion/ {print "::warning::" substr($0,1,600)}
+            END {print "::notice::" summary}'
