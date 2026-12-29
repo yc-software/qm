@@ -397,9 +397,19 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
   font-size: var(--font-12);
   color: var(--muted-foreground);
 }
-.layout.sidebar-closed .new-chat-nav .new-chat-menu-btn,
-.layout.sidebar-closed .new-chat-nav .menu-popover {
+.layout.sidebar-closed .new-chat-nav .new-chat-menu-btn {
   display: none;
+}
+.layout.sidebar-closed .new-chat-nav {
+  anchor-name: --qm-new-chat;
+}
+.layout.sidebar-closed #sidebar-top .new-chat-nav .menu-popover {
+  position: fixed;
+  position-anchor: --qm-new-chat;
+  position-area: right span-bottom;
+  position-try-fallbacks: flip-block;
+  inset: auto;
+  width: max-content;
 }
 .ephemeral-topbar .ephemeral-title {
   display: flex;
