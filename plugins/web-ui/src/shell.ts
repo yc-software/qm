@@ -408,11 +408,9 @@ async function exitImpersonation(): Promise<void> {
 
 function impersonationBanner(by: string) {
   return html`
-    <div class="impersonation-banner" role="status">
-      <span class="impersonation-banner-text"
-        >Viewing the assistant as <b>${appState.me?.user ?? ""}</b>. You are <b>${by}</b></span
-      >
-      <button class="impersonation-banner-exit" type="button" @click=${exitImpersonation}>Exit impersonation</button>
+    <div class="top-banner" role="status">
+      <span>Viewing the assistant as <b>${appState.me?.user ?? ""}</b>. You are <b>${by}</b></span>
+      <button class="top-banner-action" type="button" @click=${exitImpersonation}>Exit impersonation</button>
     </div>
   `;
 }
