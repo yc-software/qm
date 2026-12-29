@@ -26,7 +26,6 @@ import {
   claimSlotLock,
   heartbeatFresh,
   leaseOrgId,
-  leaseReclaimReason,
   leaseStale,
   listLeases,
   lockDir,
@@ -253,7 +252,7 @@ test("meta round-trips and lease staleness follows pids + heartbeat", () => {
   rmSync(store, { recursive: true, force: true });
 });
 
-test("reclaim never touches a lease with a fresh heartbeat and live supervisor", () => {
+test("a lease with a fresh heartbeat and live supervisor is never stale, even from a prior day", () => {
   const store = tmpStore();
   claimSlotLock("pool1", store);
   const lock = lockDir("pool1", store);
@@ -262,12 +261,12 @@ test("reclaim never touches a lease with a fresh heartbeat and live supervisor",
   writeMeta(lock, { slot: "pool1", worktree, created_epoch: String(oldEpoch) });
   writeHeartbeat(lock, "live");
   const lease = listLeases(store)[0] as LeaseInfo;
-  assert.equal(leaseReclaimReason(lease), null);
+  assert.equal(leaseStale(lease), false);
   rmSync(worktree, { recursive: true, force: true });
   rmSync(store, { recursive: true, force: true });
 });
 
-test("reclaim never touches a booting lease whose owner is alive, even from a prior day", () => {
+test("a booting lease whose owner is alive is never stale, even from a prior day", () => {
   const store = tmpStore();
   claimSlotLock("pool1", store);
   const lock = lockDir("pool1", store);
@@ -282,20 +281,6 @@ test("reclaim never touches a booting lease whose owner is alive, even from a pr
   });
   const lease = listLeases(store)[0] as LeaseInfo;
   assert.equal(leaseStale(lease), false);
-  assert.equal(leaseReclaimReason(lease), null);
-  rmSync(worktree, { recursive: true, force: true });
-  rmSync(store, { recursive: true, force: true });
-});
-
-test("legacy lease (no heartbeat) keeps the not-today age reclaim rule", () => {
-  const store = tmpStore();
-  claimSlotLock("pool1", store);
-  const lock = lockDir("pool1", store);
-  const worktree = mkdtempSync(join(tmpdir(), "qm-wt-"));
-  const oldEpoch = Math.floor(Date.now() / 1000) - 3 * 86_400;
-  writeMeta(lock, { slot: "pool1", worktree, created_epoch: String(oldEpoch) });
-  const lease = listLeases(store)[0] as LeaseInfo;
-  assert.match(leaseReclaimReason(lease) ?? "", /not today/);
   rmSync(worktree, { recursive: true, force: true });
   rmSync(store, { recursive: true, force: true });
 });
@@ -510,8 +495,6 @@ test("Slack-only dependency preparation needs no web installation or build", asy
 test("dev CLI rejects invalid or conflicting surface selection before startup", () => {
   for (const args of [
     ["up", "--surface", "invalid"],
-    ["up", "--surface", "slack", "--no-slack"],
-    ["up", "--surface", "both", "--no-slack"],
     ["status", "--surface", "web"],
   ]) {
     const result = spawnSync(process.execPath, ["scripts/dev/cli.ts", ...args], { encoding: "utf8" });

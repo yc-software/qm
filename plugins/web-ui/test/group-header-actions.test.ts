@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { JSDOM } from "jsdom";
-import { testViteServer } from "./vite-server.ts";
+import { browserEnv } from "./browser-env.ts";
+import { until } from "./until.ts";
 
 async function withTabs(run: (requests: string[]) => Promise<void>): Promise<void> {
-  const dom = new JSDOM('<!doctype html><div id="app"></div>', { url: "http://localhost/" });
   const requests: string[] = [];
   const list = ["a", "b", "c"].map((id) => ({
     id,
@@ -14,27 +13,8 @@ async function withTabs(run: (requests: string[]) => Promise<void>): Promise<voi
     threadRef: `web:tester:${id}`,
     createdAt: 1,
   }));
-  const globals = {
-    window: dom.window,
-    document: dom.window.document,
-    location: dom.window.location,
-    history: dom.window.history,
-    localStorage: dom.window.localStorage,
-    navigator: dom.window.navigator,
-    HTMLElement: dom.window.HTMLElement,
-    Element: dom.window.Element,
-    Node: dom.window.Node,
-    Event: dom.window.Event,
-    MouseEvent: dom.window.MouseEvent,
-    customElements: dom.window.customElements,
-    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
-    requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(Date.now()), 0),
-    cancelAnimationFrame: clearTimeout,
-    ResizeObserver: class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
+  const env = await browserEnv({
+    html: '<!doctype html><div id="app"></div>',
     fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
       requests.push(`${init?.method ?? "GET"} ${path.split("?")[0]}`);
@@ -51,19 +31,11 @@ async function withTabs(run: (requests: string[]) => Promise<void>): Promise<voi
         effective: { modelId: "" },
       });
     },
-  };
-  const descriptors = new Map<string, PropertyDescriptor | undefined>();
-  for (const [key, value] of Object.entries(globals)) {
-    descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  }
-  Object.defineProperty(dom.window, "matchMedia", {
-    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   });
-  dom.window.HTMLDialogElement.prototype.showModal = function () {
+  env.win.HTMLDialogElement.prototype.showModal = function () {
     this.open = true;
   };
-  const vite = await testViteServer();
+  const { vite } = env;
   let split: { exitSplitIfActive(): void } | undefined;
   try {
     const { appState } = await vite.ssrLoadModule("/src/shell.ts");
@@ -111,25 +83,21 @@ async function withTabs(run: (requests: string[]) => Promise<void>): Promise<voi
     );
     canvas.loadPersistedSplit();
     assert.equal(canvas.mountRestoredCanvas(), true);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await until(() => requests.filter((r) => r === "GET /api/runs/active").length === 3);
     for (const title of ["a", "b"]) {
       const tab = Array.from(document.querySelectorAll(".dv-tab")).find(
         (el) => el.querySelector(".split-pane-title-text")?.textContent?.trim() === title,
       )!;
-      tab.dispatchEvent(new dom.window.MouseEvent("pointerdown", { bubbles: true }));
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      tab.dispatchEvent(new env.win.MouseEvent("pointerdown", { bubbles: true }));
+      await until(
+        () => tab.classList.contains("dv-active-tab") && requests.includes(`GET /api/sessions/${title}/participants`),
+      );
     }
     requests.length = 0;
     await run(requests);
   } finally {
     split?.exitSplitIfActive();
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    await vite.close();
-    dom.window.close();
-    for (const [key, descriptor] of descriptors) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else delete (globalThis as Record<string, unknown>)[key];
-    }
+    await env.close();
   }
 }
 

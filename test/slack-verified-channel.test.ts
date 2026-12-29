@@ -9,14 +9,16 @@ import { createHttpEventsReceiver } from "../src/slack/http-events.ts";
 import { createDeduper, dedupedRun } from "../src/slack/message-gating.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createDirectory } from "../src/slack/directory.ts";
+import { createDirectory, ROSTER_FETCH_CONCURRENCY } from "../src/slack/directory.ts";
 import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { testDatabaseUrl, testMap } from "./support/test-database.ts";
 import { settle } from "./support/settle.ts";
 import { pushIntoStore } from "./support/directory-fixtures.ts";
 
-function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite?: boolean } = {}) {
+function fixture(
+  options: { secondary?: boolean; failWrite?: boolean; throwWrite?: boolean; grantSync?: boolean } = {},
+) {
   const store = createPostgresDirectoryStore(testDatabaseUrl());
   const state = {
     memberIds: ["U_ONE"],
@@ -43,7 +45,8 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
   const directory = createDirectory({
     tenant: testTenant,
     core: {
-      holdDirectorySync: async () => null,
+      holdDirectorySync: async (_team: string, fn: (lost: Promise<void>) => Promise<boolean>) =>
+        options.grantSync ? fn(new Promise(() => {})) : null,
       pushDirectory: async (body: Parameters<SlackCoreClient["pushDirectory"]>[0], tenant: typeof testTenant) => {
         state.writes++;
         if (options.throwWrite) throw new Error("directory transport unavailable");
@@ -73,8 +76,69 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
   const observe = (
     info: import("../src/slack/identity.ts").ChannelMeta | undefined = { name: "room", is_private: true },
   ) => directory.channelMembership(client, "C_ONE", { externalId: "U_ONE" }, "U_ONE", info, Date.now());
-  return { store, state, observe };
+  return { store, state, observe, directory, client };
 }
+
+test("on-demand roster refresh reads only the requested rooms and preserves other channels", async () => {
+  const { store, directory, client, state } = fixture({ grantSync: true });
+  await store.replaceChannels(testTenant, [{ channelId: "C_OTHER", name: "other" }], [], 1);
+  const calls: string[] = [];
+  const slack = {
+    ...client,
+    conversations: {
+      info: async ({ channel }: { channel: string }) => ({
+        channel: { name: channel, is_private: true, is_member: true },
+      }),
+    },
+    async *paginate(method: string, { channel }: { channel: string }) {
+      calls.push(channel ? `${method}:${channel}` : method);
+      yield* client.paginate(method);
+    },
+  };
+  for (const id of ["C_ONE", "C_TWO"]) {
+    await directory.refreshChannelRoster(slack, id);
+    assert.equal(await store.channelMember(id, "U_ONE"), true);
+  }
+  state.memberIds = ["U_GUEST"];
+  slack.users.info = async () => ({ user: { id: "U_GUEST", team_id: "T_OTHER", is_restricted: true } });
+  await directory.refreshChannelRoster(slack, "C_GUEST");
+  await directory.refreshChannelRoster(slack, "C_GUEST");
+  assert.equal(await store.rosterCoversAudience("C_GUEST"), false);
+  assert.deepEqual(calls, [
+    "conversations.members:C_ONE",
+    "users.list",
+    "conversations.members:C_TWO",
+    "conversations.members:C_GUEST",
+  ]);
+  assert.equal(await store.channelPrivacy("C_OTHER"), false);
+});
+
+test("roster refresh bounds concurrent misses and looks up each distinct member once", async () => {
+  const { directory, client, state, store } = fixture();
+  const lookups: string[] = [];
+  let active = 0;
+  let peak = 0;
+  const info = client.users.info;
+  client.users.info = async (args) => {
+    lookups.push(args.user);
+    peak = Math.max(peak, ++active);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    active--;
+    return info(args);
+  };
+  const slack = {
+    ...client,
+    conversations: { info: async () => ({ channel: { name: "room", is_private: true, is_member: true } }) },
+  };
+  for (const size of [2, 17]) {
+    const ids = Array.from({ length: size }, (_, i) => `U_${i}`);
+    state.memberIds = ids.flatMap((id) => [id, id]);
+    await directory.refreshChannelRoster(slack, "C_ONE");
+    assert.deepEqual(lookups, ids);
+    assert.equal(peak, Math.min(size, ROSTER_FETCH_CONCURRENCY));
+    assert.equal(await store.channelMember("C_ONE", ids[size - 1]!), true);
+  }
+});
 
 test("verified channel membership persists before admission without deleting another room", async () => {
   const { store, observe } = fixture();

@@ -67,7 +67,7 @@ const server = createServer(async (req, res) => {
   } catch (error) {
     if (error instanceof CalendarError) {
       if (error.cause) console.error("calendar:", error.message, JSON.stringify(error.cause));
-      return send(res, error.status, { error: error.code, message: error.message, ...error.extra });
+      return send(res, error.status, { error: error.code, message: error.message });
     }
     console.error("calendar:", error);
     send(res, 500, { error: "internal", message: "Something went wrong loading your calendar." });

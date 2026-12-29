@@ -86,6 +86,23 @@ async function mint(base: string, cap: string, body: Record<string, unknown>): P
   });
 }
 
+const googleTokens: FetchLike = async () => ({
+  ok: true,
+  status: 200,
+  json: async () => ({ access_token: "at-google", refresh_token: "rt", expires_in: 3600 }),
+});
+
+async function connectGoogle(base: string, cap: string): Promise<Response> {
+  const { connectPath } = (await (await mint(base, cap, { provider: "google" })).json()) as { connectPath: string };
+  const decision = (await (await redeem(base, coreRedeemPath(connectPath), "U1")).json()) as {
+    status: string;
+    authorizeUrl: string;
+  };
+  assert.equal(decision.status, "authorize");
+  const state = new URL(decision.authorizeUrl).searchParams.get("state") ?? "";
+  return redeem(base, `/v1/connectors/oauth/google/callback?code=code-1&state=${encodeURIComponent(state)}`, "U1");
+}
+
 test("mint → intended teammate redeems → callback connects them; the link is then single-use", async () => {
   let exchanged = 0;
   const fetchImpl: FetchLike = async (url, init) => {
@@ -152,12 +169,7 @@ test("redeem refuses without a verified clicker (the portal's session gate)", as
 });
 
 test("a wrong-recipient click is refused, leaves the link usable, and reports whether they're already connected", async () => {
-  const fetchImpl: FetchLike = async () => ({
-    ok: true,
-    status: 200,
-    json: async () => ({ access_token: "at-google", refresh_token: "rt", expires_in: 3600 }),
-  });
-  const srv = await start(fetchImpl, { portalUrl: "http://callback.test" });
+  const srv = await start();
   try {
     const cap = await consentTok("U1", { scopeId: "channel:C1" });
     const mintRes = await mint(srv.base, cap, { provider: "google", intendedPrincipalId: "U1" });
@@ -191,26 +203,11 @@ test("a wrong-recipient click is refused, leaves the link usable, and reports wh
 });
 
 test("connecting from a channel never re-grants a previously private connector", async () => {
-  const fetchImpl: FetchLike = async () => ({
-    ok: true,
-    status: 200,
-    json: async () => ({ access_token: "at-google", refresh_token: "rt", expires_in: 3600 }),
-  });
-  const srv = await start(fetchImpl);
+  const srv = await start(googleTokens);
   try {
-    const cap = await consentTok("U1", { scopeId: "channel:C9" });
-    const mintRes = await mint(srv.base, cap, { provider: "google" });
-    const { connectPath } = (await mintRes.json()) as { connectPath: string };
-    const decision = (await (await redeem(srv.base, coreRedeemPath(connectPath), "U1")).json()) as {
-      status: string;
-      authorizeUrl: string;
-    };
-    assert.equal(decision.status, "authorize");
-    const state = new URL(decision.authorizeUrl).searchParams.get("state") ?? "";
-    const cb = `/v1/connectors/oauth/google/callback?code=code-1&state=${encodeURIComponent(state)}`;
-    assert.equal((await redeem(srv.base, cb, "U1")).status, 302);
+    assert.equal((await connectGoogle(srv.base, await consentTok("U1", { scopeId: "channel:C9" }))).status, 302);
     assert.equal(await srv.built.connectorTokens.connectorAccessToken("gmail.googleapis.com", "U1"), "at-google");
-    assert.equal((await srv.built.keychain!.materializeStanding("channel:C9")).length, 0);
+    assert.deepEqual(await srv.built.keychain!.grantsForScope("channel:C9", { includePersonGrants: true }), []);
   } finally {
     await srv.close();
   }
@@ -232,23 +229,9 @@ test("mint refuses naming anyone but the actor, and points at the self-connect p
 });
 
 test("on an API-only host (no PUBLIC_WEB_URL) the callback does NOT default to the web UI — it falls through to JSON", async () => {
-  const fetchImpl: FetchLike = async () => ({
-    ok: true,
-    status: 200,
-    json: async () => ({ access_token: "at-google", refresh_token: "rt", expires_in: 3600 }),
-  });
-  const srv = await start(fetchImpl, {});
+  const srv = await start(googleTokens, {});
   try {
-    const mintRes = await mint(srv.base, await consentTok("U1"), { provider: "google" });
-    assert.equal(mintRes.status, 200);
-    const { connectPath } = (await mintRes.json()) as { connectPath: string };
-    const decision = (await (await redeem(srv.base, coreRedeemPath(connectPath), "U1")).json()) as {
-      status: string;
-      authorizeUrl: string;
-    };
-    const consent = new URL(decision.authorizeUrl);
-    const cb = `/v1/connectors/oauth/google/callback?code=code-1&state=${encodeURIComponent(consent.searchParams.get("state") ?? "")}`;
-    const cbRes = await redeem(srv.base, cb, "U1");
+    const cbRes = await connectGoogle(srv.base, await consentTok("U1"));
     assert.equal(cbRes.status, 200);
     const body = (await cbRes.json()) as { ok: boolean; provider: string };
     assert.equal(body.ok, true);
@@ -377,6 +360,82 @@ test("removing a connection, a saved login or a persona needs a person's authori
     assert.equal(await send("DELETE", persona, {}, undefined, true), "200 true");
   } finally {
     await srv.close();
+  }
+});
+
+test("persona credential cards cover the audience at approval and replay", async () => {
+  const { built, signOff, base, close } = await start();
+  try {
+    const actorId = "U1";
+    const run = { actorId, ...liveRunClaims(actorId), sessionId: "persona-consent" };
+    const cap = await mintCapabilityToken(
+      {
+        ...run,
+        scopeId: personalScope(actorId),
+        audienceScopeId: personalScope(actorId),
+        exp: Date.now() + CAPABILITY_TTL_MS,
+      },
+      SECRET,
+    );
+    const personas = built.app.personas!;
+    const created = await personas.create(actorId, { name: "Ops", access: [{ scopeId: "channel:C1", role: "read" }] });
+    assert.equal(created.status, "ok");
+    const id = created.value.id;
+    const cred = await built.keychain!.save({ ownerId: actorId, service: "github", secret: "test" });
+    const send = (method: string, path: string, body: object) =>
+      fetch(`${base}/v1/personas/${id}/${path}`, {
+        method,
+        headers: { "content-type": "application/json", "x-agent-capability": cap },
+        body: JSON.stringify({ ...body, confirmPublicCredentialAccess: true }),
+      });
+    const card = async (response: Response) => {
+      assert.equal(response.status, 202);
+      const { card } = (await response.json()) as { card: string };
+      const record = (await built.approvals.entries()).find(([, r]) => r.approvalKey?.includes(card))![1];
+      const { method, path, ...rest } = record.call!.input;
+      assert.ok(typeof method === "string" && typeof path === "string");
+      const action = { method, path, ...rest };
+      return {
+        summary: record.summary!,
+        replay: () => sendApproved(built.inProcessApi, cap, action, signOff.approve(run, action)),
+      };
+    };
+    const expired = await built.keychain!.save({ ownerId: actorId, service: "expired", secret: "test", expiresAt: 1 });
+    assert.equal((await send("POST", "credentials", { credentialId: expired.id })).status, 410);
+    const attach = () => send("POST", "credentials", { credentialId: cred.id }).then(card);
+    const pending = await attach();
+    assert.match(pending.summary, /Anyone .*#consent.*github.*Ops/);
+    const owner = { scopeId: personalScope(actorId), role: "owner" };
+    const share = (...access: object[]) => send("PUT", "access", { access: [owner, ...access] });
+    assert.equal((await share()).status, 200);
+    assert.equal((await pending.replay()).status, 403);
+    assert.equal((await (await attach()).replay()).status, 200);
+    const other = await personas.create(actorId, { name: "Helper" });
+    assert.equal(other.status, "ok");
+    assert.equal((await send("PUT", "access", { chatBot: other.value.id, access: [owner] })).status, 400);
+    const chat = await card(await send("PUT", "access", { chatBot: other.value.id }));
+    assert.ok(chat.summary.includes(`persona:${other.value.id}`));
+    for (const scopeId of ["org:acme", "team:ops", "channel:C1", personalScope("U2")]) {
+      const grant = await card(await share({ scopeId, role: "read" }));
+      assert.ok(
+        [scopeId, "Ops", "github"].every((text) => grant.summary.includes(text)),
+        grant.summary,
+      );
+      const before = await personas.detail(actorId, id);
+      assert.equal(before.status, "ok");
+      assert.equal(before.value.access.length, 1);
+      assert.equal((await grant.replay()).status, 200);
+      const changed = await personas.detail(actorId, id);
+      assert.equal(changed.status, "ok");
+      assert.ok(changed.value.access.some((entry) => entry.scopeId === scopeId && entry.role === "read"));
+      if (scopeId === personalScope("U2")) await card(await share({ scopeId, role: "write" }));
+      assert.equal((await share()).status, 200);
+    }
+    const extra = await built.keychain!.save({ ownerId: actorId, service: "calendar", secret: "test" });
+    assert.equal((await personas.attachCredential(actorId, id, extra.id)).status, "ok");
+    assert.equal((await chat.replay()).status, 403);
+  } finally {
+    await close();
   }
 });
 

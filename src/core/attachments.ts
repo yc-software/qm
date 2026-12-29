@@ -1,6 +1,6 @@
 import type { Readable } from "node:stream";
 import { basename, parse } from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { AttachmentMeta, IncomingAttachment, OutgoingAttachment, ScopeId } from "../types.ts";
 import { isUserItem, type Item } from "../sessions/items.ts";
 import { hasParentPathSegment, type Sandbox, type SandboxHandle } from "../sandbox/sandbox.ts";
@@ -140,7 +140,7 @@ async function registerArtifact(
     await reg.onRegistered?.(registered);
     return registered;
   } catch (e) {
-    reg.onError?.(e);
+    (reg.onError ?? swallowAs("attachments: register artifact", undefined))(e);
     return undefined;
   }
 }
@@ -175,7 +175,7 @@ export function withoutAlreadyIngested(
   return attachments.filter((a) => !a.sourceId || !seen.has(a.sourceId));
 }
 
-function shownToModel(meta: AttachmentMeta): boolean {
+function shownToModel(meta: Pick<AttachmentMeta, "name" | "mimetype" | "sizeBytes">): boolean {
   return isVisionAttachment(meta) && meta.sizeBytes > 0 && meta.sizeBytes <= MAX_VISION_IMAGE_BYTES;
 }
 
@@ -203,31 +203,12 @@ export function inboundIssuesNote(issues: readonly string[]): string {
 export const withheldName = (name: string, verdict: SecurityScreenVerdict): string =>
   verdict.unscreened && verdict.reason ? `${name} (${verdict.reason})` : name;
 
-export function inboundIssueList(opts: {
-  tooMany?: readonly string[];
-  unavailable?: readonly string[];
-  unsaved?: readonly string[];
-  blocked?: readonly string[];
-  surfaceNotes?: readonly string[];
-}): string[] {
-  const issues: string[] = [];
-  if (opts.tooMany?.length) {
-    issues.push(
-      `${opts.tooMany.join(", ")} — too many files in one message (only the first ${MAX_INBOUND_FILES} were taken)`,
-    );
-  }
-  if (opts.unavailable?.length) {
-    issues.push(`${opts.unavailable.join(", ")} — no longer available (the upload may have expired)`);
-  }
-  if (opts.unsaved?.length) {
-    issues.push(`${opts.unsaved.join(", ")} — could not be saved to Files`);
-  }
-  if (opts.blocked?.length) {
-    issues.push(`${opts.blocked.join(", ")} — withheld by the external-data security screen`);
-  }
-  for (const n of opts.surfaceNotes ?? []) if (n.trim()) issues.push(n.trim());
-  return issues;
-}
+const INBOUND_ISSUES = {
+  tooMany: `too many files in one message (only the first ${MAX_INBOUND_FILES} were taken)`,
+  unavailable: "no longer available (the upload may have expired)",
+  unsaved: "could not be saved to Files",
+  blocked: "withheld by the external-data security screen",
+};
 
 export async function materializeInbound(
   attachments: IncomingAttachment[],
@@ -242,30 +223,24 @@ export async function materializeInbound(
 ): Promise<{
   metas: AttachmentMeta[];
   images: InboundImage[];
-  tooMany: string[];
-  unavailable: string[];
-  blocked: string[];
-  unsaved: string[];
+  issues: string[];
   unscreened: string[];
   shortened?: Map<string, number>;
 }> {
   const shortened = new Map<string, number>();
   const metas: AttachmentMeta[] = [];
   const images: InboundImage[] = [];
-  const tooMany: string[] = [];
-  const unavailable: string[] = [];
-  const blocked: string[] = [];
-  const unsaved: string[] = [];
+  const skipped = new Map<string, string[]>(Object.values(INBOUND_ISSUES).map((reason) => [reason, []]));
   const unscreened: string[] = [];
   const usedNames = new Set<string>();
   for (const a of attachments) {
     if (metas.length >= MAX_INBOUND_FILES) {
-      tooMany.push(safeAttachmentName(a.name));
+      skipped.get(INBOUND_ISSUES.tooMany)?.push(safeAttachmentName(a.name));
       continue;
     }
     const blob = await transfer.open(a.blobId);
     if (!blob) {
-      unavailable.push(safeAttachmentName(a.name));
+      skipped.get(INBOUND_ISSUES.unavailable)?.push(safeAttachmentName(a.name));
       continue;
     }
     const bytes = await collectBlob(blob.stream);
@@ -278,17 +253,17 @@ export async function materializeInbound(
     if (screenText && textContent !== null) {
       const verdict = await screenText({ content: textContent, name, mimetype, bytes });
       if (verdict?.decision === "strict") {
-        blocked.push(withheldName(name, verdict));
+        skipped.get(INBOUND_ISSUES.blocked)?.push(withheldName(name, verdict));
         continue;
       }
       if (!verdict || verdict.unscreened) unscreened.push(name);
     }
     const registered = await registerArtifact(register, "in", metas.length, name, mimetype, bytes);
     if (!registered) {
-      unsaved.push(name);
+      skipped.get(INBOUND_ISSUES.unsaved)?.push(name);
       continue;
     }
-    metas.push({
+    const meta: AttachmentMeta = {
       name,
       mimetype,
       sizeBytes: bytes.length,
@@ -296,8 +271,9 @@ export async function materializeInbound(
       ...(a.author ? { author: a.author } : {}),
       ...(a.sourceId ? { sourceId: a.sourceId } : {}),
       artifactId: registered.id,
-    });
-    if (VISION_MIME_TYPES.has(mimetype) && bytes.length > 0 && bytes.length <= MAX_VISION_IMAGE_BYTES) {
+    };
+    metas.push(meta);
+    if (shownToModel(meta)) {
       const imageBytes = await downscaleVisionImage(bytes, mimetype);
       images.push({
         name,
@@ -310,10 +286,9 @@ export async function materializeInbound(
   return {
     metas,
     images,
-    tooMany,
-    unavailable,
-    blocked,
-    unsaved,
+    issues: [...skipped]
+      .filter(([, names]) => names.length)
+      .map(([reason, names]) => `${names.join(", ")} — ${reason}`),
     unscreened,
     ...(shortened.size ? { shortened } : {}),
   };
@@ -437,9 +412,8 @@ export async function collectNamedOutbound(
       let artifact;
       if (storedId) artifact = { id: storedId, created: false };
       else if (register) {
-        const digest = blob.sha256 || createHash("sha256").update(bytes!).digest("hex");
         artifact = await registerArtifact(
-          { ...register, seed: `${register.seed}:${digest}` },
+          { ...register, seed: `${register.seed}:${blob.sha256}` },
           "out",
           i,
           name,
@@ -469,11 +443,7 @@ export async function discardOutbound(
 ): Promise<void> {
   await transfer.delete(attachment.blobId).catch(swallowAs("attachments: discard blob delete", undefined));
   if (!register || !attachment.artifactId || !created?.has(attachment.artifactId)) return;
-  await register.store.delete(attachment.artifactId).catch((e) => {
-    try {
-      register.onError?.(e);
-    } catch (err) {
-      swallowAs("attachments: discard onError", undefined)(err);
-    }
-  });
+  await register.store
+    .delete(attachment.artifactId)
+    .catch(register.onError ?? swallowAs("attachments: discard artifact delete", undefined));
 }

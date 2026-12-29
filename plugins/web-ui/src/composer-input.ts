@@ -7,7 +7,8 @@ export function composerInput(options: {
   value: string;
   placeholder: string;
   disabled: boolean;
-  label?: string;
+  label: string;
+  description?: string;
   maxLength?: number;
   onInput: (event: InputEvent) => void;
   onKeydown: (event: KeyboardEvent) => void;
@@ -19,7 +20,8 @@ export function composerInput(options: {
     ${emojiCompletion(options.value, options.mentions, customEmojiRows)}
     dir="auto"
     rows="1"
-    aria-label=${options.label ?? nothing}
+    aria-label=${options.label}
+    aria-description=${options.description ?? nothing}
     maxlength=${options.maxLength ?? nothing}
     placeholder=${options.placeholder}
     ?disabled=${options.disabled}

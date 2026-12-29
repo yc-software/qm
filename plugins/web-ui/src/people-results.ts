@@ -61,13 +61,11 @@ export function sharedScopeGlyph(scopeId: string | null | undefined): IconNode {
 }
 
 export function scopeAvatarTpl(scopeId: string, label: string, avatarUrl?: string): TemplateResult {
-  if (scopeId.startsWith("org:"))
-    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 16)}</span>`;
-  if (scopeId.startsWith("team:"))
-    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Users, 16)}</span>`;
-  if (isSharedScopeId(scopeId))
-    return html`<span class="project-member-avatar" aria-hidden="true">${icon(sharedScopeGlyph(scopeId), 15)}</span>`;
-  return avatarTpl({ key: scopeId, name: label, avatarUrl });
+  let glyph: [IconNode, number] | null = isSharedScopeId(scopeId) ? [sharedScopeGlyph(scopeId), 15] : null;
+  if (scopeId.startsWith("org:")) glyph = [Building2, 16];
+  if (scopeId.startsWith("team:")) glyph = [Users, 16];
+  if (!glyph) return avatarTpl({ key: scopeId, name: label, avatarUrl });
+  return html`<span class="project-member-avatar" aria-hidden="true">${icon(...glyph)}</span>`;
 }
 
 export function peopleResults(

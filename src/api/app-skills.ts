@@ -17,7 +17,7 @@ import { entitledScopes, loadsScopeContext } from "../resolution/context-filter.
 import type { Principal } from "../types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 import { ambientTenant } from "../tenants/context.ts";
-import { errMessage, errText } from "../util/errors.ts";
+import { errMessage, errText, reportFailureAs } from "../util/errors.ts";
 
 export async function skillVisibilityContext(
   deps: AppDeps,
@@ -58,18 +58,22 @@ export async function skillVisibilityContext(
   const granted = (
     await deps.acl
       .sharedOfKindForAudience(ambientTenant(), "skill", [actor], scopeId("personal", principalId), org, entitled)
-      .catch(() => [])
+      .catch(reportFailureAs("skills: granted skill lookup", []))
   ).map((g) => ({ id: parseRef(g.ref).id, ownerScopeId: g.ownerScopeId }));
   return { ordered, granted };
 }
 
 function requireRegistry(deps: AppDeps): { packs: SkillPackStore; fetcher: SkillPackFetcher } {
-  if (!deps.skillPacks || !deps.skillFetcher) throw new Error("skill registry not configured");
+  if (!deps.skillPacks) throw new Error("skill registry not configured");
   return { packs: deps.skillPacks, fetcher: deps.skillFetcher };
 }
 
-async function nativeNamesFor(deps: AppDeps, packId: string, scope: ScopeId): Promise<Set<string>> {
-  const all = await deps.skills.list();
+async function recordImportFailure(packs: SkillPackStore, pack: SkillPack, e: unknown): Promise<void> {
+  console.error("%s", `[skills] pack ${pack.id} import failed:`, errMessage(e));
+  await packs.recordImport(pack.id, { at: Date.now(), commit: pack.ref, status: "error", error: errText(e) });
+}
+
+function nativeNames(all: readonly Skill[], packId: string, scope: ScopeId): Set<string> {
   return new Set(
     all
       .filter((s) => s.scopeId === scope && s.status !== "archived" && s.pack?.packId !== packId)
@@ -88,22 +92,15 @@ async function importedPackSkills(
   );
 }
 
-async function buildClaimedPaths(deps: AppDeps, exceptPackId: string, scopeId: ScopeId): Promise<Map<string, string>> {
+function claimedPaths(
+  all: readonly Skill[],
+  include: (s: Skill) => boolean,
+  claimant: (s: Skill) => string,
+): Map<string, string> {
   const claimed = new Map<string, string>();
-  for (const s of await deps.skills.list()) {
-    if (s.status !== "published" || s.pack?.packId === exceptPackId || s.scopeId !== scopeId) continue;
-    for (const p of persistedSkillRecordPaths(s.manifest.name, s.manifest.files)) claimed.set(p, s.createdBy);
-  }
-  return claimed;
-}
-
-async function buildClaimedBundlePaths(deps: AppDeps): Promise<Map<string, string>> {
-  const claimed = new Map<string, string>();
-  for (const skill of await deps.skills.list()) {
-    if (skill.status !== "published") continue;
-    for (const path of persistedSkillRecordPaths(skill.manifest.name, skill.manifest.files)) {
-      claimed.set(path, `skill "${skill.manifest.name}" in ${skill.scopeId}`);
-    }
+  for (const s of all) {
+    if (s.status !== "published" || !include(s)) continue;
+    for (const p of persistedSkillRecordPaths(s.manifest.name, s.manifest.files)) claimed.set(p, claimant(s));
   }
   return claimed;
 }
@@ -158,13 +155,7 @@ async function reconcilePack(
   try {
     repo = await fetcher.fetch(pack);
   } catch (e) {
-    console.error("%s", `[skills] pack ${id} import failed:`, errMessage(e));
-    await packs.recordImport(id, {
-      at: Date.now(),
-      commit: pack.ref,
-      status: "error",
-      error: errText(e),
-    });
+    await recordImportFailure(packs, pack, e);
     throw e;
   }
   const applyFetched = async (): Promise<ImportResult> => {
@@ -177,23 +168,29 @@ async function reconcilePack(
       const bundleFiles = collectSharedBundle(repo, pack.config);
       const canonPlan = planIngest(repo, {
         ...(pack.config ? { config: pack.config } : {}),
-        nativeNames: await nativeNamesFor(deps, id, pack.targetScopeId),
+        nativeNames: nativeNames(await deps.skills.list(), id, pack.targetScopeId),
       });
       const imported: string[] = [];
       const updated: string[] = [];
       const skipped: string[] = [];
       const archived: string[] = [];
       for (const target of targets) {
-        const nativeNames = await nativeNamesFor(deps, id, target.scopeId);
-        const claimedPaths = await buildClaimedPaths(deps, id, target.scopeId);
-        const claimedBundlePaths = await buildClaimedBundlePaths(deps);
+        const all = await deps.skills.list();
         const { kept, ...base } = await importPack(repo, deps.skills, {
           pack,
           selected: target.selected,
           targetScopeId: target.scopeId,
-          nativeNames,
-          claimedPaths,
-          claimedBundlePaths,
+          nativeNames: nativeNames(all, id, target.scopeId),
+          claimedPaths: claimedPaths(
+            all,
+            (s) => s.pack?.packId !== id && s.scopeId === target.scopeId,
+            (s) => s.createdBy,
+          ),
+          claimedBundlePaths: claimedPaths(
+            all,
+            () => true,
+            (s) => `skill "${s.manifest.name}" in ${s.scopeId}`,
+          ),
           bundleFiles,
         });
         imported.push(...base.imported);
@@ -201,14 +198,12 @@ async function reconcilePack(
         skipped.push(...base.skipped);
         archived.push(...(await archiveRemoved(deps, id, target.scopeId, kept)));
       }
-      if (deps.skillBundles) {
-        await deps.skillBundles.put({
-          packId: id,
-          commit: repo.commit,
-          files: bundleFiles,
-          hash: computeBundleHash(bundleFiles),
-        });
-      }
+      await deps.skillBundles.put({
+        packId: id,
+        commit: repo.commit,
+        files: bundleFiles,
+        hash: computeBundleHash(bundleFiles),
+      });
       const result: ImportResult = { imported, updated, skipped, archived, counts: canonPlan.counts };
       await packs.recordImport(id, {
         at: Date.now(),
@@ -225,13 +220,7 @@ async function reconcilePack(
       await packs.update(id, { updateAvailable: false, available: canonPlan.counts.eligible });
       return result;
     } catch (e) {
-      console.error("%s", `[skills] pack ${id} import failed:`, errMessage(e));
-      await packs.recordImport(id, {
-        at: Date.now(),
-        commit: pack.ref,
-        status: "error",
-        error: errText(e),
-      });
+      await recordImportFailure(packs, pack, e);
       throw e;
     }
   };
@@ -356,17 +345,13 @@ export function createSkillMethods(
       const pack = await packs.create(input);
       try {
         const repo = await fetcher.fetch(pack);
-        const nativeNames = await nativeNamesFor(deps, pack.id, pack.targetScopeId);
-        const plan = planIngest(repo, { ...(pack.config ? { config: pack.config } : {}), nativeNames });
+        const plan = planIngest(repo, {
+          ...(pack.config ? { config: pack.config } : {}),
+          nativeNames: nativeNames(await deps.skills.list(), pack.id, pack.targetScopeId),
+        });
         return await packs.update(pack.id, { available: plan.counts.eligible });
       } catch (e) {
-        console.error("%s", `[skills] pack ${pack.id} import failed:`, errMessage(e));
-        await packs.recordImport(pack.id, {
-          at: Date.now(),
-          commit: pack.ref,
-          status: "error",
-          error: errText(e),
-        });
+        await recordImportFailure(packs, pack, e);
         return (await packs.get(pack.id)) ?? pack;
       }
     },
@@ -379,21 +364,18 @@ export function createSkillMethods(
       const pack = await packs.get(id);
       if (!pack) throw new Error(`unknown skill pack: ${id}`);
       const repo = await fetcher.fetch(pack);
-      const nativeNames = await nativeNamesFor(deps, id, pack.targetScopeId);
-      const plan = planIngest(repo, { ...(pack.config ? { config: pack.config } : {}), nativeNames });
+      const plan = planIngest(repo, {
+        ...(pack.config ? { config: pack.config } : {}),
+        nativeNames: nativeNames(await deps.skills.list(), id, pack.targetScopeId),
+      });
       const bundlePaths = collectSharedBundle(repo, pack.config).map((file) => file.path);
-      const importedScopesByUpstream = new Map<string, ScopeId[]>();
-      for (const { scopeId, upstreamName } of await importedPackSkills(deps, id)) {
-        const arr = importedScopesByUpstream.get(upstreamName) ?? [];
-        arr.push(scopeId);
-        importedScopesByUpstream.set(upstreamName, arr);
-      }
+      const byUpstream = Map.groupBy(await importedPackSkills(deps, id), (s) => s.upstreamName);
       return {
         ...plan,
         bundlePaths,
         candidates: plan.candidates.map((c) => ({
           ...c,
-          importedScopes: importedScopesByUpstream.get(c.upstreamName) ?? [],
+          importedScopes: (byUpstream.get(c.upstreamName) ?? []).map((s) => s.scopeId),
         })),
       };
     },
@@ -414,13 +396,8 @@ export function createSkillMethods(
       const { packs, fetcher } = requireRegistry(deps);
       const pack = await packs.get(id);
       if (!pack) throw new Error(`unknown skill pack: ${id}`);
-      const importedByScope = new Map<ScopeId, string[]>();
-      for (const { scopeId, upstreamName } of await importedPackSkills(deps, id)) {
-        const arr = importedByScope.get(scopeId) ?? [];
-        arr.push(upstreamName);
-        importedByScope.set(scopeId, arr);
-      }
-      const targets = [...importedByScope].map(([scopeId, selected]) => ({ scopeId, selected }));
+      const byScope = Map.groupBy(await importedPackSkills(deps, id), (s) => s.scopeId);
+      const targets = [...byScope].map(([scopeId, rows]) => ({ scopeId, selected: rows.map((s) => s.upstreamName) }));
       if (!targets.length) targets.push({ scopeId: pack.targetScopeId, selected: [] });
       return reconcilePack(deps, packs, fetcher, id, targets);
     },
@@ -429,7 +406,7 @@ export function createSkillMethods(
       return withSkillMutationLock(deps, async () => {
         const mine = (await deps.skills.list()).filter((s) => s.pack?.packId === id);
         for (const s of mine) await deps.skills.delete(s.id);
-        await deps.skillBundles?.delete(id);
+        await deps.skillBundles.delete(id);
         await packs.remove(id);
         return { removed: mine.length };
       });

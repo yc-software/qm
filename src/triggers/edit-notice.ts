@@ -127,7 +127,7 @@ export async function notifyOwnerOfCronEdit(
     const url = sink.cronAdminUrl(cron);
     const label = cron.title ?? "shared";
     let ref = "shared";
-    if (url) ref = `<${url}|${label}>`;
+    if (url) ref = `[${label}](${url})`;
     else if (cron.title) ref = `"${cron.title}"`;
     const [kind, scopeRef] = String(cron.ownerScopeId).split(":", 2) as [string, string | undefined];
     const before = args.detail?.before;

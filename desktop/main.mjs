@@ -183,8 +183,9 @@ async function beginBrowserSignIn(url, loginUrl) {
   setupWindow.webContents.send("qm:login-status", loginStatus);
   try {
     await shell.openExternal(attempt.url);
-  } catch {
+  } catch (error) {
     if (pendingLogin !== attempt) return;
+    console.error("QM desktop could not open the browser for sign-in", error);
     pendingLogin = undefined;
     loginStatus = "Could not open your browser. Try connecting again.";
     setupWindow?.webContents.send("qm:login-status", loginStatus);
@@ -213,8 +214,9 @@ async function finishBrowserSignIn(url) {
     loginStatus = "";
     void showInstance(attempt.instance);
     setupWindow?.close();
-  } catch {
+  } catch (error) {
     if (pendingLogin !== attempt) return;
+    console.error("QM desktop sign-in failed", error);
     pendingLogin = undefined;
     loginStatus = "Sign-in could not be completed. Please connect again to get a fresh link.";
     showSetup();

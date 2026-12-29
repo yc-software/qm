@@ -103,6 +103,8 @@ test("pg directory: slackId round-trips through replace → get/list/resolve; a 
   );
   const r = await store.resolve("Eve");
   assert.equal(r.kind === "one" && r.member.slackId, "U9");
+  const bySlackId = await store.resolve("U9");
+  assert.equal(bySlackId.kind === "one" && bySlackId.member.principalId, "eve@acme.com");
 
   await store.replace(testTenant, [
     { principalId: "eve@acme.com", displayName: "Eve", type: "internal", slackId: "U99" },

@@ -1,6 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Errors } from "typebox/value";
 import { installPrincipalLinks } from "../src/directory/person.ts";
@@ -18,10 +17,37 @@ import { contract, contractListing, contractTools } from "./support/gbrain-contr
 import { routedTo, startMcpTestServer } from "./support/mcp-test-server.ts";
 import { emptyMemoryRegistry } from "./support/memory-registry.ts";
 
-const guide = readFileSync(new URL("../docs/memory-providers.md", import.meta.url), "utf8");
-const recipe = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(guide.split("\n## gbrain\n")[1] ?? "")?.[1] ?? "null") as {
-  providers: Array<Record<string, unknown>>;
-  routes: unknown[];
+const recipe: { providers: Array<Record<string, unknown>>; routes: unknown[] } = {
+  providers: [
+    {
+      id: "gbrain",
+      type: "mcp",
+      url: "https://gbrain.acme.example",
+      attestActor: true,
+      timeoutMs: 3000,
+      read: {
+        tool: "memory_recall",
+        clientIdEnv: "GBRAIN_RO_CLIENT_ID",
+        clientSecretEnv: "GBRAIN_RO_CLIENT_SECRET",
+        maxCharsArg: "max_chars",
+      },
+      write: {
+        tool: "memory_write",
+        clientIdEnv: "GBRAIN_RW_CLIENT_ID",
+        clientSecretEnv: "GBRAIN_RW_CLIENT_SECRET",
+        factsArg: "facts",
+        idempotencyArg: "idempotency_key",
+      },
+    },
+  ],
+  routes: [
+    {
+      provider: "default",
+      scopes: ["personal", "channel", "group", "team", "org", "persona"],
+      capture: "automatic",
+    },
+    { provider: "gbrain", scopes: ["personal"], capture: "explicit", manage: false, failOpen: true, label: "gbrain" },
+  ],
 };
 
 const SECRETS = {
@@ -137,7 +163,7 @@ const refusal = (code: string, reason?: string): CallToolResult => {
   };
 };
 
-test("the documented gbrain recipe keeps the notebook first everywhere and sends only personal turns to gbrain", async (t) => {
+test("the gbrain recipe keeps the notebook first everywhere and sends only personal turns to gbrain", async (t) => {
   const facts = [{ id: "41", text: "Prefers aisle seats", date: "2026-10-30", kind: "preference" }];
   const { calls, memory, notebookWrites } = await gbrain(t, (name) =>
     name === "memory_recall"

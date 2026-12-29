@@ -1,7 +1,7 @@
 import { SocketModeClient } from "@slack/socket-mode";
 import type { Receiver, ReceiverEvent, App as BoltApp } from "@slack/bolt";
 import { errMessage } from "../util/errors.ts";
-import { parseLogLevel } from "./payloads.ts";
+import { parseLogLevel } from "./log-level.ts";
 import type { EnvelopeStaging } from "./envelope-staging.ts";
 
 export const ACK_CAP_MS = 2_500;

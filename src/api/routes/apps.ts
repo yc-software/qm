@@ -14,7 +14,7 @@ import {
 import { spawn } from "node:child_process";
 import { basename, dirname } from "node:path";
 import { appView, type App, type DeployInput, type RedeployInput } from "../app.ts";
-import { errMessage, reportFailureAs, swallowAs } from "../../util/errors.ts";
+import { errMessage, reportFailure, reportFailureAs, swallow, swallowAs } from "../../util/errors.ts";
 import { PayloadTooLargeError, readBodyBytes, relayStream } from "../../../plugins/chassis/src/http.ts";
 import { escapeHtml } from "../../../plugins/chassis/src/html-escape.ts";
 import { canonicalPayload } from "../../../plugins/chassis/src/source-auth-sign.ts";
@@ -29,6 +29,7 @@ import { appAccess } from "../../deploy/app-access.ts";
 import { APP_SHELL_PATH_PREFIX, appShellHtml } from "../../deploy/app-shell.ts";
 import type { AppViewAuthMode } from "../../deploy/page-views.ts";
 import { principalDestination } from "../../reach/reach.ts";
+import { handoffCookiePrefix } from "../../../plugins/portal/src/session.ts";
 import { FRAME_SESSION_COOKIE, portalSession, portalSessionFrom } from "../../deploy/viewer-session.ts";
 import { appNameFromLabel, labelOfAppHost } from "../../tenants/app-handle.ts";
 import { isDnsLabel } from "../../../plugins/chassis/src/dns-label.ts";
@@ -222,12 +223,22 @@ const appHttp2Sessions = new Map<string, AppHttp2Connection>();
 
 const TRACE_HEADERS = ["sentry-trace", "baggage", "traceparent", "tracestate"];
 
+function gatewayCookie(value: string, response = false): boolean {
+  const name = value.split("=", 1)[0]!.trim();
+  const key = response ? name.toLowerCase() : name;
+  return (
+    ["dpl_access", "dpl_owner", "portal_session", "portal_session_x"].includes(key) ||
+    key.startsWith(handoffCookiePrefix(false)) ||
+    key.startsWith(response ? handoffCookiePrefix(true).toLowerCase() : handoffCookiePrefix(true))
+  );
+}
+
 function forwardableHeaders(req: BaseCtx["req"]): Record<string, string | string[]> {
   const out = proxyHeaders(req.headers, ["host", ...GATEWAY_AUTH_HEADERS, ...TRACE_HEADERS]);
   const kept = String(out.cookie ?? "")
     .split(";")
     .map((part) => part.trim())
-    .filter((part) => part && !/^(?:dpl_access|dpl_owner|portal_session|portal_session_x)\s*=/.test(part));
+    .filter((part) => part && !gatewayCookie(part));
   if (kept.length) out.cookie = kept.join("; ");
   else delete out.cookie;
   return out;
@@ -253,9 +264,7 @@ function gatewaySafeResponseHeaders(
   const cookies = out["set-cookie"];
   if (cookies) {
     const values = Array.isArray(cookies) ? cookies : [cookies];
-    const kept = values.filter(
-      (cookie) => !/^\s*(?:dpl_access|dpl_owner|portal_session|portal_session_x)\s*=/i.test(cookie),
-    );
+    const kept = values.filter((cookie) => !gatewayCookie(cookie, true));
     if (kept.length) out["set-cookie"] = kept;
     else delete out["set-cookie"];
   }
@@ -389,6 +398,7 @@ function proxyReachHttp2(
     const fail = (error?: unknown): void => {
       if (failureHandled) return;
       failureHandled = true;
+      if (error) swallow(`apps: proxy ${origin}`, error);
       const code = (error as NodeJS.ErrnoException | undefined)?.code;
       const sessionFailed =
         connection.session.closed ||
@@ -549,11 +559,10 @@ async function proxyReach(
     return;
   }
   const requestFn = reach.endpoint.tls ? httpsRequest : httpRequest;
-  const hostHeader = reach.endpoint.tls ? host : `${host}:${port}`;
   let bufferedBody: Buffer | null = null;
   const headers: Record<string, string | string[]> = {
     ...forwardableHeaders(req),
-    host: hostHeader,
+    host: reach.endpoint.tls ? host : `${host}:${port}`,
     ...reach.endpoint.proxyHeaders,
   };
 
@@ -623,14 +632,14 @@ async function proxyReach(
     else res.end();
     up.destroy();
   });
-  up.on("error", () => {
+  up.on("error", (error) => {
+    swallow(`apps: proxy ${upstreamKey}`, error);
     if (htmlNav && !res.headersSent) sendWarmingPage(res);
     else if (!res.headersSent) sendJson(res, 502, { error: "bad_gateway", message: "app unreachable" });
     else res.end();
   });
   if (bufferedBody !== null) up.end(bufferedBody);
   else relayStream(req, up);
-  return;
 }
 
 interface AppFetchResult {
@@ -866,7 +875,7 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
   const maxAgeSeconds = deps.portalSession?.maxAgeSeconds;
   const matchesTenant = (s: { t?: string }) => (s.t ?? ctx.bootTenant) === ctx.tenant?.id;
   let session = sessionSecret
-    ? portalSession(req.headers.cookie, sessionSecret, Date.now(), maxAgeSeconds, matchesTenant)
+    ? portalSession(req.headers.cookie, sessionSecret, Date.now(), maxAgeSeconds, matchesTenant, rawHost)
     : null;
   const dest = req.headers["sec-fetch-dest"];
   const site = req.headers["sec-fetch-site"];
@@ -880,6 +889,7 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
       Date.now(),
       maxAgeSeconds,
       matchesTenant,
+      rawHost,
     );
     if (frameSession && (!session || matchesTenant(frameSession))) session = frameSession;
   }
@@ -923,10 +933,11 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
   url.searchParams.delete("__qm_no_shell");
   const isTopDocument = String(req.headers["sec-fetch-dest"] ?? "") === "document";
   const isShellRequest = pathname.startsWith(APP_SHELL_PATH_PREFIX);
-  const canManage = sub && !session?.appOnly ? await app.canManageApp(slug, { actorId: sub }) : false;
+  const guest = session?.kind === "guest";
+  const canManage = sub && !guest ? await app.canManageApp(slug, { actorId: sub }) : false;
   let authenticatedPermission: Permission | null = null;
   if (sub && publishedApp) {
-    if (session?.appOnly) {
+    if (guest) {
       await deps.identity.refresh();
       if (
         externalAllowed &&
@@ -996,21 +1007,20 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
   }
   const viewer = sub ?? "";
   const reach =
-    session?.appOnly && !isPublic && !authenticatedPermission
+    guest && !isPublic && !authenticatedPermission
       ? { status: publishedApp ? ("denied" as const) : ("not_found" as const) }
       : await app.reachApp(
           publishedApp?.id ?? slug,
           viewer,
-          canManage || isPublic || session?.appOnly ? { bypassAcl: true } : undefined,
+          canManage || isPublic || guest ? { bypassAcl: true } : undefined,
         );
   if (reach.status === "denied") {
-    const owner = (await app.getApp(slug).catch(swallowAs("apps: load app", null)))?.ownerScopeId;
     const ev = {
       at: Date.now(),
       principalId: viewer,
       action: "app.reach_denied",
       resource: slug,
-      scopeLabel: owner ?? scopeId("personal", viewer),
+      scopeLabel: publishedApp?.ownerScopeId ?? scopeId("personal", viewer),
       status: "denied",
     };
     const hour = Math.floor(ev.at / 3_600_000);
@@ -1019,20 +1029,19 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
     else deps.auditLog.record(tenantOf(ctx), ev);
   }
   if (reach.status === "denied" && ctx.method === "POST" && pathname === REQUEST_ACCESS_PATH) {
-    const d = await app.getApp(slug).catch(swallowAs("apps: load app", null));
-    if (!d) {
+    if (!publishedApp) {
       sendJson(res, 404, { error: "not_found" });
       return true;
     }
-    const owner = parseScopeId(d.ownerScopeId);
-    const ownerId = owner.kind === "personal" && owner.ref ? owner.ref : d.createdBy;
-    const label = d.displayName ?? d.name ?? slug;
+    const owner = parseScopeId(publishedApp.ownerScopeId);
+    const ownerId = owner.kind === "personal" && owner.ref ? owner.ref : publishedApp.createdBy;
+    const label = publishedApp.displayName ?? publishedApp.name ?? slug;
     const day = Math.floor(Date.now() / 86_400_000);
     try {
       await app.enqueueDelivery({
         destination: {
           ...principalDestination(ownerId, viewer),
-          deploymentAccess: { deploymentId: d.id, requesterId: viewer },
+          deploymentAccess: { deploymentId: publishedApp.id, requesterId: viewer },
         },
         text:
           `${viewer} is asking for access to your app "${label}" (https://${rawHost}/). ` +
@@ -1040,7 +1049,8 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
         idempotencyKey: `deploy-access-request:${slug}:${viewer}:${day}`,
       });
       sendJson(res, 200, { ok: true });
-    } catch {
+    } catch (e) {
+      reportFailure("apps: access request delivery", e, publishedApp.id);
       sendJson(res, 502, { error: "delivery_failed", message: "the request could not be delivered — try again later" });
     }
     return true;
@@ -1060,7 +1070,7 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
   }
   if (reach.status === "ok") {
     let authMode: AppViewAuthMode = "public";
-    if (session?.appOnly) authMode = "app_only";
+    if (guest) authMode = "app_only";
     else if (sub && (canManage || authenticatedPermission)) authMode = "signed_in";
     recordPageView(authMode);
   }

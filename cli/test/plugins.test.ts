@@ -107,26 +107,17 @@ test("a plugins/<name>/ folder without a Dockerfile (and no image) is an error",
   }
 });
 
-test("a source plugin whose folder name is a reserved built-in (e.g. core) is an error, not run", () => {
-  const dir = deployment((d) => sourceFolder(d, "core"));
-  try {
-    const { plugins, errors } = discoverPlugins(dir, makeConfig([]));
-    assert.deepEqual(plugins, []);
-    assert.equal(errors.length, 1);
-    assert.match(errors[0]!, /collides with a built-in container/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("reserved-name rejection covers pg too", () => {
-  const dir = deployment((d) => sourceFolder(d, "pg"));
-  try {
-    const { plugins, errors } = discoverPlugins(dir, makeConfig([]));
-    assert.deepEqual(plugins, []);
-    assert.match(errors[0]!, /collides with a built-in container/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+test("a source plugin whose folder name is a reserved built-in (core, pg) is an error, not run", () => {
+  for (const name of ["core", "pg"]) {
+    const dir = deployment((d) => sourceFolder(d, name));
+    try {
+      const { plugins, errors } = discoverPlugins(dir, makeConfig([]));
+      assert.deepEqual(plugins, []);
+      assert.equal(errors.length, 1);
+      assert.match(errors[0]!, /collides with a built-in container/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 

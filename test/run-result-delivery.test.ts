@@ -556,7 +556,7 @@ test("runResultDelivery notes a reply the reply check retracted and rewrote", ()
   assert.equal(runResultDelivery(run({}))?.destination.editNote, undefined);
 });
 
-test("an approved automation replay delivers its result to origin.destination unless surfaceTools handled it", () => {
+test("an automation turn no trigger is waiting on delivers its result to origin.destination unless surfaceTools handled it", () => {
   const destination = { type: "slack", target: "C1" };
   const req = {
     ...turn("digest"),
@@ -566,7 +566,7 @@ test("an approved automation replay delivers its result to origin.destination un
   };
   assert.deepEqual(runResultDelivery(run({ request: req }))?.destination, destination);
   assert.equal(runResultDelivery(run({ request: { ...req, surfaceTools: true } })), null);
-  assert.equal(runResultDelivery(run({ request: { ...req, approval: undefined } })), null);
+  assert.deepEqual(runResultDelivery(run({ request: { ...req, approval: undefined } }))?.destination, destination);
 });
 
 test("an approval continuation started by a trigger leaves its reply to the trigger's own delivery", () => {

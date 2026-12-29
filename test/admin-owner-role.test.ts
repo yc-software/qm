@@ -183,6 +183,7 @@ test("owner whoami, org management, private-read denial, and privilege-escalatio
       ["GET", "/v1/admin/apps?scope=personal:bob"],
       ["GET", "/v1/admin/skills?scope=personal:bob"],
       ["GET", "/v1/admin/skill-packs"],
+      ["PUT", "/v1/admin/mcp-servers/crm", { url: "https://tools.example.com/mcp", validate: false }],
       ["GET", "/v1/admin/errors?scope=personal:bob"],
       ["GET", "/v1/admin/audit?scope=personal:bob"],
       ["GET", "/v1/admin/egress?scope=personal:bob"],

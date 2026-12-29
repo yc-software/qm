@@ -40,6 +40,7 @@ export const tenantSettingsSchema = z
       .strict(),
     oidcClient: z.object({ clientId: text, clientSecret: text.optional() }).strict(),
     allowedEmails: z.array(emailOrDomain),
+    allowGuestActions: z.boolean(),
     brandName: z.string().trim().min(1),
     modelGatewayKey: text,
     orgSlug: z.string().refine(isDnsLabel, "expected a lowercase org slug"),

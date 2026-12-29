@@ -1,6 +1,6 @@
 import { createServer, type Server, type Socket } from "node:net";
 import { once } from "node:events";
-import type WebSocket from "ws";
+import { pipeline } from "node:stream";
 import { errText } from "../util/errors.ts";
 
 export const SANDBOX_AGENT_PORT = 8443;
@@ -8,7 +8,6 @@ export const SANDBOX_AGENT_PORT = 8443;
 const TUNNEL_CLOSE_SESSION_UNAVAILABLE = 4001;
 const TUNNEL_CLOSE_GUEST_DIAL_FAILED = 4002;
 const TUNNEL_CLOSE_UPSTREAM_ERROR = 4011;
-const REJECTION_BODY_MAX = 300;
 const PING_INTERVAL_MS = 30_000;
 
 export interface ManagedAgentsTunnel {
@@ -35,16 +34,8 @@ export function tunnelUrl(apiBaseUrl: string, sessionId: string, remotePort: num
   return url.toString();
 }
 
-type WebSocketCtor = typeof WebSocket;
-
-let wsModule: WebSocketCtor | null = null;
-async function loadWebSocket(): Promise<WebSocketCtor> {
-  wsModule ??= (await import("ws")).default;
-  return wsModule;
-}
-
 export async function openManagedAgentsTunnel(opts: ManagedAgentsTunnelOptions): Promise<ManagedAgentsTunnel> {
-  const WebSocketImpl = await loadWebSocket();
+  const { default: WebSocketImpl, createWebSocketStream } = await import("ws");
   const url = tunnelUrl(opts.apiBaseUrl, opts.sessionId, opts.remotePort);
   const sockets = new Set<Socket>();
   let failure: string | null = null;
@@ -70,6 +61,9 @@ export async function openManagedAgentsTunnel(opts: ManagedAgentsTunnelOptions):
         }
         const ws = new WebSocketImpl(url, { headers: { Authorization: `Bearer ${token}` } });
         let rejected = false;
+        pipeline(local, createWebSocketStream(ws), local, (err) => {
+          if (err && failure === null && err.code !== "ERR_STREAM_PREMATURE_CLOSE") fail(err.message);
+        });
 
         ws.on("unexpected-response", (_req, res) => {
           rejected = true;
@@ -78,7 +72,7 @@ export async function openManagedAgentsTunnel(opts: ManagedAgentsTunnelOptions):
             body += chunk.toString("utf8");
           });
           res.on("end", () => {
-            fail(`${res.statusCode ?? 0} ${body.trim().slice(0, REJECTION_BODY_MAX)}`.trim());
+            fail(`${res.statusCode ?? 0} ${body.trim()}`.trim());
             local.destroy();
           });
         });
@@ -89,19 +83,6 @@ export async function openManagedAgentsTunnel(opts: ManagedAgentsTunnelOptions):
           }, opts.pingIntervalMs ?? PING_INTERVAL_MS);
           heartbeat.unref();
           ws.once("close", () => clearInterval(heartbeat));
-          local.on("data", (chunk: Buffer) => {
-            local.pause();
-            ws.send(chunk, (err) => {
-              if (err) return;
-              local.resume();
-            });
-          });
-          ws.on("message", (data: Buffer) => {
-            if (!local.write(data)) {
-              ws.pause();
-              local.once("drain", () => ws.resume());
-            }
-          });
         });
 
         ws.on("close", (code: number, reason: Buffer) => {
@@ -118,11 +99,6 @@ export async function openManagedAgentsTunnel(opts: ManagedAgentsTunnelOptions):
           if (!rejected) fail(err.message);
           local.destroy();
         });
-
-        local.on("close", () => {
-          if (ws.readyState === WebSocketImpl.OPEN || ws.readyState === WebSocketImpl.CONNECTING) ws.close();
-        });
-        local.on("error", () => ws.close());
       })
       .catch((err: unknown) => {
         fail(errText(err));

@@ -118,6 +118,7 @@ export function splitToScope(toScope: string): { scope: string } | { recipient: 
 
 export interface ArtifactHome {
   id: string;
+  createdInScope?: ScopeId;
   ownerScopeId: ScopeId;
   createdBy: string;
   grantRef: string;

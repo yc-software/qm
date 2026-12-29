@@ -7,7 +7,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 
 const piPackages = ["pi-ai", "pi-coding-agent"].map((name) => ({
   path: `node_modules/@earendil-works/${name}`,
-  resolved: `https://registry.npmjs.org/@earendil-works/${name}/-/${name}-1.10.0.tgz`,
+  resolved: `https://registry.npmjs.org/@earendil-works/${name}/-/${name}-1.11.0.tgz`,
 }));
 
 function installedVersion(path: string): string {
@@ -45,7 +45,7 @@ test("Pi and MCP security overrides are materialized by the root lockfile", () =
   const minimatchManifest = createRequire(piManifest).resolve("minimatch/package.json");
 
   for (const { path, resolved } of piPackages) assert.equal(packages[path]?.resolved, resolved);
-  assert.deepEqual(lockedVersions(packages, "@earendil-works/pi-ai"), ["1.10.0"]);
+  assert.deepEqual(lockedVersions(packages, "@earendil-works/pi-ai"), ["1.11.0"]);
 
   assert.deepEqual(lockedVersions(packages, "brace-expansion"), ["5.0.12"]);
   assert.deepEqual(lockedVersions(packages, "fast-uri").sort(), ["3.1.9", "4.2.3"]);
