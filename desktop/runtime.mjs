@@ -1,7 +1,8 @@
-import { BrowserWindow, ipcMain, session } from "electron";
+import { ipcMain, session } from "electron";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { desk } from "./desk.mjs";
+import { isolatedWindow } from "./isolated-window.mjs";
 import { runShell, stopShell } from "./shell.mjs";
 
 const SHELL_RESULT_HANDOFF_MS = 1_000;
@@ -90,21 +91,8 @@ export function registerComputerRuntime(onReply) {
 function open() {
   if (window && !window.isDestroyed()) return ready;
   const isolated = session.fromPartition("qm-computer");
-  isolated.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !details.url.startsWith("file:") }));
   isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  window = new BrowserWindow({
-    show: false,
-    webPreferences: {
-      session: isolated,
-      preload: path.join(directory, "runtime-preload.cjs"),
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
-      backgroundThrottling: false,
-    },
-  });
-  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  window.webContents.on("will-navigate", (event) => event.preventDefault());
+  window = isolatedWindow(isolated, path.join(directory, "runtime-preload.cjs"));
   window.webContents.debugger.attach("1.3");
   ready = window.loadFile(page);
   return ready;

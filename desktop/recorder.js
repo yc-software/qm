@@ -7,7 +7,7 @@
     if (!(await local)) return new Uint8Array(await blob.arrayBuffer());
     try {
       const audio = await new OfflineAudioContext(1, 1, 16_000).decodeAudioData(await blob.arrayBuffer());
-      return new Uint8Array(Float32Array.from(audio.getChannelData(0)).buffer);
+      return new Uint8Array(audio.getChannelData(0).buffer);
     } catch (error) {
       return `${error.name}: ${error.message}`;
     }
