@@ -665,21 +665,6 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     assert.equal(body.runs[0].reply, "second");
   });
 
-  it("another public-channel user can read an OWNER cron but cannot patch, run, or delete it", async () => {
-    const created = (await (
-      await post("/v1/crons", { schedule: { everyMs: 60_000 }, action: "u1 owned" }, await capHeader(capChannel("U1")))
-    ).json()) as any;
-    const id = created.cron.id;
-    assert.equal((await get(`/v1/crons/${id}/runs`, await capHeader(capChannel("U1")))).status, 200);
-    assert.equal((await get(`/v1/crons/${id}`, await capHeader(capChannel("U2")))).status, 200);
-    assert.equal(
-      (await patch(`/v1/crons/${id}`, { action: "hijacked" }, await capHeader(capChannel("U2")))).status,
-      403,
-    );
-    assert.equal((await post(`/v1/crons/${id}/run`, {}, await capHeader(capChannel("U2")))).status, 403);
-    assert.equal((await del(`/v1/crons/${id}`, await capHeader(capChannel("U2")))).status, 403);
-  });
-
   it("get of an unknown cron is 404; a bad patch body is 400", async () => {
     assert.equal((await get(`/v1/crons/does-not-exist`, await capHeader(capFor("U1")))).status, 404);
     const created = (await (
@@ -746,22 +731,22 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     );
   });
 
-  it("a channel cron is readable by a member but never administrable by them (your boss's channel cron stays out of your DM's control)", async () => {
-    const created = (await (
-      await post(
-        "/v1/crons",
-        { schedule: { everyMs: 60_000 }, action: "team standup" },
-        await capHeader(capChannelMembers("U1")),
-      )
-    ).json()) as any;
-    const id = created.cron.id;
-    assert.equal((await get(`/v1/crons/${id}`, await capHeader(capFor("U2")))).status, 200);
-    assert.equal(
-      (await patch(`/v1/crons/${id}`, { action: "hijack from my DM" }, await capHeader(capFor("U2")))).status,
-      403,
-    );
-    assert.equal((await post(`/v1/crons/${id}/run`, {}, await capHeader(capFor("U2")))).status, 403);
-    assert.equal((await del(`/v1/crons/${id}`, await capHeader(capFor("U2")))).status, 403);
+  it("another user can read a cron but never administer it, from the same public channel or from their DM", async () => {
+    let id = "";
+    for (const [owner, other] of [
+      [capChannel("U1"), capChannel("U2")],
+      [capChannelMembers("U1"), capFor("U2")],
+    ] as const) {
+      const created = (await (
+        await post("/v1/crons", { schedule: { everyMs: 60_000 }, action: "u1 owned" }, await capHeader(owner))
+      ).json()) as any;
+      id = created.cron.id;
+      assert.equal((await get(`/v1/crons/${id}/runs`, await capHeader(owner))).status, 200);
+      assert.equal((await get(`/v1/crons/${id}`, await capHeader(other))).status, 200);
+      assert.equal((await patch(`/v1/crons/${id}`, { action: "hijacked" }, await capHeader(other))).status, 403);
+      assert.equal((await post(`/v1/crons/${id}/run`, {}, await capHeader(other))).status, 403);
+      assert.equal((await del(`/v1/crons/${id}`, await capHeader(other))).status, 403);
+    }
     const dmList = (await (await get("/v1/crons", await capHeader(capFor("U2")))).json()) as any;
     assert.ok(!dmList.crons.some((c: any) => c.id === id), "not administered from the DM scope");
     assert.ok(

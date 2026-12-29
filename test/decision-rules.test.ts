@@ -179,6 +179,18 @@ test("runHook: highest-probability option decides; observe rules never act; erro
   );
   assert.deepEqual(calls, [["injection", "secrets"], ["other"]], "rules sharing a model share one request");
   assert.equal(batched.results.length, 3);
+  const likeliest = await runHook(
+    tenant,
+    [injection({ id: "a", model: { provider: "oa", model: "m" } }), injection({ id: "b" })],
+    "turn_end",
+    "x",
+    {
+      choose: async (input) =>
+        fixed(input.model.model === "m" ? { yes: 0.4, no: 0.6 } : { yes: 0.9, no: 0.1 }).choose(input),
+    },
+    signal,
+  );
+  assert.equal(likeliest.decisive?.ruleId, "b");
   const failClosed = await runHook(
     tenant,
     [injection({ onError: "yes" })],
@@ -412,23 +424,6 @@ test("each hook point only accepts its own actions; use_runtime carries a runtim
         ada: { description: "b", action: "use_persona", persona: "p1" },
       }),
   );
-});
-
-test("hook points follow the likeliest enforced verdict and errored rules fall back to onError", async () => {
-  const signal = new AbortController().signal;
-  const check = (id: string, model: string) => injection({ id, model: { provider: PROVIDERS[0]!.id, model } });
-  const backend: DecisionBackend = {
-    async choose({ questions, model }) {
-      if (model.model === "down") throw new Error("down");
-      const p = model.model === "a" ? { no: 0.6, yes: 0.4 } : { no: 0.1, yes: 0.9 };
-      return Object.fromEntries(Object.keys(questions).map((k) => [k, p]));
-    },
-  };
-  const both = await runHook(tenant, [check("a", "a"), check("b", "b")], "turn_end", "{}", backend, signal);
-  assert.equal(both.decisive?.ruleId, "b");
-  assert.equal(both.decisive?.action, "prod");
-  const failing = await runHook(tenant, [check("x", "down")], "turn_end", "{}", backend, signal);
-  assert.equal(failing.decisive?.action, "keep", "a failed classifier falls back to its onError option");
 });
 
 test("the decisions resource checks the model catalog and lets an admin's agent enforce", async () => {
