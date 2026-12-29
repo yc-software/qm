@@ -17,7 +17,13 @@ import {
   readableItems,
   actingPrincipal,
 } from "./loop-access.ts";
-import { forInboxLoopsPeople, inboxPreviewEnabled, underLoopLifecycleLock, type LoopServiceDeps } from "./loops.ts";
+import {
+  forInboxLoopsPeople,
+  inboxPreviewEnabled,
+  requiresReactivation,
+  underLoopLifecycleLock,
+  type LoopServiceDeps,
+} from "./loops.ts";
 import { isLedgerState, ledgerItemView, ledgerState, sortLedgerItems } from "../../loops/ledger-view.ts";
 import { loopItemId, type IngestEntryInput } from "../../loops/item-ledger.ts";
 import { LOOP_ITEM_PRIORITIES, removeFromGroup, settleGroup } from "../../loops/triage.ts";
@@ -544,25 +550,29 @@ async function ensureInboxSyncCron(ctx: ApiCtx): Promise<void> {
   const results: Array<{ loop: Loop | null; syncCron: ReturnType<typeof cronSummary> }> = [];
   for (const loop of targets) {
     const sync = async () => {
-      const current = (await deps.store.get(loop.id)) ?? loop;
+      const current = await deps.store.get(loop.id);
+      if (!current) return sendJson(ctx.res, 404, { error: "not_found" });
+      if (!(await requireLoopOwner(ctx, current, owner))) return;
+      if (enable && requiresReactivation(current.state))
+        return sendJson(ctx.res, 409, { error: "conflict", message: `Loop is ${current.state}.` });
       const task = inboxSyncCronAction(inboxSource(current) ?? "gmail");
       let cron = current.cronId ? await ctx.app.getCron(current.cronId) : null;
       if (!cron && enable) {
         cron = await ctx.app.createCron({
           loopId: loop.id,
-          ownerScopeId: loop.ownerScopeId,
+          ownerScopeId: current.ownerScopeId,
           owner,
           createdBy: owner,
           destination: principalDestination(owner, owner),
           schedule: { everyMs },
-          title: `${loop.name} sync`,
+          title: `${current.name} sync`,
           action: task,
         });
         await deps.store.update(loop.id, { cronId: cron.id });
       }
       if (cron) {
         if (enable && cron.action !== task)
-          await ctx.app.updateCron(cron.id, { action: task, title: `${loop.name} sync` }, acting);
+          await ctx.app.updateCron(cron.id, { action: task, title: `${current.name} sync` }, acting);
         await ctx.app.setCronEnabled(cron.id, enable);
         if (enable && current.state === "paused") await deps.store.setState(loop.id, "enabled");
       }
@@ -570,8 +580,9 @@ async function ensureInboxSyncCron(ctx: ApiCtx): Promise<void> {
         loop: await deps.store.get(loop.id),
         syncCron: cronSummary(cron ? await ctx.app.getCron(cron.id) : null),
       });
+      return true;
     };
-    await deps.lock.withLock(`loop-lifecycle:${loop.id}`, sync);
+    if (!(await deps.lock.withLock(`loop-lifecycle:${loop.id}`, sync))) return;
   }
   sendJson(ctx.res, 200, { ...results[0], loops: results });
 }
@@ -588,7 +599,13 @@ export const loopItemRoutes: ReadonlyArray<Route<ApiCtx>> = withInternalAudience
     "query.principalId",
     forInboxLoopsPeople([
       { method: "GET", path: "/v1/loops/:id/items/:itemId/image", auth: "source", handle: serveItemImage },
-      { method: "POST", path: "/v1/loops/inbox/sync-cron", auth: "source", handle: ensureInboxSyncCron },
+      {
+        method: "POST",
+        path: "/v1/loops/inbox/sync-cron",
+        auth: "source",
+        browser: "self",
+        handle: ensureInboxSyncCron,
+      },
       { method: "GET", path: "/v1/loops/:id/items", auth: "either", handle: listItems },
       { method: "GET", path: "/v1/loops/:id/items/:itemId", auth: "either", handle: getItem },
       {

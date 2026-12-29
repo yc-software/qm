@@ -307,7 +307,7 @@ async function getLoop(ctx: ApiCtx): Promise<void> {
 
 const STATES = new Set<LoopState>(["enabled", "paused", "quarantined", "archived"]);
 
-function requiresReactivation(state: LoopState): boolean {
+export function requiresReactivation(state: LoopState): boolean {
   return state === "quarantined" || state === "archived";
 }
 

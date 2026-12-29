@@ -118,6 +118,7 @@ test("loop grants and decisions refuse an impersonating admin and a token with n
   await flag("fay", true);
   const loopId = await firstInboxLoop("fay");
   const impersonating = `${browserSessionCookie("admin-alice")}; ${browserImpersonationCookie("admin-alice", "fay")}`;
+  assert.equal((await browser("fay", "POST", "/api/inbox/sync-cron", { loopId }, impersonating)).status, 403);
   for (const [path, body] of [
     ["grants", { shipAction: "send" }],
     ["outputs/o1/decide", { decision: "ship" }],
