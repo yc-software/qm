@@ -146,7 +146,7 @@ export interface PgMigration {
   replaces?: readonly string[];
 }
 
-export interface PgQueryOptions {
+interface PgQueryOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
   jit?: false;
