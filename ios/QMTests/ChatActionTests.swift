@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 
 @testable import QM
@@ -16,6 +17,24 @@ final class ChatActionTests: XCTestCase {
       id: "chat", scopeId: "personal:test", threadRef: "web:test:chat", surface: "web",
       canContinue: true, goal: goal)
     return ChatModel(conversation: conversation, client: client, user: "test", knownSession: true)
+  }
+
+  func testOpeningModelPickerRefreshesCachedModels() async throws {
+    let route = "GET /api/runtime-config"
+    let cached =
+      #"{"scopeId":"personal:test","models":["old"],"modelCatalog":{},"orgDefault":{"modelId":"old"},"effective":{"modelId":"old"},"fastModeModelIds":[]}"#
+    let chat = try chat([route: [Reply(body: cached)]])
+    defer { chat.client.signOut() }
+    await chat.loadRuntime()
+    server.reply(route, cached.replacingOccurrences(of: "old", with: "new"))
+    server.hold(route)
+    let view = Color.clear.modelPicker(isPresented: .constant(true), model: chat)
+    try await hosting(UIHostingController(rootView: view)) { _ in
+      try await eventually { self.server.isHeld(route) }
+      XCTAssertEqual(chat.runtimeLabel, "old")
+      server.release(route)
+      try await eventually { chat.runtimeLabel == "new" }
+    }
   }
 
   private func approvals(_ json: String) throws -> [Approval] {
