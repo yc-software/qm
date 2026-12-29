@@ -11,7 +11,9 @@ import type { ApiAction } from "../../src/api/action-approval.ts";
 export function issuedDecision(records: PendingApprovalRecord[], card: string) {
   const record = records.find((item) => item.approvalKey && approvalCardId(item.approvalKey) === card);
   if (record?.call?.tool !== API_ACTION_TOOL || !record.call.input.decision) throw new Error("Missing issued decision");
-  return record.call.input.decision;
+  const { decision, signOffId } = record.call.input;
+  if (typeof signOffId !== "string") throw new Error("Missing sign-off identity");
+  return { decision, signOffId };
 }
 
 interface ItemSource {

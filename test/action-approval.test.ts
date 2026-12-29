@@ -92,6 +92,7 @@ test("HTTP sign-off displays and binds the resolved rights without changing the 
   assert.deepEqual(record.call?.input, { method: "PUT", path: PATH, body: BODY, decision: card.decision });
   const replay = () => harness(decided(id, record.call!.input), id).ctx;
   assert.equal(await actionApproved(replay(), card), true);
+  assert.equal(await actionApproved(replay(), { ...card, key: "changed" }), false);
   assert.equal(await actionApproved(replay(), { ...card, decision: { ...card.decision, to: "personal:b" } }), false);
 });
 
@@ -101,14 +102,16 @@ test("an incomplete HTTP decision never falls back to disclosing the body", asyn
   const [id, record] = (await approvals.entries())[0]!;
   assert.equal(record.incompleteInput, "destination");
   assert.match(record.command, /unavailable/);
+  const replay = harness(decided(id, record.call!.input), id);
   assert.equal(
-    await actionApproved(harness(decided(id, record.call!.input), id).ctx, {
+    await actionApproved(replay.ctx, {
       summary: "Register webhook",
       decision: null,
       incompleteInput: "destination",
     }),
     false,
   );
+  assert.deepEqual(replay.sent[0]?.body, { error: "approval_incomplete", reason: "destination" });
 });
 
 test("the approved request runs once and only for the exact approved body", async () => {

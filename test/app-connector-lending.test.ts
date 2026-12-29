@@ -158,7 +158,7 @@ async function agent(
               method: "POST",
               path,
               body,
-              ...(typeof approved === "string" ? { decision: issuedDecision(await approvals.all(), approved) } : {}),
+              ...(typeof approved === "string" ? issuedDecision(await approvals.all(), approved) : {}),
             },
           )
         : undefined,

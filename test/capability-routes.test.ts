@@ -133,7 +133,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     const response = await post(path, body, { "x-agent-capability": token });
     if (response.status !== 202) return response;
     const { card } = (await response.json()) as { card: string };
-    const action = { method: "POST", path, body, decision: issuedDecision(await approvals.all(), card) };
+    const action = { method: "POST", path, body, ...issuedDecision(await approvals.all(), card) };
     const run = { actorId, sessionId: SESSION, runId: liveRunBinding(actorId).runId };
     return sendApproved(built.inProcessApi, token, action, signOff.approve(run, action));
   };

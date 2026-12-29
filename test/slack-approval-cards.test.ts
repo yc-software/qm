@@ -181,7 +181,10 @@ test("a sign-off binds the exact decision and never a replayable command", async
         assert.equal(fresh.completeText, "signoff");
         if (typeof expected === "string") assert.equal(fresh.command, expected);
         else assert.match(fresh.command, expected);
-      } else assert.ok(fresh.incompleteInput);
+      } else {
+        assert.ok(fresh.incompleteInput);
+        assert.ok(!keys.has(err.approvalKey!));
+      }
       return true;
     });
   }

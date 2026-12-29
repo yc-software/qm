@@ -7,7 +7,8 @@ import { carriesPersonAuthority } from "./artifact-share.ts";
 import { answersPersonInChat } from "../core/turn-origin.ts";
 import { API_ACTION_TOOL, approvedReplays } from "./contract.ts";
 import { sendJson } from "./http.ts";
-import type { IncompleteInput } from "../types.ts";
+import { screenSignOff, type SignOffStep } from "../tools/sign-off.ts";
+import { hashId } from "../util/crypto.ts";
 import type { ApiCtx } from "./routes/route.ts";
 
 export interface ApiAction {
@@ -16,6 +17,7 @@ export interface ApiAction {
   body?: unknown;
   approvalContext?: unknown;
   decision?: unknown;
+  signOffId?: string;
 }
 
 function requestAction(ctx: ApiCtx): ApiAction {
@@ -34,8 +36,9 @@ export async function actionApproved(
   ctx: ApiCtx,
   card: {
     summary: string | (() => Promise<string>);
-    decision?: unknown;
-    incompleteInput?: IncompleteInput;
+    decision?: SignOffStep["decision"];
+    incompleteInput?: SignOffStep["incompleteInput"];
+    key?: string;
     approvalContext?: unknown;
   },
 ): Promise<boolean> {
@@ -43,15 +46,26 @@ export async function actionApproved(
   if (!claims) return true;
   const { deps, res } = ctx;
   const action = requestAction(ctx);
-  const incompleteInput = card.incompleteInput ?? (card.decision === null ? "omitted" : undefined);
+  const incompleteInput =
+    card.decision === undefined
+      ? card.incompleteInput
+      : screenSignOff({
+          summary: typeof card.summary === "string" ? card.summary : "",
+          decision: card.decision,
+          incompleteInput: card.incompleteInput,
+        }).incompleteInput;
+  if (card.key) action.signOffId = hashId([card.key], 64);
   if (incompleteInput) action.decision = { unavailable: incompleteInput };
   else if (card.decision !== undefined) action.decision = card.decision;
   if (card.approvalContext !== undefined) action.approvalContext = card.approvalContext;
   const presented = approvedReplays.get(ctx.req);
   if (presented && claims.sessionId && claims.runId && deps.sessions) {
+    if (incompleteInput) {
+      sendJson(res, 403, { error: "approval_incomplete", reason: incompleteInput });
+      return false;
+    }
     const items = await deps.sessions.getItems(claims.sessionId, { turnId: claims.runId });
-    if (!incompleteInput && sameAction(approvedCallRunning(items, presented, claims.actorId)?.input, action))
-      return true;
+    if (sameAction(approvedCallRunning(items, presented, claims.actorId)?.input, action)) return true;
     sendJson(res, 403, { error: "approval_mismatch", message: "That approval does not cover this exact request." });
     return false;
   }
