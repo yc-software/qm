@@ -47,7 +47,7 @@ if (Number.isNaN(since)) throw new Error(`--since is not a date: ${flags.since}`
 const home = homedir();
 
 const SECRET_NAME =
-  "[\\w.-]*?(?:token|secret|password|passphrase|credentials?|api[_-]?key|apikey|access[_-]?key|private[_-]?key|master[_-]?key|key[_-]?base|cookie|authorization|capability)";
+  "[\\w.-]*?(?:token|secret|password|passphrase|credentials?|api[_-]?key|apikey|secret[_-]?key|access[_-]?key|private[_-]?key|master[_-]?key|key[_-]?base|cookie|authorization|capability)";
 const QUOTE = `(?:\\\\?["'])?`;
 const SCRUBS = [
   [/\b(?:Basic|Digest)\s+(?!\$)[A-Za-z0-9+/=._~-]{8,}/gi, "[redacted]"],
@@ -70,24 +70,8 @@ const SCRUBS = [
 const PEM = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
 
 const normalizedName = (key) => key.toLowerCase().replaceAll("_", "").replaceAll("-", "");
-const sensitiveName = (key) =>
-  [
-    "token",
-    "apikey",
-    "secret",
-    "secretkey",
-    "accesskey",
-    "privatekey",
-    "masterkey",
-    "keybase",
-    "credential",
-    "credentials",
-    "password",
-    "passphrase",
-    "authorization",
-    "cookie",
-    "capability",
-  ].some((suffix) => normalizedName(key).endsWith(suffix));
+const SECRET_SUFFIX = new RegExp(`${SECRET_NAME}$`, "i");
+const sensitiveName = (key) => SECRET_SUFFIX.test(normalizedName(key));
 const knownSecrets = Object.entries(process.env)
   .filter(([key, value]) => value && value.length >= 8 && (sensitiveName(key) || normalizedName(key).endsWith("key")))
   .map(([, value]) => value);
@@ -98,11 +82,16 @@ const parse = (text) => {
     return undefined;
   }
 };
+const skipped = [];
+const unreadable = (path, error) => {
+  if (error.code !== "ENOENT") skipped.push({ path, why: error.message });
+  return [];
+};
 const list = (dir) => {
   try {
     return readdirSync(dir);
-  } catch {
-    return [];
+  } catch (error) {
+    return unreadable(dir, error);
   }
 };
 for (const dir of flags["harness-dir"]) {
@@ -169,8 +158,8 @@ function walk(path, named = true) {
   let stat;
   try {
     stat = named ? statSync(path) : lstatSync(path);
-  } catch {
-    return [];
+  } catch (error) {
+    return unreadable(path, error);
   }
   if (stat.isFile()) return stat.mtimeMs >= since ? [path] : [];
   if (!stat.isDirectory()) return [];
@@ -292,7 +281,6 @@ rmSync(staging, { recursive: true, force: true });
 mkdirSync(staging, { recursive: true });
 
 const collected = [];
-const skipped = [];
 let total = 0;
 for (const source of sources) {
   let read;
