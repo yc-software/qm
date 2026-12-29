@@ -293,7 +293,7 @@ describe("unified slackInstallationStore provisioning", () => {
           authorizations: [{ team_id: team, enterprise_id: id }],
         });
       assert.equal(await send(grid("T0TEAM", "E1")), 200);
-      for (const type of ["view_submission", "view_closed"]) {
+      for (const type of ["view_submission", "view_closed", "block_actions"]) {
         const view = (installed: string) =>
           JSON.stringify({
             type,
@@ -319,7 +319,9 @@ describe("unified slackInstallationStore provisioning", () => {
       await recv.stop();
 
       assert.equal((await store.appStatus("p-1", undefined, workspace)).inactive, true);
-      assert.deepEqual(await setIcon("bosun"), { ok: false, error: "missing_workspace_binding" });
+      const beforeIcon = iconsSet.length;
+      assert.equal(await setIcon("bosun"), null);
+      assert.equal(iconsSet.length, beforeIcon);
       await assert.rejects(store.deleteApp({ personaId: "p-1", updatedBy: "owner-1", deleteRemote: true }), /inactive/);
       assert.ok(!calls.some((c) => c.url.endsWith("/apps.manifest.delete")));
       await store.deleteApp({ personaId: "p-1", updatedBy: "owner-1" });

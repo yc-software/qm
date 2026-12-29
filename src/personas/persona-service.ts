@@ -130,7 +130,11 @@ export interface PersonaService {
   startOnDefaultModel<S extends Pick<Session, "id" | "runtime" | "scopeId">>(session: S, personaId: string): Promise<S>;
   adopt<S extends Pick<Session, "id" | "runtime" | "scopeId">>(session: S, personaId: string): Promise<S>;
   pinnedIn(scopes: readonly ScopeId[]): Promise<Map<ScopeId, string>>;
-  forDelivery(personaId: string, actorId: string, contextScope: ScopeId): Promise<WornPersona | undefined>;
+  forDelivery(
+    personaId: string,
+    actorId: string,
+    contextScope: ScopeId,
+  ): Promise<WornPersona | "deleted" | "access denied">;
   forTurn: PersonaService["forAccess"];
   forAccess(
     personaId: string | undefined,
@@ -542,10 +546,11 @@ export function createPersonaService(deps: {
     adopt,
     pinnedIn: (scopes) => store.pinnedIn(scopes),
     async forDelivery(personaId, actorId, contextScope) {
-      const grant = await grantFor(actorId, personaId, contextScope);
-      if (!grant) return undefined;
       const persona = await store.get(personaId);
-      return persona ? wornPersona(persona, await slackAccount(personaId, grant.tenant)) : undefined;
+      if (!persona) return "deleted";
+      const grant = await grantFor(actorId, personaId, contextScope);
+      if (!grant) return "access denied";
+      return wornPersona(persona, await slackAccount(personaId, grant.tenant));
     },
     async forTurn(personaId, actorId, contextScope, context) {
       const turn = await this.forAccess(personaId, actorId, contextScope, context);
@@ -589,13 +594,15 @@ export async function personaWornBy(
 ): Promise<WornPersona | undefined> {
   if (!personaId || !deps.personas) return undefined;
   const held = await deps.personas.forDelivery(personaId, actorId, contextScope);
-  if (!held)
+  if (typeof held === "string") {
     recordErrorInBinding(deps.errors, {
       category: "persona",
       code: "persona_unavailable",
-      message: `${what} goes out without its persona ${personaId}: deleted or no longer accessible`,
+      message: `${what} goes out without its persona ${personaId}: ${held}`,
       scopeLabel: contextScope,
     });
+    return undefined;
+  }
   return held;
 }
 

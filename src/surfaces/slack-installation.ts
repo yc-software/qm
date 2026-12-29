@@ -853,10 +853,9 @@ export function createSlackInstallationStore(
     },
 
     async setAppIcon(input) {
-      const { record: rec, reason } = input.personaId
-        ? await personaRecord(input.personaId, input.workspace)
-        : { record: await map.get(orgId), reason: undefined };
-      if (reason) return { ok: false, error: reason };
+      const rec = input.personaId
+        ? (await personaRecord(input.personaId, input.workspace)).record
+        : await map.get(orgId);
       if (!isInstallationRecord(rec) || rec.disabled || !rec.appId) return null;
       if (!(await getStoredConfigToken())) return null;
       const accessToken = resolveConfigAccessToken(undefined, false, input.updatedBy);

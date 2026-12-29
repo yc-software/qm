@@ -40,10 +40,8 @@ export function workspaceEventError(
   const nestedTeam = isObj(payload.team) ? payload.team : undefined;
   const team = payload.team_id ?? nestedTeam?.id;
   if (nestedTeam?.id != null && nestedTeam.id !== team) return "invalid_workspace";
-  if (payload.type === "view_submission" || payload.type === "view_closed") {
-    const installed = isObj(payload.view) ? payload.view.app_installed_team_id : undefined;
-    if (installed != null && installed !== team) return "invalid_workspace";
-  }
+  const installed = isObj(payload.view) ? payload.view.app_installed_team_id : undefined;
+  if (installed != null && installed !== team) return "invalid_workspace";
   const nestedEnterprise = isObj(payload.enterprise) ? payload.enterprise.id : undefined;
   let enterprise: unknown = payload.enterprise_id ?? nestedEnterprise ?? nestedTeam?.enterprise_id;
   if (nestedEnterprise != null && nestedEnterprise !== enterprise) return "invalid_workspace";
