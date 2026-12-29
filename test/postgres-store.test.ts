@@ -590,8 +590,6 @@ test("pg latestItemSeq and participants round-trip", async () => {
 
   await s.addParticipant(session.id, "proj-reads");
   await s.addParticipant(session.id, "late-joiner");
-  const listed = (await s.listParticipants()).filter((p) => p.sessionId === session.id);
-  assert.deepEqual(listed.map((p) => p.principalId).sort(), ["late-joiner", "proj-reads"]);
   assert.deepEqual((await s.participantsOf(session.id)).sort(), ["late-joiner", "proj-reads"]);
 });
 
@@ -1754,11 +1752,11 @@ test("pg sessionsByThreadRefs, distinctScopes, countSessions, distinctParticipan
   await s.addParticipant(a.id, "UMA");
   await s.addParticipant(a.id, "UBOB");
   await s.removeParticipant(a.id, "UBOB");
-  const principalsFromAll = new Set((await s.listParticipants()).map((w) => w.principalId));
+  const principalsFromAll = new Set([...(await s.participantsOfMany(all.map((x) => x.id))).values()].flat());
   assert.deepEqual(
     (await s.distinctParticipants()).sort(),
     [...principalsFromAll].sort(),
-    "same principal set as listParticipants",
+    "same principal set as the per-session participants",
   );
 });
 
