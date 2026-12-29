@@ -42,6 +42,8 @@ export function classifySteerResult(steered: Pick<SteerResult, "terminal" | "out
   return steered.outcome === "replayed" ? "replayed" : "refused";
 }
 
+export const MAX_UNRECORDED = 100;
+
 export type ChatInput = Pick<
   TurnRequest,
   | "origin"
@@ -54,7 +56,7 @@ export type ChatInput = Pick<
   | "typedOn"
   | "proactiveOpener"
 > & {
-  kind: "steer" | "abort" | "unknown" | "pending" | "running" | "done" | "unrecorded";
+  kind: "steer" | "abort" | "unknown" | "pending" | "running" | "done" | "earlier" | "unrecorded";
   runId: string;
   ts: string | null;
   createdAt: number;
@@ -85,6 +87,7 @@ export interface RunSignalStore {
     runIds: string[],
     threadRefs: string[],
     completed?: Record<string, number>,
+    askedAt?: number,
   ): Promise<ChatInput[]>;
   pendingRuns(): Promise<ClaimedRow[]>;
   prune(olderThanMs: number): Promise<void>;

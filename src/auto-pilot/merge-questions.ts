@@ -111,6 +111,7 @@ export function createMergeQuestionStore(pg: PgPool) {
       inputs: ChatInput[],
       lastUserItem: Pick<Item, "sessionId" | "seq">,
       completed: Record<string, number> = {},
+      askedAt?: number,
     ) {
       const key = mergeClaimKey(reply.id, question);
       const [row] = await pg.forTenant(tenant).q(
@@ -128,7 +129,7 @@ export function createMergeQuestionStore(pg: PgPool) {
              AND q.json = $10::jsonb AND $11::bigint <= $6::bigint AND $6::bigint <= ms
          ), claimed AS (
            INSERT INTO idempotency(tenant_id,id,json)
-           SELECT $1,$5,jsonb_build_object('key',$5::text,'at',ms) FROM checked,eligible WHERE unchanged
+           SELECT $1,$15,jsonb_build_object('key',$15::text,'at',ms) FROM checked,eligible WHERE unchanged
            ON CONFLICT (tenant_id,id) DO NOTHING RETURNING id
          ) SELECT unchanged, EXISTS(SELECT 1 FROM eligible) AS valid, EXISTS(SELECT 1 FROM claimed) AS claimed FROM checked`,
         [
@@ -136,7 +137,7 @@ export function createMergeQuestionStore(pg: PgPool) {
           [reply.id, live.id],
           [reply.sessionId, live.sessionId],
           jsonbStringify(completed),
-          key,
+          askedAt,
           reply.createdAt,
           live.id,
           live.leaseToken,
@@ -146,6 +147,7 @@ export function createMergeQuestionStore(pg: PgPool) {
           lastUserItem.sessionId,
           lastUserItem.seq,
           jsonbStringify(inputs),
+          key,
         ],
       );
       if (row!.claimed === true) return "claimed";

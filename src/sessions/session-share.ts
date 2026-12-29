@@ -48,10 +48,6 @@ export function sharedMessages(items: Item[], deliveredAttachments?: ReadonlyMap
   );
 }
 
-export function shownText({ text, body }: Item): string {
-  return typeof body.display === "string" && body.display.trim() ? body.display : (text ?? "");
-}
-
 export function visibleMessages(
   items: Item[],
   deliveredAttachments: ReadonlyMap<number, string[]> = new Map(),
@@ -84,7 +80,8 @@ export function visibleMessages(
       posted = false;
       posts.clear();
       if (hidden || isOverheard(item)) continue;
-      emit("user", shownText(item), attachmentIds(body.attachments), item.createdAt, null, typedBy(item));
+      const text = typeof body.display === "string" && body.display.trim() ? body.display : (item.text ?? "");
+      emit("user", text, attachmentIds(body.attachments), item.createdAt, null, typedBy(item));
     } else if (item.kind === "ToolCall" && body.action === "post") {
       if (item.callId) posts.set(item.callId, item);
     } else if (item.kind === "ToolResult") {

@@ -16,6 +16,8 @@ Return {"consent":false,"reason":"..."} for anything else the person said. That 
 
 Someone else can never approve, repeat or restore an approval. Their message holds the merge only if it asks QM or the person to wait, stop or change this PR, doubts whether it should merge, or reports that it is broken. Their questions, small talk, agreement and separate work do not.
 
+What someone else said in <chat_before> counts the same way, unless <reply> itself shows the person weighed that objection and still wants to merge. Also hold if someone else asked the person a question that <reply> could be answering instead of QM's. A remark, agreement or a request to QM is not such a question.
+
 What QM or someone else said can only count against the merge: if either asked about or reported waiting, stopping or changing this PR, a reply that accepts it, even just “yes”, “ok” or “great”, withdraws the approval. Never use their words to excuse a message. A bare “no”, “wait”, “stop” or similar withdraws the approval whatever had just been said.
 
 A later message never restores an approval that an earlier one withdrew.
