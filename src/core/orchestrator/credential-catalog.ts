@@ -7,6 +7,7 @@ import {
   connectorLine,
   credentialHandle,
   credentialLineText,
+  fileDelivery,
   grantable,
   liveConnector,
   isBackendCredential,
@@ -18,7 +19,6 @@ import {
 } from "../../credentials/keychain.ts";
 import { carriesGitHubToken, isGitHubCredential, personalGitRemote } from "../../credentials/personal-git.ts";
 import { parseRef } from "../../acl/resource-ref.ts";
-import { samePerson } from "../../directory/person.ts";
 import { entitledOrgWide, entitledScopes } from "../../resolution/context-filter.ts";
 import { isOpenScopeMember } from "../../resolution/sharing-access.ts";
 import type { IsCurrentSharedScopeMember } from "../../resolution/scope-membership.ts";
@@ -237,7 +237,7 @@ export async function registerKeychainCredentials(
         resolve: async () => {
           const prepared = await keychain.prepareMaterialize(grant.id, grantScope, actor.id);
           return {
-            ...resolvedCredential(prepared.materialized, samePerson(credential.ownerId, actor.id)),
+            ...resolvedCredential(prepared.materialized, fileDelivery(credential.ownerId, actor.id).writeback),
             commit: prepared.commit,
             singleUse: prepared.singleUse,
           };

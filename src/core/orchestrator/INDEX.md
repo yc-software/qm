@@ -53,7 +53,7 @@ Security screen:
 
 Credentials and tokens:
 
-- `src/core/orchestrator/turn-prompt.ts#renderKeychainManifest` passes the actor's ID so the manifest distinguishes the actor's logins in `$HOME` from another owner's files, listed by their command-local directory pointer (`src/credentials/keychain.ts#grantedFilesKey`).
+- `src/core/orchestrator/turn-prompt.ts#renderKeychainManifest` passes the actor's ID. The manifest and `src/core/orchestrator/credential-catalog.ts#registerKeychainCredentials` share `src/credentials/keychain.ts#fileDelivery`: the actor's logins use `$HOME` and write back; other owners' files are data only. The manifest gives the directory pointer convention once when it lists such a grant.
 - Can: use keychain credentials granted to the scope, org service credentials granted to the audience, and the actor's own credentials, each by handle (`src/core/orchestrator/credential-catalog.ts#addCredentialToCatalog`).
 - A person's own keychain and connector credentials are offered only when the actor is not a bot and the scope is their personal scope, or when a person spoke or fired the turn in an Open shared scope they belong to, with an internal audience, outside a DM (`src/core/orchestrator/credential-catalog.ts#ownCredentialsAllowed`, `src/core/orchestrator/credential-catalog.ts#openOwnerKeychain`).
 - No keychain or connector credentials when `external` or `strictReadOnly`; no service credentials when `strictReadOnly`; on an external turn only the service slugs the surface and its policy both allow (`src/core/orchestrator/credential-catalog.ts#registerKeychainCredentials`, `src/core/orchestrator/credential-catalog.ts#registerServiceCredentials`, `src/core/orchestrator.ts#serviceAllowed`).
