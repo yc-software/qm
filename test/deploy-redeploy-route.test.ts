@@ -20,7 +20,7 @@ describe("deployment redeploy route", () => {
   let base: string;
   let received: RedeployInput | undefined;
 
-  const post = async (path: string, body: unknown) => {
+  const post = async (path: string, body: unknown, imp?: string) => {
     const raw = JSON.stringify(body);
     const ts = Math.floor(Date.now() / 1000);
     return fetch(`${base}${path}`, {
@@ -29,7 +29,7 @@ describe("deployment redeploy route", () => {
         "content-type": "application/json",
         "x-timestamp": String(ts),
         "x-signature": signRequest(SECRET, ts, `POST\n${path}\n${raw}`),
-        "x-portal-identity": await mintSignedPayload({ p: "U1", exp: Date.now() + 60_000 }, PID),
+        "x-portal-identity": await mintSignedPayload({ p: "U1", imp, exp: Date.now() + 60_000 }, PID),
       },
       body: raw,
     });
@@ -108,6 +108,13 @@ describe("deployment redeploy route", () => {
       });
       assert.equal(res.status, 403);
     }
+  });
+
+  it("does not grant publisher authority to an impersonating operator", async () => {
+    const body = { entrypoint: "node app.js", files: [] };
+    const response = await post("/v1/apps/envy/redeploy", body, "U2");
+    assert.equal(response.status, 200);
+    assert.deepEqual(received, { ...body, actor: "U1", publisherAuthority: false });
   });
 
   it("still requires an entrypoint and files", async () => {

@@ -1400,7 +1400,7 @@ async function listApps(ctx: ApiCtx): Promise<void> {
   const secret = ctx.deps.signingSecret;
   const principalId = capability?.actorId ?? actor?.p ?? url.searchParams.get("principalId");
   if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-  const viewer = capability ?? { actorId: principalId, signedIn: !!actor };
+  const viewer = capability ?? { actorId: principalId, signedIn: portalPublisher(ctx) };
   const visible = await app.listAppsForViewer(
     tenantOf(ctx),
     viewer,
@@ -1493,7 +1493,7 @@ export async function getApp(ctx: ApiCtx): Promise<void> {
   const principalId = capability?.actorId ?? actor?.p ?? url.searchParams.get("principalId");
   if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
   const stored = await app.getApp(params.id!);
-  const viewer = capability ?? { actorId: principalId, signedIn: !!actor };
+  const viewer = capability ?? { actorId: principalId, signedIn: portalPublisher(ctx) };
   const permission = stored ? await app.appGitPermissionFor(stored.id, viewer) : null;
   if (!stored || !permission) return sendJson(res, 404, { error: "not_found" });
   const manage = await app.canManageApp(stored.id, viewer, capability?.scopeId);
@@ -1563,8 +1563,12 @@ function appActor(ctx: ApiCtx): string | undefined {
   return ctx.capability?.actorId ?? ctx.actor?.p;
 }
 
+function portalPublisher(ctx: ApiCtx) {
+  return !ctx.capability && !!ctx.actor && !ctx.actor.imp;
+}
+
 function portalAppChange(ctx: ApiCtx) {
-  return { publisherAuthority: !ctx.capability && !!ctx.actor };
+  return { publisherAuthority: portalPublisher(ctx) };
 }
 
 async function rollbackApp(ctx: ApiCtx): Promise<void> {

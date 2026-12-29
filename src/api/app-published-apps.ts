@@ -5,9 +5,7 @@ import { errMessage } from "../util/errors.ts";
 import { DeployAccessError, type Reach } from "../deploy/deploy-service.ts";
 import { mintDeployGitAccess, RENDER_DEPLOY_PRINCIPAL_PREFIX } from "../deploy/access-token.ts";
 import { ensureSeededApp } from "../deploy/seeded-apps.ts";
-import { botLimited } from "../runs/run-store.ts";
-import { personSpokeTurn } from "../core/turn-origin.ts";
-import { publisherAuthority } from "./artifact-share.ts";
+import { activePublisherRun, publisherAuthority } from "./artifact-share.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import {
   hydrateCapabilityMembers,
@@ -348,19 +346,7 @@ export function createAppMethods(
       const binding = scope?.publisherRun;
       if (binding && !scope.scopeId && !scope.botActor)
         return deps.deploy.pushGit(id, runReceivePack, actor, {
-          publisherAuthority: async () => {
-            const run = await deps.runs.get(binding.id);
-            return (
-              !!run &&
-              run.status === "running" &&
-              !!run.leaseToken &&
-              (run.leaseExpiresAt ?? 0) > Date.now() &&
-              run.attempts === binding.attempt &&
-              run.request.actor.id === actor &&
-              !botLimited(run) &&
-              personSpokeTurn(run.request, run.request.conversation.kind)
-            );
-          },
+          publisherAuthority: () => activePublisherRun(deps.runs, binding, actor),
         });
       if (!groupRef) return deps.deploy.pushGit(id, runReceivePack, actor, scope);
       return deps.deploy.pushGit(
