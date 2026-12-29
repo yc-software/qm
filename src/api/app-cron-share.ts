@@ -146,10 +146,10 @@ export function createCronShareMethods(
     sharer: string,
   ): Promise<{ toRecipient?: string; toSharer: string } | undefined> {
     const personas = deps.personas;
-    if (!personaId || !personas) return undefined;
-    const worn = await personaWornBy(deps, personaId, by, homeScope, "a shared cron");
-    if (!worn) return undefined;
-    const name = worn.name;
+    if (!personaId || !personas || !(await personas.role(by, personaId, homeScope))) return undefined;
+    const persona = await personas.get(personaId);
+    if (!persona) return undefined;
+    const { name } = persona;
     if (await personas.role(recipient, personaId))
       return { toRecipient: `It posts as the persona ${name}.`, toSharer: `Their copy posts as the persona ${name}.` };
     const detail = await personas.detail(by, personaId);

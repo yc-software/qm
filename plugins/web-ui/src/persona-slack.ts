@@ -227,7 +227,13 @@ export function personaSlackSection(
           ? "Create a new app, or ask an org admin to reconnect the existing one."
           : "Ask an org admin to reconnect this Slack app.";
       return html`<div class="hint">
-          ${status.workspaceRequired ? "Connect the organization's Slack workspace first." : reconnect}
+          ${
+            status.workspaceRequired
+              ? isOrgAdmin
+                ? "Connect the organization's Slack workspace first."
+                : "Ask an org admin to connect Slack first."
+              : reconnect
+          }
         </div>
         <button class="btn small" type="button" ?disabled=${current.busy} @click=${() => void disconnect(false)}>
           Disconnect
