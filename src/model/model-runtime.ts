@@ -2,7 +2,6 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type } from "typebox";
-import { createParser } from "eventsource-parser";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
   calculateCost,
@@ -106,85 +105,6 @@ function customModelsPath(): string | null {
   return path;
 }
 
-function withoutServiceTier(body: RequestInit["body"]): string | undefined {
-  if (typeof body !== "string") return undefined;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return undefined;
-  }
-  if (!isRecord(parsed) || !("service_tier" in parsed)) return undefined;
-  delete parsed.service_tier;
-  return JSON.stringify(parsed);
-}
-
-const OPENING_STREAM_EVENTS = new Set(["response.created", "response.in_progress", "response.queued"]);
-
-async function openingStreamEvent(response: Response): Promise<unknown> {
-  const reader = response.clone().body?.getReader();
-  if (!reader) return undefined;
-  const decoder = new TextDecoder();
-  let first: unknown;
-  const parser = createParser({
-    onEvent: (message) => {
-      if (first !== undefined) return;
-      let data: unknown;
-      try {
-        data = JSON.parse(message.data);
-      } catch {
-        data = null;
-      }
-      if (!isRecord(data) || !OPENING_STREAM_EVENTS.has(String(data.type))) first = data;
-    },
-  });
-  while (first === undefined) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    parser.feed(decoder.decode(value, { stream: true }));
-  }
-  void reader.cancel();
-  return first;
-}
-
-async function refusesServiceTier(response: Response): Promise<boolean> {
-  let parsed: unknown;
-  if (response.status === 400)
-    parsed = await response
-      .clone()
-      .json()
-      .catch(() => undefined);
-  else if (response.ok && response.headers.get("content-type")?.includes("text/event-stream"))
-    parsed = await openingStreamEvent(response);
-  const error = isRecord(parsed) && isRecord(parsed.error) ? parsed.error : undefined;
-  return error?.param === "service_tier" || String(error?.message ?? "").includes("service_tier");
-}
-
-function defaultTierOnRefusal(
-  send: typeof globalThis.fetch,
-  refusedProviders: Set<string>,
-  provider: string,
-): typeof globalThis.fetch {
-  const resend = (input: Parameters<typeof globalThis.fetch>[0], init: RequestInit, body: string) => {
-    const headers = new Headers(init.headers);
-    headers.delete("content-length");
-    return send(input, { ...init, headers, body });
-  };
-  return async (input, init) => {
-    if (init && refusedProviders.has(provider)) {
-      const body = withoutServiceTier(init.body);
-      if (body !== undefined) return resend(input, init, body);
-    }
-    const response = await send(input, init);
-    const body = init ? withoutServiceTier(init.body) : undefined;
-    if (!init || body === undefined || !(await refusesServiceTier(response))) return response;
-    void response.body?.cancel();
-    refusedProviders.add(provider);
-    console.error(`[model] ${provider} refused the requested service tier on this key; resending on the default tier`);
-    return resend(input, init, body);
-  };
-}
-
 export async function buildModelRuntime(
   keys: ProviderKeys,
   modelGateway?: ModelGatewayTransportConfig,
@@ -230,7 +150,6 @@ export async function buildModelRuntime(
       return getAuth(model, overrides);
     }) as typeof runtime.getAuth;
   }
-  const refusedTierProviders = new Set<string>();
   const route = <T extends ModelsSimpleStreamOptions | undefined>(
     model: Model<Api>,
     options: T,
@@ -261,11 +180,15 @@ export async function buildModelRuntime(
       let body = transformed === undefined ? payload : transformed;
       if (cacheRetention) body = shortConversationCache(body, model.api);
       body = applyThinkingBinding(body, routedModel);
-      if (!target) return body;
-      if (!body || typeof body !== "object" || Array.isArray(body)) {
-        throw new Error("model request payload must be an object");
+      if (target) {
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+          throw new Error("model request payload must be an object");
+        }
+        body = { ...body, ...modelRequestOverrides(model.id), model: await target() };
       }
-      return { ...body, ...modelRequestOverrides(model.id), model: await target() };
+      if (request || model.provider !== "openai" || !isRecord(body) || !("service_tier" in body)) return body;
+      const { service_tier: _ownKeysGetTheDefaultTier, ...rest } = body;
+      return rest;
     };
     const base = { ...options, disableContinuation: true, ...(cacheRetention ? { cacheRetention } : {}), onPayload };
     if (request) {
@@ -279,18 +202,19 @@ export async function buildModelRuntime(
       } as T;
       return { model: routedModel, options: routed };
     }
-    const send: typeof globalThis.fetch = hasCustomModelPrefix(model.id)
-      ? (input, init) =>
-          publicFetch(input as string | URL, init).catch((error: unknown) => {
-            if (error instanceof PrivateNetworkAddressError)
-              console.error(`[model] custom provider ${String(model.provider)}: ${errMessage(error)}`);
-            throw error;
-          })
-      : (input, init) => (options?.fetch ?? globalThis.fetch)(input, init);
-    let fetch = hasCustomModelPrefix(model.id) ? send : undefined;
-    if (String(model.api).startsWith("openai"))
-      fetch = defaultTierOnRefusal(send, refusedTierProviders, String(model.provider));
-    const direct = { ...base, ...(fetch ? { fetch } : {}) } as T;
+    const direct = {
+      ...base,
+      ...(hasCustomModelPrefix(model.id)
+        ? {
+            fetch: (input: string | URL, init?: RequestInit) =>
+              publicFetch(input, init).catch((error: unknown) => {
+                if (error instanceof PrivateNetworkAddressError)
+                  console.error(`[model] custom provider ${String(model.provider)}: ${errMessage(error)}`);
+                throw error;
+              }),
+          }
+        : {}),
+    } as T;
     return { model: routedModel, options: direct };
   };
   const stream = runtime.stream.bind(runtime);
@@ -370,8 +294,12 @@ function scaleCost<T>(cost: T, factor: number): T {
   return out as T;
 }
 
-export function wantsFastMode(fastMode: boolean | undefined, modelId: string | undefined): boolean {
-  return fastMode === true && modelSupportsFastMode(modelId);
+export function wantsFastMode(
+  fastMode: boolean | undefined,
+  modelId: string | undefined,
+  directModel?: Pick<Model<Api>, "provider">,
+): boolean {
+  return fastMode === true && modelSupportsFastMode(modelId) && directModel?.provider !== "openai";
 }
 
 function thinkingBindingApplies(model: Pick<Model<Api>, "api" | "compat"> | undefined): boolean {

@@ -35,12 +35,7 @@ export function resolveIndividualAuthRouting(
     return null;
   })();
   if (!pick) return null;
-  if (
-    requestedModel &&
-    modelRequestOverrides(requestedModel) &&
-    (pick.provider !== requestedProvider || pick.cred.kind !== "apikey")
-  )
-    return null;
+  if (requestedModel && modelRequestOverrides(requestedModel)) return null;
   if (
     requestedModel &&
     isOverlayModel(requestedModel) &&

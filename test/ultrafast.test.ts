@@ -37,12 +37,12 @@ for (const [baseId, shortCost, longCost] of [
     const oauth = { kind: "oauth", oauth: { accessToken: "test" } } as never;
     assert.equal(resolveIndividualAuthRouting(null, oauth, id), null);
     const apiKey = { kind: "apikey", apiKey: "test" } as never;
-    assert.equal(resolveIndividualAuthRouting(null, apiKey, id)?.model, id);
+    assert.equal(resolveIndividualAuthRouting(null, apiKey, id), null);
     assert.equal(resolveIndividualAuthRouting(apiKey, null, id), null);
   });
 
   for (const gateway of [false, true]) {
-    test(`${baseId} Ultrafast reaches the wire across every runtime call path (${gateway ? "gateway" : "direct"})`, async (t) => {
+    test(`${baseId} Ultrafast reaches the gateway, and an own key sends no service tier, on every runtime call path (${gateway ? "gateway" : "direct"})`, async (t) => {
       const config = gateway
         ? {
             url: "https://gateway.example.test/v1",
@@ -83,7 +83,7 @@ for (const [baseId, shortCost, longCost] of [
         const response = "result" in result ? await result.result() : await result;
         assert.ok(request, `${method}: ${response.errorMessage}`);
         assert.equal(request.body.model, gateway ? `router/${baseId}` : baseId);
-        assert.equal(request.body.service_tier, "ultrafast");
+        assert.equal(request.body.service_tier, gateway ? "ultrafast" : undefined);
         assert.deepEqual(request.body.metadata, { preserved: "yes" });
         assert.equal(response.model, id);
         if (gateway) assert.equal(request.headers.get("api-key"), "gateway-key");
@@ -123,41 +123,3 @@ test("an Ultrafast request served on another tier is charged what Pi charges the
     assert.ok(Math.abs(charged.costUsd - base.usage.cost.total) < 1e-9, `${servedTier}: ${charged.costUsd}`);
   }
 });
-
-const sse = (...events: object[]) =>
-  new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
-    headers: { "content-type": "text/event-stream" },
-  });
-const refusal = { message: "Invalid service_tier argument", type: "invalid_request_error", param: "service_tier" };
-
-for (const [shape, refuse] of [
-  ["a 400", () => new Response(JSON.stringify({ error: refusal }), { status: 400 })],
-  ["a streamed error event", () => sse({ type: "response.created", response: {} }, { type: "error", error: refusal })],
-] as const)
-  test(`an own key whose project refuses the requested tier with ${shape} is answered on the default tier`, async (t) => {
-    const runtime = await buildModelRuntime({ openai: "test-key" });
-    const originalFetch = globalThis.fetch;
-    t.after(() => (globalThis.fetch = originalFetch));
-    const tiers: unknown[] = [];
-    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      tiers.push(body.service_tier);
-      if (body.service_tier) return refuse();
-      return sse({ type: "response.completed", response: { status: "completed", output: [], usage: {} } });
-    }) as typeof fetch;
-    for (const id of ["gpt-6-astra-ultrafast", "gpt-6-astra"]) {
-      const reply = await runtime
-        .stream(
-          getRequiredModel(id),
-          { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
-          {
-            transport: "sse",
-            maxRetries: 0,
-            onPayload: (payload) => ({ ...(payload as object), service_tier: "priority" }),
-          },
-        )
-        .result();
-      assert.equal(reply.stopReason, "stop", reply.errorMessage);
-    }
-    assert.deepEqual(tiers, ["ultrafast", undefined, undefined]);
-  });

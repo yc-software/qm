@@ -430,7 +430,7 @@ export function modelServiceable(id: string, providers: ModelProviderAvailabilit
   if (providers.modelIds?.has(id)) return true;
   if (provider === "openai")
     return (
-      providers.openai ||
+      (providers.openai && !modelRequestOverrides(id)) ||
       (providers.codexOAuth === true &&
         resolveModel(codexSubscriptionModelId(id))?.provider === CODEX_SUBSCRIPTION_PROVIDER)
     );

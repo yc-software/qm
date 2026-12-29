@@ -446,7 +446,11 @@ export function createAgent(opts?: AgentOptions): Agent {
     async runTurn(dispatched: AgentTurnInput): Promise<AgentTurnResult> {
       const route = dispatched.modelRoute ?? (await sessionRoute(dispatched));
       const desiredModelId = route.modelId;
-      const wantFast = wantsFastMode(dispatched.runtime?.fastMode, desiredModelId);
+      const wantFast = wantsFastMode(
+        dispatched.runtime?.fastMode,
+        desiredModelId,
+        route.billing === "model_gateway" ? undefined : route.model,
+      );
       const ref = turnToolRef(dispatched);
       let activeSteps: StepRecorder | undefined;
       const tools = recordingTools(createTurnTools(ref, dispatched), () => activeSteps);
@@ -751,7 +755,11 @@ export function createAgent(opts?: AgentOptions): Agent {
             `[pi] provider ${failure.code} — retrying on fallback model ${fromId} -> ${fallback.modelId} session=${turn.session.id}: ${failure.message}`,
           );
           try {
-            const wantFast = wantsFastMode(fallback.runtime.fastMode ?? turn.runtime?.fastMode, fallback.modelId);
+            const wantFast = wantsFastMode(
+              fallback.runtime.fastMode ?? turn.runtime?.fastMode,
+              fallback.modelId,
+              fallback.billing === "model_gateway" ? undefined : fallback.model,
+            );
             await entry.agentSession.setModel(
               withRequestHeaders(fallback.model, fallback.billing !== "model_gateway", wantFast),
             );
