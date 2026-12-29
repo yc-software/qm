@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { encodeTrustedPrincipal } from "../../chassis/src/portal-identity.ts";
 import { verifiedEmail, type ExternalOrg } from "./tenant-choice.ts";
 import { buildAuthorizeUrl, exchangeCode, fetchUserinfo, pkcePair, verifyIdToken, type OidcConfig } from "./oidc.ts";
 import { safeEqual, seal } from "../../chassis/src/sealed.ts";
@@ -62,13 +62,10 @@ function trustedOrgs(...sources: Record<string, unknown>[]): ExternalOrg[] {
   return [...orgs.values()];
 }
 
-export function trustedPrincipalPrefix(issuer: string): string {
-  return `oidc:${createHash("sha256").update(issuer).digest("hex")}:`;
-}
-
 export function trustedPrincipal(issuer: string, sub: string): string {
-  if (!sub || sub.length > 255) throw new Error("Invalid trusted subject");
-  return `${trustedPrincipalPrefix(issuer)}${Buffer.from(sub).toString("base64url")}`;
+  const principal = encodeTrustedPrincipal(issuer, sub);
+  if (!principal) throw new Error("Invalid trusted subject");
+  return principal;
 }
 
 export function createTrustedEntry(

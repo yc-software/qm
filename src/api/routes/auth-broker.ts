@@ -1,6 +1,7 @@
 import { externalAppSharingAllowed } from "../../feature-flags.ts";
 import { verifySignedPayload } from "../../auth/signed-token.ts";
-import { AdminError, isTrustedPrincipalForIssuer, trustedSubjectPrincipal } from "../../admin/admin-service.ts";
+import { isTrustedPrincipalForIssuer } from "../../../plugins/chassis/src/portal-identity.ts";
+import { AdminError, trustedSubjectPrincipal } from "../../admin/admin-service.ts";
 import { sendJson } from "../http.ts";
 import { deployRef, encodeRef } from "../../acl/resource-ref.ts";
 import { externalMemberActive, validEmail } from "../../identity/external-members.ts";

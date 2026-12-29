@@ -80,5 +80,5 @@ export function createCompanyInstall(deps: CompanyInstallDeps) {
     return true;
   }
 
-  return { requestedCompany, trustedSubject, companySession, download };
+  return { requestedCompany, companySession, download };
 }

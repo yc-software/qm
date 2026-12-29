@@ -44,7 +44,7 @@ import { ADMIN_LOGIN_SCRIPT, ADMIN_LOGIN_SCRIPT_HASH, openAdminLogin } from "./a
 import { LRUCache } from "lru-cache";
 import { createCanonicalResolver, IdentityRejected } from "./canonical.ts";
 import { createSignedInNames } from "./signed-in-name.ts";
-import { createTrustedEntry, trustedEntryConfig, trustedPrincipal, trustedPrincipalPrefix } from "./trusted-entry.ts";
+import { createTrustedEntry, trustedEntryConfig, trustedPrincipal } from "./trusted-entry.ts";
 import { coreAppHostTenant, createAppHandoff } from "./app-handoff.ts";
 import {
   coreEmailTenants,
@@ -108,7 +108,12 @@ import {
 import { signedHeaders, withSourceAuthNonce } from "../../chassis/src/core-client.ts";
 import { coreClaimStore, claimOnce, ClaimStoreUnavailableError } from "../../chassis/src/claims.ts";
 import { coreEmailAdmission } from "../../chassis/src/external-members.ts";
-import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../chassis/src/portal-identity.ts";
+import {
+  issuerHash,
+  mintPortalIdentity,
+  PORTAL_IDENTITY_HEADER,
+  trustedPrincipalPrefix,
+} from "../../chassis/src/portal-identity.ts";
 import { errMessage } from "../../chassis/src/errors.ts";
 import { escapeHtml } from "../../chassis/src/html-escape.ts";
 import {
@@ -716,10 +721,9 @@ function isSourceSignedPassthrough(method: string, pathname: string): boolean {
 
 function loginProviderCookie(sub: string): string[] {
   if (!trustedOidc || !trustedSignInLabel || !trustedSubjectPrefix) return [];
-  const issuerHash = createHash("sha256").update(trustedOidc.issuer).digest("hex");
   return [
     sub.startsWith(trustedSubjectPrefix)
-      ? setCookie("portal_login_provider", issuerHash, {
+      ? setCookie("portal_login_provider", issuerHash(trustedOidc.issuer), {
           path: "/",
           maxAge: 365 * 24 * 60 * 60,
           secure: SECURE_COOKIES,
@@ -1543,9 +1547,9 @@ async function trustedLogin(
 ): Promise<void> {
   const pending = openTmp(readCookie(req.headers.cookie, "portal_oidc_tmp"), tmpKey, Date.now())?.returnTo;
   const returnTo = sanitizeReturnTo(url.searchParams.get("returnTo") ?? pending ?? null, PUBLIC_URL, APPS_DOMAIN);
-  const signedIn =
-    companyInstall.trustedSubject(currentSession(req)) && companyInstall.requestedCompany(returnTo) === undefined;
-  if (signedIn) {
+  const existing = currentSession(req);
+  const signedIn = existing && !existing.appOnly && existing.sub.startsWith(trustedSubjectPrefix!);
+  if (signedIn && companyInstall.requestedCompany(returnTo) === undefined) {
     res.writeHead(302, { location: returnTo, "cache-control": "no-store" });
     return void res.end();
   }
@@ -1634,8 +1638,7 @@ function authLogin(req: IncomingMessage, res: ServerResponse, url: URL): void {
     url.searchParams.get("provider") !== "primary" &&
     (companyInstall.requestedCompany(returnTo) !== undefined ||
       (trustedSignInLabel &&
-        readCookie(req.headers.cookie, "portal_login_provider") ===
-          createHash("sha256").update(trustedOidc.issuer).digest("hex")))
+        readCookie(req.headers.cookie, "portal_login_provider") === issuerHash(trustedOidc.issuer)))
   ) {
     res.writeHead(302, {
       location: `/auth/trusted/login?returnTo=${encodeURIComponent(returnTo)}`,
