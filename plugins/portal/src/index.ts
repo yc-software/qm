@@ -61,6 +61,7 @@ import {
 import { answerPreflight, parseAllowedOrigins, prepareCors } from "./cors.ts";
 import { seal, safeEqual } from "../../chassis/src/sealed.ts";
 import {
+  appSessionKey,
   deriveKey,
   openSession,
   openImpersonation,
@@ -290,7 +291,7 @@ const appHandoff = createAppHandoff({
   claim: (jti) => claimTrusted(`handoff:${jti}`, Date.now() + 120_000),
   session: (req) => currentSession(req),
   signOut: (res) => setSession(res, signedOutCookies(SECURE_COOKIES, COOKIE_DOMAIN, STALE_COOKIE_DOMAIN)),
-  signInApp: (res, who) => setAuthenticatedSession(res, who.sub, who.name, false, who.t, { domainWide: false }),
+  signInApp: (res, who) => setAuthenticatedSession(res, who.sub, who.name, true, who.t, { appHost: who.host }),
   page: (res, status, html) => sendHtml(res, status, html),
   errorHtml: (detail) => signInErrorHtml(detail),
 });
@@ -823,15 +824,15 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   res.setHeader("x-content-type-options", "nosniff");
   res.setHeader("x-frame-options", "DENY");
 
+  if (req.headers["service-worker"] !== undefined || req.headers["sec-fetch-dest"] === "serviceworker") {
+    return json(res, 403, { error: "forbidden" });
+  }
+
   const appLabel = appLabelOf(req.headers.host);
   if (appLabel !== null) {
     if (!isDnsLabel(appLabel)) return json(res, 404, { error: "not_found" });
     if (await appHandoff.redeem(req, res, url)) return;
     return proxyToAppHost(req, res, CORE, clientIpOf(req));
-  }
-
-  if (req.headers["service-worker"] !== undefined || req.headers["sec-fetch-dest"] === "serviceworker") {
-    return json(res, 403, { error: "forbidden" });
   }
 
   const crossOrigin = prepareCors(req, res, pathname, API_ALLOWED_ORIGINS.origins);
@@ -1601,8 +1602,9 @@ function setAuthenticatedSession(
   name = "",
   appOnly = false,
   tenant?: string,
-  { domainWide = true, trusted }: { domainWide?: boolean; trusted?: TrustedSignIn } = {},
+  { appHost, trusted }: { appHost?: string; trusted?: TrustedSignIn } = {},
 ): void {
+  const key = appHost ? appSessionKey(SESSION_SECRET ?? DEV_SECRET, appHost) : sessionKey;
   const now = Math.floor(Date.now() / 1000);
   const session: SessionClaims = {
     k: "session",
@@ -1617,7 +1619,7 @@ function setAuthenticatedSession(
     ...(tenant ? { t: tenant } : {}),
   };
   setSession(res, [
-    ...sessionCookieSet(seal(session, sessionKey), session.sub, domainWide),
+    ...sessionCookieSet(seal(session, key), session.sub, !appHost),
     clearCookie("portal_trusted_tmp", "/auth/trusted", SECURE_COOKIES),
     clearCookie("portal_oidc_tmp", "/auth", SECURE_COOKIES),
     clearCookie("portal_tenant_choice", "/auth", SECURE_COOKIES),

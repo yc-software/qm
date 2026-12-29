@@ -121,14 +121,10 @@ function shouldReset(
 }
 
 function resetValue(current: PromptSnapshot, fresh: PromptSnapshot, keepFrame: boolean): PromptSnapshot {
-  const epoch = Math.max(current.epoch, fresh.epoch);
-  const frame = keepFrame && current.external === fresh.external ? current.frame : fresh.frame;
   return {
-    epoch,
-    external: fresh.external,
-    personaId: fresh.personaId,
-    frame,
-    body: fresh.body,
+    ...fresh,
+    epoch: Math.max(current.epoch, fresh.epoch),
+    frame: keepFrame && current.external === fresh.external ? current.frame : fresh.frame,
   };
 }
 
@@ -147,13 +143,7 @@ export async function systemPromptSnapshot(
     }
     return hit;
   };
-  const initial: PromptSnapshot = {
-    epoch: fresh.epoch,
-    external: fresh.external,
-    personaId: fresh.personaId,
-    frame: fresh.frame,
-    body: fresh.body,
-  };
+  const { lastBody: _, ...initial } = fresh;
   const keepFrame = opts?.keepFrame === true;
   const evicted = opts?.evicted === true;
   let snapshot = (await store.get(sessionId)) ?? (await store.putIfAbsent(sessionId, initial));
@@ -185,16 +175,9 @@ export async function recordPromptBody(
       snapshotLastBody(current) !== expectedLastBody
     )
       return current;
-    if (lastBody === current.body) {
-      return {
-        epoch: current.epoch,
-        external: current.external,
-        personaId: current.personaId,
-        frame: current.frame,
-        body: current.body,
-      };
-    }
-    return { ...current, lastBody };
+    if (lastBody !== current.body) return { ...current, lastBody };
+    const { lastBody: _, ...rest } = current;
+    return rest;
   });
 }
 

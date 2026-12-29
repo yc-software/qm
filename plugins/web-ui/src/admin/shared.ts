@@ -21,7 +21,7 @@ const boneOf = (width: number, i: number) => bone(width * SPREAD[i % SPREAD.leng
 const range = (n: number) => Array.from({ length: n }, (_, i) => i);
 
 export const skeleton = (label: string, body: unknown) =>
-  html`<span class="skeleton-label" role="status">${label}</span>
+  html`<span class="sr-only" role="status">${label}</span>
     <div class="skeleton" aria-hidden="true">${body}</div>`;
 
 export const skeletonCard = () =>

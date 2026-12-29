@@ -50,13 +50,15 @@ export interface AutoPilot {
   policy(repo: string): Promise<string>;
   review(request: ReviewRequest): Promise<ReviewOutcome>;
   waive(id: string, waivers: ReadonlyArray<{ finding: string; reason: string }>): Promise<ReviewRecord>;
-  contentReviewed(files: readonly DeployFile[]): Promise<{ id: string; reviewed: boolean }>;
+  contentReviewed(files: readonly DeployFile[], reviewDir?: string): Promise<{ id: string; reviewed: boolean }>;
 }
 
 type ApprovalRules = ApprovalPolicy | { problem: string };
 
 const MEMORY_PAGE = 50;
 const ANSWER_ROOM_TOKENS = 16_000;
+
+export class ReviewTooLarge extends Error {}
 
 export function assertReviewFits(system: string, prompt: string, contextWindow: number | undefined): void {
   if (!contextWindow) return;
@@ -65,8 +67,8 @@ export function assertReviewFits(system: string, prompt: string, contextWindow: 
   const remaining = budget - systemTokens;
   const measured = systemTokens + (remaining < 0 ? 0 : countTokensUntilOverBudget(prompt, remaining));
   if (measured > budget)
-    throw new Error(
-      `the change is too large to review: at least ${measured} tokens, and the reviewer reads at most ${Math.max(0, budget)}. Split it into smaller commits, or leave generated files out of the commit`,
+    throw new ReviewTooLarge(
+      `the change is too large to review: at least ${measured} tokens, and the reviewer reads at most ${Math.max(0, budget)}.`,
     );
 }
 
@@ -142,6 +144,19 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
     return record;
   }
 
+  async function reviewContent(files: readonly DeployFile[], dir: string, id = contentId(files)) {
+    const source: ReviewSource = {
+      change: {
+        name: `app published from ${dir}`,
+        body: `Every file below ships as it is: ${files.map((f) => f.path).join(", ")}`,
+      },
+      material: files.map((f) => ({ name: `app: ${f.path}`, body: Buffer.from(f.data).toString("utf8") })),
+      carried: [],
+      facts: [],
+    };
+    return judge(id, { kind: "content" }, source);
+  }
+
   async function guardrailFacts(repo: string): Promise<string[]> {
     const own = repoFacts((await turn.ownNotebook()).split("\n"), repo);
     for (let limit = MEMORY_PAGE; ; limit *= 2) {
@@ -168,16 +183,7 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
     async review(request) {
       if ("publishDir" in request) {
         const files = await turn.collect(request.publishDir, request.sandboxId);
-        const source: ReviewSource = {
-          change: {
-            name: `app published from ${request.publishDir}`,
-            body: `Every file below ships as it is: ${files.map((f) => f.path).join(", ")}`,
-          },
-          material: files.map((f) => ({ name: `app: ${f.path}`, body: Buffer.from(f.data).toString("utf8") })),
-          carried: [],
-          facts: [],
-        };
-        return { record: await judge(contentId(files), { kind: "content" }, source) };
+        return { record: await reviewContent(files, request.publishDir) };
       }
       const checkout = await readCheckout(await turn.run(request.sandboxId), request.dir, request.base);
       const [memory, approval] = await Promise.all([
@@ -217,9 +223,15 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
       return updated;
     },
 
-    async contentReviewed(files) {
+    async contentReviewed(files, reviewDir) {
       const id = contentId(files);
-      return { id, reviewed: cleared(await turn.store.get(id)) };
+      const stored = await turn.store.get(id);
+      const reviewed = cleared(stored);
+      if (reviewDir === undefined || reviewed) return { id, reviewed };
+      const review = stored?.by === turn.actorId ? stored : await reviewContent(files, reviewDir, id);
+      if (!cleared(review))
+        throw new Error("App review requested changes: " + review.findings.map(findingText).join("\n"));
+      return { id, reviewed: true };
     },
   };
 }

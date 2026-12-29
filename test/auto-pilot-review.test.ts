@@ -8,6 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleared, findingText, mergeable, TIER_REVIEWER_PROMPT, type ReviewRecord } from "../src/auto-pilot/review.ts";
 import { assertReviewFits, createAutoPilot } from "../src/auto-pilot/service.ts";
+import { createAgentTools } from "../src/agent/agent-tools.ts";
+import { call, fakeToolContext, textOut } from "./support/agent-tools-fixtures.ts";
 
 function checkout(carried = true, initial = false) {
   const dir = mkdtempSync(join(tmpdir(), "auto-pilot-review-"));
@@ -288,17 +290,25 @@ test("findings hold the commit until the person waives each one with a reason", 
   assert.equal(waived.waivers?.[0]?.by, "U1");
 });
 
-test("a change larger than the reviewer's window fails closed as too large to review, recording nothing", async () => {
+test("an oversized range records nothing but its stacked PRs can each be reviewed", async () => {
   const { dir, sh } = checkout();
-  sh("seq 1 5000 >big.txt && git add -A && git -c user.name=A -c user.email=a@x commit -qm big");
   const { autoPilot, turn, records } = pilot(dir, ACCEPT);
+  const ask = turn.ask;
   turn.ask = async (system, prompt) => {
-    assertReviewFits(system, prompt, 20_000);
-    return { answer: ACCEPT, model: "reviewer-model" };
+    assertReviewFits(system, prompt, 36_000);
+    return ask(system, prompt);
   };
-  await assert.rejects(
-    autoPilot.review({ dir, base: "main" }),
-    /too large to review: at least \d+ tokens, and the reviewer reads at most 4000/,
-  );
+  sh("seq 1 1500 >first.txt && git add -A && git commit -qm first && git switch -qc second");
+  sh("seq 1 1500 >second.txt && git add -A && git commit -qm second");
+  const tools = createAgentTools({ current: { ...fakeToolContext(), autoPilot } });
+  const tool = tools.find((t) => t.name === "auto_pilot");
+  const result = textOut(await call(tool, { action: "review", dir, base: "main" }));
+  assert.match(result, /too large to review: at least \d+ tokens, and the reviewer reads at most 20000/);
+  assert.match(result, /stacked PRs/);
   assert.equal(records.size, 0);
+  sh("git switch -q change");
+  const parent = await autoPilot.review({ dir, base: "main" });
+  sh("git switch -q second");
+  const child = await autoPilot.review({ dir, base: "change" });
+  assert.deepEqual(child.record.subject, { kind: "commit", repo: "acme/app", base: "change", from: parent.record.id });
 });

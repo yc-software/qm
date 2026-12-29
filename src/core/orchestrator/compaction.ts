@@ -97,9 +97,10 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
     );
     return summary ? [summary, ...kept] : kept;
   };
-  const isManagedGroupScope = (scope: string): boolean => {
+  const summarizerFor = (scope: string) => {
     const parsed = parseScopeId(scope);
-    return parsed.kind === "group" && deps.managedGroups?.recognizes(parsed.ref) === true;
+    if (parsed.kind === "group" && deps.managedGroups?.recognizes(parsed.ref)) return undefined;
+    return deps.agent.compactHistory?.bind(deps.agent);
   };
 
   async function summarizeForCompaction(
@@ -107,8 +108,8 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
     settings: CompactionSettings,
     onFailure?: (reason: string) => void,
   ): Promise<Summarized | null> {
-    if (isManagedGroupScope(input.scopeId)) return null;
-    if (!deps.agent.compactHistory) return null;
+    const compactHistory = summarizerFor(input.scopeId);
+    if (!compactHistory) return null;
     const maxContextTokens = historyBudgetFor(input, settings);
     const keepFraction = keepRecentTokenFraction(settings);
     const reuseBudgetTokens = Math.floor(maxContextTokens * keepFraction);
@@ -118,7 +119,7 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
     input.cancel?.throwIfAborted();
     let text: string;
     try {
-      const raw = await deps.agent.compactHistory({
+      const raw = await compactHistory({
         ...input.route,
         scopeLabel: input.scopeId as ScopeId,
         session: input.session,
@@ -179,6 +180,7 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
     if (!overBudgetFraction(input.visibleHistory, maxContextTokens, COMPACT_HARD_FRACTION)) {
       return input.visibleHistory;
     }
+    if (!summarizerFor(input.scopeId)) return boundRecent(input.visibleHistory, maxContextTokens);
     let failure: string | undefined;
     const summarized = await summarizeForCompaction(input, settings, (reason) => {
       failure = reason;
@@ -187,9 +189,7 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
       const summary = await writeCompaction({ ...input, summarized });
       return boundRecent(forModelContext([...input.visibleHistory, summary]), maxContextTokens);
     }
-    return !deps.agent.compactHistory || isManagedGroupScope(input.scopeId)
-      ? boundRecent(input.visibleHistory, maxContextTokens)
-      : compactRecent({ ...input, settings }, failure);
+    return compactRecent({ ...input, settings }, failure);
   }
 
   async function compactRecent(input: CompactionInput, failure?: string): Promise<Item[]> {

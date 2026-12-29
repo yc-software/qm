@@ -65,7 +65,6 @@ final class WorkspaceFilesModel {
     get { loader.loading }
     set { loader.loading = newValue }
   }
-  private var visited: Set<String> = []
 
   init(client: APIClient, scope: String?) {
     self.client = client
@@ -75,7 +74,6 @@ final class WorkspaceFilesModel {
   func load(reset: Bool = false) async {
     if loading && !reset { return }
     if !reset && nextCursor == nil { return }
-    if reset { visited = [] }
     let cursor = reset ? nil : nextCursor
     var query = [URLQueryItem(name: "limit", value: "60")]
     if let scope { query.append(.init(name: "scope", value: scope)) }
@@ -86,11 +84,6 @@ final class WorkspaceFilesModel {
       if reset { files = [] }
       var ids = Set(files.map(\.id))
       files.append(contentsOf: result.files.filter { ids.insert($0.id).inserted })
-      if let cursor { visited.insert(cursor) }
-      if let next = result.nextCursor, visited.contains(next) {
-        nextCursor = nil
-        throw QMError.message("The file list did not advance. Pull to refresh and try again.")
-      }
       nextCursor = result.nextCursor
       self.loaded = true
       error = nil
@@ -273,39 +266,32 @@ struct WorkspaceFileRow: View {
 struct NativeFileLibrary: View {
   let client: APIClient
   @State private var scope = ""
-  @State private var contexts: [WorkspaceContext] = []
-  @State private var error: String?
-  @State private var scopeLoads = 0
+  @State private var contexts: ContextsModel
+  init(client: APIClient) {
+    self.client = client
+    _contexts = State(initialValue: ContextsModel(client: client))
+  }
   var body: some View {
     NativeFilesView(client: client, scope: scope.isEmpty ? nil : scope).id(scope)
       .toolbar {
         ToolbarItem(placement: .topBarTrailing) {
           Menu {
-            if scopeLoads > 0 { Text("Loading scopes") }
+            if contexts.loading { Text("Loading scopes") }
             Picker("Scope", selection: $scope) {
               Text("All accessible files").tag("")
-              ForEach(contexts) { Text($0.title).tag($0.scopeId) }
+              ForEach(contexts.contexts) { Text($0.title).tag($0.scopeId) }
             }
-            if let error {
+            if let error = contexts.error {
               Text(error)
-              Button("Retry scopes") { Task { await load() } }
+              Button("Retry scopes") { Task { await contexts.load() } }
             }
           } label: {
             Label(
-              contexts.first { $0.scopeId == scope }?.title ?? "All scopes",
+              contexts.contexts.first { $0.scopeId == scope }?.title ?? "All scopes",
               systemImage: "line.3.horizontal.decrease")
           }
-          .accessibilityValue(scopeLoads > 0 ? "Loading scopes" : "")
+          .accessibilityValue(contexts.loading ? "Loading scopes" : "")
         }
-      }.task { await load() }
-  }
-  private func load() async {
-    scopeLoads += 1
-    defer { scopeLoads -= 1 }
-    do {
-      let result: WorkspaceContexts = try await client.fetch("api/contexts")
-      contexts = result.contexts
-      error = nil
-    } catch { self.error = error.localizedDescription }
+      }.task { await contexts.load() }
   }
 }

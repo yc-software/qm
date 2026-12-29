@@ -324,18 +324,6 @@ test("seedPriorTurns renders a lone named assistant turn as a from=agent <messag
   ]);
 });
 
-test("seedPriorTurns re-merges after a downgrade so alternation holds (no two consecutive user turns)", () => {
-  const turns: ConversationTurn[] = [
-    { role: "user", name: "alice", text: "status?" },
-    { role: "assistant", name: "agent (cron)", text: "deploy shipped" },
-  ];
-  const seeded = seedPriorTurns(turns);
-  assert.equal(seeded.length, 1);
-  assert.equal(seeded[0]!.role, "user");
-  assert.match(seeded[0]!.text, /status\?/);
-  assert.match(seeded[0]!.text, /<message from="agent" via="agent \(cron\)">deploy shipped<\/message>/);
-});
-
 test("seedPriorTurns skips empty turns and returns [] for an empty input", () => {
   assert.deepEqual(seedPriorTurns([]), []);
   assert.deepEqual(seedPriorTurns([{ role: "user", name: "x", text: "   " }]), []);

@@ -75,7 +75,7 @@ export function icon(node: IconNode, size = 18): TemplateResult {
   return template;
 }
 
-export function iconElement(node: IconNode, size: number): SVGElement {
+function iconElement(node: IconNode, size: number): SVGElement {
   return createElement(node, {
     class: "icon",
     width: size,

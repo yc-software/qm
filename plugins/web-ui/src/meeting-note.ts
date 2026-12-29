@@ -80,13 +80,13 @@ function unavailableSelection(): boolean {
 }
 
 async function selectProvider(desk: DesktopMeetings, choice: string): Promise<void> {
-  if (choice !== "local" && choice !== "openai") return;
-  if (savingProvider || starting || recorder?.recording || !recorder?.availableProviders.includes(choice)) return;
+  const provider = recorder?.availableProviders.find((available) => available === choice);
+  if (savingProvider || starting || recorder?.recording || !provider) return;
   savingProvider = true;
   startError = null;
   changed();
   try {
-    await desk.setTranscriptionProvider(choice);
+    await desk.setTranscriptionProvider(provider);
   } catch (error) {
     reportHandledError("web:meeting_provider", error);
     startError = problem(error);
@@ -419,7 +419,10 @@ export function mountMeetingNote(
                     class="btn meeting-stop"
                     type="button"
                     ?disabled=${stopping}
-                    @click=${() => void desktopMeetings()?.stop().then(load)}
+                    @click=${() =>
+                      void desktopMeetings()
+                        ?.stop()
+                        .then(load, (error: unknown) => reportHandledError("web:meeting_stop", error))}
                   >
                     ${stopping ? "Stopping…" : "Stop recording"}
                   </button>
@@ -427,7 +430,10 @@ export function mountMeetingNote(
                     class="btn meeting-discard"
                     type="button"
                     ?disabled=${stopping}
-                    @click=${() => void desktopMeetings()?.stop(true).then(onDiscard)}
+                    @click=${() =>
+                      void desktopMeetings()
+                        ?.stop(true)
+                        .then(onDiscard, (error: unknown) => reportHandledError("web:meeting_stop", error))}
                   >
                     Discard
                   </button>`

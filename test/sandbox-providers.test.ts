@@ -9,6 +9,7 @@ import {
   loadSandboxProviders,
   type SandboxProviderContext,
 } from "../src/sandbox/sandbox-providers.ts";
+import { withModelRequestContext } from "../src/model/request-context.ts";
 
 const ctx = {
   env: {},
@@ -18,6 +19,7 @@ const ctx = {
   installFiles: () => [],
   blobStaging: {},
   creatorOf: () => Promise.resolve(undefined),
+  createdBy: () => Promise.resolve(undefined),
   onError: () => undefined,
 };
 
@@ -72,16 +74,34 @@ test("a provider that cannot load stops core with its file named", () => {
   );
 });
 
-test("a provider can name only the creator of a computer that acts as them", async () => {
+test("a provider names who created any computer, and acts as them only for one that acts as its creator", async () => {
   let given!: SandboxProviderContext;
   const creatorOf = (scope: string) => Promise.resolve(scope === "sandbox-1" ? "alice@example.com" : undefined);
-  buildSandboxProviders({ ...ctx, creatorOf }, [{ id: "pool", build: (provided) => void (given = provided) }]);
-  assert.deepEqual(await given.creatorHeaders("sandbox-1"), {
-    "x-qm-actor": "alice@example.com",
-    "x-qm-actor-aliases": "[]",
-  });
+  const createdBy = (scope: string) => Promise.resolve(scope === "sandbox-3" ? undefined : "alice@example.com");
+  buildSandboxProviders({ ...ctx, creatorOf, createdBy }, [
+    { id: "pool", build: (provided) => void (given = provided) },
+  ]);
+  const alice = { "x-qm-actor": "alice@example.com", "x-qm-actor-aliases": "[]" };
+  assert.deepEqual(await given.creatorHeaders("sandbox-1"), alice);
   await assert.rejects(
     given.creatorHeaders("sandbox-2"),
     /sandbox provider pool: sandbox-2 is not a computer that acts as its creator/,
+  );
+  assert.equal(await given.createdBy("sandbox-2"), "alice@example.com");
+  assert.deepEqual(await given.createdByHeaders("sandbox-2"), alice);
+  await assert.rejects(given.createdByHeaders("sandbox-3"), /sandbox provider pool: sandbox-3 is not a known computer/);
+});
+
+test("a provider names the person whose turn is asking, apart from who created the computer", () => {
+  let given!: SandboxProviderContext;
+  buildSandboxProviders(ctx, [{ id: "pool", build: (provided) => void (given = provided) }]);
+  assert.deepEqual(given.requesterHeaders(), {});
+  assert.deepEqual(
+    withModelRequestContext({ actorId: "eve@example.com" }, () => given.requesterHeaders()),
+    { "x-qm-requester": "eve@example.com", "x-qm-requester-aliases": "[]" },
+  );
+  assert.deepEqual(
+    withModelRequestContext({ actorId: "system:channel:C1" }, () => given.requesterHeaders()),
+    {},
   );
 });

@@ -50,7 +50,7 @@ import { beginNavigation, cancelNavigation, endNavigation, navigationInFlight } 
 import { icon } from "./icons";
 import { isPhone, markDesktopEmbed, onPhoneChange, trackVisualViewport } from "./viewport";
 import { markConnectorConnected } from "./chat";
-import { clearSkillsCache, resyncModelSelection } from "./composer";
+import { clearSkillsCache } from "./composer";
 import { allConversations, ensureDeliveryStream, mainConversation, onExitCanvas } from "./conversations";
 import { reloadIntoServedRelease } from "./stale-release";
 import { notificationPrompt, onNotificationStateChange, startNotifications } from "./notifications";
@@ -196,6 +196,19 @@ function startFireAndForgetFromMenu(): void {
   closeSidebarOnNarrowView();
   hideTooltip();
   startNewChat()?.armFireAndForget();
+}
+
+function openRailChatMenu(event: PointerEvent | FocusEvent): void {
+  if (navExpanded() || quickFireOpen()) return;
+  const hovered = event instanceof PointerEvent && event.pointerType === "mouse";
+  const tabbed = event.type === "focusin" && (event.target as HTMLElement).matches(":focus-visible");
+  const control = event.currentTarget as HTMLElement;
+  if ((hovered || tabbed) && !control.classList.contains("open")) toggleFormMenu(event);
+}
+
+function closeRailChatMenu(event: PointerEvent | FocusEvent): void {
+  const control = event.currentTarget as HTMLElement;
+  if (!navExpanded() && !control.contains(event.relatedTarget as Node | null)) closeFormMenus();
 }
 
 function startPersonaChatFromMenu(personaId: string): void {
@@ -395,11 +408,9 @@ async function exitImpersonation(): Promise<void> {
 
 function impersonationBanner(by: string) {
   return html`
-    <div class="impersonation-banner" role="status">
-      <span class="impersonation-banner-text"
-        >Viewing the assistant as <b>${appState.me?.user ?? ""}</b>. You are <b>${by}</b></span
-      >
-      <button class="impersonation-banner-exit" type="button" @click=${exitImpersonation}>Exit impersonation</button>
+    <div class="top-banner" role="status">
+      <span>Viewing the assistant as <b>${appState.me?.user ?? ""}</b>. You are <b>${by}</b></span>
+      <button class="top-banner-action" type="button" @click=${exitImpersonation}>Exit impersonation</button>
     </div>
   `;
 }
@@ -638,16 +649,21 @@ export function mountShell(): void {
   footerEl = (appEl as HTMLElement).querySelector("#sidebar-footer");
   renderSidebarFooter();
   renderSidebarTop();
-  updateSidebarToggleLabels();
   syncSidebarAccessibility(false);
 }
 
-const actionRow = (glyph: IconNode | TemplateResult, label: string, run: (event: MouseEvent) => void, active = false) =>
+const actionRow = (
+  glyph: IconNode | TemplateResult,
+  label: string,
+  run: (event: MouseEvent) => void,
+  active = false,
+  tipped = true,
+) =>
   html`<button
     class="navrow ${active ? "active" : ""}"
     type="button"
     aria-label=${label}
-    ${tip(navExpanded() ? "" : label)}
+    ${tip(navExpanded() || !tipped ? "" : label)}
     @click=${(event: MouseEvent) => {
       closeSidebarOnNarrowView();
       run(event);
@@ -780,7 +796,15 @@ export function renderSidebarTop(): void {
           openBrowse();
         })}
       </nav>
-      <div class="nav new-chat-nav menu-control form-menu-control" data-align="right" data-drop="down">
+      <div
+        class="nav new-chat-nav menu-control form-menu-control"
+        data-align="right"
+        data-drop="down"
+        @pointerenter=${openRailChatMenu}
+        @pointerleave=${closeRailChatMenu}
+        @focusin=${openRailChatMenu}
+        @focusout=${closeRailChatMenu}
+      >
         ${actionRow(
           quickFireShown() ? ChevronsUp : ICON.newChat,
           quickFireShown() ? FIRE_AND_FORGET : newChatLabel,
@@ -793,6 +817,7 @@ export function renderSidebarTop(): void {
             startNewChat();
           },
           quickFireOpen(),
+          false,
         )}
         <button
           class="navrow menu-button new-chat-menu-btn"
@@ -822,7 +847,7 @@ export function renderSidebarTop(): void {
               : nothing
           }
           ${
-            personas.length
+            navExpanded() && personas.length
               ? html`
                   <div class="new-chat-menu-sep" role="separator"></div>
                   <div class="new-chat-menu-head" role="presentation">Bots</div>
@@ -1138,7 +1163,6 @@ function setSidebarOpen(open: boolean, moveFocus = true): void {
   if (!open) closeFormMenus();
   sidebarOpen = open;
   syncSidebarLayout();
-  updateSidebarToggleLabels();
   renderSidebarTop();
   renderList();
   syncSidebarAccessibility(moveFocus);
@@ -1151,6 +1175,13 @@ function syncSidebarAccessibility(moveFocus: boolean): void {
   const scrim = root.querySelector<HTMLButtonElement>(".sidebar-scrim");
   const modal = isPhone() && sidebarOpen;
   if (!sidebar || !main || !scrim) return;
+  const label = sidebarToggleLabel();
+  const expanded = String(sidebarOpen);
+  for (const button of root.querySelectorAll(".sidebar-toggle")) {
+    button.setAttribute("aria-expanded", expanded);
+    button.setAttribute("aria-label", label);
+    attachTooltip(button, label);
+  }
   main.inert = modal;
   sidebar.setAttribute("role", modal ? "dialog" : "navigation");
   if (modal) sidebar.setAttribute("aria-modal", "true");
@@ -1178,15 +1209,6 @@ function onSidebarKeydown(event: KeyboardEvent): void {
 function sidebarToggleLabel(): string {
   if (botRailLayout()) return sidebarOpen ? "Hide bots" : "Show bots";
   return sidebarOpen ? "Hide sidebar" : "Show sidebar";
-}
-
-function updateSidebarToggleLabels(): void {
-  const collapseLabel = sidebarToggleLabel();
-  (appEl as HTMLElement).querySelectorAll<HTMLButtonElement>(".sidebar-toggle").forEach((btn) => {
-    btn.setAttribute("aria-expanded", sidebarOpen ? "true" : "false");
-    btn.setAttribute("aria-label", collapseLabel);
-    attachTooltip(btn, collapseLabel);
-  });
 }
 
 export function replacePanePreservingFocus(host: HTMLElement): void {
@@ -1229,7 +1251,7 @@ window.addEventListener("focus", () => {
 });
 
 function warmDeferredChunks(): void {
-  const warm = (): void => void import("@earendil-works/pi-web-ui").catch(() => {});
+  const warm = (): void => void import("@earendil-works/pi-web-ui").catch((e) => reportHandledError("web-ui: warm", e));
   const ric = (window as unknown as { requestIdleCallback?: (cb: () => void) => void }).requestIdleCallback;
   if (ric) ric(warm);
   else setTimeout(warm, 1500);
@@ -1382,7 +1404,6 @@ export async function boot(): Promise<void> {
   if (runtimeConfig) {
     seedRuntimeConfig(personalScope, runtimeConfig);
   }
-  resyncModelSelection();
   mountShell();
   renderList();
   shellMounted = true;

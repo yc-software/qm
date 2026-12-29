@@ -24,6 +24,7 @@ async function searchWith(error: string, viewerToken?: string): Promise<unknown>
       serializer: {} as never,
       readHistory: async () => ({ raw: [], hasMore: false }),
       externalParticipantsEnabled: async () => true,
+      outsiderAccess: async () => "blocked",
       botToken: "xoxb-test",
       userToken: "xoxp-install",
       clientOptions: {
@@ -183,6 +184,7 @@ test("live search enforces room visibility floor across public, private, group D
       serializer: { shapeRecentMessages: async (_c: unknown, raw: any[]) => raw } as never,
       readHistory: async () => ({ raw: [{ ts: "9.0", user: "U1", text: "hist" }], hasMore: false }),
       externalParticipantsEnabled: async () => external,
+      outsiderAccess: async () => "blocked",
       botToken: "xoxb-test",
       userToken: "xoxp-install",
       clientOptions: {

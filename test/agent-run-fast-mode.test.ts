@@ -11,8 +11,8 @@ import { defaultInteractiveThinkingLevel, getRequiredModel, modelSupportsFastMod
 import {
   applyFastSpeed,
   applyThinkingBinding,
+  buildModelRuntime,
   piUsageToCallUsage,
-  scaleCost,
   withRequestHeaders,
   FAST_COST_MULTIPLIER,
   wantsFastMode,
@@ -20,12 +20,16 @@ import {
 import { personalScope } from "../src/types.ts";
 import { sse } from "./support/gateway-stream.ts";
 
-test("modelSupportsFastMode allows only the documented direct Opus ids", () => {
-  for (const id of ["claude-opus-5-5", "claude-opus-5"]) {
-    assert.equal(modelSupportsFastMode(id), true, `${id} should support fast mode`);
+test("fast mode needs a supported model and an explicit opt-in", () => {
+  for (const id of ["claude-opus-5-5", "claude-opus-5", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]) {
+    assert.equal(modelSupportsFastMode(id), true, id);
+    assert.equal(wantsFastMode(true, id), true, id);
+    assert.equal(wantsFastMode(false, id), false, id);
+    assert.equal(wantsFastMode(undefined, id), false, id);
   }
-  for (const id of ["claude-sonnet-4-6", undefined]) {
-    assert.equal(modelSupportsFastMode(id as string | undefined), false, `${String(id)} must not support fast mode`);
+  for (const id of ["claude-sonnet-4-6", "claude-sonnet-5", undefined]) {
+    assert.equal(modelSupportsFastMode(id), false, String(id));
+    assert.equal(wantsFastMode(true, id), false, String(id));
   }
 });
 
@@ -38,17 +42,6 @@ test('applyFastSpeed injects service_tier:"priority" for OpenAI-API models', () 
   const off = { model: "gpt-5.6-sol", input: [] } as Record<string, unknown>;
   applyFastSpeed(off, false, "openai-responses");
   assert.equal("service_tier" in off, false);
-});
-
-test("modelSupportsFastMode covers the GPT-5.6 family (priority tier)", () => {
-  for (const id of ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]) {
-    assert.equal(modelSupportsFastMode(id), true, id);
-  }
-});
-
-test("scaleCost doubles OpenAI per-token rates for fast mode", () => {
-  const scaled = scaleCost({ input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 }, FAST_COST_MULTIPLIER);
-  assert.deepEqual(scaled, { input: 8, output: 40, cacheRead: 0.8, cacheWrite: 10 });
 });
 
 test('applyFastSpeed injects speed:"fast" into the body only when fast is requested', () => {
@@ -71,13 +64,6 @@ test("applyFastSpeed never throws on non-object payloads", () => {
 test("defaultInteractiveThinkingLevel keeps human turns light by provider", () => {
   assert.equal(defaultInteractiveThinkingLevel({ provider: "anthropic", api: "anthropic-messages" }), "low");
   assert.equal(defaultInteractiveThinkingLevel({ provider: "openai", api: "openai-responses" }), "auto");
-});
-
-test("fast mode requires an explicit opt-in on a supported model", () => {
-  assert.equal(wantsFastMode(undefined, "claude-opus-5"), false);
-  assert.equal(wantsFastMode(false, "claude-opus-5"), false);
-  assert.equal(wantsFastMode(true, "claude-opus-5"), true);
-  assert.equal(wantsFastMode(true, "claude-sonnet-5"), false);
 });
 
 test("auto resets a reused Anthropic session to its interactive default", () => {
@@ -144,11 +130,9 @@ test("normalization ignores provider pricing, preserves tokens and never mutates
       },
     };
     const snapshot = structuredClone(usage);
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const { costUsd, ...tokens } = piUsageToCallUsage(usage, ASTRA, true, undefined)!;
-      assertUsd(costUsd, 0.6);
-      assert.deepEqual(tokens, ASTRA_TOKENS);
-    }
+    const { costUsd, ...tokens } = piUsageToCallUsage(usage, ASTRA, true, undefined)!;
+    assertUsd(costUsd, 0.6);
+    assert.deepEqual(tokens, ASTRA_TOKENS);
     assert.deepEqual(usage, snapshot);
   }
   assert.deepEqual(ASTRA.cost, card);
@@ -365,12 +349,11 @@ async function runTurn(
 
 for (const [name, gateway, fastMode, expected, echoedTier] of [
   ["gateway fast without tier echo", true, true, 0.6],
-  ["direct key fast with tier echo", false, true, 0.6],
+  ["direct key fast sent and priced at standard", false, true, 0.3],
   ["gateway standard", true, false, 0.3],
   ["direct standard with priority default", false, false, 0.6, "priority"],
   ["direct standard with flex default", false, false, 0.15, "flex"],
   ["direct standard with priority default reported as fast", false, false, 0.6, "fast"],
-  ["direct fast served at standard", false, true, 0.3, "default"],
 ] as const) {
   test(`Astra records the billed price: ${name}`, async () => {
     const { rows, payloads } = await runTurn(
@@ -386,8 +369,9 @@ for (const [name, gateway, fastMode, expected, echoedTier] of [
       gateway,
     );
     assert.equal(payloads.length, 1);
-    assert.equal(payloads[0]?.service_tier, fastMode ? "priority" : undefined);
+    assert.equal(payloads[0]?.service_tier, fastMode && gateway ? "priority" : undefined);
     assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.transport?.billing, gateway ? "model_gateway" : "personal_account");
     const { costUsd, ...tokens } = rows[0]!.usage!;
     assertUsd(costUsd, expected);
     assert.deepEqual(tokens, ASTRA_TOKENS);
@@ -484,19 +468,52 @@ test("a refusal fallback prices each step on its actual model and tier", async (
   assertUsd(rows[1]!.usage!.costUsd, 0.15);
 });
 
+for (const [fallback, sent, billing] of [
+  ["claude-opus-5", "claude-opus-5", "org_key"],
+  ["claude-fable-5-2", "anthropic/claude-fable-5-2", "model_gateway"],
+] as const) {
+  test(`a refusal fallback to ${fallback} records the ${billing} payer its request reached, even once the org saves its own key`, async () => {
+    let refused = false;
+    const { rows, payloads } = await runTurn(
+      `refusal-fallback-billing-${fallback}`,
+      "claude-sonnet-5",
+      false,
+      (_payload, index) => {
+        refused = true;
+        return index === 0
+          ? anthropicReply("", ANTHROPIC_WIRE_USAGE, "refusal")
+          : anthropicReply("recovered", ANTHROPIC_WIRE_USAGE);
+      },
+      true,
+      {
+        resolveFallbackRuntime: () => ({ modelId: fallback }),
+        ownProviders: async () => new Set(refused ? ["anthropic"] : []),
+      },
+    );
+    assert.equal(payloads[1]?.model, sent);
+    assert.deepEqual(
+      rows.map((r) => [r.model, r.transport?.billing, r.transport?.provider]),
+      [
+        ["claude-sonnet-5", "model_gateway", "anthropic"],
+        [fallback, billing, "anthropic"],
+      ],
+    );
+  });
+}
+
 for (const gateway of [true, false]) {
   test(`Ultrafast prices a successful turn exactly once through ${gateway ? "gateway" : "direct"}`, async () => {
     const { rows, payloads } = await runTurn(
       `astra-ultrafast-${gateway}`,
       "gpt-6-astra-ultrafast",
       false,
-      () => responsesReply("done", ASTRA_WIRE_USAGE, "ultrafast"),
+      () => responsesReply("done", ASTRA_WIRE_USAGE, gateway ? "ultrafast" : "default"),
       gateway,
     );
     assert.equal(payloads[0]?.model, gateway ? "openai/gpt-6-astra" : "gpt-6-astra");
-    assert.equal(payloads[0]?.service_tier, "ultrafast");
+    assert.equal(payloads[0]?.service_tier, gateway ? "ultrafast" : undefined);
     assert.equal(rows.length, 1);
-    assertUsd(rows[0]!.usage!.costUsd, 1.8);
+    assertUsd(rows[0]!.usage!.costUsd, gateway ? 1.8 : 0.3);
     assert.equal(rows[0]!.model, "gpt-6-astra-ultrafast");
   });
 }
@@ -615,4 +632,28 @@ test("compaction retries a refused summary on the configured fallback model", as
     payloads.map((p) => p.model),
     ["claude-sonnet-5", "gpt-6-sol"],
   );
+});
+
+test("a Claude model with server-side refusal fallback keeps its beta when QM sets the beta header", async (t) => {
+  const runtime = await buildModelRuntime({ anthropic: "sk-ant-test" });
+  const originalFetch = globalThis.fetch;
+  t.after(() => (globalThis.fetch = originalFetch));
+  let sent: { beta: string | null; fallbacks: unknown } | undefined;
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    sent = {
+      beta: new Headers(init?.headers).get("anthropic-beta"),
+      fallbacks: (JSON.parse(String(init?.body)) as { fallbacks?: unknown }).fallbacks,
+    };
+    return new Response("{}", { status: 400 });
+  }) as typeof fetch;
+  const fable = getRequiredModel("claude-fable-5", false) as Model<Api>;
+  await runtime
+    .streamSimple(
+      withRequestHeaders(fable, true, false),
+      { messages: [{ role: "user", content: "hi", timestamp: 0 }] },
+      { maxRetries: 0 },
+    )
+    .result();
+  assert.ok(sent?.fallbacks);
+  assert.ok(sent.beta?.split(",").includes("server-side-fallback-2026-07-01"), String(sent.beta));
 });

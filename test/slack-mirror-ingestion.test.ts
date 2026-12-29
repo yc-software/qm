@@ -349,8 +349,6 @@ test("strict directory roster distinguishes unavailable members from denied room
   };
   await assert.rejects(
     directory.allInternalRosters(client, [{ id: "C1" }], {
-      plural: "rooms",
-      authz: "mirror",
       item: "room",
       requireComplete: true,
     }),
@@ -430,8 +428,6 @@ test("strict roster rejects incomplete user classification rather than treating 
   };
   await assert.rejects(
     directory.allInternalRosters(client, [{ id: "C1" }], {
-      plural: "rooms",
-      authz: "mirror",
       item: "room",
       requireComplete: true,
     }),

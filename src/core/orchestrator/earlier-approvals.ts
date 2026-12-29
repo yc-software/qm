@@ -33,11 +33,12 @@ function approvedDecisions(
   return decisions;
 }
 
-const actedAfter = (items: readonly Item[], seq: number): boolean =>
-  items.some((item) => item.kind === "ToolCall" && item.seq > seq);
-
 export function approvedCallsOnEarlierAttempt(items: readonly Item[], actorId: string): EarlierApprovals {
   const started = approvedRequestsStarted(items);
+  const lastToolCallSeq = items.reduce(
+    (max, item) => (item.kind === "ToolCall" ? Math.max(max, item.seq) : max),
+    -Infinity,
+  );
   const decisions = approvedDecisions(items, actorId);
   return {
     decided: new Set(decisions.keys()),
@@ -60,7 +61,7 @@ export function approvedCallsOnEarlierAttempt(items: readonly Item[], actorId: s
         typeof item.body.command === "string" &&
         typeof item.body.approvalKey === "string" &&
         samePerson(item.author ?? undefined, actorId) &&
-        !actedAfter(items, item.seq)
+        lastToolCallSeq <= item.seq
           ? [
               [
                 item.elicitId,

@@ -34,7 +34,7 @@ test("unrelated errors do not suggest changing Slack apps", () => {
 test("malformed delay and unsafe setup URLs use plain guidance", () => {
   for (const setupUrl of ["javascript:alert(1)", "https://user:secret@qm.example/admin/", "invalid"]) {
     const message = slackHistoryRateLimitMessage(
-      { data: { error: "ratelimited" }, retryAfter: "invalid" },
+      { code: "slack_webapi_rate_limited_error", retryAfter: "invalid" },
       { managed: true, setupUrl },
     );
     assert.match(message!, /Try again shortly/);
@@ -130,6 +130,7 @@ for (const { managed, historyLimit } of [
       } as unknown as import("../src/api/slack-core-client.ts").SlackCoreClient,
       directory: {} as import("../src/slack/directory.ts").Directory,
       externalParticipantsEnabled: async () => true,
+      outsiderAccess: async () => "blocked",
       serializer: {
         shapeRecentMessages: async (_client: unknown, raw: any[]) => raw.map((m) => ({ ...m, name: "Alice" })),
       } as unknown as import("../src/slack/conversation-view.ts").ConversationSerializer,

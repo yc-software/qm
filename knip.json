@@ -1,15 +1,16 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "treatConfigHintsAsErrors": true,
-  "ignoreBinaries": ["tail", "cloudflared", "litestream", "sips"],
+  "ignoreBinaries": ["tail", "cloudflared", "sips"],
   "ignoreIssues": {
     "scripts/migrate-principals-to-email.d.mts": ["files"],
+    "skills-seed/harness/scripts/bridge.mjs": ["unlisted"],
     "src/slack/lib.ts": ["exports", "types"]
   },
   "workspaces": {
     ".": {
       "entry": [
-        "deploy/render-runner/start.mjs",
+        "src/deploy/render-runner/start.mjs",
         "src/migrate-main.ts",
         "src/render/start.ts",
         "src/sandbox/local-sandbox.ts",
@@ -27,6 +28,7 @@
         "scripts/dev/twin-pump.ts",
         "scripts/backfill-memory-sensitivity.ts",
         "scripts/migrate-principals-to-email.mjs",
+        "scripts/render-migrate-apps.ts",
         "scripts/mine-slack-scenarios.ts",
         "scripts/skills-materialize-smoke.ts",
         "scripts/slack-user-token.ts",
@@ -58,7 +60,7 @@
       ]
     },
     "cli": {
-      "entry": ["bin/qm.ts", "src/contract.ts"]
+      "entry": ["bin/qm.ts", "src/contract.ts", "templates/aws/microvm-agent/agent.mjs"]
     },
     "plugins/*": {},
     "plugins/portal": {
