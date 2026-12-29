@@ -1,5 +1,5 @@
-import { CHAT_INPUTS } from "../runs/postgres-run-signal-store.ts";
-import type { ChatInput } from "../runs/run-signal-store.ts";
+import { CHAT_INPUTS, unansweredBoundary } from "../runs/postgres-run-signal-store.ts";
+import type { ChatInput, UnansweredBoundary } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
 import { USER_KINDS, type Item } from "../sessions/items.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
@@ -110,8 +110,9 @@ export function createMergeQuestionStore(pg: PgPool) {
       reply: Run,
       inputs: ChatInput[],
       lastUserItem: Pick<Item, "sessionId" | "seq">,
-      completed: Record<string, number> = {},
-      askedAt?: number,
+      completed: Record<string, number>,
+      askedAt: number,
+      boundary: UnansweredBoundary | undefined,
     ) {
       const key = mergeClaimKey(reply.id, question);
       const [row] = await pg.forTenant(tenant).q(
@@ -120,7 +121,8 @@ export function createMergeQuestionStore(pg: PgPool) {
          checked AS (
            SELECT COALESCE(jsonb_agg(i),'[]'::jsonb) = $14::jsonb AND
              (SELECT MAX(seq) FROM items WHERE tenant_id=$1 AND session_id=$12 AND seq >= $13
-              AND kind IN ${USER_KINDS} AND variant IS NULL) = $13 AS unchanged FROM current_inputs i
+              AND kind IN ${USER_KINDS} AND variant IS NULL) = $13
+             AND (${unansweredBoundary("$15")}) = $16::jsonb AS unchanged FROM current_inputs i
          ),
          eligible AS (
            SELECT ms FROM clock, runs r, idempotency q
@@ -129,7 +131,7 @@ export function createMergeQuestionStore(pg: PgPool) {
              AND q.json = $10::jsonb AND $11::bigint <= $6::bigint AND $6::bigint <= ms
          ), claimed AS (
            INSERT INTO idempotency(tenant_id,id,json)
-           SELECT $1,$15,jsonb_build_object('key',$15::text,'at',ms) FROM checked,eligible WHERE unchanged
+           SELECT $1,$5,jsonb_build_object('key',$5::text,'at',ms) FROM checked,eligible WHERE unchanged
            ON CONFLICT (tenant_id,id) DO NOTHING RETURNING id
          ) SELECT unchanged, EXISTS(SELECT 1 FROM eligible) AS valid, EXISTS(SELECT 1 FROM claimed) AS claimed FROM checked`,
         [
@@ -137,7 +139,7 @@ export function createMergeQuestionStore(pg: PgPool) {
           [reply.id, live.id],
           [reply.sessionId, live.sessionId],
           jsonbStringify(completed),
-          askedAt,
+          key,
           reply.createdAt,
           live.id,
           live.leaseToken,
@@ -147,7 +149,8 @@ export function createMergeQuestionStore(pg: PgPool) {
           lastUserItem.sessionId,
           lastUserItem.seq,
           jsonbStringify(inputs),
-          key,
+          askedAt,
+          boundary && jsonbStringify(boundary),
         ],
       );
       if (row!.claimed === true) return "claimed";

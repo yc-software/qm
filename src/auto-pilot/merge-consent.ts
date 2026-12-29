@@ -6,7 +6,7 @@ import { compareRevisions } from "./revision-evidence.ts";
 import { describeMerge, judgeMergeConsent } from "./merge-judge.ts";
 import type { AskReviewer } from "./service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
-import { chatBefore, followUps, holdViews, personal, type ChatSignals } from "./merge-chat.ts";
+import { chatBefore, followUps, holdViews, unverifiedSender, type ChatSignals } from "./merge-chat.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
 import { delegatedAuthorization } from "../sessions/session-syscalls.ts";
@@ -70,12 +70,10 @@ export async function chatMergeConsent(
   const source = run.sessionId === replied.sessionId ? run : replied;
   const chat = await chatBefore(deps.sessions, replied);
   if (chat.why) return askAgain(chat.why, source);
-  for (const id of chat.unnamed) {
-    const earlier = id && (await deps.runs.get(id));
-    if (!earlier || personal(earlier.request)) return askAgain("an earlier message has no verified sender", source);
-  }
+  if (await unverifiedSender(tenant, deps.signals, chat.unnamed))
+    return askAgain("an earlier message has no verified sender", source);
   const asker = chat.questionRunId ? await deps.runs.get(chat.questionRunId) : null;
-  const askedAt = asker?.createdAt ?? chat.everyone[0]?.at;
+  const askedAt = asker?.createdAt ?? chat.everyone[0]!.at;
   const matches = (id: string) => deps.questions.matches(tenant, question(id, replied.sessionId), replied.createdAt);
   let questionId = chat.questionRunId;
   let proposal = questionId ? await matches(questionId) : null;
@@ -120,7 +118,7 @@ export async function chatMergeConsent(
   };
   const prior = await spent();
   if (prior) return prior;
-  const initial = await followUps(tenant, deps, chat, run, replied, { askedAt });
+  const initial = await followUps(tenant, deps, chat, run, replied, undefined, askedAt);
   if ("why" in initial) return refuse(initial.why);
   const reply = initial.evidence[0]!.text;
   const started = Date.now();
@@ -151,7 +149,7 @@ export async function chatMergeConsent(
     )
       return { why: "the original reply changed" };
     if (!validContinuation(live, original)) return { why: "the continuation expired before submission" };
-    return followUps(tenant, deps, chat, live, original, { askedAt });
+    return followUps(tenant, deps, chat, live, original, undefined, askedAt);
   };
   const concerns = new Set<string>();
   if (decision.consent === "ask") {
@@ -219,6 +217,7 @@ export async function chatMergeConsent(
           latest.lastUserItem,
           latest.completed,
           askedAt,
+          latest.boundary,
         );
         if (claim === "expired") return refuse("the merge question or lease expired or changed before submission");
         if (claim === "claimed") return true;

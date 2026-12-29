@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { answersPersonInChat, isSessionTurn, runStarter, typedText } from "../core/turn-origin.ts";
 import { samePerson } from "../directory/person.ts";
-import { MAX_UNRECORDED, type ChatInput, type RunSignalStore } from "../runs/run-signal-store.ts";
+import type { ChatInput, RunSignalStore, UnansweredBoundary } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
 import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
 import { visibleMessages } from "../sessions/session-share.ts";
@@ -16,7 +16,7 @@ type Said = { from: keyof typeof LABEL; text: string; at: number };
 const quote = (said: Said[]) => said.map(({ from, text }) => `${LABEL[from]}: ${text}`).join("\n\n");
 const storedText = ({ text, body }: Item, { envelopeWrapped }: { envelopeWrapped?: boolean }) =>
   typedText({ envelopeWrapped, text, displayText: typeof body.display === "string" ? body.display : "" });
-export const personal = (input: Parameters<typeof runStarter>[0] & Pick<ChatInput, "botActor">) =>
+const personal = (input: Parameters<typeof runStarter>[0] & Pick<ChatInput, "botActor">) =>
   !(input.botActor && input.origin?.kind !== "ambient") && (!input.origin || runStarter(input, false) === "person");
 const spoke = (item: Item): boolean => isUserItem(item) && !isHidden(item) && !isOverheard(item);
 
@@ -74,12 +74,12 @@ export async function chatBefore(
       const unnamed = items
         .slice(items.findIndex(({ turnId }) => turnId === questionRunId))
         .filter(
-          (item) => item.kind === "UserMessage" && item.turnId !== questionRunId && spoke(item) && !typedBy(item),
+          (item) => spoke(item) && !typedBy(item) && !(item.kind === "UserMessage" && item.turnId === questionRunId),
         );
       return {
         text: quote(own),
         everyone,
-        unnamed: unnamed.map(({ turnId }) => turnId),
+        unnamed,
         questionRunId,
         posts: own.slice(own.findLastIndex((m) => m.role === "user") + 1).filter((m) => m.turnId === questionRunId),
         sessionId: session.id,
@@ -92,7 +92,19 @@ export async function chatBefore(
   }
 }
 
-export type ChatSignals = Pick<RunSignalStore, "chatSignals">;
+export type ChatSignals = Pick<RunSignalStore, "chatSignals" | "turnInputs" | "unanswered">;
+
+export async function unverifiedSender(tenant: Tenant, signals: Pick<ChatSignals, "turnInputs">, unnamed: Item[]) {
+  if (!unnamed.length) return false;
+  const turnIds = new Set(unnamed.flatMap(({ turnId }) => turnId ?? []));
+  const sent = Map.groupBy(await signals.turnInputs(tenant, [...turnIds]), ({ runId, kind, ts }) =>
+    JSON.stringify([runId, kind, ts]),
+  );
+  return unnamed.some((item) => {
+    const source = item.kind === "SteeringMessage" ? ["steer", messageTs(item)] : ["done", null];
+    return sent.get(JSON.stringify([item.turnId, ...source]))?.some(personal) ?? true;
+  });
+}
 
 interface Reply {
   id: string;
@@ -147,9 +159,17 @@ export async function followUps(
   { sessionId, reply }: { sessionId: string; reply: Item },
   run: Run,
   replied: Run,
-  { signal, askedAt }: { signal?: AbortSignal; askedAt?: number } = {},
+  signal?: AbortSignal,
+  askedAt?: number,
 ): Promise<
-  | { evidence: Reply[]; userItems: Item[]; inputs: ChatInput[]; lastUserItem: Item; completed: Record<string, number> }
+  | {
+      evidence: Reply[];
+      userItems: Item[];
+      inputs: ChatInput[];
+      lastUserItem: Item;
+      completed: Record<string, number>;
+      boundary?: UnansweredBoundary;
+    }
   | { why: string; stopped?: true }
 > {
   const { actor, conversation, text } = replied.request;
@@ -194,15 +214,18 @@ export async function followUps(
   const byTurn = new Map(turns.map((item) => [item.turnId, item]));
   if (byTurn.has(null) || byTurn.size !== turns.length) return { why: "a later turn has ambiguous messages" };
   const completed = Object.fromEntries(turns.map((item) => [item.turnId, item.seq]));
-  const inputs = await signals.chatSignals(tenant, runIds, threadRefs, completed, askedAt);
-  if (inputs.filter(({ kind }) => kind === "earlier" || kind === "unrecorded").length > MAX_UNRECORDED)
-    return { why: "too many unanswered messages" };
+  const inputs = await signals.chatSignals(tenant, runIds, threadRefs, completed);
+  const unanswered = askedAt === undefined ? undefined : await signals.unanswered(tenant, runIds, threadRefs, askedAt);
+  const settled = new Set(unanswered?.inputs.map(({ runId }) => runId));
+  const received = [...inputs.filter(({ runId }) => !settled.has(runId)), ...(unanswered?.inputs ?? [])].sort(
+    (a, b) => Number(a.queued) - Number(b.queued) || a.id - b.id,
+  );
   const replies: (Reply & { queue: bigint | null })[] = [];
   let index = 0;
   let lastRecordedAt = 0;
-  const active = new Map(inputs.filter((i) => i.kind === "pending" || i.kind === "running").map((i) => [i.runId, i]));
+  const active = new Map(received.filter((i) => i.kind === "pending" || i.kind === "running").map((i) => [i.runId, i]));
   const replays = new Map<string, ChatInput>();
-  for (const input of inputs) {
+  for (const input of received) {
     const { kind, runId, ts, origin, replayedTo } = input;
     const target = active.get(runId);
     if (kind === "abort") {
@@ -306,5 +329,12 @@ export async function followUps(
     queue: null,
   });
   const evidence = replies.map(({ queue: _queue, ...said }) => said);
-  return { evidence, userItems, inputs, lastUserItem: lastUserItem!, completed };
+  return {
+    evidence,
+    userItems,
+    inputs,
+    lastUserItem: lastUserItem!,
+    completed,
+    ...(unanswered ? { boundary: unanswered.boundary } : {}),
+  };
 }
