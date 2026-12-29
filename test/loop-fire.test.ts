@@ -23,7 +23,7 @@ import { ProviderTurnError, TransientTurnFailure } from "../src/core/turn-error.
 import { singleProcessDeps } from "./support/single-process.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import type { DirectoryStore } from "../src/directory/directory-store.ts";
-import { testDatabaseUrl, testMap } from "./support/test-database.ts";
+import { testAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-database.ts";
 import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
 
 const automationOrigin = (request?: { origin?: TurnOrigin }) =>
@@ -54,6 +54,7 @@ type Responder = (req: TurnRequest) => string | Promise<string>;
 function service(
   respond: Responder,
   overrides?: {
+    lock?: ReturnType<typeof testAdvisoryLock>;
     admittedWork?: ReturnType<typeof createAdmittedWork>;
     turnResult?: TurnResult;
     dynamicResult?: () => TurnResult | undefined;
@@ -75,6 +76,7 @@ function service(
   const turns: TurnRequest[] = [];
   const idempotency = createIdempotencyStore(testMap());
   const fire = createLoopFireService({
+    lock: overrides?.lock,
     admittedWork: overrides?.admittedWork,
     crons,
     triageEnabledFor: overrides?.triageEnabledFor ?? (async () => true),
@@ -480,13 +482,18 @@ test("the scheduler sweep pings a stale loop without waiting for another fire", 
   assert.match(s.deliveries.sent[0]!.text, /trigger looks dead/);
 });
 
-test("the scheduler sweep detects a stale loop that has never fired", async () => {
-  const s = service(HAPPY);
+test("the scheduler sweep defers a busy stale loop until the next tick", async () => {
+  const lock = testAdvisoryLock();
+  const s = service(HAPPY, { lock });
   const loop = await makeLoop(s.loops, {
     governor: { staleFireMs: 1_000 },
     destination: { type: "slack", target: "C1", audienceScopeId: base.ownerScopeId },
   });
-  await s.fire.sweepStale(loop.createdAt + 1_001);
+  await lock.withLock(`loop-lifecycle:${loop.id}`, async () => {
+    await s.fire.sweepStale(loop.createdAt + 1_001);
+    assert.equal(s.deliveries.sent.length, 0);
+  });
+  await s.fire.sweepStale(loop.createdAt + 1_002);
   assert.equal(s.deliveries.sent.length, 1);
   assert.match(s.deliveries.sent[0]!.text, /trigger looks dead/);
 });

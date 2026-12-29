@@ -14,7 +14,7 @@ Example: a cron bound to a loop comes due; `src/cron/scheduler.ts#deps.fireLoop`
   - `followUp`: item chat, `POST /v1/loops/:id/items/:itemId/followup` (`src/api/routes/loop-items.ts#followUpOnItem`).
   - `itemAction`: `POST /v1/loops/:id/items/:itemId/action`, for an action kind that neither the route nor the item's adapter handles (`src/api/routes/loop-items.ts#deps.fire.itemAction`).
   - `previewTriage`: `POST /v1/loops/:id/triage/preview` (`src/api/routes/loops.ts#previewLoopTriage`).
-  - `sweepStale(now)`: on each scheduler tick (`src/wiring.ts#loopFire.sweepStale`); runs the governor for enabled loops that have not fired within `governor.staleFireMs`.
+  - `sweepStale(now)`: on each scheduler tick (`src/wiring.ts#loopFire.sweepStale`); runs the governor for enabled loops that have not fired within `governor.staleFireMs`. Skips busy loops until the next tick and rechecks staleness under the lifecycle lock before evaluating quarantine (`src/loops/loop-fire.ts#isStale`).
 - `src/loops/runner.ts#runLoopFire`: the stage machine for non-inbox loops; called from `fireAdmitted` with effect callbacks that run the turns.
 - `src/loops/verdict/pass.ts#createInboxPass`: the inbox pass; always wired as `inboxPass` (`src/wiring.ts#createInboxPass`) and called from `fireAdmitted` when `inboxSource` matches.
 - `src/loops/ingress.ts#createLoopIngress`:

@@ -234,14 +234,21 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     return null;
   }
 
+  function isStale(loop: Loop, now: number): boolean {
+    return (
+      loop.state === "enabled" && now - (loop.lastFiredAt ?? loop.createdAt) > (loop.governor?.staleFireMs ?? Infinity)
+    );
+  }
+
   async function applyGovernor(
     loopId: string,
     fired?: { summary?: FireSummary; transientFailure?: string },
-    evaluatedAt = Date.now(),
+    sweepAt?: number,
   ): Promise<void> {
+    const evaluatedAt = sweepAt ?? Date.now();
     const summary = fired?.summary;
     const loop = await deps.loops.get(loopId);
-    if (!loop) return;
+    if (!loop || (sweepAt !== undefined && !isStale(loop, sweepAt))) return;
     const vitals = await collectVitals(loop, { items: deps.items, outputs: deps.outputs }, evaluatedAt);
     if (fired?.transientFailure !== undefined) vitals.transientFailure = excerpt(fired.transientFailure);
     if (summary?.undeclaredShipActions.length) {
@@ -575,9 +582,12 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
 
   async function sweepStale(now: number): Promise<void> {
     await claimThenBind(deps.loops.claimTenants, async () => {
-      for (const { id, state, governor, lastFiredAt, createdAt } of await deps.loops.list())
-        if (state === "enabled" && now - (lastFiredAt ?? createdAt) > (governor?.staleFireMs ?? Infinity))
-          await applyGovernor(id, undefined, now);
+      for (const loop of await deps.loops.list()) {
+        if (!isStale(loop, now)) continue;
+        const evaluate = () => applyGovernor(loop.id, undefined, now);
+        if (deps.lock) await deps.lock.tryWithLock(`loop-lifecycle:${loop.id}`, evaluate);
+        else await evaluate();
+      }
     });
   }
 

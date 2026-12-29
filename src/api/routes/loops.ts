@@ -312,6 +312,14 @@ export function requiresReactivation(state: LoopState): boolean {
 }
 
 async function patchLoop(ctx: ApiCtx): Promise<void> {
+  if (!isObj(ctx.body) || ctx.body.state === undefined) return applyLoopPatch(ctx);
+  const result = await ctx.deps.loops.lock.tryWithLock(`loop-lifecycle:${ctx.params.id ?? ""}`, () =>
+    applyLoopPatch(ctx),
+  );
+  if (result === null) return sendJson(ctx.res, 409, { error: "conflict", message: "Loop is busy. Try again." });
+}
+
+async function applyLoopPatch(ctx: ApiCtx): Promise<void> {
   const b = isObj(ctx.body) ? ctx.body : {};
   const stopping = Object.keys(b).length === 1 && (b.state === "paused" || b.state === "archived");
   const loaded = stopping ? await loadAdministrable(ctx) : await loadOwnedLoop(ctx);

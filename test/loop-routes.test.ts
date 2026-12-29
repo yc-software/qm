@@ -8,7 +8,7 @@ import { scopeId, type PendingApprovalRecord, type TurnRequest } from "../src/ty
 import { createLoopFireService } from "../src/loops/loop-fire.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import type { Loop, ShipGrant } from "../src/loops/types.ts";
-import { testMap } from "./support/test-database.ts";
+import { testAdvisoryLock, testMap } from "./support/test-database.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 import { approvedRequest, signOffs } from "./support/signed-off-action.ts";
 import { fakeFire, loopServices } from "./support/loop-services.ts";
@@ -374,6 +374,21 @@ test("pausing a loop pauses its child cron; re-enabling resumes it", async () =>
   assert.equal((await deps.crons!.get(loop.cronId))?.enabled, false);
   await call(deps, "PATCH", `/v1/loops/${loop.id}`, { state: "enabled" });
   assert.equal((await deps.crons!.get(loop.cronId))?.enabled, true);
+});
+
+test("state patches cannot overlap lifecycle work, including from a capability", async () => {
+  const deps = { ...loopServices(), lock: testAdvisoryLock() };
+  const created = await call(deps, "POST", "/v1/loops", CREATE);
+  const { id } = (created.body as { loop: Loop }).loop;
+  const path = `/v1/loops/${id}`;
+  await deps.lock.withLock(`loop-lifecycle:${id}`, async () => {
+    for (const mode of ["capability", "source"] as const) {
+      assert.equal((await call(deps, "PATCH", path, { state: "paused" }, "josh", mode)).status, 409);
+    }
+    assert.equal((await deps.store.get(id))?.state, "enabled");
+    await deps.store.setState(id, "quarantined");
+  });
+  cardRaised(await call(deps, "PATCH", path, { state: "enabled" }, "josh", "capability", unsigned));
 });
 
 test("clearing quarantine raises an approval card and the approved clearance is audited", async () => {
