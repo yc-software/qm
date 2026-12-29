@@ -90,6 +90,7 @@ export async function chatMergeConsent(
     direct?: { save: () => Promise<boolean> } | null;
     original: (live: Run) => Promise<Run | null | undefined>;
     opened?: true;
+    stoppedSince?: () => Promise<boolean>;
   }): Promise<Consent> => {
     const { recorded, replied, chat, judge, initial, source, direct, original: originalOf, opened } = basis;
     const spent = async () => {
@@ -109,6 +110,7 @@ export async function chatMergeConsent(
       )
         return { why: "the original reply changed" };
       if (!opened && !validContinuation(live, original)) return { why: "the continuation expired before submission" };
+      if (await basis.stoppedSince?.()) return { why: "the work was stopped after it was asked for" };
       return followUps(tenant, deps, chat, live, original);
     };
     const concerns = new Set(basis.concerns);

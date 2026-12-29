@@ -576,6 +576,7 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   let readable = true;
   let queued = false;
   let judged = 0;
+  let reviewing: (() => Promise<unknown>) | undefined;
   let enrolled: unknown;
   let drafted = false;
   let claiming: (() => Promise<unknown>) | undefined;
@@ -610,6 +611,7 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
     if (!readable) return { model: "test", answer: "unclear" };
     let answer: object = { consent: prompt.includes("merge it when green"), requests: [`o/r#${number}`] };
     if (prompt.includes("maybe merge")) answer = { consent: "ask" };
+    if (prompt.includes("<revisions>")) await reviewing?.();
     if (prompt.includes("<revisions>")) answer = { routine: within, reason: "adds billing" };
     else if (prompt.includes("<pending>")) answer = { consent: !prompt.includes("hold off"), reason: "asked to hold" };
     if (prompt.startsWith("{")) enrolled = JSON.parse(prompt).mergeRequested;
@@ -825,6 +827,11 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
     const helped = await kickoff("Use the second option", "low-risk", request);
     await stopQueued((await helped.delegate(helped.before!)).run);
     assert.notEqual(await helped[submit]("thanks"), submit === "watch" ? "merged" : 200, "so does stopping its helper");
+    const late = await kickoff("Use the second option", "low-risk", request);
+    const helper = (await late.delegate(late.before!)).run;
+    reviewing = () => stopQueued(helper);
+    assert.notEqual(await late[submit]("thanks"), submit === "watch" ? "merged" : 200, "even during the last check");
+    reviewing = undefined;
   }
   const { run: chore } = await clarified.queue("Tidy up", { origin: { kind: "automation" } });
   await built.signals.send(chore.id, { kind: "abort", reason: PARENT_INTERRUPT, scope: "run" });
