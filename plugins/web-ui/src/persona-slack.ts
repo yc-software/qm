@@ -221,20 +221,14 @@ export function personaSlackSection(
       </div>`;
     }
     if (status?.inactive && !current.showSetup) {
-      const reconnect = isOrgAdmin
-        ? "Reconnect this app in your organization's Slack workspace."
-        : canAdd
-          ? "Create a new app, or ask an org admin to reconnect the existing one."
-          : "Ask an org admin to reconnect this Slack app.";
-      return html`<div class="hint">
-          ${
-            status.workspaceRequired
-              ? isOrgAdmin
-                ? "Connect the organization's Slack workspace first."
-                : "Ask an org admin to connect Slack first."
-              : reconnect
-          }
-        </div>
+      let hint = "Ask an org admin to reconnect this Slack app.";
+      if (status.workspaceRequired)
+        hint = isOrgAdmin
+          ? "Connect the organization's Slack workspace first."
+          : "Ask an org admin to connect Slack first.";
+      else if (isOrgAdmin) hint = "Reconnect this app in your organization's Slack workspace.";
+      else if (canAdd) hint = "Create a new app, or ask an org admin to reconnect the existing one.";
+      return html`<div class="hint">${hint}</div>
         <button class="btn small" type="button" ?disabled=${current.busy} @click=${() => void disconnect(false)}>
           Disconnect
         </button>`;
