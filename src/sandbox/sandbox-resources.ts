@@ -455,7 +455,8 @@ export function createSandboxResources(opts: {
           withSpeakerMembership(opts.canUseScope, { ...turn, verified: await turn.isCurrent() })(actorId, scopeId),
       }),
     async defaultBackend() {
-      const { backend } = await tenantSandboxChoice({ backend: opts.defaultBackend, scopeBackends: {} });
+      const choice = await tenantSandboxChoice({ backend: opts.defaultBackend, scopeBackends: {} });
+      const backend = closed.has(choice.backend) ? opts.defaultBackend : choice.backend;
       if (!opts.backends[backend])
         throw new Error(`sandbox backend unavailable: ${backend}; this deployment does not run it`);
       return backend;
