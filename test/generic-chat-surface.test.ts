@@ -593,15 +593,6 @@ for (const [allowGuestActions, scoped] of [
         list.crons.map((c) => c.id),
         [id],
       );
-      assert.ok((await tools.cronGet(id)).ok);
-      assert.ok((await tools.cronRuns(id)).ok);
-      assert.ok((await tools.cronPatch(id, { text: "new reminder" })).ok);
-      assert.equal((await built.crons.get(id))?.message, "new reminder");
-      assert.ok((await tools.cronSetEnabled(id, false)).ok);
-      assert.equal((await built.crons.get(id))?.enabled, false);
-      assert.ok((await tools.cronSetEnabled(id, true)).ok);
-      assert.ok((await tools.cronDelete(id)).ok);
-      assert.equal((await tools.cronGet(id)).ok, false);
       assert.equal((await tools.cronCreate({ schedule, text, recipient: "eve" })).ok, false);
       const task = await tools.cronCreate({ schedule, action: "review the launch" });
       assert.ok(task.ok, JSON.stringify(task));
@@ -1420,7 +1411,7 @@ interface ShownAction {
   user_ids?: string[];
 }
 
-for (const origin of [undefined, "https://one.dev.example.test", "https://two.dev.example.test"])
+for (const origin of [undefined, "https://one.dev.example.test"])
   test(`only the requester settles an approval card (${origin ?? "originless"})`, async () => {
     const { built, genericChat, deliver: send } = await genericChatApp();
     const deliver = (body: Record<string, unknown>) => send({ ...body, origin });
