@@ -260,7 +260,18 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     const previous = loop.health;
     const quarantine = verdict.actions.some((action) => action.type === "quarantine");
     if (quarantine) {
-      await deps.loops.setState(loop.id, "quarantined");
+      const quarantineLoop = async () => {
+        if (sweepAt !== undefined) {
+          const current = await deps.loops.get(loop.id);
+          if (!current || !isStale(current, sweepAt) || current.lastFiredAt !== loop.lastFiredAt) return false;
+        }
+        return deps.loops.setState(loop.id, "quarantined");
+      };
+      const changed =
+        sweepAt !== undefined && deps.lock
+          ? await deps.lock.tryWithLock(`loop-lifecycle:${loop.id}`, quarantineLoop)
+          : await quarantineLoop();
+      if (!changed) return;
     }
     await deps.loops.setHealth(loop.id, verdict.health, verdict.reason, verdict.throttle);
     const destination = loop.destination ?? (quarantine ? principalDestination(loop.owner, loop.owner) : undefined);
@@ -582,12 +593,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
 
   async function sweepStale(now: number): Promise<void> {
     await claimThenBind(deps.loops.claimTenants, async () => {
-      for (const loop of await deps.loops.list()) {
-        if (!isStale(loop, now)) continue;
-        const evaluate = () => applyGovernor(loop.id, undefined, now);
-        if (deps.lock) await deps.lock.tryWithLock(`loop-lifecycle:${loop.id}`, evaluate);
-        else await evaluate();
-      }
+      for (const loop of await deps.loops.list()) if (isStale(loop, now)) await applyGovernor(loop.id, undefined, now);
     });
   }
 

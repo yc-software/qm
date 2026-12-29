@@ -482,18 +482,27 @@ test("the scheduler sweep pings a stale loop without waiting for another fire", 
   assert.match(s.deliveries.sent[0]!.text, /trigger looks dead/);
 });
 
-test("the scheduler sweep defers a busy stale loop until the next tick", async () => {
+test("the scheduler defers quarantine of a busy stale loop until the next tick", async () => {
   const lock = testAdvisoryLock();
   const s = service(HAPPY, { lock });
+  const loop = await makeLoop(s.loops, { governor: { staleFireMs: 1_000, maxConsecutiveFailedFires: 1 } });
+  const failed = await s.loops.recordFireOutcome(loop.id, "failed");
+  const now = failed!.lastFiredAt! + 1_001;
+  await lock.withLock(`loop-lifecycle:${loop.id}`, async () => {
+    await s.fire.sweepStale(now);
+    assert.equal((await s.loops.get(loop.id))?.state, "enabled");
+  });
+  await s.fire.sweepStale(now + 1);
+  assert.equal((await s.loops.get(loop.id))?.state, "quarantined");
+});
+
+test("the scheduler sweep detects a stale loop that has never fired", async () => {
+  const s = service(HAPPY);
   const loop = await makeLoop(s.loops, {
     governor: { staleFireMs: 1_000 },
     destination: { type: "slack", target: "C1", audienceScopeId: base.ownerScopeId },
   });
-  await lock.withLock(`loop-lifecycle:${loop.id}`, async () => {
-    await s.fire.sweepStale(loop.createdAt + 1_001);
-    assert.equal(s.deliveries.sent.length, 0);
-  });
-  await s.fire.sweepStale(loop.createdAt + 1_002);
+  await s.fire.sweepStale(loop.createdAt + 1_001);
   assert.equal(s.deliveries.sent.length, 1);
   assert.match(s.deliveries.sent[0]!.text, /trigger looks dead/);
 });
