@@ -72,7 +72,6 @@ export type Reach =
 type PublishedAppWithLiveEdit = PublishedApp & { liveEdit?: LiveEditSaved };
 
 export interface AppSourceReader {
-  readChunk(path: string, offset: number, maxBytes: number): Promise<{ data: Uint8Array; sizeBytes: number } | null>;
   commit: string;
   source(paths?: string[], commit?: string): Promise<AppSource>;
 }
@@ -433,7 +432,6 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     const trees = new Map<string, Promise<AppSource["tree"]>>();
     return {
       commit: head.commit,
-      readChunk: (path, offset, maxBytes) => deps.deployStore.readChunk(d.id, head.commit, path, offset, maxBytes),
       async source(paths, commit = head.commit) {
         const tree = trees.get(commit) ?? deps.deployStore.commitTreeOf(d.id, commit);
         trees.set(commit, tree);

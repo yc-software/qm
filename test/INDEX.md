@@ -6,10 +6,16 @@ Covers: `test/`
 
 ## Entry points
 
+`test/slack-verified-channel.test.ts#roster refresh bounds` checks concurrent Slack lookups and repeated IDs at two roster sizes.
+
+`test/reach-app.test.ts#reach refuses Slack Connect` checks the named-channel audience gate against Postgres, including a roster confirmed during the context request and one that stays unconfirmed.
+
 Running tests:
 
 - `npm test` (`package.json#"pretest"` builds the connector SDK first) runs `scripts/run-pg-tests.mjs` over `test/*.test.ts`. One file: `node scripts/run-pg-tests.mjs test/<name>.test.ts`. Runner and Postgres needs: root `INDEX.md` (Tests) and `scripts/INDEX.md`.
 - CI: `.github/INDEX.md` (which files each job runs) and `scripts/INDEX.md` (selection and sharding).
+
+`test/personal-git-proxy.test.ts#chat consent` checks that the broker shares one judgment across a listed PR and a different proposed PR (either or both, in both orders), requires disclosure approval for the proposal alone or in a joint merge when applicable, refuses a revision limit on an independent request, and retries missing and malformed judgments, using a scripted reviewer and the Postgres question store.
 
 What test files call:
 
@@ -206,7 +212,7 @@ Live runner:
 | `test/support/snapshot-server.ts`                  | Worker-thread script: in-memory S3 server for path-style objects and multipart uploads; posts its URL to the parent. No exports.                                                                                                                                 |
 | `test/support/snapshot-stores.ts`                  | S3 home-snapshot stores on the local server; one with failure switches and a put counter. Exports `snapshotClient`, `testSnapshotStore`, `instrumentedSnapshotStore`, `assertJobResume`.                                                                         |
 | `test/support/spend-rollup-parity.ts`              | Contract assertions for `SessionStore.spendRollup`. Exports `assertSpendRollupParity`.                                                                                                                                                                           |
-| `test/support/spend-usage.ts`                      | Records one LLM request with default usage numbers. Exports `usage`, `bill`.                                                                                                                                                                                     |
+| `test/support/spend-usage.ts`                      | Records one LLM request with default usage numbers and optional transport metadata. Exports `usage`, `bill`.                                                                                                                                                     |
 | `test/support/structured-recall.ts`                | Canned `McpClient` returning structured facts or throwing. Exports `structuredRecall`.                                                                                                                                                                           |
 | `test/support/swarm-fixture.ts`                    | Swarm service on Postgres stores with an in-memory sandbox backend and claimed root run. Exports `swarmFixture`.                                                                                                                                                 |
 | `test/support/system-prompt-order.ts`              | Orchestrator fixture for prompt-order tests. Exports `buildOrchestrator`, `fakeSandbox`, `readSandbox`, `dm`, `actor`, `ORG`.                                                                                                                                    |

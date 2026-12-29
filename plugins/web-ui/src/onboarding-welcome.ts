@@ -115,8 +115,14 @@ export class OnboardingWelcome extends LitElement {
   private returnAccount = "";
   private refreshConnections = () => {
     if (!document.hidden) void this.refreshWorkspace();
-    if (!["slack", "slack-account"].includes(this.widget) && !document.hidden) void this.loadConnections();
+    if (!this.slackOnly() && !document.hidden) void this.loadConnections();
   };
+  private slackOnly(): boolean {
+    return this.widget === "slack" || this.widget === "slack-account";
+  }
+  private manager(): boolean {
+    return Boolean(this.me?.permissions?.includes("admin") || this.me?.permissions?.includes("owner"));
+  }
   private pickerState: PickerState = { query: "" };
   private retryService: (ConnectionAttempt["service"] & { replaces?: string }) | null = null;
   declare about: boolean;
@@ -147,13 +153,7 @@ export class OnboardingWelcome extends LitElement {
     return `${this.me?.org}:${this.me?.user}`;
   }
   private async refreshWorkspace(): Promise<void> {
-    if (
-      this.widget === "apps" ||
-      (this.widget !== "slack-account" &&
-        (this.me?.permissions?.includes("admin") || this.me?.permissions?.includes("owner")) &&
-        !this.seeded)
-    )
-      return;
+    if (this.widget === "apps" || (this.widget !== "slack-account" && this.manager() && !this.seeded)) return;
     try {
       const response = await fetch(`${this.base}api/composio/slack`, {
         cache: "no-store",
@@ -174,9 +174,7 @@ export class OnboardingWelcome extends LitElement {
   }
   protected firstUpdated(): void {
     void this.refreshWorkspace();
-    const returnUrl = !["slack", "slack-account"].includes(this.widget)
-      ? takeConnectionReturn(this.connectionUser(), this.returnKey)
-      : null;
+    const returnUrl = this.slackOnly() ? null : takeConnectionReturn(this.connectionUser(), this.returnKey);
     const realParams = returnUrl?.url.searchParams;
     const returning = isConnectionReturn();
     if (realParams) {
@@ -196,7 +194,7 @@ export class OnboardingWelcome extends LitElement {
     }
     window.addEventListener("focus", this.refreshConnections);
     document.addEventListener("visibilitychange", this.refreshConnections);
-    if (!["slack", "slack-account"].includes(this.widget)) void this.loadConnections();
+    if (!this.slackOnly()) void this.loadConnections();
     if (
       !returning &&
       !this.setupOnly &&
@@ -205,7 +203,7 @@ export class OnboardingWelcome extends LitElement {
     ) {
       this.classList.add("welcome-rolling");
     }
-    if (!["slack", "slack-account"].includes(this.widget)) void this.loadCatalog().then(() => this.connectRequested());
+    if (!this.slackOnly()) void this.loadCatalog().then(() => this.connectRequested());
   }
   private connectRequested(): void {
     const url = new URL(location.href);
@@ -598,8 +596,7 @@ export class OnboardingWelcome extends LitElement {
     return html`<section class="welcome-content ${seeds ? "welcome-seeded" : ""}">
       ${this.setupOnly ? nothing : this.intro(name ? `Hi ${name}!` : "", connected)}
       ${
-        !["apps", "slack-account"].includes(this.widget) &&
-        (this.me?.permissions?.includes("admin") || this.me?.permissions?.includes("owner"))
+        !["apps", "slack-account"].includes(this.widget) && this.manager()
           ? html`<qm-onboarding-slack
               class="welcome-beat"
               style="--welcome-delay:900ms"
@@ -622,7 +619,7 @@ export class OnboardingWelcome extends LitElement {
         }
       </div>
       ${
-        card || ["slack", "slack-account"].includes(this.widget)
+        card || this.slackOnly()
           ? (card ?? nothing)
           : html`<div class="welcome-beat welcome-apps" style="--welcome-delay:1300ms">
               ${this.loading ? html`<div class="welcome-load" role="status">Loading your available apps…</div>` : nothing}

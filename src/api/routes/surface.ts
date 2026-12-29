@@ -1516,7 +1516,7 @@ async function getSurfaceConfig(ctx: ApiCtx): Promise<void> {
         deps.companySubscriptionAuth,
       ),
     }),
-    externalSlackParticipants,
+    externalSlackParticipants: externalSlackParticipants === true,
     ...(Object.keys(resolvedBranding).length ? { branding: resolvedBranding } : {}),
   });
 }

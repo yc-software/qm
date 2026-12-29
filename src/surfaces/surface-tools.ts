@@ -13,7 +13,7 @@ import type {
 } from "../types.ts";
 import { slackAppOf, wornOn } from "../types.ts";
 import {
-  openGroupViaSurface,
+  reachDirectory,
   reachEnqueue,
   throughItsPoster,
   resolveReachTarget,
@@ -386,7 +386,8 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
     currentDestination.type === SLACK && deps.externalSlackPolicies?.[currentDestination.account?.id ?? "default"],
   );
   const internalAudience = ctx.internalAudience === true;
-  const crossScopeReadBlocked = !internalAudience && currentDestination.audienceScopeId !== scopeId;
+  const ownRoom = currentDestination.audienceScopeId === scopeId;
+  const crossScopeReadBlocked = !internalAudience && !ownRoom;
   const readBlockedMessage = crossScopeReadBlocked
     ? "reading another conversation requires an all-internal audience"
     : undefined;
@@ -444,22 +445,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       return { ok: true, destination: { ...currentDestination, target: conversation.channelRef } };
     }
     const r: ReachResolution = await resolveReachTarget(
-      {
-        resolveRecipient: (q) => deps.directory.resolve(q),
-        resolveChannel: (q) => deps.directory.resolveChannel(q),
-        channelMember: (c, p) => deps.directory.channelMember(c, p),
-        resolveGroup: (parts) => deps.directory.resolveGroupByParticipants(parts, SLACK),
-        groupMember: (g, p) => deps.directory.groupMember(g, p),
-        directoryMember: (p) => deps.directory.get(p),
-        ...(surfaceContext
-          ? {
-              openGroup: (parts: readonly string[]) =>
-                openGroupViaSurface((query) => surfaceContext.pull(SLACK, query), parts),
-              registerGroup: (g: string, parts: readonly string[]) =>
-                deps.directory.upsertGroup(tenant, g, parts, SLACK),
-            }
-          : {}),
-      },
+      reachDirectory(deps.directory, surfaceContext, tenant),
       {
         ...(target.channel !== undefined ? { channel: target.channel } : {}),
         ...(target.recipient !== undefined ? { recipient: target.recipient } : {}),
@@ -524,6 +510,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
     if (!target) return { ok: false as const, message: nothingHere };
     const result = await surfaceContext.pull(input.surface ?? "unknown", {
       conversationTarget: target,
+      ownRoom,
       viewer: actor.id,
       ...rateLimitRecipient,
       ...(count !== undefined ? { count } : {}),
@@ -814,6 +801,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       if (!dest.target) return { ok: false, message: "this conversation has nothing to search" };
       const result = await surfaceContext.pull(input.surface ?? "unknown", {
         conversationTarget: dest.target,
+        ownRoom,
         viewer: actor.id,
         ...rateLimitRecipient,
         count: SURFACE_READ_MAX,

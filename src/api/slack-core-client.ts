@@ -20,6 +20,8 @@ import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import type { App } from "./app.ts";
 import type { ErrorLog } from "../admin/error-log.ts";
+import type { AdminService } from "../admin/admin-service.ts";
+import type { AuditLog } from "../audit/audit-log.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
 import { approvalFields } from "../surfaces/approval-cards.ts";
 import type { PendingApproval, ScopeId, TurnRequest, TurnResult } from "../types.ts";
@@ -35,7 +37,7 @@ import type {
   SurfaceSource,
 } from "../surface-cache/surface-cache.ts";
 import type { AckEmojiPickStore } from "../surface-cache/ack-emoji-pick-store.ts";
-import type { OrgBranding, ScopedConfigStore } from "../resolution/config-store.ts";
+import type { OrgBranding, OutsiderAccess, ScopedConfigStore } from "../resolution/config-store.ts";
 import type { BlobTransferStore } from "../persistence/blob-transfer.ts";
 import { MAX_BLOB_BYTES } from "../persistence/blob-transfer.ts";
 import type { RunStore } from "../runs/run-store.ts";
@@ -93,6 +95,14 @@ export interface SlackCoreClient {
   taskAcknowledgements?: TaskAcknowledgements;
   sessionStatus?: SlackSessionStatus;
   externalSlackParticipants(): Promise<boolean>;
+  outsiderAccess(scope: ScopeId, outsiders: readonly (string | undefined)[]): Promise<OutsiderAccess>;
+  mayTrustOutsiders(tenant: Tenant, actor: ActorAssertion): Promise<boolean>;
+  trustOutsiders(
+    tenant: Tenant,
+    actor: ActorAssertion,
+    scope: ScopeId,
+    outsiders: readonly (string | undefined)[],
+  ): Promise<void>;
   invitedExternal(email: string): boolean;
   ackEmojiOverride(): Promise<string[] | null>;
   publishEmojiCatalog(emoji: Record<string, string>): Promise<void>;
@@ -165,6 +175,8 @@ export type { SurfaceContextRequest };
 export interface SlackCoreClientDeps {
   shutdown?: () => AbortSignal;
   identity: IdentityService;
+  admin: Pick<AdminService, "adminStatusOf">;
+  auditLog: Pick<AuditLog, "record">;
   keychainApprovals?: KeychainApprovals;
   taskAcknowledgements?: DurableMap<TaskAckState>;
   sessionStatus?: DurableMap<SlackSessionStatusState>;
@@ -193,8 +205,32 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
   const recordDeliveryError = (e: Omit<ErrorEvent, "ts">): void => recordErrorInBinding(deps.errors, e);
   const lease = deps.leaderLease;
   const orgScope: ScopeId = scopeId("org", configOrgId());
+  const mayTrustOutsiders = async (tenant: Tenant, actor: ActorAssertion): Promise<boolean> => {
+    await deps.identity.refresh(true);
+    const person = deps.identity.resolve(actor);
+    if (actor.isBot || !deps.identity.isInternal(person)) return false;
+    return (await deps.admin.adminStatusOf(tenant, person)).role !== undefined;
+  };
 
   return {
+    outsiderAccess: (scope, outsiders) => deps.config.outsiderAccess(scope, outsiders),
+    mayTrustOutsiders,
+    async trustOutsiders(tenant, actor, scope, outsiders) {
+      if (!(await mayTrustOutsiders(tenant, actor)))
+        throw new Error("Only an organization owner or admin can do this.");
+      if ((await deps.config.outsiderAccess(scope, outsiders)) === "blocked")
+        throw new Error("Outside participants are turned off here, or I couldn't confirm who everyone is.");
+      const trusted = outsiders.map((key) => key!);
+      await deps.config.setExternalSlackParticipants(scope, true, trusted);
+      deps.auditLog.record(tenant, {
+        at: Date.now(),
+        principalId: deps.identity.resolve(actor).id,
+        action: "external-slack-participants.trust",
+        resource: "external-slack-participants",
+        scopeLabel: scope,
+        detail: JSON.stringify({ outsiders: trusted }),
+      });
+    },
     invitedExternal: (email) =>
       deps.identity.externalMember(email) !== undefined && deps.identity.classify(email).type === "internal",
     decideAppAccess: (value, actor, approve) =>

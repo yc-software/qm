@@ -20,6 +20,9 @@ import type { SlackCoreClient, SurfaceContextRequest } from "../api/slack-core-c
 import type { SurfaceContextQuery } from "../reach/reach.ts";
 import type { Directory } from "./directory.ts";
 import { createSearchFloor } from "./search-floor.ts";
+import { roomScope } from "./outsider-trust.ts";
+import type { OutsiderAccess } from "../resolution/config-store.ts";
+import type { ActorAssertion, ScopeId } from "../types.ts";
 import { slackMessageContent } from "./message-content.ts";
 import { type ConversationSerializer, type SlackPeople, RECENT_THREAD_LIMIT } from "./conversation-view.ts";
 
@@ -29,6 +32,7 @@ export function createSurfaceContextFulfiller(deps: {
   directory: Directory;
   serializer: ConversationSerializer;
   externalParticipantsEnabled(): Promise<boolean>;
+  outsiderAccess(room: ScopeId, audience: readonly ActorAssertion[]): Promise<OutsiderAccess>;
   externalAccess?: boolean;
   botToken: string;
   trustedFileHost?: string;
@@ -43,6 +47,14 @@ export function createSurfaceContextFulfiller(deps: {
 
   const managed = deps.historyRateLimitOptions?.managed === true;
   const searchFloor = createSearchFloor({ directory });
+
+  async function outsidersTrusted(client: any, channel: string): Promise<boolean> {
+    const info = await directory.getChannelInfo(client, channel);
+    if (!info) return false;
+    const self = { externalId: "self", isBot: true };
+    const { audience } = await directory.channelMembership(client, channel, self, undefined, info);
+    return (await deps.outsiderAccess(roomScope(channel, info), audience)) === "allowed";
+  }
 
   async function fulfillLiveSearch(
     client: any,
@@ -202,8 +214,10 @@ export function createSurfaceContextFulfiller(deps: {
     try {
       const q = r.query ?? {};
       if (q.syncDirectory) {
-        if (!deps.externalAccess)
-          await directory.forceDirectorySync(client).catch(swallowAs("slack: on-demand directory sync", undefined));
+        if (!deps.externalAccess) {
+          if (!q.channelId) return post({ error: "channel ID required for roster refresh" });
+          await directory.refreshChannelRoster(client, q.channelId);
+        }
         return await post({ messages: [] });
       }
       if (deps.externalAccess)
@@ -261,7 +275,8 @@ export function createSurfaceContextFulfiller(deps: {
       }
       if (
         !(await deps.externalParticipantsEnabled()) &&
-        !(await directory.isAllInternalRoom(client, channel, info ? { info } : {}))
+        !(await directory.isAllInternalRoom(client, channel, info ? { info } : {})) &&
+        !(q.ownRoom && (await outsidersTrusted(client, channel)))
       ) {
         return post({ error: "that channel has external participants or guests, so I won't read it" });
       }

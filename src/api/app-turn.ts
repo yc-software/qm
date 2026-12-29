@@ -451,14 +451,19 @@ export function createTurnMethods(
       );
       if (modelRefusal) return { status: "refused", reason: modelRefusal };
 
+      const signedActor = req.actor;
       const rawAudience = req.conversation.audience ?? [req.actor];
       const audience: Principal[] =
         roster?.audience ??
         (await withStoredNames(
           rawAudience.map((a) => {
             const p = deps.identity.classify(a.externalId, a.isExternalGuest);
-            if (p.id === actor.id) return actor;
-            return a.displayName ? { ...p, displayName: a.displayName } : p;
+            if (p.id === actor.id && a.outsiderKey === signedActor.outsiderKey) return actor;
+            return {
+              ...p,
+              ...(a.displayName ? { displayName: a.displayName } : {}),
+              ...(a.outsiderKey ? { outsiderKey: a.outsiderKey } : {}),
+            };
           }),
         ));
       if (!audience.some((p) => p.id === actor.id)) audience.push(actor);

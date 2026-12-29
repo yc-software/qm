@@ -9,10 +9,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   assertAwsDeploymentStorage,
-  assertAwsServiceDiscovery,
-  assertAwsPublicListener,
-  assertAwsPublicRouting,
-  assertGithubDeployTrust,
   awsCheckLive,
   awsCoreRequest,
   awsBackgroundWorkBootState,
@@ -26,7 +22,6 @@ import {
   taskDefinitionForBackgroundWork,
   awsStatus,
   awsUp,
-  githubTrustSubject,
   imageTransferArgs,
   isPinnedWorkloadImage,
   probeAwsSecretStore,
@@ -35,8 +30,14 @@ import {
   serviceEnvironment,
   taskDefinitionChanges,
   taskDefinitionDiff,
-  awsTargetGroupName,
 } from "../src/backends/aws.ts";
+import {
+  assertAwsServiceDiscovery,
+  assertAwsPublicListener,
+  assertAwsPublicRouting,
+  awsTargetGroupName,
+} from "../src/backends/aws-routing-checks.ts";
+import { assertGithubDeployTrust, githubTrustSubject } from "../src/backends/aws-github-trust.ts";
 import type { QmConfig } from "../src/config.ts";
 import { runnableServices } from "../src/services.ts";
 import { computedSecrets } from "../src/secrets.ts";
@@ -51,11 +52,12 @@ process.env.QM_AWS_ROLLOUT_POLL_MS = "5";
 process.env.QM_AWS_LIVE_PROBE_POLL_MS = "5";
 process.env.QM_AWS_LIVE_PROBE_DEADLINE_MS = "20";
 
+const layerArtifact = (id: string, body: string) => ({
+  key: `deployment/layers/${id}.json`,
+  sha256: createHash("sha256").update(body).digest("hex"),
+});
 const EMPTY_LAYER_BODY = JSON.stringify({ contract: 1, tools: [], skills: [] });
-const EMPTY_LAYER = {
-  key: "deployment/layers/empty.json",
-  sha256: createHash("sha256").update(EMPTY_LAYER_BODY).digest("hex"),
-};
+const EMPTY_LAYER = layerArtifact("empty", EMPTY_LAYER_BODY);
 const TEST_SECRET_VALUE = "test-secret-value".repeat(3);
 
 const targetGroupArn = (name: string, revision = 1): string =>
@@ -748,7 +750,7 @@ test("AWS routes security screen proxy configuration and its token only to core"
     Object.keys(serviceEnvironment(screened, "egress-proxy")).filter((name) => name.startsWith("SECURITY_SCREEN_")),
     [],
   );
-  const image = `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"a".repeat(64)}`;
+  const image = CANDIDATE_IMAGE;
   const task = renderTaskDefinition(screened, "core", image, { EXAMPLE_SCREEN_TOKEN: "arn:example-screen-token" });
   assert.deepEqual(
     (task.containerDefinitions[0]!.secrets as Array<{ name: string; valueFrom: string }>).filter(({ name }) =>
@@ -766,7 +768,7 @@ test("AWS fixes every workload listen port to its ECS port mapping", () => {
       core: { ...config.env.core, PORT: "9000", PUBLIC_PORT: "9100" },
     },
   };
-  const image = `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"a".repeat(64)}`;
+  const image = CANDIDATE_IMAGE;
   const container = renderTaskDefinition(configured, "core", image).containerDefinitions[0]!;
   const environment = Object.fromEntries(
     (container.environment as Array<{ name: string; value: string }>).map(({ name, value }) => [name, value]),
@@ -2008,7 +2010,7 @@ else console.log("");`,
 });
 
 test("AWS task definitions are digest-pinned and route only computed secrets", () => {
-  const image = `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"a".repeat(64)}`;
+  const image = CANDIDATE_IMAGE;
   const task = renderTaskDefinition(config, "core", image);
   assert.equal(task.runtimePlatform.cpuArchitecture, "X86_64");
   assert.equal(task.executionRoleArn, "arn:aws:iam::123456789012:role/acme-qm-task-execution");
@@ -2045,14 +2047,14 @@ test("AWS task architecture allows per-workload overrides", () => {
       },
     },
   };
-  const coreImage = `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"a".repeat(64)}`;
+  const coreImage = CANDIDATE_IMAGE;
   assert.equal(renderTaskDefinition(amd64Core, "core", coreImage).runtimePlatform.cpuArchitecture, "X86_64");
   amd64Core.aws!.services.core!.architecture = "arm64";
   assert.equal(renderTaskDefinition(amd64Core, "core", coreImage).runtimePlatform.cpuArchitecture, "ARM64");
 });
 
 test("AWS task parity ignores only ECS response defaults and catches live-only fields", () => {
-  const image = `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"a".repeat(64)}`;
+  const image = CANDIDATE_IMAGE;
   const task = renderTaskDefinition(config, "core", image);
   const live = structuredClone(task) as unknown as Record<string, unknown>;
   live.taskDefinitionArn = "arn:task";
@@ -2069,7 +2071,7 @@ test("AWS task parity ignores only ECS response defaults and catches live-only f
 });
 
 test("AWS task parity catches a correctly named secret routed to the wrong ARN", () => {
-  const image = `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"a".repeat(64)}`;
+  const image = CANDIDATE_IMAGE;
   const expected = renderTaskDefinition(config, "core", image, { CORE_SIGNING_SECRET: "arn:expected" });
   const live = structuredClone(expected) as unknown as Record<string, unknown>;
   const container = (live.containerDefinitions as Array<{ secrets: Array<{ name: string; valueFrom: string }> }>)[0]!;
@@ -2294,7 +2296,7 @@ test("AWS source-plugin provenance records the build source and detects source-m
 });
 
 test("AWS live-image provenance accepts only the configured ECR repository and a full digest", () => {
-  const image = `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"a".repeat(64)}`;
+  const image = CANDIDATE_IMAGE;
   assert.equal(isPinnedWorkloadImage(config, "core", image), true);
   assert.equal(isPinnedWorkloadImage(config, "core", `attacker.example/core@sha256:${"a".repeat(64)}`), false);
   assert.equal(
@@ -2453,7 +2455,7 @@ test("AWS task rendering rejects guessed architecture for external images", () =
   assert.throws(() => renderTaskDefinition(pluginConfig, "linear", image), /linear\.architecture is required/);
 
   const overriddenCore: QmConfig = { ...config, imageOverrides: { core: "ghcr.io/acme/core:1" } };
-  const coreImage = `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"a".repeat(64)}`;
+  const coreImage = CANDIDATE_IMAGE;
   assert.throws(() => renderTaskDefinition(overriddenCore, "core", coreImage), /core\.architecture is required/);
 
   const sourcePlugin: QmConfig = { ...pluginConfig, plugins: [{ name: "linear" }] };
@@ -2469,7 +2471,7 @@ test("AWS retains built-in health enforcement when an image is overridden", () =
       services: { ...config.aws!.services, core: { ...config.aws!.services.core!, architecture: "amd64" } },
     },
   };
-  const image = `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"a".repeat(64)}`;
+  const image = CANDIDATE_IMAGE;
   const container = renderTaskDefinition(overridden, "core", image).containerDefinitions[0]!;
   assert.deepEqual((container.healthCheck as { command: string[] }).command.slice(0, 3), ["CMD", "node", "-e"]);
   assert.match((container.healthCheck as { command: string[] }).command[3]!, /\/healthz/);
@@ -2552,7 +2554,7 @@ test("AWS secret rotation rejects architecture changes before uploading or resta
   const fake = statefulAws(dir, secretsConfig);
   const state = JSON.parse(readFileSync(fake.state, "utf8"));
   const taskArn = state.services["acme-core"].taskDefinition;
-  const image = `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"a".repeat(64)}`;
+  const image = CANDIDATE_IMAGE;
   state.definitions[taskArn] = renderTaskDefinition(secretsConfig, "core", image);
   state.definitions[taskArn].runtimePlatform.cpuArchitecture = "ARM64";
   state.dynamo = manifestItems([{ id: "current", imageLabel: "release", tasks: { core: taskArn } }], "current");
@@ -2591,7 +2593,7 @@ test("AWS secret rotation holds the deploy lease across the complete write set",
   const fake = statefulAws(dir, secretsConfig);
   const state = JSON.parse(readFileSync(fake.state, "utf8"));
   const taskArn = state.services["acme-core"].taskDefinition;
-  const image = `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"a".repeat(64)}`;
+  const image = CANDIDATE_IMAGE;
   const arns = Object.fromEntries(
     computedSecrets(secretsConfig).map((secret) => [
       secret.name,
@@ -2630,7 +2632,7 @@ test("AWS secret rotation refuses foreign exact-name services before uploading o
   const fake = statefulAws(dir, secretsConfig, {}, { foreignServiceTags: true });
   const state = JSON.parse(readFileSync(fake.state, "utf8"));
   const taskArn = state.services["acme-core"].taskDefinition;
-  const image = `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"a".repeat(64)}`;
+  const image = CANDIDATE_IMAGE;
   const arns = Object.fromEntries(
     computedSecrets(secretsConfig).map((secret) => [
       secret.name,
@@ -2662,7 +2664,7 @@ test("AWS secret upload registers and records a task revision for a newly suppli
   const fake = statefulAws(dir, secretsConfig);
   const state = JSON.parse(readFileSync(fake.state, "utf8"));
   const oldTask = state.services["acme-core"].taskDefinition;
-  const image = `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"a".repeat(64)}`;
+  const image = CANDIDATE_IMAGE;
   const arns = Object.fromEntries(
     required.map((secret) => [secret.name, "arn:aws:secretsmanager:us-west-2:123456789012:secret:test-AbCdEf"]),
   );
@@ -2749,7 +2751,7 @@ test("a dual-role secret (core service + sandbox.secretEnv) is delivered under B
     ...config,
     sandbox: { ...config.sandbox!, secretEnv: ["ACME_API_KEY", "ANTHROPIC_API_KEY"] },
   };
-  const image = `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"a".repeat(64)}`;
+  const image = CANDIDATE_IMAGE;
   const task = renderTaskDefinition(dual, "core", image);
   const secrets = task.containerDefinitions[0]!.secrets as Array<{ name: string; valueFrom: string }>;
   const names = secrets.map((secret) => secret.name);
@@ -2871,10 +2873,7 @@ test("AWS builds one immutable candidate manifest and deploys its exact digest w
     assert.equal(candidate.accountId, "123456789012");
     assert.equal(candidate.region, "us-west-2");
     assert.equal(candidate.label, "candidate-deadbeef");
-    assert.equal(
-      candidate.images.core,
-      `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"a".repeat(64)}`,
-    );
+    assert.equal(candidate.images.core, CANDIDATE_IMAGE);
     assert.equal(candidate.imageProvenance.core.kind, "source-build");
     assert.equal(candidate.imageProvenance.core.source, "checkout");
     assert.deepEqual(candidate.architectures, { core: "amd64" });
@@ -3166,7 +3165,7 @@ test("AWS candidate consumption rejects unknown or mismatched source image archi
     accountId: "123456789012",
     region: "us-west-2",
     label: "candidate-architecture",
-    images: { core: `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"a".repeat(64)}` },
+    images: { core: CANDIDATE_IMAGE },
     imageProvenance: { core: { kind: "source-build", source: "checkout" } },
     architectures: { core: "amd64" },
   };
@@ -3465,12 +3464,8 @@ test("AWS rollback restores the recorded layer without reading the broken curren
     tools: [],
     skills: [{ path: "skills/current/SKILL.md", content: "current" }],
   });
-  const artifact = (id: string, body: string) => ({
-    key: `deployment/layers/${id}.json`,
-    sha256: createHash("sha256").update(body).digest("hex"),
-  });
-  const oldLayer = artifact("old", oldBody);
-  const currentLayer = artifact("current", currentBody);
+  const oldLayer = layerArtifact("old", oldBody);
+  const currentLayer = layerArtifact("current", currentBody);
   const fake = statefulAws(
     dir,
     single,
@@ -3522,10 +3517,6 @@ test("AWS rollback of a scaled-to-zero stack defers the layer sync instead of fa
   const single = oneServiceConfig();
   const oldBody = JSON.stringify({ contract: 1, tools: [], skills: [{ path: "skills/old/SKILL.md", content: "old" }] });
   const currentBody = JSON.stringify({ contract: 1, tools: [], skills: [] });
-  const artifact = (id: string, body: string) => ({
-    key: `deployment/layers/${id}.json`,
-    sha256: createHash("sha256").update(body).digest("hex"),
-  });
   const fake = statefulAws(
     dir,
     single,
@@ -3534,13 +3525,13 @@ test("AWS rollback of a scaled-to-zero stack defers the layer sync instead of fa
         {
           id: "old",
           tasks: { core: "arn:aws:ecs:us-west-2:123456789012:task-definition/acme-core:1" },
-          layer: artifact("old", oldBody),
+          layer: layerArtifact("old", oldBody),
         },
         {
           id: "current",
           previous: "old",
           tasks: { core: "arn:aws:ecs:us-west-2:123456789012:task-definition/acme-core:2" },
-          layer: artifact("current", currentBody),
+          layer: layerArtifact("current", currentBody),
         },
       ],
       "current",
@@ -3549,8 +3540,8 @@ test("AWS rollback of a scaled-to-zero stack defers the layer sync instead of fa
   const state = JSON.parse(readFileSync(fake.state, "utf8"));
   state.services["acme-core"].desiredCount = 0;
   state.services["acme-core"].taskDefinition = "arn:aws:ecs:us-west-2:123456789012:task-definition/acme-core:2";
-  state.objects[artifact("old", oldBody).key] = oldBody;
-  state.objects[artifact("current", currentBody).key] = currentBody;
+  state.objects[layerArtifact("old", oldBody).key] = oldBody;
+  state.objects[layerArtifact("current", currentBody).key] = currentBody;
   writeFileSync(fake.state, JSON.stringify(state));
   const priorFetch = globalThis.fetch;
   globalThis.fetch = (async () => {
@@ -3863,12 +3854,7 @@ test("AWS live check uses the package-pinned source image without consulting mut
   const secretArn = "arn:aws:secretsmanager:us-west-2:123456789012:secret:test-AbCdEf";
   const arns = Object.fromEntries(computedSecrets(single).map((secret) => [secret.name, secretArn]));
   state.definitions[taskArn] = {
-    ...renderTaskDefinition(
-      single,
-      "core",
-      `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"a".repeat(64)}`,
-      arns,
-    ),
+    ...renderTaskDefinition(single, "core", CANDIDATE_IMAGE, arns),
     taskDefinitionArn: taskArn,
   };
   writeFileSync(fake.state, JSON.stringify(state));
@@ -3980,12 +3966,7 @@ test("AWS live check detects prebuilt plugin image drift from current config", a
   const secretArn = "arn:aws:secretsmanager:us-west-2:123456789012:secret:test-AbCdEf";
   const arns = Object.fromEntries(computedSecrets(pluginConfig).map((secret) => [secret.name, secretArn]));
   state.definitions[tasks.core] = {
-    ...renderTaskDefinition(
-      pluginConfig,
-      "core",
-      `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"a".repeat(64)}`,
-      arns,
-    ),
+    ...renderTaskDefinition(pluginConfig, "core", CANDIDATE_IMAGE, arns),
     taskDefinitionArn: tasks.core,
   };
   state.definitions[tasks.linear] = {
@@ -4623,7 +4604,7 @@ test("AWS renders config secretEnv extras and aliases as Secrets Manager referen
       slack: { SLACK_AUX_BOT_TOKEN: "SLACK_AUX_BOT_TOKEN" },
     },
   };
-  const image = `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"a".repeat(64)}`;
+  const image = CANDIDATE_IMAGE;
   const task = renderTaskDefinition(extras, "core", image, { SHARED_SESSION_SECRET: "arn:resolved:shared-session" });
   const secrets = Object.fromEntries(
     (task.containerDefinitions[0]!.secrets as Array<{ name: string; valueFrom: string }>).map((s) => [
@@ -4672,7 +4653,7 @@ test("env.core.S3_BUCKET adopts a pre-existing snapshot bucket; the derived obje
 });
 
 test("AWS renders adopted logGroup and stopTimeout pins; the defaults stay derived", () => {
-  const image = `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"a".repeat(64)}`;
+  const image = CANDIDATE_IMAGE;
   const derived = renderTaskDefinition(config, "core", image).containerDefinitions[0]!;
   assert.equal(
     (derived.logConfiguration as { options: Record<string, string> }).options["awslogs-group"],
@@ -4757,11 +4738,9 @@ test("AWS doctor still fails a pushed secret store holding a placeholder value",
 
 test("AWS private canary reaches core without a core ingress target and refuses missing current tasks", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "qm-aws-private-canary-"));
-  writeFileSync(join(dir, "docker"), `#!/usr/bin/env node\nconsole.log("Digest: sha256:${"a".repeat(64)}");\n`);
-  chmodSync(join(dir, "docker"), 0o755);
+  fakeDocker(t, dir, DOCKER_DIGEST);
+  restoreEnvAfter(t, "AWS_FAKE_LARGE_ROLLOUT", "AWS_FAKE_NO_RUNNING_TASK", "AWS_FAKE_STALE_CORE");
   const fake = statefulAws(dir, config);
-  restoreEnvAfter(t, "PATH");
-  process.env.PATH = `${dir}:${process.env.PATH}`;
   try {
     await awsUp(config, dir, { yes: true });
     await awsCheckLive(config, { report: false });
@@ -4770,27 +4749,17 @@ test("AWS private canary reaches core without a core ingress target and refuses 
       /ecs list-tasks .*--service-name acme-core .*--desired-status RUNNING/,
     );
     assert.match(readFileSync(fake.log, "utf8"), /postdeploy-smoke\.ts.*http:\/\/10\.0\.1\.8:8080/);
-    const priorLarge = process.env.AWS_FAKE_LARGE_ROLLOUT;
     process.env.AWS_FAKE_LARGE_ROLLOUT = "1";
-    try {
-      await awsCheckLive(config, { report: false });
-    } finally {
-      if (priorLarge === undefined) delete process.env.AWS_FAKE_LARGE_ROLLOUT;
-      else process.env.AWS_FAKE_LARGE_ROLLOUT = priorLarge;
-    }
+    await awsCheckLive(config, { report: false });
+    delete process.env.AWS_FAKE_LARGE_ROLLOUT;
     assert.doesNotMatch(readFileSync(fake.log, "utf8"), /--no-paginate/);
     for (const [flag, failure] of [
       ["AWS_FAKE_NO_RUNNING_TASK", /no running tasks/],
       ["AWS_FAKE_STALE_CORE", /no current running task/],
     ] as const) {
-      const prior = process.env[flag];
       process.env[flag] = "1";
-      try {
-        await assert.rejects(() => awsCheckLive(config, { report: false }), failure);
-      } finally {
-        if (prior === undefined) delete process.env[flag];
-        else process.env[flag] = prior;
-      }
+      await assert.rejects(() => awsCheckLive(config, { report: false }), failure);
+      delete process.env[flag];
     }
   } finally {
     fake.restore();
@@ -5148,7 +5117,7 @@ test("inactive AWS deploys return once prior tasks have exited, without waiting 
     },
     { name: "active stack", inactive: false, rollingTasks: { retiringPolls: 0 }, rejects: stopping },
   ];
-  restoreEnvAfter(t, "QM_AWS_ROLLOUT_DEADLINE_MS");
+  restoreEnvAfter(t, "QM_AWS_ROLLOUT_DEADLINE_MS", "AWS_FAKE_ALB_DNS");
   for (const scenario of scenarios) {
     process.env.QM_AWS_ROLLOUT_DEADLINE_MS = scenario.rejects ? "800" : "15000";
     const dir = mkdtempSync(join(tmpdir(), "qm-aws-inactive-exit-"));
@@ -5160,7 +5129,6 @@ test("inactive AWS deploys return once prior tasks have exited, without waiting 
       aws: { ...base.aws!, services: { core: { ...base.aws!.services.core!, desiredCount: 2 } } },
     };
     const fake = statefulAws(dir, single, {}, { rollingTasks: scenario.rollingTasks });
-    const priorAlb = process.env.AWS_FAKE_ALB_DNS;
     if (scenario.inactive) process.env.AWS_FAKE_ALB_DNS = "192.0.2.1";
     try {
       const deploy = awsUp(single, dir, { yes: true, candidate: candidatePath, inactive: scenario.inactive });
@@ -5184,8 +5152,7 @@ test("inactive AWS deploys return once prior tasks have exited, without waiting 
         scenario.name,
       );
     } finally {
-      if (priorAlb === undefined) delete process.env.AWS_FAKE_ALB_DNS;
-      else process.env.AWS_FAKE_ALB_DNS = priorAlb;
+      delete process.env.AWS_FAKE_ALB_DNS;
       fake.restore();
       rmSync(dir, { recursive: true, force: true });
     }

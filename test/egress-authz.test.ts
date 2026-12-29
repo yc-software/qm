@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import { request, type Server } from "node:http";
@@ -72,7 +72,12 @@ async function check(port: number, authority: string, token?: string): Promise<n
   return (await checkWithHeaders(port, authority, token)).status;
 }
 
-function boot(deps: Partial<EgressAuthzDeps> = {}) {
+async function serve(t: TestContext, server: Server): Promise<number> {
+  t.after(() => close(server));
+  return listen(server);
+}
+
+async function boot(t: TestContext, deps: Partial<EgressAuthzDeps> = {}) {
   const { records, sink } = recordingSink();
   const server = buildEgressAuthzServer({
     capabilitySecret: CAPABILITY_SECRET,
@@ -80,7 +85,7 @@ function boot(deps: Partial<EgressAuthzDeps> = {}) {
     lookup: async () => ["93.184.216.34"],
     ...deps,
   });
-  return { server, records };
+  return { port: await serve(t, server), records };
 }
 
 test("tokenFromRequest parses Proxy-Authorization Bearer/Basic; ignores Authorization", () => {
@@ -144,239 +149,164 @@ test("isNeverAllowedIp catches non-canonical spellings of blocked addresses", ()
   assert.equal(isNeverAllowedIp("[::]"), true);
 });
 
-test("valid token, open policy => 200 + audited as ok with scope/principal", async () => {
-  const { server, records } = boot();
-  const port = await listen(server);
-  try {
-    assert.equal(await check(port, "example.com:443", await egressToken({ allowedHosts: [] })), 200);
-    assert.equal(records.at(-1)?.verdict, "ok");
-    assert.equal(records.at(-1)?.source, "proxy");
-    assert.equal(records.at(-1)?.host, "example.com");
-    assert.equal(records.at(-1)?.scopeLabel, scopeId("personal", "U_actor"));
-    assert.equal(records.at(-1)?.principalId, "U_actor");
-  } finally {
-    await close(server);
-  }
+test("valid token, open policy => 200 + audited as ok with scope/principal", async (t) => {
+  const { port, records } = await boot(t);
+  assert.equal(await check(port, "example.com:443", await egressToken({ allowedHosts: [] })), 200);
+  assert.equal(records.at(-1)?.verdict, "ok");
+  assert.equal(records.at(-1)?.source, "proxy");
+  assert.equal(records.at(-1)?.host, "example.com");
+  assert.equal(records.at(-1)?.scopeLabel, scopeId("personal", "U_actor"));
+  assert.equal(records.at(-1)?.principalId, "U_actor");
 });
 
-test("a decision is audited under the tenant named in the capability token", async () => {
+test("a decision is audited under the tenant named in the capability token", async (t) => {
   const tenant = "0b7e9c7e-6a43-4c55-9a51-3d3c1f2b8e11";
-  const { server, records } = boot();
-  const port = await listen(server);
-  try {
-    const token = await withTenant(tenant, () => egressToken({ allowedHosts: [] }));
-    assert.equal(await check(port, "example.com:443", token), 200);
-    assert.equal(records.at(-1)?.tenant, tenant);
-    const untenanted = await withoutTenant(() => egressToken({ allowedHosts: [] }));
-    assert.equal(await check(port, "example.com:443", untenanted), 200);
-    assert.equal(records.at(-1)?.tenant, undefined);
-  } finally {
-    await close(server);
-  }
+  const { port, records } = await boot(t);
+  const token = await withTenant(tenant, () => egressToken({ allowedHosts: [] }));
+  assert.equal(await check(port, "example.com:443", token), 200);
+  assert.equal(records.at(-1)?.tenant, tenant);
+  const untenanted = await withoutTenant(() => egressToken({ allowedHosts: [] }));
+  assert.equal(await check(port, "example.com:443", untenanted), 200);
+  assert.equal(records.at(-1)?.tenant, undefined);
 });
 
-test("valid token with a denylist => 403 + audited as denied", async () => {
-  const { server, records } = boot();
-  const port = await listen(server);
-  try {
-    assert.equal(
-      await check(
-        port,
-        "evil.example.com:443",
-        await egressToken({ allowedHosts: [], deniedHosts: ["evil.example.com"] }),
-      ),
-      403,
-    );
-    assert.equal(records.at(-1)?.verdict, "denied");
-  } finally {
-    await close(server);
-  }
+test("valid token with a denylist => 403 + audited as denied", async (t) => {
+  const { port, records } = await boot(t);
+  assert.equal(
+    await check(
+      port,
+      "evil.example.com:443",
+      await egressToken({ allowedHosts: [], deniedHosts: ["evil.example.com"] }),
+    ),
+    403,
+  );
+  assert.equal(records.at(-1)?.verdict, "denied");
 });
 
-test("allowlist present => non-matching host is 403 not_allowlisted, matching host 200", async () => {
-  const { server, records } = boot();
-  const port = await listen(server);
+test("allowlist present => non-matching host is 403 not_allowlisted, matching host 200", async (t) => {
+  const { port, records } = await boot(t);
   const token = await egressToken({ allowedHosts: ["github.com"], deniedHosts: [] });
   const denyAllToken = await egressToken({ allowedHosts: [], deniedHosts: [], denyAll: true });
-  try {
-    assert.equal(await check(port, "api.github.com:443", token), 200);
-    assert.equal(records.at(-1)?.verdict, "ok");
-    assert.equal(await check(port, "example.com:443", token), 403);
-    assert.equal(records.at(-1)?.verdict, "not_allowlisted");
-    assert.equal(await check(port, "example.com:443", denyAllToken), 403);
-    assert.equal(records.at(-1)?.verdict, "not_allowlisted");
-  } finally {
-    await close(server);
-  }
+  assert.equal(await check(port, "api.github.com:443", token), 200);
+  assert.equal(records.at(-1)?.verdict, "ok");
+  assert.equal(await check(port, "example.com:443", token), 403);
+  assert.equal(records.at(-1)?.verdict, "not_allowlisted");
+  assert.equal(await check(port, "example.com:443", denyAllToken), 403);
+  assert.equal(records.at(-1)?.verdict, "not_allowlisted");
 });
 
-test("NO token asks for proxy credentials by default and is audited as unknown", async () => {
-  const { server, records } = boot();
-  const port = await listen(server);
-  try {
-    assert.equal(await check(port, "example.com:443"), 407);
-    assert.equal(records.at(-1)?.verdict, "denied");
-    assert.equal(records.at(-1)?.scopeLabel, "unknown");
-    assert.equal(records.at(-1)?.principalId, "unknown");
-  } finally {
-    await close(server);
-  }
+test("NO token asks for proxy credentials by default and is audited as unknown", async (t) => {
+  const { port, records } = await boot(t);
+  assert.equal(await check(port, "example.com:443"), 407);
+  assert.equal(records.at(-1)?.verdict, "denied");
+  assert.equal(records.at(-1)?.scopeLabel, "unknown");
+  assert.equal(records.at(-1)?.principalId, "unknown");
 });
 
-test("wrong-secret / wrong-audience / expired presented tokens fail closed", async () => {
-  const { server, records } = boot();
-  const port = await listen(server);
-  try {
-    assert.equal(
-      await check(port, "example.com:443", await egressToken({ allowedHosts: [] }, { secret: SOURCE_SECRET })),
-      403,
-    );
-    assert.equal(records.at(-1)?.scopeLabel, "unknown");
-    assert.equal(
-      await check(port, "example.com:443", await egressToken({ allowedHosts: [] }, { aud: CONTROL_PLANE_AUD })),
-      403,
-    );
-    assert.equal(records.at(-1)?.scopeLabel, "unknown");
-    assert.equal(
-      await check(port, "example.com:443", await egressToken({ allowedHosts: [] }, { exp: Date.now() - 1000 })),
-      403,
-    );
-    assert.equal(records.at(-1)?.scopeLabel, "unknown");
-  } finally {
-    await close(server);
-  }
+test("wrong-secret / wrong-audience / expired presented tokens fail closed", async (t) => {
+  const { port, records } = await boot(t);
+  assert.equal(
+    await check(port, "example.com:443", await egressToken({ allowedHosts: [] }, { secret: SOURCE_SECRET })),
+    403,
+  );
+  assert.equal(records.at(-1)?.scopeLabel, "unknown");
+  assert.equal(
+    await check(port, "example.com:443", await egressToken({ allowedHosts: [] }, { aud: CONTROL_PLANE_AUD })),
+    403,
+  );
+  assert.equal(records.at(-1)?.scopeLabel, "unknown");
+  assert.equal(
+    await check(port, "example.com:443", await egressToken({ allowedHosts: [] }, { exp: Date.now() - 1000 })),
+    403,
+  );
+  assert.equal(records.at(-1)?.scopeLabel, "unknown");
 });
 
-test("tokenless=open is an explicit compatibility escape hatch; valid tokens still apply their own policy", async () => {
-  const { server, records } = boot({ tokenless: "open" });
-  const port = await listen(server);
-  try {
-    assert.equal(await check(port, "example.com:443"), 200);
-    assert.equal(records.at(-1)?.verdict, "ok");
-    assert.equal(await check(port, "example.com:443", await egressToken({ allowedHosts: [] })), 200);
-    assert.equal(records.at(-1)?.verdict, "ok");
-  } finally {
-    await close(server);
-  }
+test("tokenless=open is an explicit compatibility escape hatch; valid tokens still apply their own policy", async (t) => {
+  const { port, records } = await boot(t, { tokenless: "open" });
+  assert.equal(await check(port, "example.com:443"), 200);
+  assert.equal(records.at(-1)?.verdict, "ok");
+  assert.equal(await check(port, "example.com:443", await egressToken({ allowedHosts: [] })), 200);
+  assert.equal(records.at(-1)?.verdict, "ok");
 });
 
-test("IMDS + link-local + cloud metadata + localhost names are denied even tokenless / with open policy", async () => {
-  const { server, records } = boot();
-  const port = await listen(server);
+test("IMDS + link-local + cloud metadata + localhost names are denied even tokenless / with open policy", async (t) => {
+  const { port, records } = await boot(t);
   const open = await egressToken({ allowedHosts: [], deniedHosts: [] });
-  try {
-    for (const authority of [
-      "169.254.169.254:80",
-      "169.254.0.9:443",
-      "[fe80::1]:443",
-      "[fd00:ec2::254]:80",
-      "metadata.google.internal:80",
-      "metadata.google.internal",
-      "localhost:443",
-      "brain.localhost.:443",
-    ]) {
-      assert.equal(await check(port, authority), 407, `tokenless ${authority}`);
-      assert.equal(await check(port, authority, open), 403, `open-policy ${authority}`);
-      assert.equal(records.at(-1)?.verdict, "denied");
-    }
-  } finally {
-    await close(server);
-  }
-});
-
-test("a name RESOLVING to link-local / denied IP is denied (rebind guard)", async () => {
-  const { server, records } = boot({ lookup: async () => ["169.254.169.254"] });
-  const port = await listen(server);
-  try {
-    assert.equal(await check(port, "innocent.example.com:443", await egressToken({ allowedHosts: [] })), 403);
+  for (const authority of [
+    "169.254.169.254:80",
+    "169.254.0.9:443",
+    "[fe80::1]:443",
+    "[fd00:ec2::254]:80",
+    "metadata.google.internal:80",
+    "metadata.google.internal",
+    "localhost:443",
+    "brain.localhost.:443",
+  ]) {
+    assert.equal(await check(port, authority), 407, `tokenless ${authority}`);
+    assert.equal(await check(port, authority, open), 403, `open-policy ${authority}`);
     assert.equal(records.at(-1)?.verdict, "denied");
-  } finally {
-    await close(server);
   }
 });
 
-test("loopback destinations are denied even under an open policy, by literal and by resolved IP", async () => {
-  const { server, records } = boot({ lookup: async () => ["127.0.0.1"] });
-  const port = await listen(server);
-  try {
-    const open = await egressToken({ allowedHosts: [] });
-    for (const authority of ["127.0.0.1:9901", "127.0.0.1:48081", "[::1]:9901", "127.1.2.3:80"]) {
-      assert.equal(await check(port, authority, open), 403, authority);
-    }
-    assert.equal(await check(port, "rebind.example.com:9901", open), 403);
-    assert.equal(records.at(-1)?.verdict, "denied");
-  } finally {
-    await close(server);
-  }
+test("a name RESOLVING to link-local / denied IP is denied (rebind guard)", async (t) => {
+  const { port, records } = await boot(t, { lookup: async () => ["169.254.169.254"] });
+  assert.equal(await check(port, "innocent.example.com:443", await egressToken({ allowedHosts: [] })), 403);
+  assert.equal(records.at(-1)?.verdict, "denied");
 });
 
-test("a name resolving to a policy-denied IP is denied", async () => {
-  const { server } = boot({ lookup: async () => ["10.9.9.9"] });
-  const port = await listen(server);
-  try {
-    assert.equal(
-      await check(port, "innocent.example.com:443", await egressToken({ allowedHosts: [], deniedHosts: ["10.9.9.9"] })),
-      403,
-    );
-  } finally {
-    await close(server);
+test("loopback destinations are denied even under an open policy, by literal and by resolved IP", async (t) => {
+  const { port, records } = await boot(t, { lookup: async () => ["127.0.0.1"] });
+  const open = await egressToken({ allowedHosts: [] });
+  for (const authority of ["127.0.0.1:9901", "127.0.0.1:48081", "[::1]:9901", "127.1.2.3:80"]) {
+    assert.equal(await check(port, authority, open), 403, authority);
   }
+  assert.equal(await check(port, "rebind.example.com:9901", open), 403);
+  assert.equal(records.at(-1)?.verdict, "denied");
 });
 
-test("denyPrivateNetworks rejects private DNS answers except for an explicit host exception", async () => {
-  const { server } = boot({ lookup: async () => ["10.9.9.9"] });
-  const port = await listen(server);
-  try {
-    const denied = await egressToken({ allowedHosts: [], denyPrivateNetworks: true });
-    assert.equal(await check(port, "service.example.com:443", denied), 403);
-    const excepted = await egressToken({
-      allowedHosts: [],
-      denyPrivateNetworks: true,
-      privateNetworkAllowedHosts: ["core.example.com"],
-    });
-    assert.equal(await check(port, "core.example.com:443", excepted), 200);
-  } finally {
-    await close(server);
-  }
+test("a name resolving to a policy-denied IP is denied", async (t) => {
+  const { port } = await boot(t, { lookup: async () => ["10.9.9.9"] });
+  assert.equal(
+    await check(port, "innocent.example.com:443", await egressToken({ allowedHosts: [], deniedHosts: ["10.9.9.9"] })),
+    403,
+  );
 });
 
-test("denyPrivateNetworks rejects local-use and deprecated IPv6 ranges", async () => {
+test("denyPrivateNetworks rejects private DNS answers except for an explicit host exception", async (t) => {
+  const { port } = await boot(t, { lookup: async () => ["10.9.9.9"] });
+  const denied = await egressToken({ allowedHosts: [], denyPrivateNetworks: true });
+  assert.equal(await check(port, "service.example.com:443", denied), 403);
+  const excepted = await egressToken({
+    allowedHosts: [],
+    denyPrivateNetworks: true,
+    privateNetworkAllowedHosts: ["core.example.com"],
+  });
+  assert.equal(await check(port, "core.example.com:443", excepted), 200);
+});
+
+test("denyPrivateNetworks rejects local-use and deprecated IPv6 ranges", async (t) => {
   const token = await egressToken({ allowedHosts: [], denyPrivateNetworks: true });
   for (const address of ["64:ff9b:1::1", "fec0::1"]) {
-    const { server } = boot({ lookup: async () => [address] });
-    const port = await listen(server);
-    try {
-      assert.equal(await check(port, "service.example.com:443", token), 403);
-    } finally {
-      await close(server);
-    }
+    const { port } = await boot(t, { lookup: async () => [address] });
+    assert.equal(await check(port, "service.example.com:443", token), 403);
   }
 });
 
-test("authorization returns the vetted upstream address so the data plane cannot re-resolve it", async () => {
-  const { server } = boot({ lookup: async () => ["93.184.216.34"] });
-  const port = await listen(server);
-  try {
-    const result = await checkWithHeaders(port, "example.com:443", await egressToken({ allowedHosts: [] }));
-    assert.equal(result.status, 200);
-    assert.equal(result.headers["x-egress-upstream-address"], "93.184.216.34:443");
-  } finally {
-    await close(server);
-  }
+test("authorization returns the vetted upstream address so the data plane cannot re-resolve it", async (t) => {
+  const { port } = await boot(t, { lookup: async () => ["93.184.216.34"] });
+  const result = await checkWithHeaders(port, "example.com:443", await egressToken({ allowedHosts: [] }));
+  assert.equal(result.status, 200);
+  assert.equal(result.headers["x-egress-upstream-address"], "93.184.216.34:443");
 });
 
-test("DNS failure => fail closed (403)", async () => {
-  const { server } = boot({
+test("DNS failure => fail closed (403)", async (t) => {
+  const { port } = await boot(t, {
     lookup: async () => {
       throw new Error("nx");
     },
   });
-  const port = await listen(server);
-  try {
-    assert.equal(await check(port, "nx.example.com:443", await egressToken({ allowedHosts: [] })), 403);
-  } finally {
-    await close(server);
-  }
+  assert.equal(await check(port, "nx.example.com:443", await egressToken({ allowedHosts: [] })), 403);
 });
 
 test("relay sink: batches decisions into a signed POST to core's /v1/egress-audit", async () => {
@@ -484,7 +414,7 @@ test("relay sink: a batch is only dequeued once core acknowledges it", async () 
   assert.equal(calls.length, 2, "acknowledged records are not re-sent");
 });
 
-test("the proxy stamps each decision with the tenant from the verified token and records it in that tenant", () =>
+test("the proxy stamps each decision with the tenant from the verified token and records it in that tenant", (t) =>
   withoutTenant(async () => {
     const tenant = randomUUID();
     const seen: Array<{ tenant: string | undefined; token: string }> = [];
@@ -496,28 +426,19 @@ test("the proxy stamps each decision with the tenant from the verified token and
       }),
       lookup: async () => ["93.184.216.34"],
     });
-    const port = await listen(server);
-    try {
-      const token = await withTenant(tenant, () => egressToken({ allowedHosts: [] }));
-      assert.equal(await check(port, "example.com:443", token), 200);
-      assert.equal(await check(port, "example.com:443", await egressToken({ allowedHosts: [] })), 200);
-      assert.deepEqual(seen, [{ tenant, token: tenant }]);
-    } finally {
-      await close(server);
-    }
+    const port = await serve(t, server);
+    const token = await withTenant(tenant, () => egressToken({ allowedHosts: [] }));
+    assert.equal(await check(port, "example.com:443", token), 200);
+    assert.equal(await check(port, "example.com:443", await egressToken({ allowedHosts: [] })), 200);
+    assert.deepEqual(seen, [{ tenant, token: tenant }]);
   }));
 
-test("the proxy never takes a tenant from a token it could not verify", () =>
+test("the proxy never takes a tenant from a token it could not verify", (t) =>
   withoutTenant(async () => {
-    const { server, records } = boot();
-    const port = await listen(server);
-    try {
-      const forged = await withTenant(randomUUID(), () => egressToken({ allowedHosts: [] }, { secret: "other" }));
-      assert.equal(await check(port, "example.com:443", forged), 403);
-      assert.equal(records.at(-1)?.tenant, undefined);
-    } finally {
-      await close(server);
-    }
+    const { port, records } = await boot(t);
+    const forged = await withTenant(randomUUID(), () => egressToken({ allowedHosts: [] }, { secret: "other" }));
+    assert.equal(await check(port, "example.com:443", forged), 403);
+    assert.equal(records.at(-1)?.tenant, undefined);
   }));
 
 test("relay sink: forwards each decision's tenant to core", async () => {
@@ -540,11 +461,10 @@ test("relay sink: forwards each decision's tenant to core", async () => {
   assert.equal(bodies[0].records[0].tenant, tenant);
 });
 
-test("egress authz enforces CORE_ORG_ID when set and allows tokens when no org env is set", async () => {
+test("egress authz enforces CORE_ORG_ID when set and allows tokens when no org env is set", async (t) => {
   const prevOrg = process.env.ORG_ID;
   const prevCoreOrg = process.env.CORE_ORG_ID;
-  const { server } = boot();
-  const port = await listen(server);
+  const { port } = await boot(t);
   try {
     process.env.ORG_ID = "acme";
     const acmeTok = await egressToken({ allowedHosts: ["example.com"] });
@@ -561,6 +481,5 @@ test("egress authz enforces CORE_ORG_ID when set and allows tokens when no org e
     else process.env.ORG_ID = prevOrg;
     if (prevCoreOrg === undefined) delete process.env.CORE_ORG_ID;
     else process.env.CORE_ORG_ID = prevCoreOrg;
-    await close(server);
   }
 });

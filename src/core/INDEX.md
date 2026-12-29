@@ -22,7 +22,7 @@ Covers: `src/core/`
 
 ## Can and can't
 
-- `src/core/orchestrator.ts#const allowGuestActions` requires an opted-in workspace, a guest conversation with or without a selected connector, the signed partner chat host, and a human caller on a writable turn. The audience stays external. The caller can manage and share their own apps, including public links, and manage their own tasks created in that chat.
+- `src/core/orchestrator.ts#const allowGuestActions` requires an opted-in workspace, a guest conversation with or without a selected connector, the signed partner chat host, and a human caller on a writable turn. The audience stays external. The caller can manage and share their own apps, including public links, and manage their own tasks created in that chat. The prompt states these limits once (`src/core/orchestrator.ts#if (allowGuestActions)`), rather than in guest-only tool descriptions.
 
 Turn flags that `handleTurn` computes and passes by name to the helpers in `src/core/orchestrator/`:
 
@@ -63,6 +63,7 @@ Limits:
 - Documents (`src/core/documents.ts#loadDocumentInputs`): defaults of 10 documents and 8,000,000 bytes per call (`src/core/documents.ts#MAX_DOCUMENTS`, `src/core/documents.ts#MAX_DOCUMENT_BYTES`) plus a token budget; `handleTurn` shares one budget across the turn and its steers (`src/core/orchestrator.ts#documentRoom`). A document over budget is replaced by a notice with its Files id (`src/core/documents.ts#documentStub`). Content is withheld when sha256, size, mimetype, owner scope or `enabled` changed, or when the post-load authorization recheck fails (`src/core/documents.ts#recheckAuthorizedArtifacts`).
 - Document text (`src/core/documents.ts#documentText`): text formats are decoded as strict UTF-8; `pdf docx pptx xlsx odt odp ods rtf` go through `officeparser` in a worker with a 10 s timeout and a 192 MB heap, OCR off (`src/core/documents.ts#OFFICE_FALLBACK_EXTENSIONS`). Any other format throws `this file format requires a provider with native file input support`. Text is cut at 200,000 characters (`src/core/documents.ts#MAX_DOCUMENT_TEXT_CHARS`).
 - Side-chat context (`src/core/side-chat-context.ts#sideChatContext`) is included only when every audience member is a participant of the parent and of that side chat (`src/core/side-chat-context.ts#hasAllPeople`), only for non-expanded side chats in the parent's scope, and is trimmed oldest-first to the token budget.
+- The prompt's roster says outsiders are reading when identity finds anyone in the audience who is not internal (`src/core/orchestrator.ts#outsiders: !deps.identity.audienceIsAllInternal`).
 
 ## State
 

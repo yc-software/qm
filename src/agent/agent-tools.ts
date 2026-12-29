@@ -6,6 +6,7 @@ import { type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { type Config } from "../config.ts";
 import type { ApprovalGrantOffer, ToolApproval, ClientToolDeclaration, ScopeId } from "../types.ts";
 import type { Item, NewItem } from "../sessions/items.ts";
+import type { LlmTransportMeta } from "../sessions/session-store.ts";
 import { APP_MANAGEMENT_ACTIONS, type ToolContext } from "../tools/primitives.ts";
 import { type Phase } from "../../plugins/chassis/src/error-reporting.ts";
 import type { McpToolDescriptor } from "../mcp/mcp-tool-service.ts";
@@ -55,7 +56,7 @@ export interface ToolContextRef {
   llmCapture?: Array<{
     envelope: unknown;
     truncated: boolean;
-    transport?: { modelId?: string; headers?: Record<string, string> };
+    transport?: LlmTransportMeta;
   }>;
   modelCalls?: number;
   stepPhase?: Phase;
@@ -173,7 +174,7 @@ const EPHEMERAL_OMITTED_TOOLS = new Set([
 
 export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions): ToolDefinition[] {
   const controlTools = !!opts?.controlTools;
-  const sharing = controlTools && !ref.current?.guestActions;
+  const sharing = controlTools && !ref.current?.manageApp;
   const surfaceTools = !!opts?.surfaceTools;
   const delegateWork = opts?.delegateWork === true;
   const kit = createToolKit(ref, opts);

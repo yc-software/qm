@@ -1,4 +1,4 @@
-import type { DerivedOAuthAuth, Keychain } from "../credentials/keychain.ts";
+import { keychainService, type DerivedOAuthAuth, type Keychain } from "../credentials/keychain.ts";
 import { MODEL_PROVIDERS, type ModelProvider } from "./provider-endpoints.ts";
 
 type UserCredentialKind = "apikey" | "oauth";
@@ -42,6 +42,10 @@ const AI_ACCOUNT_TYPE = "individual-model";
 
 function serviceFor(provider: ModelProvider): string {
   return `model-${provider}`;
+}
+
+export function isModelKeyService(service: string): boolean {
+  return MODEL_PROVIDERS.some((provider) => serviceFor(provider) === keychainService(service));
 }
 
 function oauthHostFor(provider: ModelProvider): string | null {

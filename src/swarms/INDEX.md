@@ -37,13 +37,13 @@ A swarm is one root session plus worker sessions spawned from it. Every session 
 
 ## State
 
-- Table `swarms` (`src/swarms/swarm-store.ts#INSERT INTO swarms`), durable: one row per swarm, id = root session id, `json` = `SwarmStorage` with every member, message and request signature. Reached through the durable map `swarms` with indexed field `pending` (`src/wiring.ts#createSwarmStore`). Member `context` and message `text` are stored as JSON strings (`src/swarms/swarm-store.ts#contextJson`). Every update rewrites the row; nothing in this directory deletes a row or removes a message.
+- Table `swarms` (`src/wiring.ts#createSwarmStore`), durable: one row per swarm, id = root session id, `json` = `SwarmStorage` with every member, message and request signature. Reached through the durable map `swarms` with indexed field `pending` (`src/wiring.ts#createSwarmStore`). Member `context` and message `text` are stored as JSON strings (`src/swarms/swarm-store.ts#contextJson`). Every update rewrites the row; nothing in this directory deletes a row or removes a message.
 - `pending` is recomputed on every `update`: true while a member is `reserved` or awaiting cleanup, or a notification is `pending` for a recipient that is not paused (`src/swarms/swarm-store.ts#next.pending`). The sweeper selects only rows with `pending` true.
-- Writes by agent callers, and `handOver`, go through `src/swarms/swarm-store.ts#fencedWrite`: one transaction that locks the caller's `runs` row, checks it is still running with the same attempt and lease, checks the session, bumps `durable_map_versions`, and writes the row. Writes without a fence (the sweeper, a person's `control`, `notePersonUse`, `binding`) use the durable map's `update`.
+- Writes by agent callers, and `handOver`, go through `src/swarms/swarm-store.ts#fencedWrite`: one transaction that locks the caller's `runs` row, checks it is still running with the same attempt and lease, checks the session, and writes the row through the durable map's `mutateMany` on that transaction. Writes without a fence (the sweeper, a person's `control`, `notePersonUse`, `binding`) use the durable map's `update`.
 - Runs: one per (message, recipient). Sessions: one per worker. Sandboxes: one per worker plus the board, created with the swarm id so `SandboxResource.swarmId` points back.
 - Advisory locks `swarm-reconcile:<root>` and `swarm-delivery:<root>`.
 - Env: `SWARMS_ENABLED`, `SWARM_DEFAULTS`. Fixed limits: `src/swarms/swarm-store.ts#SWARM_LIMITS`.
-- In memory only, per process: the sweep cursor, the in-flight sweep and selection, and the swarms being reconciled (`src/swarms/swarm-service.ts#reconciling`); a member lookup index (`src/swarms/swarm-store.ts#memberIndex`).
+- In memory only, per process: the sweep cursor, the in-flight sweep and selection, and the swarms being reconciled (`src/swarms/swarm-service.ts#reconciling`).
 
 ## Already here, don't rebuild
 

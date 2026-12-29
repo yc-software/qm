@@ -149,4 +149,3 @@ Covers: `desktop/desk/`
 - `desktop/desk/src/menu.rs#pub fn shortcut` adds `cmd` unless modifier bit 8 is set; bit 8 means "no command key".
 - Menu items with an empty title are skipped in `menu_bar` and `press_menu` (`desktop/desk/src/mac/menus.rs#fn walk`, `desktop/desk/src/mac/menus.rs#fn pick`). `desktop/desk/src/mac/windows.rs#fn all` drops windows whose window id is 0.
 - `desktop/desk/src/tree.rs#pub fn render` marks an unchanged line `~` when its id was rebound in this observation.
-- `Notices.pid` is written at `desktop/desk/src/mac.rs#observer.notices.pid = pid` and read nowhere; the struct is private to `mac.rs`.

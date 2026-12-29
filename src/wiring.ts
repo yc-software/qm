@@ -1,4 +1,4 @@
-import type { McpRead } from "../plugins/chassis/src/mcp-reads.ts";
+import { z } from "zod";
 import { createMergeQuestionStore } from "./auto-pilot/merge-questions.ts";
 import type { ReviewRecord } from "./auto-pilot/review.ts";
 import { assertReviewFits } from "./auto-pilot/service.ts";
@@ -47,6 +47,7 @@ import { loadConnectorSdk } from "./sandbox/connector-sdk.ts";
 import { createFlyTunnelManager, parseFlyWireguardPeers } from "./deploy/fly-tunnel-manager.ts";
 import type { FlyPeerClaim } from "./deploy/fly-peer-claims.ts";
 import { createPostgresNotifyBus } from "./persistence/postgres-notify-bus.ts";
+import { createInstallSetting } from "./persistence/install-setting.ts";
 import { emitRunReasoning, emitRunText, reasoningKey, type RunStreamEvent } from "./runs/run-stream-events.ts";
 import { createPostgresResourceSearch } from "./search/resource-search.ts";
 import { createSessionMailbox, type SessionMessage } from "./sessions/session-mailbox.ts";
@@ -219,7 +220,6 @@ import {
 import { ambientWakeReaches, withAmbientWakes } from "./resolution/ambient-wake.ts";
 import type { DeployGitArchive } from "./deploy/deploy-git-store.ts";
 import type { MemoryService } from "./memory/memory-service.ts";
-import type { MemoryPolicy } from "./memory/policy.ts";
 import { createRegistryMemoryService } from "./memory/registry-memory.ts";
 import type { AddressFetch } from "./util/network.ts";
 import {
@@ -561,8 +561,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   principalLinks: PrincipalLinkService;
   slackAccounts: DurableMap<SlackAccountLink>;
   appPins: DurableMap<AppPinsDoc>;
-  mcpTokens: DurableMap<{ digest: string; reads?: McpRead[]; executeConnectors?: boolean }>;
-  memoryPolicy: MemoryPolicy;
+  mcpTokens: DurableMap<{ digest: string }>;
   composioReturns: DurableMap<ComposioReturn>;
   keychain?: Keychain;
   serviceCreds: ServiceCredentialStore;
@@ -765,6 +764,9 @@ export function buildApp(
     defaultSharingPosture: config.sharingPosture,
     connectorSecretKey,
     secrets: secretStore,
+    trustedOutsiders: createInstallSetting(pgArtifactMap.pool, "trusted_slack_outsiders", (value) =>
+      z.array(z.string()).parse(value ?? []),
+    ),
   });
   const skillPacks = createSkillPackStore({ backing: artifactMap<SkillPack>("skill_packs") });
   const skillBundles = createSkillBundleStore({ backing: artifactMap<SkillBundle>("skill_bundles") });
@@ -2292,7 +2294,6 @@ export function buildApp(
     ...(apns ? { push: apns.send } : {}),
   });
   const inProcessApi: InProcessApi = {};
-  const memoryPolicy = { recall: config.memoryRecall, capture: config.memoryCapture, card: config.memoryCard };
   const orchestratorDeps: OrchestratorDeps = {
     admitWatch: (...args) => watchers.admit(...args),
     advisoryLock,
@@ -2343,7 +2344,7 @@ export function buildApp(
     publicWebUrl: config.publicWebUrl,
     chatWebUrl: config.chatWebUrl,
     webhookPublicUrl: config.publicUrl,
-    memoryPolicy,
+    memoryPolicy: { recall: config.memoryRecall, capture: config.memoryCapture, card: config.memoryCard },
     memoryStrategy,
     skills,
     skillBundles,
@@ -2613,6 +2614,8 @@ export function buildApp(
     app,
   });
   const slackCore = createSlackCoreClient({
+    admin,
+    auditLog,
     enqueueCheck: jobQueue.enqueueCheck,
     shutdown: () => turnWaitShutdown.signal,
     identity,
@@ -3431,7 +3434,6 @@ export function buildApp(
     principalLinks,
     slackAccounts: artifactMap<SlackAccountLink>("slack_accounts"),
     appPins: artifactMap<AppPinsDoc>("app_pins"),
-    memoryPolicy,
     mcpTokens: createPostgresMap(pgArtifactMap.pool, "mcp_tokens", [], { versioned: false }),
     composioReturns,
     memory,

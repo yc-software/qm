@@ -27,7 +27,7 @@ Example: a person writes while a turn is running. The run signal poll calls `src
 
 ## Can and can't
 
-In an opted-in guest chat, `src/agent/agent-tools.ts#ref.current?.manageApp` adds the operations in `src/tools/primitives.ts#APP_MANAGEMENT_ACTIONS` to apps. Only apps offer sharing in those guest turns (`src/agent/agent-tools.ts#const sharing`).
+In an opted-in guest chat, `src/agent/agent-tools.ts#ref.current?.manageApp` adds the operations in `src/tools/primitives.ts#APP_MANAGEMENT_ACTIONS` to apps. Only apps offer sharing in those guest turns, keyed on `manageApp` being present (`src/agent/agent-tools.ts#const sharing`). Their share action omits `move` (`src/agent/agent-tools/control.ts#function sharingTool`); other descriptions and schemas are the same as in other chats.
 
 Tools the model gets (`src/agent/agent-tools.ts#createAgentTools`, decided once per turn):
 
@@ -55,7 +55,7 @@ Requests to the provider (the `onPayload` hook in `src/agent/agent-run.ts#create
 - Inline images and documents are replaced by placeholder text, oldest first, when the request JSON exceeds 9,000,000 bytes on the model gateway or `MAX_LLM_REQUEST_BYTES` otherwise (`src/agent/provider-payload.ts#trimPayloadToByteBudget`, `src/core/attachments.ts#MAX_LLM_REQUEST_BYTES`).
 - `src/agent/provider-payload.ts#guardOutputBudget` acts only when the request's output cap is under 1,024 tokens: it raises the cap, or throws `prompt is too long` when fewer than 1,024 tokens remain after a 4,096-token margin.
 - A document is sent as a native file block only for the API, provider and file-type combinations in `src/agent/document-inputs.ts#nativeDocumentFormat`; otherwise as extracted text. Extracted text is capped per turn at 100,000 characters, and further at the number of tokens left in the context window after the prompt and an 8,192-token reserve, applied as a character count (`src/agent/document-inputs.ts#createTurnDocumentInputs`, `src/core/documents.ts#fitDocumentText`). With documents attached, a payload with no message list or no user message throws.
-- Captured requests keep only system and developer instructions from the message list, with binary redacted, up to 2,000,000 characters (`src/agent/provider-payload.ts#sanitizeLlmPayload`). Capture needs `captureRequests` (`src/config.ts#PI_CAPTURE_REQUESTS`, default on) and `turn.recordLlmRequest`.
+- Captured requests keep only system and developer instructions from the message list, with binary redacted, up to 2,000,000 characters (`src/agent/provider-payload.ts#sanitizeLlmPayload`). Capture needs `captureRequests` (`src/config.ts#PI_CAPTURE_REQUESTS`, default on) and `turn.recordLlmRequest`. Each records its provider and payer; the payer comes from the gateway lookup for the model being sent, on the route the turn started with, so a fallback is recorded as it was routed (`src/agent/agent-run.ts#const billing = modelBilling(`).
 
 Replay (`src/agent/replay.ts#reconstructMessagesFromHistory`):
 

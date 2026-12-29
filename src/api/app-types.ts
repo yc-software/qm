@@ -296,10 +296,7 @@ interface SessionBackgroundOutput {
   exitCode?: number;
 }
 
-export const TAIL_WINDOW_ENTRY_CAP = 2000;
-
-export interface TranscriptWindow {
-  messagePage?: boolean;
+interface TranscriptWindow {
   tailTurns?: number;
   sinceSeq?: number;
   beforeSeq?: number;
@@ -818,7 +815,7 @@ export interface App {
   channelRosters(tenant: Tenant, channelIds: readonly string[]): Promise<Map<string, string[]>>;
   recordPrincipalDelivery(deliveryId: string, recipientThreadRef: string): Promise<void>;
   reachNow(input: ReachNowInput): Promise<ReachNowResult>;
-  resolveReachTarget(target: ReachTarget, authorityId: string, openGroupFor?: Tenant): Promise<ReachResolution>;
+  resolveReachTarget(target: ReachTarget, authorityId: string, tenant: Tenant): Promise<ReachResolution>;
   deploy(input: DeployInput): Promise<PublishedApp>;
   redeploy(id: string, input: RedeployInput): Promise<PublishedApp>;
   listApps(): Promise<PublishedApp[]>;

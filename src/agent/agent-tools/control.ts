@@ -392,7 +392,7 @@ export function controlPlaneTools(kit: ToolKit) {
             description: "read (default), write (manage), or none (remove their access).",
           }),
         ),
-        ...(type === "cron" || ref.current?.guestActions
+        ...(type === "cron" || ref.current?.manageApp
           ? {}
           : {
               move: Type.Optional(Type.Boolean({ description: "true: move it into toScope instead of sharing." })),

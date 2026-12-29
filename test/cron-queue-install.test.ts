@@ -28,6 +28,7 @@ test("the owner installs the cron queue at migrate time and the app login only u
     await queue.enqueueFire({ tenantId: TEST_TENANT, cronId: "c1", scheduledAt: Date.now() });
     await settle(async () => fired.length > 0);
     assert.deepEqual(fired, ["c1"]);
+    await queue.stopClaims!().then(() => queue.enqueueCheck([{ tenantId: TEST_TENANT, id: "w1" }]));
   } finally {
     await queue.stop();
   }

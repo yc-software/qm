@@ -100,6 +100,7 @@ const SPARSE: &[&str] = &["AXWebArea", "AXGroup", "AXScrollArea", "AXLayoutArea"
 const TRANSIENT: &[&str] = &["AXDialog", "AXSystemDialog", "AXFloatingWindow", "AXSystemFloatingWindow"];
 const POPUPS: &[&str] = &["AXSheet", "AXPopover", "AXDrawer", "AXMenu"];
 const INVALID_ELEMENT: i32 = -25202;
+const EVERYWHERE: Rect = Rect { x: -1e9, y: -1e9, w: 2e9, h: 2e9 };
 const NO_VALUE: i32 = -25212;
 const ATTRIBUTE_UNSUPPORTED: i32 = -25205;
 const ACTION_UNSUPPORTED: i32 = -25206;
@@ -158,7 +159,6 @@ struct Notices {
     last: AtomicI64,
     generation: AtomicU64,
     menu: Option<std::sync::Arc<crate::intervention::RetainedState>>,
-    pid: i32,
     menus: std::cell::RefCell<Vec<(El, i32)>>,
 }
 
@@ -720,8 +720,8 @@ fn keyboard_for_flags(flags: CGEventFlags) -> HashMap<char, Stroke> {
 fn type_text(pid: i32, s: &str) -> Result<(), Failure> {
     for k in text::plan(s, &keyboard()) {
         match k {
-            TextKey::Return => key(pid, chord("return")?.0, CGEventFlags::empty(), None, 0)?,
-            TextKey::Tab => key(pid, chord("tab")?.0, CGEventFlags::empty(), None, 0)?,
+            TextKey::Return => key(pid, chord("return")?.code, CGEventFlags::empty(), None, 0)?,
+            TextKey::Tab => key(pid, chord("tab")?.code, CGEventFlags::empty(), None, 0)?,
             TextKey::Mapped(c, stroke) => {
                 let mut mods = vec![];
                 if stroke.shift {
@@ -780,7 +780,7 @@ fn field(ax: &El) -> Option<Field> {
 fn paste(pid: i32, ax: &El, s: &str, format: PasteFormat) -> Result<(), Failure> {
     let v = match keyboard_for_flags(CGEventFlags::CGEventFlagCommand).get(&'v') {
         Some(k) => k.code,
-        None => chord("v")?.0,
+        None => chord("v")?.code,
     };
     if attr(ax, "AXFocusedUIElement").is_some_and(|focused| secure_element(&focused)) {
         return Err(fail(ErrorCode::ActionFailed, PASSWORD_PASTE));
@@ -811,18 +811,8 @@ fn active() -> Result<(), Failure> {
     }
 }
 
-fn chord(k: &str) -> Result<(u16, Vec<Modifier>), Failure> {
-    let parsed = crate::keys::parse(k).ok_or_else(|| fail(ErrorCode::UnknownKey, format!("unknown key {k}")))?;
-    let mods = [
-        (crate::keys::COMMAND, Modifier::Command),
-        (crate::keys::SHIFT, Modifier::Shift),
-        (crate::keys::OPTION, Modifier::Option),
-        (crate::keys::CONTROL, Modifier::Control),
-    ]
-    .into_iter()
-    .filter_map(|(bit, m)| (parsed.flags & bit != 0).then_some(m))
-    .collect();
-    Ok((parsed.code, mods))
+fn chord(k: &str) -> Result<crate::keys::Chord, Failure> {
+    crate::keys::parse(k).ok_or_else(|| fail(ErrorCode::UnknownKey, format!("unknown key {k}")))
 }
 
 fn flags(mods: &[Modifier]) -> CGEventFlags {
@@ -1504,10 +1494,9 @@ fn visible_rect(e: &El, f: Rect, window: Rect) -> Option<Rect> {
         }
         parent = attr(&p, "AXParent");
     }
-    let everywhere = Rect { x: -1e9, y: -1e9, w: 2e9, h: 2e9 };
     let base = match root {
         Some((role, w)) if role == "AXWindow" => frame(&w).unwrap_or(window),
-        Some(_) => everywhere,
+        Some(_) => EVERYWHERE,
         None => window,
     };
     let clip = clips.iter().rev().fold(base, |c, (role, f)| narrow(c, role, *f));
@@ -1757,14 +1746,13 @@ impl Desk {
             cache: self.observers.get_mut(&app.pid).map(Observer::take_cache),
         };
         let mut items = vec![];
-        let everywhere = Rect { x: -1e9, y: -1e9, w: 2e9, h: 2e9 };
         let others = extras(&ax, &w);
         if !others.is_empty() {
             items.push(Item::leaf(Key::Section(0), "Open menus and other windows of this app:".into()));
             for o in &others {
                 let n = complete(o, fetch(o), walk.cache.as_mut());
                 walk.ancestors = attr(o, "AXParent").into_iter().collect();
-                walk.visit(o, n, WalkAt { depth: 0, anchor: ROOT, clip: everywhere, at: Locator::ROOT }, true, &mut items);
+                walk.visit(o, n, WalkAt { depth: 0, anchor: ROOT, clip: EVERYWHERE, at: Locator::ROOT }, true, &mut items);
             }
             let title = str_attr(&w, "AXTitle").unwrap_or_default();
             items.push(Item::leaf(Key::Section(1), format!("Window \"{}\":", tree::clip(&title, 80))));
@@ -1774,7 +1762,7 @@ impl Desk {
         walk.children(
             &kids,
             None,
-            WalkAt { depth: 0, anchor: ROOT, clip: if f.w > 0.0 && f.h > 0.0 { f } else { everywhere }, at: Locator::ROOT },
+            WalkAt { depth: 0, anchor: ROOT, clip: if f.w > 0.0 && f.h > 0.0 { f } else { EVERYWHERE }, at: Locator::ROOT },
             false,
             &mut items,
         );
@@ -2251,7 +2239,7 @@ impl Desk {
                 )
             }
             Action::PressKey { key: k, hold_ms } => {
-                let mut chord = crate::keys::parse(k).ok_or_else(|| fail(ErrorCode::UnknownKey, format!("unknown key {k}")))?;
+                let mut chord = chord(k)?;
                 if let Some(c) = chord.character {
                     if let Some(stroke) = keyboard_for_flags(CGEventFlags::from_bits_truncate(chord.flags)).get(&c) {
                         chord.remap(*stroke);
@@ -2482,7 +2470,6 @@ pub(crate) fn menu_observer(pid: i32, state: std::sync::Arc<crate::intervention:
         return None;
     }
     let mut observer = Observer::with_notices(pid, &app, &["AXMenuOpened", "AXMenuClosed", "AXUIElementDestroyed"])?;
-    observer.notices.pid = pid;
     observer.notices.menu = Some(state);
     Some(observer)
 }

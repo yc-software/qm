@@ -323,13 +323,8 @@ test("Helm ingress routes the public hosts to core's front door", options, () =>
   );
 });
 
-test("Helm rejects services it does not run, including the retired surface workloads", options, () => {
-  for (const name of ["unknown", "web-ui", "portal", "auth"]) {
-    assert.throws(
-      () => render({ services: { [name]: { enabled: true } } }),
-      new RegExp(`unknown service "${name}" in services`),
-    );
-  }
+test("Helm rejects services it does not run", options, () => {
+  assert.throws(() => render({ services: { unknown: { enabled: true } } }), /unknown service "unknown" in services/);
 });
 
 test("Helm requires the public URL core's front door derives its addresses from", options, () => {

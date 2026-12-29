@@ -123,15 +123,14 @@ struct NativeSettingsView: View {
       }
       Section("About") {
         Link("About QM", destination: URL(string: "https://github.com/yc-software/qm")!)
-        LabeledContent(
-          "Version",
-          value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0")
+        if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
+          LabeledContent("Version", value: version)
+        }
         NavigationLink("Open source licenses") {
           ScrollView {
             Text(
-              (try? String(
-                contentsOf: Bundle.main.url(forResource: "ThirdPartyNotices", withExtension: "txt")
-                  ?? URL(fileURLWithPath: "/nonexistent"), encoding: .utf8))
+              Bundle.main.url(forResource: "ThirdPartyNotices", withExtension: "txt")
+                .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
                 ?? "See the licenses included with QM."
             ).font(.footnote).textSelection(.enabled).padding()
           }.navigationTitle("Licenses")

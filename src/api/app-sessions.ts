@@ -37,7 +37,7 @@ import { windowedTranscript, type SessionOrigin } from "../sessions/session-stor
 import { createTranscriptSource, type TranscriptRead } from "../sessions/transcript-source.ts";
 import { cancelGoal, goalCancelledItem, openGoal, resumeGoal } from "../agent/goal.ts";
 import { goalView } from "../runs/turn-stream.ts";
-import { MAX_SEARCH_HITS, SEARCH_HIT_LIMIT, searchSnippet, searchTerms } from "../sessions/entry-search.ts";
+import { SEARCH_HIT_LIMIT, searchSnippet, searchTerms } from "../sessions/entry-search.ts";
 import { supportsProcessSessions } from "../sandbox/sandbox.ts";
 import { ProcessSessionGoneError } from "../sandbox/exec-process-session.ts";
 import { cronIsActive, cronTiedTo } from "../cron/cron-store.ts";
@@ -68,8 +68,6 @@ import {
   type ScopePinsView,
   type SessionPinView,
   type SessionSearchHit,
-  TAIL_WINDOW_ENTRY_CAP,
-  type TranscriptWindow,
 } from "./app-types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 
@@ -77,6 +75,13 @@ const MAX_SESSION_PINS = 50;
 const MAX_PIN_TEXT_CHARS = 2000;
 const PIN_PREVIEW_CHARS = 240;
 const ENTRIES_PER_TURN_ESTIMATE = 40;
+const TAIL_WINDOW_ENTRY_CAP = 2000;
+
+interface TranscriptWindow {
+  tailTurns?: number;
+  sinceSeq?: number;
+  beforeSeq?: number;
+}
 
 function tailWindowLimit(window?: TranscriptWindow): number | undefined {
   if (window?.tailTurns === undefined || window.sinceSeq !== undefined) return undefined;
@@ -89,11 +94,13 @@ async function readTailWindow(
 ): Promise<TranscriptRead> {
   let limit = tailWindowLimit(window);
   let current = await read({ limit, beforeSeq: window?.beforeSeq, sinceSeq: window?.sinceSeq });
-  while (limit !== undefined && current.earlier > 0 && current.items.length >= limit) {
-    const turns = current.items.filter(isUserItem).length;
-    if (turns >= window!.tailTurns! || (window?.messagePage && limit >= TAIL_WINDOW_ENTRY_CAP && turns > 0)) break;
-    limit =
-      window?.messagePage && limit < TAIL_WINDOW_ENTRY_CAP ? Math.min(limit * 2, TAIL_WINDOW_ENTRY_CAP) : limit * 2;
+  while (
+    limit !== undefined &&
+    current.earlier > 0 &&
+    current.items.length >= limit &&
+    current.items.filter(isUserItem).length < window!.tailTurns!
+  ) {
+    limit *= 2;
     current = await read({ limit, beforeSeq: window?.beforeSeq });
   }
   return current;
@@ -749,11 +756,7 @@ export function createSessionMethods(
       if (!(await allowedInRoomAudience(found, audience))) return null;
       const sinceClear = window?.beforeSeq === undefined && ownsMainChat(principalId, found, found.personaId);
       const readTranscript = (given: { limit?: number; beforeSeq?: number; sinceSeq?: number }) => {
-        const opts = {
-          ...given,
-          sinceClear,
-          ...(window?.messagePage ? { messagesOnly: "conversation" as const } : {}),
-        };
+        const opts = { ...given, sinceClear };
         return participantSession
           ? transcripts.forViewer(sessionId, principalId, opts)
           : transcripts.forRender(sessionId, opts);
@@ -1198,7 +1201,7 @@ export function createSessionMethods(
       }: Parameters<App["searchSessions"]>[2] = {},
     ) {
       const principalId = viewer.actorId;
-      const capped = Math.max(1, Math.min(Math.floor(limit), MAX_SEARCH_HITS));
+      const capped = Math.max(1, Math.min(Math.floor(limit), 100));
       if (titlesOnly) return titleSearchHits(principalId, query, capped, viewer.botActor, room, shared, signal);
       const [hits, titleHits] = await Promise.all([
         deps.sessions.searchEntries(principalId, query, capped, viewer.botActor, room, shared, signal),

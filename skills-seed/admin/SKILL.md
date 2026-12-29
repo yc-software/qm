@@ -216,6 +216,18 @@ when. The invitation email needs Resend configured on core (`RESEND_API_KEY` +
 plain portal address, so once email works, re-invite with `"resendInvite":true` to send them a sign-in link. To give an external an admin role, invite them as a member, then grant
 the role (see [Admin grants](#admin-grants-promote--revoke)).
 
+## Outside people in Slack rooms
+
+While `external-slack-participants` is unset for the organization, the agent refuses in a Slack
+room with outsiders until an owner or org admin presses Trust on the refusal. That covers only
+the people it named. An installation may also list people it trusts in every room
+(`trusted_slack_outsiders`), so a room can work without anyone pressing Trust; turning the
+room off as below overrides that too. To undo it, call the `admin` tool's
+`configure` with the org scope, resource `external-slack-participants` and value
+`{"on":false,"room":"channel:<id>"}` (`group:<id>` for a group DM). It needs no computer. For the whole organization,
+`{"on":true}` allows every room, `{"on":false}` allows none and removes the button, and
+`{"on":null}` goes back to asking. Trust lets the agent answer members there; it is not an invitation and gives outsiders no sign-in.
+
 ## Admin grants (promote / revoke)
 
 `POST /v1/admin/grants` with `{"principalId","role"}` sets a person's role and

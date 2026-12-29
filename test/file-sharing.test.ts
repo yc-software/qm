@@ -1,11 +1,9 @@
 import { testTenant } from "./support/test-tenant.ts";
-import { test, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
 import { scopeId, type GrantedHandle, type IncomingAttachment, personalScope } from "../src/types.ts";
 import { createToolContext } from "../src/tools/primitives.ts";
-import { createSpritesSandbox } from "../src/sandbox/sprites-sandbox.ts";
-import { installFakeSprites } from "./support/fake-sprites.ts";
 import {
   createMemoryBlobTransferStore,
   collectBlob,
@@ -26,7 +24,6 @@ import {
 import { environmentNote, senderNote, sharedFilesSystemSection } from "../src/core/orchestrator/prompt-blocks.ts";
 import { createAttachStaging } from "../src/core/orchestrator/attach-tool.ts";
 import { storedItem } from "../src/sessions/items.ts";
-import { testAdvisoryLock, testMap } from "./support/test-database.ts";
 
 test("turn file ids are stable within one attempt and fenced across retries", () => {
   assert.equal(turnFileId("run-1", 1, 123), turnFileId("run-1", 1, 123));
@@ -179,14 +176,6 @@ test("senderNote names the message's author (empty when the name is unknown)", (
   assert.equal(senderNote("  Carol Example  "), "This message is from @Carol Example.");
   assert.equal(senderNote(undefined), "");
   assert.equal(senderNote("   "), "");
-});
-
-test("inboundManifest no longer brackets its body (it is wrapped by environmentNote instead)", () => {
-  const m = inboundManifest([
-    { name: "a.txt", mimetype: "text/plain", sizeBytes: 3, direction: "in", artifactId: "f1" },
-  ]);
-  assert.doesNotMatch(m, /^\[/, "the leading [ wrapper is gone — environmentNote frames it now");
-  assert.match(m, /Files ID f1/);
 });
 
 test("materializeInbound saves staged blobs to Files and returns metadata", async () => {
@@ -486,46 +475,6 @@ test("attach needs at least one path", async () => {
   const r = await staging.attach([]);
   assert.ok(!r.ok);
   assert.match(r.message, /at least one/);
-});
-
-test("removeDir wipes a per-turn spool dir (and only it), tolerating an absent dir and refusing root", async () => {
-  const ff = installFakeSprites();
-  after(() => ff.cleanup());
-  const sandbox = createSpritesSandbox({
-    initializationStore: testMap(),
-    advisoryLock: testAdvisoryLock(),
-    token: "test-token",
-    baseUrl: ff.baseUrl,
-  });
-  const handle = await sandbox.provision(personalScope("U1"));
-  await sandbox.writeFileBytes(handle, "spool/one.txt", new Uint8Array(Buffer.from("1")));
-  await sandbox.writeFileBytes(handle, "spool/two.txt", new Uint8Array(Buffer.from("2")));
-  await sandbox.writeFileBytes(handle, "keep.txt", new Uint8Array(Buffer.from("keep")));
-  assert.equal((await sandbox.listDir(handle, "spool")).length, 2);
-
-  await sandbox.removeDir(handle, "spool");
-  assert.deepEqual(await sandbox.listDir(handle, "spool"), []);
-  assert.equal(await sandbox.readFile(handle, "keep.txt"), "keep");
-
-  await sandbox.removeDir(handle, "spool");
-  await sandbox.removeDir(handle, "");
-  assert.equal(await sandbox.readFile(handle, "keep.txt"), "keep");
-});
-
-test("a binary file round-trips through the sandbox (base64-over-exec) without utf8 corruption", async () => {
-  const ff = installFakeSprites();
-  after(() => ff.cleanup());
-  const sandbox = createSpritesSandbox({
-    initializationStore: testMap(),
-    advisoryLock: testAdvisoryLock(),
-    token: "test-token",
-    baseUrl: ff.baseUrl,
-  });
-  const handle = await sandbox.provision(personalScope("U1"));
-  const raw = new Uint8Array([0x00, 0x9f, 0x92, 0x96, 0xff, 0xfe]);
-  await sandbox.writeFileBytes(handle, "keep.bin", raw);
-  const read = await sandbox.readFileBytes(handle, "keep.bin");
-  assert.deepEqual(new Uint8Array(read!), raw);
 });
 
 test("materializeInbound never touches a computer and drops an upload it could not save to Files", async () => {

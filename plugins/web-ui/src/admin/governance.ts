@@ -96,7 +96,8 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
           id="ambient-enabled"
           style="margin-bottom: 14px"
           .value=${s.draft.ambientEnabled == null ? "default" : String(s.draft.ambientEnabled ? "on" : "off")}
-          @change=${(event: Event) => changeField(s, "ambientEnabled", event)}
+          @change=${(event: Event) =>
+            changeField(s, "ambientEnabled", event, (value) => (value === "default" ? null : value === "on"))}
         >
           <option value="default">Default (by channel size)</option>
           <option value="on">On</option>
@@ -263,7 +264,7 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
             name: "ambient-reply-choice",
             value: ({ true: "on", false: "off" } as Record<string, string>)[String(s.draft.on)] || "",
             choiceFor: "governance-org-ambient",
-            onChange: (event: Event) => changeField(s, "on", event),
+            onChange: (event: Event) => changeField(s, "on", event, (value) => value === "on"),
           },
           [
             ["on", "Reply when useful", "Agent judges all messages and replies when useful"],
@@ -284,12 +285,9 @@ function govClass(s: GovernanceState, row = false) {
   });
 }
 
-function changeField(s: GovernanceState, field: string, event: Event) {
+function changeField(s: GovernanceState, field: string, event: Event, convert = (value: unknown): unknown => value) {
   const input = event.currentTarget as HTMLInputElement;
-  let value: unknown = input.type === "checkbox" ? input.checked : input.value;
-  if (field === "on") value = value === "on";
-  if (field === "ambientEnabled") value = value === "default" ? null : value === "on";
-  s.change(field, value);
+  s.change(field, convert(input.type === "checkbox" ? input.checked : input.value));
 }
 function sharingLabel(s: GovernanceState): string {
   const inherited = s.scope.startsWith("org:") ? "Default" : "Following organization";

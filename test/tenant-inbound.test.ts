@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import type { IncomingMessage } from "node:http";
 import { after, before, describe, it } from "./support/unbound-test.ts";
 import { EMPTY_TENANT, inboundKey, withInboundTenant } from "../src/api/inbound-tenant.ts";
+import { apiRoutes, rawRoutes } from "../src/api/routes/index.ts";
+import { findRoute } from "../src/api/routes/route.ts";
 import { boundTenant, withoutTenant, withTenant } from "../src/tenants/context.ts";
 import { tenantLookup, type TenantKey, type TenantLookup } from "../src/tenants/lookup.ts";
 import { twoTenants, type TwoTenants } from "./support/two-tenants.ts";
 
 type RowKey = Exclude<
   TenantKey,
-  "slack_team" | "slack_bridge" | "ando_workspace" | "teams_tenant" | "deployment" | "app_host"
+  "slack_team" | "slack_app" | "slack_bridge" | "ando_workspace" | "teams_tenant" | "deployment" | "app_host"
 >;
 const TABLES: Record<RowKey, string> = {
   webhook: "webhooks",
@@ -43,6 +45,7 @@ describe("inbound tenant lookups", () => {
         await put(tenant, table, `${table}-shared`, {});
       }
       await put(tenant, "slack_installation", "org", { teamId: `T${i}` });
+      await put(tenant, "slack_installation", `org:persona:p-${i}`, { personaId: `p-${i}`, pending: true });
       await put(tenant, "deployments", `dep-${i}`, { name: `app-${i}` });
     }
   });
@@ -85,6 +88,24 @@ describe("inbound tenant lookups", () => {
       assert.equal(await row("deployments", "dep-0"), null);
     });
     await withoutTenant(() => assert.rejects(row("webhooks", "webhooks-1"), /No tenant is bound/));
+  });
+
+  it("sends Slack's install callback and events for a persona app to the tenant that owns the persona", async () => {
+    const tenantOf = async (method: string, path: string) => {
+      const url = new URL(path, "http://core.test");
+      const found = findRoute(rawRoutes, method, url.pathname) ?? findRoute(apiRoutes, method, url.pathname);
+      let bound: string | undefined;
+      await withInboundTenant(lookup, inboundKey(request(), {}, found, url)!, async ({ id }) => void (bound = id));
+      return bound;
+    };
+    for (const [target, tenant] of [
+      ["p-0", db.tenants[0]],
+      ["p-1", db.tenants[1]],
+      ["base", EMPTY_TENANT],
+    ]) {
+      assert.equal(await tenantOf("GET", `/v1/slack/oauth/callback?code=c&state=${target}.nonce`), tenant);
+      assert.equal(await tenantOf("POST", `/slack/events/app/${target}`), tenant);
+    }
   });
 
   it("finds every tenant watching a Gmail mailbox", async () => {

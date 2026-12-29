@@ -10,7 +10,7 @@ import { testDatabaseUrl } from "./support/test-database.ts";
 import { testSurfaces } from "./support/single-process.ts";
 
 const ids = { botUserId: "UBOT", ownBotId: "BBOT" } as BotIdentity;
-const allow = { externalParticipantsEnabled: async () => true };
+const allow = { externalParticipantsEnabled: async () => true, outsiderAccess: async () => "allowed" as const };
 const directory = {
   classifyUserCached: async (id: unknown, user: string) => ({ actor: { displayName: user } }),
 } as unknown as Directory;
@@ -78,7 +78,7 @@ test("automatic context renders overheard messages and preserves literal entitie
   const serializer = createConversationSerializer({
     ids,
     directory,
-    externalParticipantsEnabled: async () => false,
+    outsiderAccess: async () => "blocked" as const,
     readHistory,
   });
   const result = await serializer.serializeSlackConversation(
@@ -107,7 +107,7 @@ test("a top-level tag after a multi-day gap still sees earlier channel messages"
   const serializer = createConversationSerializer({
     ids,
     directory,
-    externalParticipantsEnabled: async () => false,
+    outsiderAccess: async () => "blocked" as const,
     readHistory,
   });
   const result = await serializer.serializeSlackConversation(
@@ -149,7 +149,7 @@ test("external audience is rejected before reading mirror or Slack", async () =>
   const serializer = createConversationSerializer({
     ids,
     directory,
-    externalParticipantsEnabled: async () => false,
+    outsiderAccess: async () => "blocked" as const,
     readHistory: async () => {
       throw new Error("unauthorized read");
     },
@@ -166,7 +166,7 @@ test("failed reads preserve the triggering event in automatic context", async ()
   const serializer = createConversationSerializer({
     ids,
     directory,
-    externalParticipantsEnabled: async () => false,
+    outsiderAccess: async () => "blocked" as const,
     readHistory: async () => {
       throw new Error("storage unavailable");
     },
@@ -271,6 +271,40 @@ test("surface context combines channel coverage and thread rate-limit notes", as
   assert.match(outcome.error, /external Slack/);
 });
 
+test("a room is read from inside when its outsiders are trusted there, and never from another room", async () => {
+  const { createSurfaceContextFulfiller } = await import("../src/slack/surface-context.ts");
+  const outcomes: any[] = [];
+  const fulfiller = createSurfaceContextFulfiller({
+    core: { fulfillContextRequest: async (_id: string, result: any) => void outcomes.push(result) } as SlackCoreClient,
+    directory: {
+      getChannelInfo: async (_client: unknown, id: string) => ({ id, is_member: true }),
+      isAllInternalRoom: async () => false,
+      channelMembership: async (_client: unknown, id: string) => ({
+        audience: [{ externalId: "G", isExternalGuest: true, outsiderKey: `T2:${id}` }],
+      }),
+    } as unknown as Directory,
+    externalParticipantsEnabled: async () => false,
+    outsiderAccess: async (_room, audience) => (audience[0]?.outsiderKey === "T2:C1" ? "allowed" : "askable"),
+    serializer: {
+      shapeRecentMessages: async () => [],
+    } as unknown as import("../src/slack/conversation-view.ts").ConversationSerializer,
+    botToken: "test",
+    clientOptions: {},
+    readHistory: async () => ({ raw: [], hasMore: false }),
+  });
+  for (const query of [
+    { conversationTarget: "C1:1.0", ownRoom: true },
+    { conversationTarget: "C2:1.0", ownRoom: true },
+    { conversationTarget: "C1:1.0" },
+    { channelId: "C1" },
+  ])
+    await fulfiller.fulfillSurfaceContext({}, { id: "r", query } as any);
+  assert.deepEqual(
+    outcomes.map((outcome) => !!outcome.error),
+    [false, true, true, true],
+  );
+});
+
 test("surface context keeps a successful channel page when an empty thread is throttled", async () => {
   const { createSurfaceContextFulfiller } = await import("../src/slack/surface-context.ts");
   let outcome: any;
@@ -347,7 +381,7 @@ test("thread history keeps file references and authors but only current files ar
   const serializer = createConversationSerializer({
     ids,
     directory,
-    externalParticipantsEnabled: async () => false,
+    outsiderAccess: async () => "blocked" as const,
     readHistory: async () => ({
       hasMore: false,
       raw: [
@@ -396,7 +430,7 @@ test("automatic context keeps the thread parent and recent exchange but excludes
   const serializer = createConversationSerializer({
     ids,
     directory,
-    externalParticipantsEnabled: async () => false,
+    outsiderAccess: async () => "blocked" as const,
     readHistory: async () => ({ raw, hasMore: false }),
   });
   const { view } = await serializer.serializeSlackConversation(
@@ -487,7 +521,7 @@ test("explicit live context verifies reactions and never substitutes mirrored da
       ids,
       directory,
       readHistory,
-      externalParticipantsEnabled: async () => false,
+      outsiderAccess: async () => "blocked" as const,
     }),
     botToken: "test",
     clientOptions: {},

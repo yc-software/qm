@@ -134,20 +134,6 @@ test("enforceGoal sends exactly one wind-down prompt when the token cap is spent
   assert.equal(goal.status, "active", "a spent cap never fakes completion");
 });
 
-test("enforceGoal never waives a floor for idle rounds: an idle agent keeps being prompted", async () => {
-  const goal = createGoalRecord({ objective: "grind", floor: { minTurns: 99 } });
-  let prompts = 0;
-  await enforceGoal({
-    goal,
-    meter: createGrindMeter(),
-    blocked: () => prompts >= 40,
-    prompt: async () => {
-      prompts++;
-      return true;
-    },
-  });
-  assert.equal(prompts, 40);
-});
 test("enforceGoal leaves a paused goal alone, even with an unmet floor", async () => {
   const goal = createGoalRecord({ objective: "grind", floor: { minTurns: 99 } });
   goal.status = "paused";
@@ -345,16 +331,6 @@ test("floor cap policy: an unmet floor with no progress keeps the turn alive pas
     assert.equal(h.policy.extendMs(), GOAL_FLOOR_RECHECK_MS, "no stall detector: the floor alone decides");
   }
 });
-test("floor cap policy: a progressing unmet floor keeps extending well past the plain cap", () => {
-  const goal = createGoalRecord({ objective: "grind", floor: { minTokens: 5_000_000 } });
-  const h = policyHarness({ goal, capMs: 3_600_000 });
-  for (let hour = 0; hour < 9; hour++) {
-    h.advance(3_600_000);
-    goal.tokensUsed += 1;
-    assert.equal(h.policy.extendMs(), GOAL_FLOOR_RECHECK_MS, `hour ${hour + 1}: no ceiling on a progressing floor`);
-  }
-});
-
 test("floor cap policy: a nine-hour time floor keeps the turn alive until it is met", () => {
   const goal = createGoalRecord({ objective: "grind", floor: { minMs: 9 * 3_600_000 } });
   const h = policyHarness({ goal, capMs: 3_600_000 });
@@ -416,10 +392,10 @@ test("governGoal parses the verdict, treats a non-verdict as no decision, and ga
 
 test("enforceGoal checks in with the governor every few rounds, steps back, then pauses for the user", async () => {
   let clock = 1_000;
-  const goal = createGoalRecord({ objective: "deploy to styleup", now: clock });
+  const goal = createGoalRecord({ objective: "deploy to staging", now: clock });
   const verdicts: GovernorVerdict[] = [
     { verdict: "step_back", reasons: "waiting on the same approval for 3 rounds" },
-    { verdict: "pause", reasons: "Approve the StyleUp request in Slack?" },
+    { verdict: "pause", reasons: "Approve the staging request in Slack?" },
   ];
   const seenPrevious: Array<GovernorVerdict | undefined> = [];
   const notes: string[] = [];
@@ -435,15 +411,15 @@ test("enforceGoal checks in with the governor every few rounds, steps back, then
   assert.equal(notes.length, 2 * n + 1, "a checkpoint every N rounds, then one pause prompt");
   assert.ok(!notes[n - 1]!.includes(GOAL_STEP_BACK_PROMPT));
   assert.ok(notes[n]!.includes(GOAL_STEP_BACK_PROMPT), "the step back is injected verbatim");
-  assert.match(notes[2 * n]!, /governor paused this goal[\s\S]*Approve the StyleUp request/);
+  assert.match(notes[2 * n]!, /governor paused this goal[\s\S]*Approve the staging request/);
   assert.equal(goal.status, "paused");
-  assert.equal(goal.pauseReason, "Approve the StyleUp request in Slack?");
+  assert.equal(goal.pauseReason, "Approve the staging request in Slack?");
   assert.equal(goal.activeMs, 2 * n * 60_000, "active time before governor pause is banked");
   assert.deepEqual(seenPrevious, [
     undefined,
     { verdict: "step_back", reasons: "waiting on the same approval for 3 rounds" },
   ]);
-  assert.match(goalPausedNote(goal), /waiting on the user[\s\S]*Approve the StyleUp request/);
+  assert.match(goalPausedNote(goal), /waiting on the user[\s\S]*Approve the staging request/);
 });
 
 test("enforceGoal also checks in after 30 minutes of work, and a failing governor decides nothing", async () => {

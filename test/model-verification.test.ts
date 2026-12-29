@@ -327,12 +327,14 @@ test("a failed recheck of the saved definition removes its prior certification",
   assert.equal((await store.statuses())[0]?.spec.name, spec.name);
 });
 
-test("endpoint, template metadata, credential revision, and model edits change verification fingerprints", async () => {
+test("deployment key, endpoint, template metadata, credential revision, and model edits change verification fingerprints", async () => {
   const built = buildApp(testConfig({ openaiApiKey: "test-key" }));
   const verifier = createModelVerifier({ credentials: built.modelCredentials, keyMaterial: "stable-test-hmac" });
   try {
     const original = (await verifier(parseModelOverlay(spec))).fingerprint;
     assert.equal((await verifier(parseModelOverlay(spec))).fingerprint, original);
+    const otherDeployment = createModelVerifier({ credentials: built.modelCredentials, keyMaterial: "other-hmac" });
+    assert.notEqual((await otherDeployment(parseModelOverlay(spec))).fingerprint, original);
     assert.notEqual((await verifier(parseModelOverlay({ ...spec, template: "gpt-5.6-sol" }))).fingerprint, original);
     assert.notEqual((await verifier(parseModelOverlay({ ...spec, maxTokens: 8000 }))).fingerprint, original);
     setProviderBaseUrls({ openai: "http://127.0.0.1:19999/v1" });
@@ -430,15 +432,6 @@ test("the store deadline leaves a hanging provider unverified", { timeout: 25_00
     await upstream.close();
     setProviderBaseUrls({});
   }
-});
-
-test("verification fingerprints are stable per deployment key and differ across deployments", async () => {
-  const built = buildApp(testConfig({ openaiApiKey: "fingerprint-test-key" }));
-  const candidate = parseModelOverlay(spec);
-  const verifier = (keyMaterial: string) => createModelVerifier({ credentials: built.modelCredentials, keyMaterial });
-  const expected = (await verifier("deployment-fingerprint-test-key")(candidate)).fingerprint;
-  assert.equal((await verifier("deployment-fingerprint-test-key")(candidate)).fingerprint, expected);
-  assert.notEqual((await verifier("other-deployment-key")(candidate)).fingerprint, expected);
 });
 
 test("environment and gateway credential changes invalidate cached fingerprints", async () => {

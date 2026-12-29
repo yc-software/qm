@@ -29,7 +29,8 @@ import {
   type ReviewedTarget,
 } from "../auto-pilot/merge-gate.ts";
 import { enqueuePull, markReady, type GitHubRequest } from "../auto-pilot/github-merge.ts";
-import { type ConsentCheck, describeMerge } from "../auto-pilot/merge-consent.ts";
+import { refusalStatus, type ConsentCheck } from "../auto-pilot/merge-consent.ts";
+import { describeMerge } from "../auto-pilot/merge-judge.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 
@@ -521,7 +522,7 @@ export async function brokerCredentialCall(opts: {
     const current = await opts.approvedMerge(merge.target);
     if (current !== true) {
       const { error, message } = current.refusal;
-      return { ...deny(error === "consent_used" ? 409 : 403, error, message, rec.host), json: current.refusal };
+      return { ...deny(refusalStatus(current), error, message, rec.host), json: current.refusal };
     }
   }
   const cronId = cronIdOf(claims.threadRef);

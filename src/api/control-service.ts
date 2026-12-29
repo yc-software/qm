@@ -105,6 +105,7 @@ export type CronCreateResult =
         | "ambiguous_recipient"
         | "channel_not_found"
         | "ambiguous_channel"
+        | "internal_audience_required"
         | "group_not_found"
         | "not_a_member"
         | "identity_unverified"
@@ -263,8 +264,6 @@ function soulWriteFailureCode(e: unknown): SoulWriteFailureCode {
   return "soul_update_failed";
 }
 
-export { administersCron, canAdministerCron, cronTaskRewrite, retiresCron };
-
 async function inShareAudience(
   app: App,
   type: ArtifactType,
@@ -305,6 +304,22 @@ async function canShareArtifact(
     (await app.artifactGrantPermission(home.ownerScopeId, home.grantRef, actor.actorId)) === "write"
   );
 }
+
+const UNKNOWN_DESTINATION: ControlErr<"unknown_destination"> = {
+  ok: false,
+  code: "unknown_destination",
+  message: "destinationKey is not one of the destinations available for this conversation",
+};
+const TASK_AND_TEXT: ControlErr<"bad_request"> = {
+  ok: false,
+  code: "bad_request",
+  message: "provide either task or text, not both",
+};
+const UNFURL_WITHOUT_DESTINATION: ControlErr<"bad_request"> = {
+  ok: false,
+  code: "bad_request",
+  message: "unfurlLinks can only be set on a cron with a delivery destination",
+};
 
 function validateWebhookPatch(patch: WebhookPatch): ControlErr<"bad_request"> | null {
   if (patch.action === undefined && patch.title === undefined && patch.filters === undefined)
@@ -374,16 +389,8 @@ function patchFromCronPatchRequest(
       message: CRON_PATCH_NOTHING_TO_CHANGE,
     };
   }
-  if (req.action !== undefined && req.text !== undefined) {
-    return { ok: false, code: "bad_request", message: "provide either task or text, not both" };
-  }
-  if (req.unfurlLinks !== undefined && !before.destination) {
-    return {
-      ok: false,
-      code: "bad_request",
-      message: "unfurlLinks can only be set on a cron with a delivery destination",
-    };
-  }
+  if (req.action !== undefined && req.text !== undefined) return TASK_AND_TEXT;
+  if (req.unfurlLinks !== undefined && !before.destination) return UNFURL_WITHOUT_DESTINATION;
   const sessionRef = req.session ? conversationSessionRef(capability, before.ownerScopeId) : undefined;
   if (req.session && !sessionRef) {
     return {
@@ -543,9 +550,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       if (req.action === undefined && req.text === undefined) {
         return { ok: false, code: "bad_request", message: "task (what to do) or text (exact text to send) required" };
       }
-      if (req.action !== undefined && req.text !== undefined) {
-        return { ok: false, code: "bad_request", message: "provide either task or text, not both" };
-      }
+      if (req.action !== undefined && req.text !== undefined) return TASK_AND_TEXT;
       const script = req.script ? cronScriptFrom(req.script, req) : undefined;
       if (typeof script === "string") return { ok: false, code: "bad_request", message: script };
       const hasParticipants = Array.isArray(req.participants);
@@ -589,6 +594,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
             ...(hasParticipants ? { participants: req.participants } : {}),
           },
           capability.actorId,
+          tenant,
         );
         if (!r.ok) {
           return {
@@ -620,23 +626,11 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         }
       } else {
         const resolved = resolveCapabilityDestination(capability, req.destinationKey);
-        if (!resolved.ok) {
-          return {
-            ok: false,
-            code: "unknown_destination",
-            message: "destinationKey is not one of the destinations available for this conversation",
-          };
-        }
+        if (!resolved.ok) return UNKNOWN_DESTINATION;
         destination = resolved.destination;
       }
 
-      if (req.unfurlLinks !== undefined && !destination) {
-        return {
-          ok: false,
-          code: "bad_request",
-          message: "unfurlLinks can only be set on a cron with a delivery destination",
-        };
-      }
+      if (req.unfurlLinks !== undefined && !destination) return UNFURL_WITHOUT_DESTINATION;
       if (destination) destination = withSlackUnfurlOption(destination, req.unfurlLinks);
       const inDm =
         !wantsPersonal &&
@@ -656,9 +650,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         schedule: withDefaultTimezone(req.schedule, capability),
         ...(req.runtime !== undefined ? { runtime: req.runtime } : {}),
         ...(req.action !== undefined ? { action: req.action } : {}),
-        ...(capability.allowGuestActions && capability.connectorSource
-          ? { connectorSource: capability.connectorSource }
-          : {}),
+        ...(capability.connectorSource ? { connectorSource: capability.connectorSource } : {}),
         ...(req.text !== undefined ? { message: req.text } : {}),
         owner: capability.actorId,
         createdBy: capability.actorId,
@@ -889,13 +881,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       if (!auth.ok) return auth;
       const { cron } = auth;
       const resolved = resolveCapabilityDestination(capability, destinationKey);
-      if (!resolved.ok) {
-        return {
-          ok: false,
-          code: "unknown_destination",
-          message: "destinationKey is not one of the destinations available for this conversation",
-        };
-      }
+      if (!resolved.ok) return UNKNOWN_DESTINATION;
       if (isDeepStrictEqual(cron.destination, resolved.destination)) return { ok: true, cron };
       const updated = await app.setCronDestination(id, resolved.destination, capability);
       const destLabel = capability.destinations?.find((d) => d.key === destinationKey)?.label;
@@ -909,13 +895,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       if (!(await inInternalRoom(capability)))
         return { ok: false, code: "forbidden", message: "registering a webhook requires an all-internal conversation" };
       const resolved = resolveCapabilityDestination(capability, req.destinationKey);
-      if (!resolved.ok) {
-        return {
-          ok: false,
-          code: "unknown_destination",
-          message: "destinationKey is not one of the destinations available for this conversation",
-        };
-      }
+      if (!resolved.ok) return UNKNOWN_DESTINATION;
       const home = await personaOwner(app, capability, req.persona ?? null, false, "webhook");
       if (typeof home === "object") return home;
       const shown = { ...req, verification: { ...req.verification, secret: "***" } };

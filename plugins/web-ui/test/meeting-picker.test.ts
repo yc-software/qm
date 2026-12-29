@@ -7,8 +7,10 @@ test("first render shows the saved cloud choice, including when unavailable, and
   t.after(env.close);
   const saved = { recording: false, provider: "openai", availableProviders: ["local", "openai"] };
   let publish!: (state: typeof saved) => void;
+  const chosen: string[] = [];
   const meetings = {
     state: async () => saved,
+    setTranscriptionProvider: async (provider: string) => void chosen.push(provider),
     onState(cb: typeof publish) {
       publish = cb;
     },
@@ -28,6 +30,15 @@ test("first render shows the saved cloud choice, including when unavailable, and
   publish({ ...saved, provider: "local" });
   assert.equal(picker().value, "local");
   assert.equal(main.querySelector("button")!.disabled, false);
+  const choose = (value: string) => {
+    picker().value = value;
+    picker().dispatchEvent(new window.Event("change"));
+  };
+  choose("openai");
+  await new Promise(setImmediate);
+  publish({ ...saved, provider: "openai", availableProviders: ["openai"] });
+  choose("local");
+  assert.deepEqual(chosen, ["openai"]);
   publish({ ...saved, recording: true });
   assert.equal(picker().disabled, true);
 });

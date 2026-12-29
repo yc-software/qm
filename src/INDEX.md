@@ -76,6 +76,7 @@ Feature flags, teams and the rest
 - Playground HTML must be non-empty and within a byte cap; titles are truncated (`src/playgrounds/playground.ts#MAX_PLAYGROUND_HTML_BYTES`).
 - Onboarding status is read only from markers of the current version, `v2`; other versions read as `not_started` (`src/onboarding/onboarding.ts#ONBOARDING_VERSION`).
 - An audit event recorded with no tenant bound is reported as a failure and dropped, not thrown (`src/audit/audit-log.ts#No tenant is bound to this work`).
+- `outsiderKey` (`team:user`) is set on a `Principal` or `ActorAssertion` only for an outsider the surface could identify; without it that person can't be trusted (`src/types.ts#outsiderKey?: string`). The people trusted across an installation come from the `trusted_slack_outsiders` install setting, empty by default (`src/wiring.ts#trusted_slack_outsiders`).
 
 ## State
 
