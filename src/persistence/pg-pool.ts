@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import type { EventEmitter } from "node:events";
 import type { Socket } from "node:net";
-import type { ClientConfig, Pool, PoolClient, QueryResult } from "pg";
+import pg, { type ClientConfig, type Pool, type PoolClient, type QueryResult } from "pg";
 import { parseIntoClientConfig } from "pg-connection-string";
 import { boundTenant, explicitTenantId, pinTenant, type Tenant } from "../tenants/context.ts";
 import { createKeyedQueue, sleep, withAbort } from "../util/async.ts";
@@ -53,7 +53,6 @@ async function sizeFromServer(pool: Pool, kind: "query" | "session", processes: 
 }
 
 async function retainPool(connectionString: string, kind: "query" | "session" | "migration"): Promise<Pool> {
-  const pg = (await import("pg")).default;
   const key = `${kind}:${connectionString}`;
   const existing = sharedPools.get(key);
   if (existing) {
@@ -219,7 +218,7 @@ type CancelConnection = EventEmitter & {
   cancel(processID: number, secretKey: number): void;
 };
 
-function cancelThenClose(pg: typeof import("pg").default, client: PoolClient): void {
+function cancelThenClose(client: PoolClient): void {
   const { processID, secretKey, connection } = client as PoolClient & { processID: number; secretKey: number };
   const stream = connection.stream as Socket;
   const cancel = new pg.Connection() as unknown as CancelConnection;
@@ -579,8 +578,7 @@ export function createPgPool(connectionString: string): PgPool {
       return { rows: res.rows as Rows, rowCount: res.rowCount ?? 0 };
     } catch (error) {
       const aborted = signal?.aborted === true && error === signal.reason;
-      const pg = (await import("pg")).default;
-      if (aborted) cancelThenClose(pg, client);
+      if (aborted) cancelThenClose(client);
       if (aborted || !(error instanceof pg.DatabaseError) || error.code === "57014")
         discard = error instanceof Error ? error : new Error(String(error));
       throw error;
