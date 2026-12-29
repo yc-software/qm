@@ -136,8 +136,7 @@ async function createWebhook(ctx: ApiCtx): Promise<void> {
       },
       capability,
       deps.publicUrl,
-      ({ summary, decision, incompleteInput }) =>
-        actionApproved(ctx, { summary, decision: decision ?? { unavailable: incompleteInput ?? "omitted" } }),
+      (step) => actionApproved(ctx, step),
     );
     if (res.writableEnded) return;
     if (!result.ok)

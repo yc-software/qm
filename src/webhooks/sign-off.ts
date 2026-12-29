@@ -26,8 +26,11 @@ export function webhookSignOff(input: CreateWebhookInput, home: ScopeId | undefi
     ownerScopeId: scopeLabel(input.ownerScopeId),
     destination: destination
       ? {
-          ...destination,
-          ...(destination.audienceScopeId ? { audienceScopeId: scopeLabel(destination.audienceScopeId) } : {}),
+          type: destination.type,
+          target: destination.target,
+          account: destination.account,
+          threadTs: destination.threadTs,
+          audienceScopeId: destination.audienceScopeId ? scopeLabel(destination.audienceScopeId) : undefined,
         }
       : null,
     filters: (input.filters ?? []).map(({ path, in: values }) => ({ path, in: values })),
@@ -44,13 +47,11 @@ export function webhookSignOff(input: CreateWebhookInput, home: ScopeId | undefi
   });
   if (!secret) return unavailable("verification");
   if (repeatsSecret([details, home, scheme])) return unavailable("repeated_secret");
-  if (
-    Object.keys(destination ?? {}).some(
-      (field) => !["type", "target", "account", "audienceScopeId", "threadTs"].includes(field),
-    )
-  )
+  if (destination && Object.keys(destination).some((field) => !Object.hasOwn(details.destination!, field)))
     return unavailable("destination");
-  if (input.filters?.some((filter) => Object.keys(filter).some((field) => field !== "path" && field !== "in")))
+  if (
+    input.filters?.some((filter, i) => Object.keys(filter).some((field) => !Object.hasOwn(details.filters[i]!, field)))
+  )
     return unavailable("omitted");
   return {
     summary: `Register webhook ${JSON.stringify(input.title ?? "")}${home ? ` for ${home}` : ""}`,

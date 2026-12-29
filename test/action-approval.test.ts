@@ -95,6 +95,22 @@ test("HTTP sign-off displays and binds the resolved rights without changing the 
   assert.equal(await actionApproved(replay(), { ...card, decision: { ...card.decision, to: "personal:b" } }), false);
 });
 
+test("an incomplete HTTP decision never falls back to disclosing the body", async () => {
+  const { ctx, approvals } = harness();
+  await actionApproved(ctx, { summary: "Register webhook", decision: null, incompleteInput: "destination" });
+  const [id, record] = (await approvals.entries())[0]!;
+  assert.equal(record.incompleteInput, "destination");
+  assert.match(record.command, /unavailable/);
+  assert.equal(
+    await actionApproved(harness(decided(id, record.call!.input), id).ctx, {
+      summary: "Register webhook",
+      decision: null,
+      incompleteInput: "destination",
+    }),
+    false,
+  );
+});
+
 test("the approved request runs once and only for the exact approved body", async () => {
   const action = { method: "PUT", path: PATH, body: BODY };
   const ok = harness(decided("A1", action), "A1");

@@ -6,12 +6,7 @@ import { API_ACTION_TOOL, approvedReplays } from "../../src/api/contract.ts";
 import type { Item } from "../../src/sessions/items.ts";
 import { createSelfApiCall, type InProcessApi, type SelfApiCall } from "../../src/tools/self-api.ts";
 
-export interface ApiAction {
-  method: string;
-  path: string;
-  body?: unknown;
-  decision?: unknown;
-}
+import type { ApiAction } from "../../src/api/action-approval.ts";
 
 export function issuedDecision(records: PendingApprovalRecord[], card: string) {
   const record = records.find((item) => item.approvalKey && approvalCardId(item.approvalKey) === card);
@@ -52,7 +47,7 @@ export function signOffs<S extends ItemSource>(sessions: S) {
           call: {
             requestId: id,
             tool: API_ACTION_TOOL,
-            input: action.body === undefined ? { method: action.method, path: action.path } : action,
+            input: action,
           },
         },
       },
