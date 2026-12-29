@@ -38,7 +38,7 @@ async function setup() {
   return { built, get, put, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
-test("personal API-key picker works without company keys and saves model, effort and Fast", async () => {
+test("personal API-key picker works without company keys, saves model and effort, and does not offer Fast on an own OpenAI key", async () => {
   const s = await setup();
   try {
     await s.built.userModelCredentials.setApiKey("U1", "openai", "synthetic-openai");
@@ -49,11 +49,12 @@ test("personal API-key picker works without company keys and saves model, effort
     assert.ok(before.models.includes(before.effective.modelId));
     assert.equal(before.unavailableReason, undefined);
     assert.doesNotMatch(JSON.stringify(before), /synthetic-openai/);
+    assert.ok(!before.fastModeModelIds.includes("gpt-5.6-terra"));
     const choice = { modelId: "gpt-5.6-terra", effortLevel: "high", fastMode: true };
     const saved = await s.put(choice);
     assert.equal(saved.status, 200);
-    assert.deepEqual(((await saved.json()) as Snapshot).effective, choice);
-    assert.deepEqual((await s.get()).effective, choice);
+    assert.deepEqual(((await saved.json()) as Snapshot).effective, { ...choice, fastMode: false });
+    assert.deepEqual((await s.get()).effective, { ...choice, fastMode: false });
     assert.equal((await s.put({ ...choice, modelId: "claude-sonnet-5" })).status, 400);
     await s.built.userModelCredentials.delete("U1", "openai");
     assert.deepEqual((await s.get()).models, []);
