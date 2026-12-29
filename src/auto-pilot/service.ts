@@ -97,6 +97,8 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
       const prompt = tierPrompt(rules.repo, change, await references(), rules.policy);
       ({ answer } = await ask(TIER_REVIEWER_PROMPT, prompt));
       verdict = endingJson(answer, "label");
+      if (verdict.label !== "low-risk" && verdict.label !== "needs-human")
+        throw new Error("the reviewer's label is neither low-risk nor needs-human");
     } catch (error) {
       if (turn.signal?.aborted) throw error;
       swallow("auto-pilot tier review", error);

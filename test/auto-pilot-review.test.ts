@@ -134,7 +134,7 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
     "sh",
     [
       "-c",
-      `git checkout -q main && mkdir -p .github bin lib/src && echo 'run: npm run check' >.github/ci.yml && echo 'node src/a.ts' >bin/check.sh && echo 'CI runs src/a.ts' >INDEX.md && echo 'lib/src/a.ts' >other.txt && touch lib/src/a.ts && ln -s /etc/hosts moved && echo '{"scripts":{"check":"sh bin/check.sh"}}' >package.json && git add -A && git -c user.name=A -c user.email=a@x commit -qm ci && git checkout -qb feature && echo 'export const a = 3' >src/a.ts && echo 'export * from "./src/a.ts"' >new.ts && ln -s /etc/hosts hosts && git mv moved lib/moved && git update-index --add --cacheinfo 160000,${"a".repeat(40)},vendor && git config diff.ignoreSubmodules all && git add new.ts hosts src && git -c user.name=A -c user.email=a@x commit -qm app`,
+      `git checkout -q main && mkdir -p .github bin lib/src && echo 'jobs: .github/jobs.json' >.github/ci.yml && echo '{"run":"npm run check"}' >.github/jobs.json && echo 'node src/a.ts' >bin/check.sh && echo 'CI runs src/a.ts' >INDEX.md && echo 'lib/src/a.ts' >other.txt && touch lib/src/a.ts && ln -s /etc/hosts moved && echo '{"scripts":{"check":"sh bin/check.sh"}}' >package.json && git add -A && git -c user.name=A -c user.email=a@x commit -qm ci && git checkout -qb feature && echo 'export const a = 3' >src/a.ts && echo 'export * from "./src/a.ts"' >new.ts && ln -s /etc/hosts hosts && git mv moved lib/moved && git update-index --add --cacheinfo 160000,${"a".repeat(40)},vendor && git config diff.ignoreSubmodules all && git add new.ts hosts src && git -c user.name=A -c user.email=a@x commit -qm app`,
     ],
     { cwd: dir },
   );
@@ -157,7 +157,7 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
     assert.ok(prompts[1]!.includes(shown), shown);
   assert.equal(
     JSON.parse(prompts[1]!).references,
-    'INDEX.md\n1:CI runs src/a.ts\nbin/check.sh\n1:node src/a.ts\npackage.json\n1:{"scripts":{"check":"sh bin/check.sh"}}\n.github/ci.yml\n1:run: npm run check\n',
+    'INDEX.md\n1:CI runs src/a.ts\nbin/check.sh\n1:node src/a.ts\npackage.json\n1:{"scripts":{"check":"sh bin/check.sh"}}\n.github/jobs.json\n1:{"run":"npm run check"}\n.github/ci.yml\n1:jobs: .github/jobs.json\n',
   );
   assert.equal(approvalMemory({ read: ["personal:U1"] }, "personal:U1"), undefined);
   assert.deepEqual(approvalMemory({ read: ["personal:U1", "org:demo", "team:extra", "org:demo"] }, "personal:U1"), {
@@ -196,13 +196,30 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
     assert.equal(record.verdict, "accept");
     assert.equal(record.tier?.decision, "needs-human");
   }
-  for (const [reply, why] of [
+  for (const [reply, why, step = "", git = ""] of [
     [async () => Promise.reject(new Error("flagged by the provider")), /flagged by the provider/],
     [async () => ({ answer: "I cannot help with this.", model: "reviewer-model" }), /I cannot help with this/],
+    [async () => ({ answer: '{"label": "safe"}', model: "reviewer-model" }), /"label": "safe"/],
+    [
+      async () => ({ answer: ACCEPT, model: "" }),
+      /disk failure/,
+      ":package.json",
+      "git() { echo disk failure >&2; return 128; }\n",
+    ],
+    [
+      async () => ({ answer: ACCEPT, model: "" }),
+      /disk failure/,
+      " grep ",
+      "git() { echo error: disk failure >&2; }\n",
+    ],
   ] as const) {
     const refused = createAutoPilot({
       ...turn,
       ask: async (system, prompt) => (system === TIER_REVIEWER_PROMPT ? reply() : turn.ask(system, prompt)),
+      run: async () => {
+        const run = await turn.run();
+        return (command) => run(step && command.includes(step) ? git + command : command);
+      },
     });
     const { tier } = (await refused.review({ dir, base: "main" })).record;
     assert.equal(tier?.decision, "needs-human");

@@ -25,9 +25,10 @@ export async function referencesTo(run: Run, dir: string, checkout: Checkout): P
   );
   const scripts = async (rev: string | null, path: string): Promise<Record<string, string>> => {
     if (!rev) return {};
-    const file = shq(`${rev}:${path}`);
-    const text = await lines(`{ ! ${git} cat-file -e ${file} 2>/dev/null || ${git} show ${file}; }`);
-    return JSON.parse(text.join("\n") || "{}").scripts ?? {};
+    const [listed] = await lines(`${git} ls-tree --full-tree --name-only ${rev} -- ${shq(path)}`);
+    if (!listed) return {};
+    const text = await lines(`${git} show ${shq(`${rev}:${path}`)}`);
+    return JSON.parse(text.join("\n")).scripts ?? {};
   };
   const editedCommands: string[] = [];
   for (const path of paths.filter(isManifest)) {
@@ -55,8 +56,9 @@ export async function referencesTo(run: Run, dir: string, checkout: Checkout): P
     const callers = new Set<string>();
     const manifests = new Set<string>();
     const patterns = names.map(shq).join(" ");
+    const search = `printf '%s\\n' ${patterns} | ${git} grep --full-name -nzwIF -f - ${sha} -- :/ ':(top,exclude)*-lock.json' ${docs}`;
     for (const hit of await lines(
-      `printf '%s\\n' ${patterns} | ${git} grep --full-name -nzwIF -f - ${sha} -- :/ ':(top,exclude)*-lock.json' ${docs} || [ $? -eq 1 ]`,
+      `{ said=$(${search} 2>&1 >&3); code=$?; case $said in *'error: '*) code=128 ;; esac; [ $code -le 1 ] || { printf '%s\\n' "$said" >&2; exit $code; }; } 3>&1`,
     )) {
       const [where, number, ...rest] = hit.split("\0");
       if (!number) continue;
@@ -65,7 +67,7 @@ export async function referencesTo(run: Run, dir: string, checkout: Checkout): P
       if (!mentions(text)) continue;
       found.set(path, (found.get(path) ?? new Map<string, string>()).set(number, text));
       if (isManifest(path)) manifests.add(path);
-      else if (!path.endsWith(".md") && !path.endsWith(".json")) callers.add(path);
+      else if (!path.endsWith(".md")) callers.add(path);
     }
     for (const path of manifests)
       for (const [name, command] of Object.entries(await scripts(sha, path)))

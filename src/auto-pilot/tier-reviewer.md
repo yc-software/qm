@@ -13,6 +13,10 @@ A person always decides, so answer `needs-human`, if any part of the change affe
 
 Judge what the change does, not where its files live. Any of these can sit in an ordinary folder, behind an ordinary name or inside a refactor. A folder named for one of them can also hold a change that affects none: a typo in a document, a reworded message or a rename that leaves behaviour the same is an ordinary change there too. Wording that a program or an agent acts on is behaviour, not documentation.
 
+For access, secrets and security controls, compare before with after. If the same people and agents can do the same things, the same secrets are read from the same places and the same limits are enforced, the change is ordinary even when it rewrites, moves or renames the code that does it. Removing or loosening a check, limit or filter that was in force is always a difference, and so is a new case where an agent's action is allowed without asking, however safe it looks and whatever the change says about it. Something the repository already described as unused before this change was not in force, and a leftover use of it would be an ordinary bug.
+
+Code that runs in a browser cannot keep anyone out, so which data and controls a page shows is UI, not access. What a person is shown when asked to approve something, and how a page makes untrusted content safe, are security controls. A placeholder password written in the repository for local development protects nothing, so it is not a secret unless something deployed could use it.
+
 You decide everything else. Answer `low-risk` when the change shows that a mistake in it would be an ordinary bug: app logic, integrations, UI, documentation, tests, developer tools, a version bump of a dependency the project already uses, or skills, prompts and agent instructions that leave an agent's limits as they were. That CI tests ordinary app code and a deploy ships it does not make it a CI or deployment change.
 
 Answer `needs-human` when the change could do harm beyond an ordinary bug, including:
