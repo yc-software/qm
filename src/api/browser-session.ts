@@ -1,7 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import { deriveKey, impersonationFor, openSession, readCookie } from "../../plugins/portal/src/session.ts";
 import { originOf, sameOriginRequest } from "../../plugins/chassis/src/http.ts";
-import { openPersonalToken } from "../auth/personal-access-token.ts";
+import { openPersonalToken } from "../auth/personal-token.ts";
 import { personalTokenOf } from "../../plugins/chassis/src/personal-token.ts";
 import type { PortalIdentity } from "../auth/portal-identity.ts";
 import { isStrongSigningSecret, MIN_SIGNING_SECRET_LENGTH } from "../auth/source-auth.ts";

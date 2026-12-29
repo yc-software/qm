@@ -125,7 +125,7 @@ import { readSeedSkills } from "./skills/seed.ts";
 import { createPostgresMap, createPostgresMapFactory, type DurableMap } from "./persistence/durable-map.ts";
 import type { PersistedUiState, UiStateStore } from "./surfaces/ui-state.ts";
 import { slackUserClientFactory } from "./loops/sources/slack.ts";
-import { createPersonalTokenStore, type PersonalTokenStore } from "./auth/personal-access-token.ts";
+import { createPersonalTokenStore, type PersonalTokenStore } from "./auth/personal-token.ts";
 import { configurePgCaTrust, configurePgPooling } from "./persistence/pg-pool.ts";
 import { configurePublicFetch } from "./util/network.ts";
 import { createPostgresLeaderLease, type LeaderLease } from "./persistence/leader-lease.ts";

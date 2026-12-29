@@ -7,6 +7,12 @@ const PATH = "/api/personal-tokens";
 const DAY_MS = 86_400_000;
 const dayFromNow = (days: number) => new Date(Date.now() + days * DAY_MS).toISOString().slice(0, 10);
 
+interface Token {
+  id: string;
+  name: string;
+  expiresAt: string;
+}
+
 class PersonalTokens extends LitElement {
   static properties = {
     tokens: { state: true },
@@ -14,7 +20,7 @@ class PersonalTokens extends LitElement {
     error: { state: true },
     busy: { state: true },
   };
-  private tokens: { id: string; name: string; expiresAt: string }[] = [];
+  private tokens: Token[] = [];
   private issued = "";
   private error = "";
   private busy = false;
@@ -33,7 +39,7 @@ class PersonalTokens extends LitElement {
     this.error = "";
     try {
       if (write) this.issued = (await write()).token ?? "";
-      this.tokens = (await api<{ tokens: typeof this.tokens }>(PATH)).tokens;
+      this.tokens = (await api<{ tokens: Token[] }>(PATH)).tokens;
     } catch (error) {
       reportHandledError("web:personal_tokens", error);
       this.error = errMessage(error);

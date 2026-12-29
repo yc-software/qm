@@ -35,11 +35,12 @@ export async function runChat(text: string | undefined, sessionId: string | unde
       });
   const link = new URL(`/s/${session.id}`, QM_URL).href;
   console.error(dim(`session ${session.id} · ${link}`));
-  const { runId } = await call<{ runId: string }>("/api/turn", {
+  const { runId, status } = await call<{ runId?: string; status: string }>("/api/turn", {
     text,
     threadRef: session.threadRef,
     scopeId: session.scopeId,
   });
+  if (!runId) return note(status);
   let run = await call<Run>(`/api/runs/${runId}`);
   while (!run.result && run.status !== "failed" && run.status !== "done") {
     await sleep(1000);

@@ -328,6 +328,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
   const typedOn = desktopClientId
     ? { desktopApp: true as const, window: desktopClientId, ...(installationId ? { installationId } : {}) }
     : { desktopApp: false as const };
+  const midTurn = ctx.actor?.token ? "queue" : p.midTurn;
   const surfaceBriefing = isObj(p.surfaceBriefing) && !Array.isArray(p.surfaceBriefing) ? p.surfaceBriefing : undefined;
   return submitTurn(
     ctx,
@@ -345,7 +346,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
       ...(desktopClientId && !proactiveOpener ? { desktopClientId } : {}),
       ...(typeof p.desktopName === "string" ? { desktopName: p.desktopName } : {}),
       ...(idempotencyKey ? { idempotencyKey } : {}),
-      ...(ctx.actor?.token ? { midTurn: "queue" } : p.midTurn ? { midTurn: p.midTurn } : {}),
+      ...(midTurn ? { midTurn } : {}),
     } as TurnRequest,
     own ? { typedOn } : {},
   );

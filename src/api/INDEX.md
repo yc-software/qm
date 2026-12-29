@@ -8,7 +8,7 @@ Terms (capability tokens and portal identity: `src/auth/INDEX.md`; viewer audien
 
 - Capability token: sent in the header `src/api/contract.ts#CAPABILITY_HEADER`; handlers see its claims as `ctx.capability`. _Source auth_ is an HMAC of the request in `x-signature` and `x-timestamp` (`src/api/http.ts#verifyOrReject`).
 - OAuth state for connector sign-in is held only by `Core.oauthFlows`; `ServerDeps` carries no separate signing secret for it (`src/wiring.ts#oauthFlows: OAuthFlowStore`).
-- _Browser session_: a request with a `portal_session` cookie or a personal token (`Authorization: Bearer qm_pat_…`, `src/auth/personal-access-token.ts#openPersonalToken`), and neither a capability header nor `x-signature`, on a route that sets `browser` (`src/api/routes/route.ts#usesBrowserSession`).
+- _Browser session_: a request with a `portal_session` cookie or a personal token (`Authorization: Bearer qm_pat_…`, `src/auth/personal-token.ts#openPersonalToken`), and neither a capability header nor `x-signature`, on a route that sets `browser` (`src/api/routes/route.ts#usesBrowserSession`).
 - _Person authority_: `personAuthority === true` on claims that are not a bot actor (`src/api/artifact-share.ts#carriesPersonAuthority`).
 - _Internal room_: a conversation where `src/api/app-helpers.ts#async function roomAudience` returns `internalRoom: true`: the person's own private conversation, or a channel or group whose signed and live members are all internal.
 - _Ambient_: replying in a channel or group DM without being @mentioned. _Fire session_: origin `cron`, `webhook`, `monitor` or `loop` (`src/api/app-sessions.ts#fireOrigins`). _Linked copy_: a cron shared to another person that follows its source until edited.
