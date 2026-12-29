@@ -6,20 +6,25 @@ import {
   HARNESS_PERMISSION_MODES,
   HARNESS_WAIT_DEFAULT_SECONDS,
 } from "../../harness/harness-sessions.ts";
-import { harnessLaunchScript, HARNESS_SYNC_PATH } from "../../harness/harness-launch.ts";
+import { HARNESS_KINDS, HARNESS_NAMES, harnessLaunchScript, HARNESS_SYNC_PATH } from "../../harness/harness-launch.ts";
 import { capabilityComputerRefusal, SandboxAccessError } from "../../sandbox/sandbox-resources.ts";
 import { sendJson } from "../http.ts";
 import { audit } from "./shared.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
-const createBody = z.strictObject({
-  purpose: z.string().trim().min(1),
-  harness: z.literal("claude-code").default("claude-code"),
-  sandboxId: z.string().min(1).optional(),
-  cwd: z.string().min(1),
-  model: z.string().min(1),
-  smallModel: z.string().min(1),
-});
+const createBody = z
+  .strictObject({
+    purpose: z.string().trim().min(1),
+    harness: z.enum(HARNESS_KINDS).default("claude-code"),
+    sandboxId: z.string().min(1).optional(),
+    cwd: z.string().min(1),
+    model: z.string().min(1),
+    smallModel: z.string().min(1).optional(),
+  })
+  .refine((b) => b.harness !== "claude-code" || b.smallModel, {
+    message: "Claude Code needs smallModel",
+    path: ["smallModel"],
+  });
 
 const commandBody = z.strictObject({
   type: z.enum(HARNESS_COMMAND_TYPES),
@@ -47,13 +52,13 @@ const syncBody = z.strictObject({
 async function create(ctx: ApiCtx) {
   const { capability, deps, res } = ctx;
   if (!capability?.threadRef) return sendJson(res, 403, { error: "conversation_token_required" });
+  const parsed = createBody.safeParse(ctx.body);
+  if (!parsed.success) return sendJson(res, 400, { error: "bad_request", message: parsed.error.message });
   if (!capability.internalAudience)
     return sendJson(res, 403, {
       error: "model_access_required",
-      message: "Claude Code runs on the company's models, which this conversation cannot use",
+      message: `${HARNESS_NAMES[parsed.data.harness]} runs on the company's models, which this conversation cannot use`,
     });
-  const parsed = createBody.safeParse(ctx.body);
-  if (!parsed.success) return sendJson(res, 400, { error: "bad_request", message: parsed.error.message });
   const { sandboxId, cwd, model, smallModel, ...fields } = parsed.data;
   const computer = await (
     sandboxId
@@ -100,10 +105,11 @@ async function create(ctx: ApiCtx) {
     );
   const script = harnessLaunchScript({
     sessionId: session.id,
+    harness: session.harness,
     bridgeSource: await deps.harness.bridgeSource(),
     cwd,
     model,
-    smallModel,
+    ...(smallModel ? { smallModel } : {}),
     token: await sessionToken(HARNESS_BRIDGE_AUD),
     modelToken: await sessionToken(SANDBOX_MODEL_AUD),
   });
