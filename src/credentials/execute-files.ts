@@ -28,14 +28,11 @@ export interface ExecutionFileCredential {
 
 export interface ExecutionFilePlan {
   directory: string;
-  credentials: Array<{ paths: string[] }>;
+  credentials: Array<{ paths: string[]; roots: CredentialPathSpec[] }>;
 }
 
 export interface ProcessCredentialFiles {
-  plan: {
-    directory: string;
-    credentials: Array<{ paths: string[]; roots: CredentialPathSpec[] }>;
-  };
+  plan: ExecutionFilePlan;
   sources: Array<FileCredentialSource & { fileHashes: Record<string, string> }>;
 }
 
@@ -44,13 +41,7 @@ export function processCredentialFiles(
   credentials: readonly ExecutionFileCredential[],
 ): ProcessCredentialFiles {
   return {
-    plan: {
-      directory: plan.directory,
-      credentials: plan.credentials.map(({ paths }) => ({
-        paths,
-        roots: paths.map((path) => ({ path, kind: "file" })),
-      })),
-    },
+    plan,
     sources: credentials.map((credential) => {
       if (!credential.source) throw new Error("Background credentials need a keychain source");
       return { ...credential.source, fileHashes: credentialFileHashes(credential.files) };
@@ -174,9 +165,12 @@ export async function prepareExecutionFiles(
       () => removeDirectory(sandbox, handle, directory),
     );
   }
-  const plan = {
+  const plan: ExecutionFilePlan = {
     directory,
-    credentials: groups.map((group) => ({ paths: group.pointer ? [] : group.files.map((file) => file.path) })),
+    credentials: groups.map((group) => {
+      const paths = group.pointer ? [] : group.files.map((file) => file.path);
+      return { paths, roots: paths.map((path) => ({ path, kind: "file" })) };
+    }),
   };
   return {
     env,
@@ -209,17 +203,23 @@ async function finishExecutionFiles(
     retry = [];
     return new Error(message);
   };
-  const roots = [...new Set(plan.credentials.flatMap((credential) => credential.paths))];
   const archiveLimit = MAX_CREDENTIAL_BYTES + MAX_CREDENTIAL_FILES * 1024;
   const work = async () => {
-    if (!roots.length) {
+    const capturePaths = new Set(
+      plan.credentials.flatMap(({ paths, roots }) => {
+        if (paths.some((path) => !belongsTo(path, roots)))
+          throw permanent("Credential refresh path outside its capture roots");
+        return paths;
+      }),
+    );
+    if (!capturePaths.size) {
       retry = [];
       return;
     }
     const captured = await sandbox.run(
       handle,
       `cd ${shq(home)} && [ ! -L ${shq(home)} ] && ` +
-        `printf '\\0' > ${shq(`${directory}/links`)} && for p in ${roots.map((root) => shq(`./${root}`)).join(" ")}; do ` +
+        `printf '\\0' > ${shq(`${directory}/links`)} && for p in ${[...capturePaths].map((path) => shq(`./${path}`)).join(" ")}; do ` +
         `q=$p; while [ "$q" != . ]; do if [ -L "$q" ]; then printf '%s\\0' "$q" >> ${shq(`${directory}/links`)} || exit 1; continue 2; fi; q=\${q%/*}; done; ` +
         `if [ -f "$p" ]; then printf '%s\\0' "$p" || exit 1; fi; done > ${shq(`${directory}/paths`)} && ` +
         `COPYFILE_DISABLE=1 tar --null -T ${shq(`${directory}/paths`)} -cf ${shq(`${directory}/files.tar`)} && ` +

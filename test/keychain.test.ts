@@ -451,6 +451,7 @@ describe("connectors are grantable like any keychain record", () => {
     await k.setConnectorToken(GMAIL, "alex@x", { accessToken: "ya29.alex", expiresAt: Date.now() + 3_600_000 });
     const connectorsByOwner = await k.listConnectorsByOwners(["alex@x"]);
     const md = renderKeychainManifest({
+      actorId: "carol@x",
       members: [{ id: "alex@x", displayName: "Alex" }, { id: "carol@x" }],
       entriesByOwner: new Map(),
       connectorsByOwner,
@@ -873,6 +874,7 @@ test("back-compat: a legacy record carrying a plaintext username still materiali
 
 test("manifest: lists credentials + protocol when present and stays metadata-only", async () => {
   const empty = renderKeychainManifest({
+    actorId: "U1",
     members: [{ id: "U1" }],
     entriesByOwner: new Map(),
     scopeGrants: [],
@@ -881,6 +883,7 @@ test("manifest: lists credentials + protocol when present and stays metadata-onl
   assert.ok(!empty.includes("/v1/keychain/grants"), "no chat-driven approval route");
 
   const detected = renderKeychainManifest({
+    actorId: "U2",
     members: [{ id: "U2" }, { id: "U1", displayName: "Alice" }],
     entriesByOwner: new Map(),
     scopeGrants: [],
@@ -899,6 +902,7 @@ test("manifest: lists credentials + protocol when present and stays metadata-onl
     purpose: "gh for repo work here",
   });
   const block = renderKeychainManifest({
+    actorId: "U2",
     members: [{ id: "U2" }, { id: "U1", displayName: "Alice" }],
     entriesByOwner: new Map([["U1", await k.listByOwner("U1")]]),
     scopeGrants: [{ grant, credential: cred }],
@@ -919,6 +923,7 @@ test("manifest: lists credentials + protocol when present and stays metadata-onl
   assert.ok(!block.includes("/v1/keychain/grants"));
 
   const login = renderKeychainManifest({
+    actorId: "U2",
     members: [{ id: "U2" }],
     entriesByOwner: new Map(),
     scopeGrants: [],
@@ -946,6 +951,7 @@ test("manifest: own credentials need no grant but require explicit execution req
   });
   const entries = await k.listByOwner("U1");
   const own = renderKeychainManifest({
+    actorId: "U1",
     members: [{ id: "U1", displayName: "Alice" }],
     entriesByOwner: new Map([["U1", entries]]),
     scopeGrants: [],
@@ -962,11 +968,13 @@ test("manifest: own credentials need no grant but require explicit execution req
   assert.doesNotMatch(own, /request-access|grant/);
   assert.equal(
     renderKeychainManifest({
+      actorId: "U1",
       scopeGrants: [],
       members: [{ id: "U1" }],
       entriesByOwner: new Map([["U1", entries]]),
     }).text,
     renderKeychainManifest({
+      actorId: "U1",
       scopeGrants: [],
       members: [{ id: "U1" }],
       entriesByOwner: new Map(),
@@ -975,6 +983,7 @@ test("manifest: own credentials need no grant but require explicit execution req
   );
 
   const other = renderKeychainManifest({
+    actorId: "U2",
     members: [{ id: "U2" }, { id: "U1", displayName: "Alice" }],
     entriesByOwner: new Map([["U1", await k.listByOwner("U1")]]),
     scopeGrants: [],
@@ -982,6 +991,7 @@ test("manifest: own credentials need no grant but require explicit execution req
   assert.doesNotMatch(other, /Alice|npm|request-access/);
 
   const channel = renderKeychainManifest({
+    actorId: "U2",
     members: [{ id: "U1", displayName: "Alice" }],
     entriesByOwner: new Map([["U1", await k.listByOwner("U1")]]),
     scopeGrants: [],
@@ -998,6 +1008,7 @@ test("manifest: own credentials need no grant but require explicit execution req
   );
   const counted = (unshared: number) =>
     renderKeychainManifest({
+      actorId: "U2",
       scopeGrants: [],
       ...view,
       unshared,
@@ -1565,6 +1576,7 @@ test("manifest timestamps stay stable until credentials and pending asks actuall
   const manifest = async () =>
     renderKeychainManifest(
       {
+        actorId: "U1",
         members: [{ id: "U1" }],
         entriesByOwner: new Map([["U1", await k.listByOwner("U1")]]),
         scopeGrants: [],
@@ -1642,6 +1654,7 @@ test("manifest inventories are canonical across discovery order without mutating
     });
   }
   const input: Parameters<typeof renderKeychainManifest>[0] = {
+    actorId: "U2",
     members: [{ id: "U2" }, { id: "U1" }],
     entriesByOwner: await k.listByOwners(["U2", "U1"]),
     connectorsByOwner: await k.listConnectorsByOwners(["U2", "U1"]),
@@ -1708,6 +1721,7 @@ test("manifest merges credential representations without conflating login identi
     expiresAt: 5000,
   });
   const input: Parameters<typeof renderKeychainManifest>[0] = {
+    actorId: "alice@example.com",
     members: [{ id: "alice@example.com", displayName: "Alice" }],
     entriesByOwner: new Map([["alice@example.com", [first, second]]]),
     connectorsByOwner: new Map([["alice@example.com", [{ ...connector, needsReconnect: true }]]]),
@@ -1765,6 +1779,7 @@ test("granted connector keeps account and refresh semantics when owner is absent
   });
   const rendered = renderKeychainManifest(
     {
+      actorId: "U_ACTOR",
       members: [{ id: "U_ACTOR" }],
       entriesByOwner: new Map(),
       scopeGrants: [{ grant, credential }],
@@ -1780,6 +1795,7 @@ test("granted connector keeps account and refresh semantics when owner is absent
 
 test("a connector whose refresh was rejected shows the provider's error, not just expired", () => {
   const rendered = renderKeychainManifest({
+    actorId: "U1",
     members: [{ id: "U1" }],
     entriesByOwner: new Map(),
     connectorsByOwner: new Map([

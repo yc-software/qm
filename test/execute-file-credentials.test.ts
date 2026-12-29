@@ -393,6 +393,16 @@ test("granted files are available as data outside the command's home and tool se
   assert.deepEqual(await savedFiles(f), { ".aws/sso/cache/session.json": "original" });
 });
 
+test("a refresh outside its capture roots fails before writeback and cleans up", async (t) => {
+  const f = await fixture(t);
+  const staged = await prepareExecutionFiles(f.sandbox, f.handle, [
+    { files: files("original"), save: async () => assert.fail("unexpected writeback") },
+  ]);
+  staged.plan.credentials[0]!.roots = [];
+  await assert.rejects(staged.finish(), /outside its capture roots/);
+  await assert.rejects(access(staged.env.HOME!));
+});
+
 test("an execution sweeps only stale credential directories", async (t) => {
   const f = await fixture(t);
   const stale = await prepareExecutionFiles(f.sandbox, f.handle, [
@@ -556,9 +566,17 @@ test("a failed background writeback keeps the refresh for a later retry", async 
   await access(staged);
   assert.equal(await savedValue(f), "original");
   assert.equal((await bg.registry.get(started.processId))?.credentialsPending, true);
+  const pending = await bg.registry.credentialFiles(started.processId);
+  assert.ok(pending);
+  const [entry] = pending.plan.credentials;
+  assert.deepEqual(entry!.roots, [{ path: ".aws/sso/cache/session.json", kind: "file" }]);
+  entry!.roots = [{ path: ".aws", kind: "directory" }];
+  await bg.registry.setCredentialFiles(started.processId, pending);
+  await writeFile(join(staged, ".aws/new"), "not enrolled");
   outage = false;
   await reconcileProcesses(bg.sandbox, f.handle, bg.registry, scope, (h, processId) => bg.finish(h, processId));
   assert.equal(await savedValue(f), "background");
+  assert.deepEqual(await savedFiles(f), { ".aws/sso/cache/session.json": "background" });
   await assert.rejects(access(staged));
   assert.equal(await bg.registry.credentialFiles(started.processId), null);
 });

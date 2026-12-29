@@ -1818,7 +1818,7 @@ export function renderAskNotice(
 }
 
 export interface KeychainManifestInput {
-  actorId?: string;
+  actorId: string;
   members: Array<{ id: string; displayName?: string }>;
   entriesByOwner: Map<string, KeychainCredentialMeta[]>;
   connectorsByOwner?: Map<string, ConnectorMeta[]>;
@@ -1871,15 +1871,14 @@ export function visibleCredentialLabel(c: KeychainCredentialMeta): string | unde
   return account ? `${service} (${account})` : service;
 }
 
-function credentialLine(c: KeychainCredentialMeta, now: number, actorId?: string): CredentialLine {
+function credentialLine(c: KeychainCredentialMeta, now: number, actorId: string): CredentialLine {
   if (c.managed === "connector") {
     const meta = connectorMeta(c, now);
     return connectorLine(meta.host, meta.accountType, meta.needsReconnect, meta.refreshError);
   }
   if (isBackendCredential(c))
     return { label: "Composio backend access", use: "use the composio skill", expired: false };
-  const fileUse =
-    actorId && !samePerson(c.ownerId, actorId) ? `data only: $${grantedFilesKey(c.id)}` : "files in $HOME";
+  const fileUse = samePerson(c.ownerId, actorId) ? "files in $HOME" : `data only: $${grantedFilesKey(c.id)}`;
   const use =
     c.kind === "env"
       ? `env ${(c.fields?.map((f) => f.envKey) ?? [c.envKey])
