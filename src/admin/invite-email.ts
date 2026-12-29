@@ -1,5 +1,9 @@
 import { escapeHtml } from "../../plugins/chassis/src/html-escape.ts";
 
+export const INVITE_PURPOSE = "email-invite";
+export const INVITE_TTL_MS = 24 * 60 * 60 * 1000;
+export const inviteReplayKey = (jti: string) => `invite:${jti}`;
+
 export const INVITE_EMAIL_NOT_CONFIGURED =
   "invitation emails are not configured — set RESEND_API_KEY and AUTH_EMAIL_FROM on core (the same Resend key and verified sender the sign-in broker uses)";
 

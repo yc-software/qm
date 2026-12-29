@@ -399,9 +399,11 @@ test("with a mailer the invitation goes out carrying the sign-in URL and brand; 
     await s.close();
   }
 
-  const mailer = resendMailer("test", "invite@corp.example", async (_, init) =>
-    Response.json({ message: init?.body }, { status: 403 }),
-  );
+  let refusedText = "";
+  const mailer = resendMailer("test", "invite@corp.example", async (_, init) => {
+    refusedText = JSON.parse(String(init?.body)).text;
+    return Response.json({ message: init?.body }, { status: 403 });
+  });
   const f = start({ mailer });
   try {
     const r: any = await (
@@ -412,6 +414,12 @@ test("with a mailer the invitation goes out carrying the sign-in URL and brand; 
     assert.equal(r.emailProblem, "Invitation email delivery failed: HTTP 403");
     assert.equal(r.signInUrl, `${PORTAL}/auth/login`);
     assert.equal(f.built.identity.externalMember("sam@partner.example")?.role, "member");
+    const rejected = await fetch(`${f.base}/v1/auth/invitations/redeem`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token: invitationToken(refusedText) }),
+    });
+    assert.deepEqual(await rejected.json(), { error: "invitation_used" });
   } finally {
     await f.close();
   }
@@ -677,6 +685,16 @@ test("agent capabilities cannot create permanent teammate access", async () => {
   }
 });
 
+function invitationToken(text: string) {
+  const url = text
+    .replaceAll("\n", " ")
+    .split(" ")
+    .map((word) => URL.parse(word))
+    .find((link) => link?.origin === PORTAL && link.pathname === "/auth/invite");
+  assert.ok(url);
+  return new URLSearchParams(url.hash.slice(1)).get("token")!;
+}
+
 test("mailbox invitation links are single use, scoped, and revocable", async () => {
   const { sent, mailer } = stubMailer();
   const s = start({ mailer });
@@ -692,14 +710,7 @@ test("mailbox invitation links are single use, scoped, and revocable", async () 
     const data: any = await r.json();
     assert.equal(data.emailSent, true);
     assert.equal(data.signInUrl, undefined);
-    const url = sent
-      .pop()!
-      .text.replaceAll("\n", " ")
-      .split(" ")
-      .map((word) => URL.parse(word))
-      .find((link) => link?.origin === PORTAL && link.pathname === "/auth/invite");
-    assert.ok(url);
-    return new URLSearchParams(url.hash.slice(1)).get("token")!;
+    return invitationToken(sent.pop()!.text);
   };
   try {
     const token = await issue();

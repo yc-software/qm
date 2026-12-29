@@ -8,7 +8,13 @@ import { personKey, samePerson } from "../../../directory/person.ts";
 import { isAdminRole, isGrantRole, type AdminRole, type GrantRole } from "../../../admin/admin-grant-store.ts";
 import type { DirectoryMember } from "../../../directory/directory-store.ts";
 import { computeUsers } from "../../../admin/users.ts";
-import { INVITE_EMAIL_NOT_CONFIGURED, renderInviteEmail } from "../../../admin/invite-email.ts";
+import {
+  INVITE_EMAIL_NOT_CONFIGURED,
+  INVITE_PURPOSE,
+  INVITE_TTL_MS,
+  inviteReplayKey,
+  renderInviteEmail,
+} from "../../../admin/invite-email.ts";
 import { externalMemberActive, validEmail, type ExternalMember } from "../../../identity/external-members.ts";
 import { resolveBranding } from "../../../resolution/branding.ts";
 import { mailDeliveryFailure } from "../../../../plugins/chassis/src/resend.ts";
@@ -254,17 +260,19 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
   if (sendInvite) {
     if (!deps.inviteMailer) emailProblem = INVITE_EMAIL_NOT_CONFIGURED;
     else {
+      const jti = randomUUID();
+      const exp = now + INVITE_TTL_MS;
       const token = await mintSignedPayload(
         {
-          purpose: "email-invite",
+          purpose: INVITE_PURPOSE,
           inviteId: member.inviteId,
           email,
           org: scope,
           t: tenantOf(ctx).id,
           aud: trimTrailingSlashes(deps.portalUrl),
           iat: now,
-          exp: now + 24 * 60 * 60 * 1000,
-          jti: randomUUID(),
+          exp,
+          jti,
         },
         deps.portalIdentitySecret,
       );
@@ -284,6 +292,7 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
         });
         emailSent = true;
       } catch (e) {
+        await deps.replayDedupe.claim(inviteReplayKey(jti), exp);
         emailProblem = `Invitation email delivery failed: ${mailDeliveryFailure(e)}`;
         console.warn(`[invite] ${emailProblem}`);
       }

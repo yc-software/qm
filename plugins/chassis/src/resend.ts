@@ -1,3 +1,5 @@
+import { constants } from "node:os";
+
 export interface OutgoingEmail {
   to: string;
   subject: string;
@@ -17,6 +19,8 @@ const RESEND_ERRORS = [
   "restricted_api_key",
   "suspended_api_key",
   "invalid_permission",
+  "invalid_attachment",
+  "email_above_quota",
   "invalid_parameter",
   "missing_required_field",
   "missing_required_parameter",
@@ -28,9 +32,7 @@ const RESEND_ERRORS = [
   "application_error",
 ];
 const NETWORK_ERRORS = [
-  "ECONNREFUSED",
-  "ECONNRESET",
-  "ETIMEDOUT",
+  ...Object.keys(constants.errno),
   "ENOTFOUND",
   "EAI_AGAIN",
   "UND_ERR_CONNECT_TIMEOUT",
