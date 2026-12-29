@@ -842,6 +842,9 @@ test("a bound loop's config and manual fires need only its owner", async () => {
     const admin = ["ada", mode, { isAdmin: true }] as const;
     assert.equal((await call(deps, "PATCH", path, { state: "paused", playbook: "revision" }, ...admin)).status, 403);
     assert.equal((await call(deps, "POST", `${path}/fire`, {}, ...admin)).status, 403);
+    for (const enabled of [true, false]) {
+      assert.equal((await call(deps, "POST", `${path}/autopilot`, { enabled }, ...admin)).status, 403);
+    }
     for (const decision of ["ship", "return"]) {
       const out = await call(deps, "POST", `${path}/outputs/o/decide`, { decision, note: "revision" }, ...admin);
       assert.equal(out.status, 403);
