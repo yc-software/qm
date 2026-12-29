@@ -384,6 +384,7 @@ export async function brokerCredentialCall(opts: {
   recordPullRead?: (verify: () => Promise<ReviewedTarget | undefined>) => Promise<void>;
   approvalRevision?: (repo: string) => Promise<string>;
   approvedMerge?: ConsentCheck;
+  adoptOpening?: (target: ReviewedTarget, head: string) => Promise<void>;
   upFrontApproval?: ConsentCheck;
 }): Promise<BrokerResult> {
   const { tenant, claims, body, orgScopeId, reader, fetchImpl } = opts;
@@ -519,6 +520,7 @@ export async function brokerCredentialCall(opts: {
   if (typeof merge === "string") return deny(403, "auto_pilot_merge_held", merge, rec.host);
   if (!merge && opts.approvedMerge)
     return deny(403, "auto_pilot_merge_held", "Only a reviewed GitHub pull request can use consent.", rec.host);
+  if (merge?.headLabel) await opts.adoptOpening?.(merge.target, merge.headLabel);
   if (merge?.needsConsent && !opts.approvedMerge) {
     const reason = `auto-pilot holds this merge: commit ${merge.target.sha} needs a person to approve this merge.`;
     return {

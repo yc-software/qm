@@ -17,6 +17,16 @@ interface MergeQuestion extends ReviewedTarget {
   replyRunId?: string;
 }
 
+interface ChatEvidence {
+  runIds: string[];
+  inputs: ChatInput[];
+  lastUserItem: Pick<Item, "sessionId" | "seq">;
+  completed: Record<string, number>;
+  boundary?: UnansweredBoundary;
+}
+
+type Opening = { actorId: string; replyRunId: string };
+
 export const mergeClaimKey = (id: string, q: Pick<MergeQuestion, "owner" | "repo" | "number">) =>
   `chat-merge:${id}:${pullRef(q)}`;
 
@@ -110,11 +120,9 @@ export function createMergeQuestionStore(pg: PgPool) {
       question: MergeQuestion & { at: number },
       live: Run,
       reply: Run,
-      inputs: ChatInput[],
-      lastUserItem: Pick<Item, "sessionId" | "seq">,
-      completed: Record<string, number>,
+      { runIds, inputs, lastUserItem, completed, boundary }: ChatEvidence,
       askedAt: number,
-      boundary: UnansweredBoundary | undefined,
+      reusable = false,
     ) {
       const key = mergeClaimKey(reply.id, question);
       const [row] = await pg.forTenant(tenant).q(
@@ -128,17 +136,18 @@ export function createMergeQuestionStore(pg: PgPool) {
          ),
          eligible AS (
            SELECT ms FROM clock, runs r, idempotency q
-           WHERE r.tenant_id=$1 AND q.tenant_id=$1 AND r.id=$7 AND r.status='running'
-             AND r.lease_token=$8 AND r.lease_expires_at>ms AND q.id=$9 AND NOT (q.json ? 'ambiguous')
+           WHERE r.tenant_id=$1 AND q.tenant_id=$1 AND r.id=$7
+             AND ($17::boolean OR (r.status='running' AND r.lease_token=$8 AND r.lease_expires_at>ms)) AND q.id=$9 AND NOT (q.json ? 'ambiguous')
              AND q.json = $10::jsonb AND $11::bigint <= $6::bigint AND $6::bigint <= ms
          ), claimed AS (
            INSERT INTO idempotency(tenant_id,id,json)
-           SELECT $1,$5,jsonb_build_object('key',$5::text,'at',ms) FROM checked,eligible WHERE unchanged
+           SELECT $1,$5,jsonb_build_object('key',$5::text,'at',ms) FROM checked,eligible WHERE unchanged AND NOT $17::boolean
            ON CONFLICT (tenant_id,id) DO NOTHING RETURNING id
-         ) SELECT unchanged, EXISTS(SELECT 1 FROM eligible) AS valid, EXISTS(SELECT 1 FROM claimed) AS claimed FROM checked`,
+         ) SELECT unchanged, EXISTS(SELECT 1 FROM eligible) AS valid, EXISTS(SELECT 1 FROM claimed) AS claimed,
+           EXISTS(SELECT 1 FROM idempotency WHERE tenant_id=$1 AND id=$5) AS spent FROM checked`,
         [
           tenant.id,
-          [reply.id, live.id],
+          runIds,
           [reply.sessionId, live.sessionId],
           jsonbStringify(completed),
           key,
@@ -153,12 +162,14 @@ export function createMergeQuestionStore(pg: PgPool) {
           jsonbStringify(inputs),
           askedAt,
           boundary && jsonbStringify(boundary),
+          reusable,
         ],
       );
       if (row!.claimed === true) return "claimed";
       if (row!.valid !== true) return "expired";
       if (row!.unchanged == null) return "expired";
-      return row!.unchanged === true ? "used" : "changed";
+      if (row!.unchanged !== true) return "changed";
+      return reusable && row!.spent !== true ? "claimed" : "used";
     },
     async spent(tenant: Tenant, replyId: string, pull: Pick<MergeQuestion, "owner" | "repo" | "number">) {
       const [row] = await pg
@@ -184,6 +195,40 @@ export function createMergeQuestionStore(pg: PgPool) {
           tenant.id,
           key,
           jsonbStringify({ key, at: Date.now(), withdrawn }),
+        ]);
+    },
+    async open(tenant: Tenant, key: string, threadRef: string, opening: Opening) {
+      const at = Date.now();
+      const [row] = await pg.forTenant(tenant).q(
+        `INSERT INTO idempotency AS kept (tenant_id,id,json) VALUES ($1,$2,$3) ON CONFLICT (tenant_id,id) DO UPDATE
+         SET json=EXCLUDED.json || jsonb_build_object('openings',EXCLUDED.json->'openings' || (kept.json->'openings'))
+         RETURNING json->'openings'->$4 = $3::jsonb->'openings'->$4 AS added`,
+        [tenant.id, key, jsonbStringify({ key, at, openings: { [threadRef]: { ...opening, at } } }), threadRef],
+      );
+      return row!.added === true;
+    },
+    async adopt(tenant: Tenant, key: string, target: ReviewedTarget, openedAs: (threadRef: string) => string) {
+      const db = pg.forTenant(tenant);
+      const [row] = await db.q(`SELECT json->'openings' AS openings FROM idempotency WHERE tenant_id=$1 AND id=$2`, [
+        tenant.id,
+        key,
+      ]);
+      const openings = Object.entries((row?.openings ?? {}) as Record<string, Opening & { at: number }>);
+      if (!openings.length) return;
+      const opened = openings.map(([threadRef, o]) => ({ ...o, ...target, threadRef, key: openedAs(threadRef) }));
+      await db.q(
+        `INSERT INTO idempotency (tenant_id,id,json) SELECT $1, o->>'key', o FROM jsonb_array_elements($2::jsonb) o
+         ON CONFLICT (tenant_id,id) DO NOTHING`,
+        [tenant.id, jsonbStringify(opened)],
+      );
+    },
+    async forget(tenant: Tenant, key: string, threadRef: string) {
+      await pg
+        .forTenant(tenant)
+        .q(`UPDATE idempotency SET json=json #- ARRAY['openings',$3] WHERE tenant_id=$1 AND id=$2`, [
+          tenant.id,
+          key,
+          threadRef,
         ]);
     },
     async record(tenant: Tenant, question: MergeQuestion, questionOnly = false): Promise<boolean> {

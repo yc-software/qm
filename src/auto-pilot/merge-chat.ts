@@ -55,21 +55,20 @@ export async function ownWordsBefore(
   signals: ChatSignals,
   items: Item[],
   { actor, threadRef }: Asked,
-): Promise<{ text: string; dropped?: string; stopped?: string }> {
+): Promise<{ text: string; turns: string[]; dropped?: string; stopped?: string }> {
   const said = items.filter(spoke);
-  if (!said.length) return { text: "" };
+  const turns = [...new Set(said.flatMap(({ turnId }) => turnId ?? []))];
+  if (!said.length) return { text: "", turns };
   const lines = visibleMessages(items).map(({ role, text }) => [role === "assistant" ? "QM" : "person", text]);
   const text = JSON.stringify(lines);
-  let stopped: string | undefined;
-  const drop = (dropped: string) => ({ text: "", dropped, ...(stopped ? { stopped } : {}) });
-  for (const turn of new Set(said.map((item) => item.turnId))) {
-    if (!turn) return drop("one has no recorded turn");
-    if (stopIn(await signals.chatSignals(tenant, [turn, turn], [threadRef, threadRef]))) stopped = text;
-    if (stopped) break;
-  }
+  const [first, ...rest] = turns;
+  const stopped = first && stopIn(await signals.chatSignals(tenant, [first, first, ...rest], [threadRef, threadRef]));
+  const drop = (dropped: string) =>
+    stopped ? { text: "", turns: [], dropped, stopped: text } : { text: "", turns, dropped };
+  if (said.some(({ turnId }) => !turnId)) return drop("one has no recorded turn");
   if (!said.every((item) => samePerson(typedBy(item), actor.id))) return drop("someone else also spoke");
   if (said.some(hasFiles)) return drop("one has attachments");
-  return stopped ? drop("work was stopped after them") : { text };
+  return stopped ? drop("work was stopped after them") : { text, turns };
 }
 
 export async function chatBefore(
@@ -197,12 +196,13 @@ export async function holdViews(
 export async function followUps(
   tenant: Tenant,
   { signals, sessions }: { signals: ChatSignals; sessions: Pick<SessionStore, "getItems"> },
-  { sessionId, reply, askedAt }: { sessionId: string; reply: Item; askedAt?: number },
+  { sessionId, reply, askedAt, turns = [] }: { sessionId: string; reply: Item; askedAt?: number; turns?: string[] },
   run: Run,
   replied: Run,
   signal?: AbortSignal,
 ): Promise<
   | {
+      runIds: string[];
       evidence: Reply[];
       userItems: Item[];
       inputs: ChatInput[];
@@ -247,13 +247,13 @@ export async function followUps(
     !isDeepStrictEqual(original, reply)
   )
     return { why: "the recorded reply does not match the person's original message" };
-  const runIds = [replied.id, run.id],
+  const runIds = [replied.id, run.id, ...turns],
     threadRefs = [replied.sessionId, run.sessionId];
   const recorded = later.filter((item) => item.kind === "SteeringMessage");
-  const turns = later.filter((item) => item.kind === "UserMessage");
-  const byTurn = new Map(turns.map((item) => [item.turnId, item]));
-  if (byTurn.has(null) || byTurn.size !== turns.length) return { why: "a later turn has ambiguous messages" };
-  const completed = Object.fromEntries(turns.map((item) => [item.turnId, item.seq]));
+  const starts = later.filter((item) => item.kind === "UserMessage");
+  const byTurn = new Map(starts.map((item) => [item.turnId, item]));
+  if (byTurn.has(null) || byTurn.size !== starts.length) return { why: "a later turn has ambiguous messages" };
+  const completed = Object.fromEntries(starts.map((item) => [item.turnId, item.seq]));
   const inputs = await signals.chatSignals(tenant, runIds, threadRefs, completed);
   const unanswered = askedAt === undefined ? undefined : await signals.unanswered(tenant, runIds, threadRefs, askedAt);
   const settled = new Set(unanswered?.inputs.map(({ runId }) => runId));
@@ -363,6 +363,7 @@ export async function followUps(
   });
   const evidence = replies.map(({ queue: _queue, ...said }) => said);
   return {
+    runIds,
     evidence,
     userItems,
     inputs,

@@ -19,12 +19,13 @@ const CHANNEL = "run_signals";
 const STOP_REASONS = PERSON_STOPS.map((reason) => `'${reason}'`).join(", ");
 
 const STOPPED = `RECURSIVE asked AS (
-           SELECT r.id, r.session_id, r.created_at, s.id AS root, s.scope_id FROM runs r
-           JOIN sessions s ON s.tenant_id=$1 AND s.thread_ref=r.session_id WHERE r.tenant_id=$1 AND r.id=($2::text[])[1]
+           SELECT array_agg(r.id) AS ids, r.session_id, min(r.created_at) AS created_at, s.id AS root, s.scope_id FROM runs r
+           JOIN sessions s ON s.tenant_id=$1 AND s.thread_ref=r.session_id
+           WHERE r.tenant_id=$1 AND r.id=ANY(($2::text[])[1] || ($2::text[])[3:]) GROUP BY r.session_id, s.id, s.scope_id
          ), stopped AS (
            SELECT s.id AS stop, COALESCE(r.created_at, s.created_at) AS created_at,
                   CASE WHEN r.id IS NULL AND s.payload->'delegatingRunId' IS NULL THEN own.thread_ref END AS resumed, CASE WHEN own.id=root
-                    OR (own.parent_session_id=root AND s.payload->>'reason'='${ANCESTOR_STOP}') THEN asked.id
+                    OR (own.parent_session_id=root AND s.payload->>'reason'='${ANCESTOR_STOP}') THEN ids[1]
                     ELSE COALESCE(r.id, s.payload->>'delegatingRunId') END AS source
            FROM asked
            JOIN run_signals s ON s.tenant_id=$1 AND s.kind='abort' AND s.created_at >= asked.created_at
@@ -36,8 +37,8 @@ const STOPPED = `RECURSIVE asked AS (
            SELECT t.stop, r.created_at, r.resumed, r.source FROM stopped t CROSS JOIN asked CROSS JOIN LATERAL (
              SELECT created_at, CASE WHEN req->'delegatingRunId' IS NULL AND session_id<>asked.session_id THEN session_id END AS resumed,
                     COALESCE(req->>'delegatingRunId', CASE WHEN session_id=asked.session_id
-                      AND (req->'approval' IS NOT NULL OR req->'origin'->>'kind' IS DISTINCT FROM 'human') THEN asked.id END) AS source
-             FROM (SELECT session_id, created_at, request::jsonb AS req FROM runs WHERE tenant_id=$1 AND id=t.source AND id<>asked.id OFFSET 0) w
+                      AND (req->'approval' IS NOT NULL OR req->'origin'->>'kind' IS DISTINCT FROM 'human') THEN ids[1] END) AS source
+             FROM (SELECT session_id, created_at, request::jsonb AS req FROM runs WHERE tenant_id=$1 AND id=t.source AND NOT (id=ANY(ids)) OFFSET 0) w
              UNION ALL
              SELECT DISTINCT t.created_at, NULL, request::jsonb->>'delegatingRunId' FROM runs
              WHERE tenant_id=$1 AND session_id=t.resumed AND created_at BETWEEN asked.created_at AND t.created_at
@@ -76,14 +77,14 @@ const chatInputs = (
 export const CHAT_INPUTS = chatInputs(
   `SELECT id, seq, status, request::jsonb AS req, created_at
            FROM runs WHERE tenant_id=$1 AND session_id=ANY($3::text[]) AND status IN ('pending','running')
-             AND NOT (id=ANY($2::text[]))
+             AND NOT (id=ANY(($2::text[])[1:2]))
            UNION ALL
            SELECT id, seq, status, request::jsonb, created_at FROM runs
            JOIN jsonb_each_text($4::jsonb) t ON id=t.key AND turn_user_seq=t.value::bigint
            WHERE tenant_id=$1 AND session_id=($3::text[])[1]
              AND id IS DISTINCT FROM ($2::text[])[1] AND (status='done' OR (status='running' AND id=($2::text[])[2]))`,
-  `run_id=ANY($2::text[] || ARRAY(SELECT id FROM active))
-               OR id IN (SELECT stop FROM stopped WHERE source=($2::text[])[1])`,
+  `run_id=ANY(($2::text[])[1:2] || ARRAY(SELECT id FROM active)) OR (kind='abort' AND run_id=ANY($2::text[]))
+               OR id IN (SELECT stop FROM stopped CROSS JOIN asked WHERE source=ANY(ids))`,
   STOPPED,
 );
 

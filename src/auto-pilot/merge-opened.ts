@@ -15,6 +15,24 @@ const sameCase = (target: ReviewedTarget) => ({
 });
 const openedKey = (threadRef: string, target: MergeTarget) => `chat-pr-opened:${threadRef}:${pullIdentity(target)}`;
 
+type Repo = Pick<MergeTarget, "owner" | "repo">;
+
+function openingKey({ owner, repo }: Repo, head: string) {
+  const colon = head.indexOf(":");
+  const account = colon < 0 ? owner : head.slice(0, colon);
+  return `chat-pr-opening:${`${owner}/${repo}:${account}`.toLowerCase()}:${head.slice(colon + 1)}`;
+}
+
+export async function recordOpening(tenant: Tenant, questions: MergeQuestionStore, run: Run, repo: Repo, head: string) {
+  const key = openingKey(repo, head);
+  const { id: replyRunId, sessionId: threadRef, request } = run;
+  const added = await questions.open(tenant, key, threadRef, { actorId: request.actor.id, replyRunId });
+  return { added, forget: () => questions.forget(tenant, key, threadRef) };
+}
+
+export const adoptOpening = (tenant: Tenant, questions: MergeQuestionStore, target: ReviewedTarget, head: string) =>
+  questions.adopt(tenant, openingKey(target, head), sameCase(target), (threadRef) => openedKey(threadRef, target));
+
 export async function recordOpenedPull(
   tenant: Tenant,
   questions: MergeQuestionStore,
@@ -58,13 +76,11 @@ export async function upFrontRequest(
   const spent = await questions.spent(tenant, replied.id, recorded);
   if (spent) return no(spent, { disclosure: spent });
   const asked = { actor: replied.request.actor, threadRef };
-  const earlier = () => ownWordsBefore(tenant, deps.signals, before.items, asked);
-  const { text, dropped, stopped } = await earlier();
-  const chat = { ...before, text, askedAt: text ? before.items[0]!.createdAt : replied.createdAt };
+  const { text, turns, dropped, stopped } = await ownWordsBefore(tenant, deps.signals, before.items, asked);
+  const chat = { ...before, text, turns, askedAt: text ? before.items[0]!.createdAt : replied.createdAt };
   const judge = chatJudge(tenant, questions, deps.ask, target, chat, replied, null, true);
   const { consent, reason, unread } = await judge("");
-  const stoppedSince = async () => !stopped && (await earlier()).stopped !== undefined;
-  if (consent === true) return { recorded, replied, chat, judge, stoppedSince };
+  if (consent === true) return { recorded, replied, chat, judge };
   const why = dropped ? `${reason}; earlier messages were not counted because ${dropped}` : reason;
   if (unread) return no(why, { unread });
   if (stopped) {

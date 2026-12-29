@@ -265,6 +265,7 @@ type MergeCheck =
   | string
   | {
       target: ReviewedTarget;
+      headLabel?: string;
       needsConsent: boolean;
       queuePullId?: string;
       readyPullId?: string;
@@ -317,6 +318,7 @@ export async function autoPilotMergeCheck(
   }
   return {
     target,
+    ...(pr.headRepositoryOwner ? { headLabel: `${pr.headRepositoryOwner.login}:${pr.headRefName}` } : {}),
     needsConsent,
     changesAt: changesIn(github, slug, target, compared),
     ...(pr.isMergeQueueEnabled ? { queuePullId: pr.id } : {}),

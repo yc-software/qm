@@ -27,7 +27,10 @@ export function describeMerge(target: MergeTarget): string {
   return `${pullRef(target)} at ${target.sha}`;
 }
 
-export type Chat = Exclude<Awaited<ReturnType<typeof chatBefore>>, { why: string }> & { askedAt: number };
+export type Chat = Exclude<Awaited<ReturnType<typeof chatBefore>>, { why: string }> & {
+  askedAt: number;
+  turns?: string[];
+};
 export type Recorded = Exclude<Awaited<ReturnType<MergeQuestionStore["matches"]>>, string | null>;
 
 export function chatJudge(

@@ -7,7 +7,7 @@ import {
 } from "../credential-broker.ts";
 import { personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { brokerConnectorCall } from "../connector-broker.ts";
-import { watchCreatedPull, watchFailure } from "../../auto-pilot/watch-created-pull.ts";
+import { openPull, watchCreatedPull, watchFailure } from "../../auto-pilot/watch-created-pull.ts";
 import { watchHold, watchSubmissionHold } from "../../auto-pilot/watch-submission.ts";
 import { sendJson } from "../http.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
@@ -20,6 +20,7 @@ import { memoryForRequest } from "./memory-access.ts";
 import { cronIdOf } from "../../sessions/session-store.ts";
 import type { ChangesAt, ReviewedTarget } from "../../auto-pilot/merge-gate.ts";
 import type { MergeQuestionStore } from "../../auto-pilot/merge-questions.ts";
+import { adoptOpening } from "../../auto-pilot/merge-opened.ts";
 import { recordMergeContext } from "../../auto-pilot/merge-context.ts";
 import { chatMergeConsent, refusalStatus, type ConsentCheck } from "../../auto-pilot/merge-consent.ts";
 
@@ -111,6 +112,9 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
         );
       },
       upFrontApproval,
+      ...(deps.mergeQuestions
+        ? { adoptOpening: (target, head) => adoptOpening(tenantOf(ctx), deps.mergeQuestions!, target, head) }
+        : {}),
       fetchImpl: deps.brokerFetch ?? realBrokerFetch,
       usage: deps.credentialUsage,
       audit,
@@ -121,14 +125,18 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       ...(deps.autoPilotReviews ? { reviews: deps.autoPilotReviews } : {}),
       ...(approvedMerge ? { approvedMerge } : {}),
     });
+  const opening = capability ? await openPull(tenantOf(ctx), deps, capability, body as BrokerRequest) : undefined;
   const result = await call();
-  if (capability && upstreamStatus(result) === 201) {
+  const answered = upstreamStatus(result);
+  if (opening?.added && answered >= 400 && answered < 500) await opening.forget();
+  if (capability && answered === 201) {
     const enrollment = await watchCreatedPull(
       tenantOf(ctx),
       deps,
       capability,
       body as BrokerRequest,
       result,
+      opening,
       policyFor,
       ctx.req && "signal" in ctx.req && ctx.req.signal instanceof AbortSignal ? ctx.req.signal : undefined,
     ).catch((error: unknown) => watchFailure(error, capability.runId));

@@ -90,7 +90,6 @@ export async function chatMergeConsent(
     direct?: { save: () => Promise<boolean> } | null;
     original: (live: Run) => Promise<Run | null | undefined>;
     opened?: true;
-    stoppedSince?: () => Promise<boolean>;
   }): Promise<Consent> => {
     const { recorded, replied, chat, judge, initial, source, direct, original: originalOf, opened } = basis;
     const spent = async () => {
@@ -110,7 +109,6 @@ export async function chatMergeConsent(
       )
         return { why: "the original reply changed" };
       if (!opened && !validContinuation(live, original)) return { why: "the continuation expired before submission" };
-      if (await basis.stoppedSince?.()) return { why: "the work was stopped after it was asked for" };
       return followUps(tenant, deps, chat, live, original);
     };
     const concerns = new Set(basis.concerns);
@@ -176,18 +174,7 @@ export async function chatMergeConsent(
         }
         if (Date.now() >= deadline) break;
         if (latest.evidence.length === verified.length) {
-          if (deps.lowRisk) return true;
-          const claim = await deps.questions.claim(
-            tenant,
-            recorded,
-            run,
-            replied,
-            latest.inputs,
-            latest.lastUserItem,
-            latest.completed,
-            chat.askedAt,
-            latest.boundary,
-          );
+          const claim = await deps.questions.claim(tenant, recorded, run, replied, latest, chat.askedAt, deps.lowRisk);
           if (claim === "expired") return refuse("the merge question or lease expired or changed before submission");
           if (claim === "claimed") return true;
           if (claim === "changed") {

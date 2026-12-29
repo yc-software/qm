@@ -15,7 +15,7 @@ import { followUps } from "./merge-chat.ts";
 import { CI_WINDOW, pullWatchKey, withinWatchWindow } from "./pull-watch.ts";
 import type { ApprovalPolicy } from "./approval-policy.ts";
 import { liveBrokerRun, openingChatRun } from "./broker-chat-run.ts";
-import { recordOpenedPull, upFrontRequest } from "./merge-opened.ts";
+import { recordOpenedPull, recordOpening, upFrontRequest } from "./merge-opened.ts";
 import { reviewedHead, type ReviewedTarget } from "./merge-gate.ts";
 
 class WatchError extends Error {}
@@ -136,15 +136,7 @@ async function watchScope(
   return { scope, watchCreatedAt } as const;
 }
 
-export async function watchCreatedPull(
-  tenant: Tenant,
-  deps: WatchDeps,
-  claims: CapabilityClaims,
-  request: BrokerRequest,
-  result: BrokerResult,
-  policyFor: (repo: string) => Promise<ApprovalPolicy>,
-  disconnect?: AbortSignal,
-) {
+function pullCreation(claims: CapabilityClaims, request: BrokerRequest) {
   if (
     !claims.autoPilot ||
     !claims.personAuthority ||
@@ -157,12 +149,44 @@ export async function watchCreatedPull(
     typeof request.url !== "string"
   )
     return;
-  const { status, body, truncated } = result.json as { status?: number; body?: string; truncated?: boolean };
-  if (status !== 201) return;
-  const url = new URL(request.url);
-  const [, , owner, repo] = url.pathname.split("/");
-  if (url.origin !== "https://api.github.com" || !owner || !repo || url.pathname !== `/repos/${owner}/${repo}/pulls`)
+  const url = URL.parse(request.url);
+  const [, , owner, repo] = url?.pathname.split("/") ?? [];
+  if (url?.origin !== "https://api.github.com" || !owner || !repo || url.pathname !== `/repos/${owner}/${repo}/pulls`)
     return;
+  return { owner, repo, replyId: claims.chatReplyRunId };
+}
+
+function pullHead({ body }: BrokerRequest): string | undefined {
+  try {
+    const head: unknown = JSON.parse(String(body))?.head;
+    return typeof head === "string" && head ? head : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function openPull(tenant: Tenant, deps: WatchDeps, claims: CapabilityClaims, request: BrokerRequest) {
+  const creation = pullCreation(claims, request);
+  const head = pullHead(request);
+  const live = creation && head && deps.mergeQuestions && (await liveBrokerRun(deps.runs, claims));
+  const run = live && (await openingChatRun(deps, live, creation.replyId));
+  return run ? recordOpening(tenant, deps.mergeQuestions!, run, creation, head) : undefined;
+}
+
+export async function watchCreatedPull(
+  tenant: Tenant,
+  deps: WatchDeps,
+  claims: CapabilityClaims,
+  request: BrokerRequest,
+  result: BrokerResult,
+  opening: { forget: () => Promise<void> } | undefined,
+  policyFor: (repo: string) => Promise<ApprovalPolicy>,
+  disconnect?: AbortSignal,
+) {
+  const creation = pullCreation(claims, request);
+  const { status, body, truncated } = result.json as { status?: number; body?: string; truncated?: boolean };
+  if (!creation || status !== 201) return;
+  const { owner, repo, replyId } = creation;
   const live = await liveBrokerRun(deps.runs, claims).catch(failed("broker lease"));
   if (!live) throw new WatchError("No live broker run");
   if (truncated || typeof body !== "string") throw new WatchError("Incomplete GitHub PR response");
@@ -177,10 +201,11 @@ export async function watchCreatedPull(
   const slug = `${owner}/${repo}`.toLowerCase();
   if (!Number.isSafeInteger(number) || number < 1 || !isCommit(sha)) throw new WatchError("Incomplete PR identity");
   const target = { owner, repo, number, sha };
-  const run = await openingChatRun(deps, live, claims.chatReplyRunId).catch(failed("chat origin"));
+  const run = await openingChatRun(deps, live, replyId).catch(failed("chat origin"));
   if (run && deps.mergeQuestions) {
     const opened = { ...target, from: isCommit(pr.base?.sha) ? pr.base.sha : sha };
     await recordOpenedPull(tenant, deps.mergeQuestions, run, opened).catch(failed("opened PR record"));
+    await opening?.forget().catch(failed("PR opening record"));
   }
   if (live.request.approval || typeof request.credential !== "string" || !personalCredentialId(request.credential))
     return;

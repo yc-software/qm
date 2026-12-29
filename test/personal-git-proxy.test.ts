@@ -589,7 +589,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   assert.equal(await send({ number: 60 }, there), true);
 });
 
-test("an up-front merge request covers the PR it opened, from a wake or its watch, until a later message or Stop", async () => {
+test("an up-front merge request covers the PR it opened, from a wake or its watch, until a later message or Stop", async (t) => {
   const { built, db, github } = await setup();
   const actor = { id: "U1", type: "internal" as const },
     scope = scopeId("personal", actor.id),
@@ -604,10 +604,16 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   let enrolled: unknown;
   let drafted = false;
   let claiming: (() => Promise<unknown>) | undefined;
+  let lost = false;
+  const queries = t.mock.method(pg.Client.prototype, "query");
   const questions = built.mergeQuestions!;
   const claim: typeof questions.claim = async (...evidence) => {
     await claiming?.();
     return questions.claim(...evidence);
+  };
+  const record: typeof questions.record = async (tenant, question, only) => {
+    if (lost && question.key.startsWith("chat-pr-opened:")) throw new Error("write failed");
+    return questions.record(tenant, question, only);
   };
   let writes = 0;
   let number = 0;
@@ -625,10 +631,9 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
     }
     const files = [{ filename: "a.ts", status: "added", patch: "+1" }];
     const compared = { merge_base_commit: { sha: from }, files };
-    return {
-      status: 200,
-      text: async () => JSON.stringify(url.endsWith("/graphql") ? githubPull(sha, from, queued) : compared),
-    };
+    const pull = githubPull(sha, from, queued);
+    Object.assign(pull.data.repository.pullRequest, { headRefName: `b${number}`, headRepositoryOwner: { login: "O" } });
+    return { status: 200, text: async () => JSON.stringify(url.endsWith("/graphql") ? pull : compared) };
   };
   const ask = async (_: string, prompt: string) => {
     judged++;
@@ -641,7 +646,7 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
     if (prompt.startsWith("{")) enrolled = JSON.parse(prompt).mergeRequested;
     return { model: "test", answer: prompt.startsWith("{") ? "submit" : JSON.stringify(answer) };
   };
-  async function kickoff(text: string, tier: "low-risk" | "needs-human" = "needs-human", earlier?: string) {
+  async function kickoff(text: string, tier: "low-risk" | "needs-human" = "needs-human", ...earlier: string[]) {
     number++;
     const audience = { audienceScopeId: scope, internalAudience: true };
     const claims = { actorId: actor.id, scopeId: scope, personAuthority: true, autoPilot: true, ...audience };
@@ -680,7 +685,7 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
           app: built.app,
           deps: {
             ...built,
-            mergeQuestions: { ...questions, claim },
+            mergeQuestions: { ...questions, claim, record },
             brokerFetch: upstream,
             autoPilotAsk: ask,
             control: createControlService(built.app, built.scheduler),
@@ -705,8 +710,8 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
       }
       return act(run, lease, inThread);
     };
-    const before = earlier ? await start(earlier) : undefined;
-    await before?.finish();
+    let before: Awaited<ReturnType<typeof start>> | undefined;
+    for (const said of earlier) await (before = await start(said)).finish();
     const delegate = async (source: Run, childRef = `agent:main:subagent:${randomUUID()}`) => {
       const child = await built.sessions.getOrCreateByThread(childRef, "dm", scope);
       await built.sessions.setParentSession(child.id, session.id);
@@ -717,9 +722,10 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
       return { child, request, run: (await built.runs.enqueue({ sessionId: child.threadRef, request })).run };
     };
     const first = await start(text);
-    const opened = await first.call({ method: "POST", url: "https://api.github.com/repos/o/r/pulls" }, first.run.id);
+    const create = { method: "POST", url: "https://api.github.com/repos/o/r/pulls" };
+    const opened = await first.call({ ...create, body: JSON.stringify({ head: `b${number}` }) }, first.run.id);
     const { watchId } = opened.body as { watchId: string };
-    assert.equal(!watchId, drafted, JSON.stringify(opened));
+    assert.equal(!watchId, drafted || lost, JSON.stringify(opened));
     await first.finish();
     const put = {
       method: "PUT",
@@ -842,6 +848,12 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   await draft.say("hold off");
   assert.equal(await draft.live("thanks"), 409, "a PR that got no watch is still tied to its request");
   drafted = false;
+  lost = true;
+  const unlinked = await kickoff(request, "low-risk");
+  await unlinked.say("hold off");
+  assert.equal(await unlinked.live("thanks"), 409, "a failed link write still ties the PR to its request");
+  assert.equal(await (await kickoff(request)).live("thanks"), 200);
+  lost = false;
   const clarified = await kickoff("Use the second option", "needs-human", request);
   assert.equal(enrolled, true, "enrollment reads the earlier messages the merge will read");
   for (const submit of ["live", "wake", "watch"] as const) {
@@ -856,6 +868,23 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
     reviewing = () => stopQueued(helper);
     assert.notEqual(await late[submit]("thanks"), submit === "watch" ? "merged" : 200, "even during the last check");
     reviewing = undefined;
+    for (const tier of ["low-risk", "needs-human"] as const) {
+      const last = await kickoff("Use the second option", tier, request);
+      const working = (await last.delegate(last.before!)).run;
+      claiming = async () => {
+        claiming = undefined;
+        await stopQueued(working);
+      };
+      assert.notEqual(await last[submit]("thanks"), submit === "watch" ? "merged" : 200, "or inside the claim");
+    }
+    const reads = [];
+    for (const more of [0, 6]) {
+      const asked = await kickoff("Use the second option", "low-risk", request, ...Array(more).fill("Use blue"));
+      queries.mock.resetCalls();
+      assert.equal(await asked[submit]("thanks"), submit === "watch" ? "merged" : 200);
+      reads.push(queries.mock.calls.filter(({ arguments: [q] }) => JSON.stringify(q).includes("asked AS")).length);
+    }
+    assert.equal(reads[0], reads[1], "earlier messages add no Stop queries");
   }
   const { run: chore } = await clarified.queue("Tidy up", { origin: { kind: "automation" } });
   await built.signals.send(chore.id, { kind: "abort", reason: PARENT_INTERRUPT, scope: "run" });
@@ -878,7 +907,7 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   await standing.say("thanks");
   assert.match(await standing.watch(), /new instructions/, "only an up-front request reads past a later message");
   assert.equal(await (await kickoff("Build it and open a PR", "low-risk")).watch(), "merged");
-  assert.equal(writes, 16);
+  assert.equal(writes, 23);
 });
 
 test("a submission claim checks the transcript, queue, lease and question in the same statement", async () => {
@@ -940,8 +969,12 @@ test("a submission claim checks the transcript, queue, lease and question in the
   const last = await append(run.id, "yes");
   const recorded = await questions.matches(testTenant, q, run.createdAt);
   assert.ok(recorded && typeof recorded !== "string");
+  const evidence = (inputs: typeof before) => {
+    const { boundary } = missed;
+    return { runIds: [run.id, live.id], inputs, lastUserItem: last, completed: {}, boundary };
+  };
   const claim = (snapshot: typeof before, lease = live) =>
-    questions.claim(testTenant, recorded, lease, run, snapshot, last, {}, 1, missed.boundary);
+    questions.claim(testTenant, recorded, lease, run, evidence(snapshot), 1);
   const typed = { envelopeWrapped: true, typedOn: { desktopApp: false as const } };
   await signals.send(run.id, { kind: "steer", ts: "repeat", request: { ...run.request, ...typed } as never });
   assert.partialDeepStrictEqual((await read()).at(-1), { displayText: "yes", ...typed });
@@ -975,6 +1008,19 @@ test("a submission claim checks the transcript, queue, lease and question in the
     (await unread(Date.now() + 1)).inputs.map(({ kind }) => kind),
     ["abort", "unrecorded"],
   );
+  const { run: quiet } = await runs.enqueue({ sessionId: threadRef, request });
+  const working = await runs.claimById(quiet.id, "worker", 60000);
+  const press = () => built.app.signalRun(testTenant, quiet.id, { kind: "abort", tree: true }, undefined);
+  const { run: waiting } = await runs.enqueue({ sessionId: threadRef, request });
+  assert.equal(await runs.claimById(waiting.id, "worker", 60000), null, "one turn runs at a time");
+  await press();
+  assert.equal(await runs.get(waiting.id), null, "a Stop on the earlier turn removes a waiting yes");
+  const { run: yes } = await runs.enqueue({ sessionId: threadRef, request });
+  await runs.complete(quiet.id, working!.leaseToken!, { status: "silent" });
+  assert.ok(await runs.claimById(yes.id, "worker", 60000));
+  await press();
+  const stops = await signals.chatSignals(testTenant, [yes.id, yes.id], [threadRef, threadRef], {});
+  assert.partialDeepStrictEqual(stops[0], { kind: "abort", runId: yes.id }, "and one after it reaches the yes");
 });
 
 test("a message with no verified sender blocks a merge however it arrived, in one lookup", async (t) => {
