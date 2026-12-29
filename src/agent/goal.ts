@@ -118,7 +118,6 @@ export const GOAL_SWARM_HELD_NOTE =
 export async function goalInboxHeld(inbox: GoalInbox | undefined): Promise<boolean> {
   return (await inbox?.held?.().catch(swallowAs("goal: read the swarm control state", false))) ?? false;
 }
-const GOAL_MAX_OBJECTIVE_CHARS = 4000;
 
 const FLOOR_KEYS = ["minTurns", "minMs", "minTokens", "minUsd"] as const;
 
@@ -149,8 +148,6 @@ export function createGoalRecord(input: {
 }): GoalRecord {
   const objective = input.objective.trim();
   if (!objective) throw new Error("a goal needs a non-empty objective");
-  if (objective.length > GOAL_MAX_OBJECTIVE_CHARS)
-    throw new Error(`objective too long (max ${GOAL_MAX_OBJECTIVE_CHARS} chars)`);
   const capTokens = positiveInteger(input.capTokens);
   if (input.capTokens !== undefined && capTokens === undefined)
     throw new Error("token_cap must be a positive number of at least 1");
@@ -625,13 +622,7 @@ export async function enforceGoal(opts: {
       rounds = 0;
       lastCheck = now();
       const verdict = await opts.govern(opts.goal.governor).catch(swallowAs("goal: checkpoint governor", undefined));
-      if (verdict)
-        applyGovernorVerdict(
-          opts.goal,
-          verdict.verdict === "complete" ? { ...verdict, verdict: "continue" } : verdict,
-          opts.meter.startedAt,
-          now(),
-        );
+      if (verdict) applyGovernorVerdict(opts.goal, verdict, opts.meter.startedAt, now());
     }
     rounds++;
     if (opts.goal.status === "paused") note = goalGovernorPausePrompt(opts.goal);

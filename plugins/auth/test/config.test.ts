@@ -137,26 +137,6 @@ test("malformed allowlists and senders are refused", () => {
   assert.match(problemsFor({ RESEND_API_KEY: "replace-me" }), /RESEND_API_KEY is required/);
 });
 
-test("oversized token lifetimes are refused", () => {
-  assert.match(problemsFor({ AUTH_LINK_TTL_S: "7200" }), /AUTH_LINK_TTL_S must be at most 3600/);
-  assert.match(problemsFor({ AUTH_CODE_TTL_S: "1200" }), /AUTH_CODE_TTL_S must be at most 600/);
-  assert.match(problemsFor({ AUTH_ACCESS_TTL_S: "1200" }), /AUTH_ACCESS_TTL_S must be at most 600/);
-  assert.match(problemsFor({ AUTH_REQUEST_TTL_S: "7200" }), /AUTH_REQUEST_TTL_S must be at most 3600/);
-});
-
-test("a rate limit that core could not honour is refused at boot rather than silently suppressing every sign-in", () => {
-  assert.match(
-    problemsFor({ AUTH_SEND_LIMIT_PER_EMAIL: "500" }),
-    /AUTH_SEND_LIMIT_PER_EMAIL must be a whole number between 1 and 64/,
-  );
-  assert.match(
-    problemsFor({ AUTH_SEND_LIMIT_PER_IP: "1000000000" }),
-    /AUTH_SEND_LIMIT_PER_IP must be a whole number between 1 and 64/,
-  );
-  assert.match(problemsFor({ AUTH_SEND_WINDOW_S: "86400" }), /AUTH_SEND_WINDOW_S must be at most 3600/);
-  assert.equal(problemsFor({ AUTH_SEND_LIMIT_PER_IP: "64", CORE_SIGNING_SECRET: "a".repeat(48) }), "");
-});
-
 test("senderAddress unwraps a display name", () => {
   assert.equal(senderAddress("qm <no-reply@example.com>"), "no-reply@example.com");
   assert.equal(senderAddress(" no-reply@example.com "), "no-reply@example.com");

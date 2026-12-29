@@ -1,3 +1,5 @@
+import { headSlice } from "../../chassis/src/text.ts";
+
 export type Rgb = { r: number; g: number; b: number };
 type Rgba = Rgb & { a: number };
 
@@ -67,7 +69,7 @@ export function importTheme(fileName: string, text: string): Palette {
 }
 
 function themeName(raw: string): string {
-  const trimmed = raw.trim().slice(0, MAX_NAME_LENGTH).trim();
+  const trimmed = headSlice(raw.trim(), MAX_NAME_LENGTH).trim();
   return trimmed || "Imported theme";
 }
 

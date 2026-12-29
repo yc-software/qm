@@ -72,7 +72,7 @@ async function resolveSurfaceTarget(
   b: Record<string, unknown>,
 ): Promise<{
   source: string;
-  target: Pick<SurfaceContextQuery, "channelId" | "channelName" | "conversationTarget" | "searchRoom">;
+  target: Pick<SurfaceContextQuery, "channelId" | "channelName" | "conversationTarget" | "ownRoom" | "searchRoom">;
   requiresInternalRoom: boolean;
 } | null> {
   const { res, app, capability } = ctx;
@@ -158,7 +158,11 @@ async function resolveSurfaceTarget(
   const crossRoom = dest.audienceScopeId !== cap.scopeId;
   if (crossRoom && !(await app.roomAudience(cap)).internalRoom)
     return rejectExternalAudience(res, "reading another conversation requires an all-internal audience");
-  return { source: dest.type, target: { conversationTarget: dest.target }, requiresInternalRoom: crossRoom };
+  return {
+    source: dest.type,
+    target: { conversationTarget: dest.target, ownRoom: !crossRoom },
+    requiresInternalRoom: crossRoom,
+  };
 }
 
 async function rateLimitRecipient(ctx: ApiCtx): Promise<Pick<SurfaceContextQuery, "rateLimitRecipient">> {

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { gatewayModelCatalog } from "./gateway-models.ts";
 import {
   modelSupported,
@@ -30,7 +31,7 @@ interface CacheEntry {
 
 const cache = new WeakMap<typeof fetch, CacheEntry>();
 
-export function builtInModelCatalog(): ModelCatalogEntry[] {
+export function builtInModelCatalog(dynamic: readonly ModelCatalogEntry[] = []): ModelCatalogEntry[] {
   const builtIns = selectableBaseModels().flatMap((model) => {
     const provider = resolveModel(model.id)?.provider;
     return provider === "anthropic" || provider === "openai" || provider === "openrouter"
@@ -40,82 +41,48 @@ export function builtInModelCatalog(): ModelCatalogEntry[] {
   const known = new Set(builtIns.map((model) => model.id));
   return [
     ...builtIns,
-    ...[...overlayModelCatalog(), ...customModelCatalog(), ...gatewayModelCatalog()].filter(
-      (model) => !known.has(model.id),
+    ...[...overlayModelCatalog(), ...customModelCatalog(), ...gatewayModelCatalog(), ...dynamic].filter(
+      (model) => !known.has(model.id) && known.add(model.id),
     ),
   ];
 }
 
-function finiteNumber(value: unknown): number | undefined {
-  let parsed = Number.NaN;
-  if (typeof value === "number") parsed = value;
-  else if (typeof value === "string") parsed = Number(value);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
-}
+const numeric = z.union([z.number(), z.string()]).transform(Number);
+const count = numeric.refine((n) => Number.isSafeInteger(n) && n > 0);
+const perMillion = numeric.transform((rate) => rate * 1_000_000).refine((n) => Number.isFinite(n) && n >= 0);
+
+const openRouterModel = z.object({
+  id: z.string().regex(OPENROUTER_MODEL_ID_RE),
+  name: z.string().min(1),
+  supported_parameters: z.array(z.unknown()).refine((params) => params.includes("tools")),
+});
+
+const openRouterLimits = z.object({
+  context_length: count,
+  top_provider: z.object({ max_completion_tokens: count }),
+  pricing: z.object({ prompt: perMillion, completion: perMillion }),
+  architecture: z.object({ input_modalities: z.array(z.unknown()).refine((input) => input.includes("text")) }),
+});
 
 function parseOpenRouterModel(candidate: unknown): ModelCatalogEntry | undefined {
-  if (!candidate || typeof candidate !== "object") return undefined;
-  const raw = candidate as Record<string, unknown>;
-  const id = raw.id;
-  const name = raw.name;
-  const supportedParameters = raw.supported_parameters;
-  const contextWindow = finiteNumber(raw.context_length);
-  const topProvider = raw.top_provider;
-  const maxTokens =
-    topProvider && typeof topProvider === "object"
-      ? finiteNumber((topProvider as Record<string, unknown>).max_completion_tokens)
-      : undefined;
-  const pricing = raw.pricing;
-  const promptPrice =
-    pricing && typeof pricing === "object" ? finiteNumber((pricing as Record<string, unknown>).prompt) : undefined;
-  const completionPrice =
-    pricing && typeof pricing === "object" ? finiteNumber((pricing as Record<string, unknown>).completion) : undefined;
-  const architecture = raw.architecture;
-  const inputModalities =
-    architecture && typeof architecture === "object"
-      ? (architecture as Record<string, unknown>).input_modalities
-      : undefined;
-  if (
-    typeof id !== "string" ||
-    !OPENROUTER_MODEL_ID_RE.test(id) ||
-    typeof name !== "string" ||
-    name.length === 0 ||
-    !Array.isArray(supportedParameters) ||
-    !supportedParameters.includes("tools")
-  )
-    return undefined;
-  const knownOpenRouter = resolveModel(id)?.provider === "openrouter";
-  const inputPrice = promptPrice === undefined ? undefined : promptPrice * 1_000_000;
-  const outputPrice = completionPrice === undefined ? undefined : completionPrice * 1_000_000;
-  if (
-    contextWindow === undefined ||
-    !Number.isSafeInteger(contextWindow) ||
-    contextWindow <= 0 ||
-    maxTokens === undefined ||
-    !Number.isSafeInteger(maxTokens) ||
-    maxTokens <= 0 ||
-    maxTokens > contextWindow ||
-    inputPrice === undefined ||
-    !Number.isFinite(inputPrice) ||
-    outputPrice === undefined ||
-    !Number.isFinite(outputPrice) ||
-    !Array.isArray(inputModalities) ||
-    !inputModalities.includes("text")
-  )
-    return knownOpenRouter ? { id, name, provider: "openrouter" } : undefined;
+  const model = openRouterModel.safeParse(candidate);
+  if (!model.success) return undefined;
+  const { id, name, supported_parameters: params } = model.data;
+  const entry = { id, name, provider: "openrouter" };
+  const limits = openRouterLimits.safeParse(candidate);
+  if (!limits.success || limits.data.top_provider.max_completion_tokens > limits.data.context_length)
+    return resolveModel(id)?.provider === "openrouter" ? entry : undefined;
+  const { context_length, top_provider, pricing, architecture } = limits.data;
   const registered = registerOpenRouterCatalogModel({
     id,
     name,
-    contextWindow,
-    maxTokens,
-    input: inputModalities.includes("image") ? ["text", "image"] : ["text"],
-    reasoning:
-      supportedParameters.includes("reasoning") ||
-      supportedParameters.includes("include_reasoning") ||
-      supportedParameters.includes("reasoning_effort"),
-    cost: { input: inputPrice, output: outputPrice },
+    contextWindow: context_length,
+    maxTokens: top_provider.max_completion_tokens,
+    input: architecture.input_modalities.includes("image") ? ["text", "image"] : ["text"],
+    reasoning: ["reasoning", "include_reasoning", "reasoning_effort"].some((param) => params.includes(param)),
+    cost: { input: pricing.prompt, output: pricing.completion },
   });
-  return registered ? { id, name, provider: "openrouter" } : undefined;
+  return registered ? entry : undefined;
 }
 
 async function fetchOpenRouterModels(fetcher: typeof fetch): Promise<ModelCatalogEntry[]> {
@@ -129,12 +96,6 @@ async function fetchOpenRouterModels(fetcher: typeof fetch): Promise<ModelCatalo
     const model = parseOpenRouterModel(candidate);
     return model ? [model] : [];
   });
-}
-
-function withBuiltIns(dynamic: readonly ModelCatalogEntry[]): ModelCatalogEntry[] {
-  const models = builtInModelCatalog();
-  const known = new Set(models.map((model) => model.id));
-  return [...models, ...dynamic.filter((model) => !known.has(model.id))];
 }
 
 function openRouterModels(fetcher: typeof fetch): Promise<ModelCatalogEntry[]> {
@@ -158,7 +119,7 @@ function openRouterModels(fetcher: typeof fetch): Promise<ModelCatalogEntry[]> {
 }
 
 export async function selectableModelCatalog(fetcher: typeof fetch = fetch): Promise<ModelCatalogEntry[]> {
-  return withBuiltIns(await openRouterModels(fetcher));
+  return builtInModelCatalog(await openRouterModels(fetcher));
 }
 
 export function selectableCatalog(catalog: readonly ModelCatalogEntry[]): ModelCatalogEntry[] {
@@ -171,5 +132,5 @@ export function cachedModelCatalog(fetcher: typeof fetch = fetch): {
 } {
   void openRouterModels(fetcher);
   const entry = cache.get(fetcher);
-  return { models: withBuiltIns(entry?.dynamic ?? []), refreshing: !!entry?.inFlight };
+  return { models: builtInModelCatalog(entry?.dynamic ?? []), refreshing: !!entry?.inFlight };
 }

@@ -253,12 +253,13 @@ test("a disabled binding gives a problem line and never calls the brain", async 
   );
   assert.deepEqual(value, []);
   assert.deepEqual(
-    problems.map(({ code, provider, detail }) => [code, provider, detail]),
+    problems.map(({ code, provider, detail, fix }) => [code, provider, detail, fix]),
     [
       [
         "memory_provider_disabled",
         "acme-personal",
         "Memory provider acme-personal is registered for this scope but not serving it (secret_missing), so QM didn't call it.",
+        "Set the brain's client secret again.",
       ],
     ],
   );
@@ -659,6 +660,7 @@ test("an agent reaches every registry route only where the registry may be shown
   const dm = await capabilityIn(personalScope("admin-alice"));
   for (const [method, path, body, status] of routes)
     assert.equal((await call(dm, method, path, body)).status, status, `${method} ${path}`);
+  assert.match(await record(), /"updatedByAgent":true/);
   await createPostgresMapFactory(config.databaseUrl!)
     .map<MemoryRegistry>(MEMORY_REGISTRY_TABLE)
     .put("org", { schema: 99 } as unknown as MemoryRegistry);

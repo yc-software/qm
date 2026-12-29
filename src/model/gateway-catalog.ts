@@ -68,6 +68,7 @@ function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): Gate
       : Math.min(UNRELIABLE_OUTPUT_LIMIT_FALLBACK, Math.floor(contextWindow / 2));
   if (maxTokens < 1) return undefined;
   const providers = Array.isArray(info.providers) ? info.providers : [];
+  const [upstreamProvider, ...otherProviders] = new Set(providers);
   const anthropic = providers.length > 0 && providers.every((provider) => provider === "anthropic");
   const openai = providers.length > 0 && providers.every((provider) => provider === "openai" || provider === "azure");
   const pdf =
@@ -89,6 +90,7 @@ function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): Gate
     id: GATEWAY_MODEL_PREFIX + info.model_group,
     name: info.model_group,
     provider: GATEWAY_PROVIDER,
+    ...(typeof upstreamProvider === "string" && !otherProviders.length ? { upstreamProvider } : {}),
     api,
     baseUrl: anthropic ? gatewayRoot(baseUrl) : baseUrl,
     reasoning,

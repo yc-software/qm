@@ -5,6 +5,7 @@ import type { ModelOverlay } from "./model-overlay.ts";
 import type { ModelCredentialStore } from "./model-credential-store.ts";
 import { providerBaseUrl } from "./provider-endpoints.ts";
 import { readBoundedText } from "../util/bytes.ts";
+import { reportFailure } from "../util/errors.ts";
 
 export class ModelProviderMismatchError extends Error {}
 
@@ -104,7 +105,8 @@ export async function lookupModel(
     } else
       message =
         "No exact catalog match or organization provider key. Configure the key first, or enter documented values manually.";
-  } catch {
+  } catch (error) {
+    reportFailure("model lookup", error);
     message = "Provider metadata could not be loaded. Retry lookup or enter documented values manually.";
   }
   const missing = ["name", "template", "contextWindow", "maxTokens"].filter(

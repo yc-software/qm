@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createDirectFileUploads, multipartChecksum, FILE_UPLOAD_PART_SIZE } from "../src/files/direct-file-upload.ts";
-import { FileUploadError, type FileUpload, type FileUploadStore } from "../src/files/file-upload-store.ts";
+import { createPostgresFileUploadStore, FileUploadError, type FileUpload } from "../src/files/file-upload-store.ts";
 import { createMemoryDurableByteStore, uploadBlobKey } from "../src/files/durable-byte-store.ts";
 import { scopeId } from "../src/types.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
@@ -11,46 +11,9 @@ import { TEST_TENANT, testTenant } from "./support/test-tenant.ts";
 
 const checksum = (text: string) => createHash("sha256").update(text).digest("base64");
 function fixture() {
-  const rows = new Map<string, FileUpload>();
-  const store: FileUploadStore = {
-    async insert(row) {
-      if (rows.has(row.id)) throw new Error("duplicate");
-      rows.set(row.id, structuredClone(row));
-    },
-    async get(id) {
-      const row = rows.get(id);
-      return row ? structuredClone(row) : null;
-    },
-    async transition(id, from, to) {
-      const row = rows.get(id);
-      if (!row || !from.includes(row.state)) return false;
-      row.state = to;
-      return true;
-    },
-    async touch(id, at) {
-      const row = rows.get(id);
-      if (row?.state !== "pending") return false;
-      row.lastActivityAt = at;
-      return true;
-    },
-    async active(actorId, now) {
-      return [...rows.values()].filter(
-        (r) =>
-          r.actorId === actorId &&
-          !["complete", "aborted", "failed"].includes(r.state) &&
-          !(r.state === "pending" && r.expiresAt <= now),
-      );
-    },
-    async claimExpired(now) {
-      return [...rows.values()]
-        .filter((r) => r.expiresAt <= now && r.state !== "complete" && r.state !== "aborted" && r.state !== "failed")
-        .map(({ id }) => ({ tenantId: TEST_TENANT, id }));
-    },
-    async claimById(id) {
-      return rows.has(id) ? [{ tenantId: TEST_TENANT, id }] : [];
-    },
-  };
-  const files = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
+  const url = testDatabaseUrl();
+  const store = createPostgresFileUploadStore(url);
+  const files = createPostgresFileArtifactStore(url, createMemoryDurableByteStore());
   const calls: Array<{ name: string; input: Record<string, any> }> = [];
   let head: Record<string, unknown> | undefined;
   let parts: Array<Record<string, unknown>> = [];
@@ -68,7 +31,7 @@ function fixture() {
         case "ListPartsCommand":
           return { Parts: parts };
         case "CompleteMultipartUploadCommand": {
-          const row = [...rows.values()].find((r) => command.input.Key.endsWith(`/${r.id}`))!;
+          const row = (await store.get(command.input.Key.split("/").at(-1)))!;
           head = {
             ContentLength: row.sizeBytes,
             ChecksumSHA256: multipartChecksum(row.checksums),
@@ -120,7 +83,6 @@ function fixture() {
     input,
     store,
     files,
-    rows,
     calls,
     uploadParts,
     setHead: (h: Record<string, unknown>) => {
@@ -306,7 +268,7 @@ test("recovery cannot resurrect a deleted file when the upload state update fail
   };
   await assert.rejects(f.service.complete(testTenant, row.id), /acknowledgement lost/);
   assert.ok(await f.files.get(row.id));
-  assert.equal((await f.store.get(row.id))!.state, "completing");
+  assert.equal((await f.store.get(row.id))!.state, "complete");
   await f.files.delete(row.id);
   f.store.transition = transition;
   const restarted = createDirectFileUploads(f.options);

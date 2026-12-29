@@ -6,7 +6,7 @@ import { loadConfig } from "../src/config.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
 import { readBootTenant } from "../src/tenants/boot.ts";
 import { withTenant } from "../src/tenants/context.ts";
-import { createMemoryStrategy, DEFAULT_MEMORY_STRATEGY, type MemoryStrategyKind } from "../src/memory/strategy.ts";
+import { createMemoryStrategy, DEFAULT_MEMORY_STRATEGY, MEMORY_STRATEGY_KINDS } from "../src/memory/strategy.ts";
 import {
   DEFAULT_STRATEGY_FLOORS,
   JUDGE_PROMPT,
@@ -29,17 +29,15 @@ if (!process.env.ANTHROPIC_API_KEY) {
   process.exit(1);
 }
 
-const KNOWN_KINDS: MemoryStrategyKind[] = ["per-turn", "agent-only"];
 const requested = (process.env.MEMORY_BENCH_KINDS ?? "")
   .split(",")
   .map((s) => s.trim())
   .filter(Boolean);
-const kinds: MemoryStrategyKind[] = requested.length ? (requested as MemoryStrategyKind[]) : KNOWN_KINDS;
-for (const k of kinds) {
-  if (!KNOWN_KINDS.includes(k)) {
-    console.error(`unknown strategy kind '${k}' (known: ${KNOWN_KINDS.join(", ")})`);
-    process.exit(1);
-  }
+const kinds = MEMORY_STRATEGY_KINDS.filter((kind) => !requested.length || requested.includes(kind));
+const unknown = requested.filter((k) => !kinds.some((kind) => kind === k));
+if (unknown.length) {
+  console.error(`unknown strategy kind(s) ${unknown.join(", ")} (known: ${MEMORY_STRATEGY_KINDS.join(", ")})`);
+  process.exit(1);
 }
 
 const fixtureDir = fileURLToPath(new URL("../test/memory-bench/conversations/", import.meta.url));
@@ -63,11 +61,11 @@ const oneShot = agent.oneShot.bind(agent);
 const tenant = await readBootTenant(databaseUrl);
 if (!tenant) throw new Error("the database has no single boot tenant to run the bench as");
 
+const memory = createPostgresMemoryService(databaseUrl);
 const results = await withTenant(tenant, async () => {
   const out = [];
   for (const kind of kinds) {
     for (const conversation of conversations) {
-      const memory = createPostgresMemoryService(databaseUrl);
       const { strategy } = createMemoryStrategy(kind, { agent, memory });
       const scopeId = `user:bench-${kind}-${conversation.id}-${Date.now()}`;
       if (!strategy.onTurnEnd) {

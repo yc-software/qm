@@ -19,7 +19,7 @@ type Outgoing = {
   post: SlackPost;
   onSent: () => void;
   ts?: string;
-  message: AgentMessage & { sendFailure?: string };
+  message: AgentMessage & { sendFailure?: string; reconnectSlack?: boolean };
 };
 
 export class SlackOutbox {
@@ -41,6 +41,7 @@ export class SlackOutbox {
 
   private deliver(entry: Outgoing): void {
     delete entry.message.sendFailure;
+    delete entry.message.reconnectSlack;
     this.redraw();
     const earlier = this.inOrder.get(entry.post.sessionId) ?? Promise.resolve();
     this.inOrder.set(
@@ -51,6 +52,7 @@ export class SlackOutbox {
           entry.ts = await entry.post.send();
         } catch (error) {
           entry.message.sendFailure = errMessage(error, "Slack could not send your message.");
+          if ((error as { reconnectSlack?: boolean }).reconnectSlack) entry.message.reconnectSlack = true;
           return this.redraw();
         }
         entry.onSent();

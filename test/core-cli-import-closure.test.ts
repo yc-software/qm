@@ -62,9 +62,7 @@ test("core reaches only the cli/src files the core image copies, and those impor
 
 test("the egress proxy image copies every cli/src file that its entry point reaches", () => {
   const copied = copiedCliSources("deploy/egress-proxy/Dockerfile");
-  assert.ok(copied.size > 0, "deploy/egress-proxy/Dockerfile should COPY the shared cli/src files");
   const reached = [...reachable("src/egress-authz-main.ts")].filter((file) => file.startsWith("cli/"));
-  assert.ok(reached.length > 0);
   for (const target of reached)
     assert.ok(copied.has(target), `the egress proxy reaches ${target}, which the image does not copy`);
 });

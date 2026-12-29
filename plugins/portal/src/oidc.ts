@@ -46,10 +46,13 @@ export function hostedDomainHint(issuer: string, allowedEmailDomain: string | un
   return issuer === GOOGLE_ISSUER && allowedEmailDomain ? allowedEmailDomain : undefined;
 }
 
+export function pkceChallenge(verifier: string): string {
+  return createHash("sha256").update(verifier).digest("base64url");
+}
+
 export function pkcePair(): { verifier: string; challenge: string } {
   const verifier = randomBytes(32).toString("base64url");
-  const challenge = createHash("sha256").update(verifier).digest("base64url");
-  return { verifier, challenge };
+  return { verifier, challenge: pkceChallenge(verifier) };
 }
 
 export function buildAuthorizeUrl(cfg: OidcConfig, args: { state: string; nonce: string; challenge: string }): string {

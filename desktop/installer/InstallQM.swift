@@ -286,7 +286,7 @@ func promote(_ incoming: URL) throws -> URL {
   if replacing {
     do { try files.trashItem(at: previous, resultingItemURL: nil) } catch { discard(previous) }
   }
-  _ = try? run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", destination.path])
+  _ = try? checked("/usr/bin/xattr", ["-dr", "com.apple.quarantine", destination.path], failure: "")
   return destination
 }
 

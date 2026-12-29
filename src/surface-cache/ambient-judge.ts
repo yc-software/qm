@@ -1,5 +1,5 @@
 import { outermostJsonObject } from "../util/text.ts";
-import { errMessage } from "../util/errors.ts";
+import { errMessage, swallowAs } from "../util/errors.ts";
 import { recentMessagesBlock, type WakeMessage } from "../wake/wake-envelope.ts";
 import type { CachedMessage, SurfaceSource } from "./surface-cache.ts";
 import { resolveMentions } from "../slack/mrkdwn.ts";
@@ -138,8 +138,8 @@ export function parseAmbientDecision(raw: string | undefined): AmbientDecision {
       ...(typeof parsed.reason === "string" && parsed.reason.trim() ? { reason: parsed.reason.trim() } : {}),
       ...(askedBy ? { askedBy } : {}),
     };
-  } catch {
-    return { act: false };
+  } catch (error) {
+    return swallowAs("ambient: judge decision parse", { act: false })(error);
   }
 }
 

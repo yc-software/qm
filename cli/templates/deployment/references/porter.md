@@ -2,8 +2,7 @@
 
 Use this after the choices and billing confirmation in `deployment.md`. Porter
 has no `qm` CLI target: `setup`, `plan`, and `up` do not drive it. The flow is
-the Porter CLI plus the repo's `porter/apps/` templates, with `docs/porter.md`
-as the reference for every failure mode named below.
+the Porter CLI plus the repo's `porter/apps/` templates.
 
 ## Preflight
 
@@ -42,7 +41,7 @@ operator the exact URL and wait:
    provisioning anything the operator will later need to remove.
 3. **Cluster contract.** Create the cluster with the sandbox load balancer,
    `sandboxesEnabled`, and the apps root domain already in the creation
-   contract (`docs/porter.md` → "Giving published apps stable hostnames").
+   contract.
    Attaching them after creation is the wedged-cluster path.
 
 ## Provision Postgres before first boot
@@ -82,9 +81,8 @@ Push images only to repositories that already exist — ECR does not create
 them on push. In the v2 app YAML, `env` belongs at the app level; nested
 under a service it is silently dropped. Apply runs once per app file, twice
 overall — core's assigned hostname lands on the second pass. Then hand-wire
-core's public URL and the rest of the environment per the table in
-`docs/porter.md` ("Hosting the qm surfaces"),
+core's public URL and the rest of the environment,
 push secrets as Porter env groups, and verify by signing in as the
 administrator and opening the Admin tab. Published-app serving needs nothing further: apps are reachable
 signed-in at `/d/<app>/`; setting `DEPLOY_APPS_DOMAIN` upgrades them to
-per-app subdomains (`docs/porter.md`, onboarding checklist).
+per-app subdomains.

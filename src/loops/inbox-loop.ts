@@ -43,10 +43,9 @@ export function inboxPlaybook(source: string, voiceProfile?: string): string {
 
 export async function ensureDefaultInboxLoops(store: LoopStore, owner: string): Promise<Loop[]> {
   const loops: Loop[] = [];
+  const mine = (await store.list()).filter((loop) => loop.ownerScopeId === scopeId("personal", owner));
   for (const [source, { loopName: name }] of Object.entries(INBOX_SOURCE_NAMES)) {
-    const existing = (await store.list()).find(
-      (loop) => loop.ownerScopeId === scopeId("personal", owner) && loop.surface === `inbox:${source}`,
-    );
+    const existing = mine.find((loop) => loop.surface === `inbox:${source}`);
     if (existing) {
       loops.push(existing);
       continue;
