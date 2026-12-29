@@ -187,17 +187,18 @@ interface McpSkillLimits {
   maxTotalBytes: number;
 }
 
-async function listSkillEntries(client: Client, limits: McpSkillLimits, signal: AbortSignal): Promise<McpSkillEntry[]> {
+async function listSkillEntries(
+  client: Client,
+  limits: McpSkillLimits,
+  signal: AbortSignal,
+  maxListingBytes = limits.maxTotalBytes,
+): Promise<McpSkillEntry[]> {
   const entries: McpSkillEntry[] = [];
   let cursor: string | undefined;
-  const onePagePerFilePlusTerminator = limits.maxFiles + 1;
+  let listingBytes = 0;
   const cursorDigests = new Set<string>();
   let totalBytes = 0;
   do {
-    if (cursorDigests.size >= onePagePerFilePlusTerminator)
-      throw new McpSkillLimitError(
-        `mcp skills/list returned too many pages (limit ${onePagePerFilePlusTerminator}, including empty pages)`,
-      );
     const page = await client.request(
       { method: "skills/list", params: cursor === undefined ? {} : { cursor } },
       skillsPageSchema,
@@ -205,6 +206,9 @@ async function listSkillEntries(client: Client, limits: McpSkillLimits, signal: 
     );
     if (entries.length + page.skills.length > limits.maxFiles)
       throw new McpSkillLimitError(`mcp skills/list lists more than ${limits.maxFiles} skills`);
+    listingBytes += Buffer.byteLength(JSON.stringify(page));
+    if (listingBytes > maxListingBytes)
+      throw new McpSkillLimitError(`mcp skills/list listing exceeded ${maxListingBytes} bytes across pages`);
     for (const skill of page.skills) {
       const file = Array.isArray(skill.resources) ? skill.resources.find((r) => r.uri === skill.uri) : undefined;
       if (!file)
@@ -228,8 +232,13 @@ async function listSkillEntries(client: Client, limits: McpSkillLimits, signal: 
   return entries;
 }
 
-async function readSkillEntries(client: Client, limits: McpSkillLimits, signal: AbortSignal): Promise<McpSkill[]> {
-  const entries = await listSkillEntries(client, limits, signal);
+async function readSkillEntries(
+  client: Client,
+  limits: McpSkillLimits,
+  signal: AbortSignal,
+  maxListingBytes?: number,
+): Promise<McpSkill[]> {
+  const entries = await listSkillEntries(client, limits, signal, maxListingBytes);
   const skills: McpSkill[] = [];
   let remaining = limits.maxTotalBytes;
   for (const entry of entries) {
@@ -431,8 +440,10 @@ export function createMcpClient(opts: {
         opts?.headers,
         opts?.signal,
       ),
-    listSkills: (limits) => skillSession((client, signal) => listSkillEntries(client, limits, signal)),
-    readSkills: (limits) => skillSession((client, signal) => readSkillEntries(client, limits, signal)),
+    listSkills: (limits) =>
+      skillSession((client, signal) => listSkillEntries(client, limits, signal, maxResponseBytes)),
+    readSkills: (limits) =>
+      skillSession((client, signal) => readSkillEntries(client, limits, signal, maxResponseBytes)),
     async callTool(name, args, headers, signal) {
       let toolsChanged = false;
       const result = (await session(

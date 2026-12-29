@@ -41,6 +41,7 @@ test("the MCP client lists skills and reads each SKILL.md over the skills extens
   const { url, requests } = await startMcpTestServer(t, {
     skills: listed,
     pageSize: 1,
+    emptySkillPages: 2,
     auxiliaryResources: [{ uri: "skill://alpha/aux", digest: "unused", size: -1 }],
   });
   const clientAt = (base: string, maxResponseBytes = 1 << 20) =>
@@ -72,10 +73,9 @@ test("the MCP client lists skills and reads each SKILL.md over the skills extens
   await assert.rejects(resolve(1 << 20), limit("bytes of skills"));
   await assert.rejects(resolve(200), limit("response larger"));
   const empty = await startMcpTestServer(t, { skills: listed, pageSize: 0 });
-  await assert.rejects(clientAt(empty.url).listSkills({ ...limits, maxFiles: 0 }), limit("too many pages"));
-  assert.equal(empty.requests.filter((r) => r.rpc === "skills/list").length, 1);
+  await assert.rejects(clientAt(url, 550).listSkills(limits), limit("listing exceeded"));
   await assert.rejects(clientAt(empty.url).listSkills(limits), limit("repeated cursor"));
-  assert.equal(empty.requests.filter((r) => r.rpc === "skills/list").length, 3);
+  assert.equal(empty.requests.filter((r) => r.rpc === "skills/list").length, 2);
 });
 
 test("a skill session deadline also bounds connection setup", async (t) => {
