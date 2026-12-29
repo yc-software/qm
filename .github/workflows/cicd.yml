@@ -299,6 +299,7 @@ jobs:
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
         with:
@@ -306,6 +307,10 @@ jobs:
       # Same gate the core image build runs. Never reused: advisories appear after a tree is tested.
       - name: Audit production dependencies
         run: npm run audit:prod
+      - name: Warn about new package releases
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        run: node scripts/release-age.ts HEAD^1
 
   lint:
     name: Lint
