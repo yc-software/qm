@@ -105,7 +105,6 @@ export interface ReadMessagesOpts extends SurfaceKey {
   after?: string;
   before?: string;
   includeDeleted?: boolean;
-  noFallback?: boolean;
   self?: boolean;
   engaged?: boolean;
 }
@@ -165,8 +164,6 @@ export interface MemoryClaimTarget {
   ts: string;
   editedAt?: number;
 }
-
-export type LiveFallback = (container: string, opts: ReadMessagesOpts) => Promise<CachedMessage[] | null>;
 
 export type BeforeCommit = (client: PoolClient) => Promise<void>;
 

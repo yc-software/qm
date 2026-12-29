@@ -64,8 +64,8 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     const roots = [...new Set(triggers.flatMap((m) => (m.sub ? [m.sub] : [])))];
     if (!cache || !roots.length) return [];
     const [parents, ...ownReplies] = await Promise.all([
-      cache.readMessages(container, { surface, timestamps: roots, noFallback: true }),
-      ...roots.map((sub) => cache.readMessages(container, { surface, sub, self: true, limit: 1, noFallback: true })),
+      cache.readMessages(container, { surface, timestamps: roots }),
+      ...roots.map((sub) => cache.readMessages(container, { surface, sub, self: true, limit: 1 })),
     ]);
     return [...parents!, ...ownReplies.flat()];
   }
@@ -77,7 +77,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     if (!deps.surfaceCache || !deps.ambientJudge) return { act: false };
     const scheduled = opts?.reason === "scheduled";
     const policy = await deps.channelPolicy?.get(container);
-    const all = await deps.surfaceCache.readMessages(container, { surface, limit: 60, noFallback: true });
+    const all = await deps.surfaceCache.readMessages(container, { surface, limit: 60 });
     const unclaimed = all.filter((m) => !m.self && !m.ambientClaimed);
     const trigger = (m: CachedMessage): boolean => !m.bot || isTriggerBot(policy?.bots, m);
     const pending = unclaimed.filter((m) => !m.handled && trigger(m));

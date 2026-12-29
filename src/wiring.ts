@@ -424,8 +424,7 @@ import { createSlackCoreClient, type SlackCoreClient } from "./api/slack-core-cl
 import { createSurfaceContextPuller } from "./api/surface-context-puller.ts";
 import { createEngagedRegistry } from "./wake/engaged-registry.ts";
 import { createWakeSweep, type WakeSweep } from "./wake/sweep.ts";
-import { createPostgresSurfaceCache, type LiveFallback, type SurfaceCache } from "./surface-cache/surface-cache.ts";
-import type { ContextWireMessage } from "./surfaces/context-window.ts";
+import { createPostgresSurfaceCache, type SurfaceCache } from "./surface-cache/surface-cache.ts";
 import { createPostgresChannelPolicyStore, type ChannelPolicyStore } from "./surface-cache/channel-policy-store.ts";
 import {
   createPostgresAmbientJudgmentStore,
@@ -2465,25 +2464,8 @@ export function buildApp(
         lastReapAt = Date.now();
       });
   };
-  const liveFallback: LiveFallback = async (container, opts) => {
-    const puller = orchestratorDeps.surfaceContext;
-    if (!puller || (opts.surface ?? "slack") !== "slack") return null;
-    const result = await puller.pull("slack", {
-      conversationTarget: container,
-      ...(opts.limit !== undefined ? { count: opts.limit } : {}),
-    });
-    if (!result) return null;
-    return (result.messages as ContextWireMessage[]).map(({ ts, author, text }) => ({
-      container,
-      ts,
-      authorName: author,
-      text,
-      createdAt: Date.now(),
-    }));
-  };
   const passiveMemoryEnabled = config.memoryCapture !== "off" && config.memoryStrategy !== "agent-only";
   const surfaceCache: SurfaceCache = createPostgresSurfaceCache(databaseUrl, {
-    liveFallback,
     claimMemoryOnIngest: !passiveMemoryEnabled,
   });
   const channelPolicy: ChannelPolicyStore = createPostgresChannelPolicyStore(databaseUrl);
