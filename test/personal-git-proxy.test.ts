@@ -679,7 +679,8 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
       }
       return act(run, lease, inThread);
     };
-    if (earlier) await (await start(earlier)).finish();
+    const before = earlier ? await start(earlier) : undefined;
+    await before?.finish();
     const delegate = async (source: Run, childRef = `agent:main:subagent:${randomUUID()}`) => {
       const child = await built.sessions.getOrCreateByThread(childRef, "dm", scope);
       await built.sessions.setParentSession(child.id, session.id);
@@ -702,6 +703,7 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
     return {
       id: first.run.id,
       run: first.run,
+      before: before?.run,
       queue,
       start,
       say: async (said: string) => (await start(said)).finish(),
@@ -816,6 +818,14 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   drafted = false;
   const clarified = await kickoff("Use the second option", "needs-human", request);
   assert.equal(enrolled, true, "enrollment reads the earlier messages the merge will read");
+  for (const submit of ["live", "wake", "watch"] as const) {
+    const chat = await kickoff("Use the second option", "low-risk", request);
+    await built.signals.send(chat.id, { kind: "abort", reason: USER_STOP });
+    assert.notEqual(await chat[submit]("thanks"), submit === "watch" ? "merged" : 200, "stopping the chat holds");
+    const helped = await kickoff("Use the second option", "low-risk", request);
+    await stopQueued((await helped.delegate(helped.before!)).run);
+    assert.notEqual(await helped[submit]("thanks"), submit === "watch" ? "merged" : 200, "so does stopping its helper");
+  }
   const { run: chore } = await clarified.queue("Tidy up", { origin: { kind: "automation" } });
   await built.signals.send(chore.id, { kind: "abort", reason: PARENT_INTERRUPT, scope: "run" });
   assert.equal(await clarified.watch(), "merged");

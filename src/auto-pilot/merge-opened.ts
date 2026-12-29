@@ -58,12 +58,26 @@ export async function upFrontRequest(
   const spent = await questions.spent(tenant, replied.id, recorded);
   if (spent) return no(spent, { disclosure: spent });
   const asked = { actor: replied.request.actor, threadRef };
-  const { text, dropped } = await ownWordsBefore(tenant, deps.signals, before.items, asked);
+  const { text, dropped, stopped } = await ownWordsBefore(tenant, deps.signals, before.items, asked);
   const chat = { ...before, text };
   const judge = chatJudge(tenant, questions, deps.ask, target, chat, replied, null, true);
   const { consent, reason, unread } = await judge("");
   if (consent === true) return { recorded, replied, chat, judge };
   const why = dropped ? `${reason}; earlier messages were not counted because ${dropped}` : reason;
   if (unread) return no(why, { unread });
+  if (stopped) {
+    const whole = await chatJudge(
+      tenant,
+      questions,
+      deps.ask,
+      target,
+      { ...chat, text: stopped },
+      replied,
+      null,
+      true,
+    )("");
+    if (whole.unread) return no(whole.reason, { unread: true });
+    if (whole.consent) return no("the work was stopped after this merge was asked for");
+  }
   return no(why, consent === "ask" ? {} : { absent: true });
 }
