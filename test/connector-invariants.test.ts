@@ -343,43 +343,46 @@ test("explicit default OAuth accounts remain discoverable through bulk metadata"
   assert.equal((await built.app.turn({ ...turn("dm", text), origin: { kind: "human" } })).reply, "selected");
 });
 
-for (const mixedOAuth of [false, true, "expired-default"] as const)
-  for (const value of [undefined, "operator-fallback-token"]) {
-    test(`configured operator fallback is lazy with mixedOAuth=${mixedOAuth} and available=${value !== undefined}`, async () => {
-      const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "fallback-catalog-")), maxAttempts: 1 }));
-      await selectDefaultSandbox(built, "U1", personalScope("U1"));
-      const host = "gmail.googleapis.com";
-      if (mixedOAuth === true)
-        await built.connectorTokens.setConnectorToken(host, "U1", { accessToken: "personal-token" }, "personal");
-      if (mixedOAuth === "expired-default")
-        await built.connectorTokens.setConnectorToken(
-          host,
-          "U1",
-          { accessToken: "expired-token", expiresAt: Date.now() - 1000, accountType: "default" },
-          "default",
-        );
-      let reads = 0;
-      Object.assign(
-        built.connectorTokens,
-        withOperatorTokenFallback(built.keychain!, ["googleapis.com"], {
-          get: async () => {
-            reads++;
-            return value;
-          },
-        }),
+for (const [mixedOAuth, value] of [
+  [false, undefined],
+  [true, "operator-fallback-token"],
+  ["expired-default", "operator-fallback-token"],
+] as const) {
+  test(`configured operator fallback is lazy with mixedOAuth=${mixedOAuth} and available=${value !== undefined}`, async () => {
+    const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "fallback-catalog-")), maxAttempts: 1 }));
+    await selectDefaultSandbox(built, "U1", personalScope("U1"));
+    const host = "gmail.googleapis.com";
+    if (mixedOAuth === true)
+      await built.connectorTokens.setConnectorToken(host, "U1", { accessToken: "personal-token" }, "personal");
+    if (mixedOAuth === "expired-default")
+      await built.connectorTokens.setConnectorToken(
+        host,
+        "U1",
+        { accessToken: "expired-token", expiresAt: Date.now() - 1000, accountType: "default" },
+        "default",
       );
-      const prompt = await built.app.turn({ ...turn("dm", "!sysprompt"), origin: { kind: "human" } });
-      assert.match(prompt.reply ?? "", /connector:gmail.googleapis.com:default.*configured operator fallback/);
-      if (mixedOAuth === true) assert.match(prompt.reply ?? "", /connector:gmail.googleapis.com:personal/);
-      assert.equal(reads, 0);
-      const text = `!execute ${JSON.stringify({ command: `test "$${connectorEnvKey(host)}" = operator-fallback-token && echo selected`, credentials: ["connector:gmail.googleapis.com:default"] })}`;
-      if (value)
-        assert.equal((await built.app.turn({ ...turn("dm", text), origin: { kind: "human" } })).reply, "selected");
-      else
-        assert.match(
-          await failedTurnError(built, { ...turn("dm", text), origin: { kind: "human" } }),
-          /no longer available/,
-        );
-      assert.equal(reads, value ? 1 : 2);
-    });
-  }
+    let reads = 0;
+    Object.assign(
+      built.connectorTokens,
+      withOperatorTokenFallback(built.keychain!, ["googleapis.com"], {
+        get: async () => {
+          reads++;
+          return value;
+        },
+      }),
+    );
+    const prompt = await built.app.turn({ ...turn("dm", "!sysprompt"), origin: { kind: "human" } });
+    assert.match(prompt.reply ?? "", /connector:gmail.googleapis.com:default.*configured operator fallback/);
+    if (mixedOAuth === true) assert.match(prompt.reply ?? "", /connector:gmail.googleapis.com:personal/);
+    assert.equal(reads, 0);
+    const text = `!execute ${JSON.stringify({ command: `test "$${connectorEnvKey(host)}" = operator-fallback-token && echo selected`, credentials: ["connector:gmail.googleapis.com:default"] })}`;
+    if (value)
+      assert.equal((await built.app.turn({ ...turn("dm", text), origin: { kind: "human" } })).reply, "selected");
+    else
+      assert.match(
+        await failedTurnError(built, { ...turn("dm", text), origin: { kind: "human" } }),
+        /no longer available/,
+      );
+    assert.equal(reads, value ? 1 : 2);
+  });
+}

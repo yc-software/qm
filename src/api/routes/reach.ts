@@ -146,6 +146,7 @@ async function reachNow(ctx: ApiCtx): Promise<void> {
           : {}),
       },
       capability.actorId,
+      tenantOf(ctx),
     );
     const openedAtSend = !pre.ok && pre.error === "group_not_found" && Array.isArray(b.participants);
     if (!pre.ok && !openedAtSend) {

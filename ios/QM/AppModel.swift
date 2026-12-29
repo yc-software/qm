@@ -27,6 +27,7 @@ final class AppModel {
   private(set) var nextCursor: String?
   private(set) var loadingMore = false
   private(set) var openThread: String?
+  private(set) var hiddenThread: String?
   private(set) var hasLoadedConversations = false
   private(set) var updatingConversationIDs = Set<String>()
   var pushToken: String?
@@ -68,6 +69,7 @@ final class AppModel {
     if url == client?.baseURL { return }
     signIn.cancel()
     unregisterPushDevice(from: client)
+    clearHiddenChat()
     client?.invalidate()
     client = APIClient(baseURL: url, configuration: configuration)
     clearAccount()
@@ -460,8 +462,21 @@ final class AppModel {
     } catch { Log.background.failure("Marking a conversation read", error) }
   }
 
-  func newConversation() -> Conversation? {
-    identity.map { .draft(user: $0.user) }
+  func newConversation(_ mode: NewChatMode? = nil) -> Conversation? {
+    guard let identity else { return nil }
+    let conversation = Conversation.draft(user: identity.user, mode: mode)
+    if mode == .hidden {
+      clearHiddenChat()
+      hiddenThread = conversation.threadRef
+    }
+    return conversation
+  }
+
+  func clearHiddenChat() {
+    guard let client, let hiddenThread else { return }
+    self.hiddenThread = nil
+    client.sendDetached(
+      "api/ephemeral", query: [.init(name: "threadRef", value: hiddenThread)], method: "DELETE")
   }
 
   private func unregisterPushDevice(from client: APIClient?) {
@@ -473,6 +488,7 @@ final class AppModel {
   func signOut() {
     signIn.cancel()
     unregisterPushDevice(from: client)
+    clearHiddenChat()
     if let client, let identity {
       DraftStore.removeAccount(client.baseURL.absoluteString + identity.user)
     }

@@ -8,6 +8,7 @@ import { LRUCache } from "lru-cache";
 import { z } from "zod";
 import { withAbort } from "../util/async.ts";
 import { boundedResponse } from "../util/bytes.ts";
+import { hashId } from "../util/crypto.ts";
 import { reportFailure, swallowAs } from "../util/errors.ts";
 import { publicFetch, type AddressFetch } from "../util/network.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
@@ -190,10 +191,10 @@ async function listSkillEntries(client: Client, limits: McpSkillLimits, signal: 
   const entries: McpSkillEntry[] = [];
   let cursor: string | undefined;
   const onePagePerFilePlusTerminator = limits.maxFiles + 1;
-  let pages = 0;
+  const cursorDigests = new Set<string>();
   let totalBytes = 0;
   do {
-    if (++pages > onePagePerFilePlusTerminator)
+    if (cursorDigests.size >= onePagePerFilePlusTerminator)
       throw new McpSkillLimitError(
         `mcp skills/list returned too many pages (limit ${onePagePerFilePlusTerminator}, including empty pages)`,
       );
@@ -218,6 +219,11 @@ async function listSkillEntries(client: Client, limits: McpSkillLimits, signal: 
       entries.push({ uri: skill.uri, name: skill.frontmatter.name, digest: file.digest, size: file.size });
     }
     cursor = page.nextCursor;
+    if (cursor) {
+      const digest = hashId([cursor], 64);
+      if (cursorDigests.has(digest)) throw new McpSkillLimitError("mcp skills/list returned a repeated cursor");
+      cursorDigests.add(digest);
+    }
   } while (cursor);
   return entries;
 }

@@ -14,6 +14,7 @@ import type { Run, RunStore } from "../runs/run-store.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 
 type Refusal = { refusal: { error: string; message: string } };
+export const refusalStatus = ({ refusal }: Refusal) => (refusal.error === "consent_used" ? 409 : 403);
 export type ConsentCheck = (current: ReviewedTarget) => Promise<true | Refusal>;
 
 export async function chatMergeConsent(
@@ -102,6 +103,18 @@ export async function chatMergeConsent(
       );
   if (typeof direct === "string") return askAgain(direct, source);
   const recorded = matched ?? direct!.recorded;
+  const spent = async () => {
+    const state = await deps.questions.spent(tenant, replyId, recorded);
+    if (!state) return;
+    const reason =
+      state === "withdrawn"
+        ? "a later message may have withdrawn or changed this approval"
+        : "this reply already approved a merge";
+    if (deps.questionOnly) return askAgain(reason, source, recorded.disclosure);
+    return { refusal: { error: "consent_used", reason, message: `Ask again before merging: ${reason}.` } };
+  };
+  const prior = await spent();
+  if (prior) return prior;
   const initial = await followUps(tenant, deps, chat, run, replied);
   if ("why" in initial) return refuse(initial.why);
   const reply = initial.evidence[0]!.text;
@@ -110,8 +123,8 @@ export async function chatMergeConsent(
 
   const questionAge = hours(proposal?.at ?? replied.createdAt);
   const context = {
-    scope: (resolve: () => Promise<Record<string, unknown>>) =>
-      deps.questions.scope(tenant, replied, chat.questionRunId, proposal, chat.text, reply, questionAge, resolve),
+    scope: (resolve: () => Promise<Record<string, unknown>>, evidence: string, age: number) =>
+      deps.questions.scope(tenant, replied, chat.questionRunId, proposal, chat.text, evidence, age, resolve),
     age: hours(replied.createdAt),
     question: proposal,
     questionAge,
@@ -140,10 +153,16 @@ export async function chatMergeConsent(
     if (recorded.disclosure) concerns.add(recorded.disclosure);
     concerns.add(decision.reason);
   }
-  const timeline = followUpTimeline(initial.evidence, 1);
-  if (timeline) {
-    const pending = await judge(timeline);
-    if (pending.consent !== true) return refuse(pending.reason);
+  const followUpHold = async (update: Parameters<typeof followUpTimeline>[2]) => {
+    const pending = await judge(await followUpTimeline(deps.sessions, chat.reply, update));
+    if (pending.consent === true) return;
+    if (!pending.withdrawal) return refuse(pending.reason);
+    await deps.questions.withdraw(tenant, replyId, recorded, pending.withdrawal);
+    return (await spent()) ?? refuse(pending.reason);
+  };
+  if (initial.evidence.length > 1) {
+    const held = await followUpHold(initial);
+    if (held) return held;
   }
   if (direct && !(await direct.save())) return refuse(`conflicting request for ${describeMerge(target)}`);
   if (deps.questionOnly && !concerns.size)
@@ -174,14 +193,13 @@ export async function chatMergeConsent(
       if ("why" in latest) return refuse(latest.why);
       let i = 0;
       for (const prior of verified) {
-        while (latest.evidence[i]?.text === prior.text && latest.evidence[i]?.id !== prior.id) i++;
+        while (i < latest.evidence.length && latest.evidence[i]!.id !== prior.id) i++;
         const current = latest.evidence[i++];
-        if (current?.id !== prior.id || current.text !== prior.text || (prior.confirmed && !current.confirmed))
+        if (!current || current.text !== prior.text || (prior.confirmed && !current.confirmed))
           return refuse("the recorded approval changed");
       }
-      const update = followUpTimeline(latest.evidence, i);
       if (Date.now() >= deadline) break;
-      if (!update) {
+      if (latest.evidence.length === verified.length) {
         const claim = await deps.questions.claim(
           tenant,
           recorded,
@@ -197,15 +215,10 @@ export async function chatMergeConsent(
           verified = latest.evidence;
           continue;
         }
-        return {
-          refusal: {
-            error: "consent_used",
-            message: "This reply already approved a merge. Ask again for another one.",
-          },
-        };
+        return (await spent()) ?? refuse("the approval record disappeared before submission");
       }
-      const pending = await judge(update);
-      if (pending.consent !== true) return refuse(pending.reason);
+      const held = await followUpHold(latest);
+      if (held) return held;
       verified = latest.evidence;
     }
     return refuse("the submission capability or initial lease elapsed while checking replies");

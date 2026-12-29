@@ -65,6 +65,7 @@ function directory(
     async channelMember() {
       return false;
     },
+    rosterCoversAudience: async () => true,
     async resolveGroup(participants) {
       const want = key(participants);
       const hit = Object.entries(groups).find(([, ids]) => key(ids) === want);
@@ -264,6 +265,7 @@ describe("the Slack surface opening a group DM", () => {
       serializer: {} as never,
       readHistory: async () => ({ raw: [], hasMore: false }),
       externalParticipantsEnabled: async () => true,
+      outsiderAccess: async () => "blocked",
       botToken: "xoxb-test",
       clientOptions: {},
     });

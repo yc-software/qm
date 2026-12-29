@@ -430,7 +430,7 @@ export function modelServiceable(id: string, providers: ModelProviderAvailabilit
   if (providers.modelIds?.has(id)) return true;
   if (provider === "openai")
     return (
-      providers.openai ||
+      (providers.openai && !modelRequestOverrides(id)) ||
       (providers.codexOAuth === true &&
         resolveModel(codexSubscriptionModelId(id))?.provider === CODEX_SUBSCRIPTION_PROVIDER)
     );
@@ -465,6 +465,10 @@ export function getRequiredModel(id: string, useOrgEndpoints = true): PiModel {
   const model = resolveModel(id, useOrgEndpoints);
   if (!model) throw new Error(`Unsupported model: ${id}`);
   return model;
+}
+
+export function sendsServiceTier(provider: string | undefined, viaGateway: boolean): boolean {
+  return viaGateway || provider !== "openai";
 }
 
 export function modelSupportsFastMode(modelId: string | undefined): boolean {

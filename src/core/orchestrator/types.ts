@@ -221,7 +221,7 @@ export interface OrchestratorDeps {
 }
 
 export interface SurfaceContextPuller {
-  pull(source: string, query: SurfaceContextQuery): Promise<SurfaceContextResult | null>;
+  pull(source: string, query: SurfaceContextQuery, tenant?: Tenant): Promise<SurfaceContextResult | null>;
   searchLive?(source: string, query: SurfaceContextQuery): Promise<SurfaceContextResult | null>;
 }
 

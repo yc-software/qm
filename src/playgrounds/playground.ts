@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { artifactPath, fileArtifactId, type FileArtifactStore } from "../files/file-artifact-store.ts";
-import { headSlice } from "../util/text.ts";
+import { headSlice } from "../../plugins/chassis/src/text.ts";
 import type { ScopeId } from "../types.ts";
 
 const MAX_PLAYGROUND_HTML_BYTES = 512_000;
