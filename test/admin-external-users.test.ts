@@ -20,6 +20,7 @@ import { mintCapabilityToken, CAPABILITY_TTL_MS, CONTROL_PLANE_AUD } from "../sr
 import { scopeId, type TurnRequest, personalScope } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
+import { withTenant } from "../src/tenants/context.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
 
 const ALICE = "admin-alice@default-org";
@@ -70,7 +71,6 @@ function start(
     ...testCore(built),
     portalUrl: PORTAL,
     portalIdentitySecret: SECRET,
-    replayDedupe: { durable: true, claim: built.replayDedupe.claim.bind(built.replayDedupe) },
     brandingDefault: { selfLabel: "Acme Bot" },
     ...(opts.mailer ? { inviteMailer: opts.mailer } : {}),
     ...(opts.emailAuthDomain ? { emailAuthDomain: opts.emailAuthDomain } : {}),
@@ -411,7 +411,7 @@ test("with a mailer the invitation goes out carrying the sign-in URL and brand; 
     ).json();
     assert.equal(r.ok, true);
     assert.equal(r.emailSent, false);
-    assert.equal(r.emailProblem, "Invitation email delivery failed: HTTP 403");
+    assert.equal(r.emailProblem, "Invitation email delivery failed: HTTP 403 — see https://resend.com/logs");
     assert.equal(r.signInUrl, `${PORTAL}/auth/login`);
     assert.equal(f.built.identity.externalMember("sam@partner.example")?.role, "member");
     const rejected = await fetch(`${f.base}/v1/auth/invitations/redeem`, {
@@ -423,6 +423,47 @@ test("with a mailer the invitation goes out carrying the sign-in URL and brand; 
   } finally {
     await f.close();
   }
+});
+
+test("an invitation needs provider acceptance and a durable receipt", async (t) => {
+  let token = "";
+  let receipt = "";
+  let pendingStatus = 0;
+  const s = start({
+    mailer: {
+      async send(message) {
+        token = invitationToken(message.text);
+        pendingStatus = (await redeem()).status;
+        if (receipt === "offline") throw Object.assign(new Error(message.text), { code: "ECONNRESET" });
+        return receipt;
+      },
+    },
+  });
+  t.after(s.close);
+  const redeem = () =>
+    fetch(`${s.base}/v1/auth/invitations/redeem`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token }),
+    });
+  const send = () =>
+    invite(s.base, { email: "waiting@partner.example", expiresAt: Date.now() + DAY_MS, resendInvite: true });
+  const missing = (await (await send()).json()) as any;
+  assert.equal(pendingStatus, 400);
+  assert.equal(missing.emailSent, false);
+  assert.equal((await redeem()).status, 400);
+  receipt = "offline";
+  const offline = (await (await send()).json()) as any;
+  assert.equal(offline.emailProblem, "Invitation email delivery failed: Error ECONNRESET");
+  assert.equal((await redeem()).status, 400);
+  receipt = "msg-1";
+  t.mock.method(s.built.invitationReceipts, "record", async () => {
+    throw Object.assign(new Error("write failed"), { code: "ECONNRESET" });
+  });
+  const failed = (await (await send()).json()) as any;
+  assert.equal(failed.signInUrl, `${PORTAL}/auth/login`);
+  assert.match(failed.emailProblem, /activation failed/);
+  assert.equal((await redeem()).status, 400);
 });
 
 test("renderInviteEmail escapes HTML and names the sign-in URL and expiry", () => {
@@ -715,7 +756,9 @@ test("mailbox invitation links are single use, scoped, and revocable", async () 
   try {
     const token = await issue();
     const claims: any = await verifySignedPayload(token, SECRET);
-    assert.equal((await redeem(await mintSignedPayload({ ...claims, purpose: "invite" }, SECRET))).status, 400);
+    for (const purpose of ["invite", "email-invite"]) {
+      assert.equal((await redeem(await mintSignedPayload({ ...claims, purpose }, SECRET))).status, 400);
+    }
     assert.equal((await redeem(token + "tampered")).status, 400);
     assert.equal((await redeem(await mintSignedPayload({ ...claims, exp: Date.now() - 1 }, SECRET))).status, 400);
     assert.equal((await redeem(await mintSignedPayload({ ...claims, org: "org:other" }, SECRET))).status, 400);
@@ -757,7 +800,7 @@ test("invitation redemption requires source authentication before consuming a va
     assert.equal(gone.status, 403);
     assert.match(((await gone.json()) as any).message, /Teammates/);
     const baseClaims = {
-      purpose: "email-invite",
+      purpose: "accepted-email-invite",
       org: ORG,
       t: tenant.id,
       aud: PORTAL,
@@ -776,6 +819,13 @@ test("invitation redemption requires source authentication before consuming a va
         body: raw,
       });
     };
+    assert.equal((await post(body)).status, 400);
+    const receipts = s.built.invitationReceipts;
+    await receipts.record(tenant, baseClaims.jti, baseClaims.exp);
+    const expired = randomUUID();
+    await receipts.record(tenant, expired, now - 1);
+    assert.equal(await receipts.consume(tenant, expired), false);
+    assert.equal(await withTenant(randomUUID(), (other) => receipts.consume(other, baseClaims.jti)), false);
     assert.equal((await post(body, false)).status, 401);
     const signed = await post(body);
     assert.equal(signed.status, 200);

@@ -434,7 +434,7 @@ import { createPersonaHandover } from "./personas/persona-handover.ts";
 import { createPersonaService } from "./personas/persona-service.ts";
 import { createPostgresPersonaStore } from "./personas/persona-store.ts";
 import { recordErrorInBinding, withErrorReporting, type ErrorEvent } from "./admin/error-log.ts";
-import { createPostgresReplayDedupe, type ReplayDedupe } from "./auth/replay-dedupe.ts";
+import { createInvitationReceipts, createPostgresReplayDedupe, type ReplayDedupe } from "./auth/replay-dedupe.ts";
 import { emptyDeploymentLayer, loadDeploymentLayer, type BrokeredLayerTool } from "./deployment/load-layer.ts";
 import {
   createDeploymentLayerStore,
@@ -561,6 +561,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   featureFlags: FeatureFlagStore;
   decisions: DecisionStore;
   replayDedupe: ReplayDedupe;
+  invitationReceipts: ReturnType<typeof createInvitationReceipts>;
   selfServe?: SelfServe;
   brokerSessions?: BrokerSessionStore;
   appPageViews?: AppPageViewLog;
@@ -3385,6 +3386,7 @@ export function buildApp(
     featureFlags,
     decisions,
     replayDedupe,
+    invitationReceipts: createInvitationReceipts(pgArtifactMap.pool),
     selfServe,
     brokerSessions,
     appPageViews,

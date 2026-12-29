@@ -1,23 +1,15 @@
 import { DATE_ONLY } from "../../../util/time.ts";
 import { randomUUID } from "node:crypto";
 import { gatewayActorId } from "../../../model/provider-endpoints.ts";
-import { mintSignedPayload } from "../../../auth/signed-token.ts";
 import { scopeId as makeScopeId, type ScopeId } from "../../../types.ts";
 import { adminStatusFromGrants, AdminError, type AdminGrant } from "../../../admin/admin-service.ts";
 import { personKey, samePerson } from "../../../directory/person.ts";
 import { isAdminRole, isGrantRole, type AdminRole, type GrantRole } from "../../../admin/admin-grant-store.ts";
 import type { DirectoryMember } from "../../../directory/directory-store.ts";
 import { computeUsers } from "../../../admin/users.ts";
-import {
-  INVITE_EMAIL_NOT_CONFIGURED,
-  INVITE_PURPOSE,
-  INVITE_TTL_MS,
-  inviteReplayKey,
-  renderInviteEmail,
-} from "../../../admin/invite-email.ts";
+import { INVITE_EMAIL_NOT_CONFIGURED, sendInvitation } from "../../../admin/invite-email.ts";
 import { externalMemberActive, validEmail, type ExternalMember } from "../../../identity/external-members.ts";
 import { resolveBranding } from "../../../resolution/branding.ts";
-import { mailDeliveryFailure } from "../../../../plugins/chassis/src/resend.ts";
 import { normalizeInboundExpiresAt } from "../../expiry.ts";
 import { detectOnboardingStatus, setOnboardingStatus, type OnboardingStatus } from "../../../onboarding/onboarding.ts";
 import { sendJson } from "../../http.ts";
@@ -260,42 +252,19 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
   if (sendInvite) {
     if (!deps.inviteMailer) emailProblem = INVITE_EMAIL_NOT_CONFIGURED;
     else {
-      const jti = randomUUID();
-      const exp = now + INVITE_TTL_MS;
-      const token = await mintSignedPayload(
-        {
-          purpose: INVITE_PURPOSE,
-          inviteId: member.inviteId,
-          email,
-          org: scope,
-          t: tenantOf(ctx).id,
-          aud: trimTrailingSlashes(deps.portalUrl),
-          iat: now,
-          exp,
-          jti,
-        },
-        deps.portalIdentitySecret,
-      );
-      const signInUrl = `${trimTrailingSlashes(deps.portalUrl)}/auth/invite#token=${encodeURIComponent(token)}`;
       const branding = await resolveBranding(deps.config, scope, deps.brandingDefault);
-      try {
-        await deps.inviteMailer.send({
-          to: email,
-          ...renderInviteEmail({
-            to: email,
-            brandName: branding.selfLabel ?? "qm",
-            invitedBy: actor.id,
-            signInUrl,
-            expiresAt: member.expiresAt,
-            magicLink: true,
-          }),
-        });
-        emailSent = true;
-      } catch (e) {
-        await deps.replayDedupe.claim(inviteReplayKey(jti), exp);
-        emailProblem = `Invitation email delivery failed: ${mailDeliveryFailure(e)}`;
-        console.warn(`[invite] ${emailProblem}`);
-      }
+      emailProblem = await sendInvitation(tenantOf(ctx), {
+        member,
+        org: scope,
+        invitedBy: actor.id,
+        brandName: branding.selfLabel ?? "qm",
+        portalUrl: deps.portalUrl,
+        secret: deps.portalIdentitySecret,
+        mailer: deps.inviteMailer,
+        receipts: deps.invitationReceipts,
+      });
+      emailSent = emailProblem === undefined;
+      if (emailProblem) console.warn(`[invite] ${emailProblem}`);
     }
   }
   return sendJson(res, 200, {
