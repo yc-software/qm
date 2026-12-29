@@ -21,9 +21,9 @@ export function ownerUrl(databaseUrl: string): URL {
   return url;
 }
 
-export function boundUrl(databaseUrl: string, role?: string): string {
+export function boundUrl(databaseUrl: string, role?: string, tenant = true): string {
   const url = ownerUrl(databaseUrl);
-  const options = [otherOptions(url), role ? `-c role=${role}` : "", `-c qm.tenant_id=${TEST_TENANT}`];
+  const options = [otherOptions(url), role ? `-c role=${role}` : "", tenant ? `-c qm.tenant_id=${TEST_TENANT}` : ""];
   url.searchParams.set("options", options.filter(Boolean).join(" "));
   return url.toString();
 }
@@ -55,9 +55,7 @@ export async function seedTestTenant(databaseUrl: string, { vector = false } = {
 }
 
 export function appUrl(databaseUrl: string): string {
-  const url = ownerUrl(databaseUrl);
-  url.searchParams.set("options", [otherOptions(url), `-c role=${APP_ROLE}`].filter(Boolean).join(" "));
-  return url.toString();
+  return boundUrl(databaseUrl, APP_ROLE, false);
 }
 
 export const testTenant = withTenant(TEST_TENANT, (t) => t);
