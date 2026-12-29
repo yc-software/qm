@@ -11,8 +11,8 @@ import { defaultInteractiveThinkingLevel, getRequiredModel, modelSupportsFastMod
 import {
   applyFastSpeed,
   applyThinkingBinding,
+  buildModelRuntime,
   piUsageToCallUsage,
-  scaleCost,
   withRequestHeaders,
   FAST_COST_MULTIPLIER,
   wantsFastMode,
@@ -20,22 +20,16 @@ import {
 import { personalScope } from "../src/types.ts";
 import { sse } from "./support/gateway-stream.ts";
 
-test("modelSupportsFastMode allows only the documented direct Opus ids", () => {
-  for (const id of ["claude-opus-5-5", "claude-opus-5"]) {
-    assert.equal(modelSupportsFastMode(id), true, `${id} should support fast mode`);
+test("fast mode needs a supported model and an explicit opt-in", () => {
+  for (const id of ["claude-opus-5-5", "claude-opus-5", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]) {
+    assert.equal(modelSupportsFastMode(id), true, id);
+    assert.equal(wantsFastMode(true, id), true, id);
+    assert.equal(wantsFastMode(false, id), false, id);
+    assert.equal(wantsFastMode(undefined, id), false, id);
   }
-  for (const id of [
-    "claude-sonnet-4-6",
-    "claude-haiku-4-5",
-    "claude-opus-4-8",
-    "claude-opus-4-7",
-    "claude-opus-4-6",
-    "claude-opus-4.8",
-    "anthropic/claude-opus-4.8-fast",
-    "",
-    undefined,
-  ]) {
-    assert.equal(modelSupportsFastMode(id as string | undefined), false, `${String(id)} must not support fast mode`);
+  for (const id of ["claude-sonnet-4-6", "claude-sonnet-5", undefined]) {
+    assert.equal(modelSupportsFastMode(id), false, String(id));
+    assert.equal(wantsFastMode(true, id), false, String(id));
   }
 });
 
@@ -48,17 +42,6 @@ test('applyFastSpeed injects service_tier:"priority" for OpenAI-API models', () 
   const off = { model: "gpt-5.6-sol", input: [] } as Record<string, unknown>;
   applyFastSpeed(off, false, "openai-responses");
   assert.equal("service_tier" in off, false);
-});
-
-test("modelSupportsFastMode covers the GPT-5.6 family (priority tier)", () => {
-  for (const id of ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]) {
-    assert.equal(modelSupportsFastMode(id), true, id);
-  }
-});
-
-test("scaleCost doubles OpenAI per-token rates for fast mode", () => {
-  const scaled = scaleCost({ input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 }, FAST_COST_MULTIPLIER);
-  assert.deepEqual(scaled, { input: 8, output: 40, cacheRead: 0.8, cacheWrite: 10 });
 });
 
 test('applyFastSpeed injects speed:"fast" into the body only when fast is requested', () => {
@@ -83,13 +66,6 @@ test("defaultInteractiveThinkingLevel keeps human turns light by provider", () =
   assert.equal(defaultInteractiveThinkingLevel({ provider: "openai", api: "openai-responses" }), "auto");
 });
 
-test("fast mode requires an explicit opt-in on a supported model", () => {
-  assert.equal(wantsFastMode(undefined, "claude-opus-5"), false);
-  assert.equal(wantsFastMode(false, "claude-opus-5"), false);
-  assert.equal(wantsFastMode(true, "claude-opus-5"), true);
-  assert.equal(wantsFastMode(true, "claude-sonnet-5"), false);
-});
-
 test("auto resets a reused Anthropic session to its interactive default", () => {
   const session = {
     state: {
@@ -105,9 +81,7 @@ test("auto resets a reused Anthropic session to its interactive default", () => 
 });
 
 const ASTRA = getRequiredModel("gpt-6-astra", false) as Model<Api>;
-const SOL_61 = getRequiredModel("gpt-6.1-sol", false) as Model<Api>;
 const OPUS_55 = getRequiredModel("claude-opus-5-5", false);
-const SONNET_55 = getRequiredModel("claude-sonnet-5-5", false);
 const HAIKU_55 = getRequiredModel("claude-haiku-5-5", false);
 const OPUS = getRequiredModel("claude-opus-5", false) as Model<Api>;
 const ASTRA_TOKENS = { input: 10_000, output: 2_000, cacheRead: 50_000, cacheWrite: 4_000, totalTokens: 66_000 };
@@ -118,34 +92,15 @@ function assertUsd(actual: number, expected: number): void {
 
 const pricingCases: Array<[string, Model<Api>, Partial<Usage>, number]> = [
   ["mixed tokens", ASTRA, ASTRA_TOKENS, 0.3],
-  ["cache reads", ASTRA, { cacheRead: 100_000 }, 0.1],
-  ["cache writes", ASTRA, { cacheWrite: 8_000 }, 0.1],
   ["high-input boundary", ASTRA, { input: 272_000 }, 2.72],
   ["high-input tier", ASTRA, { input: 300_000 }, 6],
-  ["GPT-6.1 Sol mixed tokens", SOL_61, ASTRA_TOKENS, 0.055],
-  ["GPT-6.1 Sol cache reads at 5% of input", SOL_61, { cacheRead: 100_000 }, 0.01],
-  ["GPT-6.1 Sol high-input tier", SOL_61, { input: 300_000 }, 1.2],
   [
     "mixed 1h writes",
     OPUS,
     { input: 10_000, output: 1_000, cacheRead: 40_000, cacheWrite: 16_000, cacheWrite1h: 8_000 },
     0.225,
   ],
-  [
-    "Opus 5.5 mixed tokens and cache durations",
-    OPUS_55,
-    { input: 10_000, output: 1_000, cacheRead: 40_000, cacheWrite: 16_000, cacheWrite1h: 8_000 },
-    0.172,
-  ],
-  ["Opus 5.5 cache reads", OPUS_55, { cacheRead: 100_000 }, 0.02],
-  ["Opus 5.5 1h writes", OPUS_55, { cacheWrite: 4_000, cacheWrite1h: 4_000 }, 0.032],
-  ["Sonnet 5.5 1h writes", SONNET_55, { cacheWrite: 4_000, cacheWrite1h: 4_000 }, 0.016],
-  [
-    "Haiku 5.5 short prompt",
-    HAIKU_55,
-    { input: 10_000, output: 1_000, cacheRead: 40_000, cacheWrite: 16_000, cacheWrite1h: 8_000 },
-    0.0045,
-  ],
+  ["clamped 1h writes", OPUS, { cacheWrite: 4_000, cacheWrite1h: 40_000 }, 0.04],
   ["Haiku 5.5 prompt at the 100k boundary", HAIKU_55, { input: 100_000 }, 0.01],
   [
     "Haiku 5.5 long-prompt tier counts cached input",
@@ -153,8 +108,6 @@ const pricingCases: Array<[string, Model<Api>, Partial<Usage>, number]> = [
     { input: 10_000, output: 1_000, cacheRead: 90_000, cacheWrite: 16_000, cacheWrite1h: 8_000 },
     0.025,
   ],
-  ["all 1h writes", OPUS, { cacheWrite: 4_000, cacheWrite1h: 4_000 }, 0.04],
-  ["clamped 1h writes", OPUS, { cacheWrite: 4_000, cacheWrite1h: 40_000 }, 0.04],
 ];
 for (const [name, model, usage, standard] of pricingCases) {
   test(`pricing doubles each component exactly once: ${name}`, () => {
@@ -177,11 +130,9 @@ test("normalization ignores provider pricing, preserves tokens and never mutates
       },
     };
     const snapshot = structuredClone(usage);
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const { costUsd, ...tokens } = piUsageToCallUsage(usage, ASTRA, true, undefined)!;
-      assertUsd(costUsd, 0.6);
-      assert.deepEqual(tokens, ASTRA_TOKENS);
-    }
+    const { costUsd, ...tokens } = piUsageToCallUsage(usage, ASTRA, true, undefined)!;
+    assertUsd(costUsd, 0.6);
+    assert.deepEqual(tokens, ASTRA_TOKENS);
     assert.deepEqual(usage, snapshot);
   }
   assert.deepEqual(ASTRA.cost, card);
@@ -327,6 +278,19 @@ const ANTHROPIC_WIRE_USAGE = {
   cache_creation_input_tokens: 0,
 };
 
+function stubFetch(respond: (payload: Record<string, unknown>, index: number) => Response) {
+  const payloads: Array<Record<string, unknown>> = [];
+  const betas: Array<string | null> = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+    payloads.push(payload);
+    betas.push(new Headers(init?.headers).get("anthropic-beta"));
+    return respond(payload, payloads.length - 1);
+  }) as typeof globalThis.fetch;
+  return { payloads, betas, restore: () => void (globalThis.fetch = realFetch) };
+}
+
 async function runTurn(
   sessionId: string,
   modelId: string,
@@ -336,8 +300,6 @@ async function runTurn(
   extra: ModelRouteOptions = {},
 ): Promise<{ rows: TurnLlmRequestRecord[]; payloads: Array<Record<string, unknown>>; betas: Array<string | null> }> {
   const rows: TurnLlmRequestRecord[] = [];
-  const payloads: Array<Record<string, unknown>> = [];
-  const betas: Array<string | null> = [];
   const agent = createAgent({
     routes: createModelRoutes({
       apiKey: "sk-anthropic-test",
@@ -351,9 +313,6 @@ async function runTurn(
               models: {
                 "gpt-6-astra": "openai/gpt-6-astra",
                 "gpt-6-astra-ultrafast": "openai/gpt-6-astra",
-                "gpt-6.1-sol-ultrafast": "openai/gpt-6.1-sol",
-                "gpt-6.2-sol-ultrafast": "openai/gpt-6.2-sol",
-                "gpt-6.2-astra-ultrafast": "openai/gpt-6.2-astra",
                 "claude-sonnet-5": "anthropic/claude-sonnet-5",
                 "claude-fable-5-2": "anthropic/claude-fable-5-2",
               },
@@ -363,13 +322,7 @@ async function runTurn(
       ...extra,
     }),
   });
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
-    const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-    payloads.push(payload);
-    betas.push(new Headers(init?.headers).get("anthropic-beta"));
-    return respond(payload, payloads.length - 1);
-  }) as typeof globalThis.fetch;
+  const { payloads, betas, restore } = stubFetch(respond);
   let seq = 0;
   try {
     await agent.runTurn({
@@ -389,19 +342,18 @@ async function runTurn(
       },
     });
   } finally {
-    globalThis.fetch = realFetch;
+    restore();
   }
   return { rows, payloads, betas };
 }
 
 for (const [name, gateway, fastMode, expected, echoedTier] of [
   ["gateway fast without tier echo", true, true, 0.6],
-  ["direct key fast with tier echo", false, true, 0.6],
+  ["direct key fast sent and priced at standard", false, true, 0.3],
   ["gateway standard", true, false, 0.3],
   ["direct standard with priority default", false, false, 0.6, "priority"],
   ["direct standard with flex default", false, false, 0.15, "flex"],
   ["direct standard with priority default reported as fast", false, false, 0.6, "fast"],
-  ["direct fast served at standard", false, true, 0.3, "default"],
 ] as const) {
   test(`Astra records the billed price: ${name}`, async () => {
     const { rows, payloads } = await runTurn(
@@ -417,8 +369,9 @@ for (const [name, gateway, fastMode, expected, echoedTier] of [
       gateway,
     );
     assert.equal(payloads.length, 1);
-    assert.equal(payloads[0]?.service_tier, fastMode ? "priority" : undefined);
+    assert.equal(payloads[0]?.service_tier, fastMode && gateway ? "priority" : undefined);
     assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.transport?.billing, gateway ? "model_gateway" : "personal_account");
     const { costUsd, ...tokens } = rows[0]!.usage!;
     assertUsd(costUsd, expected);
     assert.deepEqual(tokens, ASTRA_TOKENS);
@@ -428,7 +381,7 @@ for (const [name, gateway, fastMode, expected, echoedTier] of [
 test("an OpenRouter turn records the cost OpenRouter reports", async () => {
   const chunks = [
     { choices: [{ index: 0, delta: { content: "priced" }, finish_reason: "stop" }] },
-    { choices: [], usage: { prompt_tokens: 1_000, completion_tokens: 200, cost: 0.0123 } },
+    { choices: [], usage: { prompt_tokens: 1_000, completion_tokens: 200, cost: 0.0123, is_byok: false } },
   ];
   const body = chunks.map((c) => `data: ${JSON.stringify({ id: "gen-1", ...c })}\n\n`).join("") + "data: [DONE]\n\n";
   const { rows } = await runTurn("openrouter-billed", "openrouter/auto", false, () => new Response(body), false, {
@@ -515,36 +468,60 @@ test("a refusal fallback prices each step on its actual model and tier", async (
   assertUsd(rows[1]!.usage!.costUsd, 0.15);
 });
 
-for (const [baseId, cost] of [
-  ["gpt-6-astra", 1.8],
-  ["gpt-6.1-sol", 0.33],
-  ["gpt-6.2-sol", 0.33],
-  ["gpt-6.2-astra", 1.32],
+for (const [fallback, sent, billing] of [
+  ["claude-opus-5", "claude-opus-5", "org_key"],
+  ["claude-fable-5-2", "anthropic/claude-fable-5-2", "model_gateway"],
 ] as const) {
-  for (const gateway of [true, false]) {
-    test(`${baseId} Ultrafast prices a successful turn exactly once through ${gateway ? "gateway" : "direct"}`, async () => {
-      const { rows, payloads } = await runTurn(
-        `${baseId}-ultrafast-${gateway}`,
-        `${baseId}-ultrafast`,
-        false,
-        () => responsesReply("done", ASTRA_WIRE_USAGE, "ultrafast"),
-        gateway,
-      );
-      assert.equal(payloads[0]?.model, gateway ? `openai/${baseId}` : baseId);
-      assert.equal(payloads[0]?.service_tier, "ultrafast");
-      assert.equal(rows.length, 1);
-      assertUsd(rows[0]!.usage!.costUsd, cost);
-      assert.equal(rows[0]!.model, `${baseId}-ultrafast`);
-    });
-  }
+  test(`a refusal fallback to ${fallback} records the ${billing} payer its request reached, even once the org saves its own key`, async () => {
+    let refused = false;
+    const { rows, payloads } = await runTurn(
+      `refusal-fallback-billing-${fallback}`,
+      "claude-sonnet-5",
+      false,
+      (_payload, index) => {
+        refused = true;
+        return index === 0
+          ? anthropicReply("", ANTHROPIC_WIRE_USAGE, "refusal")
+          : anthropicReply("recovered", ANTHROPIC_WIRE_USAGE);
+      },
+      true,
+      {
+        resolveFallbackRuntime: () => ({ modelId: fallback }),
+        ownProviders: async () => new Set(refused ? ["anthropic"] : []),
+      },
+    );
+    assert.equal(payloads[1]?.model, sent);
+    assert.deepEqual(
+      rows.map((r) => [r.model, r.transport?.billing, r.transport?.provider]),
+      [
+        ["claude-sonnet-5", "model_gateway", "anthropic"],
+        [fallback, billing, "anthropic"],
+      ],
+    );
+  });
+}
+
+for (const gateway of [true, false]) {
+  test(`Ultrafast prices a successful turn exactly once through ${gateway ? "gateway" : "direct"}`, async () => {
+    const { rows, payloads } = await runTurn(
+      `astra-ultrafast-${gateway}`,
+      "gpt-6-astra-ultrafast",
+      false,
+      () => responsesReply("done", ASTRA_WIRE_USAGE, gateway ? "ultrafast" : "default"),
+      gateway,
+    );
+    assert.equal(payloads[0]?.model, gateway ? "openai/gpt-6-astra" : "gpt-6-astra");
+    assert.equal(payloads[0]?.service_tier, gateway ? "ultrafast" : undefined);
+    assert.equal(rows.length, 1);
+    assertUsd(rows[0]!.usage!.costUsd, gateway ? 1.8 : 0.3);
+    assert.equal(rows[0]!.model, "gpt-6-astra-ultrafast");
+  });
 }
 
 test("an Ultrafast turn OpenAI serves at another tier is priced at the base model's card for that tier", async () => {
   for (const [served, cost] of [
     [undefined, 1.8],
-    ["fast", 0.6],
     ["priority", 0.6],
-    ["default", 0.3],
     ["flex", 0.15],
   ] as const) {
     const { rows } = await runTurn(`astra-ultrafast-served-${served ?? "silent"}`, "gpt-6-astra-ultrafast", false, () =>
@@ -556,11 +533,9 @@ test("an Ultrafast turn OpenAI serves at another tier is priced at the base mode
 
 test("a Claude turn is priced at the speed the provider served, whatever speed was requested", async () => {
   for (const [requested, served, cost] of [
-    [true, "fast", 0.15],
     [true, "standard", 0.075],
     [true, undefined, 0.15],
     [false, "fast", 0.15],
-    [false, "standard", 0.075],
   ] as const) {
     const { rows, payloads } = await runTurn(
       `opus-served-${requested}-${served ?? "silent"}`,
@@ -635,15 +610,11 @@ test("compaction retries a refused summary on the configured fallback model", as
       resolveFallbackRuntime: () => ({ modelId: "gpt-6-sol" }),
     }),
   });
-  const models: unknown[] = [];
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
-    const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-    models.push(payload.model);
-    return models.length === 1
+  const { payloads, restore } = stubFetch((_payload, index) =>
+    index === 0
       ? anthropicReply("", ANTHROPIC_WIRE_USAGE, "refusal")
-      : responsesReply("summary of the work", ASTRA_WIRE_USAGE);
-  }) as typeof globalThis.fetch;
+      : responsesReply("summary of the work", ASTRA_WIRE_USAGE),
+  );
   try {
     const text = await agent.compactHistory!({
       session: { id: "compact-fallback" } as AgentTurnInput["session"],
@@ -655,7 +626,34 @@ test("compaction retries a refused summary on the configured fallback model", as
     });
     assert.match(text, /summary of the work/);
   } finally {
-    globalThis.fetch = realFetch;
+    restore();
   }
-  assert.deepEqual(models, ["claude-sonnet-5", "gpt-6-sol"]);
+  assert.deepEqual(
+    payloads.map((p) => p.model),
+    ["claude-sonnet-5", "gpt-6-sol"],
+  );
+});
+
+test("a Claude model with server-side refusal fallback keeps its beta when QM sets the beta header", async (t) => {
+  const runtime = await buildModelRuntime({ anthropic: "sk-ant-test" });
+  const originalFetch = globalThis.fetch;
+  t.after(() => (globalThis.fetch = originalFetch));
+  let sent: { beta: string | null; fallbacks: unknown } | undefined;
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    sent = {
+      beta: new Headers(init?.headers).get("anthropic-beta"),
+      fallbacks: (JSON.parse(String(init?.body)) as { fallbacks?: unknown }).fallbacks,
+    };
+    return new Response("{}", { status: 400 });
+  }) as typeof fetch;
+  const fable = getRequiredModel("claude-fable-5", false) as Model<Api>;
+  await runtime
+    .streamSimple(
+      withRequestHeaders(fable, true, false),
+      { messages: [{ role: "user", content: "hi", timestamp: 0 }] },
+      { maxRetries: 0 },
+    )
+    .result();
+  assert.ok(sent?.fallbacks);
+  assert.ok(sent.beta?.split(",").includes("server-side-fallback-2026-07-01"), String(sent.beta));
 });

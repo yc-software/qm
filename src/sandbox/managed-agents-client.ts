@@ -345,12 +345,11 @@ export function createSdkManagedAgentsClient(opts: SdkManagedAgentsClientOptions
 
   async function failure(action: string, sessionId: string, res: Response): Promise<Error> {
     const raw = await res.text().catch(swallowAs(`do-managed-agents ${action} ${sessionId}: read error body`, ""));
-    let message = raw.slice(0, 200);
+    let message = raw;
     try {
-      const parsed = JSON.parse(raw) as { error?: { message?: string } };
-      if (parsed.error?.message) message = parsed.error.message;
-    } catch {
-      message = raw.slice(0, 200);
+      message = (JSON.parse(raw) as { error?: { message?: string } } | null)?.error?.message || raw;
+    } catch (e) {
+      if (!(e instanceof SyntaxError)) throw e;
     }
     const detail = withRequestId(`http ${res.status} ${message}`, res.headers);
     if (res.status === 404 || res.status === 410) return new ManagedAgentsSandboxGoneError(sessionId, detail);
@@ -575,7 +574,7 @@ export function createSdkManagedAgentsClient(opts: SdkManagedAgentsClientOptions
               reject(
                 isGuestGone(err)
                   ? new ManagedAgentsCommandLostError(sessionId, detail)
-                  : new Error(`do-managed-agents exec failed: ${detail}`),
+                  : new Error(`do-managed-agents exec failed: ${detail}`, { cause: err }),
               );
             });
           }) as (arg: never) => void);
@@ -635,7 +634,7 @@ export function createSdkManagedAgentsClient(opts: SdkManagedAgentsClientOptions
             reject(
               isGuestGone(err)
                 ? new ManagedAgentsSandboxGoneError(sessionId, detail)
-                : new Error(`do-managed-agents upload ${absPath} failed: ${detail}`),
+                : new Error(`do-managed-agents upload ${absPath} failed: ${detail}`, { cause: err }),
             );
           });
           stream.write({ header: { path: absPath, mode: 0o644, is_archive: false } });

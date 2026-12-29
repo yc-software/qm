@@ -1,3 +1,11 @@
+import {
+  channelPair,
+  privateRoom,
+  publicRoom,
+  storeChannels,
+  storeGroups,
+  storeMembers,
+} from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -59,22 +67,42 @@ test("intersection backend requires visibility to every principal", async () => 
     ["shared"],
   );
 });
+test("paging walks every backend's merged hits once, including hits shared by several people", async () => {
+  const ranked = (ids: string[], top: number) => (r: { limit: number }) =>
+    ids.slice(0, r.limit).map((id, i) => ({ id, type: "page" as const, snippet: id, score: top - i }));
+  const conversations = createIntersectionBackend({
+    name: "conversations",
+    key: (h) => h.id,
+    searchForPrincipal: async (p, r) =>
+      ranked(p.id.startsWith("alice") ? ["c1", "alice-only", "c2", "c3"] : ["c1", "bob-only", "c2", "c3"], 100)(r),
+  });
+  const files: SearchBackend = { name: "files", search: async (r) => ranked(["f1", "f2", "f3"], 99.5)(r) };
+  const search = createCoreSearch([conversations, files]);
+  const pages = [];
+  for (let offset = 0; offset < 8; offset += 2)
+    pages.push(...(await search.search({ query: "x", principals, limit: 2, offset })).hits.map((h) => h.id));
+  assert.deepEqual(pages, ["c1", "f1", "f2", "c2", "f3", "c3"]);
+});
 test("POST /v1/search derives principals from capability and shared scopes fail closed", async () => {
   const secret = "search-route-secret".repeat(3);
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "search-")), signingSecret: secret }));
-  await built.directory.replace(principals.map((p) => ({ principalId: p.id, displayName: p.id, type: p.type })));
-  await built.directory.replaceChannels(
+  await storeMembers(
+    built.directory,
+    principals.map((p) => ({ principalId: p.id, displayName: p.id, type: p.type })),
+  );
+  await storeChannels(
+    built.directory,
     [
-      { channelId: "C1", name: "private", isPrivate: true },
-      { channelId: "C-PUB", name: "public", isPrivate: false },
-      { channelId: "C-ALICE", name: "alice-only", isPrivate: true },
+      privateRoom("C1", "private"),
+      publicRoom("C-PUB", "public"),
+      privateRoom("C-ALICE", "alice-only"),
       { channelId: "C-EXT", name: "partner-shared", isPrivate: false, isExternal: true },
     ],
     [
-      ...principals.map((p) => ({ channelId: "C1", principalId: p.id })),
-      ...principals.map((p) => ({ channelId: "C-PUB", principalId: p.id })),
+      ...principals.map((p) => channelPair("C1", p.id)),
+      ...principals.map((p) => channelPair("C-PUB", p.id)),
       { channelId: "C-ALICE", principalId: principals[0]!.id },
-      ...principals.map((p) => ({ channelId: "C-EXT", principalId: p.id })),
+      ...principals.map((p) => channelPair("C-EXT", p.id)),
     ],
   );
   await built.app.ingestSurfaceEvents([
@@ -85,7 +113,7 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
     { container: "C-PUB", ts: "5", text: "pelican launch public", kind: "channel" },
   ]);
   const [fileId, orgFileId] = ["0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"];
-  await built.directory.replaceGroups([], Date.now(), ["G-UNKNOWN"], [], []);
+  await storeGroups(built.directory, [], Date.now(), ["G-UNKNOWN"], [], []);
   const c1 = scopeId("channel", "C1");
   const personal = scopeId("personal", principals[0]!.id);
   const session = await built.sessions.getOrCreateByThread("slack:C1:1", "channel", c1, undefined, "slack");
@@ -181,13 +209,14 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
     assert.equal(missing.status, 409);
     assert.equal(((await missing.json()) as { error: string }).error, "principal_set_unavailable");
     const guest = { id: "guest@ext.test", type: "guest" as const };
-    await built.directory.replace([
+    await storeMembers(built.directory, [
       ...principals.map((p) => ({ principalId: p.id, displayName: p.id, type: p.type })),
       { principalId: guest.id, displayName: "Guest", type: guest.type },
     ]);
-    await built.directory.replaceChannels(
-      [{ channelId: "C1", name: "private", isPrivate: true }],
-      [...principals, guest].map((p) => ({ channelId: "C1", principalId: p.id })),
+    await storeChannels(
+      built.directory,
+      [privateRoom("C1", "private")],
+      [...principals, guest].map((p) => channelPair("C1", p.id)),
       Date.now(),
       ["C1"],
       [],
@@ -337,16 +366,16 @@ test("file search still reaches shared artifacts outside the first document page
 test("shared search hides personal sidebar titles, filters Slack rooms before limiting, and reads the roster once", async () => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "search-shared-room-")) }));
   const c1 = scopeId("channel", "C1");
-  await built.directory.replace(principals.map((p) => ({ principalId: p.id, displayName: p.id, type: p.type })));
-  await built.directory.replaceChannels(
+  await storeMembers(
+    built.directory,
+    principals.map((p) => ({ principalId: p.id, displayName: p.id, type: p.type })),
+  );
+  await storeChannels(
+    built.directory,
+    [privateRoom("C1", "private"), privateRoom("C-ALICE", "alice-only"), publicRoom("C-PUB", "public")],
     [
-      { channelId: "C1", name: "private", isPrivate: true },
-      { channelId: "C-ALICE", name: "alice-only", isPrivate: true },
-      { channelId: "C-PUB", name: "public", isPrivate: false },
-    ],
-    [
-      ...principals.map((p) => ({ channelId: "C1", principalId: p.id })),
-      ...principals.map((p) => ({ channelId: "C-PUB", principalId: p.id })),
+      ...principals.map((p) => channelPair("C1", p.id)),
+      ...principals.map((p) => channelPair("C-PUB", p.id)),
       { channelId: "C-ALICE", principalId: principals[0]!.id },
     ],
   );

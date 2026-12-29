@@ -4,14 +4,11 @@ import { orgId as configOrgId } from "../../config.ts";
 import {
   authorizeUrl,
   exchangeCode,
-  openOAuthState,
   PROVIDERS,
   oauthProvider,
-  sealOAuthState,
   generateCodeVerifier,
   codeChallengeS256,
   type AccountType,
-  type OAuthState,
   ACCOUNT_TYPES,
   isAccountType,
   keychainRowPath,
@@ -28,30 +25,10 @@ import { audit, isObj, requirePersonAuthority, resolveSelfRead } from "./shared.
 import type { ApiCtx, BaseCtx, Route } from "./route.ts";
 import { forInboxLoopsPeople } from "./loops.ts";
 import { returnPathSession } from "../../connectors/connection-wake.ts";
+import { slackApiCall } from "../../slack/web-client.ts";
+import { linkSlackIdentity, type SlackAuthTest } from "./slack-link.ts";
 
 const OAUTH_STATE_MAX_AGE_MS = 10 * 60_000;
-function oauthStateKeys(deps: ServerDeps, signingKeys: string[] | undefined): string[] {
-  const keys = deps.oauthStateSecret ? [deps.oauthStateSecret] : signingKeys;
-  if (!keys) throw new Error("OAuth state secret required");
-  return keys;
-}
-
-type OAuthFlowContext = Omit<OAuthState, "issuedAt" | "nonce">;
-
-function beginOAuthFlow(deps: ServerDeps, signingKeys: string[] | undefined, state: OAuthFlowContext): Promise<string> {
-  if (deps.oauthFlows) return deps.oauthFlows.start(state);
-  return sealOAuthState(state, { secret: oauthStateKeys(deps, signingKeys)[0]! });
-}
-
-async function resumeOAuthFlow(
-  deps: ServerDeps,
-  signingKeys: string[] | undefined,
-  param: string,
-): Promise<OAuthState> {
-  const stored = deps.oauthFlows ? await deps.oauthFlows.finish(param) : null;
-  if (stored) return stored;
-  return openOAuthState(param, { secret: oauthStateKeys(deps, signingKeys), maxAgeMs: OAUTH_STATE_MAX_AGE_MS });
-}
 
 function parseAccountType(v: string | null | undefined): AccountType {
   return isAccountType(v) ? v : "default";
@@ -73,7 +50,7 @@ function safeReturnTo(value: unknown): string | undefined {
 }
 
 const APP_RETURN_CONTEXT = ["composioReturn", "slackReturn", "view", "session", "scope", "seq", "tab"];
-const APP_RETURN_OUTCOME = ["status", "error", "connectedAccountId", "connector"];
+const APP_RETURN_OUTCOME = ["status", "error", "connectedAccountId", "connector", "slackLink"];
 
 export function appReturnPath(body: Record<string, unknown>, returnTo: string): string | null {
   if (body.mobileReturn !== true) return returnTo;
@@ -146,6 +123,23 @@ async function connectorProviderStatus(
   return Object.fromEntries(entries);
 }
 
+async function linkNativeSlack(ctx: ApiCtx, principal: string, token: string): Promise<string | null> {
+  const linked = await slackApiCall<SlackAuthTest>(token, "auth.test", undefined, ctx.deps.slackWebClient)
+    .then((identity) => linkSlackIdentity(ctx, principal, identity, "native OAuth"))
+    .catch((error: unknown) => {
+      reportFailure("connectors: native Slack link", error);
+      return { error: "link_unavailable" };
+    });
+  if (!("error" in linked)) return null;
+  audit(ctx, {
+    principalId: principal,
+    action: "connector.oauth.slack_link_refused",
+    resource: linked.error,
+    scopeLabel: principal,
+  });
+  return linked.error;
+}
+
 async function oauthCallback(ctx: ApiCtx): Promise<void> {
   const { deps, url, res } = ctx;
   const actor = personKey(ctx.actor?.p);
@@ -159,7 +153,8 @@ async function oauthCallback(ctx: ApiCtx): Promise<void> {
   if (!code || !stateParam) return sendJson(res, 400, { error: "bad_request", message: "code and state required" });
   let state;
   try {
-    state = await resumeOAuthFlow(deps, ctx.signingKeys, stateParam);
+    state = await deps.oauthFlows.finish(stateParam);
+    if (!state) throw new Error("invalid OAuth state");
     if (state.provider !== provider) throw new Error("OAuth provider mismatch");
     if (state.orgId !== undefined && state.orgId !== configOrgId()) {
       throw new Error("OAuth state is for a different org");
@@ -200,6 +195,7 @@ async function oauthCallback(ctx: ApiCtx): Promise<void> {
       resource: provider,
       scopeLabel: state.principalId,
     });
+    const slackLink = provider === "slack" ? await linkNativeSlack(ctx, state.principalId, token.accessToken) : null;
     if (!linkedBefore)
       deps.connectionWake({
         principal: state.principalId,
@@ -214,10 +210,18 @@ async function oauthCallback(ctx: ApiCtx): Promise<void> {
       const dest = new URL(state.returnTo, "http://localhost");
       dest.searchParams.set("connector", provider);
       dest.searchParams.set("status", "connected");
+      if (slackLink) dest.searchParams.set("slackLink", slackLink);
       return sendRedirect(res, `${dest.pathname}${dest.search}${dest.hash}`);
     }
-    return sendJson(res, 200, { ok: true, provider, principalId: state.principalId, hosts });
+    return sendJson(res, 200, {
+      ok: true,
+      provider,
+      principalId: state.principalId,
+      hosts,
+      ...(slackLink ? { slackLink } : {}),
+    });
   } catch (e) {
+    reportFailure("connectors: oauth callback", e);
     return sendJson(res, 400, { error: "oauth_callback_failed", message: errMessage(e) });
   }
 }
@@ -388,7 +392,7 @@ async function oauthAuthorizeUrl(ctx: ApiCtx, start: OAuthStart): Promise<string
     return null;
   }
   const codeVerifier = oauthProvider(provider)?.pkce ? generateCodeVerifier() : undefined;
-  const state = await beginOAuthFlow(ctx.deps, ctx.signingKeys, {
+  const state = await ctx.deps.oauthFlows.start({
     provider,
     principalId,
     redirectUri,
@@ -560,7 +564,6 @@ export async function gmailSent(ctx: ApiCtx): Promise<void> {
   if (requestedAccountType !== null && !isAccountType(requestedAccountType))
     return sendJson(ctx.res, 400, { error: "bad_request" });
   const pageToken = ctx.url.searchParams.get("pageToken") ?? undefined;
-  if (pageToken && pageToken.length > 2048) return sendJson(ctx.res, 400, { error: "bad_request" });
   try {
     let accountType: AccountType | undefined;
     let auth: DerivedOAuthAuth | null | undefined;

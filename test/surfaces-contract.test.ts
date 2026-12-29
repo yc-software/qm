@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import type { SlackIdentityMode, SlackUser } from "../src/slack/identity.ts";
 import { externalSlackNamespace } from "../src/slack/external-access.ts";
 import { createSlackDeliverer } from "../src/slack/deliveries.ts";
@@ -9,7 +9,7 @@ import { createSlackSurface } from "../src/surfaces/slack/adapter.ts";
 import type { DeliveryProvenance } from "../src/types.ts";
 import { noCachedMessages as surfaceCache } from "./support/single-process.ts";
 
-const slackSurface = () => createSlackSurface({ deliveries: createDeliveryStore(), surfaceCache });
+const slackSurface = () => createSlackSurface({ deliveries: createMemoryDeliveryStore(), surfaceCache });
 
 const provenance = (sourceThreadRef: string): DeliveryProvenance => ({
   trigger: "cron",
@@ -36,11 +36,15 @@ test("slack adapter principals carry the classified slack identity", () => {
   const cases: [SlackIdentityMode, SlackUser | undefined, object][] = [
     ["slack-id", ada, { externalId: "U1", isExternalGuest: false, displayName: "ada" }],
     ["email", ada, { externalId: "ada@example.com", isExternalGuest: false, displayName: "ada" }],
-    ["slack-id", guest, { externalId: "U2", isExternalGuest: true, displayName: "U2" }],
-    ["email", guest, { externalId: "guest@example.com", isExternalGuest: true, displayName: "U2" }],
+    ["slack-id", guest, { externalId: "U2", isExternalGuest: true, displayName: "U2", outsiderKey: "T1:U2" }],
+    [
+      "email",
+      guest,
+      { externalId: "guest@example.com", isExternalGuest: true, displayName: "U2", outsiderKey: "T1:U2" },
+    ],
     ["email", bot, { externalId: "B1", isExternalGuest: false, isBot: true, displayName: "Helper Bot" }],
     ["slack-id", noEmail, { externalId: "U6", isExternalGuest: false, displayName: "U6" }],
-    ["email", noEmail, { externalId: "U6", isExternalGuest: true, displayName: "U6" }],
+    ["email", noEmail, { externalId: "U6", isExternalGuest: true, displayName: "U6", outsiderKey: "T1:U6" }],
     ["email", undefined, { externalId: "", isExternalGuest: true }],
   ];
   const surface = slackSurface();
@@ -53,7 +57,7 @@ test("slack adapter principals carry the classified slack identity", () => {
 });
 
 test("slack adapter post enqueues provenance, attachments and account routing", async () => {
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const surface = createSlackSurface({ deliveries, surfaceCache });
   const attachments = [{ name: "a.txt", mimetype: "text/plain", sizeBytes: 1, blobId: "blob-1" }];
   await surface.post(
@@ -91,7 +95,7 @@ test("slack adapter post enqueues provenance, attachments and account routing", 
 test("slack drainer delivers adapter posts under an external policy namespace only in their workspace", async () => {
   const policy = { companyDomains: ["company.example"], companyTeamIds: ["TCOMPANY"], serviceCredentials: [] };
   const namespace = externalSlackNamespace("TPARTNER", policy);
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const surface = createSlackSurface({ deliveries, surfaceCache });
   const ref = { surface: "slack", account: "partner", policyNamespace: namespace, kind: "channel" as const };
   await surface.post(

@@ -1,6 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { harness } from "./deep-link-boot-fixture.ts";
+import { harness, settle } from "./deep-link-boot-fixture.ts";
+
+test("settings lists popular apps from the first catalog page while the rest load", async () => {
+  let release = (): void => {};
+  const rest = new Promise<void>((resolve) => (release = resolve));
+  const page = (id: string, nextCursor: string | null) => Response.json({ items: [{ id, name: id }], nextCursor });
+  const toolkits = (path: string) =>
+    path.includes("cursor=2") ? rest.then(() => page("notion", null)) : page("gmail", "2");
+  const h = await harness({
+    path: "/settings/connections",
+    welcome: true,
+    api: (path) => (path.startsWith("/api/composio/toolkits") ? toolkits(path) : undefined),
+  });
+  h.releaseSessions();
+  await h.boot();
+  const names = () => [...document.querySelectorAll(".connection-picker-name")].map((name) => name.textContent);
+  await settle(() => names().length > 0);
+  assert.deepEqual(names(), ["gmail"]);
+  release();
+  await settle(() => names().length > 1);
+  assert.deepEqual(names(), ["gmail", "notion"]);
+  await h.close();
+});
 
 test("desktop connection buttons hand off before creating authorization state", async () => {
   const h = await harness({ path: "/settings/connections", welcome: true });

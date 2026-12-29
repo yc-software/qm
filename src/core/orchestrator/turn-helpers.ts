@@ -52,6 +52,7 @@ const GATED_SKILLS: Readonly<Record<string, { provider: string; appConnection?: 
   "google-drive-sheets": { provider: "google", appConnection: true },
   "google-workspace": { provider: "google", appConnection: true },
   linear: { provider: "linear", appConnection: true },
+  "microsoft-365": { provider: "microsoft" },
   "morning-digest": { provider: "x" },
   "auto-pilot": "review-gate",
   "slack-drafts": { provider: "slack" },
@@ -195,6 +196,7 @@ function principalAssertion(p: Principal): ActorAssertion {
     ...(p.type === "guest" ? { isExternalGuest: true } : {}),
     ...(p.teamIds ? { teamIds: p.teamIds } : {}),
     ...(p.displayName ? { displayName: p.displayName } : {}),
+    ...(p.outsiderKey ? { outsiderKey: p.outsiderKey } : {}),
   };
 }
 
@@ -233,6 +235,7 @@ export function replayableRequest(input: OrchestratorInput): TurnRequest {
     ...(input.detectOpener ? { detectOpener: input.detectOpener } : {}),
     ...(input.attachments?.length ? { attachments: input.attachments } : {}),
     ...(input.inboundNotes?.length ? { inboundNotes: input.inboundNotes } : {}),
+    ...(input.modelAccount ? { modelAccount: input.modelAccount } : {}),
     ...(input.model ? { model: input.model } : {}),
     ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
     ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
@@ -313,7 +316,7 @@ export interface TurnPostKeys {
   seed(completed: number): void;
   take(): number;
   key(destination: Destination, seq: number): string;
-  isFinalPostKey(key: string): boolean;
+  postSlot(key: string): number | undefined;
   readonly postPrefix: string;
   readonly ackKey: string;
 }
@@ -331,16 +334,16 @@ export function turnPostKeys(turnKey: string): TurnPostKeys {
     key(destination, seq) {
       return `${postPrefix}${destination.type}:${destination.target}:${seq}`;
     },
-    isFinalPostKey(key) {
-      if (!key.startsWith(postPrefix)) return false;
+    postSlot(key) {
+      if (!key.startsWith(postPrefix)) return undefined;
       const slot = key.slice(key.lastIndexOf(":") + 1);
       const n = Number(slot);
-      return slot.length > 0 && Number.isInteger(n) && n >= 0 && String(n) === slot;
+      return slot.length > 0 && Number.isInteger(n) && n >= 0 && String(n) === slot ? n : undefined;
     },
   };
 }
 
-export function deliveryCandidatesFor(
+export function candidateDestinationsFor(
   request: Pick<Partial<TurnRequest>, "surface" | "deliveryTarget" | "deliveryCandidates">,
   sessionScopeId: ScopeId,
 ): { candidates: CandidateDestination[]; defaultKey?: string } {
@@ -377,7 +380,7 @@ export function resolveTurnDelivery(turn: {
   persona: PersonaForTurn | null;
 }) {
   const { deps, input, scopeId, persona } = turn;
-  const delivery = deliveryCandidatesFor(input, scopeId);
+  const delivery = candidateDestinationsFor(input, scopeId);
   if (input.surfaceOrigin)
     for (const candidate of delivery.candidates) candidate.account = accountOf(input.surfaceOrigin);
   const defaultCandidate = delivery.candidates.find((c) => c.key === delivery.defaultKey);

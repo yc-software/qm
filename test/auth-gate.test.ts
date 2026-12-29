@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { createHash } from "node:crypto";
-import { createInsecureTestServer, createServer } from "../src/api/server.ts";
+import { createServer } from "../src/api/server.ts";
 import { signRequest } from "../src/auth/source-auth.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -23,7 +23,7 @@ test("the normal server refuses to start without source-auth material", () => {
 });
 
 function start(
-  signingSecret?: string,
+  signingSecret: string,
   options: Partial<Parameters<typeof createServer>[1]> = {},
 ): { base: string; close: () => Promise<void> } {
   const built = buildApp(
@@ -31,14 +31,12 @@ function start(
       dataDir: mkdtempSync(join(tmpdir(), "auth-")),
     }),
   );
-  const server = signingSecret
-    ? createServer(built.app, {
-        ...testCore(built),
-        replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
-        signingSecret,
-        ...options,
-      })
-    : createInsecureTestServer(built.app, testCore(built));
+  const server = createServer(built.app, {
+    ...testCore(built),
+    replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+    signingSecret,
+    ...options,
+  });
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   return { base, close: () => new Promise<void>((r) => server.close(() => r())) };
@@ -157,20 +155,6 @@ test("deployment ingress /d/:id is rejected 401 without a valid signature", asyn
   try {
     const res = await fetch(`${srv.base}/d/some-id/`, { headers: { "x-as-principal": "U-attacker" } });
     assert.equal(res.status, 401);
-  } finally {
-    await srv.close();
-  }
-});
-
-test("the explicit insecure test server leaves the boundary open", async () => {
-  const srv = start();
-  try {
-    const res = await fetch(`${srv.base}/v1/turns`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: turnBody("U1"),
-    });
-    assert.equal(res.status, 200);
   } finally {
     await srv.close();
   }

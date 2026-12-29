@@ -134,7 +134,7 @@ test("without a saved steer rule the built-in rule steers on the deployment's cl
     },
   };
   const audit = { record: () => {} } as unknown as AuditLog;
-  const steering = createSteering({ rules: async () => [] }, backend, audit, () => builtInSteerRule("utility"));
+  const steering = createSteering({ rules: async () => [] }, backend, audit, async () => builtInSteerRule("utility"));
   const steer = await steering({ tenant, scopeLabel: personalScope("u1") }, async () => rules);
   const note = await steer!([user("add an export endpoint")]);
   assert.equal(note?.guides.length, rules.length + 1);

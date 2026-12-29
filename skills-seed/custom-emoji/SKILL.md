@@ -37,8 +37,7 @@ The flow, cheapest first:
 
    Then base64 the normalized file and POST it to the emoji endpoint (`$AGENT_API_URL` and
    `$AGENT_API_TOKEN` are already in your environment). The upload runs core-side under your own
-   Slack session, or a configured fallback account if you don't have one — you don't touch any
-   browser yourself:
+   Slack session — you don't touch any browser yourself:
 
    ```bash
    B64=$(base64 -w0 /tmp/<name>.emoji.png)

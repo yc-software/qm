@@ -15,7 +15,7 @@ import { cleanDisplayName } from "../../identity/user-store.ts";
 import type { Meeting } from "../../sessions/session-meetings.ts";
 import { refuseImpersonated, sendJson } from "../http.ts";
 import { inboxView } from "./inbox.ts";
-import { meetingHeader, meetingIdOf } from "../meeting-header.ts";
+import { meetingHeader, meetingIdOf, meetingResource } from "../meeting-header.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
 import { CLIENT_RESULT_MAX_BODY_BYTES, postRunSignal, postTurn } from "./turns.ts";
 import { isObj } from "./shared.ts";
@@ -146,6 +146,8 @@ export async function webTurnBase(
   const appSlug = appEditSlug(threadRef, user);
   const inbox = threadRef === `web:${user}:inbox` ? await inboxContext(ctx) : undefined;
   const meeting = await meetingIn(ctx, threadRef);
+  const resource = meeting && meetingResource(meeting);
+  const shared = resource && (await ctx.app.grantees(tenantOf(ctx), resource.ownerScopeId, resource.ref)).length > 0;
   const liveEdit = appSlug ? await ctx.app.appLiveEdit(appSlug) : null;
   const failure = liveEdit?.draft?.failure;
   const failedPublish =
@@ -160,7 +162,7 @@ export async function webTurnBase(
     origin: ctx.actor?.imp ? { kind: "direct" } : { kind: "human" },
     deliveryTarget: threadRef,
     ...(inbox ? { conversationHeader: inbox } : {}),
-    ...(meeting ? { conversationHeader: meetingHeader(meeting) } : {}),
+    ...(meeting ? { conversationHeader: meetingHeader(Boolean(shared)) } : {}),
     ...(appSlug ? { conversationHeader: appEditNote(appSlug, liveEdit !== null, failedPublish) } : {}),
     text,
   };
@@ -224,6 +226,11 @@ function trimmed(raw: unknown, max: number): string | undefined {
   return typeof raw === "string" && raw.trim() ? raw.trim().slice(0, max) : undefined;
 }
 
+function pickedAccount(raw: unknown) {
+  if (raw !== "company" && raw !== "anthropic" && raw !== "openai") return {};
+  return { modelAccount: raw } as const;
+}
+
 async function maySendToLinkedChat(ctx: ApiCtx, user: string, threadRef: string): Promise<boolean> {
   if (
     ctx.actor?.imp ||
@@ -256,6 +263,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     return sendJson(ctx.res, 400, { error: "empty message" });
   const timezone = trimmed(p.timezone, 64);
   const modelOptions = {
+    ...pickedAccount(p.modelAccount),
     ...(typeof p.model === "string" && p.model ? { model: p.model } : {}),
     ...(typeof p.thinkingLevel === "string" && p.thinkingLevel ? { thinkingLevel: p.thinkingLevel } : {}),
     ...(typeof p.fastMode === "boolean" ? { fastMode: p.fastMode } : {}),
@@ -411,7 +419,10 @@ async function webRunSignal(ctx: ApiCtx): Promise<void> {
     const scope = typeof p.scopeId === "string" && p.scopeId ? p.scopeId : undefined;
     const resolved = await resolveWebConversation(ctx, user, threadRef, scope, trimmed(p.channelName, 200));
     if ("error" in resolved) return sendJson(ctx.res, 403, resolved);
-    request = await webTurnSaid(ctx, user, resolved.conversation, threadRef, text);
+    request = {
+      ...(await webTurnSaid(ctx, user, resolved.conversation, threadRef, text)),
+      ...pickedAccount(p.modelAccount),
+    };
   }
   return postRunSignal({
     ...ctx,

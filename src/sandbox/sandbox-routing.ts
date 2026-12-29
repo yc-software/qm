@@ -1,6 +1,6 @@
 import { SANDBOX_BACKEND_NAMES } from "../../cli/src/sandbox-providers.ts";
 import type { SandboxResource, SandboxResources } from "./sandbox-resources.ts";
-import { takeLoadSample, withLoadProbe, type LoadSample } from "./load-probe.ts";
+import { RUN_TAG_ENV, takeLoadSample, withLoadProbe, type LoadSample } from "./load-probe.ts";
 import { traceElapsed } from "../../plugins/chassis/src/error-reporting.ts";
 import { bootTenant, tenancyBooted } from "../tenants/boot.ts";
 import { boundTenant } from "../tenants/context.ts";
@@ -19,12 +19,16 @@ import {
   type Sandbox,
   type SandboxHandle,
   type StageOptions,
+  type StartProcessOptions,
   type TeardownOptions,
 } from "./sandbox.ts";
 
 const PRESSURE_RECORD_FULL60 = 75;
 const PRESSURE_CLEAR_FULL60 = 40;
 const LOAD_WRITE_INTERVAL_MS = 10_000;
+
+const tagged = (handle: SandboxHandle, o?: StartProcessOptions): StartProcessOptions | undefined =>
+  handle.runId ? { ...o, env: { ...o?.env, [RUN_TAG_ENV]: handle.runId } } : o;
 
 const createdSize = (
   sample: LoadSample,
@@ -195,7 +199,7 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
       const resourceId = handle.resourceId;
       if (!resourceId) return forHandle(handle).run(handle, command, execOpts);
       const result = await resources.use(resourceId, () =>
-        forHandle(handle).run(handle, withLoadProbe(command), execOpts),
+        forHandle(handle).run(handle, withLoadProbe(command, handle.runId), execOpts),
       );
       const { stdout, sample, commandMs } = takeLoadSample(result.stdout, Date.now());
       if (commandMs !== undefined) traceElapsed("exec.command", commandMs);
@@ -258,7 +262,7 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
               handle,
               async () => {
                 const sandbox = requireCap(forHandle(handle), "startProcess", handle.scopeId);
-                const started = await sandbox.startProcess(handle, command, o);
+                const started = await sandbox.startProcess(handle, command, tagged(handle, o));
                 try {
                   await register(started.processId);
                 } catch (error) {
@@ -281,7 +285,11 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
             ),
           startProcess: (handle: SandboxHandle, command: string, o?) => {
             const start = () =>
-              requireCap(forHandle(handle), "startProcess", handle.scopeId).startProcess(handle, command, o);
+              requireCap(forHandle(handle), "startProcess", handle.scopeId).startProcess(
+                handle,
+                command,
+                tagged(handle, o),
+              );
             return useHandle(handle, start);
           },
           readProcess: (handle: SandboxHandle, id: string, o?) =>

@@ -15,6 +15,7 @@ import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } 
 import { testCore } from "./support/build-app.ts";
 import type { PersistedUiState, UiStateStore } from "../src/surfaces/ui-state.ts";
 import { LIVE_VOICES } from "../src/voice/voice.ts";
+import { scopeId } from "../src/types.ts";
 import { VOICE_PROMPTS } from "../plugins/chassis/src/voice-prompts.ts";
 
 const testTmp = await mkdtemp(join(tmpdir(), "dictation-route-test-"));
@@ -57,7 +58,13 @@ const uiState = {
     return true;
   },
 } as unknown as UiStateStore;
-const base = await serve({ openaiApiKey: "voice-test-key", uiState });
+const base = await serve({
+  openaiApiKey: "voice-test-key",
+  uiState,
+  featureFlags: {
+    enabled: async (key: string, id: string) => key === "web_voice" && id === scopeId("personal", "alice"),
+  } as unknown as ServerDeps["featureFlags"],
+});
 const keyless = await serve({});
 const origin = browserSessionDeps.portalUrl;
 const identity = (user = "alice") => ({ cookie: browserSessionCookie(user) });
@@ -349,6 +356,63 @@ test("disconnecting a dictation request cancels its provider request", async (t)
   await Promise.all([rejected, cancelled.promise]);
 });
 
+test("desktop control requires web_voice and negotiates Realtime without chat context", async (t) => {
+  routeOpenAIToStub(t);
+  const connect = (headers = voiceHeaders) =>
+    fetch(`${base}/api/voice/control`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ sdp: "v=0\r\no=offer", briefing: "private" }),
+    });
+  assert.equal((await connect({ ...voiceHeaders, ...impersonating })).status, 404);
+  const native = { ...voiceHeaders, ...identity("bob"), "x-qm-client": "ios" };
+  assert.equal((await connect(native)).status, 404);
+  assert.equal((await connect({ ...voiceHeaders, origin: "https://elsewhere.example" })).status, 403);
+  openai = async (req, res) => {
+    assert.equal(req.url, "/v1/realtime/calls");
+    assert.equal(req.headers["openai-safety-identifier"]?.length, 64);
+    assert.equal(req.headers.authorization, "Bearer voice-test-key");
+    const parts = [];
+    for await (const chunk of req) parts.push(chunk);
+    const form = await new Response(Buffer.concat(parts), {
+      headers: { "content-type": req.headers["content-type"]! },
+    }).formData();
+    assert.equal(form.get("sdp"), "v=0\r\no=offer");
+    const session = JSON.parse(String(form.get("session")));
+    assert.equal(session.model, "gpt-realtime-2.1");
+    assert.equal(session.audio.input.turn_detection.create_response, false);
+    assert.equal(JSON.stringify(session).includes("private"), false);
+    res.end("v=0\r\no=answer");
+  };
+  const result = await connect();
+  assert.equal(result.status, 201);
+  assert.deepEqual(await result.json(), { sdp: "v=0\r\no=answer" });
+  const logged: string[] = [];
+  t.mock.method(console, "error", (line: unknown) => void logged.push(String(line)));
+  openai = reply(
+    400,
+    {
+      error: { type: "invalid_request_error", code: "invalid_sdp", param: "sdp", message: "a=ice-pwd:private-example" },
+    },
+    { "x-request-id": "req_offer" },
+  );
+  const rejected = await connect();
+  assert.equal(rejected.status, 502);
+  assert.deepEqual(await rejected.json(), {
+    error: "voice_rejected",
+    message: "OpenAI rejected the request. Retrying will not help.",
+  });
+  const log = logged.join("\n");
+  for (const detail of ["req_offer", "invalid_request_error", "invalid_sdp", "bodySha256", "redacted"])
+    assert.ok(log.includes(detail));
+  assert.ok(!log.includes("private-example"));
+  openai = reply(400, { error: { code: "missing_required_parameter", param: "session.model" } });
+  assert.equal((await connect()).status, 502);
+  assert.ok(logged.some((line) => line.includes("missing_required_parameter") && line.includes("session.model")));
+  openai = reply(200, {});
+  assert.equal((await connect()).status, 503);
+});
+
 test("provider network failures log their cause chain", async (t) => {
   const actualFetch = globalThis.fetch;
   t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -404,7 +468,7 @@ test("voice rejects invalid and oversized offers", async () => {
   assert.equal(large.status, 413);
 });
 
-test("voice relays only a sanitized SDP result and never a provider key", async (t) => {
+test("native voice works without web_voice and relays only a sanitized SDP result", async (t) => {
   const actualFetch = globalThis.fetch;
   let providerCalls = 0;
   t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -416,7 +480,11 @@ test("voice relays only a sanitized SDP result and never a provider key", async 
       api_key: "must-not-leak",
     });
   });
-  const response = await fetch(`${base}/api/voice/sessions`, { method: "POST", headers: voiceHeaders, body: offer });
+  const response = await fetch(`${base}/api/voice/sessions`, {
+    method: "POST",
+    headers: { ...voiceHeaders, ...identity("bob"), "x-qm-client": "ios" },
+    body: offer,
+  });
   assert.equal(response.status, 201);
   assert.equal(providerCalls, 1);
   assert.deepEqual(await response.json(), {

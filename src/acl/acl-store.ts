@@ -1,7 +1,5 @@
 import type { Grant, GrantedHandle, Principal, ScopeId } from "../types.ts";
-import { parseScopeId } from "../types.ts";
 import { parseRef } from "./resource-ref.ts";
-import { samePerson } from "../directory/person.ts";
 import type { ResourceKind } from "./resource-ref.ts";
 import type { FileArtifact, FileArtifactRef } from "../files/file-artifact-store.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -54,36 +52,15 @@ export async function reachableFileGrants(
   return new Set(grants.filter((g) => isFileGrant(g) && reaches(g)).map((g) => fileGrantKey(g.ownerScopeId, g.ref)));
 }
 
-export type ScopeManagement = (principalId: string, scopeId: ScopeId, authoredBy?: string) => Promise<boolean>;
-
-function ownerOf(scopeId: ScopeId): string | null {
-  const { kind, ref } = parseScopeId(scopeId);
-  return kind === "personal" ? ref : null;
-}
-
-function isMembershipManaged(scopeId: ScopeId): boolean {
-  const { kind } = parseScopeId(scopeId);
-  return kind === "channel" || kind === "group";
-}
-
 export interface AclStore {
-  grant(tenant: Tenant, g: Grant | readonly Grant[], authoredBy?: string): Promise<void>;
-  revoke(
-    tenant: Tenant,
-    ownerScopeId: ScopeId,
-    ref: string,
-    granteeScopeId: ScopeId,
-    revokedBy: string,
-    authoredBy?: string,
-  ): Promise<void>;
+  grant(tenant: Tenant, g: Grant | readonly Grant[]): Promise<void>;
+  revoke(tenant: Tenant, ownerScopeId: ScopeId, ref: string, granteeScopeId: ScopeId): Promise<void>;
   replaceGrantsIfCurrent(
     tenant: Tenant,
     ownerScopeId: ScopeId,
     ref: string,
     expected: readonly Grant[],
     replacement: readonly Grant[],
-    changedBy: string,
-    authoredBy?: string,
   ): Promise<boolean>;
   handlesFor(tenant: Tenant, scopeIds: readonly ScopeId[]): Promise<GrantedHandle[]>;
   handlesForAudience(
@@ -127,7 +104,6 @@ type GrantQuery = {
 );
 
 export interface AclStoreOptions {
-  manages?: ScopeManagement;
   resolveFiles?: (refs: readonly FileArtifactRef[]) => Promise<FileArtifact[]>;
 }
 
@@ -196,34 +172,17 @@ export function createAclStore(persist: GrantPersistence, opts: AclStoreOptions 
     return result;
   }
 
-  async function canManage(scopeId: ScopeId, principalId: string, authoredBy?: string): Promise<boolean> {
-    const owner = ownerOf(scopeId);
-    if (owner !== null) return samePerson(principalId, owner);
-    if (isMembershipManaged(scopeId) && opts.manages) return opts.manages(principalId, scopeId, authoredBy);
-    return true;
-  }
   return {
-    async grant(tenant, g, authoredBy) {
+    async grant(tenant, g) {
       const grants = [g].flat();
-      const grantors = new Map(grants.map((x) => [`${x.ownerScopeId}\n${x.grantedBy}`, x]));
-      for (const x of grantors.values())
-        if (!(await canManage(x.ownerScopeId, x.grantedBy, authoredBy))) {
-          throw new Error("only a manager of this scope may grant access (no transitive re-share)");
-        }
       await validateFileGrants(grants);
       await persist.put(tenant, grants);
     },
-    async revoke(tenant, ownerScopeId, ref, granteeScopeId, revokedBy, authoredBy) {
-      if (!(await canManage(ownerScopeId, revokedBy, authoredBy))) {
-        throw new Error("only a manager of this scope may revoke access");
-      }
+    async revoke(tenant, ownerScopeId, ref, granteeScopeId) {
       const matches = await persist.find(tenant, { ownerScopeId, ref, granteeScopeIds: [granteeScopeId] });
       for (const g of matches) await persist.remove(tenant, g);
     },
-    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy) {
-      if (!(await canManage(ownerScopeId, changedBy, authoredBy))) {
-        throw new Error("only a manager of this scope may replace access grants");
-      }
+    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement) {
       if (
         expected.some((grant) => grant.ownerScopeId !== ownerScopeId || grant.ref !== ref) ||
         replacement.some((grant) => grant.ownerScopeId !== ownerScopeId || grant.ref !== ref)

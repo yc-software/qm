@@ -50,7 +50,7 @@ import { beginNavigation, cancelNavigation, endNavigation, navigationInFlight } 
 import { icon } from "./icons";
 import { isPhone, markDesktopEmbed, onPhoneChange, trackVisualViewport } from "./viewport";
 import { markConnectorConnected } from "./chat";
-import { clearSkillsCache, resyncModelSelection } from "./composer";
+import { clearSkillsCache } from "./composer";
 import { allConversations, ensureDeliveryStream, mainConversation, onExitCanvas } from "./conversations";
 import { reloadIntoServedRelease } from "./stale-release";
 import { notificationPrompt, onNotificationStateChange, startNotifications } from "./notifications";
@@ -104,6 +104,7 @@ import {
   openNewChat,
   openConversationIds,
 } from "./sessions";
+import { landOnMainChat } from "./bot-details";
 import { openCronById, renderCronsPage, resetActiveCron, routeCronsHistory } from "./crons";
 import { renderLoopsPage, resetActiveLoop } from "./loops";
 import { meetingsNavRow } from "./meeting-note";
@@ -131,7 +132,7 @@ import {
   routeKeychainHistory,
 } from "./keychain";
 import { openAppById, renderApps } from "./apps-page";
-import { renderMemory, resetMemoryState } from "./memory";
+import { linkedMemoryFact, renderMemory, resetMemoryState } from "./memory";
 import { openPinnedApp, pinnedAppTarget, renderPinnedApp } from "./pinned-app";
 import { onPinsChange, pinDropHandlers, pinnedRows, pinsState, refreshPins } from "./app-pins";
 import { renderInbox, resetActiveInboxItem, resetInboxState, routeInboxHistory } from "./inbox";
@@ -197,6 +198,19 @@ function startFireAndForgetFromMenu(): void {
   startNewChat()?.armFireAndForget();
 }
 
+function openRailChatMenu(event: PointerEvent | FocusEvent): void {
+  if (navExpanded() || quickFireOpen()) return;
+  const hovered = event instanceof PointerEvent && event.pointerType === "mouse";
+  const tabbed = event.type === "focusin" && (event.target as HTMLElement).matches(":focus-visible");
+  const control = event.currentTarget as HTMLElement;
+  if ((hovered || tabbed) && !control.classList.contains("open")) toggleFormMenu(event);
+}
+
+function closeRailChatMenu(event: PointerEvent | FocusEvent): void {
+  const control = event.currentTarget as HTMLElement;
+  if (!navExpanded() && !control.contains(event.relatedTarget as Node | null)) closeFormMenus();
+}
+
 function startPersonaChatFromMenu(personaId: string): void {
   closeFormMenus();
   closeSidebarOnNarrowView();
@@ -221,6 +235,7 @@ const adminHomeUrl = (): string => (can("admin") ? ADMIN_HOME_URL : `${UI_BASE}/
 function viewUrlItem(): string | null {
   if (appState.currentView === "app") return pinnedAppTarget();
   if (appState.currentView === "files") return linkedFileShown();
+  if (appState.currentView === "memory") return linkedMemoryFact();
   return null;
 }
 
@@ -279,14 +294,16 @@ if (!appEl) throw new Error("missing #app");
 let sidebarOpen = !isPhone();
 trackVisualViewport();
 
-const SIDEBAR_MIN_W = 200;
-const SIDEBAR_MAX_W = 520;
-const SIDEBAR_W_KEY = "webui:sidebar-w";
+function sidebarPane(): string {
+  return botRailShown() ? "bot-rail" : "sidebar";
+}
 
 function applySavedSidebarWidth(): void {
-  const saved = Number(localStorage.getItem(SIDEBAR_W_KEY));
-  if (Number.isFinite(saved) && saved >= SIDEBAR_MIN_W && saved <= SIDEBAR_MAX_W) {
-    document.documentElement.style.setProperty("--sidebar-w", `${saved}px`);
+  for (const pane of ["sidebar", "bot-rail"]) {
+    const saved = Number(localStorage.getItem(`webui:${pane}-w`));
+    if (Number.isFinite(saved) && saved > 0) {
+      document.documentElement.style.setProperty(`--${pane}-w`, `${saved}px`);
+    }
   }
 }
 
@@ -294,22 +311,24 @@ function startSidebarResize(e: PointerEvent): void {
   e.preventDefault();
   const handle = e.currentTarget as HTMLElement;
   const startX = e.clientX;
-  const sidebar = (appEl as HTMLElement).querySelector<HTMLElement>(".sidebar");
+  const pane = sidebarPane();
+  const sidebar = (appEl as HTMLElement).querySelector<HTMLElement>(`.${pane}`);
   if (!sidebar) return;
   const startW = sidebar.getBoundingClientRect().width;
   handle.setPointerCapture(e.pointerId);
   document.body.classList.add("resizing-sidebar");
-  let w = startW;
   const onMove = (ev: PointerEvent) => {
-    w = Math.min(SIDEBAR_MAX_W, Math.max(SIDEBAR_MIN_W, startW + (ev.clientX - startX)));
-    document.documentElement.style.setProperty("--sidebar-w", `${w}px`);
+    const w = Math.max(0, startW + ev.clientX - startX);
+    document.documentElement.style.setProperty(`--${pane}-w`, `${w}px`);
   };
   const onUp = () => {
     handle.removeEventListener("pointermove", onMove);
     handle.removeEventListener("pointerup", onUp);
     handle.removeEventListener("lostpointercapture", onUp);
     document.body.classList.remove("resizing-sidebar");
-    localStorage.setItem(SIDEBAR_W_KEY, String(Math.round(w)));
+    const width = sidebar.offsetWidth;
+    document.documentElement.style.setProperty(`--${pane}-w`, `${width}px`);
+    localStorage.setItem(`webui:${pane}-w`, String(width));
   };
   handle.addEventListener("pointermove", onMove);
   handle.addEventListener("pointerup", onUp);
@@ -317,8 +336,9 @@ function startSidebarResize(e: PointerEvent): void {
 }
 
 function resetSidebarWidth(): void {
-  document.documentElement.style.removeProperty("--sidebar-w");
-  localStorage.removeItem(SIDEBAR_W_KEY);
+  const pane = sidebarPane();
+  document.documentElement.style.removeProperty(`--${pane}-w`);
+  localStorage.removeItem(`webui:${pane}-w`);
 }
 
 const ICON = {
@@ -388,11 +408,9 @@ async function exitImpersonation(): Promise<void> {
 
 function impersonationBanner(by: string) {
   return html`
-    <div class="impersonation-banner" role="status">
-      <span class="impersonation-banner-text"
-        >Viewing the assistant as <b>${appState.me?.user ?? ""}</b>. You are <b>${by}</b></span
-      >
-      <button class="impersonation-banner-exit" type="button" @click=${exitImpersonation}>Exit impersonation</button>
+    <div class="top-banner" role="status">
+      <span>Viewing the assistant as <b>${appState.me?.user ?? ""}</b>. You are <b>${by}</b></span>
+      <button class="top-banner-action" type="button" @click=${exitImpersonation}>Exit impersonation</button>
     </div>
   `;
 }
@@ -571,11 +589,13 @@ export function mountShell(): void {
   render(
     html`
       ${banner}
-      <div class="layout ${sidebarOpen ? "" : "sidebar-closed"} ${banner !== nothing ? "bannered" : ""}">
+      <div
+        class="layout ${navExpanded() ? "" : "sidebar-closed"} ${botRailLayout() ? "bot-layout" : ""} ${botRailShown() ? "bot-rail-shown" : ""} ${banner !== nothing ? "bannered" : ""}"
+      >
         <aside
           class="sidebar"
           aria-label="Navigation"
-          data-tip-placement=${sidebarOpen ? "top" : "right"}
+          data-tip-placement=${navExpanded() ? "top" : "right"}
           @keydown=${onSidebarKeydown}
         >
           <div class="brand">
@@ -596,6 +616,7 @@ export function mountShell(): void {
           <div class="sidebar-footer" id="sidebar-footer"></div>
         </aside>
         <button class="sidebar-scrim" type="button" aria-label="Close sidebar" @click=${toggleSidebar}></button>
+        <aside class="bot-rail" id="bot-rail" aria-label="Bots"></aside>
         <div
           class="sidebar-resize-handle"
           role="separator"
@@ -615,6 +636,7 @@ export function mountShell(): void {
         <section class="main" id="main" tabindex="-1">
           <div class="empty">Pick a conversation, or start a new chat.</div>
         </section>
+        <aside class="bot-details" id="bot-details" aria-label="Bot details" hidden></aside>
       </div>
     `,
     appEl as HTMLElement,
@@ -622,19 +644,26 @@ export function mountShell(): void {
   appState.topEl = (appEl as HTMLElement).querySelector("#sidebar-top");
   appState.listEl = (appEl as HTMLElement).querySelector("#sidebar-body");
   appState.mainEl = (appEl as HTMLElement).querySelector("#main");
+  appState.botRailEl = (appEl as HTMLElement).querySelector("#bot-rail");
+  appState.botDetailsEl = (appEl as HTMLElement).querySelector("#bot-details");
   footerEl = (appEl as HTMLElement).querySelector("#sidebar-footer");
   renderSidebarFooter();
   renderSidebarTop();
-  updateSidebarToggleLabels();
   syncSidebarAccessibility(false);
 }
 
-const actionRow = (glyph: IconNode | TemplateResult, label: string, run: (event: MouseEvent) => void, active = false) =>
+const actionRow = (
+  glyph: IconNode | TemplateResult,
+  label: string,
+  run: (event: MouseEvent) => void,
+  active = false,
+  tipped = true,
+) =>
   html`<button
     class="navrow ${active ? "active" : ""}"
     type="button"
     aria-label=${label}
-    ${tip(sidebarOpen ? "" : label)}
+    ${tip(navExpanded() || !tipped ? "" : label)}
     @click=${(event: MouseEvent) => {
       closeSidebarOnNarrowView();
       run(event);
@@ -726,7 +755,7 @@ export function renderSidebarTop(): void {
       href=${deepLinkPath(UI_BASE, v, null)}
       data-view=${v}
       aria-label=${label}
-      ${tip(sidebarOpen ? "" : label)}
+      ${tip(navExpanded() ? "" : label)}
     >
       ${icon(glyph, 17)}<span>${label}</span>
     </a>`;
@@ -744,7 +773,8 @@ export function renderSidebarTop(): void {
         ${getStartedRow()}
         ${pinnedRows({
           activeId: appState.currentView === "app" ? pinnedAppTarget() : null,
-          collapsed: !sidebarOpen,
+          collapsed: !navExpanded(),
+          botRail: botRailLayout(),
         })}
         ${actionRow(Search, "Search", () => {
           hideTooltip();
@@ -753,7 +783,7 @@ export function renderSidebarTop(): void {
         ${sidebarDestinations().map((d) => navRow(d.view, d.glyph, d.label))}
         ${meetingsNavRow({
           active: highlighted("meetings"),
-          collapsed: !sidebarOpen,
+          collapsed: !navExpanded(),
           open: (sessionId) => {
             closeSidebarOnNarrowView();
             openMeetingSession(sessionId);
@@ -766,7 +796,15 @@ export function renderSidebarTop(): void {
           openBrowse();
         })}
       </nav>
-      <div class="nav new-chat-nav menu-control form-menu-control" data-align="right" data-drop="down">
+      <div
+        class="nav new-chat-nav menu-control form-menu-control"
+        data-align="right"
+        data-drop="down"
+        @pointerenter=${openRailChatMenu}
+        @pointerleave=${closeRailChatMenu}
+        @focusin=${openRailChatMenu}
+        @focusout=${closeRailChatMenu}
+      >
         ${actionRow(
           quickFireShown() ? ChevronsUp : ICON.newChat,
           quickFireShown() ? FIRE_AND_FORGET : newChatLabel,
@@ -779,6 +817,7 @@ export function renderSidebarTop(): void {
             startNewChat();
           },
           quickFireOpen(),
+          false,
         )}
         <button
           class="navrow menu-button new-chat-menu-btn"
@@ -808,7 +847,7 @@ export function renderSidebarTop(): void {
               : nothing
           }
           ${
-            personas.length
+            navExpanded() && personas.length
               ? html`
                   <div class="new-chat-menu-sep" role="separator"></div>
                   <div class="new-chat-menu-head" role="presentation">Bots</div>
@@ -1044,6 +1083,27 @@ function showConversationError(unavailable: boolean): void {
   document.title = `${unavailable ? "Couldn't load conversation" : "Conversation not found"} · ${brandName()}`;
 }
 
+export function botRailLayout(): boolean {
+  return can("bot-first") && !isPhone();
+}
+
+function navExpanded(): boolean {
+  return sidebarOpen && !botRailLayout();
+}
+
+function botRailShown(): boolean {
+  return sidebarOpen && botRailLayout();
+}
+
+function syncSidebarLayout(): void {
+  const root = appEl as HTMLElement;
+  const layout = root.querySelector(".layout");
+  layout?.classList.toggle("sidebar-closed", !navExpanded());
+  layout?.classList.toggle("bot-layout", botRailLayout());
+  layout?.classList.toggle("bot-rail-shown", botRailShown());
+  root.querySelector(".sidebar")?.setAttribute("data-tip-placement", navExpanded() ? "top" : "right");
+}
+
 function toggleSidebar(): void {
   setSidebarOpen(!sidebarOpen);
 }
@@ -1090,17 +1150,21 @@ appEl.addEventListener("touchcancel", () => (swipe = null), { passive: true });
 
 onPhoneChange((phone) => {
   if (phone && sidebarOpen) setSidebarOpen(false, false);
-  else syncSidebarAccessibility(false);
+  else {
+    syncSidebarLayout();
+    renderSidebarTop();
+    renderList();
+    syncSidebarAccessibility(false);
+  }
 });
 
 function setSidebarOpen(open: boolean, moveFocus = true): void {
   if (open && isPhone()) document.dispatchEvent(new CustomEvent("qm:close-overlays"));
   if (!open) closeFormMenus();
   sidebarOpen = open;
-  (appEl as HTMLElement).querySelector(".layout")?.classList.toggle("sidebar-closed", !sidebarOpen);
-  (appEl as HTMLElement).querySelector(".sidebar")?.setAttribute("data-tip-placement", open ? "top" : "right");
-  updateSidebarToggleLabels();
+  syncSidebarLayout();
   renderSidebarTop();
+  renderList();
   syncSidebarAccessibility(moveFocus);
 }
 
@@ -1111,6 +1175,13 @@ function syncSidebarAccessibility(moveFocus: boolean): void {
   const scrim = root.querySelector<HTMLButtonElement>(".sidebar-scrim");
   const modal = isPhone() && sidebarOpen;
   if (!sidebar || !main || !scrim) return;
+  const label = sidebarToggleLabel();
+  const expanded = String(sidebarOpen);
+  for (const button of root.querySelectorAll(".sidebar-toggle")) {
+    button.setAttribute("aria-expanded", expanded);
+    button.setAttribute("aria-label", label);
+    attachTooltip(button, label);
+  }
   main.inert = modal;
   sidebar.setAttribute("role", modal ? "dialog" : "navigation");
   if (modal) sidebar.setAttribute("aria-modal", "true");
@@ -1136,16 +1207,8 @@ function onSidebarKeydown(event: KeyboardEvent): void {
 }
 
 function sidebarToggleLabel(): string {
+  if (botRailLayout()) return sidebarOpen ? "Hide bots" : "Show bots";
   return sidebarOpen ? "Hide sidebar" : "Show sidebar";
-}
-
-function updateSidebarToggleLabels(): void {
-  const collapseLabel = sidebarToggleLabel();
-  (appEl as HTMLElement).querySelectorAll<HTMLButtonElement>(".sidebar-toggle").forEach((btn) => {
-    btn.setAttribute("aria-expanded", sidebarOpen ? "true" : "false");
-    btn.setAttribute("aria-label", collapseLabel);
-    attachTooltip(btn, collapseLabel);
-  });
 }
 
 export function replacePanePreservingFocus(host: HTMLElement): void {
@@ -1188,7 +1251,7 @@ window.addEventListener("focus", () => {
 });
 
 function warmDeferredChunks(): void {
-  const warm = (): void => void import("@earendil-works/pi-web-ui").catch(() => {});
+  const warm = (): void => void import("@earendil-works/pi-web-ui").catch((e) => reportHandledError("web-ui: warm", e));
   const ric = (window as unknown as { requestIdleCallback?: (cb: () => void) => void }).requestIdleCallback;
   if (ric) ric(warm);
   else setTimeout(warm, 1500);
@@ -1341,7 +1404,6 @@ export async function boot(): Promise<void> {
   if (runtimeConfig) {
     seedRuntimeConfig(personalScope, runtimeConfig);
   }
-  resyncModelSelection();
   mountShell();
   renderList();
   shellMounted = true;
@@ -1448,8 +1510,9 @@ export async function boot(): Promise<void> {
     if (restoreLast) openNewChat(null, null, welcomeThreadRef(me.user));
     else mainConversation().newChat(undefined, welcomeThreadRef(me.user));
     renderSidebarTop();
-  } else if (!(restoreLast && mountRestoredCanvas()) && !mainConversation().state.threadRef) {
-    mainConversation().newChat();
+  } else {
+    if (!(restoreLast && mountRestoredCanvas()) && !mainConversation().state.threadRef) mainConversation().newChat();
+    if (bareEntry && restoreLast) void landOnMainChat();
   }
 }
 

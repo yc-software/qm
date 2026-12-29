@@ -1,10 +1,16 @@
 import { parseSuggestedActivities, type SuggestedActivity } from "../../plugins/chassis/src/suggested-activities.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
-import { isAgentReply } from "../sessions/items.ts";
 import type { CronStore } from "../cron/cron-store.ts";
 import type { Scheduler } from "../cron/scheduler.ts";
-import { claimManagedCron, nightlyAt, personalManagedProfile, type ManagedCronClaim } from "../cron/managed.ts";
+import {
+  claimManagedCron,
+  latestManagedResult,
+  nightlyAt,
+  ownedPersonalCron as owned,
+  personalManagedProfile,
+  type ManagedCronClaim,
+} from "../cron/managed.ts";
 import { scopeId } from "../types.ts";
 import { personIds } from "../directory/person.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -30,7 +36,6 @@ export interface SuggestedActivityProfile extends ManagedCronClaim {
   timezone: string;
   lastSeenAt: number;
   lastBootstrapAt?: number;
-  dismissalRefreshAt?: number;
   managedAction?: string;
   seeds?: SuggestedActivity[];
   dismissed?: DismissedActivity[];
@@ -62,8 +67,6 @@ export function createSuggestedActivityService(deps: {
   now?: () => number;
 }) {
   const now = deps.now ?? Date.now;
-  const owned = (cron: Cron | null, principalId: string): cron is Cron =>
-    !!cron && cron.owner === principalId && cron.ownerScopeId === scopeId("personal", principalId);
 
   const managedPrefix = `${SUGGESTED_ACTIVITIES_TASK}\n\nDeployment guidance:\n`;
   const actionFor = (seeds: SuggestedActivity[], dismissed: DismissedActivity[] = []) =>
@@ -81,27 +84,16 @@ export function createSuggestedActivityService(deps: {
     await deps.store.merge(cron.owner, { managedAction: action });
   };
 
-  const latestResult = async (cron: Cron, principalId: string) => {
-    const { runs } = await deps.crons.listFires(cron.id, { limit: 10 });
-    for (const run of runs.toReversed()) {
-      if (run.status !== "ok" || !run.sessionId) continue;
-      const session = await deps.sessions.get(run.sessionId);
-      if (!session || session.scopeId !== scopeId("personal", principalId) || session.threadRef !== run.threadRef)
-        continue;
-      const seq = await deps.sessions.latestItemSeq(session.id);
-      const items = await deps.sessions.getItems(session.id, { sinceSeq: Math.max(0, seq - 20), limit: 20 });
-      const text = items.findLast(isAgentReply)?.text;
-      if (typeof text !== "string") continue;
-      try {
-        const activities = parseSuggestedActivities(text);
-        if (activities.length < VISIBLE_COUNT || activities.length > GENERATED_COUNT) continue;
-        return { runs, activities, firedAt: run.firedAt };
-      } catch {
-        continue;
-      }
+  const parseActivities = (text: string): SuggestedActivity[] | undefined => {
+    try {
+      const activities = parseSuggestedActivities(text);
+      return activities.length < VISIBLE_COUNT || activities.length > GENERATED_COUNT ? undefined : activities;
+    } catch {
+      return undefined;
     }
-    return { runs, activities: undefined, firedAt: 0 };
   };
+  const latestResult = (cron: Cron, principalId: string) =>
+    latestManagedResult(deps, cron, principalId, parseActivities);
 
   const undismissed = (activities: SuggestedActivity[], profile: SuggestedActivityProfile) => {
     const dismissed = new Set(profile.dismissed?.map((entry) => entry.id));
@@ -150,34 +142,12 @@ export function createSuggestedActivityService(deps: {
       const cron = await deps.crons.get(profile.cronId!);
       if (!owned(cron, principalId) || cron.archived) return fallback;
       await syncAction(cron, profile);
-      const { runs, activities: latest, firedAt: latestAt } = await latestResult(cron, principalId);
+      const { runs, result: latest, firedAt: latestAt } = await latestResult(cron, principalId);
       let pending = runs.some((run) => run.status === "running");
       const dismissedAt = Math.max(0, ...(profile.dismissed ?? []).map((entry) => entry.at));
       if ((refresh || !poll) && !pending && cron.enabled && dismissedAt > (runs.at(-1)?.firedAt ?? 0)) {
-        let won = false;
-        await deps.store.update(principalId, (value) => {
-          won = (value.dismissalRefreshAt ?? 0) < dismissedAt;
-          return won ? { ...value, dismissalRefreshAt: dismissedAt } : value;
-        });
-        if (!won) pending = true;
-        else {
-          const release = async () => {
-            await deps.store.update(principalId, (value) =>
-              value.dismissalRefreshAt === dismissedAt ? { ...value, dismissalRefreshAt: 0 } : value,
-            );
-          };
-          const result = await deps.scheduler.runNow(cron.id).catch(async (err: unknown) => {
-            await release().catch((releaseErr: unknown) => {
-              throw new AggregateError(
-                [err, releaseErr],
-                "runNow failed and releasing the dismissal refresh claim failed",
-              );
-            });
-            throw err;
-          });
-          pending = result.started || result.reason === "already_running";
-          if (!pending) await release();
-        }
+        const result = await deps.scheduler.runNow(cron.id);
+        pending = result.started || result.reason === "already_running";
       } else if (
         !pending &&
         cron.enabled &&
@@ -203,7 +173,7 @@ export function createSuggestedActivityService(deps: {
       const profile = await deps.store.get(principalId);
       if (!profile) return false;
       const cron = profile.cronId ? await deps.crons.get(profile.cronId) : null;
-      const latest = owned(cron, principalId) ? (await latestResult(cron, principalId)).activities : undefined;
+      const latest = owned(cron, principalId) ? (await latestResult(cron, principalId)).result : undefined;
       const activity = [...(latest ?? []), ...(profile.seeds ?? [])].find((candidate) => candidate.id === id);
       if (!activity) return false;
       const dismiss = (value: SuggestedActivityProfile): SuggestedActivityProfile => ({

@@ -2,7 +2,6 @@ import type { CommandPolicy, EgressPolicy, ScopeId } from "../types.ts";
 import { scopeId } from "../types.ts";
 import { defaultOrgPolicy } from "../policy/command-policy.ts";
 import { randomBytes } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { perTenant, tenantListeners } from "../tenants/cache.ts";
@@ -56,6 +55,7 @@ interface PersistedModelAccount extends PersistedScopedFlag {
 }
 
 export type PersistedScopedFlag = ScopedRow<"on", boolean>;
+export type OutsiderAccess = "allowed" | "askable" | "blocked";
 export interface PersistedBaseModel {
   scopeId: ScopeId;
   embeddingModelId?: string;
@@ -104,6 +104,7 @@ export interface OrgBranding {
   markUrl?: string;
   selfLabel?: string;
   orgName?: string;
+  greeting?: string;
   supportSlackUrl?: string;
 }
 export interface PersistedDeploymentIdentity {
@@ -144,8 +145,9 @@ export interface ScopedConfigStore {
   setApprovalGrantModes(id: ScopeId, modes: ApprovalGrantModes): Promise<void>;
   getEgress(id: ScopeId): EgressPolicy | null;
   setEgress(id: ScopeId, policy: EgressPolicy): Promise<void>;
-  setExternalSlackParticipants(id: ScopeId, on: boolean): Promise<void>;
-  getExternalSlackParticipantsDurable(id: ScopeId): Promise<boolean>;
+  setExternalSlackParticipants(id: ScopeId, on: boolean | null, outsiders?: readonly string[]): Promise<void>;
+  getExternalSlackParticipantsDurable(id: ScopeId): Promise<boolean | null>;
+  outsiderAccess(id: ScopeId, outsiders: readonly (string | undefined)[]): Promise<OutsiderAccess>;
   getChannelHeaderPin(id: ScopeId): boolean;
   setChannelHeaderPin(id: ScopeId, on: boolean | null): Promise<void>;
   getChannelHeaderPinDurable(id: ScopeId): Promise<boolean>;
@@ -210,13 +212,12 @@ export interface ScopedConfigStore {
 export interface ConfigStoreMaps {
   connectorClients?: DurableMap<StoredConnectorClient>;
   souls?: DurableMap<PersistedSoul>;
-  soulHistory?: DurableMap<PersistedSoulRevision>;
   commandPolicies?: DurableMap<ScopedRow<"policy", CommandPolicy>>;
   securityPostures?: DurableMap<PersistedSecurityPosture>;
   sharingPostures?: DurableMap<PersistedSharingPosture>;
   approvalGrantModes?: DurableMap<PersistedApprovalGrantModes>;
   egressPolicies?: DurableMap<PersistedEgressPolicy>;
-  externalSlackParticipants?: DurableMap<PersistedScopedFlag>;
+  externalSlackParticipants?: DurableMap<PersistedScopedFlag & { outsiders?: readonly string[] }>;
   channelHeaderPin?: DurableMap<PersistedScopedFlag>;
   baseModels?: DurableMap<PersistedBaseModel>;
   orgAmbient?: DurableMap<PersistedScopedFlag>;
@@ -235,7 +236,6 @@ export interface ConfigStoreMaps {
 const CONFIG_STORE_TABLES: Record<keyof ConfigStoreMaps, string> = {
   connectorClients: "connector_clients",
   souls: "soul_configs",
-  soulHistory: "soul_history",
   commandPolicies: "command_policies",
   securityPostures: "security_postures",
   sharingPostures: "sharing_postures",
@@ -279,24 +279,22 @@ export function createConfigStore(
     secrets?: SecretStoreFactory;
     defaultSecurityPosture?: SecurityPosture;
     defaultSharingPosture?: SharingPosture;
+    trustedOutsiders?: () => Promise<readonly string[]>;
   },
 ): ScopedConfigStore {
   const tenantState = perTenant<{
     souls: Map<ScopeId, { content: string; version: number }>;
     soulHistory: Map<ScopeId, PersistedSoulRevision[]>;
-    legacySoulHistory: Map<ScopeId, PersistedSoulRevision[]>;
     baseModels: Map<ScopeId, PersistedBaseModel>;
     soulRows: DataLoader<ScopeId, PersistedSoul | null>;
     hydrated?: Promise<void>;
   }>(() => ({
     souls: new Map([[org, defaultOrgSoul]]),
     soulHistory: new Map(),
-    legacySoulHistory: new Map(),
     baseModels: new Map(),
     soulRows: scopedRows(opts.souls),
   }));
   const soulStore = opts.souls;
-  const soulHistoryStore = opts.soulHistory;
   const baseModelStore = opts.baseModels;
   const slackEmojiCatalogStore = opts.slackEmojiCatalog;
   const deploymentIdentity = opts.deploymentIdentity;
@@ -357,7 +355,11 @@ export function createConfigStore(
     sharingPostures: field("sharingPostures", "posture"),
     approvalGrantModes: field("approvalGrantModes", "modes"),
     egressPolicies: field("egressPolicies", "policy"),
-    externalSlackParticipants: field("externalSlackParticipants", "on"),
+    externalSlackParticipants: setting(
+      "externalSlackParticipants",
+      ({ on, outsiders }) => ({ on, outsiders }),
+      (id, value) => ({ scopeId: id, ...value }),
+    ),
     channelHeaderPin: field("channelHeaderPin", "on"),
     orgAmbient: field("orgAmbient", "on", true),
     interactiveFastMode: field("interactiveFastMode", "on", true),
@@ -459,32 +461,44 @@ export function createConfigStore(
     else tenantState().soulHistory.delete(id);
   };
   const cloneSoul = (soul: PersistedSoul | null): SoulSnapshot => (soul ? structuredClone(soul) : null);
-  const mergeSoulHistory = (
-    embedded: readonly PersistedSoulRevision[] | undefined,
-    legacy: readonly PersistedSoulRevision[],
-  ): PersistedSoulRevision[] => {
-    const byVersion = new Map<number, PersistedSoulRevision>();
-    for (const revision of legacy) byVersion.set(revision.version, revision);
-    for (const revision of embedded ?? []) byVersion.set(revision.version, revision);
-    return [...byVersion.values()].sort((a, b) => b.version - a.version);
-  };
-  const historyIncludingCurrent = (
-    current: PersistedSoul,
-    legacy: readonly PersistedSoulRevision[],
-  ): PersistedSoulRevision[] => {
-    const history = mergeSoulHistory(current.history, legacy);
-    if (!history.some((revision) => revision.version === current.version)) {
-      history.push({
-        scopeId: current.scopeId,
-        content: current.content,
-        version: current.version,
-        updatedAt: current.updatedAt ?? 0,
-        ...(current.updatedBy ? { updatedBy: current.updatedBy } : {}),
-      });
-      history.sort((a, b) => b.version - a.version);
-    }
-    return history;
-  };
+  const writeSoul = (
+    id: ScopeId,
+    expectedVersion: number | null,
+    content: string,
+    updatedBy?: string,
+    sessionId?: string,
+  ): Promise<number | null> =>
+    writeQueue(`soul:${id}`, async () => {
+      const next = (version: number, history: PersistedSoulRevision[]): PersistedSoul => {
+        const revision: PersistedSoulRevision = {
+          scopeId: id,
+          content,
+          version,
+          updatedAt: Date.now(),
+          ...(updatedBy ? { updatedBy } : {}),
+          ...(sessionId ? { sessionId } : {}),
+        };
+        return { ...revision, history: [revision, ...history], mutationId: randomBytes(12).toString("hex") };
+      };
+      const accepts = (version: number) => expectedVersion === null || version === expectedVersion;
+      let accepted = false;
+      const append = (current: PersistedSoul): PersistedSoul => {
+        accepted = accepts(current.version);
+        return accepted ? next(current.version + 1, current.history ?? []) : current;
+      };
+      let saved = await soulStore.update(id, append);
+      if (!saved) {
+        const baseVersion = tenantState().souls.get(id)?.version ?? 0;
+        if (!accepts(baseVersion)) return null;
+        const candidate = next(baseVersion + 1, []);
+        saved = await soulStore.putIfAbsent(id, candidate);
+        accepted = saved.mutationId === candidate.mutationId;
+        if (!accepted && expectedVersion === null) saved = await soulStore.update(id, append);
+      }
+      if (!accepted || !saved) return null;
+      loadSoulCache(id, saved);
+      return saved.version;
+    });
 
   return {
     async refreshSecurity(ids) {
@@ -503,7 +517,7 @@ export function createConfigStore(
     hydrate() {
       const state = tenantState();
       if (!state.hydrated) {
-        const { souls, soulHistory, legacySoulHistory, baseModels } = state;
+        const { souls, soulHistory, baseModels } = state;
         state.hydrated = (async () => {
           const identity = await deploymentIdentity.putIfAbsent("singleton", { orgId });
           if (identity.orgId !== orgId) throw new Error(`database belongs to org ${identity.orgId}, not ${orgId}`);
@@ -511,16 +525,6 @@ export function createConfigStore(
             souls.set(r.scopeId, { content: r.content, version: r.version });
             if (r.history?.length) soulHistory.set(r.scopeId, r.history);
           }
-          for (const r of await soulHistoryStore.all()) {
-            const legacyRevisions = legacySoulHistory.get(r.scopeId) ?? [];
-            if (!legacyRevisions.some((revision) => revision.version === r.version)) legacyRevisions.push(r);
-            legacySoulHistory.set(r.scopeId, legacyRevisions);
-            const revisions = soulHistory.get(r.scopeId) ?? [];
-            if (!revisions.some((revision) => revision.version === r.version)) revisions.push(r);
-            soulHistory.set(r.scopeId, revisions);
-          }
-          for (const revisions of legacySoulHistory.values()) revisions.sort((a, b) => b.version - a.version);
-          for (const revisions of soulHistory.values()) revisions.sort((a, b) => b.version - a.version);
           for (const r of await baseModelStore.all()) baseModels.set(r.scopeId, r);
           await Promise.all(allSettings.map((setting) => setting.hydrate()));
         })();
@@ -532,89 +536,12 @@ export function createConfigStore(
       return state.hydrated;
     },
     getSoul: (id) => tenantState().souls.get(id)?.content ?? null,
-    setSoul(id, content, updatedBy, sessionId) {
-      return writeQueue(`soul:${id}`, async () => {
-        const legacy = tenantState().legacySoulHistory.get(id) ?? [];
-        const append = (current: PersistedSoul): PersistedSoul => {
-          const revision: PersistedSoulRevision = {
-            scopeId: id,
-            content,
-            version: current.version + 1,
-            updatedAt: Date.now(),
-            ...(updatedBy ? { updatedBy } : {}),
-            ...(sessionId ? { sessionId } : {}),
-          };
-          return {
-            ...revision,
-            history: [revision, ...historyIncludingCurrent(current, current.history === undefined ? legacy : [])],
-            mutationId: randomBytes(12).toString("hex"),
-          };
-        };
-        let saved = await soulStore.update(id, append);
-        if (!saved) {
-          const baseVersion = tenantState().souls.get(id)?.version ?? 0;
-          const revision: PersistedSoulRevision = {
-            scopeId: id,
-            content,
-            version: baseVersion + 1,
-            updatedAt: Date.now(),
-            ...(updatedBy ? { updatedBy } : {}),
-            ...(sessionId ? { sessionId } : {}),
-          };
-          const mutationId = randomBytes(12).toString("hex");
-          const candidate: PersistedSoul = { ...revision, history: [revision], mutationId };
-          const canonical = await soulStore.putIfAbsent(id, candidate);
-          saved = canonical.mutationId === mutationId ? canonical : await soulStore.update(id, append);
-        }
-        if (!saved) throw new Error("SOUL disappeared during atomic update");
-        tenantState().legacySoulHistory.delete(id);
-        loadSoulCache(id, saved);
-        return saved.version;
-      });
+    async setSoul(id, content, updatedBy, sessionId) {
+      const version = await writeSoul(id, null, content, updatedBy, sessionId);
+      if (version === null) throw new Error("SOUL disappeared during atomic update");
+      return version;
     },
-    async setSoulIfVersion(id, expectedVersion, content, updatedBy, sessionId) {
-      return writeQueue(`soul:${id}`, async () => {
-        const version = expectedVersion + 1;
-        const revision: PersistedSoulRevision = {
-          scopeId: id,
-          content,
-          version,
-          updatedAt: Date.now(),
-          ...(updatedBy ? { updatedBy } : {}),
-          ...(sessionId ? { sessionId } : {}),
-        };
-        const legacyHistory = tenantState().legacySoulHistory.get(id) ?? [];
-        const mutationId = randomBytes(12).toString("hex");
-        const candidate: PersistedSoul = { ...revision, history: [revision], mutationId };
-        const durable = await soulStore.get(id);
-        let saved: PersistedSoul;
-        if (!durable) {
-          if ((tenantState().souls.get(id)?.version ?? 0) !== expectedVersion) return null;
-          const canonical = await soulStore.putIfAbsent(id, candidate);
-          if (canonical.mutationId !== mutationId) return null;
-          saved = canonical;
-        } else {
-          let accepted = false;
-          const updated = await soulStore.update(id, (current) => {
-            if (current.version !== expectedVersion) return current;
-            accepted = true;
-            return {
-              ...candidate,
-              history: [
-                revision,
-                ...historyIncludingCurrent(current, current.history === undefined ? legacyHistory : []),
-              ],
-            };
-          });
-          if (!accepted || !updated) return null;
-          saved = updated;
-        }
-        tenantState().souls.set(id, { content: saved.content, version: saved.version });
-        tenantState().soulHistory.set(id, saved.history ?? [revision]);
-        tenantState().legacySoulHistory.delete(id);
-        return saved.version;
-      });
-    },
+    setSoulIfVersion: writeSoul,
     soulVersion: (id) => tenantState().souls.get(id)?.version ?? 0,
     soulHistory: (id) => (tenantState().soulHistory.get(id) ?? []).slice(0, 25),
     captureSoulSnapshot(id) {
@@ -662,10 +589,21 @@ export function createConfigStore(
       settings.approvalGrantModes.set(id, { session: !!modes.session, always: !!modes.always }),
     getEgress: (id) => settings.egressPolicies.get(id) ?? (id === org ? orgDefaultEgress : null),
     setEgress: (id, policy) => settings.egressPolicies.set(id, policy),
-    setExternalSlackParticipants: (id, on) => settings.externalSlackParticipants.set(id, on),
+    setExternalSlackParticipants: (id, on, outsiders) =>
+      settings.externalSlackParticipants.set(id, on === null ? null : { on, outsiders }),
     getExternalSlackParticipantsDurable: async (id) =>
-      ((await settings.externalSlackParticipants.durable(org)) ?? false) ||
-      ((await settings.externalSlackParticipants.durable(id)) ?? false),
+      (await settings.externalSlackParticipants.durable(id))?.on ?? null,
+    async outsiderAccess(id, outsiders) {
+      const [everywhere, room] = await Promise.all([
+        settings.externalSlackParticipants.durable(org),
+        settings.externalSlackParticipants.durable(id),
+      ]);
+      if (everywhere) return everywhere.on ? "allowed" : "blocked";
+      if (outsiders.includes(undefined)) return "blocked";
+      const installed = room?.on === false ? [] : ((await opts.trustedOutsiders?.()) ?? []);
+      const trusted = new Set([...installed, ...(room?.outsiders ?? [])]);
+      return outsiders.every((key) => trusted.has(key!)) ? "allowed" : "askable";
+    },
     getChannelHeaderPin: (id) => settings.channelHeaderPin.get(id) ?? settings.channelHeaderPin.get(org) ?? false,
     async setChannelHeaderPin(id, on) {
       await settings.channelHeaderPin.set(id, on);
@@ -828,24 +766,7 @@ export function createConfigStore(
         baseModelStore.get(id),
         ...allSettings.map((setting) => setting.refresh(id)),
       ]);
-      let refreshedSoul = soul;
-      const legacyHistory = tenantState().legacySoulHistory.get(id) ?? [];
-      if (soul && soul.history === undefined && legacyHistory.length) {
-        const mergedHistory = mergeSoulHistory(soul.history, legacyHistory);
-        if (!isDeepStrictEqual(mergedHistory, soul.history ?? [])) {
-          refreshedSoul = soulStore.update
-            ? await soulStore.update(id, (current) =>
-                current.history !== undefined
-                  ? current
-                  : { ...current, history: mergeSoulHistory(current.history, legacyHistory) },
-              )
-            : { ...soul, history: mergedHistory };
-        }
-        tenantState().legacySoulHistory.delete(id);
-      } else if (soul?.history !== undefined) {
-        tenantState().legacySoulHistory.delete(id);
-      }
-      loadSoulCache(id, refreshedSoul);
+      loadSoulCache(id, soul);
       if (baseModel) tenantState().baseModels.set(id, baseModel);
       else tenantState().baseModels.delete(id);
     },

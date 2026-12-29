@@ -283,7 +283,7 @@ export function decodeCursor(cursor: string): { createdAt: number; id: string } 
   }
 }
 
-export function clampLimit(limit?: number): number {
+export function clampFilePageLimit(limit?: number): number {
   if (limit == null || !Number.isFinite(limit) || limit <= 0) return DEFAULT_LIMIT;
   return Math.min(Math.floor(limit), MAX_LIMIT);
 }

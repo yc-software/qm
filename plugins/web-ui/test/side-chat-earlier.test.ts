@@ -65,6 +65,10 @@ test("open a side chat from an earlier inherited assistant reply", async () => {
     const discuss = document.querySelector<HTMLButtonElement>(".side-chat-discuss");
     assert.ok(discuss);
     discuss.click();
+    const question = document.querySelector<HTMLTextAreaElement>(".side-chat-draft textarea")!;
+    question.value = "Why?";
+    question.dispatchEvent(new window.Event("input", { bubbles: true }));
+    question.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     await until(() => Boolean(forkBody));
     assert.deepEqual(forkBody, { upToSeq: 3, sideChat: { entrySeq: 1, quote: "worker crashes", occurrence: 0 } });
   } finally {

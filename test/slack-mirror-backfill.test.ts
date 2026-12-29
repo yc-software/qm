@@ -46,11 +46,10 @@ function fixture(fail?: Error, opts: { externalAccess?: boolean; externalOn?: bo
     },
   };
   const directory = {
-    getChannelInfo: async (_c: any, ch: string) => ({ id: ch, is_ext_shared: ch === "C_EXT" }),
-    allInternalRosters: async (_c: any, refs: Array<{ id: string }>) =>
-      refs[0]?.id === "C_ERR"
-        ? Promise.reject(new Error("members_failed"))
-        : new Map(refs.filter((r) => !opts.allow || opts.allow.includes(r.id)).map((r) => [r.id, []])),
+    isAllInternalRoom: async (_c: any, ch: string) => {
+      if (ch === "C_ERR") throw new Error("members_failed");
+      return ch !== "C_EXT" && (!opts.allow || opts.allow.includes(ch));
+    },
   };
   const { externalAccess } = opts;
   const externalParticipantsEnabled = async () => opts.externalOn ?? true;

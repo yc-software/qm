@@ -246,7 +246,7 @@ test("QA: anthropic-protocol custom provider serves a real turn (correct wire sh
     assert.equal((model as { api?: string }).api, "anthropic-messages");
     const reply = await oneShot("qa-ant", model as unknown as Model<Api>, { antcompat: "sk-ant-qa" }, "terse", "go");
     assert.equal(reply, "VERIFIED MODEL REPLY");
-    const call = upstream.requests.find((s) => s.path.endsWith("/v1/messages"));
+    const call = upstream.requests.find((s) => s.path.endsWith("/v1/messages?beta=true"));
     assert.ok(call, "messages request reached the anthropic-compatible upstream");
     assert.equal(call.body.model, "claude-compat");
     assert.equal(call.key, "sk-ant-qa", "anthropic wire auth uses x-api-key");
@@ -397,7 +397,7 @@ test("QA: a custom provider saved without a key check cannot reach a loopback ad
       }
     }
     assert.deepEqual(hits, []);
-    assert.deepEqual(redirected, ["POST /v1/chat/completions", "POST /v1/responses", "POST /v1/messages"]);
+    assert.deepEqual(redirected, ["POST /v1/chat/completions", "POST /v1/responses", "POST /v1/messages?beta=true"]);
     assert.deepEqual(
       [...new Set(logged)],
       ["openai", "openai-responses", "anthropic"].map(

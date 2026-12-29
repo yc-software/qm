@@ -17,7 +17,7 @@ import {
   type PorterSandboxLike,
 } from "./porter-client.ts";
 import { shq } from "../util/shell.ts";
-import { commandScript, forcesEgress, turnEnv } from "./sandbox-env.ts";
+import { commandScript, forcesEgress, turnEnv, WORKSPACE_BASENAME } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import { createExecExport, createBackendBlobStaging, createExecFileOps, posixJoin } from "./exec-file-ops.ts";
 import {
@@ -40,7 +40,6 @@ import type {
   ImageFor,
 } from "./sandbox.ts";
 
-const WORKSPACE_BASENAME = "workspace";
 const GUEST_PROBE_TIMEOUT_SEC = 10;
 const EGRESS_TAG = "qm-egress";
 const SCOPE_TAG = "qm-scope";
@@ -144,7 +143,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
       .catch((e) => {
         if (errMessage(e).includes("egress restriction is not available")) {
           throw new Error(
-            `porter sandbox ${name}: EGRESS_PROXY_URL is set but this cluster has egress restriction turned off, so Porter refuses to create the body at all — enable it on the cluster's sandbox-api system application or add porter to EGRESS_PROXY_EXEMPT_BACKENDS (docs/porter.md) (${errMessage(e)})`,
+            `porter sandbox ${name}: EGRESS_PROXY_URL is set but this cluster has egress restriction turned off, so Porter refuses to create the body at all — enable it on the cluster's sandbox-api system application or add porter to EGRESS_PROXY_EXEMPT_BACKENDS (${errMessage(e)})`,
             { cause: e },
           );
         }
@@ -314,8 +313,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
       try {
         const credLinks = scratch ? "" : ` && ${ephemeralCredLinkScript(homeDir, opts.credentialPaths ?? [])}`;
         const prep = await execRaw(name, `mkdir -p ${shq(workspaceDir)}${credLinks}`, 60);
-        if (prep.code !== 0)
-          throw new Error(`porter provision prep failed: ${(prep.stderr || prep.stdout).slice(0, 200)}`);
+        if (prep.code !== 0) throw new Error(`porter provision prep failed: ${prep.stderr || prep.stdout}`);
 
         return handle;
       } catch (err) {

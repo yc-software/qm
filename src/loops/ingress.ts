@@ -10,13 +10,15 @@ import type { LoopOutputStore } from "./output-store.ts";
 import type { LoopFireService } from "./loop-fire.ts";
 import { getVerifier, type VerifierInput } from "../webhooks/verifiers.ts";
 import { hashId } from "../util/crypto.ts";
+import { jitteredBackoffMs } from "../util/async.ts";
 import { errMessage, swallow } from "../util/errors.ts";
-import { isObj } from "./sources/adapter.ts";
+import { isObj } from "../util/objects.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { withTenant } from "../tenants/context.ts";
 import { slackConversationRef } from "./sources/slack.ts";
 import { isDirectChannelType } from "../slack/payloads.ts";
-import { createGmailPushClient, verifyGmailPush, type GmailCursor, type GmailPushConfig } from "./gmail-push.ts";
+import { createGmailPushClient, type GmailCursor } from "./gmail-push.ts";
+import { gmailNotification, verifyGmailPush, type GmailPushConfig } from "../connectors/gmail-push.ts";
 import { personalScope } from "../types.ts";
 
 export interface LoopIngress {
@@ -176,7 +178,7 @@ export function createLoopIngress(deps: LoopIngressDeps) {
           swallow("Loop ingress delivery", error);
           await deps.sources.merge(source.id, { lastError: errMessage(error) });
           await deps.deliveries.merge(delivery.id, {
-            nextAttemptAt: Date.now() + Math.min(3_600_000, 30_000 * 2 ** Math.min(attempt, 7)),
+            nextAttemptAt: Date.now() + jitteredBackoffMs(attempt + 1, { baseDelayMs: 30_000, maxDelayMs: 3_600_000 }),
           });
           return;
         }
@@ -353,18 +355,13 @@ export function createLoopIngress(deps: LoopIngressDeps) {
           ))
         )
           return { status: 401, body: "Invalid Pub/Sub identity" };
-        let notification: Record<string, unknown>;
+        let notification;
         try {
-          const envelope = JSON.parse(request.rawBody);
-          if (typeof envelope.message?.data !== "string") throw new Error("Missing data");
-          notification = JSON.parse(Buffer.from(envelope.message.data, "base64").toString());
-          if (typeof notification.emailAddress !== "string" || !/^\d+$/.test(String(notification.historyId)))
-            throw new Error("Invalid notification");
+          notification = gmailNotification(request.rawBody);
         } catch {
           return { status: 400, body: "Invalid Gmail notification" };
         }
-        const email = String(notification.emailAddress).toLowerCase();
-        const historyId = String(notification.historyId);
+        const { email, historyId } = notification;
         for (const tenant of await deps.tenants.gmailTenants(email))
           await inTenant(tenant, async () => {
             for (const source of await deps.sources.all())

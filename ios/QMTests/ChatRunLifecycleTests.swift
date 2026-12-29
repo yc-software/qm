@@ -5,21 +5,21 @@ import XCTest
 
 @MainActor
 final class ChatRunLifecycleTests: ChatStubTestCase {
+  private func workStates(_ chat: ChatModel) -> [NativeWorkItem.State] {
+    chat.timeline.items.compactMap { item in
+      guard case .work(let work) = item.content else { return nil }
+      return work.state(active: item.active)
+    }
+  }
+
   func testAcceptedSendFollowsRunWhenConcurrentActivityRefreshIsCancelled() async throws {
     let chat = try chat("lifecycle-accepted")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     chat.draft = "Question"
     let sending = Task { await chat.send() }
     let turn = key(chat, "/api/turn")
     await stub { $0.received[turn] == 1 }
-    let queue = QueuedInputsModel(
-      client: chat.client, threadRef: chat.conversation.threadRef,
-      scopeID: chat.conversation.scopeId
-    ) { await chat.reconcileActivity($0) }
+    let queue = queuedInputs(for: chat)
     let discovering = Task { await queue.refresh() }
     let history = key(chat, "/api/sessions/chat")
     await stub { $0.received[history] == 2 }
@@ -45,10 +45,6 @@ final class ChatRunLifecycleTests: ChatStubTestCase {
 
   func testInactiveSnapshotRepairsActivityAfterResumeLookupFailure() async throws {
     let chat = try chat("lifecycle-resume-failure")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     await until { chat.partial == "Current response" }
     chat.draft = "Keep this unsent draft"
@@ -57,10 +53,7 @@ final class ChatRunLifecycleTests: ChatStubTestCase {
     await stub { $0.stopped[events] == 1 }
     await chat.resume()
     XCTAssertEqual(chat.messages.map(\.text), ["Question", "Answer"])
-    let queue = QueuedInputsModel(
-      client: chat.client, threadRef: chat.conversation.threadRef,
-      scopeID: chat.conversation.scopeId
-    ) { await chat.reconcileActivity($0) }
+    let queue = queuedInputs(for: chat)
     await queue.refresh()
     XCTAssertEqual(ChatReconciliationProtocol.log.received[key(chat, "/api/runs/active")], 3)
     XCTAssertNil(queue.activeRunID)
@@ -73,16 +66,9 @@ final class ChatRunLifecycleTests: ChatStubTestCase {
 
   func testInactiveSnapshotDoesNotStopAnAuthoritativelyRunningResponse() async throws {
     let chat = try chat("lifecycle-still-running")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     await until { chat.partial == "Current response" }
-    let queue = QueuedInputsModel(
-      client: chat.client, threadRef: chat.conversation.threadRef,
-      scopeID: chat.conversation.scopeId
-    ) { await chat.reconcileActivity($0) }
+    let queue = queuedInputs(for: chat)
     await queue.refresh()
     XCTAssertNil(queue.activeRunID)
     XCTAssertEqual(ChatReconciliationProtocol.log.received[key(chat, "/api/runs/active")], 2)
@@ -101,26 +87,16 @@ final class ChatRunLifecycleTests: ChatStubTestCase {
     ]
     for (suffix, messages, states) in scenarios {
       let chat = try chat("lifecycle-terminal-activity-\(suffix)")
-      defer {
-        chat.pause()
-        chat.client.signOut()
-      }
       await chat.resume()
       await until { chat.partial == "Current response" }
       XCTAssertEqual(
-        chat.timeline.items.compactMap { item -> NativeWorkItem.State? in
-          guard case .work(let work) = item.content else { return nil }
-          return work.state(active: item.active)
-        }, [.running], suffix)
+        workStates(chat), [.running], suffix)
 
       await chat.reconcileActivity(.init(runId: nil, queued: []))
 
       XCTAssertEqual(chat.messages.map(\.text), messages, suffix)
       XCTAssertEqual(
-        chat.timeline.items.compactMap { item -> NativeWorkItem.State? in
-          guard case .work(let work) = item.content else { return nil }
-          return work.state(active: item.active)
-        }, states, suffix)
+        workStates(chat), states, suffix)
       XCTAssertNil(chat.activeRunID, suffix)
       XCTAssertTrue(chat.displayedPartial.isEmpty, suffix)
       XCTAssertNil(chat.error, suffix)
@@ -129,10 +105,6 @@ final class ChatRunLifecycleTests: ChatStubTestCase {
 
   func testExpandedReasoningUpdatesForSameBlockWithoutTranscriptRefresh() async throws {
     let chat = try chat("lifecycle-reasoning-deltas")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     await until { chat.liveReasoning.first?.text == "First thought" }
     let section = try XCTUnwrap(
@@ -165,14 +137,7 @@ final class ChatRunLifecycleTests: ChatStubTestCase {
 
     release(chat, "/api/runs/run/events", 1)
     await until { (chat.liveReasoning.first?.text.count ?? 0) > 600 }
-    let deadline = ContinuousClock.now + .seconds(3)
-    while controller.sizeThatFits(in: proposed).height <= initialHeight + 200,
-      ContinuousClock.now < deadline
-    {
-      try await Task.sleep(for: .milliseconds(20))
-    }
-
-    XCTAssertGreaterThan(controller.sizeThatFits(in: proposed).height, initialHeight + 200)
+    try await eventually { controller.sizeThatFits(in: proposed).height > initialHeight + 200 }
     XCTAssertEqual(ChatReconciliationProtocol.log.received[key(chat, "/api/sessions/chat")], 1)
     XCTAssertEqual(chat.liveReasoning.count, 1)
     XCTAssertEqual(
@@ -184,10 +149,6 @@ final class ChatRunLifecycleTests: ChatStubTestCase {
 
   func testReopeningDuringAnEmptyActiveSnapshotKeepsTheResponseAndReconnects() async throws {
     let chat = try chat("lifecycle-still-running")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     await until { chat.partial == "Current response" }
     chat.draft = "Keep my follow-up"
@@ -206,10 +167,6 @@ final class ChatRunLifecycleTests: ChatStubTestCase {
 
   func testHealthyStreamRetriesMissedHistoryAfterReopening() async throws {
     let chat = try chat("lifecycle-history-gap")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.refresh()
     XCTAssertTrue(chat.hasLoadedTranscript)
     XCTAssertEqual(chat.messages.map(\.text), ["Earlier question", "Earlier answer"])
@@ -238,10 +195,6 @@ final class ChatRunLifecycleTests: ChatStubTestCase {
 
   func testRejectedLookupCannotInterruptTerminalHistoryRefresh() async throws {
     let chat = try chat("lifecycle-terminal-lookup-race")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     await until { chat.partial == "Current response" }
     let lookup = key(chat, "/api/runs/run")
@@ -272,10 +225,6 @@ final class ChatRunLifecycleTests: ChatStubTestCase {
 
   func testFailedResumeReconnectsKnownRunAndLaterRejectionStopsIt() async throws {
     let chat = try chat("lifecycle-unmonitored-rejection")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     await until { chat.partial == "Current response" }
     chat.pause()
@@ -302,10 +251,6 @@ final class ChatRunLifecycleTests: ChatStubTestCase {
 
   func testSupersededResumeFailureCannotReplaceNewerHealthyState() async throws {
     let chat = try chat("lifecycle-stale-resume")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     let first = Task { await chat.resume() }
     let active = key(chat, "/api/runs/active")
     await stub { $0.received[active] == 1 }
@@ -324,10 +269,6 @@ final class ChatRunLifecycleTests: ChatStubTestCase {
 
   func testBackgroundResumeRestoresSameRunWithoutPublishingStoppedStream() async throws {
     let chat = try chat("lifecycle-background")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     await until { chat.partial == "Before background" }
     chat.draft = "Unsent during background"
@@ -348,10 +289,6 @@ final class ChatRunLifecycleTests: ChatStubTestCase {
 
   func testRunFinishedWhilePausedRestoresOneFinalReplyWithoutReopeningStream() async throws {
     let chat = try chat("lifecycle-completed")
-    defer {
-      chat.pause()
-      chat.client.signOut()
-    }
     await chat.resume()
     await until { chat.partial == "Current response" }
     chat.pause()

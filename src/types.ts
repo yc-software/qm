@@ -1,3 +1,4 @@
+import type { ModelBilling } from "./model/model-route.ts";
 import type { MessageSource, SurfaceClient } from "../plugins/chassis/src/client-surface.ts";
 import type { ResolvedSecurityPolicy } from "./security/security-posture.ts";
 import type { SharingPosture } from "./resolution/sharing-posture.ts";
@@ -19,6 +20,7 @@ export interface Principal {
   type: PrincipalType;
   teamIds?: string[];
   displayName?: string;
+  outsiderKey?: string;
 }
 
 export const SCOPE_KINDS = ["personal", "channel", "team", "org", "group", "persona"] as const;
@@ -196,6 +198,7 @@ export interface SpawnMeta extends Pick<
   | "model"
   | "thinkingLevel"
   | "fastMode"
+  | "reportTo"
 > {
   personaVia?: string[];
   openFingerprint?: string;
@@ -236,10 +239,12 @@ export interface Session {
   runtime?: TurnRuntime;
   personaId?: string;
   meetingId?: string;
+  replyPreview?: string;
   lastActivityAt?: number;
   hasEntries?: boolean;
   working?: boolean;
   awaitingInput?: boolean;
+  approvals?: { pending: number; latestAt: number };
   lastTurnFailed?: boolean;
   canContinue?: boolean;
   backgroundJobs?: number;
@@ -302,6 +307,7 @@ export interface Destination {
   persona?: WornPersona;
   threadTs?: string;
   editRef?: string;
+  outboxOnly?: true;
   unfurlLinks?: boolean;
   react?: { messageTs: string; emoji: string };
   delete?: { messageTs: string };
@@ -439,11 +445,19 @@ export interface OverheardMessage {
   mentions?: Record<string, string>;
 }
 
+export interface WatchBinding {
+  id: string;
+  sourceHash: string;
+}
+
 export type TurnOrigin =
   | { kind: "human"; id?: string; messageTs?: string; entryTs?: string }
   | { kind: "ambient"; id?: string; entryTs?: string; live?: boolean }
   | {
       kind: "automation";
+      mixedAmbientBatch?: true;
+      requiredGrantId?: string;
+      watch?: WatchBinding;
       screenData?: string;
       destination?: Destination;
       fire?: true;
@@ -477,6 +491,7 @@ export interface TurnRequestFields {
   midTurn?: "steer" | "queue";
   surfaceOrigin?: TurnSurfaceOrigin;
   sessionSenderId?: string;
+  reportTo?: string;
   delegatingRunId?: string;
   privateSessionMessage?: true;
   sessionMessageDepth?: number;
@@ -494,7 +509,7 @@ export interface TurnRequestFields {
   cronScript?: import("./triggers/types.ts").CronScript;
   cronScriptTrial?: boolean;
   infrequentCron?: boolean;
-  modelAccount?: "company";
+  modelAccount?: import("./resolution/config-store.ts").ModelAccount;
   personaId?: string;
   botActor?: boolean;
   conversationHeader?: string;
@@ -537,9 +552,46 @@ export interface ActorAssertion {
   isBot?: boolean;
   teamIds?: string[];
   displayName?: string;
+  outsiderKey?: string;
 }
 
-export interface PendingApproval {
+interface StrictToolGrant {
+  tool: string;
+  proposedInput?: Record<string, unknown>;
+}
+
+export type CompleteApprovalText = "command" | "signoff";
+
+export type IncompleteInput =
+  | "sensitive_key"
+  | "secret_pattern"
+  | "rescreen"
+  | "repeated_secret"
+  | "serialization"
+  | "destination"
+  | "verification"
+  | "omitted";
+
+interface ApprovalDisclosure {
+  completeText?: CompleteApprovalText;
+  incompleteInput?: IncompleteInput;
+  strictToolGrant?: StrictToolGrant;
+}
+
+export interface ToolApproval extends ApprovalDisclosure {
+  command: string;
+  reason: string;
+  kind?: "approval";
+  matched?: string;
+  purpose?: string;
+  approvalKey?: string;
+  summary?: string;
+  grantModes?: ApprovalGrantModes;
+  call?: ApprovedToolCallSpec;
+  grant?: ApprovalGrantOffer;
+}
+
+export interface PendingApproval extends ApprovalDisclosure {
   requestId: string;
   sessionId?: string;
   command: string;
@@ -553,9 +605,10 @@ export interface PendingApproval {
   blocksInput?: boolean;
   kind?: "approval" | "input";
   executesOnApprove?: boolean;
-  call?: ApprovedToolCallSpec;
+  call?: ApprovedToolCallSpec & { complete?: true };
   grantCovers?: string;
   grantCaution?: string;
+  subagent?: string;
 }
 
 export interface ApprovedToolCallSpec {
@@ -565,7 +618,8 @@ export interface ApprovedToolCallSpec {
 
 export const APPROVAL_LIFETIME_MS = 60 * 60_000;
 
-export interface PendingApprovalRecord {
+export interface PendingApprovalRecord extends ApprovalDisclosure {
+  cardBatch?: { leader: string; members?: string[] };
   screenedOutput?: { tool: string; text: string; sourceScopeId?: ScopeId };
   sessionId: string;
   command: string;
@@ -635,6 +689,8 @@ export interface TurnRuntime {
   label?: string;
   change?: { rule: string } | { agent: "task" | "scope" };
   settingModelId?: string;
+  source?: string;
+  billing?: ModelBilling;
 }
 
 export type StopScope = "run" | "session" | "tree" | "ancestor";
@@ -649,6 +705,7 @@ export interface TurnResult {
     | "security_quarantine"
     | "model_budget"
     | "approval_denied"
+    | "approval_expired"
     | "internal_only"
     | "linked_bot"
     | "persona_access"

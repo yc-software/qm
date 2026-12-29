@@ -1,5 +1,7 @@
-import { APPROVED_ACTION_HEADER, API_ACTION_TOOL } from "../../src/api/contract.ts";
+import type { IncomingMessage } from "node:http";
+import { API_ACTION_TOOL, approvedReplays } from "../../src/api/contract.ts";
 import type { Item } from "../../src/sessions/items.ts";
+import { createSelfApiCall, type InProcessApi, type SelfApiCall } from "../../src/tools/self-api.ts";
 
 export interface ApiAction {
   method: string;
@@ -46,7 +48,19 @@ export function signOffs<S extends ItemSource>(sessions: S) {
       },
       { ...base, kind: "ToolCall", callId: `call-${id}`, author: null, body: { approvedRequestId: id } },
     ] as unknown as Item[]);
-    return { [APPROVED_ACTION_HEADER]: id };
+    return id;
   };
   return { sessions: store, approve };
+}
+
+export function approvedRequest(id: string | undefined, headers: Record<string, string> = {}): IncomingMessage {
+  const req = { headers } as unknown as IncomingMessage;
+  if (id) approvedReplays.set(req, id);
+  return req;
+}
+
+export async function sendApproved(api: InProcessApi | undefined, token: string, action: ApiAction, id: string) {
+  const method = action.method as Parameters<SelfApiCall>[0];
+  const res = await createSelfApiCall("http://unused", token, api)(method, action.path, action.body, undefined, id);
+  return new Response(typeof res.body === "string" ? res.body : JSON.stringify(res.body), { status: res.status });
 }

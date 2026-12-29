@@ -5,25 +5,26 @@ import "./model-connect";
 import {
   alwaysSteer,
   fetchUiState,
+  onChatPrefsChange,
   pinLatestPrompt,
   putUiState,
   setAlwaysSteer,
   setPinLatestPrompt,
 } from "./core-bridge";
-import { api, withBase } from "./core-fetch";
+import { api, desktopDownloadUrl, withBase } from "./core-fetch";
 import { approvalGrantRows, loadApprovalGrants } from "./approval-grants";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Download, LogOut, Monitor, Moon, Sun, type IconNode } from "lucide";
 import { icon } from "./icons";
 import { appState, can, signOut } from "./shell";
-import { isPlainLeftClick, UI_BASE } from "./deep-link";
+import { hashTarget, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { brandName, fieldSelect } from "./ui";
 import { reportHandledError } from "./browser-errors";
 import { modKey } from "./composer-input";
 import { notificationsSettingsRow, onNotificationStateChange } from "./notifications";
 import { ADMIN_SECTIONS, OWNER_VIEWS, VIEW_TITLE, adminMounter, settingsRoute } from "./admin/sections";
 import { sessionsState, setGroupByActivity, setWebOnly } from "./sessions";
-import { errMessage, swallowAs } from "../../chassis/src/errors";
+import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { importTheme, themeTokens, type Palette } from "./theme-import";
 import { answerEmbedder, hasEmbedder, tellEmbedder } from "./embedder";
 import {
@@ -46,12 +47,12 @@ const THEME_OPTIONS: Array<{ value: ThemeChoice; label: string; glyph: IconNode 
 let settingsHost: HTMLElement | null = null;
 let themeImportError: string | null = null;
 
-function storeCustomTheme(palette: Palette | null): void {
+function storeThemeKey(key: string, value: string | null): void {
   try {
-    if (palette) localStorage.setItem(CUSTOM_THEME_KEY, JSON.stringify(palette));
-    else localStorage.removeItem(CUSTOM_THEME_KEY);
-  } catch {
-    void 0;
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch (e) {
+    swallow(`web-ui: save ${key}`, e);
   }
 }
 
@@ -75,24 +76,19 @@ export function applyTheme(): void {
 
 function setTheme(choice: ThemeChoice): void {
   themeImportError = null;
-  try {
-    if (choice === "system") localStorage.removeItem(THEME_KEY);
-    else localStorage.setItem(THEME_KEY, choice);
-  } catch {
-    void 0;
-  }
+  storeThemeKey(THEME_KEY, choice === "system" ? null : choice);
   applyTheme();
   drawSettings();
 }
 
 function installCustomTheme(palette: Palette): void {
-  storeCustomTheme(palette);
+  storeThemeKey(CUSTOM_THEME_KEY, JSON.stringify(palette));
   setTheme("custom");
 }
 
 function removeCustomTheme(): void {
   const wasActive = storedTheme() === "custom";
-  storeCustomTheme(null);
+  storeThemeKey(CUSTOM_THEME_KEY, null);
   setTheme(wasActive ? "system" : storedTheme());
 }
 
@@ -191,12 +187,12 @@ function themeRow(): TemplateResult {
 
 const OPEN_NEW_CHAT_KEY = "open-new-chat";
 let openNewChat = false;
-let openNewChatTouched = false;
+let openNewChatChosenAt = 0;
 
 export async function loadOpenNewChat(timeoutMs = 2000): Promise<boolean> {
   const fetched = fetchUiState(OPEN_NEW_CHAT_KEY).then(
     (rec) => {
-      if (!openNewChatTouched) {
+      if (rec.updatedAt >= openNewChatChosenAt) {
         openNewChat = rec.value === true;
         drawSettings();
       }
@@ -216,30 +212,14 @@ export async function loadOpenNewChat(timeoutMs = 2000): Promise<boolean> {
 }
 
 function setOpenNewChat(value: boolean): void {
-  openNewChatTouched = true;
+  openNewChatChosenAt = Date.now();
   openNewChat = value;
   drawSettings();
-  void putUiState(OPEN_NEW_CHAT_KEY, value, Date.now()).catch(
+  void putUiState(OPEN_NEW_CHAT_KEY, value, openNewChatChosenAt).catch(
     swallowAs("web-ui: save open-new-chat setting", undefined),
   );
 }
 
-const OPEN_OPTIONS = [
-  { value: false, label: "Last session" },
-  { value: true, label: "New chat" },
-];
-
-function openBehaviorRow(): TemplateResult {
-  return html`
-    <div class="settings-row">
-      <div class="settings-row-copy">
-        <div class="settings-row-title">When QM opens</div>
-        <div class="settings-row-note">Reopen the conversations you had open last time, or start on a new chat.</div>
-      </div>
-      ${settingsChoice("When QM opens", OPEN_OPTIONS, openNewChat, setOpenNewChat)}
-    </div>
-  `;
-}
 function choiceRow(
   title: string,
   note: string,
@@ -259,6 +239,19 @@ function choiceRow(
       })}
     </div>
   `;
+}
+
+function openBehaviorRow(): TemplateResult {
+  return choiceRow(
+    "When QM opens",
+    "Reopen the conversations you had open last time, or start on a new chat.",
+    [
+      { value: false, label: "Last session" },
+      { value: true, label: "New chat" },
+    ],
+    openNewChat,
+    setOpenNewChat,
+  );
 }
 
 function pinPromptRow(): TemplateResult {
@@ -398,12 +391,7 @@ function desktopRow(): TemplateResult {
         <div class="settings-row-title">Desktop app</div>
         <div class="settings-row-note">QM for Mac. Requires Apple Silicon and macOS 13 or later.</div>
       </div>
-      <a
-        class="btn settings-row-action"
-        href=${withBase("/api/desktop/download")}
-        target="_blank"
-        rel="noreferrer noopener"
-      >
+      <a class="btn settings-row-action" href=${desktopDownloadUrl()} target="_blank" rel="noreferrer noopener">
         ${icon(Download, 15)}<span>Download for Mac</span>
       </a>
     </div>
@@ -505,6 +493,7 @@ function settingsNav(section: string): TemplateResult {
         (group) => html`
           <div class="settings-nav-label">${group.label}</div>
           ${group.views
+            .filter((view) => can("admin") || OWNER_VIEWS.has(view))
             .filter((view) => view !== "connectors" || !appState.me?.appConnections)
             .map((view) => navItem(view, section))}
         `,
@@ -557,7 +546,7 @@ function settingsPane(): TemplateResult {
   const section = settingsSection();
   const titled = NAV_VIEWS.has(section) && !settingsRoute(SETTINGS_BASE).session;
   return html`
-    <h1 class="settings-page-title">Settings</h1>
+    <h1 class="sr-only">Settings</h1>
     <div class="settings-layout with-nav">
       <div class="settings-side">
         ${settingsNav(section)}
@@ -588,11 +577,22 @@ function drawSettings(): void {
 }
 
 onNotificationStateChange(drawSettings);
+onChatPrefsChange(drawSettings);
+window.addEventListener("ui-state-changed", (event) => {
+  const key = (event as CustomEvent<string>).detail;
+  if (key === OPEN_NEW_CHAT_KEY) void loadOpenNewChat();
+  if (key === "live-voice" && voiceSetting.requested) void loadVoiceSetting();
+});
+
+function revealLinkedSection(): void {
+  const id = hashTarget(location.hash);
+  if (id) document.getElementById(id)?.scrollIntoView({ block: "start" });
+}
 
 export function renderSettings(): void {
   const section = settingsSection();
   if (section !== settingsRoute(SETTINGS_BASE).view) history.replaceState(null, "", SETTINGS_BASE);
   drawSettings();
-  if (section === "general") void loadApprovalGrants(drawSettings);
+  if (section === "general") void loadApprovalGrants(drawSettings).then(revealLinkedSection);
   if (!LOCAL_SECTIONS.has(section)) void mountAdmin();
 }

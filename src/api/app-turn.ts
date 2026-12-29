@@ -1,3 +1,4 @@
+import type { ModelAccount } from "../resolution/config-store.ts";
 import { isSystemActor, personaSlackAccount } from "../types.ts";
 import { AUTOMATION_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 import { surfaceClient } from "../../plugins/chassis/src/client-surface.ts";
@@ -48,13 +49,14 @@ import {
 } from "../core/turn-origin.ts";
 import { isTerminal, leaseLapsed } from "../runs/run-store.ts";
 import type { SessionStateEvent } from "../runs/session-state-bus.ts";
-import { turnRuntimePurpose } from "../core/turn-options.ts";
+import { turnRuntimePurpose, usesModelPicker } from "../core/turn-options.ts";
 import { turnModelOptions } from "../agent/runtime-choice.ts";
 import { canonicalPerson, personIds, samePerson } from "../directory/person.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
 import { APPROVAL_DECISION_SIGNAL_TEXT, executesOnApprove } from "../core/orchestrator/approvals.ts";
+import { visibleApproval } from "../core/approval-requester.ts";
 import { sleep } from "../util/async.ts";
-import { APPROVAL_SURFACE } from "../triggers/approval-continuation.ts";
+import { APPROVAL_SURFACE } from "../surfaces/approval-cards.ts";
 
 import type { App, AppDeps } from "./app-types.ts";
 import { STALE_LEASE_GRACE_MS } from "./app-types.ts";
@@ -64,6 +66,17 @@ import type { AppHelpers } from "./app-helpers.ts";
 import type { AmbientHelpers } from "./app-ambient.ts";
 
 const freshSteerTs = () => `${Date.now()}.${crypto.randomUUID().slice(0, 8)}`;
+
+function personalQueueInput({ request }: Run) {
+  return (
+    isPersonAuthored(request.origin.kind) &&
+    !isSessionTurn(request) &&
+    !request.botActor &&
+    !request.approval &&
+    !request.envelopeWrapped &&
+    !request.proactiveOpener
+  );
+}
 
 export function createTurnMethods(
   deps: AppDeps,
@@ -96,6 +109,7 @@ export function createTurnMethods(
     approvalResumable,
     approvalVisibleToViewer,
     pendingApprovalForSession,
+    approvalsAwaitingDecision,
     pendingApprovalResultForThread,
     viewerMayUseRun,
     runsVisibleTo,
@@ -254,13 +268,23 @@ export function createTurnMethods(
       if (session) return (await stopSessionRuns(stopDeps, session, { reason, scope, botRunsOnly })).length > 0;
       if (!run || run.status === "done" || run.status === "failed" || (botRunsOnly && !run.request.botActor))
         return false;
-      await stopDeps.signals.send(run.id, { kind: "abort", reason, ...(scope ? { scope } : {}) });
+      await stopDeps.signals.send(run.id, {
+        kind: "abort",
+        reason,
+        ...(scope ? { scope } : {}),
+        ...(botRunsOnly ? { botRunsOnly: true } : {}),
+      });
       if (run.status === "pending") await deps.runs.withdraw(run.id);
       return true;
     };
     return deps.advisoryLock.withLock("session-tree-admission", stop);
   }
   const stopRun = (run: Run, tree: boolean, botRunsOnly = false) => stopThread(run.sessionId, run, tree, botRunsOnly);
+  async function turnAccount(principal: string, chosen: ModelAccount | undefined, person: boolean) {
+    const allowed = chosen && !(person && chosen === "company" && (await deps.config.getIndividualModelAuthDurable()));
+    return allowed ? chosen : await deps.config.getModelAccountDurable(principal);
+  }
+
   const methods: ReturnType<typeof createTurnMethods> = {
     async turn(
       req: TurnRequest,
@@ -292,7 +316,7 @@ export function createTurnMethods(
           status: "refused",
           refusalKind: "linked_bot",
           reason:
-            "I can't run this: a sign-in in this principal link is marked as a bot or app, and a bot can't act as a person. An org admin can delete the link (docs/principal-links.md).",
+            "I can't run this: a sign-in in this principal link is marked as a bot or app, and a bot can't act as a person. An org admin can delete the link.",
         };
       if (!deps.identity.isInternal(actor)) {
         return {
@@ -410,7 +434,7 @@ export function createTurnMethods(
           botActor: req.botActor,
           personaId: req.personaId,
         })
-          ? (req.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)))
+          ? await turnAccount(actor.id, req.modelAccount, origin.kind === "human")
           : "company";
       const individualAuth = origin.kind === "human" && !sessionTurn && modelAccount !== "company";
       const automated = req.origin?.kind === "automation";
@@ -418,17 +442,28 @@ export function createTurnMethods(
         { surface: req.surface, automated, infrequentCron: req.infrequentCron },
         isSubagentThreadRef(req.conversation.threadRef),
       );
-      const modelRefusal = await turnModelRefusal(deps, req, actor.id, individualAuth, runtimePurpose);
+      const modelRefusal = await turnModelRefusal(
+        deps,
+        req,
+        actor.id,
+        individualAuth ? modelAccount : undefined,
+        runtimePurpose,
+      );
       if (modelRefusal) return { status: "refused", reason: modelRefusal };
 
+      const signedActor = req.actor;
       const rawAudience = req.conversation.audience ?? [req.actor];
       const audience: Principal[] =
         roster?.audience ??
         (await withStoredNames(
           rawAudience.map((a) => {
             const p = deps.identity.classify(a.externalId, a.isExternalGuest);
-            if (p.id === actor.id) return actor;
-            return a.displayName ? { ...p, displayName: a.displayName } : p;
+            if (p.id === actor.id && a.outsiderKey === signedActor.outsiderKey) return actor;
+            return {
+              ...p,
+              ...(a.displayName ? { displayName: a.displayName } : {}),
+              ...(a.outsiderKey ? { outsiderKey: a.outsiderKey } : {}),
+            };
           }),
         ));
       if (!audience.some((p) => p.id === actor.id)) audience.push(actor);
@@ -459,6 +494,7 @@ export function createTurnMethods(
         ...(req.linkedWebContinuation ? { linkedWebContinuation: req.linkedWebContinuation } : {}),
         ...(req.surfaceOrigin ? { surfaceOrigin: req.surfaceOrigin } : {}),
         ...(req.spawned && req.sessionSenderId ? { sessionSenderId: req.sessionSenderId } : {}),
+        ...(req.spawned && req.reportTo ? { reportTo: req.reportTo } : {}),
         ...(req.spawned && req.delegatingRunId ? { delegatingRunId: req.delegatingRunId } : {}),
         ...(sameApprovedMessage && approvedRequest?.sessionSenderId
           ? { sessionSenderId: approvedRequest.sessionSenderId }
@@ -483,7 +519,7 @@ export function createTurnMethods(
         ...(req.detectOpener ? { detectOpener: req.detectOpener } : {}),
         ...(req.attachments?.length ? { attachments: req.attachments } : {}),
         ...(req.inboundNotes?.length ? { inboundNotes: req.inboundNotes } : {}),
-        ...((!individualAuth || req.surface === "web") && req.model ? { model: req.model } : {}),
+        ...((!individualAuth || usesModelPicker(req)) && req.model ? { model: req.model } : {}),
         ...turnModelOptions({ ...req, automated }),
         ...(req.readOnly ? { readOnly: true } : {}),
         ...(privateRequest
@@ -770,7 +806,23 @@ export function createTurnMethods(
         const session = await deps.sessions.get(record.sessionId);
         if (!session || !(await approvalVisibleToViewer(session, viewer, record))) return null;
       }
+      const { cardBatch } = record;
+      let batch;
+      if (cardBatch && record.request) {
+        const leader = cardBatch.leader === requestId ? record : await deps.approvals?.get(cardBatch.leader);
+        const members = leader?.cardBatch?.members;
+        if (members?.includes(requestId)) {
+          const pending = await pendingApprovalForSession(record.sessionId, {
+            blockingOnly: false,
+            viewer: viewer ?? record.request.actor.externalId,
+          });
+          const byId = new Map(pending.filter((p) => p.executesOnApprove).map((p) => [p.requestId, p]));
+          if (!byId.has(requestId)) return null;
+          batch = members.flatMap((id) => byId.get(id) ?? []);
+        }
+      }
       const {
+        cardBatch: _cardBatch,
         call: _call,
         classifiedAttachments: _classifiedAttachments,
         allowedInputBy: _allowedInputBy,
@@ -779,15 +831,17 @@ export function createTurnMethods(
       return {
         requestId,
         ...view,
+        ...(batch && batch.length > 1 ? { batch } : {}),
         ...(record.grant ? { grantCovers: record.grant.covers } : {}),
         ...(record.grant?.caution ? { grantCaution: record.grant.caution } : {}),
         ...executesOnApprove(record),
+        ...visibleApproval(record),
       };
     },
 
-    async listSessionApprovals(sessionId, viewer) {
-      if (!(await sessionForViewer(sessionId, viewer))) return [];
-      return pendingApprovalForSession(sessionId, { blockingOnly: false, viewer });
+    async listSessionApprovals(tenant, sessionId, viewer) {
+      const session = await sessionForViewer(sessionId, viewer);
+      return session ? approvalsAwaitingDecision(tenant, session, viewer) : [];
     },
 
     pendingApprovalForThread(threadRef, viewer) {
@@ -896,9 +950,7 @@ export function createTurnMethods(
       if (!live) return null;
       const queued = visible
         .slice(1)
-        .filter(
-          (run) => isPersonAuthored(run.request.origin.kind) && (!viewer || samePerson(run.request.actor.id, viewer)),
-        )
+        .filter((run) => personalQueueInput(run) && (!viewer || samePerson(run.request.actor.id, viewer)))
         .map((run) => ({
           runId: run.id,
           text: run.request.displayText ?? run.request.text ?? "",
@@ -911,8 +963,7 @@ export function createTurnMethods(
       const run = await deps.runs.get(runId);
       if (!run || (viewer && (!samePerson(run.request.actor.id, viewer) || !(await viewerMayUseRun(run, viewer)))))
         return { edited: false, reason: "not_found" };
-      if (run.request.surface !== "web" || run.request.envelopeWrapped || !isPersonAuthored(run.request.origin.kind))
-        return { edited: false, reason: "not_editable" };
+      if (run.request.surface !== "web" || !personalQueueInput(run)) return { edited: false, reason: "not_editable" };
       if (!text.trim() && !run.request.attachments?.length) return { edited: false, reason: "empty_text" };
       return (await deps.runs.editPendingText(runId, text, expectedText))
         ? { edited: true }
@@ -926,7 +977,7 @@ export function createTurnMethods(
       return (await deps.runs.withdraw(runId)) ? { withdrawn: true } : { withdrawn: false, reason: "started" };
     },
 
-    async signalRun(runId, { remark, ...signal }, viewer) {
+    async signalRun(tenant, runId, { remark, ...signal }, viewer) {
       if (!deps.signals) return { accepted: false, reason: "signals_unavailable" };
       const run = await deps.runs.get(runId);
       if (!run) return { accepted: false, reason: "not_found" };
@@ -981,6 +1032,7 @@ export function createTurnMethods(
         const queued = await deps.runs.get(signal.queuedRunId);
         if (
           !queued ||
+          !personalQueueInput(queued) ||
           (viewer && (!samePerson(queued.request.actor.id, viewer) || !(await viewerMayUseRun(queued, viewer))))
         )
           return { accepted: false, reason: "not_found" };
@@ -1011,7 +1063,7 @@ export function createTurnMethods(
           text: signal.text ?? "",
           hasFiles: Boolean(signal.request?.attachments?.length),
           actorId: principal,
-          modelAccount: await deps.config.getModelAccountDurable(principal),
+          modelAccount: await turnAccount(principal, signal.request?.modelAccount, true),
           routed: false,
         },
         liveTurnOf(run),
@@ -1045,7 +1097,11 @@ export function createTurnMethods(
         ts: signal.ts ?? freshSteerTs(),
         ...(!signal.request && viewer ? { request: await viewerSteerRequest(run, viewer, signal.text ?? "") } : {}),
       };
-      const steered = await steerRun(run, outbound, signal.queuedRunId);
+      const steered = await steerRun(
+        run,
+        outbound,
+        signal.queuedRunId ? { tenant, id: signal.queuedRunId } : undefined,
+      );
       if (!steered.sent) {
         if (!signal.queuedRunId) return { accepted: false, reason: "duplicate" };
         const queued = await deps.runs.get(signal.queuedRunId);

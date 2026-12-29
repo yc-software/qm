@@ -1,13 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { loadConfigAt, type QmConfig } from "../src/config.ts";
 import { derivedTomlFor } from "../src/backends/fly.ts";
 import { orgEnv, runnableServices } from "../src/services.ts";
-
-const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+import { repoRoot } from "./fly-fixture.ts";
 
 test("acme fly config derives the packaged cli/templates/fly/<svc>.toml byte-for-byte", () => {
   const { config } = loadConfigAt(join(repoRoot, "deploy", "stacks", "acme", "qm.config.jsonc"));
@@ -48,7 +46,7 @@ test("brand env reaches core as ORG_BRAND_* and AUTH_BRAND_NAME, and only when c
   assert.equal(orgEnv("egress-proxy", "acme", url, brand).ORG_BRAND_SELF_LABEL, undefined);
 });
 
-const imageFromStack = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "imagefrom-stack.json");
+const imageFromStack = join(repoRoot, "cli", "test", "fixtures", "imagefrom-stack.json");
 
 test("an imageFrom stack reuses the reference images and overrides only its own keys", () => {
   const { config } = loadConfigAt(imageFromStack);

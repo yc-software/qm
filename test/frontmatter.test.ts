@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseFrontmatter, parseSeedSkillFrontmatter } from "../src/skills/frontmatter.ts";
+import { parseFrontmatter, parseSkillFrontmatter } from "../cli/src/frontmatter.ts";
 
 test("parses plain, quoted, and escaped YAML scalars", () => {
   const { attrs, body } = parseFrontmatter(`---
@@ -96,7 +96,7 @@ test("accepts a BOM and CRLF without changing the body line endings", () => {
 test("seed skill names cannot escape or alias their materialized directory", () => {
   const skill = (name: string) => `---\nname: ${name}\ndescription: test\n---\nbody`;
   for (const name of ["..", ".", "foo/bar", "foo\\bar", "foo bar", ".hidden", "foo."]) {
-    assert.throws(() => parseSeedSkillFrontmatter(skill(name), "SKILL.md"), /skill name must/);
+    assert.throws(() => parseSkillFrontmatter(skill(name), "SKILL.md"), /skill name must/);
   }
-  assert.equal(parseSeedSkillFrontmatter(skill("foo-bar_v1.2"), "SKILL.md").name, "foo-bar_v1.2");
+  assert.equal(parseSkillFrontmatter(skill("foo-bar_v1.2"), "SKILL.md").name, "foo-bar_v1.2");
 });

@@ -1,8 +1,11 @@
 import type { LoopSourcePayload } from "../types.ts";
-import { isObj } from "../sources/adapter.ts";
-import { transcriptWindow, type Conversation, type TranscriptMessage } from "./transcript.ts";
+import { isObj } from "../../util/objects.ts";
+import { transcriptWindow, type VerdictTranscript, type TranscriptMessage } from "./transcript.ts";
 
-export function waitingMessage(conversation: Conversation, waitingTs: string | null): TranscriptMessage | undefined {
+export function waitingMessage(
+  conversation: VerdictTranscript,
+  waitingTs: string | null,
+): TranscriptMessage | undefined {
   const { messages } = conversation;
   return (
     (waitingTs ? messages.find((message) => message.ts === waitingTs) : undefined) ??
@@ -24,7 +27,7 @@ function previewText(message: TranscriptMessage | undefined): string {
 
 export function conversationPayload(
   existing: LoopSourcePayload | undefined,
-  conversation: Conversation,
+  conversation: VerdictTranscript,
   waitingTs: string | null,
 ): LoopSourcePayload {
   const waiting = waitingMessage(conversation, waitingTs);
@@ -82,7 +85,7 @@ export function conversationPayload(
 }
 
 export function draftData(
-  conversation: Conversation,
+  conversation: VerdictTranscript,
   waiting: TranscriptMessage | undefined,
   body: string,
 ): LoopSourcePayload {

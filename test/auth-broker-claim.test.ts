@@ -178,6 +178,7 @@ test("broker sessions cross the production identity gate, but revocation require
   assert.equal((await post("/use", { token })).status, 200);
   assert.equal((await post("", { email: "user@example.com", idleS: 30, absoluteS: 90 }, undefined, false)).status, 401);
   assert.equal((await post("", { email: "user@example.com", idleS: 91, absoluteS: 90 })).status, 400);
+  assert.equal((await post("", { email: "a,b@example.com", idleS: 30, absoluteS: 90 })).status, 400);
   assert.equal((await post("/revoke", { email: "user@example.com" })).status, 401);
   assert.notEqual((await post("/revoke", { email: "other@example.com" }, "user@example.com")).status, 200);
   assert.equal((await post("/revoke", { email: "user@example.com" }, "user@example.com")).status, 200);

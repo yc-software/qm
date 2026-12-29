@@ -7,7 +7,8 @@ import type {
   TurnRequest,
   TurnResult,
 } from "../types.ts";
-import type { CronScript } from "./types.ts";
+import type { Cron, CronScript } from "./types.ts";
+import type { SurfaceCache } from "../surface-cache/types.ts";
 import type { RunStore } from "../runs/run-store.ts";
 import { actingScope, actsAsScope, isSystemActor, parseScopeId, wornOn } from "../types.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
@@ -30,6 +31,9 @@ import {
 import { isWebThread, type SessionStore } from "../sessions/session-store.ts";
 import { GENERIC_CHAT, chatContainer, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
+import { guestAudience, inGuestNamespace, withoutGuestNamespace } from "../resolution/guest-audience.ts";
+import { tenantSettings } from "../tenants/settings.ts";
+import { WAKE_TRIGGERS } from "./provenance.ts";
 
 const MEMBERSHIP_SKIP_NOTE = "the acting person is no longer a member of this trigger's home scope — run skipped";
 const UNKNOWN_HOME_SKIP_NOTE =
@@ -42,6 +46,7 @@ export interface TriggerDeps {
   identity: IdentityService;
   run: (req: TurnRequest, queue?: RunStore["enqueue"]) => Promise<TurnResult>;
   currentScopeMembers?: CurrentScopeMembers;
+  surfaceCache?: Pick<SurfaceCache, "members">;
   managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members">;
   personas?: Pick<PersonaService, "role">;
   directory?: VisibilityDirectory & {
@@ -83,13 +88,15 @@ export interface TriggerSpec extends Pick<
   message?: string;
   threadRef?: string;
   personaId?: string;
+  connectorSource?: Cron["connectorSource"];
   cronScript?: CronScript;
   cronScriptTrial?: boolean;
   shadow?: boolean;
   thinkingLevel?: string;
   readOnly?: boolean;
   turnWallClockMs?: number;
-  errorNotice?: (noteOrStatus: string) => string;
+  errorNotice?: (noteOrStatus: string, terminal: boolean) => string | undefined;
+  requiresReport?: () => Promise<boolean>;
   redrivesHandOff?: boolean;
   onClaimed?: () => Promise<void>;
 }
@@ -108,19 +115,8 @@ export interface TriggerOutcome {
   heldForApproval?: true;
 }
 
-function isTriggerFailure(outcome: TriggerOutcome): boolean {
-  return (
-    outcome.ran &&
-    outcome.status !== undefined &&
-    outcome.status !== "ok" &&
-    outcome.status !== "silent" &&
-    outcome.status !== "pending_approval"
-  );
-}
-
-const POLL_SURFACES = new Set(["cron", "webhook", "monitor"]);
-export const firedByPoll = (turn: { origin?: Pick<TurnOrigin, "kind">; surface?: string }): boolean =>
-  turn.origin?.kind === "automation" && !!turn.surface && POLL_SURFACES.has(turn.surface);
+export const firedByWakeTrigger = (turn: { origin?: Pick<TurnOrigin, "kind">; surface?: string }): boolean =>
+  turn.origin?.kind === "automation" && !!turn.surface && WAKE_TRIGGERS.has(turn.surface);
 
 function deliveryProvenance(spec: TriggerSpec, threadRef: string, res?: TurnResult): DeliveryProvenance {
   return {
@@ -139,7 +135,7 @@ function deliveryProvenance(spec: TriggerSpec, threadRef: string, res?: TurnResu
 
 async function relayAttribution(deps: TriggerDeps, spec: TriggerSpec): Promise<string | undefined> {
   if (spec.message === undefined || !deps.directory) return undefined;
-  const member = await deps.directory.get(spec.owner).catch(() => null);
+  const member = await deps.directory.get(spec.owner).catch(reportFailureAs("trigger: relay attribution", null));
   return member?.displayName;
 }
 
@@ -162,7 +158,9 @@ async function actorMayReadScope(
     return kind !== "group" && kind !== "channel" ? { ok: true } : { ok: false, note: MEMBERSHIP_SKIP_NOTE };
   if (kind === "group") {
     if (await isVisible(deps.directory, actorId, { kind: "group", groupId: ref })) return { ok: true };
-    const known = await deps.directory.groupMembership?.(ref, actorId).catch(() => undefined);
+    const known = await deps.directory
+      .groupMembership?.(ref, actorId)
+      .catch(reportFailureAs("trigger: group membership", undefined));
     if (known === undefined && (await participatesInScope(deps, actorId, scope))) return { ok: true };
     return { ok: false, note: snapshotGap && known === undefined ? UNKNOWN_HOME_SKIP_NOTE : MEMBERSHIP_SKIP_NOTE };
   }
@@ -190,13 +188,10 @@ function destinationRoom(destination: Destination): DestinationRoom | null {
   if (destination.type === "group") return { kind: "group", ref: id };
   if (destination.type === "web")
     return isWebThread(destination.target) ? { kind: "group", ref: destination.target } : null;
-  if (destination.type === GENERIC_CHAT) {
-    const ref = parseGenericChatRef(destination.target);
-    if (!ref) return null;
-    if (ref.kind === "group") return { kind: "group", ref: chatContainer(ref) };
-    return audience?.kind === "personal" ? { kind: "dm", ownerId: audience.ref } : null;
-  }
-  return null;
+  const ref = parseGenericChatRef(destination.type, destination.target);
+  if (!ref) return null;
+  if (ref.kind === "group") return { kind: "group", ref: chatContainer(ref) };
+  return audience?.kind === "personal" ? { kind: "dm", ownerId: audience.ref } : null;
 }
 
 async function principalDestinationVisible(
@@ -373,7 +368,30 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
   let conversation: TurnRequest["conversation"] = { kind: "dm", threadRef };
   let roster: DirectoryMember[] | undefined = roomAccess?.roster;
   let isPrivate: boolean | undefined;
-  if (isRoom && roomAccess?.allowed !== false) {
+  let surfaceOrigin: TurnRequest["surfaceOrigin"];
+  const guestGroup = ownerKind === "group" && inGuestNamespace(ownerRef);
+  const roomRef = guestGroup ? withoutGuestNamespace(ownerRef) : ownerRef;
+  if (guestGroup) {
+    if (spec.surface !== "cron" || runsAsScope || !tenantSettings().allowGuestActions)
+      return { authzFailed: true, ran: false, note: "Guest scheduling is disabled." };
+    const chat = parseGenericChatRef(GENERIC_CHAT, roomRef);
+    if (chat?.kind !== "group") return { authzFailed: true, ran: false, note: "Invalid guest chat." };
+    if (
+      !(await deps.surfaceCache?.members(roomRef, { surface: chat.surface }, "internal"))?.some((member) =>
+        samePerson(member, actorId),
+      )
+    )
+      return { authzFailed: true, ran: false, note: "Cannot confirm the owner in this guest chat." };
+    conversation = { kind: "group", channelRef: ownerRef, threadRef, isPrivate: true };
+    surfaceOrigin = {
+      author: { surface: chat.surface, account: chat.account },
+      workspace: chat.account,
+      ...guestAudience(),
+      ...(spec.connectorSource
+        ? { connectorSource: { ...spec.connectorSource, account: chat.account, chatId: chat.chat } }
+        : {}),
+    };
+  } else if (isRoom && roomAccess?.allowed !== false) {
     [currentMembers, roster, isPrivate] = await Promise.all([
       currentMembers === undefined ? deps.currentScopeMembers?.(spec.ownerScopeId) : Promise.resolve(currentMembers),
       roomAccess
@@ -408,7 +426,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
   let homeAccess: { ok: boolean; note?: string };
   if (roomAccess) {
     homeAccess = roomAccess.allowed ? { ok: true } : { ok: false, note: ROOM_ROSTER_SKIP_NOTE };
-  } else if (runsAsScope || ownerIsMember || ownerKind === "persona") {
+  } else if (guestGroup || runsAsScope || ownerIsMember || ownerKind === "persona") {
     homeAccess = { ok: true };
   } else if (ownerIsMember === false) {
     homeAccess = { ok: false, note: MEMBERSHIP_SKIP_NOTE };
@@ -428,10 +446,12 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       deps.currentScopeMembers !== undefined,
     );
   }
-  const destinationIsHome = destinationIsHomeScope(ownerKind, ownerRef, spec.ownerScopeId, spec.destination);
+  const destinationIsHome = destinationIsHomeScope(ownerKind, roomRef, spec.ownerScopeId, spec.destination);
   let deliverable = true;
   if (spec.destination) {
-    if (roomAccess) {
+    if (guestGroup) {
+      deliverable = homeAccess.ok && destinationIsHome;
+    } else if (roomAccess) {
       deliverable =
         homeAccess.ok &&
         (destinationIsHome ||
@@ -452,17 +472,19 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
   let sessionId: string | undefined;
   let heldForApproval = false;
   let scriptVerdict: string | undefined;
-  const sendErrorNotice = async (reason: string): Promise<void> => {
+  const sendErrorNotice = async (reason: string, terminal = false): Promise<void> => {
     if (!spec.errorNotice || !spec.destination || !deliverable) return;
+    const text = spec.errorNotice(reason, terminal);
+    if (!text) return;
     await deps.deliveries.enqueue({
       destination: spec.destination,
-      text: spec.errorNotice(reason),
+      text,
       idempotencyKey: `${spec.fireKey}:err`,
       provenance: deliveryProvenance(spec, threadRef),
       ...(spec.shadow ? { shadow: true } : {}),
     });
   };
-  const ran = await deps.idempotency.once(spec.fireKey, async () => {
+  const runOnce = async () => {
     await spec.onClaimed?.();
     if (runsAsScope && !homeAccess.ok) {
       status = "refused";
@@ -490,11 +512,13 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       return;
     }
     if (!homeAccess.ok) {
+      if (spec.requiresReport) status = "refused";
       note = homeAccess.note ?? MEMBERSHIP_SKIP_NOTE;
       return;
     }
     const res = await deps.run({
       surface: spec.surface,
+      ...(surfaceOrigin ? { surfaceOrigin } : {}),
       actor: { externalId: actorId },
       conversation,
       text: typeof spec.input === "string" ? spec.input : spec.input(roster),
@@ -503,7 +527,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
         kind: "automation",
         fire: true,
         ...(spec.securityScreenData !== undefined ? { screenData: spec.securityScreenData } : {}),
-        ...(spec.destination ? { destination: spec.destination } : {}),
+        ...(spec.destination && deliverable ? { destination: spec.destination } : {}),
       },
       ...(spec.cronScript ? { cronScript: spec.cronScript } : {}),
       ...(spec.cronScriptTrial ? { cronScriptTrial: true } : {}),
@@ -538,6 +562,14 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
     sessionId = res.sessionId;
     heldForApproval = res.pendingApprovals?.some((approval) => !releasesQuarantinedContent(approval)) === true;
     scriptVerdict = res.scriptVerdict;
+    if (
+      (res.status === "silent" || (res.status === "ok" && !res.reply && !res.attachments?.length)) &&
+      (await spec.requiresReport?.())
+    ) {
+      note = "The check returned no result.";
+      await sendErrorNotice(note, true);
+      return;
+    }
     if (res.status === "silent") return;
     if (res.status === "pending_approval") {
       const reasons = (res.pendingApprovals ?? []).map((approval) => approval.reason).join("; ");
@@ -569,6 +601,15 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       note = res.reason ? `${res.status}: ${res.reason}` : res.status;
       userNote = userFacingFailureClause(res);
     }
+  };
+  let deferredNotice: string | undefined;
+  const ran = await deps.idempotency.once(spec.fireKey, async () => {
+    await runOnce();
+    if (status && status !== "ok" && status !== "silent" && status !== "pending_approval") {
+      const reason = userNote ?? note ?? status;
+      if (await spec.requiresReport?.()) await sendErrorNotice(reason, true);
+      else deferredNotice = reason;
+    }
   });
 
   if (!ran) {
@@ -576,8 +617,9 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
     return { authzFailed: false, ran: false, ...(inFlight ? { inFlight: true as const } : {}) };
   }
 
+  if (deferredNotice) await sendErrorNotice(deferredNotice);
   const loggedNote = scriptVerdict && note ? `${scriptVerdict}; ${note}` : (scriptVerdict ?? note);
-  const outcome: TriggerOutcome = {
+  return {
     authzFailed: false,
     ran,
     ...(status ? { status } : {}),
@@ -588,8 +630,4 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
     ...(sessionId ? { sessionId } : {}),
     ...(heldForApproval ? { heldForApproval: true as const } : {}),
   };
-
-  if (isTriggerFailure(outcome)) await sendErrorNotice(userNote ?? note ?? status!);
-
-  return outcome;
 }

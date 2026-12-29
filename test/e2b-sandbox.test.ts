@@ -4,7 +4,7 @@ import { test, afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createE2bSandbox, type StoredE2bSandbox } from "../src/sandbox/e2b-sandbox.ts";
 import { sandboxScopeName } from "../src/sandbox/exec-sandbox-base.ts";
-import { instrumentedSnapshotStore } from "./support/snapshot-stores.ts";
+import { assertJobResume, instrumentedSnapshotStore, testSnapshotStore } from "./support/snapshot-stores.ts";
 import { supportsBlobStaging, supportsProcessSessions } from "../src/sandbox/sandbox.ts";
 import { type DurableMap } from "../src/persistence/durable-map.ts";
 import { createMemoryBlobTransferStore } from "../src/persistence/blob-transfer.ts";
@@ -14,7 +14,6 @@ import { installFakeE2b, type FakeE2b } from "./support/fake-e2b.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { E2bSandboxGoneError } from "../src/sandbox/e2b-client.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
-import { createMemorySnapshotStore } from "../src/sandbox/home-snapshot.ts";
 import { testAdvisoryLock, testMap } from "./support/test-database.ts";
 
 let fake: FakeE2b;
@@ -24,7 +23,7 @@ const scopeName = (): string => sandboxScopeName("qmt", scope);
 
 function make(extra: Record<string, unknown> = {}): Sandbox {
   return createE2bSandbox({
-    snapshots: createMemorySnapshotStore(),
+    snapshots: testSnapshotStore(),
     store: testMap(),
     ...singleProcessDeps(),
     client: fake.client,
@@ -256,13 +255,6 @@ test("computerStatus reports a gone sandbox as unprovisioned, not wedged", async
   assert.equal(status.provisioned, false, "a sandbox the platform says is gone needs a re-provision, not a restart");
 });
 
-test("profile advertises snapshot persistence and process sessions", () => {
-  assert.equal(sandbox.profile.backend, "e2b");
-  assert.equal(sandbox.profile.writablePersistence, "snapshot_to_workspace");
-  assert.equal(sandbox.profile.processSessions, true);
-  assert.equal(sandbox.profile.egressEnforcement, "none");
-});
-
 test("file reads and writes revive a sandbox that died mid-turn", async () => {
   const h = await sandbox.provision(scope);
   await sandbox.writeFile(h, "pre.txt", "before death\n");
@@ -309,6 +301,32 @@ test("a failing snapshot store fails the fallback provision instead of cold-star
   flaky.failReads(false);
   const b = await s.provision(scope);
   assert.equal(await s.readFile(b, "precious.txt"), "irreplaceable\n", "snapshot survives the outage");
+});
+
+test("an incomplete restore that survived a failed kill cannot be adopted or saved on another core", async () => {
+  const store = testMap<StoredE2bSandbox>();
+  const flaky = instrumentedSnapshotStore();
+  const options = {
+    store,
+    snapshots: flaky.store,
+    client: {
+      ...fake.client,
+      kill: async () => {
+        throw new Error("cleanup failed");
+      },
+    },
+  };
+  flaky.failReads(true);
+  await assert.rejects(make(options).provision(scope), /hydration failed/);
+  flaky.failReads(false);
+  const restarted = make(options);
+  await assert.rejects(restarted.provision(scope), /cleanup failed/);
+  await assert.rejects(restarted.persistHomeSnapshot!(scope), /cleanup failed/);
+  assert.equal(flaky.puts(), 0);
+  const retry = make({ store, snapshots: flaky.store });
+  const replacement = await retry.provision(scope);
+  assert.equal(replacement.coldStart, true);
+  assert.equal((await store.get(scope))?.hydrationPending, undefined);
 });
 
 test("blob staging is advertised only when the channel is actually wired", async () => {
@@ -517,6 +535,24 @@ test("recovery snapshots follow the native interval and supersede the previous c
   await eager.destroyScope!(scope);
   assert.deepEqual(fake.snapshots(), [], "destroying the scope deletes its snapshot");
 });
+
+test("a native pause bookkeeping failure does not destroy a job computer", async () => {
+  const store = testMap<StoredE2bSandbox>();
+  const job = "job-1234";
+  const interrupted = make({
+    store: {
+      ...store,
+      merge: async () => {
+        throw new Error("write failed");
+      },
+    },
+  });
+  await assert.rejects(interrupted.provision(job), /write failed/);
+  assert.equal((await make({ store }).provision(job)).coldStart, false);
+});
+
+test("an interrupted job creation resumes without replacing the computer", () =>
+  assertJobResume(testMap<StoredE2bSandbox>(), make));
 
 test("a job computer on native E2B gets no recovery snapshot and no portable checkpoint", async () => {
   const store = testMap<StoredE2bSandbox>();

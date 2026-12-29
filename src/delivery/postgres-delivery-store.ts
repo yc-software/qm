@@ -180,13 +180,14 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
             SET claim_expires_at = CASE WHEN head.claim_expires_at > ${NOW_MS_SQL}
               THEN head.claim_expires_at ELSE ${NOW_MS_SQL} + $4 END
            FROM head WHERE d.tenant_id = $1 AND d.id = head.id
-         RETURNING d.*, head.claim_expires_at > ${NOW_MS_SQL} AS held`,
+         RETURNING d.*, head.claim_expires_at > ${NOW_MS_SQL} AS held, head.claim_expires_at IS NULL AS first_claim`,
         [tenant.id, type, target, ttlMs],
       );
       const row = rows[0];
       if (!row) return null;
       const delivery = rowToDelivery(row);
-      return row.held === true ? { delivery, heldUntil: Number(row.claim_expires_at) } : { delivery };
+      if (row.held === true) return { delivery, heldUntil: Number(row.claim_expires_at) };
+      return { delivery: { ...delivery, firstClaim: row.first_claim === true } };
     },
     async defer(tenant, id, until) {
       await pg
@@ -290,14 +291,14 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
     },
     async listBySourceSession(sourceSessionId, sourceThreadRef, opts) {
       const key = opts?.idempotencyKey;
+      const source = `SELECT * FROM deliveries WHERE provenance IS NOT NULL
+        AND (provenance->>'sourceSessionId' = $1 OR provenance->>'sourceThreadRef' = $2)`;
       const rows = await q(
         key
-          ? `SELECT * FROM deliveries
-              WHERE (provenance->>'sourceSessionId' = $1 OR provenance->>'sourceThreadRef' = $2)
+          ? `${source}
                 AND (starts_with(idempotency_key, $3) OR idempotency_key = $4)
               ORDER BY created_at ASC, seq ASC`
-          : `SELECT * FROM deliveries
-              WHERE provenance->>'sourceSessionId' = $1 OR provenance->>'sourceThreadRef' = $2
+          : `${source}
               ORDER BY created_at DESC, seq DESC
               LIMIT $3`,
         key

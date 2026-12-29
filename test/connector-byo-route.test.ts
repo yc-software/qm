@@ -23,7 +23,6 @@ function start(socketAppId = "A-ACME", managed = false): { base: string; built: 
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "byo-route-")) }));
   const server = createInsecureTestServer(built.app, {
     ...testCore(built),
-    oauthStateSecret: "byo-route-oauth-state-secret",
     ...(managed
       ? {
           managedSlack: createManagedSlack({
@@ -211,7 +210,7 @@ test("the catalog endpoint exposes per-provider setup guidance (no secrets)", as
       catalog: Array<{ provider: string; setupGuide: { url: string; steps: string[] }; consentMode: string }>;
     };
     const names = catalog.map((c) => c.provider).sort();
-    assert.deepEqual(names, ["dropbox", "github", "google", "linear", "notion", "slack", "x", "zoom"]);
+    assert.deepEqual(names, ["dropbox", "github", "google", "linear", "microsoft", "notion", "slack", "x", "zoom"]);
     const google = catalog.find((c) => c.provider === "google")!;
     assert.ok(google.setupGuide.steps.length >= 3);
     assert.match(google.setupGuide.url, /^https:\/\//);

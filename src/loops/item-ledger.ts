@@ -60,7 +60,7 @@ interface PruneOptions {
 
 export type TriagePatch = Partial<Pick<LoopItemTriage, "at" | "priority" | "reason" | "groupId">>;
 
-export interface VerdictInput {
+export interface RecordVerdictInput {
   verdict: LoopItemVerdict;
   sourcePayload: LoopSourcePayload;
   sourceAt: number;
@@ -100,7 +100,7 @@ export interface LoopItemLedger {
   ): Promise<LoopItem | null>;
   appendThread(id: string, messages: Array<Omit<LoopThreadMessage, "id" | "at">>): Promise<LoopItem | null>;
   setTriage(id: string, patch: TriagePatch, by: "agent" | "human"): Promise<LoopItem | null>;
-  recordVerdict(id: string, input: VerdictInput): Promise<LoopItem | null>;
+  recordVerdict(id: string, input: RecordVerdictInput): Promise<LoopItem | null>;
   recordAction(id: string, input: RecordActionInput): Promise<LoopItem | null>;
   reopen(id: string, opts?: { sentReply?: boolean }): Promise<LoopItem | null>;
   prune(loopId: string, options: PruneOptions): Promise<number>;

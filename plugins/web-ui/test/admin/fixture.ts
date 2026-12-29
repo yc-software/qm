@@ -94,17 +94,11 @@ export async function mountPage(
     const path = target.pathname.replace(/^\/api\/admin/, "");
     const request = { method, path, url: target, body };
     requests.push(request);
-    const decoded = decodeURIComponent(path);
-    const handler = routes[`${method} ${path}`] ?? routes[path] ?? routes[`${method} ${decoded}`] ?? routes[decoded];
-    let reply: any = typeof handler === "function" ? await (handler as Route)(request) : handler;
+    const key = decodeURIComponent(path);
+    const handler = routes[`${method} ${key}`] ?? routes[key];
+    const reply = typeof handler === "function" ? await (handler as Route)(request) : handler;
     if (reply instanceof Response) return reply;
-    if (reply === undefined) reply = { status: 404, body: { message: "not found" } };
-    const framed =
-      reply && typeof reply === "object" && ("status" in reply || "body" in reply) ? reply : { body: reply };
-    return new Response(framed.body === undefined ? "" : JSON.stringify(framed.body), {
-      status: framed.status ?? 200,
-      headers: { "content-type": "application/json", ...framed.headers },
-    });
+    return reply === undefined ? Response.json({ message: "not found" }, { status: 404 }) : Response.json(reply);
   };
   window.eval(code + ";window.adminSections = adminSections;");
   const document = window.document as Document;

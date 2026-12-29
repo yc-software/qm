@@ -3,8 +3,9 @@ import { repeat } from "lit/directives/repeat.js";
 import { Check, ChevronRight, Clock3, TriangleAlert, X } from "lucide";
 import { animateDetailsToggle } from "./details-motion";
 import { icon } from "./icons";
-import type { ApprovalDecision, PendingApproval } from "./core-bridge";
+import type { ApprovalAnswer, PendingApproval } from "./core-bridge";
 import {
+  approvalAsk,
   approvalBatch,
   approvalCall,
   approvalHeading,
@@ -34,7 +35,7 @@ export interface ApprovalCardOptions {
   busy: boolean;
   scope: GrantScope;
   setScope: (scope: GrantScope) => void;
-  decide: (decision: ApprovalDecision) => void;
+  decide: (decision: ApprovalAnswer) => void;
   approveAll: () => void;
   declineAll: () => void;
 }
@@ -143,19 +144,42 @@ function footer(count: number, o: ApprovalCardOptions): TemplateResult | typeof 
   </div>`;
 }
 
+const askers = (approvals: PendingApproval[]): Set<string | undefined> =>
+  new Set(approvals.map((a) => a.subagent && a.sessionId));
+
+function eyebrow(approvals: PendingApproval[]): TemplateResult | string {
+  const count = approvals.length;
+  const asker = approvals[0]!.subagent;
+  if (asker && askers(approvals).size === 1)
+    return html`<span class="ac-asker" dir="auto">${asker}</span> ${
+        count > 1 ? `needs your approval for ${count} calls` : "needs your approval"
+      }`;
+  return count > 1 ? `${count} calls need your approval` : "Needs your approval";
+}
+
 function card(
   o: ApprovalCardOptions,
   cls: string,
-  eyebrow: string,
+  approvals: PendingApproval[],
   tool: ApprovalCall | null,
   body: unknown,
-  n: number,
 ) {
-  return html`<section class="ac-card ${cls} ${o.typing ? "declining" : ""}" role="group" aria-label="Approval">
+  const n = approvals.length;
+  const escape = (e: KeyboardEvent): void => {
+    if (e.key !== "Escape" || e.defaultPrevented || o.busy) return;
+    e.preventDefault();
+    o.declineAll();
+  };
+  return html`<section
+    class="ac-card ${cls} ${o.typing ? "declining" : ""}"
+    role="group"
+    aria-label="Approval"
+    @keydown=${escape}
+  >
     <header class="ac-head">
-      <span class="ac-eyebrow">${eyebrow}</span>
+      <span class="ac-eyebrow">${eyebrow(approvals)}</span>
       ${toolLine(tool)}
-      <button type="button" class="ac-dismiss" ?disabled=${o.busy} @click=${o.declineAll}>
+      <button type="button" class="ac-dismiss" aria-keyshortcuts="Escape" ?disabled=${o.busy} @click=${o.declineAll}>
         ${n > 1 ? "Decline all" : "Decline"}
       </button>
     </header>
@@ -168,19 +192,20 @@ function singleCard(a: PendingApproval, o: ApprovalCardOptions): TemplateResult 
   return card(
     o,
     "",
-    "Needs your approval",
+    [a],
     call,
     html`<h3 class="ac-title" dir="auto">${approvalHeading(a, call)}</h3>
       <div class="ac-body">${approvalBody(a)}</div>
       ${grantChoice([a], o)}`,
-    1,
   );
 }
 
 function previewOf(view: ArgView): string {
   const texts = view.fields.flatMap((f) => (f.node.kind === "text" ? [f.node.text] : []));
   const scalars = view.fields.flatMap((f) => (f.node.kind === "scalar" && !f.node.literal ? [f.node.text] : []));
-  return (texts.length ? texts : scalars).join(" · ");
+  const said = texts.length ? texts : scalars;
+  const literals = view.fields.flatMap((f) => (f.node.kind === "scalar" ? [`${f.label}: ${f.node.text}`] : []));
+  return (said.length ? said : literals).join(" · ");
 }
 
 interface Row {
@@ -205,7 +230,7 @@ function rowButton(row: Row, o: ApprovalCardOptions, approved: boolean): Templat
   </button>`;
 }
 
-function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean): TemplateResult {
+function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean, asker?: string): TemplateResult {
   return html`<li class="ac-item ${titled ? "" : "ac-untitled"}">
     <details>
       <summary>
@@ -215,11 +240,13 @@ function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean): 
             titled
               ? html`<span class="ac-summary-top"
                   ><span class="ac-item-title" dir="auto">${row.heading}</span
-                  >${row.tool ? html`<span class="ac-tool">${row.tool}</span>` : nothing}</span
+                  >${asker ? html`<span class="ac-asker" dir="auto">${asker}</span>` : nothing}${
+                    row.tool ? html`<span class="ac-tool">${row.tool}</span>` : nothing
+                  }</span
                 >`
               : nothing
           }
-          <span class="ac-preview" dir="auto">${row.preview}</span>
+          ${row.preview ? html`<span class="ac-preview" dir="auto">${row.preview}</span>` : nothing}
         </span>
       </summary>
       <div class="ac-item-body">${approvalBody(row.approval)}</div>
@@ -228,13 +255,13 @@ function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean): 
   </li>`;
 }
 
-function rowsView(rows: Row[], o: ApprovalCardOptions): TemplateResult {
-  const titled = new Set(rows.map((r) => r.heading)).size > 1 || rows.some((r) => !r.preview);
+function rowsView(rows: Row[], o: ApprovalCardOptions, mixed: boolean): TemplateResult {
+  const titled = mixed || new Set(rows.map((r) => r.heading)).size > 1 || rows.some((r) => !r.preview);
   return html`<ol class="ac-items">
     ${repeat(
       rows,
       (r) => r.approval.requestId,
-      (r, i) => rowView(r, i, o, titled),
+      (r, i) => rowView(r, i, o, titled, mixed ? r.approval.subagent : undefined),
     )}
   </ol>`;
 }
@@ -243,24 +270,26 @@ function batchCard(approvals: PendingApproval[], o: ApprovalCardOptions): Templa
   const batch = approvalBatch(approvals);
   const rows = approvals.map((a, i): Row => {
     const call = approvalCall(a);
-    const own = batch ? previewOf(batch.differing[i]!) : "";
+    let preview = a.command;
+    if (batch) preview = previewOf(batch.differing[i]!);
+    else if (call) preview = previewOf(argView(call.args));
     return {
       approval: a,
       heading: approvalHeading(a, call),
-      preview: own || (call ? previewOf(argView(call.args)) : a.command),
+      preview,
       ...(batch || !call ? {} : { tool: call.tool }),
     };
   });
-  const purpose = approvals[0]!.purpose?.trim();
-  const common = purpose && rows.every((r) => r.heading === purpose) ? purpose : null;
+  const mixed = askers(approvals).size > 1;
+  const ask = approvalAsk(approvals[0]!);
+  const common = !mixed && ask && approvals.every((a) => approvalAsk(a) === ask) ? ask : null;
   return card(
     o,
     "ac-batch",
-    `${approvals.length} calls need your approval`,
+    approvals,
     batch?.call ?? null,
-    html`${common ? html`<h3 class="ac-title" dir="auto">${common}</h3>` : nothing}${rowsView(rows, o)}
+    html`${common ? html`<h3 class="ac-title" dir="auto">${common}</h3>` : nothing}${rowsView(rows, o, mixed)}
     ${grantChoice(approvals, o)}`,
-    approvals.length,
   );
 }
 
@@ -313,7 +342,7 @@ export function approvalRecord(d: ApprovalRecord): TemplateResult {
   const expired = d.declined === "expired";
   let verdict = expired ? "Expired" : "Declined";
   if (d.approved) verdict = APPROVED_LABEL[d.scope ?? "once"] ?? "Approved";
-  const what = call || a.purpose ? approvalHeading(a, call) : d.command;
+  const what = call || approvalAsk(a) ? approvalHeading(a, call) : d.command;
   let mark = X;
   if (d.approved) mark = Check;
   else if (expired) mark = Clock3;
@@ -326,7 +355,7 @@ export function approvalRecord(d: ApprovalRecord): TemplateResult {
       <span class="activity-chevron">${icon(ChevronRight, 14)}</span>
     </summary>
     <div class="tool-disclosure approval-record-detail">
-      ${approvalBody(a)}
+      ${call ? html`<div class="ac-note">${toolLine(call)}</div>` : nothing} ${approvalBody(a)}
       ${
         d.approved && d.grantCovers && d.scope !== "once"
           ? html`<div class="ac-note">

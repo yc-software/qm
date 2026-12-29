@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import type { SecurityScreenVerdict } from "./security-posture.ts";
+import { MAX_SCREEN_CHARS, type SecurityScreenVerdict } from "./security-posture.ts";
 import { swallow } from "../util/errors.ts";
 import { retryAfterMs } from "../util/async.ts";
 import { readBoundedText } from "../util/bytes.ts";
@@ -25,14 +25,13 @@ export interface SecurityScreener {
   }): Promise<SecurityScreenClassification>;
 }
 
-const MAX_SECURITY_SCREEN_CHARS = 16_000;
 const MAX_SECURITY_SCREEN_RESPONSE_BYTES = 64 * 1024;
 const SECURITY_SCREEN_CHUNK_CHARS = 1_600;
 const SECURITY_SCREEN_CHUNK_OVERLAP_CHARS = 256;
 const SECURITY_SCREEN_RETRY_MS = [250, 1_000, 4_000];
 const OUTCOME = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 
-function securityScreenChunks(text: string): string[] {
+function proxyChunks(text: string): string[] {
   const normalized = text.toWellFormed();
   if (normalized.length <= SECURITY_SCREEN_CHUNK_CHARS) return [normalized];
   const chunks: string[] = [];
@@ -142,10 +141,10 @@ export function createSecurityScreenProxy(opts: {
   return {
     provider: opts.provider,
     async classify(input) {
-      if (input.payload.length > MAX_SECURITY_SCREEN_CHARS) {
+      if (input.payload.length > MAX_SCREEN_CHARS) {
         throw new Error("Security screen proxy payload exceeds the supported limit");
       }
-      const chunks = securityScreenChunks(input.payload);
+      const chunks = proxyChunks(input.payload);
       const requestId = input.requestId ?? randomUUID();
       const timeout = AbortSignal.timeout(opts.timeoutMs);
       const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;

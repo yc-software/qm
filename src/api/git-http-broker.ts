@@ -78,7 +78,7 @@ function parseBrokerPath(pathname: string): { slug: string; upstreamPath: string
   return { slug, upstreamPath };
 }
 
-function callerHeaders(ctx: BaseCtx): Record<string, string> {
+function forwardedGitHeaders(ctx: BaseCtx): Record<string, string> {
   const headers: Record<string, string> = {};
   for (const [key, value] of Object.entries(ctx.req.headers)) {
     const lower = key.toLowerCase();
@@ -215,7 +215,7 @@ export async function brokerGitHttp(ctx: BaseCtx): Promise<void> {
   if (capDenial)
     return sendDenied(ctx, claims, capDenial.status, capDenial.code, capDenial.message, slug, capDenial.host);
 
-  const headers = brokerRequestHeaders(rec, callerHeaders(ctx), actor);
+  const headers = brokerRequestHeaders(rec, forwardedGitHeaders(ctx), actor);
 
   let upstreamResp: GitHttpFetchResponse;
   try {

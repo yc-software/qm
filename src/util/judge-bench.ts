@@ -4,7 +4,7 @@ import { outermostJsonObject } from "./text.ts";
 
 export type Scores<A extends string> = Record<A, number>;
 
-export interface Verdict<A extends string> {
+export interface BenchVerdict<A extends string> {
   scores: Scores<A>;
   notes: string;
 }
@@ -25,7 +25,7 @@ export function readFixtures<T>(dir: string, parse: (raw: unknown, source: strin
     .map((f) => parse(JSON.parse(readFileSync(join(dir, f), "utf8")), f));
 }
 
-export function parseVerdict<A extends string>(out: string, axes: readonly A[]): Verdict<A> {
+export function parseBenchScores<A extends string>(out: string, axes: readonly A[]): BenchVerdict<A> {
   const object = outermostJsonObject(out);
   if (!object) throw new Error(`judge output had no JSON object: ${out.slice(0, 200)}`);
   const o = JSON.parse(object) as Record<string, unknown>;
@@ -45,22 +45,22 @@ export async function judge<A extends string>(
   systemPrompt: string,
   input: string,
   axes: readonly A[],
-): Promise<Verdict<A>> {
+): Promise<BenchVerdict<A>> {
   const out = await ask(systemPrompt, input);
   if (out === undefined) throw new Error("no judge model is configured");
-  return parseVerdict(out, axes);
+  return parseBenchScores(out, axes);
 }
 
-export function verdictLine<A extends string>(label: string, verdict: Verdict<A>): string {
+export function verdictLine<A extends string>(label: string, verdict: BenchVerdict<A>): string {
   const scores = Object.entries(verdict.scores).map(([axis, score]) => `${axis}=${score}`);
   return `${label}: ${scores.join(" ")} — ${verdict.notes}`;
 }
 
 export function summarizeVerdicts<A extends string>(
-  results: ReadonlyArray<{ group: string; verdict: Verdict<A> }>,
+  results: ReadonlyArray<{ group: string; verdict: BenchVerdict<A> }>,
   axes: readonly A[],
 ): ScoreRow<A>[] {
-  const byGroup = new Map<string, Verdict<A>[]>();
+  const byGroup = new Map<string, BenchVerdict<A>[]>();
   for (const r of results) byGroup.set(r.group, [...(byGroup.get(r.group) ?? []), r.verdict]);
   const rows = [...byGroup].map(([group, verdicts]) => {
     const scores = Object.fromEntries(

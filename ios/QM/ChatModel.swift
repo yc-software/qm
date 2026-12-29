@@ -72,7 +72,7 @@ final class ChatModel {
       .max()
     let built = Presentation(
       revision: revision, transcriptEntries: transcriptEntries, messages: messages,
-      forkableMessageIDs: conversation.isSubagent
+      forkableMessageIDs: conversation.isSubagent || conversation.newChatMode == .hidden
         ? []
         : Set(
           NativeForkPoint.points(
@@ -202,6 +202,10 @@ final class ChatModel {
   var pending: PendingSend?
   var readingSequence: Int?
   var sending = false
+  private(set) var deciding = false
+  private var settlingSends = 0
+  var settling: Bool { settlingSends > 0 }
+  @ObservationIgnored private var approvalDecisions = 0
   var runtimeSelection: RuntimeSelection?
   var runtimeConfiguration: RuntimeConfiguration?
   var earlierItems = 0
@@ -216,6 +220,7 @@ final class ChatModel {
   var attachmentAccount: String { drafts.account }
   private var seededTranscript = false
   private var knownSession: Bool
+  private var hiddenRunID: String?
   private var monitor: Task<Void, Never>?
   private var monitoredRunID: String?
   private var generation = UUID()
@@ -292,13 +297,19 @@ final class ChatModel {
     saveDraft()
   }
 
+  private func storeDraft(_ record: DraftStore.Record) throws {
+    guard conversation.newChatMode != .hidden else { return }
+    try drafts.write(record)
+  }
+
   func saveDraft() {
     do {
-      try drafts.write(
+      try storeDraft(
         .init(
           text: draft, pending: pending, conversation: conversation, attachments: attachments,
           runtime: runtimeSelection))
     } catch {
+      Log.background.failure("Saving draft", error)
       self.error = "Could not save your draft on this device."
     }
   }
@@ -310,17 +321,28 @@ final class ChatModel {
     let revision = transcriptRevision
     let unassociatedReplies = Set(runPresentations.filter { $0.runID == nil }.map(\.id))
     do {
-      if !knownSession {
+      var sessionID = conversation.id
+      if !knownSession, conversation.newChatMode == .hidden {
+        if let hiddenRunID {
+          let run: Run = try await client.fetch("api/runs/\(hiddenRunID)")
+          guard current == generation, revision == transcriptRevision else { return false }
+          if let id = run.result?.sessionId {
+            sessionID = id
+            knownSession = true
+          }
+        }
+      } else if !knownSession {
         let list: ConversationList = try await client.fetch("api/sessions")
         guard current == generation, revision == transcriptRevision else { return false }
         if let existing = list.sessions.first(where: { $0.threadRef == conversation.threadRef }) {
           conversation = existing
+          sessionID = existing.id
           knownSession = true
         }
       }
       if knownSession {
         let transcript: Transcript = try await client.fetch(
-          "api/sessions/\(conversation.id)", query: [.init(name: "tailTurns", value: "25")])
+          "api/sessions/\(sessionID)", query: [.init(name: "tailTurns", value: "25")])
         guard current == generation, revision == transcriptRevision else { return false }
         var session = transcript.session ?? conversation
         if session.isSubagent {
@@ -336,6 +358,10 @@ final class ChatModel {
         pins = transcript.pins ?? []
         recordedPromptAt = transcript.latestPromptAt
         goal = transcript.goal
+        if conversation.newChatMode == .hidden {
+          session.newChatMode = .hidden
+          session.localOnly = true
+        }
         conversation = session
         items = retained + transcript.items
         hasLoadedTranscript = true
@@ -372,11 +398,9 @@ final class ChatModel {
         }
         earlierItems = max(0, (transcript.earlierItems ?? 0) - retained.count)
         guard current == generation, revision == transcriptRevision else { return false }
-        if conversation.canReply {
-          let response: ApprovalList = try await client.fetch(
-            "api/sessions/\(conversation.id)/approvals")
+        if conversation.canReply, let pending = try await pendingApprovals() {
           guard current == generation, revision == transcriptRevision else { return false }
-          approvals = response.approvals
+          approvals = pending
         }
       }
       syncError = nil
@@ -402,10 +426,9 @@ final class ChatModel {
       restored = true
       if conversation.canReply {
         do {
-          let response: ApprovalList = try await client.fetch(
-            "api/sessions/\(conversation.id)/approvals")
+          let pending = try await pendingApprovals()
           guard current == generation, !Task.isCancelled else { return }
-          approvals = response.approvals
+          if let pending { approvals = pending }
         } catch {
           if current == generation, !Task.isCancelled {
             restored = false
@@ -416,7 +439,6 @@ final class ChatModel {
     } else {
       restored = await refresh()
     }
-    guard !Task.isCancelled, current == generation else { return }
     guard !Task.isCancelled, current == generation else { return }
     if !conversation.canReply && !conversation.isSubagent {
       monitor = Task {
@@ -479,10 +501,32 @@ final class ChatModel {
     reconnectingStream = false
   }
 
-  func send() async {
-    guard !sending, !uploading, conversation.canReply else { return }
+  private func pendingApprovals() async throws -> [Approval]? {
+    let decisions = approvalDecisions
+    let list: ApprovalList = try await client.fetch("api/sessions/\(conversation.id)/approvals")
+    return decisions == approvalDecisions ? list.approvals : nil
+  }
+
+  func loadApprovals() async {
+    guard conversation.canReply, knownSession else { return }
+    let current = generation
+    do {
+      var pending = try await pendingApprovals()
+      while pending == nil, current == generation, !Task.isCancelled {
+        pending = try await pendingApprovals()
+      }
+      guard let pending, current == generation, !Task.isCancelled else { return }
+      approvals = pending
+    } catch {
+      Log.background.failure("Loading approvals", error)
+    }
+  }
+
+  @discardableResult
+  func send(decliningApprovals: Bool = false) async -> Bool {
+    guard !sending, !uploading, conversation.canReply else { return false }
     let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty || !attachments.isEmpty else { return }
+    guard !text.isEmpty || !attachments.isEmpty else { return false }
     sending = true
     let accountGeneration = client.generation
     var acceptedSubmission: Submission?
@@ -495,7 +539,7 @@ final class ChatModel {
         text: text, idempotencyKey: UUID().uuidString.lowercased(), attachments: attachments,
         runtime: runtimeSelection)
     do {
-      try drafts.write(
+      try storeDraft(
         .init(
           text: draft, pending: saved, conversation: conversation, attachments: attachments,
           runtime: runtimeSelection))
@@ -529,7 +573,7 @@ final class ChatModel {
       guard client.generation == accountGeneration else { throw CancellationError() }
       submission.attachments = staged
       attachments = staged
-      try drafts.write(
+      try storeDraft(
         .init(
           text: draft, pending: submission, conversation: conversation, attachments: attachments,
           runtime: runtimeSelection))
@@ -547,17 +591,23 @@ final class ChatModel {
       if let runtime = submission.runtime {
         body.merge(runtime.turnOptions) { _, selected in selected }
       }
+      if decliningApprovals { body["declinePendingApprovals"] = true }
+      if let mode = conversation.newChatMode { body[mode.turnOption] = true }
       pending = submission
       let result: Submission = try await client.fetch("api/turn", body: body)
       if result.runId == nil, result.status == "pending_approval" {
-        approvals = result.pendingApprovals ?? approvals
+        if let own = result.pendingApprovals { showOwnApprovals(own) }
         throw QMError.rejected(
           result.reason ?? "This conversation is waiting on a pending approval.")
+      }
+      if conversation.newChatMode == .fireAndForget, let failure = result.failure {
+        throw QMError.rejected(failure)
       }
       guard result.runId != nil || result.isTerminalResult else {
         throw QMError.message(
           "QM did not confirm this submission. Retry with the saved message key.")
       }
+      if conversation.newChatMode == .hidden { hiddenRunID = result.runId ?? hiddenRunID }
       if let id = result.runId, let accepted = pending {
         if activeRunID == nil || activeRunID == id || result.isTerminalResult {
           updatePresentation(id: id) { presentation in
@@ -576,7 +626,11 @@ final class ChatModel {
       draft = ""
       attachments = []
       pending = nil
-      try drafts.write(.init(runtime: runtimeSelection))
+      if decliningApprovals {
+        approvalDecisions += 1
+        approvals.removeAll { blocksThisChat($0) }
+      }
+      try storeDraft(.init(runtime: runtimeSelection))
       error = nil
       acceptedSubmission = result
     } catch {
@@ -587,40 +641,76 @@ final class ChatModel {
       self.error = error.localizedDescription
     }
     sending = false
-    if let acceptedSubmission { await reconcileSubmission(acceptedSubmission) }
+    if let acceptedSubmission, conversation.newChatMode != .fireAndForget {
+      settlingSends += 1
+      await reconcileSubmission(acceptedSubmission)
+      settlingSends -= 1
+    }
+    return acceptedSubmission != nil
   }
 
-  func decide(_ approval: Approval, approved: Bool, scope: String = "once") async {
-    guard !conversation.isSubagent, !sending,
-      scope == "once" || (scope == "session" && approval.grantModes?.session == true)
-        || (scope == "always" && approval.grantModes?.always == true)
-    else { return }
+  @discardableResult
+  func decide(
+    _ approval: Approval, approved: Bool, scope: String = "once", also: [String] = []
+  ) async -> Bool {
+    guard !conversation.isSubagent, !sending, approval.allows(scope) else { return false }
     sending = true
-    defer { sending = false }
+    deciding = true
+    defer {
+      sending = false
+      deciding = false
+    }
     do {
-      if let askID = approval.credentialAskID {
-        let status = try await client.decideCredentialAsk(
-          askID, decision: approved ? (scope == "once" ? "once" : "standing") : "deny")
-        guard ["approved", "declined", "expired"].contains(status) else {
-          throw QMError.message("The credential request is still pending. Try again.")
-        }
-        approvals.removeAll { $0.id == approval.id }
-        error = nil
-        return
+      let response = try await client.decide(
+        approval, approved: approved, scope: scope, also: also)
+      if let response, !raisedHere(approval),
+        response.failure != nil || response.status == "pending_approval"
+      {
+        throw QMError.message(
+          response.failure ?? response.reason ?? "Could not continue after the approval.")
       }
-      let response: Submission = try await client.fetch(
-        "api/approvals/\(approval.requestId)",
-        body: [
-          "approved": approved, "scope": scope,
-          "idempotencyKey": "ios-approval-\(approval.requestId)-\(approved)-\(scope)",
-        ])
-      guard response.runId != nil || response.isTerminalResult else {
-        throw QMError.message(response.reason ?? "Could not confirm approval. Retry this decision.")
-      }
-      approvals.removeAll { $0.id == approval.id }
+      approvalDecisions += 1
+      approvals.removeAll { $0.id == approval.id || also.contains($0.id) }
       error = nil
-      await reconcileSubmission(response)
-    } catch { self.error = error.localizedDescription }
+      if raisedHere(approval), let response { await reconcileSubmission(response) }
+      return true
+    } catch {
+      self.error = error.localizedDescription
+      return false
+    }
+  }
+
+  func decide(_ batch: [Approval], approved: Bool, scope: String = "once") async -> Bool {
+    guard !batch.isEmpty else { return false }
+    var left = batch.filter { $0.subagent != nil } + batch.filter { $0.subagent == nil }
+    var decided = true
+    while decided, !left.isEmpty {
+      let first = left.removeFirst()
+      let also = decidedTogether(first) ? left.filter(decidedTogether).map(\.id) : []
+      left.removeAll { also.contains($0.id) }
+      decided = await decide(first, approved: approved, scope: scope, also: also)
+    }
+    if !decided { await loadApprovals() }
+    return decided
+  }
+
+  private func decidedTogether(_ approval: Approval) -> Bool {
+    activeRunID == nil && approval.executesOnApprove == true
+      && approval.sessionId == conversation.id
+  }
+
+  func raisedHere(_ approval: Approval) -> Bool {
+    approval.subagent == nil
+      && (!knownSession || (approval.sessionId ?? conversation.id) == conversation.id)
+  }
+
+  func blocksThisChat(_ approval: Approval) -> Bool {
+    approval.blocksComposer && raisedHere(approval)
+  }
+
+  private func showOwnApprovals(_ own: [Approval]) {
+    let named = Set(own.map(\.id))
+    approvals = own + approvals.filter { !named.contains($0.id) && !blocksThisChat($0) }
   }
 
   private func reconcileSubmission(_ result: Submission) async {
@@ -630,8 +720,7 @@ final class ChatModel {
     }
     let active: QueuedInputsResponse?
     do {
-      active = try await client.fetch(
-        "api/runs/active", query: [.init(name: "threadRef", value: conversation.threadRef)])
+      active = try await fetchActiveRun()
     } catch {
       Log.background.failure("Active run check after submission", error)
       active = nil
@@ -646,7 +735,9 @@ final class ChatModel {
     let established = generation
     let restored = await refresh()
     guard established == generation, !Task.isCancelled else { return }
-    if !restored, let pending = result.pendingApprovals, !pending.isEmpty { approvals = pending }
+    if !restored, let pending = result.pendingApprovals, !pending.isEmpty {
+      showOwnApprovals(pending)
+    }
   }
 
   private func reconcileQueuedPresentations(_ active: QueuedInputsResponse) {
@@ -685,13 +776,7 @@ final class ChatModel {
   func stop() async {
     guard !conversation.isSubagent, let id = activeRunID else { return }
     do {
-      struct Signal: Decodable { let reason: String? }
-      let signal: Signal = try await client.fetch(
-        "api/runs/\(id)/signal", body: ["kind": "abort", "threadRef": conversation.threadRef],
-        accepting: [409])
-      if let reason = signal.reason, reason != "terminal" {
-        throw QMError.message("QM could not stop this response (\(reason)).")
-      }
+      try await client.stop(id, threadRef: conversation.threadRef)
       error = nil
     } catch { self.error = error.localizedDescription }
   }
@@ -899,6 +984,14 @@ final class ChatModel {
     return false
   }
 
+  private func observe(_ run: Run, id: String) {
+    activeRunStatus = run.status
+    if let activity = run.activity { liveActivity = activity }
+    if let input = run.input, input.runId == id {
+      updatePresentation(id: id) { $0.input = input }
+    }
+  }
+
   private func follow(_ id: String) {
     guard visible, !completedRunIDs.contains(id) else { return }
     guard monitoredRunID != id || monitor == nil else { return }
@@ -946,11 +1039,7 @@ final class ChatModel {
             if event.name == "delta" || event.name == "run" || event.name == "reasoning" {
               textChanged = true
             }
-            if let run = event.run { activeRunStatus = run.status }
-            if let activity = event.run?.activity { liveActivity = activity }
-            if let input = event.run?.input, input.runId == id {
-              updatePresentation(id: id) { $0.input = input }
-            }
+            if let run = event.run { observe(run, id: id) }
             reconnectingStream = false
             if let run = event.run, run.isFinished {
               terminal = run
@@ -979,12 +1068,8 @@ final class ChatModel {
           let run: Run = try await client.fetch("api/runs/\(id)")
           guard current == generation, !Task.isCancelled else { return }
           text.apply(run)
-          activeRunStatus = run.status
           streamState = text
-          if let activity = run.activity { liveActivity = activity }
-          if let input = run.input, input.runId == id {
-            updatePresentation(id: id) { $0.input = input }
-          }
+          observe(run, id: id)
           publish(text)
           reconnectingStream = false
           if run.isFinished {

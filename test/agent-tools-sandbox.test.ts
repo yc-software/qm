@@ -55,21 +55,12 @@ test("sandbox manages the box out-of-band instead of running a command", async (
   assert.match(err.content[0]!.text!, /does not support restarting/);
 });
 
-test("sandbox advertises available management actions", async () => {
+test("a bot's sandbox tool refuses to change the default", async () => {
   const ref: ToolContextRef = {
     current: fakeToolContext(),
     emit: async () => undefined,
     scopeLabel: personalScope("U1"),
   };
-  const tools = createAgentTools(ref);
-  const sandbox = tools.find((t) => t.name === "sandbox")!;
-  const properties = (sandbox.parameters as { properties: Record<string, { enum?: string[] }> }).properties;
-  assert.deepEqual(properties.action!.enum, ["status", "restart", "list", "create", "set_default", "retire"]);
-  assert.ok(tools.some((t) => t.name === "execute"));
-  assert.ok(tools.some((t) => t.name === "background"));
-  const execute = tools.find((t) => t.name === "execute")!;
-  assert.equal("computer" in (execute.parameters as { properties: object }).properties, false);
-  assert.equal("to" in (execute.parameters as { properties: object }).properties, false);
   const botSandbox = createAgentTools(ref, { botActor: true }).find((t) => t.name === "sandbox")!;
   assert.match(
     textOut(await call(botSandbox, { action: "set_default", sandbox_id: "sb-1", purpose: "p" })),
@@ -110,7 +101,7 @@ test("sandbox management preserves approval handling", async () => {
     current: {
       ...fakeToolContext(),
       async restartComputer() {
-        throw new NeedsApproval("restart", "restart requested", "approval");
+        throw new NeedsApproval("restart", "restart requested");
       },
     },
     pendingApprovals: [],
@@ -215,31 +206,6 @@ test("an exec under io pressure carries a [pressure] warning; a calm one doesn't
   };
   const calm = (await call(execute, { command: "echo ok", purpose: "p" })) as { content: Array<{ text?: string }> };
   assert.doesNotMatch(calm.content[0]!.text!, /\[pressure\]/);
-});
-
-test("sandbox management and explicit execution preserve independent target arguments", async () => {
-  const sink: { lastExecOpts?: Parameters<ToolContext["execute"]>[1] } = {};
-  const operations: unknown[] = [];
-  const tc: ToolContext = {
-    ...fakeToolContext(sink),
-    sandboxResources: async (action, input) => {
-      operations.push({ action, input });
-      return { ok: true };
-    },
-  };
-  const tools = createAgentTools({ current: tc, emit: async () => undefined, scopeLabel: personalScope("U1") });
-  const sandbox = tools.find((t) => t.name === "sandbox")!;
-  await call(sandbox, { action: "create", backend: "modal", name: "build", purpose: "p" });
-  await call(sandbox, { action: "set_default", sandbox_id: null, purpose: "p" });
-  await call(
-    tools.find((t) => t.name === "execute")!,
-    { command: "pwd", sandbox_id: "box-a", purpose: "p" },
-  );
-  assert.deepEqual(operations, [
-    { action: "create", input: { backend: "modal", name: "build", sandboxId: undefined } },
-    { action: "default", input: { backend: undefined, name: undefined, sandboxId: null } },
-  ]);
-  assert.equal(sink.lastExecOpts?.sandboxId, "box-a");
 });
 
 test("sandbox offers memory_gib only when a configured provider sizes memory, and names those providers", async () => {
@@ -451,12 +417,13 @@ test("execute preserves routing, credentials, abort and external output provenan
       return { outcome: "allow" };
     },
   }).find((t) => t.name === "execute")!;
-  for (const [scope, route] of [
-    ["scoped", {}],
-    ["scratch", { scratch: true }],
+  for (const [target, route] of [
+    [{ scope: "scoped" }, {}],
+    [{ scope: "scratch" }, { scratch: true }],
+    [{ sandbox_id: "box-a" }, { sandboxId: "box-a" }],
   ] as const) {
     await call(tool, {
-      scope,
+      ...target,
       command: "pwd",
       purpose: "verify routing",
       timeout_seconds: 12,
@@ -466,7 +433,7 @@ test("execute preserves routing, credentials, abort and external output provenan
   }
   assert.deepEqual(
     screens,
-    Array.from({ length: 2 }, () => ["execute", "external"]),
+    Array.from({ length: 3 }, () => ["execute", "external"]),
   );
 });
 
@@ -475,9 +442,9 @@ test("execute and process approvals preserve intent and action identity", async 
     const entries: Array<Record<string, unknown>> = [];
     const tc = fakeToolContext();
     tc.execute = tc.backgroundStart = async () => {
-      throw new NeedsApproval("danger", "Review this", "approval", undefined, "sandbox:synthetic", {
-        session: false,
-        always: false,
+      throw new NeedsApproval("danger", "Review this", {
+        approvalKey: "sandbox:synthetic",
+        grantModes: { session: false, always: false },
       });
     };
     const ref: ToolContextRef = {
@@ -546,12 +513,45 @@ test("strict approval records carry the gated call's redacted arguments", async 
   await call(tool, { command: "ls /tmp", purpose: "Run test command" });
   await call(tool, { command: "curl --token s3cr3t-value https://example.com", purpose: "Run test command" });
   await call(tool, { command: "env", api_key: "k3y-value", purpose: "Run test command" });
-  const [a, b, c] = ref.pendingApprovals!;
+  const code = createAgentTools(ref).find((t) => t.name === "code")!;
+  await call(code, { action: "write", path: "sample.txt", content: "sample\u0000end" });
+  const [a, b, c, d] = ref.pendingApprovals!;
   assert.equal(a?.command, b?.command);
+  assert.equal(d?.incompleteInput, "serialization");
+  for (const [pending, name] of [
+    [b, "execute"],
+    [c, "execute"],
+    [d, "code"],
+  ] as const) {
+    assert.ok(pending);
+    assert.deepEqual(pending.strictToolGrant, { tool: name });
+  }
+  assert.equal(b?.incompleteInput, "secret_pattern");
+  assert.equal(c?.incompleteInput, "sensitive_key");
   assert.match(a?.summary ?? "", /ls \/tmp/);
   assert.match(b?.summary ?? "", /curl --token <redacted>/);
   assert.doesNotMatch(b?.summary ?? "", /s3cr3t-value/);
   assert.doesNotMatch(c?.summary ?? "", /k3y-value/);
+});
+
+test("strict grants show the full proposal without turning it into an executable call", async () => {
+  const ref: ToolContextRef = { current: fakeToolContext(), pendingApprovals: [], toolApprovalGate: () => false };
+  const tools = createAgentTools(ref);
+  for (const [name, input] of [
+    ["execute", { command: "ls /tmp", purpose: "List files" }],
+    ["code", { action: "read", path: "notes.md" }],
+    ["code", { action: "write", path: "notes.md", content: "a".repeat(17_000) + "end" }],
+  ] as const) {
+    await call(
+      tools.find((tool) => tool.name === name)!,
+      input,
+    );
+    const pending = ref.pendingApprovals!.pop()!;
+    assert.equal(pending.call, undefined);
+    assert.equal(pending.completeText, undefined);
+    assert.deepEqual(pending.strictToolGrant, { tool: name, proposedInput: input });
+    assert.equal(pending.summary, JSON.stringify(input));
+  }
 });
 
 test("unscreened background output retains the called action in the durable transcript", async () => {

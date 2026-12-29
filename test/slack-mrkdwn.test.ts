@@ -12,11 +12,8 @@ import {
 } from "../src/slack/lib.ts";
 import { mentionedUserIds, resolveMentions } from "../src/slack/mrkdwn.ts";
 
-test("inlineCode clamps long text and neutralizes backticks", () => {
-  const clamped = inlineCode("`echo hi`" + "y".repeat(60000));
-  assert.ok(clamped.length <= 2005, `clamped to ${clamped.length} chars`);
-  assert.match(clamped, /^`'echo hi'/);
-  assert.match(clamped, /\.\.\.`$/);
+test("inlineCode neutralizes backticks and keeps the text whole", () => {
+  assert.equal(inlineCode("`echo hi`" + "y".repeat(3)), "`'echo hi'yyy`");
 });
 
 test("decodeSlackEntities", () => {

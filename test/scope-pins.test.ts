@@ -228,7 +228,7 @@ test("bot and shared scope pins enforce role write checks and normal chat access
     server.close();
   }
 
-  await built.directory.upsertGroup("G1", [ALICE], "slack");
+  await built.directory.upsertGroup(testTenant, "G1", [ALICE], "slack");
   const groupScope = scopeId("group", "G1");
   const groupChat = await createWebChat(ALICE, "Group Spec", groupScope);
   assert.equal(

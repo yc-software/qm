@@ -11,6 +11,7 @@ import {
   THINKING_LEVELS,
 } from "../model/pi-models.ts";
 import type { ScopeId, TurnRuntime } from "../types.ts";
+import type { ModelRoute } from "../model/model-route.ts";
 import type { Agent, AgentTurnInput, RuntimeChoice, SessionRoute } from "./agent.ts";
 import { NonRetryableTurnError } from "../core/turn-error.ts";
 import { governGoal, type GoalGovernorInput } from "./goal.ts";
@@ -57,7 +58,7 @@ function normalizeRuntimeChoice(choice: RuntimeChoice): RuntimeChoice {
   };
 }
 
-function storedChoice(stored: RuntimeChoice): RuntimeChoice {
+export function storedChoice(stored: RuntimeChoice): RuntimeChoice {
   return {
     modelId: stored.modelId,
     ...(stored.effortLevel ? { effortLevel: stored.effortLevel } : {}),
@@ -161,10 +162,17 @@ export async function resolveRuntimeChoice(
   return { ...normalizeRuntimeChoice({ ...inherited, ...requested }), ...settingSnapshot };
 }
 
+function sourceChangeNote(previous: TurnRuntime | undefined, current: ModelRoute | undefined): string {
+  if (!previous?.source || !current || previous.source === current.source) return "";
+  if (previous.billing === "model_gateway" && current.billing === "model_gateway") return "";
+  return `<environment>\nInference source changed since the last turn here: was "${previous.source}", now "${current.source}". This is who pays for the model. In a one-to-one conversation, mention it in a few words in your reply. With several people here it can change with whoever asked, so say it only if someone asks. The runtime tool's get lists each model's source.\n</environment>`;
+}
+
 export function withResolvedRuntime(
   agent: Agent,
   resolve: (input: AgentTurnInput, routedBy: (ruleId: string) => void) => ResolvedRuntime | Promise<ResolvedRuntime>,
   resolveSession: (route: SessionRoute) => Promise<RuntimeChoice>,
+  resolveRoute?: (route: SessionRoute) => Promise<ModelRoute>,
 ): Agent {
   const resolved = <I extends SessionRoute, R>(call: ((input: I) => Promise<R>) | undefined) =>
     call && (async (input: I) => call({ ...input, runtime: await resolveSession(input) }));
@@ -180,15 +188,22 @@ export function withResolvedRuntime(
         routedBy = ruleId;
       });
       const label = safeModelMetadata(choice.modelId)?.label;
+      const modelRoute = await resolveRoute?.({ ...input, runtime: choice });
+      const environment = [input.environment, sourceChangeNote(input.session.runtime, modelRoute)]
+        .filter(Boolean)
+        .join("\n");
       input.onRuntime?.({
         modelId: choice.modelId,
         ...(label ? { label } : {}),
         ...(routedBy ? { change: { rule: routedBy } } : {}),
         ...(settingModelId ? { settingModelId } : {}),
+        ...(modelRoute ? { source: modelRoute.source, billing: modelRoute.billing } : {}),
       });
       const judge = agent.judge;
       return agent.runTurn({
         ...input,
+        ...(environment ? { environment } : {}),
+        ...(modelRoute ? { modelRoute } : {}),
         runtime: choice,
         tools: input.runtimeControl
           ? { ...input.tools, runtime: (request, signal) => input.runtimeControl!(choice, request, signal) }

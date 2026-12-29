@@ -1,3 +1,4 @@
+import { seedMembers, storeMembers } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { describe, it, before, after, afterEach } from "node:test";
@@ -14,6 +15,7 @@ import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer, createInsecureTestServer } from "../src/api/server.ts";
 import { createPrincipalLinkService, PrincipalLinkError } from "../src/identity/principal-links.ts";
 import type { UserLink } from "../src/identity/user-store.ts";
+import { withTenant } from "../src/tenants/context.ts";
 import {
   canonicalPerson,
   installPrincipalLinks,
@@ -57,6 +59,32 @@ describe("principal link service: one person, several sign-ins", () => {
     assert.equal(removed?.principalId, OIDC);
     assert.equal(links.canonical(OIDC), undefined);
     assert.equal(await links.unlink(OIDC), null);
+  });
+
+  it("replaces a set of links in one call and reads them back by key with their origin", async () => {
+    const links = createPrincipalLinkService(testUserStore(), testAdvisoryLock());
+    const first = {
+      principalId: "discord:1500000000000000001",
+      canonicalId: EMAIL,
+      evidence: EVIDENCE,
+      linkedBy: "admin",
+    };
+    const second = { ...first, principalId: "discord:1500000000000000002", origin: "discord-settings" as const };
+    await links.relink(tenant, [], [first]);
+    const stored = await links.relink(tenant, [first.principalId], [second]);
+    assert.deepEqual(
+      stored.map((row) => [row.principalId, row.origin]),
+      [[second.principalId, "discord-settings"]],
+    );
+    assert.deepEqual(
+      (await links.linksFor(tenant, [first.principalId, second.principalId])).map((row) => row.principalId),
+      [second.principalId],
+    );
+    assert.equal(links.canonical(first.principalId), undefined);
+    await assert.rejects(
+      withTenant(randomUUID(), () => links.relink(tenant, [], [first])),
+      /used an explicit token for tenant/,
+    );
   });
 
   it("refuses self-links, chains, reversed links, missing evidence, and conflicting re-links", async () => {
@@ -151,7 +179,7 @@ describe("person primitives fold a linked sign-in to its canonical principal", (
   it("the directory bridge reaches a linked sign-in through the roster row", async () => {
     await installed();
     const dir = createPostgresDirectoryStore(testDatabaseUrl());
-    await dir.replace([{ principalId: EMAIL, displayName: "Jordan", type: "internal", slackId: SLACK }]);
+    await storeMembers(dir, [{ principalId: EMAIL, displayName: "Jordan", type: "internal", slackId: SLACK }]);
     assert.equal(await samePersonInDirectory(dir, OIDC, SLACK), true);
     assert.equal(await samePersonInDirectory(dir, OIDC, "U0CASEY"), false);
   });
@@ -272,7 +300,7 @@ describe("linked sign-ins across the HTTP surface", () => {
 
   before(async () => {
     built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "principal-links-")), signingSecret: SECRET }));
-    await built.app.upsertDirectory([
+    await seedMembers(built.app, [
       { principalId: EMAIL, displayName: "Jordan", type: "internal", slackId: SLACK },
       { principalId: "U0LISTED", displayName: "Listed bot", type: "internal", isBot: true },
     ]);
@@ -642,7 +670,7 @@ describe("directory sync and bot sign-ins", () => {
       type: "internal" as const,
       isBot,
     }));
-    await app.app.upsertDirectory(members);
+    await seedMembers(app.app, members);
     const bot = (await app.users.get("U0BOT"))!;
     assert.deepEqual([bot.kind, bot.aliases, (await app.users.get(pat))?.aliases], ["app", ["U0BOT"], [pat]]);
     assert.equal(app.identity.classify("U0BOT").id, "U0BOT", "the bot no longer counts as the person");
@@ -661,7 +689,7 @@ describe("directory sync and bot sign-ins", () => {
       await Promise.all(["U0RESET", "U0OLDAPP", "sso:stale"].map(async (id) => (await app.users.get(id))?.kind)),
       ["person", "app", "app"],
     );
-    await app.app.upsertDirectory(members);
+    await seedMembers(app.app, members);
     const reviews = await app.auditLog.tail(tenant, { limit: 5, action: "user_sign_in_review" });
     assert.deepEqual(
       reviews.map((e) => e.resource),

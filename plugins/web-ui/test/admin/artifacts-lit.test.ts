@@ -18,6 +18,7 @@ test("memory index links notebooks and the editor adds and edits facts", async (
     "GET /memory": { facts },
     "POST /memory": ({ body }) => ({ facts: [...facts, { id: "f2", text: body.facts[0] }] }),
     "PATCH /memory": ({ body }) => ({ facts: body.facts }),
+    "DELETE /memory": Response.json({ message: "Read-only scope." }, { status: 403 }),
   });
   await f.settle();
   assert.equal(
@@ -37,6 +38,9 @@ test("memory index links notebooks and the editor adds and edits facts", async (
   assert.deepEqual(f.requests.at(-1)!.body, { facts: [{ id: "f1", text: "edited" }] });
   assert.equal(f.requests.at(-1)!.url.search, "?scope=personal%3Aalice");
   assert.equal(f.host.querySelector(".memory-facts span")!.textContent, "edited");
+  button(f.host, "Forget").click();
+  await f.settle();
+  assert.equal(f.host.querySelector("[role=status]")!.textContent, "Read-only scope.");
   f.close();
 });
 
@@ -72,7 +76,7 @@ test("files filter by search and upload with the hash and name in the query", as
 test("a cron link to a deleted cron says it is gone", async () => {
   const f = await mountPage("/settings/crons?scope=personal:alice&cron=gone", {
     ...scopes,
-    "/crons/gone": { status: 404, body: { error: "not_found", message: "Cron gone not found." } },
+    "/crons/gone": Response.json({ error: "not_found", message: "Cron gone not found." }, { status: 404 }),
   });
   await f.settle();
   assert.equal(f.host.querySelector(".pane-title")?.textContent, "Cron");
@@ -144,7 +148,7 @@ test("skills remove, show detail, register packs and import selected pack skills
   const f = await mountPage("/settings/skills", {
     ...scopes,
     "GET /skills": { skills: [skill] },
-    "GET /skills/k1": { body: { ...skill, version: 2, body: "Do it", requiredCapabilities: ["net"] } },
+    "GET /skills/k1": { ...skill, version: 2, body: "Do it", requiredCapabilities: ["net"] },
     "DELETE /skills/k1": {},
     "GET /skill-packs": { packs: [{ id: "p", url: "https://github.com/o/r.git", trustTier: "internal" }] },
     "POST /skill-packs": {},

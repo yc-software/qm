@@ -138,7 +138,7 @@ test("empty audience is entitled to nothing (fail closed)", async () => {
   );
 });
 
-test("a service-cred grant owned by a NON-org scope is ignored (anti self-grant via the open /v1/grants route)", async () => {
+test("a service-cred grant owned by a NON-org scope is ignored (anti self-grant)", async () => {
   const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
   await acl.grant(tenant, {
     ownerScopeId: scopeId("personal", "attacker"),

@@ -68,6 +68,7 @@ import type { CapabilityClaims, ScopeAuthorizationClaims } from "../auth/capabil
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import { type AdminService } from "../admin/admin-service.ts";
 import type { CronStore, CreateCronInput, CronPatch } from "../cron/cron-store.ts";
+import type { WatchCheck } from "../auto-pilot/pull-watch.ts";
 import type { CronFireRecord } from "../cron/fire-store.ts";
 import type { WebhookStore, WebhookEvent, CreateWebhookInput, WebhookPatch } from "../webhooks/webhook-store.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
@@ -83,7 +84,7 @@ import type {
 } from "../directory/directory-store.ts";
 import type { Delivery, Destination, OutgoingAttachment } from "../types.ts";
 import type { Cron, CronFireLogEntry, CronFireNote, CronOrigin, TriggerBase, Webhook } from "../triggers/types.ts";
-import type { ReachOpts, ReachResolution, ReachTarget } from "../reach/reach.ts";
+import type { ReachResolution, ReachTarget } from "../reach/reach.ts";
 import type { SurfaceContextQuery, SurfaceContextRequest, SurfaceContextResult } from "../reach/reach.ts";
 import type {
   ActiveThread,
@@ -97,12 +98,14 @@ import type {
 } from "../surface-cache/surface-cache.ts";
 import { type TriggerBot, type ChannelPolicy, type ChannelPolicyStore } from "../surface-cache/channel-policy-store.ts";
 import { type AmbientDecision } from "../surface-cache/ambient-judge.ts";
+import type { BeforeCommit } from "../surface-cache/types.ts";
 import type { SurfaceRegistry } from "../surfaces/registry.ts";
 import type { AmbientJudgmentStore } from "../surface-cache/ambient-judgment-store.ts";
 import type { AckEmojiPickStore } from "../surface-cache/ack-emoji-pick-store.ts";
 import { isPublicApp, lentConnectors, type PublishedApp, type AppDraft } from "../deploy/deploy-store.ts";
 import type { DeploymentLayerRuntime } from "../deployment/load-layer.ts";
 import { type ArtifactHome, type ArtifactType, type ShareAccess, type SkillEditor } from "./artifact-share.ts";
+import type { ResourceKind } from "../acl/resource-ref.ts";
 import type {
   DeployService,
   DeployInput,
@@ -333,6 +336,8 @@ export interface SessionSearchHit {
   snippet: string;
   createdAt: number;
   archived?: boolean;
+  score?: number;
+  chatMatches?: number;
 }
 
 export interface App {
@@ -345,17 +350,19 @@ export interface App {
     requestId: string,
     viewer?: string,
   ): Promise<
-    | (Omit<PendingApprovalRecord, "call" | "classifiedAttachments" | "allowedInputBy"> & {
+    | (Omit<PendingApprovalRecord, "call" | "classifiedAttachments" | "allowedInputBy" | "cardBatch"> & {
+        batch?: PendingApproval[];
         requestId: string;
         grantCovers?: string;
         grantCaution?: string;
         executesOnApprove?: boolean;
+        call?: PendingApproval["call"];
       })
     | null
   >;
   subscribeSessionStates(cb: (event: SessionStateEvent) => void | Promise<void>, opts?: SubscribeOptions): () => void;
   subscribeLedgerEvents(cb: (event: OwnedLedgerEvent) => void | Promise<void>, opts?: SubscribeOptions): () => void;
-  listSessionApprovals(sessionId: string, viewer: string): Promise<PendingApproval[]>;
+  listSessionApprovals(tenant: Tenant, sessionId: string, viewer: string): Promise<PendingApproval[]>;
   pendingApprovalForThread(threadRef: string, viewer?: string): Promise<TurnResult | null>;
   subscribeRun(runId: string, listener: (event: RunStreamEvent) => void, onResync?: () => void): () => void;
   syncRunStream(runId: string, offset: number, reasoning: Record<string, number>): void;
@@ -404,6 +411,7 @@ export interface App {
   ): Promise<{ edited: boolean; reason?: string }>;
   withdrawRun(runId: string, viewer?: string): Promise<{ withdrawn: boolean; reason?: string }>;
   signalRun(
+    tenant: Tenant,
     runId: string,
     signal: RunSignal & { tree?: boolean; remark?: boolean },
     viewer?: string,
@@ -439,6 +447,11 @@ export interface App {
   unpinConversationItem(threadRef: string, pinId: string): Promise<boolean | null>;
   listSessions(viewer: SessionViewer): Promise<Session[]>;
   listSessionPage(principalId: string, query: SessionPageQuery): Promise<SessionPageResult>;
+  sessionTails(
+    principalId: string,
+    ids: string[],
+  ): Promise<Array<{ id: string; preview: TranscriptItem[]; hasEarlier: boolean }>>;
+  botOverview(tenant: Tenant, principalId: string, query: { surface?: string }): Promise<Session[]>;
   sideChats(principalId: string, sessionId: string): Promise<Session[] | null>;
   expandSideChat(principalId: string, sessionId: string): Promise<Session | null>;
   sessionChildren(principalId: string, sessionId: string): Promise<Session[] | null>;
@@ -453,7 +466,7 @@ export interface App {
   searchSessions(
     viewer: Pick<CapabilityClaims, "actorId" | "botActor">,
     query: string,
-    opts?: { limit?: number; titlesOnly?: boolean; room?: SessionSearchRoom; shared?: boolean },
+    opts?: { limit?: number; titlesOnly?: boolean; room?: SessionSearchRoom; shared?: boolean; signal?: AbortSignal },
   ): Promise<SessionSearchHit[]>;
   search: CoreSearch["search"];
   sessionBackground(sessionId: string, viewer: string): Promise<SessionBackgroundView | null>;
@@ -501,6 +514,7 @@ export interface App {
     principalId: string,
   ): Promise<{ suggestion: string | null } | null>;
   detachSession(sessionId: string, principalId: string): Promise<{ detached: true } | null>;
+  clearMainChat(tenant: Tenant, sessionId: string, principalId: string): Promise<{ cleared: boolean } | null>;
   cancelSessionGoal(
     sessionId: string,
     principalId: string,
@@ -594,6 +608,18 @@ export interface App {
   canReadRoomSession(session: Session, capability: CapabilityClaims, members: readonly Principal[]): Promise<boolean>;
   authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean>;
   authorizesAudienceScope(capability: CapabilityClaims, roomScope: ScopeId): Promise<boolean>;
+  sharedResourceForViewer(
+    tenant: Tenant,
+    resource: { ownerScopeId: ScopeId; ref: string },
+    principalId: string,
+    capability?: CapabilityClaims | null,
+  ): Promise<boolean>;
+  sharedRefsForViewer(
+    tenant: Tenant,
+    kind: ResourceKind,
+    principalId: string,
+    capability?: CapabilityClaims | null,
+  ): Promise<{ ownerScopeId: ScopeId; id: string }[]>;
   fileForViewer(
     tenant: Tenant,
     id: string,
@@ -640,7 +666,7 @@ export interface App {
   administersScope(principalId: string, scope: ScopeId): Promise<boolean>;
   canManageArtifactHome(homeScopeId: ScopeId, createdBy: string, principalId: string): Promise<boolean>;
   artifactGrantPermission(ownerScopeId: ScopeId, ref: string, principalId: string): Promise<Permission | null>;
-  getArtifactHome(type: ArtifactType, idOrName: string): Promise<ArtifactHome | null>;
+  getArtifactHome(tenant: Tenant, type: ArtifactType, idOrName: string): Promise<ArtifactHome | null>;
   moveArtifactHome(tenant: Tenant, type: ArtifactType, id: string, toScope: ScopeId, movedBy: string): Promise<void>;
   getSoul(
     scopeId: ScopeId,
@@ -660,7 +686,8 @@ export interface App {
     actorId: string,
     opts?: { botActor?: boolean; expectedVersion?: number; sessionId?: string },
   ): Promise<number>;
-  createCron(input: CreateCronInput, trial?: CronScriptTrial): Promise<Cron>;
+  createCron(input: CreateCronInput, trial?: CronScriptTrial, watchCheck?: WatchCheck): Promise<Cron>;
+  delegatedWatchOrigin(claims: CapabilityClaims): Promise<string | undefined | null>;
   getCron(id: string): Promise<Cron | null>;
   listCrons(ids?: readonly string[]): Promise<Cron[]>;
   scopedCrons(scope: ScopeId, id?: string): Promise<Cron[]>;
@@ -683,7 +710,11 @@ export interface App {
   getWebhook(id: string): Promise<Webhook | null>;
   listWebhookEvents(id: string, viewer: string): Promise<Array<WebhookEvent & { sessionId?: string }>>;
   listWebhooks(): Promise<Webhook[]>;
-  setWebhookEnabled(id: string, enabled: boolean): Promise<void>;
+  setWebhookEnabled(
+    id: string,
+    enabled: boolean,
+    sharedPause?: { webhook: Pick<Webhook, "ownerScopeId" | "owner">; editorId: string },
+  ): Promise<void>;
   updateWebhook(id: string, patch: WebhookPatch): Promise<Webhook | null>;
   pendingDeliveries(type: string, claimMs?: number): Promise<Delivery[]>;
   enqueueDelivery(input: {
@@ -713,6 +744,7 @@ export interface App {
     events: IngestEvent[],
     surface?: string,
     self?: { name?: string; mentionId?: string },
+    beforeCommit?: BeforeCommit,
   ): Promise<{ upserted: number }>;
   searchSurface(query: string, opts?: SearchOpts): Promise<CachedMessage[]>;
   readSurfaceMessages(container: string, opts?: ReadMessagesOpts): Promise<CachedMessage[]>;
@@ -736,8 +768,9 @@ export interface App {
   failDelivery(id: string, reason: string): Promise<Delivery | null>;
   ackDeliveryByKey(idempotencyKey: string): Promise<void>;
   setRunDeliveryState(runId: string, state: RunDeliveryState): Promise<boolean>;
-  upsertDirectory(members: DirectoryMember[], syncedAt?: number): Promise<boolean>;
+  upsertDirectory(tenant: Tenant, members: DirectoryMember[], syncedAt?: number): Promise<boolean>;
   upsertChannels(
+    tenant: Tenant,
     channels: DirectoryChannel[],
     channelMembers?: ChannelMembership[],
     syncedAt?: number,
@@ -746,6 +779,7 @@ export interface App {
     partial?: boolean,
   ): Promise<boolean>;
   upsertGroups(
+    tenant: Tenant,
     groupMembers: GroupMembership[],
     syncedAt?: number,
     groupIds?: string[],
@@ -753,11 +787,12 @@ export interface App {
     groupObservedIds?: string[],
   ): Promise<boolean>;
   registerGroupRoster(
+    tenant: Tenant,
     groupId: string,
     principalIds: readonly string[] | undefined,
     observedAt: number,
   ): Promise<boolean>;
-  setDirectoryWorkspace(meta: DirectoryMeta): Promise<void>;
+  setDirectoryWorkspace(tenant: Tenant, meta: DirectoryMeta): Promise<void>;
   directoryMeta(): Promise<DirectoryMeta>;
   resolveRecipient(query: string): Promise<RecipientResolution>;
   resolveChannel(query: string): Promise<ChannelResolution>;
@@ -780,7 +815,7 @@ export interface App {
   channelRosters(tenant: Tenant, channelIds: readonly string[]): Promise<Map<string, string[]>>;
   recordPrincipalDelivery(deliveryId: string, recipientThreadRef: string): Promise<void>;
   reachNow(input: ReachNowInput): Promise<ReachNowResult>;
-  resolveReachTarget(target: ReachTarget, authorityId: string, opts?: ReachOpts): Promise<ReachResolution>;
+  resolveReachTarget(target: ReachTarget, authorityId: string, tenant: Tenant): Promise<ReachResolution>;
   deploy(input: DeployInput): Promise<PublishedApp>;
   redeploy(id: string, input: RedeployInput): Promise<PublishedApp>;
   listApps(): Promise<PublishedApp[]>;
@@ -1127,6 +1162,7 @@ interface SessionPageQuery {
   surface?: string;
   scopeId?: ScopeId;
   titleQuery?: string;
+  bot?: string;
 }
 
 export type SessionPageStatus = "active" | "archived" | "waiting";

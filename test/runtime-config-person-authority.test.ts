@@ -1,3 +1,4 @@
+import { groupPair, storeGroups } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -61,7 +62,7 @@ async function put(base: string, cap: string): Promise<Response> {
 test("runtime-config accepts a capability carrying a person's authority", async () => {
   const srv = start();
   try {
-    await srv.built.directory.replaceGroups([{ groupId: "C123", principalId: "alice@default-org" }]);
+    await storeGroups(srv.built.directory, [groupPair("C123", "alice@default-org")]);
     const res = await put(srv.base, await token({ internalAudience: true, personAuthority: true }));
     assert.equal(res.status, 200);
     const body = (await res.json()) as {
@@ -80,7 +81,7 @@ test("runtime-config accepts a capability carrying a person's authority", async 
 test("runtime-config refuses a capability without a person's authority", async () => {
   const srv = start();
   try {
-    await srv.built.directory.replaceGroups([{ groupId: "C123", principalId: "alice@default-org" }]);
+    await storeGroups(srv.built.directory, [groupPair("C123", "alice@default-org")]);
     const res = await put(srv.base, await token({}));
     assert.equal(res.status, 403);
     assert.deepEqual(await res.json(), { error: "authority_required" });

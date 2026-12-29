@@ -24,7 +24,8 @@ import { downloadAdminFile, listAdminFiles, readAdminFile, uploadAdminFile } fro
 import {
   archiveAdminSkill,
   getAdminSkill,
-  listAdminArtifacts,
+  listAdminApps,
+  listAdminSkills,
   putAdminCronDestination,
   putAdminCronRuntime,
 } from "./admin/artifacts.ts";
@@ -35,8 +36,6 @@ import {
   getUserDetail,
   inviteExternalUser,
   inviteTeammate,
-  listKeychainStatus,
-  createAdminKeychainGrant,
   listUsers,
   resetUserToBrandNew,
   revokeAdminGrant,
@@ -46,6 +45,7 @@ import {
   startImpersonation,
   stopImpersonation,
 } from "./admin/users.ts";
+import { createAdminKeychainGrant, listKeychainStatus } from "./admin/keychain.ts";
 import {
   listAckEmojiPicks,
   listAmbientJudgments,
@@ -82,6 +82,8 @@ import { listSecurityFlags } from "./admin/security.ts";
 import { spend } from "./admin/spend.ts";
 import { offboardUser, reactivateUser } from "./admin/offboard.ts";
 import { createPrincipalLink, deletePrincipalLink, listPrincipalLinks } from "./admin/principal-links.ts";
+import { deleteDiscordTenant, getDiscordTenant, putDiscordTenant } from "./admin/discord-tenant.ts";
+import { deleteTeams, getTeams, getTeamsAppPackage, putTeams } from "./admin/teams.ts";
 
 const timed =
   (handle: (ctx: ApiCtx) => void | Promise<void>) =>
@@ -105,7 +107,9 @@ const MCP_SERVERS =
   "registering or changing an MCP server is portal-only — the agent cannot change which tools it can call or which calls need approval";
 const CUSTOM_PROVIDERS =
   "registering or changing a custom model provider is portal-only — the agent cannot change where model credentials and prompts are sent";
-const LINKS = "identity links are portal-only — the agent cannot decide which sign-ins belong to one person";
+const IDENTITY_LINKS = {
+  agent: { portalOnly: "identity links are portal-only — the agent cannot decide which sign-ins belong to one person" },
+};
 const MEMORY_REGISTRY_DELETE =
   "deleting a memory brain or binding never goes through the agent — an org admin deletes it through the admin API outside chat";
 
@@ -125,7 +129,13 @@ const routes: Route<ApiCtx>[] = [
     handle: managedSlackRequest,
   },
   { method: "POST", path: "/v1/slack/managed/events", auth: "public", tenant: "none", handle: managedSlackEvent },
-  { method: "GET", path: "/v1/slack/oauth/callback", auth: "public", handle: slackOAuthCallback },
+  {
+    method: "GET",
+    path: "/v1/slack/oauth/callback",
+    auth: "public",
+    tenant: { by: "slack_app", key: (_params, url) => url.searchParams.get("state")?.split(".")[0] },
+    handle: slackOAuthCallback,
+  },
   ...withAdmin([
     {
       method: "POST",
@@ -149,6 +159,37 @@ const routes: Route<ApiCtx>[] = [
       handle: getSlackInstallation,
     },
     { method: "GET", path: "/v1/admin/slack-emoji", auth: "either", admin: { owner: true }, handle: getSlackEmojiList },
+    {
+      method: "GET",
+      path: "/v1/admin/discord-tenant",
+      auth: "either",
+      admin: IDENTITY_LINKS,
+      handle: getDiscordTenant,
+    },
+    {
+      method: "PUT",
+      path: "/v1/admin/discord-tenant",
+      auth: "either",
+      admin: IDENTITY_LINKS,
+      handle: putDiscordTenant,
+    },
+    {
+      method: "DELETE",
+      path: "/v1/admin/discord-tenant",
+      auth: "either",
+      admin: IDENTITY_LINKS,
+      handle: deleteDiscordTenant,
+    },
+    { method: "GET", path: "/v1/admin/teams", auth: "either", admin: { owner: true }, handle: getTeams },
+    { method: "PUT", path: "/v1/admin/teams", auth: "either", admin: { owner: true }, handle: putTeams },
+    { method: "DELETE", path: "/v1/admin/teams", auth: "either", admin: { owner: true }, handle: deleteTeams },
+    {
+      method: "GET",
+      path: "/v1/admin/teams/app-package",
+      auth: "either",
+      admin: { owner: true },
+      handle: getTeamsAppPackage,
+    },
     {
       method: "PUT",
       path: "/v1/admin/slack-installation",
@@ -203,7 +244,7 @@ const routes: Route<ApiCtx>[] = [
       method: "PUT",
       path: "/v1/admin/mcp-servers/:id",
       auth: "either",
-      admin: { agent: { portalOnly: MCP_SERVERS }, owner: true },
+      admin: { agent: { portalOnly: MCP_SERVERS } },
       handle: putMcpServer,
     },
     {
@@ -438,14 +479,14 @@ const routes: Route<ApiCtx>[] = [
       path: "/v1/admin/apps",
       auth: "either",
       admin: { privateRead: "always" },
-      handle: listAdminArtifacts,
+      handle: listAdminApps,
     },
     {
       method: "GET",
       path: "/v1/admin/skills",
       auth: "either",
       admin: { privateRead: "always" },
-      handle: listAdminArtifacts,
+      handle: listAdminSkills,
     },
     {
       method: "GET",
@@ -568,21 +609,21 @@ const routes: Route<ApiCtx>[] = [
       method: "GET",
       path: "/v1/admin/principal-links",
       auth: "either",
-      admin: { agent: { portalOnly: LINKS } },
+      admin: IDENTITY_LINKS,
       handle: listPrincipalLinks,
     },
     {
       method: "POST",
       path: "/v1/admin/principal-links",
       auth: "either",
-      admin: { agent: { portalOnly: LINKS } },
+      admin: IDENTITY_LINKS,
       handle: createPrincipalLink,
     },
     {
       method: "DELETE",
       path: "/v1/admin/principal-links/:principalId",
       auth: "either",
-      admin: { agent: { portalOnly: LINKS } },
+      admin: IDENTITY_LINKS,
       handle: deletePrincipalLink,
     },
     {

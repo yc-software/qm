@@ -5,6 +5,10 @@ import os
 
 @testable import QM
 
+private func sse(_ value: String, name: String = "run") -> String {
+  #"data: {"type":"CUSTOM","name":""# + name + #"","value":"# + value + "}\n\n"
+}
+
 struct ChatStubLog: Sendable {
   var received: [String: Int] = [:]
   var loaded: [String: Int] = [:]
@@ -124,11 +128,11 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
   }
 
   private static let doneEvent =
-    "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"partial\":\"Answer\",\"status\":\"done\",\"result\":{\"status\":\"ok\",\"reply\":\"Answer\"}}}\n\n"
+    sse(#"{"partial":"Answer","status":"done","result":{"status":"ok","reply":"Answer"}}"#)
   private static let refusedEvent =
-    "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"status\":\"done\",\"result\":{\"status\":\"refused\",\"reason\":\"Ask an admin for access.\"}}}\n\n"
+    sse(#"{"status":"done","result":{"status":"refused","reason":"Ask an admin for access."}}"#)
   private static let stoppedEvent =
-    "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"status\":\"done\",\"result\":{\"status\":\"ok\",\"reply\":\"(stopped)\",\"stopped\":true}}}\n\n"
+    sse(#"{"status":"done","result":{"status":"ok","reply":"(stopped)","stopped":true}}"#)
   private static let questionEntry =
     #"{"seq":1,"createdAt":1,"kind":"UserMessage","turnId":"run","text":"Question","body":{"speakerId":"alice"}}"#
 
@@ -199,7 +203,7 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
     if host.hasPrefix("reconnect-stall") {
       if path.hasSuffix("/events") {
         reply.body =
-          "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"partial\":\"Old\",\"status\":\"running\"}}\n\n"
+          sse(#"{"partial":"Old","status":"running"}"#)
       } else if path == "/api/runs/run" {
         reply.status = 200
         reply.body = #"{"status":"running","partial":"Newer recovered text"}"#
@@ -268,24 +272,32 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
     if host.hasPrefix("reconnect-stall"), count > 1 { reply.held = true }
     if host.hasPrefix("posted-finish") || host.hasPrefix("posted-lag") {
       reply.body =
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"partial\":\"Answer\",\"status\":\"done\",\"activity\":[{\"seq\":4,\"createdAt\":4,\"kind\":\"ToolCall\",\"callId\":\"after\",\"tool\":\"execute\",\"body\":{}},{\"seq\":5,\"createdAt\":5,\"kind\":\"ToolResult\",\"callId\":\"after\",\"body\":{\"ok\":true}}],\"result\":{\"status\":\"ok\",\"reply\":\"Answer\"}}}\n\n"
+        sse(
+          #"{"partial":"Answer","status":"done","activity":[{"seq":4,"createdAt":4,"kind":"ToolCall","callId":"after","tool":"execute","body":{}},{"seq":5,"createdAt":5,"kind":"ToolResult","callId":"after","body":{"ok":true}}],"result":{"status":"ok","reply":"Answer"}}"#
+        )
     }
     if host.hasPrefix("posted-active") {
       reply.body =
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"partial\":\"Answer\",\"status\":\"running\"}}\n\n"
+        sse(#"{"partial":"Answer","status":"running"}"#)
     }
     if host.hasPrefix("steered-live") {
       reply.held = count == 1
       reply.body =
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"status\":\"running\",\"activity\":[{\"seq\":2,\"createdAt\":2,\"kind\":\"SteeringMessage\",\"turnId\":\"run\",\"externalId\":\"queued-steer:web:test:chat:queued\",\"text\":\"Change course\",\"body\":{}}]}}\n\n"
+        sse(
+          #"{"status":"running","activity":[{"seq":2,"createdAt":2,"kind":"SteeringMessage","turnId":"run","externalId":"queued-steer:web:test:chat:queued","text":"Change course","body":{}}]}"#
+        )
     }
     if host.hasPrefix("activity-lag") {
       reply.body =
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"partial\":\"Answer\",\"status\":\"done\",\"activity\":[{\"seq\":2,\"createdAt\":2,\"kind\":\"Reasoning\",\"text\":\"Working through it.\",\"body\":{}}],\"result\":{\"status\":\"ok\",\"reply\":\"Answer\"}}}\n\n"
+        sse(
+          #"{"partial":"Answer","status":"done","activity":[{"seq":2,"createdAt":2,"kind":"Reasoning","text":"Working through it.","body":{}}],"result":{"status":"ok","reply":"Answer"}}"#
+        )
     }
     if host.hasPrefix("phase-finish-held") {
       reply.body =
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"status\":\"done\",\"activity\":[{\"seq\":2,\"createdAt\":2,\"kind\":\"AgentMessage\",\"variant\":\"narration\",\"text\":\"First update\",\"body\":{}},{\"seq\":3,\"createdAt\":3,\"kind\":\"Reasoning\",\"text\":\"Finishing\",\"body\":{}},{\"seq\":3,\"createdAt\":4,\"marker\":\"text_start\",\"streamOffset\":14}],\"result\":{\"status\":\"ok\",\"reply\":\"Answer\"}}}\n\n"
+        sse(
+          #"{"status":"done","activity":[{"seq":2,"createdAt":2,"kind":"AgentMessage","variant":"narration","text":"First update","body":{}},{"seq":3,"createdAt":3,"kind":"Reasoning","text":"Finishing","body":{}},{"seq":3,"createdAt":4,"marker":"text_start","streamOffset":14}],"result":{"status":"ok","reply":"Answer"}}"#
+        )
     }
     return reply
   }
@@ -388,12 +400,14 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
     if host.hasPrefix("lifecycle-reasoning-deltas"), path == "/api/runs/run/events" {
       client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
       load(
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"status\":\"running\",\"attempt\":1,\"reasoning\":[{\"step\":\"step\",\"index\":0,\"text\":\"First thought\"}]}}\n\n",
+        sse(
+          #"{"status":"running","attempt":1,"reasoning":[{"step":"step","index":0,"text":"First thought"}]}"#
+        ),
         key: key, finish: false)
       Self.hold("\(key)#\(count)") { [self] in
         let delta = String(repeating: " More reasoning arrives.", count: 30)
         load(
-          "data: {\"type\":\"CUSTOM\",\"name\":\"reasoning\",\"value\":{\"step\":\"step\",\"index\":0,\"offset\":13,\"delta\":\"\(delta)\"}}\n\n",
+          sse(#"{"step":"step","index":0,"offset":13,"delta":"\#(delta)"}"#, name: "reasoning"),
           key: key, finish: false)
       }
       return true
@@ -405,14 +419,17 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
         ? #"{"status":"running","attempt":1,"partial":"Already visible"}"#
         : #"{"status":"running","attempt":1,"reasoning":[{"step":"resumed","index":0,"text":"Continuing after resume"}]}"#
       load(
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":\(snapshot)}\n\n", key: key,
+        sse(snapshot), key: key,
         finish: false)
       return true
     }
     if host.hasPrefix("reply-complete"), path == "/api/runs/run/events" {
       client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
       load(
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"partial\":\"Continuing\",\"status\":\"running\",\"replyComplete\":true,\"result\":null}}\n\ndata: {\"type\":\"CUSTOM\",\"name\":\"reasoning\",\"value\":{\"step\":\"next\",\"index\":0,\"offset\":0,\"delta\":\"Checking another issue\"}}\n\n",
+        sse(#"{"partial":"Continuing","status":"running","replyComplete":true,"result":null}"#)
+          + sse(
+            #"{"step":"next","index":0,"offset":0,"delta":"Checking another issue"}"#,
+            name: "reasoning"),
         key: key, finish: false)
       Self.hold("\(key)#\(count)") { [self] in
         load(Self.doneEvent, key: key, finish: true)
@@ -429,7 +446,7 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
         ? #","activity":[{"seq":2,"createdAt":2,"kind":"ToolCall","callId":"check","tool":"execute","body":{}}]"#
         : ""
       load(
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"partial\":\"\(partial)\",\"status\":\"running\",\"attempt\":1,\"result\":null\(activity)}}\n\n",
+        sse(#"{"partial":"\#(partial)","status":"running","attempt":1,"result":null\#(activity)}"#),
         key: key, finish: false)
       if host.hasPrefix("lifecycle-background") || host.hasPrefix("lifecycle-terminal-lookup-race"),
         count == 1
@@ -443,19 +460,19 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
     if host.hasPrefix("active-failure"), path == "/api/runs/run/events" {
       client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
       load(
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"partial\":\"Still writing\",\"status\":\"running\"}}\n\n",
+        sse(#"{"partial":"Still writing","status":"running"}"#),
         key: key, finish: false)
       return true
     }
     guard host.hasPrefix("stream-burst"), path.hasSuffix("/events") else { return false }
     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
     let burst = (0..<200).map {
-      "data: {\"type\":\"CUSTOM\",\"name\":\"delta\",\"value\":{\"offset\":\($0),\"delta\":\"x\"}}\n\n"
+      sse(#"{"offset":\#($0),"delta":"x"}"#, name: "delta")
     }.joined()
     load(burst, key: key, finish: false)
     Self.hold("\(key)#\(count)") { [self] in
       load(
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"status\":\"done\",\"result\":{\"status\":\"ok\",\"reply\":\"Complete\"}}}\n\n",
+        sse(#"{"status":"done","result":{"status":"ok","reply":"Complete"}}"#),
         key: key, finish: true)
     }
     return true
@@ -585,17 +602,34 @@ class ChatStubTestCase: XCTestCase {
     let conversation = Conversation(
       id: "chat", scopeId: "personal:test", threadRef: "web:test:chat", surface: "web",
       canContinue: true, goal: goal)
-    guard let probe else {
-      return ChatModel(conversation: conversation, client: client, user: "test", knownSession: true)
+    let chat: ChatModel
+    if let probe {
+      let clock = client.baseURL.host!
+      chat = ChatModel(
+        conversation: conversation, client: client, user: "test", knownSession: true,
+        publishTick: {
+          if try await ChatReconciliationProtocol.publishTick(clock) { probe.heldTickReturned() }
+        })
+      probe.chat = chat
+    } else {
+      chat = ChatModel(conversation: conversation, client: client, user: "test", knownSession: true)
     }
-    let clock = client.baseURL.host!
-    let chat = ChatModel(
-      conversation: conversation, client: client, user: "test", knownSession: true,
-      publishTick: {
-        if try await ChatReconciliationProtocol.publishTick(clock) { probe.heldTickReturned() }
-      })
-    probe.chat = chat
+    addTeardownBlock { @MainActor in
+      chat.pause()
+      chat.client.signOut()
+    }
     return chat
+  }
+
+  func queuedInputs(for chat: ChatModel) -> QueuedInputsModel {
+    QueuedInputsModel(
+      client: chat.client, threadRef: chat.conversation.threadRef,
+      scopeID: chat.conversation.scopeId
+    ) { await chat.reconcileActivity($0) }
+  }
+
+  func decodeItems(_ json: String) throws -> [Item] {
+    try JSONDecoder().decode([Item].self, from: Data(json.utf8))
   }
 
   func key(_ chat: ChatModel, _ path: String) -> String {

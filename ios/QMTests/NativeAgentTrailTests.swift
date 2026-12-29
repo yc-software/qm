@@ -276,13 +276,68 @@ final class NativeAgentTrailTests: XCTestCase {
     failed.lastActivityAt = 1000
     let rows = NativeAgentBranch.rows(
       [parent, conversation("finished"), nested, child, failed], rootID: "root")
-    let strip = NativeAgentBranch.live(rows, since: 500)
+    let strip = NativeAgentBranch.live(rows)
     XCTAssertEqual(strip.map(\.id), ["parent", "child", "nested", "failed"])
     XCTAssertEqual(strip.map(\.depth), [1, 2, 1, 1])
     XCTAssertEqual(
-      NativeAgentBranch.summary(strip, starting: 1, started: 1),
-      "3 subagents running, 1 started, 1 needs you, 1 failed")
-    XCTAssertEqual(NativeAgentBranch.live(rows).map(\.id), ["parent", "child", "nested"])
-    XCTAssertEqual(NativeAgentBranch.summary([], starting: 1, started: 0), "1 subagent running")
+      NativeAgentBranch.summary(strip, launching: 2),
+      "4 subagents running, 1 needs you, 1 failed")
+    XCTAssertEqual(
+      NativeAgentBranch.live(rows, dismissed: ["failed@1000.0"]).map(\.id),
+      ["parent", "child", "nested"])
+    XCTAssertEqual(NativeAgentBranch.summary([], launching: 1), "1 subagent running")
+  }
+
+  func testRowStatusUsesTheWebElapsedLabels() {
+    var working = conversation("working")
+    working.working = true
+    working.workingSince = 1000
+    working.createdAt = 0
+    var waiting = conversation("waiting")
+    waiting.awaitingInput = true
+    waiting.createdAt = 13000
+    var failed = conversation("failed")
+    failed.lastTurnFailed = true
+    failed.createdAt = 1000
+    failed.lastActivityAt = 7_200_000
+    let rows = NativeAgentBranch.rows(
+      [working, waiting, failed, conversation("undated")], rootID: "root")
+    XCTAssertEqual(
+      rows.map { $0.status(at: Date(timeIntervalSince1970: 73)) },
+      ["1m 12s", "waiting · 1m", "failed · 1h 59m", "done"])
+  }
+
+  func testAskingSubagentIsReportedWithoutReadingItsApprovals() async {
+    let asking = { (approvals: String) in
+      NativeRouteProtocol.Reply(
+        body:
+          #"{"sessions":[{"id":"agent","scopeId":"personal:alice","threadRef":"agent:1","awaitingInput":true\#(approvals)},{"id":"busy","scopeId":"personal:alice","threadRef":"agent:2","working":true}]}"#
+      )
+    }
+    let client = server.client([
+      route: [asking(""), asking(#","approvals":{"pending":1,"latestAt":7}"#)]
+    ])
+    let model = NativeAgentTrailModel(client: client, conversationID: "root")
+    await model.refresh()
+    XCTAssertEqual(model.asking, [])
+    await model.refresh()
+    XCTAssertEqual(model.asking, ["agent:1:7.0"])
+    XCTAssertEqual(server.calls.map(\.route), [route, route])
+  }
+
+  func testStoppingAWorkingSubagentAbortsItsRunAndClearsOnceItStops() async {
+    let client = server.client([
+      "GET /api/runs/active": [.init(body: #"{"runId":"run"}"#)],
+      "POST /api/runs/run/signal": [.init()],
+    ])
+    let model = NativeAgentTrailModel(client: client, conversationID: "root")
+    await model.refresh()
+    await model.stop(model.branches[0])
+    XCTAssertEqual(model.stops["agent"]?.label, "Stopping…")
+    XCTAssertEqual(
+      server.calls(to: "POST /api/runs/run/signal").map { $0.json["kind"] as? String }, ["abort"])
+    server.state.withLock { $0.fallback.body = #"{"sessions":[]}"# }
+    await model.refresh()
+    XCTAssertTrue(model.stops.isEmpty)
   }
 }

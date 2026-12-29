@@ -1,9 +1,9 @@
 import { html, nothing, render, type TemplateResult } from "lit";
-import { Check, ChevronDown, Pencil, Plus } from "lucide";
+import { Pencil, Plus } from "lucide";
 import { live } from "lit/directives/live.js";
 import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
-import { actionSnippet, closeFormMenus, copyText, relTime, setFormMenuValue, toggleFormMenu } from "./ui";
+import { actionSnippet, copyText, menuSelect, relTime } from "./ui";
 import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
 import { ensureContexts, scopeChip } from "./contexts";
@@ -406,7 +406,7 @@ function openWebhook(w: WebhookView, opts: { push?: boolean; editing?: WebhookEd
           w.lastError
             ? html`<div class="field">
                 <label>Last error</label>
-                <div class="value" style="color:var(--destructive,#c00)">${w.lastError}</div>
+                <div class="value settings-row-error">${w.lastError}</div>
               </div>`
             : ""
         }
@@ -504,7 +504,7 @@ function randomHex(bytes: number): string {
   return Array.from(a, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function webhookForm() {
+function webhookForm(scheme: WebhookScheme, host: HTMLElement): TemplateResult {
   return html`
     <form class="resource-form" @submit=${onCreateWebhook}>
       ${listBackLink("Webhooks", drawWebhooksPage)}
@@ -524,32 +524,15 @@ function webhookForm() {
       </label>
       <label>
         Verification scheme
-        <div class="menu-control form-menu-control scheme-control">
-          <input type="hidden" name="scheme" value="hmac-sha256" />
-          <button class="menu-button" type="button" aria-haspopup="menu" aria-expanded="false" @click=${toggleFormMenu}>
-            <span class="menu-label">hmac-sha256</span>
-            ${icon(ChevronDown, 14)}
-          </button>
-          <div class="menu-popover" role="menu" hidden>
-            <div class="menu-title">Verification</div>
-            ${WEBHOOK_SCHEMES.map(
-              (scheme) => html`
-                <button
-                  class="menu-option ${scheme.value === "hmac-sha256" ? "active" : ""}"
-                  type="button"
-                  data-value=${scheme.value}
-                  role="menuitemradio"
-                  aria-checked=${scheme.value === "hmac-sha256" ? "true" : "false"}
-                  @click=${(e: Event) => selectWebhookScheme(e, scheme.value)}
-                >
-                  <span>${scheme.label}</span>
-                  ${scheme.value === "hmac-sha256" ? icon(Check, 15) : nothing}
-                </button>
-              `,
-            )}
-          </div>
-        </div>
-        <span class="hint webhook-scheme-guidance">${WEBHOOK_SCHEMES[0]!.guidance}</span>
+        <input type="hidden" name="scheme" .value=${scheme} />
+        ${menuSelect({
+          value: scheme,
+          options: WEBHOOK_SCHEMES,
+          ariaLabel: "Verification scheme",
+          onSelect: (value) =>
+            render(webhookForm(WEBHOOK_SCHEMES.find((option) => option.value === value)?.value ?? scheme, host), host),
+        })}
+        <span class="hint">${WEBHOOK_SCHEMES.find((candidate) => candidate.value === scheme)?.guidance}</span>
       </label>
       <label
         >Secret <span class="hint">(leave blank to auto-generate)</span>
@@ -576,22 +559,8 @@ function showNewWebhook(): void {
   if (!appState.mainEl) return;
   const host = document.createElement("div");
   host.className = "resource-pane";
-  render(webhookForm(), host);
+  render(webhookForm("hmac-sha256", host), host);
   appState.mainEl.replaceChildren(host);
-}
-
-function selectWebhookScheme(e: Event, scheme: WebhookScheme): void {
-  e.stopPropagation();
-  const control = (e.currentTarget as HTMLElement).closest(".scheme-control") as HTMLElement | null;
-  const form = control?.closest("form");
-  setFormMenuValue(control, scheme, WEBHOOK_SCHEMES.find((s) => s.value === scheme)?.label ?? scheme);
-  applyWebhookScheme(form, scheme);
-  closeFormMenus();
-}
-
-function applyWebhookScheme(form: Element | null | undefined, scheme: string): void {
-  const guidance = form?.querySelector(".webhook-scheme-guidance");
-  if (guidance) guidance.textContent = WEBHOOK_SCHEMES.find((candidate) => candidate.value === scheme)?.guidance ?? "";
 }
 
 function fillGeneratedSecret(e: Event): void {

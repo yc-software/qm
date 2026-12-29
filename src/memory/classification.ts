@@ -21,15 +21,19 @@ export function parseSensitivity(value: unknown, source: string): MemorySensitiv
   return "unknown";
 }
 
+const unknownLabels = (count: number, error?: string) => ({
+  labels: Array.from({ length: count }, (): MemorySensitivity => "unknown"),
+  ...(error === undefined ? {} : { error }),
+});
+
 function parseSensitivityList(
   out: string | undefined,
   expected: number,
 ): { labels: MemorySensitivity[]; error?: string } {
-  const fallback = (error: string) => ({ labels: Array.from({ length: expected }, () => "unknown" as const), error });
   if (!out?.trim()) {
     const error = `empty output (expected ${expected})`;
     swallow("memory classification", new Error(error));
-    return fallback(error);
+    return unknownLabels(expected, error);
   }
   const body = (fencedCodeBlocks(out)[0]?.body ?? out).trim();
   try {
@@ -39,11 +43,11 @@ function parseSensitivityList(
     }
     const error = `unexpected label count (expected ${expected}, got ${Array.isArray(parsed) ? parsed.length : typeof parsed}): ${body.slice(0, 200)}`;
     swallow("memory classification", new Error(error));
-    return fallback(error);
+    return unknownLabels(expected, error);
   } catch (e) {
     const error = `invalid JSON output (expected ${expected}): ${body.slice(0, 200)}`;
     swallow("memory classification", new Error(error, { cause: e }));
-    return fallback(error);
+    return unknownLabels(expected, error);
   }
 }
 
@@ -54,7 +58,7 @@ export async function classifyFacts(
   author: string | undefined,
 ): Promise<{ labels: MemorySensitivity[]; error?: string }> {
   if (!texts.length) return { labels: [] };
-  if (!agent.oneShot) return { labels: Array.from({ length: texts.length }, () => "unknown") };
+  if (!agent.oneShot) return unknownLabels(texts.length);
   const context = currentModelRequestContext();
   const prompt = `${SENSITIVITY_PROMPT}\nInput is a JSON array of facts. Output ONLY a JSON array of the same length, each element "ordinary" or "sensitive".`;
   try {
@@ -66,10 +70,7 @@ export async function classifyFacts(
     );
   } catch (e) {
     swallow("memory classification", e);
-    return {
-      labels: Array.from({ length: texts.length }, () => "unknown"),
-      error: e instanceof Error ? e.message : String(e),
-    };
+    return unknownLabels(texts.length, e instanceof Error ? e.message : String(e));
   }
 }
 

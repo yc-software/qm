@@ -11,6 +11,8 @@ export function withBase(path: string): string {
   return `${BASE_URL}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
+export const desktopDownloadUrl = (): string => withBase("/api/desktop/download");
+
 export function fileContentUrl(id: string, name?: string): string {
   const base = `/api/files/${encodeURIComponent(id)}/content`;
   return withBase(name ? `${base}/${encodeURIComponent(name)}` : base);

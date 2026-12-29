@@ -64,6 +64,22 @@ test("a user edits and forgets facts in their OWN personal notebook only", async
   }
 });
 
+test("resource search finds facts in the person's own notebook only", async () => {
+  const s = start();
+  try {
+    await s.built.memory.capture(scopeId("personal", "U1"), ["Prefers oolong tea", "Works in ET"], Date.now());
+    await s.built.memory.capture(scopeId("personal", "U2"), ["Also likes oolong"], Date.now());
+    const found = async (who: string) =>
+      (await json(await fetch(`${s.base}/v1/resources/search?principalId=${who}&q=oolong`))).hits
+        .filter((hit: { kind: string }) => hit.kind === "memory")
+        .map((hit: { title: string }) => hit.title);
+    assert.deepEqual(await found("U1"), ["Prefers oolong tea"]);
+    assert.deepEqual(await found("U3"), []);
+  } finally {
+    await s.close();
+  }
+});
+
 test("an admin edits any scope's facts by id; non-admins are refused without a write", async () => {
   const s = start();
   try {

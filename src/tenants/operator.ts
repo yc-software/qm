@@ -5,6 +5,7 @@ import { scopeId } from "../types.ts";
 import { isTenantId, withTenant } from "./context.ts";
 import { TENANT_SETTING_KEYS, tenantSettingsSchema, type TenantSettings } from "./settings.ts";
 import { errMessage } from "../util/errors.ts";
+import { validEmail } from "../identity/external-members.ts";
 
 type Db = Pick<PgPool, "q">;
 
@@ -17,12 +18,15 @@ const TENANT_USAGE = `usage:
 
 export class TenantCommandError extends Error {}
 
-async function createTenant(db: Db, settings: TenantSettings = {}): Promise<string> {
+function validSettings(settings: unknown, invalid: string): TenantSettings {
   const parsed = tenantSettingsSchema.safeParse(settings);
-  if (!parsed.success)
-    throw new TenantCommandError(`invalid settings: ${parsed.error.issues[0]?.message ?? "rejected"}`);
+  if (!parsed.success) throw new TenantCommandError(`${invalid}: ${parsed.error.issues[0]?.message ?? "rejected"}`);
+  return parsed.data;
+}
+
+async function createTenant(db: Db, settings: TenantSettings = {}): Promise<string> {
   const rows = await db.q("INSERT INTO tenants (settings) VALUES ($1::jsonb) RETURNING id::text AS id", [
-    JSON.stringify(parsed.data),
+    JSON.stringify(validSettings(settings, "invalid settings")),
   ]);
   return rows[0]!.id as string;
 }
@@ -48,9 +52,7 @@ function settingValue(key: string, json: string): unknown {
     throw new TenantCommandError(`the value for ${key} is not valid JSON`);
   }
   if (value === null) return null;
-  const parsed = tenantSettingsSchema.safeParse({ [key]: value });
-  if (!parsed.success) throw new TenantCommandError(`invalid ${key}: ${parsed.error.issues[0]?.message ?? "rejected"}`);
-  return parsed.data[key as keyof TenantSettings];
+  return validSettings({ [key]: value }, `invalid ${key}`)[key as keyof TenantSettings];
 }
 
 function tenantArg(tenant: string | undefined): string {
@@ -73,8 +75,7 @@ async function setTenantSetting(db: Db, tenant: string, key: string, json: strin
 
 async function addTenantMember(db: Db, tenant: string, email: string, admin: boolean): Promise<void> {
   const principal = email.trim().toLowerCase();
-  if (!/^[^@\s,;<>"]+@[^@\s,;<>"]+\.[^@\s,;<>"]+$/.test(principal) || principal.length > 254)
-    throw new TenantCommandError("expected an email address");
+  if (!validEmail(principal)) throw new TenantCommandError("expected an email address");
   const org = orgId();
   await withTenant(tenantArg(tenant), async () => {
     if (!(await db.q("SELECT 1 FROM tenants WHERE id = qm_bound_tenant()")).length)

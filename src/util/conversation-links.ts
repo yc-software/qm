@@ -1,6 +1,6 @@
 import { trimTrailingSlashes } from "./text.ts";
 
-function webUiUrl(publicWebUrl: string | undefined, path: string): string | undefined {
+export function webUiUrl(publicWebUrl: string | undefined, path: string): string | undefined {
   const raw = publicWebUrl?.trim();
   if (!raw || !/^https?:\/\//i.test(raw) || /[?#]/.test(raw)) return undefined;
   try {

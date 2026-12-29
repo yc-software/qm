@@ -8,6 +8,8 @@ import type { MemoryDisclosure } from "./disclosure.ts";
 import {
   MemoryFactsMissing,
   captureProvenance,
+  cleanCapturedFact,
+  editedText,
   factCandidate,
   fromOtherSession,
   factLine,
@@ -92,6 +94,7 @@ export interface RoomNoteRow {
   matched: boolean;
 }
 
+export type NotebookHint = { tenant: Tenant; containsAny: string[] };
 export type NotebookRead = { facts: MemoryFact[] } | { content: string };
 
 export interface MemoryAuthority {
@@ -175,17 +178,21 @@ export interface MemoryService {
   ): Promise<number>;
   query(scopeId: ScopeId, q: string, limit?: number, context?: MemoryRecallContext): Promise<MemoryCandidate[]>;
   read(scopeId: ScopeId): Promise<string>;
-  readNotebook?(scopeId: ScopeId): Promise<NotebookRead>;
-  facts?(scopeId: ScopeId): Promise<MemoryFact[]>;
+  readNotebook?(scopeId: ScopeId, hint?: NotebookHint): Promise<NotebookRead>;
+  facts?(scopeId: ScopeId, hint?: NotebookHint): Promise<MemoryFact[]>;
   roomNotes?(input: RoomNotesInput, context?: MemoryRecallContext): Promise<RoomNoteRow[]>;
   edit?(scopeId: ScopeId, edits: MemoryEdit[], by?: MemoryAuthority, context?: MemoryCaptureMetadata): Promise<void>;
   delete?(scopeId: ScopeId, ids: string[], by?: MemoryAuthority, context?: MemoryForgetContext): Promise<void>;
   metadata?(): Promise<Map<ScopeId, { bytes: number; updatedAt?: number }>>;
 }
 
-export async function readMemoryNotebook(memory: MemoryService, scopeId: ScopeId): Promise<NotebookRead> {
-  if (memory.readNotebook) return memory.readNotebook(scopeId);
-  if (memory.facts) return { facts: await memory.facts(scopeId) };
+export async function readMemoryNotebook(
+  memory: MemoryService,
+  scopeId: ScopeId,
+  hint?: NotebookHint,
+): Promise<NotebookRead> {
+  if (memory.readNotebook) return memory.readNotebook(scopeId, hint);
+  if (memory.facts) return { facts: await memory.facts(scopeId, hint) };
   return { content: await memory.read(scopeId) };
 }
 
@@ -214,21 +221,6 @@ export function queryFacts(
     .map((fact) => ({ ...factCandidate(fact), text: factLine(fact) }));
 }
 
-const DATED = /^\((\d{4}-\d\d-\d\d)\)\s*/;
-
-const factBody = (text: string): string =>
-  text
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/^[-*]\s+/, "");
-
-const cleanCapturedFact = (f: string): string =>
-  factBody(f)
-    .replace(DATED, "on $1: ")
-    .replace(/\s+\(said in ([^()]+)\)\s*$/i, " [claimed source: $1]");
-
-const editedText = (text: string): string => factBody(text).replace(DATED, "");
-
 function sameProvenance(a: MemoryProvenance, b: MemoryProvenance): boolean {
   return (
     a.sensitivity === b.sensitivity &&
@@ -255,7 +247,7 @@ export interface FactStoreTx {
 }
 
 export interface FactStore {
-  list(scopeId: ScopeId): Promise<MemoryFact[]>;
+  list(scopeId: ScopeId, hint?: NotebookHint): Promise<MemoryFact[]>;
   transact<T>(scopeId: ScopeId, fn: (tx: FactStoreTx) => Promise<T>): Promise<T>;
   metadata?(): Promise<Map<ScopeId, { bytes: number; updatedAt?: number }>>;
 }
@@ -315,7 +307,7 @@ export function createNotebookMemory(store: FactStore): MemoryService {
       return renderFacts(await store.list(scopeId));
     },
 
-    facts: (scopeId) => store.list(scopeId),
+    facts: (scopeId, hint) => store.list(scopeId, hint),
 
     async edit(scopeId, edits, _by, context) {
       const at = Date.now();

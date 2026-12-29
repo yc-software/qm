@@ -69,14 +69,17 @@ function make(
     resolveCacheMs?: number;
     visibility?: "public" | "private";
     readyWindowSec?: number;
+    appsDomain?: string | null;
+    assignHost?: boolean;
+    store?: DurableMap<StoredPorterDeployBody>;
   } = {},
-): void {
+): DeployProvider {
   fake?.cleanup();
-  fake = installFakePorter(extra.terminateLag ? { terminateLag: extra.terminateLag } : {});
-  store = testMap<StoredPorterDeployBody>();
+  fake = installFakePorter({ terminateLag: extra.terminateLag, assignHost: extra.assignHost });
+  store = extra.store ?? testMap<StoredPorterDeployBody>();
   provider = createPorterDeployProvider({
     ...singleProcessDeps(),
-    appsDomain: "apps.test",
+    ...(extra.appsDomain === null ? {} : { appsDomain: extra.appsDomain ?? "apps.test" }),
     namePrefix: "qmt",
     appPort,
     readyWindowSec: extra.readyWindowSec ?? 10,
@@ -89,6 +92,7 @@ function make(
       reportedErrors.push(error);
     },
   });
+  return provider;
 }
 
 beforeEach(async () => {
@@ -131,15 +135,7 @@ test("apply serves the app on a stable public domain", async () => {
 test("a company without an app handle gets no app domain, only the host the cluster names", async () => {
   const d = publishedApp("dep-nh", "myapp");
   const endpoint = await withTenant(randomUUID(), () =>
-    createPorterDeployProvider({
-      ...singleProcessDeps(),
-      appsDomain: "apps.test",
-      namePrefix: "qmt",
-      appPort,
-      readyWindowSec: 10,
-      client: fake.client,
-      store: tenantMap<StoredPorterDeployBody>(),
-    }).apply(d, version({ "server.js": SERVER }, "node server.js")),
+    make({ store: tenantMap<StoredPorterDeployBody>() }).apply(d, version({ "server.js": SERVER }, "node server.js")),
   );
   assert.deepEqual(fake.bodies()[0]!.networking, [{ port: appPort }]);
   assert.match(endpoint.host, /^qmt-app-dep-nh-[a-z0-9]{5}\.fake\.test$/);
@@ -150,14 +146,7 @@ test("a company with an app handle gets the same <handle>-<app> host on Porter t
   const d = publishedApp("dep-h", "sales-board");
   const [endpoint, link] = await withTenant(randomUUID(), async () => {
     noteTenantAppHandle("nitroduck7");
-    const handled = createPorterDeployProvider({
-      ...singleProcessDeps(),
-      appsDomain: "apps.test",
-      appPort,
-      readyWindowSec: 10,
-      client: fake.client,
-      store: tenantMap<StoredPorterDeployBody>(),
-    });
+    const handled = make({ store: tenantMap<StoredPorterDeployBody>() });
     const applied = await handled.apply(d, version({ "server.js": SERVER }, "node server.js"));
     return [applied, appUrlOf(d, { sharedWebUrl: undefined, appsDomain: "apps.test" })];
   });
@@ -172,15 +161,7 @@ test("after a company's handle changes, the next resolve hands the app back for 
   const d = publishedApp("dep-r", "sales-board");
   const hosts = await withTenant(randomUUID(), async () => {
     noteTenantAppHandle("nitroduck7");
-    const handled = createPorterDeployProvider({
-      ...singleProcessDeps(),
-      appsDomain: "apps.test",
-      appPort,
-      readyWindowSec: 10,
-      resolveCacheMs: 0,
-      client: fake.client,
-      store: tenantMap<StoredPorterDeployBody>(),
-    });
+    const handled = make({ store: tenantMap<StoredPorterDeployBody>() });
     const v = version({ "server.js": SERVER }, "node server.js");
     await handled.apply(d, v);
     const before = await handled.resolveEndpoint!(d, v);
@@ -248,14 +229,7 @@ test("explicit public visibility opts the domain out of the private default", as
 });
 
 test("without an apps domain the app defaults to its cluster-internal address", async () => {
-  const bare = createPorterDeployProvider({
-    ...singleProcessDeps(),
-    namePrefix: "qmt",
-    appPort,
-    readyWindowSec: 10,
-    client: fake.client,
-    store,
-  });
+  const bare = make({ appsDomain: null });
   const d = publishedApp("dep-1c", "hidden");
   const endpoint = await bare.apply(d, version({ "server.js": SERVER }, "node server.js"));
   assert.deepEqual(endpoint, { host: "127.0.0.1", port: appPort });
@@ -476,15 +450,7 @@ test("a body that vanished between list and terminate does not break destroy or 
 });
 
 test("without an apps domain a private app gets the host the cluster names", async () => {
-  const bare = createPorterDeployProvider({
-    ...singleProcessDeps(),
-    visibility: "private",
-    namePrefix: "qmt",
-    appPort,
-    readyWindowSec: 10,
-    client: fake.client,
-    store,
-  });
+  const bare = make({ appsDomain: null, visibility: "private" });
   const d = publishedApp("dep-8");
   const endpoint = await bare.apply(d, version({ "server.js": SERVER }, "node server.js"));
   assert.deepEqual(fake.bodies().find((b) => b.phase === "running")!.networking, [{ port: appPort }]);
@@ -494,17 +460,7 @@ test("without an apps domain a private app gets the host the cluster names", asy
 });
 
 test("a cluster that names no host fails the deploy and leaves no body behind", async () => {
-  fake.cleanup();
-  fake = installFakePorter({ assignHost: false });
-  const bare = createPorterDeployProvider({
-    ...singleProcessDeps(),
-    visibility: "private",
-    namePrefix: "qmt",
-    appPort,
-    readyWindowSec: 10,
-    client: fake.client,
-    store,
-  });
+  const bare = make({ appsDomain: null, visibility: "private", assignHost: false });
   await assert.rejects(
     bare.apply(publishedApp("dep-8a"), version({ "server.js": SERVER }, "node server.js")),
     /named no host for the app/,

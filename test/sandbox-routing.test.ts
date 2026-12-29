@@ -133,6 +133,19 @@ test("provision uses the scope's default resource: backend, backing scope, lock,
   assert.deepEqual(aws.calls, []);
 });
 
+test("a background job started for a run carries the run's tag beside its own env", async () => {
+  const { router, sprites } = build({ [personalScope("a")]: resource("r1", "sprites") });
+  const envs: Array<Record<string, string> | undefined> = [];
+  sprites.startProcess = async (_h, _c, o) => {
+    envs.push(o?.env);
+    return { processId: "p" };
+  };
+  const h = { ...(await router.provision(personalScope("a"))), runId: "run-1" };
+  await router.startProcess!(h, "sleep 9", { env: { A: "1" } });
+  await router.startRegisteredProcess!(h, "sleep 9", async () => {});
+  assert.deepEqual(envs, [{ A: "1", QM_RUN_ID: "run-1" }, { QM_RUN_ID: "run-1" }]);
+});
+
 test("an explicit sandboxId wins over the scope default", async () => {
   const def = resource("def", "aws");
   const pick = resource("pick", "sprites");

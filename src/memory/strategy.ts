@@ -28,12 +28,13 @@ export interface MemoryStrategy {
   promptLines?(): string[];
 }
 
-export type MemoryStrategyKind = "per-turn" | "agent-only";
+export const MEMORY_STRATEGY_KINDS = ["per-turn", "agent-only"] as const;
+export type MemoryStrategyKind = (typeof MEMORY_STRATEGY_KINDS)[number];
 
 export const DEFAULT_MEMORY_STRATEGY: MemoryStrategyKind = "per-turn";
 
 export function parseMemoryStrategyKind(value: string | undefined): MemoryStrategyKind {
-  return value === "agent-only" ? value : DEFAULT_MEMORY_STRATEGY;
+  return MEMORY_STRATEGY_KINDS.find((kind) => kind === value) ?? DEFAULT_MEMORY_STRATEGY;
 }
 
 export interface MemoryStrategyDeps {

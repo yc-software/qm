@@ -11,6 +11,8 @@ import { createInsecureTestServer } from "../src/api/server.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
+import { ADMIN_RESOURCE_BY_ID } from "../src/api/routes/admin-resources.ts";
+import type { ApiCtx } from "../src/api/routes/route.ts";
 
 const ADMIN = { "content-type": "application/json", "x-admin-actor": "admin-alice@default-org" };
 const ORG = "org:default-org";
@@ -141,12 +143,14 @@ test("branding governance validates, round-trips through surface-config, clears,
     assert.equal((await brand({ accent: "#abcde" })).status, 400);
     assert.equal((await brand({ accent: "#aabbccddee" })).status, 400);
     assert.equal(
-      (await brand({ accent: "#6366f1", mark: "Q", selfLabel: "{{qm}}", orgName: "Acme Corp" })).status,
+      (await brand({ accent: "#6366f1", mark: "Q", selfLabel: "{{qm}}", orgName: "Acme Corp", greeting: "Hi {there}" }))
+        .status,
       200,
     );
     const readBack = (await srv.read(ORG)).branding;
     assert.equal(readBack?.accent, "#6366f1");
     assert.equal(readBack?.orgName, "Acme Corp");
+    assert.equal(readBack?.greeting, "Hi there");
     assert.deepEqual(await surfaceBranding(), { orgName: "Acme Corp", accent: "#6366f1", mark: "Q", selfLabel: "qm" });
     assert.equal((await brand({ mark: "<b>xy" })).status, 200);
     assert.equal((await surfaceBranding())?.mark, "bx");
@@ -254,6 +258,21 @@ test("a generic resource round-trips through the registry dispatch + read loop",
   } finally {
     await srv.close();
   }
+});
+
+test("a feature-flag sign-off says which feature, which way and for whom", async () => {
+  const members = new Map([["ann@example.com", { principalId: "ann@example.com", displayName: "Ann Lee" }]]);
+  const app = { directoryMembersFor: async () => members };
+  const teams = { namesByIds: async () => new Map([["pilot", "Pilot team"]]) };
+  const deps = { identity: { refresh: async () => {} }, teams };
+  const ask = (featureName: string, scopeId: string, on = true) => {
+    const ctx = { body: { featureName, scopeId, on }, tenant: testTenant, app, deps } as unknown as ApiCtx;
+    return ADMIN_RESOURCE_BY_ID.get("feature-flags")!.signOffSummary!(ctx);
+  };
+  assert.equal(await ask("bot-first", "personal:ann@example.com"), "Turn on Bot-first sidebar for Ann Lee");
+  assert.equal(await ask("inbox_loops", "team:pilot", false), "Turn off Inbox Loops for Pilot team");
+  assert.equal(await ask("team_scopes", ORG), "Turn on Team scopes for the whole organization");
+  assert.equal(await ask("nope", ORG), undefined, "the route's general sentence stands");
 });
 
 test("feature flag table changes one scope live without restart", async () => {

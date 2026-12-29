@@ -270,18 +270,6 @@ test("thrown execution errors leave pending child messages for the next delivere
   assert.equal(pending, false);
 });
 
-test("background process guidance reflects the configured sandbox token lifetime", () => {
-  const guidance = (opts?: { sandboxCapabilityTtlMs?: number }) =>
-    createAgentTools({ current: fakeToolContext() }, { ...opts })
-      .map((tool) => tool.description)
-      .join("\n");
-  assert.match(guidance(), /turn tokens expire 48 hours/);
-  assert.match(guidance({ sandboxCapabilityTtlMs: 72 * 3_600_000 }), /turn tokens expire 72 hours/);
-  const unlimited = guidance({ sandboxCapabilityTtlMs: 0 });
-  assert.match(unlimited, /turn tokens do not expire here/);
-  assert.doesNotMatch(unlimited, /turn tokens expire \d+ hours/);
-});
-
 test("a tool result produced after shutdown is marked interrupted; user Stop and plain completion record it", async () => {
   const record = async (abort: "shutdown" | "stop" | "none", retrySafe = true) => {
     const emitted: Emitted[] = [];

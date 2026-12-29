@@ -1,7 +1,8 @@
 import type { ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { escapeHtml, json } from "../../chassis/src/http.ts";
+import { json } from "../../chassis/src/http.ts";
+import { escapeHtml } from "../../chassis/src/html-escape.ts";
 import { errMessage } from "../../chassis/src/errors.ts";
 import { HARBOUR_SCENE_PATH, HARBOUR_STYLE, harbourScene } from "../../chassis/src/harbour.ts";
 import { DESKTOP_LAUNCH_SCRIPT } from "./desktop-login.ts";
@@ -79,6 +80,21 @@ export function noWorkspaceHtml(email: string | null): string {
     extra: `<p class="account"><strong>Signed in as</strong>${escapeHtml(email ?? "an account without an email address")}</p>`,
     actions: `<a class="btn ghost workspace" href="/auth/login">Sign in with a different account</a>`,
     help: "If you expected access, ask someone on your team to add this email address to your workspace.",
+  });
+}
+
+export function noCompanyHtml(signedIn: boolean): string {
+  return cardPage({
+    title: "No access",
+    heading: "This account can't open that company's workspace",
+    msg: "The link you followed is for a company this account isn't a member of.",
+    icon: LOCK_ICON,
+    actions: signedIn
+      ? `<form method="post" action="/auth/logout"><button class="btn primary" type="submit">Sign out</button></form>`
+      : `<a class="btn primary" href="/auth/login">Sign in with a different account</a>`,
+    help: signedIn
+      ? "Sign out, then open the link again to sign in as a member of that company."
+      : "If you expected access, ask someone in that company's workspace to add you.",
   });
 }
 

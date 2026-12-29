@@ -1,3 +1,11 @@
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  storeChannels,
+  storeGroups,
+  storeMembers,
+} from "./support/directory-fixtures.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Agent } from "../src/agent/agent.ts";
@@ -40,12 +48,11 @@ test("DM room sources persist before consumption, restore on fresh-worker resume
   const identity = createIdentityService(testMap(), { externalMembers: testMap() });
   const directoryRaw = createPostgresDirectoryStore(url);
   const directory = withSignInMembers(directoryRaw, { identity });
-  await directoryRaw.replace([{ principalId: actor.id, displayName: "Alice", type: "internal", slackId: "U-ALICE" }]);
-  await directoryRaw.replaceChannels(
-    [{ channelId: "C-ENG", name: "eng", isPrivate: true }],
-    [{ channelId: "C-ENG", principalId: "U-ALICE" }],
-  );
-  await directoryRaw.replaceGroups([{ groupId: "G-OPS", principalId: "U-ALICE" }]);
+  await storeMembers(directoryRaw, [
+    { principalId: actor.id, displayName: "Alice", type: "internal", slackId: "U-ALICE" },
+  ]);
+  await storeChannels(directoryRaw, [privateRoom("C-ENG", "eng")], [channelPair("C-ENG", "U-ALICE")]);
+  await storeGroups(directoryRaw, [groupPair("G-OPS", "U-ALICE")]);
   await pgMemory.capture(ENG, ["Launch schedule moved to Friday afternoon"], Date.now() - 2_000);
   await pgMemory.capture(OPS, ["Pager rotation lead is Dana"], Date.now() - 1_000);
   await pgMemory.capture(PERSONAL, ["Alice prefers morning standups"], Date.now() - 3_000);

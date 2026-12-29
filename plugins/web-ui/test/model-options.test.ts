@@ -1,7 +1,16 @@
 import { applyRuntimeOptions } from "./runtime-fixture.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { defaultModelValue, getModelOptions, runtimeModelOptions, transcriptModel } from "../src/model-options.ts";
+import {
+  defaultModelValue,
+  getModelOptions,
+  modelOptionFor,
+  modelPickValue,
+  runtimeModelOptions,
+  transcriptModel,
+} from "../src/model-options.ts";
+import { modelLoadoutOptions } from "../src/composer-loadout.ts";
+import { cacheRuntimeConfig, getRuntimeConfig } from "../src/runtime-config-cache.ts";
 import { metadata } from "./model-metadata.ts";
 
 const catalog = { future: metadata("future", "Future API Model"), custom: metadata("custom", "Custom", "gateway") };
@@ -101,4 +110,28 @@ test("gateway display preserves explicit labels and leaves unknown families alon
   assert.equal(knownOption?.displayProvider, "anthropic");
   assert.equal(unknownOption?.label, "Special");
   assert.equal(unknownOption?.displayProvider, undefined);
+});
+
+test("the same model is offered once per account, and a pick keeps its account when the default moves", async () => {
+  await applyRuntimeOptions("scope:accounts", ["future"], { modelId: "future" }, catalog);
+  const config = getRuntimeConfig("scope:accounts")!;
+  const company = { account: "company" as const, models: ["future", "custom"], modelCatalog: catalog };
+  cacheRuntimeConfig("scope:accounts", { ...config, account: "anthropic", otherAccounts: [company] });
+  assert.deepEqual(
+    modelLoadoutOptions(getModelOptions("scope:accounts"), []).map(({ value, account }) => [value, account]),
+    [
+      ["future", undefined],
+      ["company:future", "company"],
+      ["company:custom", "company"],
+    ],
+  );
+  assert.equal(modelOptionFor("company:future", "scope:accounts")?.model.id, "future");
+  assert.deepEqual(
+    getModelOptions("scope:accounts").map((option) => modelPickValue(option, "scope:accounts")),
+    ["anthropic:future", "company:future", "company:custom"],
+  );
+  cacheRuntimeConfig("scope:accounts", { ...config, account: "company", otherAccounts: [] });
+  assert.equal(modelOptionFor("company:future", "scope:accounts")?.value, "future");
+  cacheRuntimeConfig("scope:accounts", { ...config, account: "anthropic", otherAccounts: [] });
+  assert.equal(modelOptionFor("company:future", "scope:accounts"), undefined);
 });

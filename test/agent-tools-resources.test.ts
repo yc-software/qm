@@ -299,7 +299,8 @@ test("desktop runs sandboxed calls directly and an unsandboxed call only once th
   };
   const desktop = () => createAgentTools(ref, { clientTools: [desktopComputerTool] }).find((t) => t.name === "desktop");
   const unsandboxed = { code: 'await computer.run("git push")', unsandboxed: true };
-  for (const params of [{ code: "1" }, { ...unsandboxed, purpose: "Push" }]) await call(desktop(), params);
+  const asking = { ...unsandboxed, purpose: "Push" };
+  for (const params of [{ code: "1" }, asking]) await call(desktop(), params);
   const [card] = ref.pendingApprovals!;
   assert.deepEqual([card!.purpose, card!.call!.input, sent], ["Push", unsandboxed, [{ code: "1" }]]);
   assert.deepEqual(
@@ -312,7 +313,7 @@ test("desktop runs sandboxed calls directly and an unsandboxed call only once th
   );
   const studio = { id: "m2", name: "Studio" };
   known.set("m2", studio).set(undefined, { ...studio, implied: true });
-  for (const machine of ["m1", "m2", undefined]) await call(desktop(), { ...unsandboxed, ...(machine && { machine }) });
+  for (const machine of ["m1", "m2", undefined]) await call(desktop(), { ...asking, ...(machine && { machine }) });
   const grant = {
     key: "tool-grant:desktop:unsandboxed:m2",
     covers: "Unsandboxed commands on Studio",

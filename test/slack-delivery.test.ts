@@ -405,28 +405,6 @@ test("onBotJoinedChannel: stays silent in an externally-shared (Slack Connect) c
   assert.equal(synced, 1, "directory sync (which never emits into the channel) still runs");
 });
 
-test("onBotJoinedChannel: welcomes a normal internal channel and hands the pinned header to the ensurer", async () => {
-  const { client, calls } = fakeJoinClient();
-  let synced = 0;
-  const ensured: string[] = [];
-  await onBotJoinedChannel({
-    client,
-    channel: "C123",
-    joinerUserId: BOT,
-    botUserId: BOT,
-    chatWebUrl: WEB_BASE,
-    syncDirectory: async () => {
-      synced++;
-    },
-    ensureHeader: (channel) => ensured.push(channel),
-  });
-  const expectedUrl = `${WEB_BASE}/contexts?scope=channel%3AC123`;
-  assert.equal(calls.posted.length, 1, "welcome lands on a normal internal channel");
-  assert.ok(calls.posted[0]!.text.includes(expectedUrl), "welcome message contains the context deep link");
-  assert.deepEqual(ensured, ["C123"], "join triggers exactly one header ensure");
-  assert.equal(synced, 1, "directory sync runs");
-});
-
 function verifyHarness(
   opts: {
     postResults?: Array<{ ok?: { ts?: string; channel?: string }; err?: unknown }>;

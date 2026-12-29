@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
-import { type LiveFallback, createPostgresSurfaceCache } from "../src/surface-cache/surface-cache.ts";
+import { createPostgresSurfaceCache } from "../src/surface-cache/surface-cache.ts";
 import { ambientTenant, withTenant } from "../src/tenants/context.ts";
 import { ownerUrl } from "./support/test-tenant.ts";
 import {
@@ -48,23 +48,6 @@ test("a delete always wins (even after an edit) and is monotonic — a re-delive
   msgs = await cache.readMessages("C1", { includeDeleted: true });
   assert.equal(msgs[0]!.deleted, true, "deletion is monotonic — a re-delivered original can't resurrect it");
   assert.equal((await cache.readMessages("C1")).length, 0, "the tombstoned message is hidden from the default read");
-});
-
-test("readMessages heals from the live fallback on a mirror miss", async () => {
-  let called = 0;
-  const liveFallback: LiveFallback = async (container) => {
-    called++;
-    return [{ container, ts: "9.9", authorId: "U2", text: "from the live surface", createdAt: 1 }];
-  };
-  const cache = createPostgresSurfaceCache(testDatabaseUrl(), { liveFallback });
-  const missed = await cache.readMessages("C-empty");
-  assert.equal(called, 1, "the live fallback was consulted on the miss");
-  assert.equal(missed.length, 1);
-  assert.equal(missed[0]!.text, "from the live surface");
-  await cache.ingest([{ container: "C-hit", ts: "1.0", text: "mirrored", createdAt: 1 }]);
-  const hit = await cache.readMessages("C-hit");
-  assert.equal(called, 1, "a mirror hit never calls the live surface");
-  assert.equal(hit[0]!.text, "mirrored");
 });
 
 test("search finds mirrored bodies and excludes deleted rows", async () => {
@@ -173,7 +156,7 @@ test("channel policy store: trigger bots round-trip and an omitted `bots` leaves
 test("channel policy store: ambientEnabled is tri-state — unset by default, round-trips, omitted leaves it, null clears it", async () => {
   const store = createPostgresChannelPolicyStore(testDatabaseUrl());
   await store.set("C1", "watch the launch", { setBy: "U-admin" });
-  assert.equal((await store.get("C1"))?.ambientEnabled, undefined, "unset by default — the size rule decides");
+  assert.equal((await store.get("C1"))?.ambientEnabled, undefined, "unset by default");
   await store.set("C1", "watch the launch", { setBy: "U-admin", ambientEnabled: false });
   assert.equal((await store.get("C1"))?.ambientEnabled, false, "off persists");
   await store.set("C1", "watch the launch harder", { setBy: "U-admin" });
@@ -271,7 +254,7 @@ test("ambient judge: empty standing orders no longer short-circuits — the judg
   assert.equal(spawns, 1);
 });
 
-test("mentions round-trip through ingest → readMessages (memory)", async () => {
+test("mentions round-trip through ingest → readMessages", async () => {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
   await cache.ingest([{ container: "C1", ts: "100.9", text: "hi @jordan", mentions: { U1: "jordan" }, createdAt: 1 }]);
   const msgs = await cache.readMessages("C1");
@@ -281,7 +264,7 @@ test("mentions round-trip through ingest → readMessages (memory)", async () =>
   assert.deepEqual(after[0]!.mentions, { U1: "jordan" }, "a mention-less edit keeps the prior mentions");
 });
 
-test("mentionsSelf round-trips through ingest → readMessages (memory)", async () => {
+test("mentionsSelf round-trips through ingest → readMessages", async () => {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
   await cache.ingest([
     { container: "C1", ts: "1.0", text: "@bot help", mentionsSelf: true, createdAt: 1 },

@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, storeChannels } from "./support/directory-fixtures.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -14,10 +15,7 @@ const PID = "soul-read-portal-identity-secret-for-tests";
 
 test("source-authenticated SOUL reads require the portal-verified principal to belong to the scope", async () => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "soul-read-")) }));
-  await built.directory.replaceChannels(
-    [{ channelId: "C", name: "eng", isPrivate: true }],
-    [{ channelId: "C", principalId: "alice" }],
-  );
+  await storeChannels(built.directory, [privateRoom("C", "eng")], [channelPair("C", "alice")]);
   await built.config.setSoul(scopeId("personal", "bob"), "Bob's private instruction.");
   await built.config.setSoul(scopeId("channel", "C"), "Channel C instruction.");
   const server = createInsecureTestServer(built.app, {
