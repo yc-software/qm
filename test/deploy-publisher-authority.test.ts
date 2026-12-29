@@ -47,6 +47,7 @@ test("a bot rollback revokes lending before applying even a previously trusted v
     appEnv: async (d) => {
       assert.equal(d.connectors, undefined);
       assert.equal(currentVersionOf(d)?.botActor, true);
+      assert.equal(d.versions.find((v) => v.version === 2)?.botActor, undefined);
       return {};
     },
   });

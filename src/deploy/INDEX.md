@@ -63,6 +63,8 @@ Providers
 
 ## State
 
+- `src/deploy/deploy-store.ts#currentVersionOf` returns the active version with bot restrictions applied. `botActor` on the app records creation; on a version it records that version's provenance. Rolling back with bot restrictions to a human version sets `botRollback` on the app without rewriting history. Adding a version clears the rollback marker.
+
 - `deployments` (`src/wiring.ts#artifactMap<PublishedApp>("deployments")`): one JSON document per app, including every version. Written only through `src/deploy/deploy-store.ts#createDeployStore`.
 - `deployment_drafts` (`src/wiring.ts#artifactMap<AppDraft>("deployment_drafts")`): unpublished live edits. `deployment_thumbnails` (`src/wiring.ts#artifactMap<AppThumbnail>("deployment_thumbnails")`): thumbnail HTML.
 - `deployment_access` (`db/schema.sql#CREATE TABLE public.deployment_access`): last access time per app, written by `src/deploy/deploy-store.ts#touch`, debounced in process, merged into `lastAccessAt` on read, used by the reaper.

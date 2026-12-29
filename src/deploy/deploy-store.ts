@@ -91,6 +91,7 @@ export interface PublishedApp {
   ownerScopeId: ScopeId;
   createdBy: string;
   botActor?: true;
+  botRollback?: true;
   createdInScope?: ScopeId;
   defaultAudience?: DefaultAudienceSnapshot;
   name?: string;
@@ -167,7 +168,8 @@ export interface AppDraft {
 }
 
 export function currentVersionOf(d: PublishedApp | null): AppVersion | undefined {
-  return d?.versions.find((v) => v.version === d.currentVersion);
+  const version = d?.versions.find((v) => v.version === d.currentVersion);
+  return d?.botRollback && version ? { ...version, botActor: true } : version;
 }
 
 interface VersionInput {
@@ -384,6 +386,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
       await backingMap.update(id, (cur) => {
         if (cur.versions.length + 1 !== version) throw new Error(`app ${id} gained a version concurrently`);
         cur.versions.push(v);
+        delete cur.botRollback;
         cur.currentVersion = version;
         return cur;
       });
@@ -408,6 +411,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
           ...(current?.commit ? { parentCommit: current.commit } : {}),
         };
         d.versions.push(v);
+        delete d.botRollback;
         d.currentVersion = version;
         return d;
       });
@@ -453,7 +457,8 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
       await backingMap.update(id, (d) => {
         const target = d.versions.find((x) => x.version === version);
         if (!target) throw new Error(`no such version ${version}`);
-        if (botActor) target.botActor = true;
+        if (botActor && !target.botActor) d.botRollback = true;
+        else delete d.botRollback;
         d.currentVersion = version;
         return d;
       });
