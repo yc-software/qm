@@ -3,14 +3,13 @@ import type { DeployFile } from "../deploy/deploy-service.ts";
 import { errMessage, swallow } from "../util/errors.ts";
 import { countTokensUntilOverBudget } from "../util/tokens.ts";
 import { HOLD_REVIEW, type ApprovalPolicy } from "./approval-policy.ts";
-import { changedPaths, tierOf, protectedPaths, type Tier } from "./tier.ts";
+import { referencesTo } from "./references.ts";
 import {
   cleared,
   endingJson,
   findingText,
   parseReview,
   readCheckout,
-  referencesTo,
   repoFacts,
   REVIEWER_PROMPT,
   reviewPrompt,
@@ -21,6 +20,7 @@ import {
   type ReviewSource,
   type ReviewStore,
   type Run,
+  type Tier,
 } from "./review.ts";
 
 export type AskReviewer = (
@@ -82,16 +82,14 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
   }
 
   async function decide(
-    tier: Tier,
-    change: ReviewSource["change"],
+    { paths, source: { change } }: Checkout,
     references: () => Promise<string>,
     rules: ApprovalRules,
   ): Promise<Tier> {
-    if (tier.label !== "review") return tier;
     if ("problem" in rules)
       return {
-        label: "needs-human",
-        reasons: [`QM could not read this repo's auto-approval policy: ${rules.problem}`],
+        decision: "needs-human",
+        reason: `QM could not read this repo's auto-approval policy: ${rules.problem}`,
       };
     let answer = "";
     let verdict: Record<string, unknown>;
@@ -103,7 +101,7 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
       if (turn.signal?.aborted) throw error;
       swallow("auto-pilot tier review", error);
       const problem = [errMessage(error), answer].filter(Boolean).join(": ");
-      return { ...tier, decision: "needs-human", reason: `The tier review did not finish: ${problem}` };
+      return { decision: "needs-human", reason: `The tier review did not finish: ${problem}` };
     }
     const { label, reason } = verdict;
     if (label === "low-risk" && (rules.guidance || rules.holds.length)) {
@@ -115,23 +113,21 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
       try {
         const check = async (input: object): Promise<unknown> =>
           JSON.parse((await ask(HOLD_REVIEW, JSON.stringify(input))).answer).held;
-        const first = await check({ ...limits, files: tier.reasons });
+        const first = await check({ ...limits, files: paths });
         if ((first === "diff" ? await check({ ...limits, change }) : first) !== false)
           return {
-            ...tier,
             decision: "needs-human",
             reason: "The conversation's merge limits require a person or are unclear.",
           };
       } catch (error) {
         if (turn.signal?.aborted) throw error;
         swallow("auto-pilot standing limits review", error);
-        return { ...tier, decision: "needs-human", reason: "Could not verify the conversation's merge limits." };
+        return { decision: "needs-human", reason: "Could not verify the conversation's merge limits." };
       }
     }
     return {
-      ...tier,
       decision: label === "low-risk" ? "low-risk" : "needs-human",
-      ...(typeof reason === "string" ? { reason } : {}),
+      reason: typeof reason === "string" ? reason : "",
     };
   }
 
@@ -146,9 +142,7 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
     const asked = await ask(REVIEWER_PROMPT, reviewPrompt(source));
     const review = parseReview(asked.answer);
     const tier =
-      checkout && approval && review.verdict === "accept"
-        ? await decide(tierOf(checkout.raw), source.change, references, approval)
-        : undefined;
+      checkout && approval && review.verdict === "accept" ? await decide(checkout, references, approval) : undefined;
     const record: ReviewRecord = {
       id,
       subject,
@@ -190,7 +184,6 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
       return JSON.stringify({
         repo: repo.toLowerCase(),
         revision,
-        protectedPaths,
         defaultPolicy: TIER_REVIEWER_PROMPT,
         organizationOverrides: policy,
         additionalHolds: holds,
@@ -219,7 +212,7 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
         { ...checkout.source, facts: memory.facts },
         checkout,
         approval,
-        () => referencesTo(run, request.dir, checkout.sha, changedPaths(checkout.raw)),
+        () => referencesTo(run, request.dir, checkout),
       );
       const count = memory.facts.length + checkout.source.carried.length;
       return { record, repoGuardrails: { count, ...("problem" in memory ? { memoryProblem: memory.problem } : {}) } };

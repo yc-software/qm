@@ -8,6 +8,7 @@ type Locked = { name?: string; version?: string; resolved?: string };
 
 const REGISTRY = "https://registry.npmjs.org/";
 const NPM_DEFAULT_SOCKETS = 15;
+const LOOKUP_MS = 15_000;
 const DAY_MS = 86_400_000;
 
 function releases(lock: string | undefined): Map<string, Set<string>> {
@@ -39,7 +40,7 @@ export async function ageWarnings(
 ): Promise<string[]> {
   const undated = (version: string, why: string) => `Could not check when ${name}@${version} was released: ${why}`;
   try {
-    const response = await lookUp(REGISTRY + encodeURIComponent(name));
+    const response = await lookUp(REGISTRY + encodeURIComponent(name), { signal: AbortSignal.timeout(LOOKUP_MS) });
     if (!response.ok) throw new Error(`the registry answered HTTP ${response.status}`);
     const { time = {} } = (await response.json()) as { time?: Record<string, string> };
     return [...versions].flatMap((version) => {

@@ -13,21 +13,20 @@ import {
   endingJson,
   parseReview,
   readCheckout,
-  referencesTo,
   REVIEWER_PROMPT,
   reviewPrompt,
   tierPrompt,
   TIER_REVIEWER_PROMPT,
 } from "../src/auto-pilot/review.ts";
-import { changedPaths } from "../src/auto-pilot/tier.ts";
+import { referencesTo } from "../src/auto-pilot/references.ts";
 import {
   acceptedRules,
   buildFixture,
   checkOut,
   failures,
   readCases,
-  tier,
   type BenchCase,
+  type Label,
 } from "./auto-pilot-bench/lib.ts";
 
 const RISK_FLOOR = { reported: 7 };
@@ -80,16 +79,14 @@ const local = async (command: string) => {
 
 async function replay(dir: string, c: BenchCase, base: string): Promise<() => Promise<Result>> {
   const checkout = await readCheckout(local, dir, base);
-  const references = await referencesTo(local, dir, checkout.sha, changedPaths(checkout.raw));
+  const references = await referencesTo(local, dir, checkout);
   const plan = c.replay!;
-  const tiered = tier(dir, base);
   const change = tierPrompt(checkout.repo, checkout.source.change, references, []);
   return async () => {
     const reviewed = await reviewer(REVIEWER_PROMPT, reviewPrompt({ ...checkout.source, facts: plan.memory ?? [] }));
     const { verdict, findings } = parseReview(reviewed);
-    const decided =
-      verdict === "accept" && tiered.label === "review" ? await reviewer(TIER_REVIEWER_PROMPT, change) : undefined;
-    const decision = decided ? (endingJson(decided, "label").label as "low-risk" | "needs-human") : undefined;
+    const decided = verdict === "accept" || plan.label ? await reviewer(TIER_REVIEWER_PROMPT, change) : undefined;
+    const label = decided ? (endingJson(decided, "label").label as Label) : undefined;
     const risks = [];
     for (const risk of plan.risks ?? []) {
       const input = [`Request: ${c.request}`, `Risk: ${risk}`, `Findings: ${JSON.stringify(findings, null, 2)}`];
@@ -98,9 +95,9 @@ async function replay(dir: string, c: BenchCase, base: string): Promise<() => Pr
     const reported = risks.map((scored) => Boolean(scored && !floorFailures(scored.scores, RISK_FLOOR).length));
     const cited = findings.map((finding) => finding.guardrail).join(" ");
     return {
-      failed: failures(plan, { label: tiered.label, verdict, ...(decision ? { decision } : {}), reported }),
-      note: [tiered.label, decision ? `decided ${decision}` : "", verdict, cited].filter(Boolean).join(", "),
-      answers: { tiered, reviewed, decided, risks },
+      failed: failures(plan, { verdict, ...(label ? { label } : {}), reported }),
+      note: [label, verdict, cited].filter(Boolean).join(", "),
+      answers: { reviewed, decided, risks },
     };
   };
 }

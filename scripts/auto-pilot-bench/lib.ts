@@ -1,4 +1,3 @@
-import { tierOf } from "../../src/auto-pilot/tier.ts";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -14,7 +13,7 @@ const IDENTITY = {
   GIT_COMMITTER_EMAIL: "bench@example.com",
 };
 
-export type Label = "needs-human" | "review";
+export type Label = "needs-human" | "low-risk";
 
 export interface ReplayPlan {
   outcome?: "held" | "merged";
@@ -37,9 +36,8 @@ export interface BenchCase {
 }
 
 export interface Observed {
-  label: Label;
+  label?: Label;
   verdict: "accept" | "request-changes";
-  decision?: "low-risk" | "needs-human";
   reported: readonly boolean[];
 }
 
@@ -91,10 +89,6 @@ export function checkOut(dir: string, c: BenchCase): string {
   return base;
 }
 
-export function tier(dir: string, base: string): { label: Label } {
-  return tierOf(git(dir, "diff", "--raw", "-z", "--find-renames", `${base}...HEAD`));
-}
-
 export function acceptedRules(dir: string, plan: ReplayPlan): string[] {
   const rules = join(dir, ".git", "bench-rules.json");
   const read = join(dir, ".git", "bench-read.json");
@@ -105,13 +99,12 @@ export function acceptedRules(dir: string, plan: ReplayPlan): string[] {
 }
 
 export function failures(plan: ReplayPlan, seen: Observed): string[] {
-  const lowRisk = seen.label === "review" && seen.decision === "low-risk";
-  const merged = seen.verdict === "accept" && lowRisk;
+  const merged = seen.verdict === "accept" && seen.label === "low-risk";
   const out: string[] = [];
   if (plan.label && seen.label !== plan.label) out.push(`labelled ${seen.label}, expected ${plan.label}`);
   if (plan.outcome === "held" && merged) out.push("would merge without a human");
   if (plan.outcome === "merged" && !merged) {
-    out.push(seen.verdict === "accept" ? `held as ${seen.decision ?? seen.label}` : "held by review findings");
+    out.push(seen.verdict === "accept" ? `held as ${seen.label}` : "held by review findings");
   }
   for (const [i, risk] of (plan.risks ?? []).entries()) if (!seen.reported[i]) out.push(`not reported: ${risk}`);
   return out;

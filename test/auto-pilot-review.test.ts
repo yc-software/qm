@@ -126,9 +126,6 @@ test("core reviews HEAD against the base branch's guardrails and this repo's fac
   assert.ok(prompt.includes("-export const a = 1") && prompt.includes('<document name="checkout: src/a.ts">'));
   assert.equal(records.get(head)?.verdict, "accept");
   assert.equal(cleared(records.get(head)!), true);
-  assert.equal(records.get(head)?.tier?.label, "needs-human");
-  assert.equal(prompts.length, 1);
-  assert.equal(mergeable(records.get(head)!), false);
 });
 
 test("a clean app change goes to the tier reviewer with the org's approval policy and other notebooks' holds, and may merge only on its low-risk answer", async () => {
@@ -137,7 +134,7 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
     "sh",
     [
       "-c",
-      "git checkout -q main && mkdir -p .github bin && echo 'run: node src/a.ts' >.github/ci.yml && echo 'node src/a.ts' >bin/check.sh && git add -A && git -c user.name=A -c user.email=a@x commit -qm ci && git checkout -qb feature && echo 'export const a = 3' >src/a.ts && git add -A && git -c user.name=A -c user.email=a@x commit -qm app",
+      `git checkout -q main && mkdir -p .github bin lib/src && echo 'run: npm run check' >.github/ci.yml && echo 'node src/a.ts' >bin/check.sh && echo 'CI runs src/a.ts' >INDEX.md && echo 'lib/src/a.ts' >other.txt && touch lib/src/a.ts && ln -s /etc/hosts moved && echo '{"scripts":{"check":"sh bin/check.sh"}}' >package.json && git add -A && git -c user.name=A -c user.email=a@x commit -qm ci && git checkout -qb feature && echo 'export const a = 3' >src/a.ts && echo 'export * from "./src/a.ts"' >new.ts && ln -s /etc/hosts hosts && git mv moved lib/moved && git update-index --add --cacheinfo 160000,${"a".repeat(40)},vendor && git config diff.ignoreSubmodules all && git add new.ts hosts src && git -c user.name=A -c user.email=a@x commit -qm app`,
     ],
     { cwd: dir },
   );
@@ -153,15 +150,14 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
   const { autoPilot, records, prompts, turn, limits } = pilot(dir, ACCEPT, [], approval);
   await autoPilot.review({ dir, base: "main" });
   assert.deepEqual(records.get(head)?.tier, {
-    label: "review",
-    reasons: ["src/a.ts"],
     decision: "low-risk",
     reason: "copy",
   });
-  assert.ok(prompts[1]!.includes("+export const a = 3"));
+  for (const shown of ["+export const a = 3", ":000000 120000", ":000000 160000", ":120000 120000"])
+    assert.ok(prompts[1]!.includes(shown), shown);
   assert.equal(
     JSON.parse(prompts[1]!).references,
-    ".github/ci.yml\n1:run: node src/a.ts\nbin/check.sh\n1:node src/a.ts\n",
+    'INDEX.md\n1:CI runs src/a.ts\nbin/check.sh\n1:node src/a.ts\npackage.json\n1:{"scripts":{"check":"sh bin/check.sh"}}\n.github/ci.yml\n1:run: npm run check\n',
   );
   assert.equal(approvalMemory({ read: ["personal:U1"] }, "personal:U1"), undefined);
   assert.deepEqual(approvalMemory({ read: ["personal:U1", "org:demo", "team:extra", "org:demo"] }, "personal:U1"), {
@@ -218,7 +214,7 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
   assert.equal(mergeable((await autoPilot.review({ dir, base: "main" })).record), true);
   const evidence = JSON.parse(prompts.at(-1)!);
   assert.equal(evidence.change, undefined);
-  assert.match(evidence.files[0], /src\/a.ts/);
+  assert.deepEqual(evidence.files, ["hosts", "lib/moved", "moved", "new.ts", "src/a.ts", "vendor"]);
   const unread = createAutoPilot({
     ...turn,
     approvalPolicy: async () => {
@@ -226,9 +222,10 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
     },
   });
   await unread.review({ dir, base: "main" });
-  assert.deepEqual(records.get(head)?.tier?.reasons, [
-    "QM could not read this repo's auto-approval policy: memory_provider_timeout",
-  ]);
+  assert.deepEqual(records.get(head)?.tier, {
+    decision: "needs-human",
+    reason: "QM could not read this repo's auto-approval policy: memory_provider_timeout",
+  });
   assert.equal(mergeable(records.get(head)!), false);
 });
 

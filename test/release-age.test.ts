@@ -23,7 +23,8 @@ test("only package versions a change adds from the registry are checked, once pe
 test("a release younger than the limit, or one it cannot date, warns", async () => {
   const now = Date.parse("2026-01-10T00:00:00Z");
   const check = (status: number) =>
-    ageWarnings("@s/c", ["old", "fresh", "unknown"], 7, now, async (url) => {
+    ageWarnings("@s/c", ["old", "fresh", "unknown"], 7, now, async (url, init) => {
+      assert.ok(init?.signal);
       assert.equal(url, "https://registry.npmjs.org/%40s%2Fc");
       return Response.json({ time: { old: "2026-01-03T00:00:00Z", fresh: "2026-01-09T12:00:00Z" } }, { status });
     });

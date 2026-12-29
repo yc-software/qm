@@ -2,7 +2,7 @@
 
 Covers: `.github/`
 
-Ten GitHub Actions workflows in `.github/workflows/`; the directory holds nothing else. `cicd.yml` gates pull requests, the merge queue and pushes to `main`: it works out which test suites a change can reach, runs them, and on the merge queue and on `main` skips work already proven for the exact same tree. `release.yml` is a manual pipeline that builds and signs three container images, publishes the `@yc-software/qm` npm package pinned to those image digests, and creates a tag and a prerelease. The others check the pull request description, PgBouncer compatibility and the desktop and iOS native code, and upload iOS builds to TestFlight. Every third-party action is pinned to a commit SHA, and every `setup-node` step reads `.node-version`.
+Eleven GitHub Actions workflows in `.github/workflows/`; the directory holds nothing else. `cicd.yml` gates pull requests, the merge queue and pushes to `main`: it works out which test suites a change can reach, runs them, and on the merge queue and on `main` skips work already proven for the exact same tree. `release.yml` is a manual pipeline that builds and signs three container images, publishes the `@yc-software/qm` npm package pinned to those image digests, and creates a tag and a prerelease. The others check the pull request description, warn about new package releases, check PgBouncer compatibility and the desktop and iOS native code, and upload iOS builds to TestFlight. Every third-party action is pinned to a commit SHA, and every `setup-node` step reads `.node-version`.
 
 Example of the reuse path: a pull request passes `cicd.yml`, and its `certify` job prints one `QM_CI_TREE={…}` line naming the tested merge commit and its tree (`.github/workflows/cicd.yml#QM_CI_TREE=`). When the merge queue builds the same tree, `scripts/reuse-ci.ts#reusableCi` finds that line in the job log, the `reuse` job outputs `reusable=true`, and the test jobs print a note and skip their steps (`.github/workflows/cicd.yml#Reuse the exact tested tree`).
 
@@ -15,7 +15,7 @@ Example of the reuse path: a pull request passes `cicd.yml`, and its `certify` j
   - `core-tests`: one matrix job per shard, each with a `pgvector/pgvector:0.8.1-pg16` service, running `npm run test:root:shard` (`.github/workflows/cicd.yml#npm run test:root:shard`). When selected, the last shard reruns `test/render-deploy-runner.test.ts` under `sudo` (`.github/workflows/cicd.yml#Render runner tests as root`), because two of its tests skip unless uid is 0 (`test/render-deploy-runner.test.ts#switching the app user requires root`).
   - `core`: one result for `select`, `core-typecheck`, `core-tests` and `dependency-audit`; it fails unless the audit succeeded (`.github/workflows/cicd.yml#test "$AUDIT" = success`).
   - `cli`: in `cli/`, `npm run typecheck`, `npm test` and `npm run test:e2e` with Terraform 1.15.8; then `npm run build` there, and at the root `npm run typecheck:contract` and `node --test "deploy/stacks/*/test/*.test.ts"`.
-  - `lint`: `npm run lint:ci`. `dependency-audit`: `npm run audit:prod`, then on a pull request `scripts/release-age.ts`, which warns about package versions newer than the `.npmrc` minimum and never fails the job (`.github/workflows/cicd.yml#Warn about new package releases`).
+  - `lint`: `npm run lint:ci`. `dependency-audit`: `npm run audit:prod`.
   - `core-postgres`: `db/schema.sql` must equal the output of `npm run db:schema`; then `test/model-overlay-postgres.test.ts`, `test/e2e/memorable-cli.e2e.test.ts` and `scripts/check-published-upgrade.sh`.
   - `web-ui-checks`: matrix of `tests 1/2` and `tests 2/2` (in `plugins/web-ui`, when `select` says `web-ui`) and `core image` (`bash scripts/smoke-core-image.sh`, when `select` says `core-image`); `web-ui-plugin` is its single result.
   - `auth-plugin`, `portal-plugin`: `npm ci`, `npm run typecheck`, `npm test` in `plugins/auth` and `plugins/portal`.
@@ -23,6 +23,7 @@ Example of the reuse path: a pull request passes `cicd.yml`, and its `certify` j
   - `certify`: pull requests only; prints the tested-tree receipt.
   - `notify-deployments`: non-`full` pushes to `main` only; POSTs a signed `main_green` JSON body to a webhook (`.github/workflows/cicd.yml#main_green`).
 - `.github/workflows/full-suite.yml` (`Full suite`): push to `main` or manual; calls `cicd.yml` with `full: true`, so `reuse` is skipped and every suite runs.
+- `.github/workflows/release-age.yml` (`Release age`): pull requests that change a `package-lock.json`; runs `node scripts/release-age.ts HEAD^1`, which warns about package versions newer than the `.npmrc` minimum. No other job waits for it and its step cannot fail the job.
 - `.github/workflows/wall-of-shame.yml` (`Wall of shame review`): pull request `opened`, `edited`, `synchronize`, `reopened`; pipes `git diff --numstat` of the merge commit, with the PR body and head SHA, into `scripts/wall-of-shame-check.ts#wallOfShameProblems`. A second step, which runs even when the first fails, runs the code index check against the base (`.github/workflows/wall-of-shame.yml#scripts/index-check.ts HEAD^1`).
 - `.github/workflows/pgbouncer.yml` (`PgBouncer compatibility`): every pull request and push to `main`; `bash scripts/test-pgbouncer.sh`, which starts Postgres and PgBouncer in Docker.
 - `.github/workflows/desk-native.yml` (`Desktop native checks`): pull requests that touch `desktop/desk/**`, `desktop/installer/**` or the workflow, and manual runs; on `macos-15`.
@@ -80,6 +81,7 @@ Example of the reuse path: a pull request passes `cicd.yml`, and its `certify` j
 | `.github/workflows/ios-testflight.yml`  | Archives, signs and uploads the iOS app to TestFlight with `fastlane pilot`.                                                                               |
 | `.github/workflows/pgbouncer.yml`       | PgBouncer compatibility check.                                                                                                                             |
 | `.github/workflows/publish-cli.yml`     | Tests the packed CLI, pins image digests into `cli/manifest.json`, publishes `@yc-software/qm` to npm. Output: `manifest`.                                 |
+| `.github/workflows/release-age.yml`     | Release-age warning for changed lockfiles.                                                                                                                 |
 | `.github/workflows/release-package.yml` | Builds, pushes and cosign-signs the `core`, `egress-proxy` and `sandbox-base` images.                                                                      |
 | `.github/workflows/release.yml`         | Release pipeline.                                                                                                                                          |
 | `.github/workflows/wall-of-shame.yml`   | Wall of shame report check and the code index check.                                                                                                       |
@@ -92,7 +94,7 @@ Example of the reuse path: a pull request passes `cicd.yml`, and its `certify` j
 - `test/release-workflows.test.ts`: source-text assertions on `release.yml`, `release-package.yml` and `publish-cli.yml`; rewording the guarded steps fails it.
 - `test/deploy-core-image.test.ts` requires `run: npm run audit:prod` in `cicd.yml`.
 - One ordering assertion in `test/release-workflows.test.ts#already released` searches `release.yml` for text it does not contain, so it passes whatever the order of the tag check and `gh release create`.
-- No test reads `full-suite.yml`, `pgbouncer.yml`, `wall-of-shame.yml`, `desk-native.yml`, `ios-native.yml` or `ios-testflight.yml`.
+- No test reads `full-suite.yml`, `pgbouncer.yml`, `release-age.yml`, `wall-of-shame.yml`, `desk-native.yml`, `ios-native.yml` or `ios-testflight.yml`.
 
 ## Traps
 

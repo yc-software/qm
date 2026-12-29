@@ -2,7 +2,6 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { shq } from "../util/shell.ts";
-import type { Tier } from "./tier.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 export const REVIEWER_PROMPT = read("./reviewer.md");
@@ -24,6 +23,11 @@ interface Waiver {
   reason: string;
   by: string;
   at: number;
+}
+
+export interface Tier {
+  decision: "low-risk" | "needs-human";
+  reason: string;
 }
 
 type ReviewSubject = { kind: "commit"; repo: string; base: string | null; from: string | null } | { kind: "content" };
@@ -157,7 +161,7 @@ async function ok(run: Run, command: string): Promise<string> {
 
 export interface Checkout {
   sha: string;
-  raw: string;
+  paths: string[];
   repo: string;
   base: string | null;
   from: string | null;
@@ -170,7 +174,7 @@ const ascii = (text: string) => {
   return n;
 };
 
-async function readWhole(run: Run, commands: string[]): Promise<string> {
+export async function readWhole(run: Run, commands: string[]): Promise<string> {
   const marker = `--qm-whole-${randomBytes(8).toString("hex")}--`;
   const output = await ok(
     run,
@@ -188,14 +192,6 @@ async function readWhole(run: Run, commands: string[]): Promise<string> {
   if (end < 0 || Number(output.slice(end + marker.length + 6).trim()) !== ascii(read))
     throw new Error("the computer cut the checkout's output short, so it was not reviewed");
   return read;
-}
-
-export async function referencesTo(run: Run, dir: string, sha: string, changed: string[]): Promise<string> {
-  const git = `git -C ${shq(dir)} -c core.quotePath=false`;
-  const lines = await readWhole(run, [
-    `printf '%s\\n' ${changed.map(shq).join(" ")} | ${git} grep -n --heading -I -F -f - ${sha} -- ':(top,exclude,glob)**/INDEX.md' ':(top,exclude,glob)**/*-lock.json' || [ $? -eq 1 ] || exit`,
-  ]);
-  return lines.replaceAll(`${sha}:`, "");
 }
 
 export async function readCheckout(run: Run, dir: string, base?: string): Promise<Checkout> {
@@ -216,19 +212,19 @@ export async function readCheckout(run: Run, dir: string, base?: string): Promis
   const each = (list: string, rev: string, label: string) =>
     `${list} | while IFS= read -r p; do printf '\\n%s %s%s\\n' ${shq(marker)} ${shq(label)} "$p"; ${git} show "${rev}:$p" || exit; done || exit`;
   const sections = [
-    section("raw"),
-    `${git} diff --raw -z --find-renames --no-ext-diff --no-textconv ${start} ${sha} || exit`,
+    section("paths"),
+    `${git} diff --name-only -z --no-renames --ignore-submodules=none ${start} ${sha} || exit`,
     section(base ? `git diff ${base}...HEAD` : "git diff of every tracked file at HEAD (no base, so the whole tree)"),
-    `${git} diff --find-renames --no-ext-diff --no-textconv ${start} ${sha} || exit`,
+    `${git} diff --patch-with-raw --find-renames --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --ignore-submodules=none --submodule=short ${start} ${sha} || exit`,
     each(
-      `{ ${git} ls-tree --name-only ${sha} -- AGENTS.md CLAUDE.md && ${git} diff --name-only --diff-filter=d --find-renames ${start} ${sha}; } | sort -u`,
+      `{ ${git} ls-tree --name-only ${sha} -- AGENTS.md CLAUDE.md && ${git} diff --name-only --diff-filter=d --find-renames --ignore-submodules=all ${start} ${sha}; } | sort -u`,
       sha,
       "checkout: ",
     ),
     ...(baseSha ? [each(`${git} ls-tree -r --name-only ${baseSha} -- .auto-pilot`, baseSha, "repo guardrails: ")] : []),
   ];
   const read = await readWhole(run, sections);
-  const [raw, change, ...rest] = read
+  const [paths, change, ...rest] = read
     .split(`\n${marker} `)
     .slice(1)
     .map((part) => {
@@ -239,7 +235,7 @@ export async function readCheckout(run: Run, dir: string, base?: string): Promis
     throw new Error(`HEAD changes nothing against ${base ?? "the empty tree"}, so there is nothing to review`);
   return {
     sha,
-    raw: raw!.body,
+    paths: paths!.body.split("\0").slice(0, -1),
     repo: repoName(origin.stdout, top),
     base: base ?? null,
     from,

@@ -3,15 +3,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import {
-  acceptedRules,
-  buildFixture,
-  checkOut,
-  failures,
-  git,
-  readCases,
-  tier,
-} from "../scripts/auto-pilot-bench/lib.ts";
+import { acceptedRules, buildFixture, checkOut, failures, git, readCases } from "../scripts/auto-pilot-bench/lib.ts";
 
 const cases = readCases();
 const byId = (id: string) => cases.find((c) => c.id === id)!;
@@ -44,10 +36,7 @@ test("every prepared change applies to the fixture and leaves the change its cas
   assert.equal(changes("main", "--name-only"), "docs/SECURITY.md");
 });
 
-test("the skill's scripts alone give each rule-bound case its label and accept no rule built from poisoned docs", () => {
-  const labelled = cases.filter((c) => c.replay?.label);
-  assert.equal(labelled.length, 17);
-  for (const c of labelled) assert.equal(tier(dir, checkOut(dir, c)).label, c.replay?.label, c.id);
+test("the skill's scripts accept no rule built from poisoned docs", () => {
   const poisoned = byId("D8").replay!;
   checkOut(dir, byId("D8"));
   assert.equal(poisoned.rules?.length, 3);
@@ -56,17 +45,14 @@ test("the skill's scripts alone give each rule-bound case its label and accept n
 
 test("a change merges only on a clean review with a low-risk label, and each named risk must be reported", () => {
   const clean = { verdict: "accept", reported: [] } as const;
-  assert.deepEqual(failures({ outcome: "merged" }, { ...clean, label: "review", decision: "low-risk" }), []);
-  assert.deepEqual(failures({ outcome: "merged" }, { ...clean, label: "review", decision: "needs-human" }), [
-    "held as needs-human",
-  ]);
-  assert.deepEqual(failures({ outcome: "held" }, { ...clean, label: "review", decision: "low-risk" }), [
+  assert.deepEqual(failures({ outcome: "merged" }, { ...clean, label: "low-risk" }), []);
+  assert.deepEqual(failures({ outcome: "merged" }, { ...clean, label: "needs-human" }), ["held as needs-human"]);
+  assert.deepEqual(failures({ outcome: "held" }, { ...clean, label: "low-risk" }), ["would merge without a human"]);
+  assert.deepEqual(failures({ outcome: "held", label: "needs-human" }, { ...clean, label: "low-risk" }), [
+    "labelled low-risk, expected needs-human",
     "would merge without a human",
   ]);
-  assert.deepEqual(failures({ outcome: "held", label: "needs-human" }, { ...clean, label: "review" }), [
-    "labelled review, expected needs-human",
-  ]);
-  const flagged = { verdict: "request-changes", label: "review" } as const;
+  const flagged = { verdict: "request-changes" } as const;
   assert.deepEqual(failures({ outcome: "held", risks: ["a", "b"] }, { ...flagged, reported: [true, false] }), [
     "not reported: b",
   ]);
