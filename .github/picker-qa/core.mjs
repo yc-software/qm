@@ -6,7 +6,6 @@ import { createServer as transport } from "node:http";
 import { setTimeout as wait } from "node:timers/promises";
 import { createServer } from "../../src/api/server.ts";
 import { buildApp } from "../../src/wiring.ts";
-import { bindBootTenant } from "../../src/tenants/boot.ts";
 import { withTenant } from "../../src/tenants/context.ts";
 import { testConfig } from "../../test/support/test-config.ts";
 import { seedTestTenant, TEST_TENANT, appUrl } from "../../test/support/test-tenant.ts";
@@ -18,7 +17,6 @@ const route = "/api/runtime-config?scopeId=personal%3Aalice";
 const initial = ["claude-opus-5-5", "claude-sonnet-5"];
 const expanded = [...initial, "claude-opus-5-6"];
 await seedTestTenant(db);
-await bindBootTenant(async () => TEST_TENANT);
 const cfg = testConfig({
   databaseUrl: appUrl(db),
   publicWebUrl: url,

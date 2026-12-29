@@ -45,7 +45,7 @@ jobs:
           set -euo pipefail
           device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
           xcrun simctl bootstatus "$device" -b
-          node .github/picker-qa/core.mjs "$device" 2>&1 | awk '
+          QM_BOOT_TENANT_TEST_FILE=.github/picker-qa/core.mjs node test/support/boot-tenant-entry.ts "$device" 2>&1 | awk '
             /PICKER_FIXTURE|portal_session/ {next}
             /CORE |QA: |iOS request [0-9]|Delivering|Saved expanded|Holding unmodified|Simulating a network|Verified four|Test Case|TEST (SUCCEEDED|FAILED)/ {print "::notice::" $0; next}
             /error:|failed|Error:|Assertion|XCTAssert/ {print "::warning::" substr($0,1,600)}'
