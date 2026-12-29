@@ -88,6 +88,12 @@ export async function loadOwnedLoop(ctx: ApiCtx) {
   return loaded && (await requireLoopOwner(ctx, loaded.loop, loaded.acting.actorId)) ? loaded : null;
 }
 
+async function verifiedBot(ctx: ApiCtx): Promise<boolean> {
+  if (!ctx.capability?.botActor) return false;
+  const { actorId } = ctx.capability;
+  return !isSystemActor(actorId) && (await ctx.deps.admin.users?.resolve([actorId]))?.get(actorId)?.kind === "app";
+}
+
 export async function authorizeDefinition(ctx: ApiCtx, summary: string): Promise<boolean> {
   if (ctx.actor?.imp) {
     refuseImpersonated(ctx.res);
@@ -95,9 +101,7 @@ export async function authorizeDefinition(ctx: ApiCtx, summary: string): Promise
   }
   if (!ctx.capability) return true;
   if (!ctx.capability.botActor) return requireSignOff(ctx, summary, true);
-  const { actorId } = ctx.capability;
-  if (!isSystemActor(actorId) && (await ctx.deps.admin.users?.resolve([actorId]))?.get(actorId)?.kind === "app")
-    return true;
+  if (await verifiedBot(ctx)) return true;
   refuseWithoutPerson(ctx.res);
   return false;
 }
@@ -105,8 +109,8 @@ export async function authorizeDefinition(ctx: ApiCtx, summary: string): Promise
 export async function loadLoopForWork(ctx: ApiCtx, operation: "stage" | "action") {
   const loaded = await loadOwnedLoop(ctx);
   if (!loaded) return null;
-  const botStage = operation === "stage" && ctx.capability?.botActor === true;
-  if (ctx.capability && !botStage && !carriesPersonAuthority(ctx.capability)) {
+  if (ctx.capability && !carriesPersonAuthority(ctx.capability)) {
+    if (operation === "stage" && (await verifiedBot(ctx))) return loaded;
     refuseWithoutPerson(ctx.res);
     return null;
   }

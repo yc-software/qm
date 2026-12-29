@@ -76,6 +76,7 @@ async function call(
     flagEnabled?: (flag: string, scope: string) => Promise<boolean>;
     managers?: string[];
     admin?: boolean;
+    appOwner?: string;
   },
 ): Promise<{ status: number; body: unknown }> {
   const url = new URL(`http://x${over.path}`);
@@ -116,6 +117,7 @@ async function call(
     deps: {
       featureFlags: { enabled: over.flagEnabled ?? (async () => true) },
       loops: w.loops,
+      admin: { users: { resolve: async () => new Map(over.appOwner ? [[over.appOwner, { kind: "app" }]] : []) } },
       sessions: {
         getByThread: async (threadRef: string) =>
           over.sessionForThread && threadRef === "thread-9" ? { id: over.sessionForThread } : null,
@@ -378,18 +380,27 @@ test("send posts through the source adapter, records the outcome, and refuses a 
   const bot = { ...CAP, botActor: true };
   await w.loops.store.update(loop.id, { restore: { ...loop, botActor: true } });
   const ingest = { items: [{ ...ITEM, slack: { ...ITEM.slack, ts: "1.3" } }] };
-  await call(w, { method: "POST", path: `/v1/loops/${loop.id}/items`, body: ingest, capability: bot });
+  const request = { method: "POST", path: `/v1/loops/${loop.id}/items`, body: ingest, capability: bot };
+  assert.equal((await call(w, request)).status, 403);
+  assert.equal((await call(w, { ...request, appOwner: bot.actorId })).status, 200);
   const botItem = (await w.loops.items.byLoop(loop.id)).find((entry) => entry.id !== item.id)!;
   const path = `/v1/loops/${loop.id}/items/${botItem.id}`;
   const follow = await call(w, {
     method: "POST",
     path: `${path}/followup`,
     body: { message: "Revise." },
+    appOwner: bot.actorId,
     capability: bot,
   });
   assert.equal(follow.status, 200);
   const action = `${path}/action`;
-  const botSend = await call(w, { method: "POST", path: action, body: { kind: "send" }, capability: bot });
+  const botSend = await call(w, {
+    method: "POST",
+    path: action,
+    body: { kind: "send" },
+    capability: bot,
+    appOwner: bot.actorId,
+  });
   assert.deepEqual([botSend.status, w.sent.length], [403, 1]);
 });
 
