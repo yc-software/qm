@@ -682,10 +682,20 @@ test("a turn without person authority needs sign-off before creating, retargetin
   const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", CREATE);
   const loop = (created.body as { loop: Loop }).loop;
-  const guest = { signed: false, noAuthority: true } as const;
-  cardRaised(await call(deps, "POST", "/v1/loops", { ...CREATE, name: "new loop" }, "josh", "capability", guest));
+  const withoutAuthority = { signed: false, noAuthority: true } as const;
   cardRaised(
-    await call(deps, "PATCH", `/v1/loops/${loop.id}`, { destinationKey: "alerts" }, "josh", "capability", guest),
+    await call(deps, "POST", "/v1/loops", { ...CREATE, name: "new loop" }, "josh", "capability", withoutAuthority),
+  );
+  cardRaised(
+    await call(
+      deps,
+      "PATCH",
+      `/v1/loops/${loop.id}`,
+      { destinationKey: "alerts" },
+      "josh",
+      "capability",
+      withoutAuthority,
+    ),
   );
   cardRaised(
     await call(
@@ -695,7 +705,7 @@ test("a turn without person authority needs sign-off before creating, retargetin
       { triage: { consolidate: { enabled: false } } },
       "josh",
       "capability",
-      guest,
+      withoutAuthority,
     ),
   );
   cardRaised(
@@ -703,10 +713,10 @@ test("a turn without person authority needs sign-off before creating, retargetin
       deps,
       "POST",
       "/v1/loops",
-      { ...CREATE, name: "guest", destinationKey: "alerts" },
+      { ...CREATE, name: "retargeted", destinationKey: "alerts" },
       "josh",
       "capability",
-      guest,
+      withoutAuthority,
     ),
   );
   assert.equal((await deps.store.get(loop.id))?.destination, undefined);
@@ -822,10 +832,10 @@ test("a bound loop's config and manual fires need only its owner", async () => {
   assert.equal((await deps.store.get(loop.id))?.playbook, "owner revision");
   assert.equal((await call(deps, "POST", `/v1/loops/${loop.id}/fire`, {}, "josh", "capability", unsigned)).status, 200);
   const path = `/v1/loops/${loop.id}`;
-  const guest = { noAuthority: true, signed: false };
-  cardRaised(await call(deps, "PATCH", path, { name: "revision" }, "josh", "capability", guest));
+  const withoutAuthority = { noAuthority: true, signed: false };
+  cardRaised(await call(deps, "PATCH", path, { name: "revision" }, "josh", "capability", withoutAuthority));
   assert.equal((await deps.store.get(loop.id))?.name, loop.name);
-  assert.equal((await call(deps, "POST", `${path}/fire`, {}, "josh", "capability", guest)).status, 403);
+  assert.equal((await call(deps, "POST", `${path}/fire`, {}, "josh", "capability", withoutAuthority)).status, 403);
   for (const mode of ["source", "capability"] as const) {
     const admin = ["ada", mode, { isAdmin: true }] as const;
     assert.equal((await call(deps, "PATCH", path, { state: "paused", playbook: "revision" }, ...admin)).status, 403);

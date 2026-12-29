@@ -362,7 +362,6 @@ test("send posts through the source adapter, records the outcome, and refuses a 
   const view = (sent.body as { item: LedgerItemView }).item;
   assert.equal(view.state, "actioned");
   assert.equal(view.actionResult, "Looking now — back to you within the hour.");
-  assert.equal((await w.loops.items.get(item.id))?.actedBy, CAP.actorId);
   assert.deepEqual(w.sent, [
     {
       host: "chat.postMessage",
@@ -462,7 +461,6 @@ test("react adds the emoji, records it on the item, and leaves the item held", a
   const view = (out.body as { item: LedgerItemView }).item;
   assert.equal(view.state, "held", "reacting never resolves the item");
   assert.deepEqual(view.sourcePayload.reactions, ["eyes"]);
-  assert.equal((await w.loops.items.get(item.id))?.actedBy, CAP.actorId);
   assert.equal(view.actionKind, undefined);
   assert.deepEqual(w.sent, [{ host: "reactions.add", body: { channel: "C1", timestamp: "1.2", name: "eyes" } }]);
   const again = await call(w, {

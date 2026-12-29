@@ -1066,10 +1066,19 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       assert.ok(((await (await call("GET", `/v1/${k}`)).json()) as any)[k].length >= 1);
     for (const p of [`/v1/shares/file/${cFile}`, `/v1/shares/cron/${cron.id}`])
       assert.equal((await call("GET", p)).status, 200);
+    const createdLoop = await call("POST", "/v1/loops", tok, {
+      name: "Internal review",
+      playbook: "Review changes.",
+      successCondition: "Reviewed.",
+    });
+    assert.equal(createdLoop.status, 200);
+    const loopPath = `/v1/loops/${((await createdLoop.json()) as { loop: { id: string } }).loop.id}`;
     assert.equal((await call("GET", "/v1/loops")).status, 200);
     await sync(["U1", "U2", "G-ROOM"]);
     for (const [m, p, s, b] of [
       ["GET", "/v1/loops", 403],
+      ["PATCH", loopPath, 403, { destinationKey: ROOT.key }],
+      ["PATCH", loopPath, 403, { triage: { consolidate: { enabled: false } } }],
       ["GET", "/v1/webhooks", 403],
       ["GET", "/v1/crons", 403],
       ["GET", `/v1/shares/file/${cFile}`, 404],

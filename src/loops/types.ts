@@ -133,7 +133,6 @@ export interface LoopItem {
   parkedReason?: string;
   guidance?: string;
   actedAt?: number;
-  actedBy?: string;
   actionKind?: string;
   actionResult?: string;
   claimedAt?: number;

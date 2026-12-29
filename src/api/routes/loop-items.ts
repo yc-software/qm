@@ -261,7 +261,7 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
   const loaded = await loadItem(ctx, loadLoopForWork);
   if (!loaded) return;
   if (ctx.capability && !carriesPersonAuthority(ctx.capability)) return refuseWithoutPerson(ctx.res);
-  const { deps, loop, actorId } = loaded;
+  const { deps, loop } = loaded;
   let item = loaded.item;
   const body = isObj(ctx.body) ? ctx.body : {};
   const kind = typeof body.kind === "string" ? body.kind.trim() : "";
@@ -270,12 +270,6 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
   const args = isObj(body.args) ? body.args : {};
 
   const expectedAt = typeof args.expectedProposalAt === "number" ? args.expectedProposalAt : undefined;
-  const edit = (data: LoopSourcePayload) =>
-    deps.items.setProposal(
-      item.id,
-      { data, by: proposalAuthor },
-      { actorId, ...(expectedAt !== undefined ? { expectedAt } : {}) },
-    );
   const draftChanged = (): void =>
     sendJson(ctx.res, 409, {
       error: "draft_changed",
@@ -287,14 +281,18 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
     if (!data) return sendJson(ctx.res, 400, { error: "bad_request", message: "proposal is not valid for this item" });
     if (expectedAt !== undefined && item.proposal && item.proposal.at !== expectedAt) return draftChanged();
     if (sameProposalData(item, data)) return sendJson(ctx.res, 200, await itemDetail(ctx, deps, loop, item));
-    const next = await edit(data);
+    const next = await deps.items.setProposal(
+      item.id,
+      { data, by: proposalAuthor },
+      expectedAt !== undefined ? { expectedAt } : undefined,
+    );
     if (!next && expectedAt !== undefined) return draftChanged();
     if (!next) return sendJson(ctx.res, 409, { error: "conflict", message: "this item is already actioned" });
     return sendJson(ctx.res, 200, await itemDetail(ctx, deps, loop, next));
   }
 
   if (kind === "dismiss") {
-    const next = await deps.items.recordAction(item.id, { kind, actorId, outcome: "dismissed" });
+    const next = await deps.items.recordAction(item.id, { kind, outcome: "dismissed" });
     if (!next) return sendJson(ctx.res, 409, { error: "conflict", message: "this item is already actioned" });
     if (args.group === true && !ctx.capability) await settleGroup(deps.items, next);
     return sendJson(ctx.res, 200, await itemDetail(ctx, deps, loop, next));
@@ -338,7 +336,11 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
     const data = proposalFrom(item, args.proposal);
     if (!data) return sendJson(ctx.res, 400, { error: "bad_request", message: "proposal is not valid for this item" });
     if (!sameProposalData(item, data)) {
-      const revised = await edit(data);
+      const revised = await deps.items.setProposal(
+        item.id,
+        { data, by: proposalAuthor },
+        expectedAt !== undefined ? { expectedAt } : undefined,
+      );
       if (!revised && expectedAt !== undefined) return draftChanged();
       item = revised ?? item;
     }
@@ -368,14 +370,9 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
         const statusByReason = { not_connected: 409, bad_item: 400, upstream: 502 } as const;
         return sendJson(ctx.res, statusByReason[result.reason], { error: result.reason, message: result.message });
       }
-      if (result.payloadPatch) item = (await deps.items.annotate(item.id, result.payloadPatch, { actorId })) ?? item;
+      if (result.payloadPatch) item = (await deps.items.annotate(item.id, result.payloadPatch)) ?? item;
       if (result.resolves === false) return sendJson(ctx.res, 200, await itemDetail(ctx, deps, loop, item));
-      const next = await deps.items.recordAction(item.id, {
-        kind,
-        actorId,
-        outcome: "actioned",
-        result: result.result,
-      });
+      const next = await deps.items.recordAction(item.id, { kind, outcome: "actioned", result: result.result });
       return sendJson(ctx.res, 200, await itemDetail(ctx, deps, loop, next ?? item));
     } finally {
       await deps.items.releaseDecision(item.id, decisionToken);
@@ -390,7 +387,6 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
   await deps.items.appendThread(item.id, [{ role: "agent", text: turn.reply ?? `Did "${kind}".` }]);
   const next = await deps.items.recordAction(item.id, {
     kind,
-    actorId,
     outcome: "actioned",
     ...(turn.reply ? { result: turn.reply } : {}),
   });

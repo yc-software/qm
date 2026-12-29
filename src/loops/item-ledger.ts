@@ -91,12 +91,12 @@ export interface LoopItemLedger {
   setProposal(
     id: string,
     proposal: Omit<LoopProposal, "at">,
-    opts?: { expectedAt?: number; expectedClaimToken?: string; actorId?: string },
+    opts?: { expectedAt?: number; expectedClaimToken?: string },
   ): Promise<LoopItem | null>;
   annotate(
     id: string,
     patch: LoopSourcePayload,
-    opts?: { summary?: string; actorId?: string; expectedSourceAt?: number; expectedSourcePayload?: LoopSourcePayload },
+    opts?: { summary?: string; expectedSourceAt?: number; expectedSourcePayload?: LoopSourcePayload },
   ): Promise<LoopItem | null>;
   appendThread(id: string, messages: Array<Omit<LoopThreadMessage, "id" | "at">>): Promise<LoopItem | null>;
   setTriage(id: string, patch: TriagePatch, by: "agent" | "human"): Promise<LoopItem | null>;
@@ -210,7 +210,6 @@ function mergeIngest(item: LoopItem, entry: IngestEntryInput, now: number): Loop
     sourcePayload: entry.sourcePayload,
     sourceAt: entry.sourceAt ?? item.sourceAt,
     actedAt: undefined,
-    actedBy: undefined,
     actionKind: undefined,
     actionResult: undefined,
     parkedReason: undefined,
@@ -364,7 +363,6 @@ export function createLoopItemLedger(
         return {
           ...item,
           proposal: stamped,
-          ...(opts?.actorId !== undefined ? { actedBy: opts.actorId } : {}),
           ...withAgentDraft(item, stamped),
           status: item.status === "queued" ? "ready" : item.status,
           updatedAt: now,
@@ -389,7 +387,6 @@ export function createLoopItemLedger(
         return {
           ...item,
           sourcePayload: { ...item.sourcePayload, ...patch },
-          ...(opts?.actorId !== undefined ? { actedBy: opts.actorId } : {}),
           ...(opts?.summary !== undefined ? { sourceSummary: opts.summary } : {}),
           updatedAt: now,
         };
@@ -469,7 +466,6 @@ export function createLoopItemLedger(
             ? {
                 status: "skipped" as const,
                 actionKind: "replied",
-                actedBy: undefined,
                 actedAt: now,
                 actionResult: input.replied,
                 claimToken: undefined,
@@ -481,7 +477,6 @@ export function createLoopItemLedger(
             ? {
                 status: "ready" as const,
                 actedAt: undefined,
-                actedBy: undefined,
                 actionKind: undefined,
                 actionResult: undefined,
                 parkedReason: undefined,
@@ -507,7 +502,6 @@ export function createLoopItemLedger(
           ...item,
           status: input.outcome === "actioned" ? "shipped" : "skipped",
           actionKind: input.kind,
-          actedBy: input.actorId,
           actedAt: now,
           claimedAt: undefined,
           claimToken: undefined,
@@ -536,7 +530,6 @@ export function createLoopItemLedger(
               }
             : {}),
           actedAt: undefined,
-          actedBy: undefined,
           actionKind: undefined,
           actionResult: undefined,
           parkedReason: undefined,
