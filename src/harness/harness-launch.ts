@@ -6,7 +6,7 @@ const CLAUDE_AGENT_SDK_VERSION = "0.3.358";
 export interface HarnessLaunch {
   sessionId: string;
   bridgeSource: string;
-  collectorSource: string;
+  collectorSource?: string;
   token: string;
   modelToken: string;
   cwd: string;
@@ -44,9 +44,13 @@ export function harnessLaunchScript(launch: HarnessLaunch): string {
     "base64 -d > bridge.mjs <<'QM_HARNESS_BRIDGE'",
     Buffer.from(launch.bridgeSource).toString("base64"),
     "QM_HARNESS_BRIDGE",
-    "base64 -d > collect-logs.mjs <<'QM_HARNESS_COLLECTOR'",
-    Buffer.from(launch.collectorSource).toString("base64"),
-    "QM_HARNESS_COLLECTOR",
+    ...(launch.collectorSource
+      ? [
+          "base64 -d > collect-logs.mjs <<'QM_HARNESS_COLLECTOR'",
+          Buffer.from(launch.collectorSource).toString("base64"),
+          "QM_HARNESS_COLLECTOR",
+        ]
+      : ["rm -f collect-logs.mjs"]),
     `npm install --no-audit --no-fund --silent @anthropic-ai/claude-agent-sdk@${CLAUDE_AGENT_SDK_VERSION}`,
     init.join(" "),
     `node bridge.mjs start --dir ${dir}`,

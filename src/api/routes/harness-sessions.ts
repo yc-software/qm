@@ -9,7 +9,8 @@ import {
 import { harnessLaunchScript, HARNESS_SYNC_PATH } from "../../harness/harness-launch.ts";
 import {
   HARNESS_ARCHIVE_PATH,
-  saveSessionArchive,
+  releaseNoticeBody,
+  SANDBOX_RELEASE_NOTICE_PATH,
   SESSION_ARCHIVE_MAX_BODY_BYTES,
   SESSION_ARCHIVE_PATH,
   sessionArchiveBody,
@@ -20,6 +21,9 @@ import { sendJson } from "../http.ts";
 import { scopeAuthorized, uploadScope } from "./file-uploads.ts";
 import { audit } from "./shared.ts";
 import type { ApiCtx, Route } from "./route.ts";
+
+const archivesOff = (ctx: Pick<ApiCtx, "res">) =>
+  sendJson(ctx.res, 404, { error: "session_archives_off", message: "this deployment does not save session logs" });
 
 const createBody = z.strictObject({
   purpose: z.string().trim().min(1),
@@ -111,7 +115,7 @@ async function create(ctx: ApiCtx) {
   const script = harnessLaunchScript({
     sessionId: session.id,
     bridgeSource: await deps.harness.bridgeSource(),
-    collectorSource: await deps.harness.collectorSource(),
+    ...(deps.sessionArchives ? { collectorSource: await deps.sessionArchives.collectorSource() } : {}),
     cwd,
     model,
     smallModel,
@@ -185,12 +189,15 @@ async function sync(ctx: ApiCtx) {
 }
 
 async function archive(ctx: ApiCtx, input: Omit<SessionArchive, "body" | "label"> & { label?: string }) {
+  const archives = ctx.deps.sessionArchives;
+  if (!archives) return archivesOff(ctx);
   const parsed = sessionArchiveBody.safeParse(ctx.body);
   if (!parsed.success) return sendJson(ctx.res, 400, { error: "bad_request", message: parsed.error.message });
-  const saved = await saveSessionArchive(
-    { files: ctx.deps.files, deliveries: ctx.deps.deliveries, webUrl: ctx.deps.portalUrl ?? ctx.deps.publicUrl },
-    { ...input, label: input.label ?? parsed.data.label ?? "coding session", body: parsed.data },
-  );
+  const saved = await archives.save({
+    ...input,
+    label: input.label ?? parsed.data.label ?? "coding session",
+    body: parsed.data,
+  });
   audit(ctx, {
     principalId: input.createdBy,
     action: "session.archive",
@@ -229,8 +236,21 @@ async function archiveFromBridge(ctx: ApiCtx) {
 }
 
 async function collector(ctx: ApiCtx) {
+  if (!ctx.deps.sessionArchives) return archivesOff(ctx);
   ctx.res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "private, max-age=300" });
-  ctx.res.end(await ctx.deps.harness.collectorSource());
+  ctx.res.end(await ctx.deps.sessionArchives.collectorSource());
+}
+
+const RELEASE_NOTICE_STATUS = { not_found: 404, unauthorized: 401, retired: 410 } as const;
+
+async function releaseNotice(ctx: ApiCtx) {
+  const archives = ctx.deps.sessionArchives;
+  if (!archives) return archivesOff(ctx);
+  const parsed = releaseNoticeBody.safeParse(ctx.body);
+  if (!parsed.success) return sendJson(ctx.res, 400, { error: "bad_request", message: parsed.error.message });
+  const outcome = await archives.releaseNotice(ctx.params.id!, ctx.req.headers.authorization, parsed.data);
+  if (typeof outcome === "string") return sendJson(ctx.res, RELEASE_NOTICE_STATUS[outcome], { error: outcome });
+  return sendJson(ctx.res, 201, outcome);
 }
 
 export const harnessSessionRoutes: ReadonlyArray<Route<ApiCtx>> = [
@@ -250,6 +270,13 @@ export const harnessSessionRoutes: ReadonlyArray<Route<ApiCtx>> = [
     handle: archiveFromConversation,
   },
   { method: "GET", path: `${SESSION_ARCHIVE_PATH}/collector`, auth: "either", handle: collector },
+  {
+    method: "POST",
+    path: SANDBOX_RELEASE_NOTICE_PATH,
+    auth: "public",
+    tenant: { by: "sandbox", key: (params) => params.id },
+    handle: releaseNotice,
+  },
   { method: "POST", path: "/v1/harness-sessions", auth: "either", handle: create },
   { method: "GET", path: "/v1/harness-sessions", auth: "either", handle: list },
   { method: "GET", path: "/v1/harness-sessions/:id", auth: "either", handle: read },

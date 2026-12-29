@@ -51,7 +51,7 @@ If you end your turn instead, the same news wakes this conversation once it is b
 
 ## Saving the logs
 
-The detailed logs live only on the computer, so save them before it goes. A `stop` does it for a harness session: the bridge collects Claude Code's transcript (subagents included), its own event log and any `archivePaths` changed during the session, scrubs secrets, bounds the size, and core saves the bundle and a report of problems hit to Files and links both in this thread.
+The detailed logs live only on the computer, so save them before it goes. (When this deployment does not save session logs, these routes answer 404 `session_archives_off`; skip this section.) A `stop` does it for a harness session: the bridge collects Claude Code's transcript (subagents included), its own event log and any `archivePaths` changed during the session, scrubs secrets, bounds the size, and core saves the bundle and a report of problems hit to Files and links both in this thread.
 
 For any other coding session (your own commands, Codex), and before retiring or releasing a computer whose session was not stopped through the bridge, run the collector on that computer:
 `curl -fsS -H "x-agent-capability: $AGENT_API_TOKEN" "$AGENT_API_URL/v1/session-archives/collector" -o /tmp/collect-logs.mjs && node /tmp/collect-logs.mjs --label "<feature>" --since <ISO start of the work> [--claude-session <id>] [--codex-session <id>] [--path <log path>]…`
