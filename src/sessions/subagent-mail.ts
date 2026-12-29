@@ -660,7 +660,7 @@ export function mailOf(
   const reply = result?.reply?.trim() || (files.length ? `Produced ${files.join(", ")}.` : "");
   if (waiting) {
     const plural = waiting === 1 ? "" : "s";
-    const note = `Still waiting on ${waiting} subagent${plural}, watched background job${plural} or Claude Code session${plural}.`;
+    const note = `Still waiting on ${waiting} subagent${plural}, watched background job${plural} or Claude Code/Codex session${plural}.`;
     return { kind: "in_progress", body: reply ? `${reply}\n\n${note}` : note };
   }
   if (result?.status === "ok" && reply) return { kind: "final_answer", body: reply };

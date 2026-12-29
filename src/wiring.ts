@@ -1275,7 +1275,7 @@ export function buildApp(
       if ((await processes?.listLive())?.some((process) => process.sandboxId === record.id))
         throw new Error("stop this sandbox's background jobs before retiring it");
       if ((await harnessStore.entries()).some(([, session]) => session.enabled && session.sandboxId === record.id))
-        throw new Error("stop the Claude Code session running on this sandbox before retiring it");
+        throw new Error("stop the Claude Code or Codex session running on this sandbox before retiring it");
     },
     provisionOptions: async (scopeId) => {
       const secret = config.capabilitySecret ?? config.signingSecret;

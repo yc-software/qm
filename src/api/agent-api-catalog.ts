@@ -42,13 +42,13 @@ const GRANT_ROUTES: AgentApiRoute[] = [
 
 const FAMILIES: AgentApiFamily[] = [
   {
-    guidance: "Read the harness skill before driving Claude Code.",
+    guidance: "Read the harness skill before driving Claude Code or Codex.",
     routes: [
       {
         method: "POST",
         path: "/v1/harness-sessions",
         summary:
-          "{purpose, cwd, model, smallModel, sandboxId?} records a Claude Code session driven from this conversation and returns a shell script; pipe it to bash on that computer to install and start the session's bridge. Its questions, finished turns, errors and crash exits wake this conversation once it is between turns.",
+          '{purpose, cwd, model, harness?, smallModel?, sandboxId?} records a Claude Code (default; needs smallModel) or Codex (harness: "codex") session driven from this conversation and returns a shell script; pipe it to bash on that computer to install and start the session\'s bridge. Its questions, finished turns, errors and crash exits wake this conversation once it is between turns.',
       },
       { method: "GET", path: "/v1/harness-sessions", summary: "this scope's live harness sessions" },
       {
