@@ -29,7 +29,14 @@ export const sessionArchiveBody = z.strictObject({
     .min(1)
     .transform((label) => label.slice(0, 300))
     .optional(),
-  report: z.string().min(1).max(MAX_REPORT_CHARS),
+  report: z
+    .string()
+    .min(1)
+    .transform((report) =>
+      report.length > MAX_REPORT_CHARS
+        ? `${report.slice(0, MAX_REPORT_CHARS)}\n\n…report cut at ${MAX_REPORT_CHARS / 1024} KiB; the logs have the rest.`
+        : report,
+    ),
   logs: z
     .base64()
     .max(Math.ceil((MAX_LOGS_BYTES * 4) / 3))
