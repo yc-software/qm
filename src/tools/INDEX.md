@@ -104,4 +104,4 @@ Sign-off, admin and self-API:
 - `BACKGROUND_UNAVAILABLE_MESSAGE` says "up to 300s" as fixed text; the real ceiling is `deps.execTimeoutCeilingMs`.
 - `create_sandbox`, `sandbox_default` and `retire_sandbox` are three admin actions on one route, `POST /sandboxes/:scope`, told apart by `value.action`. The `deployments` action reads `/apps` (`src/tools/admin.ts#deployments`).
 - `createAdminCall` drops `retrySafe`, sends `auditAction` as the query parameter `action`, defaults `session` to `limit` 50, and compacts the items of a `session` response (`src/tools/admin.ts#key === "auditAction" ? "action" : key`).
-- `primitives.ts` and `sign-off.ts` import each other, and `sign-off.ts` imports `approvalCallText` from `src/agent/agent-tools/wrappers.ts#approvalCallText`.
+- `primitives.ts` and `sign-off.ts` import each other, and `src/tools/sign-off.ts#inTurnSignOff` screens the decision with `src/core/approval-requester.ts#screenApprovalInput` and records why a disclosure is incomplete.

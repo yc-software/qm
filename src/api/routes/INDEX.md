@@ -240,6 +240,8 @@ Clients and operations:
 - Review status needs a token of audience `src/auth/capability-token.ts#AUTO_PILOT_REVIEW_AUD`; status codes: see `src/auto-pilot/INDEX.md`.
 - Slack events: `/slack/events` is forwarded to `127.0.0.1:<deps.slackEventsPort>` and answers 404 when the port is unset (`src/api/routes/slack-events.ts#function receiverPort`). `/slack/events/app/:target` and `/v1/slack/oauth/callback` find their tenant from the app target in the URL (`src/api/routes/slack-events.ts#slack_app`, `src/api/routes/admin.ts#slack_app`). Chat-host events answer 404 without `deps.genericChatEvents` (`src/wiring.ts#genericChatEvents: signedGenericChatHandler`).
 
+- The share adapters and webhook registration pass the resolved decision to `src/api/action-approval.ts#actionApproved` separately from the body used to execute the request.
+
 ## State
 
 - No tables are defined here. Handlers read and write through `ctx.deps` stores and `ctx.app`; loops use the bundle `src/api/routes/loops.ts#LoopServiceDeps`, built in `src/wiring.ts#const loops: LoopServiceDeps`.
