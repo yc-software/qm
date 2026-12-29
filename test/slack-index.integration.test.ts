@@ -1809,7 +1809,10 @@ test("a gated account with a denyMessage answers direct approaches with it, once
     denyMessage: "I only work with Acme staff — ask your administrator.",
   });
   try {
-    await f.app.emitEvent("app_mention", { channel: "C1", user: "U2", text: "<@UBOT> help", ts: "500.1" });
+    const mention = { channel: "C1", user: "U2", text: "<@UBOT> help" };
+    await f.app.emitEvent("app_mention", { ...mention, ts: "500.0", app_id: "AAPP" });
+    assert.equal(f.client.ephemerals.length, 0);
+    await f.app.emitEvent("app_mention", { ...mention, ts: "500.1" });
     assert.equal(f.client.ephemerals.length, 1);
     assert.equal(f.client.ephemerals[0].user, "U2");
     assert.equal(f.client.ephemerals[0].text, "I only work with Acme staff — ask your administrator.");

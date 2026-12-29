@@ -188,6 +188,7 @@ test("inbox events take DM-ness from Slack's channel_type, not the channel id", 
     ["C1", "im"],
   ])
     await f.fire({ type: "message", channel, channel_type, user: "U1", ts: "5.000001", text: "hi" });
+  await f.fire({ type: "message", channel: "D2", channel_type: "im", user: "U1", ts: "6", app_id: "AAPP", text: "hi" });
   assert.deepEqual(
     f.inbox.map(([, msg]) => [msg.channel, msg.isDirectMessage]),
     [
