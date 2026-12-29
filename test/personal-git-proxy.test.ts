@@ -16,6 +16,7 @@ import { buildApp, signedConfig } from "./support/orchestrator-app.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { testCore } from "./support/build-app.ts";
+import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { testMap, testPgPool } from "./support/test-database.ts";
 import { deliverSubagentMail, wakeOwnParent } from "../src/sessions/subagent-mail.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
@@ -38,7 +39,9 @@ import type { BrokerFetch, BrokerRequest } from "../src/api/credential-broker.ts
 const actor = { externalId: "U1" };
 
 async function setup() {
-  const built = buildApp(signedConfig());
+  const config = signedConfig();
+  const built = buildApp(config);
+  const db = createPgPool(config.databaseUrl!).forTenant(testTenant);
   await selectDefaultSandbox(built, "U1", scopeId("personal", "U1"));
   const github = await built.keychain!.save({
     ownerId: "U1",
@@ -66,7 +69,7 @@ async function setup() {
     assert.equal(seen.length, 1);
     return seen[0]!;
   };
-  return { built, github: credentialHandle(github), openai: credentialHandle(openai), execute, seen };
+  return { built, db, github: credentialHandle(github), openai: credentialHandle(openai), execute, seen };
 }
 
 async function call(path: string, claims: CapabilityClaims, deps: ServerDeps) {
@@ -563,7 +566,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
 });
 
 test("an up-front merge request covers the PR it opened, from a wake or its watch, until a later message or Stop", async () => {
-  const { built, github } = await setup();
+  const { built, db, github } = await setup();
   const actor = { id: "U1", type: "internal" as const },
     scope = scopeId("personal", actor.id),
     sha = "c".repeat(40),
@@ -735,7 +738,20 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   assert.match(await thanked.watch(), /already/, "one request merges once");
   assert.equal(await (await kickoff("Build it and open a PR")).wake(), 403);
   assert.match(await (await kickoff("Build it and open a PR")).watch(), /did not authorize/);
+  const stopQueued = async (run: { id: string }) => {
+    await built.app.signalRun(testTenant, run.id, { kind: "abort" }, actor.id);
+    assert.equal(await built.runs.get(run.id), null, "stopping a queued run deletes it");
+  };
+  const worked = async (delegated: Promise<{ child: { threadRef: string }; run: Run }>) => {
+    const { child, run } = await delegated;
+    const returned = "UPDATE runs SET status = 'done', returned_at = 1 WHERE tenant_id = $1 AND id = $2";
+    assert.equal((await db.query(returned, [testTenant.id, run.id])).rowCount, 1);
+    return child;
+  };
   for (const tier of ["needs-human", "low-risk"] as const) {
+    const dropped = await kickoff(request, tier);
+    await stopQueued((await dropped.delegate(dropped.run)).run);
+    assert.match(await dropped.watch(), /stopped by user/, "a Stop outlives the queued run it deleted");
     const held = await kickoff(request, tier);
     await held.queue("hold off for now");
     assert.match(await held.watch(), /asked to hold/, "a queued withdrawal holds");
@@ -772,15 +788,17 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
       assert.equal(await attempt((kicked) => kicked.say("hold off")), 409);
       assert.equal(await attempt(stop), 403);
       assert.equal(await attempt(async ({ run, delegate }) => stop((await delegate(run)).run)), 403);
+      assert.equal(await attempt(async ({ run, delegate }) => stopQueued((await delegate(run)).run)), 403);
       const unrelated = async ({ run, start, delegate }: Awaited<ReturnType<typeof kickoff>>) => {
-        const { child } = await delegate(run);
+        const child = await worked(delegate(run));
         const other = await start("research something else");
         await other.finish();
+        await stopQueued((await delegate(other.run, child.threadRef)).run);
         await stop((await delegate(other.run, child.threadRef)).run);
       };
       const background = async ({ run, queue, delegate }: Awaited<ReturnType<typeof kickoff>>) => {
-        const { child } = await delegate(run);
-        await stop((await queue("Job done", { origin: { kind: "automation" } }, child.threadRef)).run);
+        const child = await worked(delegate(run));
+        await stopQueued((await queue("Job done", { origin: { kind: "automation" } }, child.threadRef)).run);
       };
       assert.equal(await attempt(background), 403, "a background wake continues the work its session was given");
       assert.equal(await attempt(unrelated), 200, "stopping other work in a reused session leaves the approval");
@@ -811,7 +829,7 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   assert.match(await halted.watch(), /stopped by user/);
   claiming = undefined;
   const forget = "DELETE FROM run_signals WHERE tenant_id = $1 AND run_id = $2";
-  await testPgPool().forTenant(testTenant).q(forget, [testTenant.id, halted.id]);
+  assert.equal((await db.query(forget, [testTenant.id, halted.id])).rowCount, 1);
   assert.match(await halted.watch(), /stopped by user/, "a Stop during submission is remembered");
   const unclear = await kickoff("Build it and maybe merge", "low-risk");
   assert.match(await unclear.watch(), /needs clarification/, "an unclear request is not treated as no request");

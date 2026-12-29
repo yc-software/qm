@@ -18,6 +18,8 @@ export interface RunSignal {
   reason?: string;
   scope?: StopScope;
   botRunsOnly?: true;
+  threadRef?: string;
+  delegatingRunId?: string;
 }
 
 export type SignalReplayOutcome =

@@ -665,6 +665,9 @@ export async function stopSessionRuns(
       ...(stop.reason ? { reason: stop.reason } : {}),
       ...(stop.scope ? { scope: stop.scope } : {}),
       ...(stop.botRunsOnly ? { botRunsOnly: true } : {}),
+      ...(run.status === "pending"
+        ? { threadRef: session.threadRef, delegatingRunId: run.request.delegatingRunId }
+        : {}),
     });
     const withdrawn =
       run.status === "pending" && (await deps.runs.withdraw(run.id, { unstartedOnly: sparesDescendants(stop.scope) }));

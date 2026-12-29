@@ -15,13 +15,15 @@ export const CHAT_INPUTS = `WITH RECURSIVE asked AS (
            SELECT r.id, r.session_id, r.created_at, s.id AS root, s.scope_id FROM runs r
            JOIN sessions s ON s.tenant_id=$1 AND s.thread_ref=r.session_id WHERE r.tenant_id=$1 AND r.id=($2::text[])[1]
          ), stopped AS (
-           SELECT s.id AS stop, r.created_at, NULL AS resumed, CASE WHEN own.id=root
-                    OR (own.parent_session_id=root AND s.payload->>'reason'='${ANCESTOR_STOP}') THEN asked.id ELSE r.id END AS source
+           SELECT s.id AS stop, COALESCE(r.created_at, s.created_at) AS created_at,
+                  CASE WHEN r.id IS NULL AND s.payload->'delegatingRunId' IS NULL THEN own.thread_ref END AS resumed, CASE WHEN own.id=root
+                    OR (own.parent_session_id=root AND s.payload->>'reason'='${ANCESTOR_STOP}') THEN asked.id
+                    ELSE COALESCE(r.id, s.payload->>'delegatingRunId') END AS source
            FROM asked
            JOIN run_signals s ON s.tenant_id=$1 AND s.kind='abort' AND s.created_at >= asked.created_at
              AND s.payload->>'reason' IN (${STOP_REASONS}) AND s.payload->'botRunsOnly' IS DISTINCT FROM 'true'
-           JOIN runs r ON r.tenant_id=$1 AND r.id=s.run_id
-           JOIN sessions own ON own.tenant_id=$1 AND own.thread_ref=r.session_id
+           LEFT JOIN runs r ON r.tenant_id=$1 AND r.id=s.run_id
+           JOIN sessions own ON own.tenant_id=$1 AND own.thread_ref=COALESCE(r.session_id, s.payload->>'threadRef')
              AND (own.scope_id=asked.scope_id OR asked.scope_id LIKE 'group:web:%')
            UNION
            SELECT t.stop, r.created_at, r.resumed, r.source FROM stopped t CROSS JOIN asked CROSS JOIN LATERAL (
