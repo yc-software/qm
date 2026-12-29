@@ -558,15 +558,15 @@ async function requiresTrustedLogin(signedIn: Response) {
   const desktop = `/auth/desktop?challenge=${"c".repeat(43)}&state=${"s".repeat(43)}&company=43`;
   companyLookups.length = 0;
   for (const path of [desktop, "/api/desktop/download?company=43"]) {
-    const old = await navigate(path, { cookie: `portal_session=${seal(prior, sessionKey)}`, accept: "text/html" });
-    assert.equal(new URL(old.location!, origin).pathname, "/auth/trusted/login");
     const limited = `portal_session=${seal({ ...prior, appOnly: true }, sessionKey)}`;
     assert.equal((await navigate(path, { cookie: limited })).status, 403);
-    const response = await navigate(path, { cookie, accept: "text/html" });
-    const login = new URL(response.location!, origin);
-    assert.deepEqual([response.status, login.pathname], [303, "/auth/trusted/login"]);
-    const start = await navigate(response.location!, { cookie });
-    assert.equal(new URL(start.location!, origin).origin, upstreamUrl);
+    for (const session of [cookie, `portal_session=${seal(prior, sessionKey)}`]) {
+      const response = await navigate(path, { cookie: session, accept: "text/html" });
+      const login = new URL(response.location!, origin);
+      assert.deepEqual([response.status, login.pathname], [303, "/auth/trusted/login"]);
+      const start = await navigate(response.location!, { cookie: session });
+      assert.equal(new URL(start.location!, origin).origin, upstreamUrl);
+    }
   }
   assert.deepEqual(companyLookups, []);
 }
