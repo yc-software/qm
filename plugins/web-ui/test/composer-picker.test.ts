@@ -532,6 +532,7 @@ test("the personal-account picker preserves composer choices and saves context d
       input.focus();
       input.value = query;
       input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
       const focused = contextHost.querySelector<HTMLInputElement>(".loadout-search input");
       assert.equal(document.activeElement, focused);
       assert.equal(focused?.value, query);

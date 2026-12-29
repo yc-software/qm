@@ -59,7 +59,7 @@ The temporary recording is deleted once it has been transcribed, or when you can
 
 - **Settings.** The workspace address, your appearance and theme, and list preferences. These stay until you delete the app.
 - **Your sessions.** A session token for each workspace you have signed into, in the device keychain, marked as available on this device only.
-- **Unsent work.** Drafts and attachments you have not sent yet, in the app's own storage, protected while the device is locked and excluded from device backups.
+- **Unsent work.** Drafts and attachments you have not sent yet, in the app's own storage, protected while the device is locked and excluded from device backups. A hidden chat’s text is never saved here.
 - **Temporary files.** Copies of attachments being prepared, files you are previewing, and dictation recordings, in temporary storage.
 - **Downloaded images.** iOS may cache the profile pictures and logos described above.
 - **Diagnostics.** Error messages are written to the device's system log. They are not sent anywhere by the app.

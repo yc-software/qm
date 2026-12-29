@@ -1109,6 +1109,16 @@ CREATE FUNCTION public.claim_security_postures_tenants() RETURNS TABLE(tenant_id
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'security_postures'::text FROM security_postures WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
+CREATE FUNCTION public.claim_session_archive_expiries() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM session_archive_expiries WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_session_archive_expiries_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'session_archive_expiries'::text FROM session_archive_expiries WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
 CREATE FUNCTION public.claim_session_mailbox() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -2018,6 +2028,14 @@ CREATE FUNCTION public.qm_tenant_for_oauth_flow(key text) RETURNS uuid
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
     AS $_$ SELECT (array_agg(DISTINCT tenant_id))[1] FROM (SELECT tenant_id FROM oauth_flows WHERE id = $1) found HAVING count(DISTINCT tenant_id) = 1 $_$;
+
+CREATE FUNCTION public.qm_tenant_for_sandbox(key text) RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $_$
+    SELECT (array_agg(DISTINCT tenant_id))[1] FROM sandbox_resources WHERE id = $1
+    HAVING count(DISTINCT tenant_id) = 1
+  $_$;
 
 CREATE FUNCTION public.qm_tenant_for_secret_drop(key text) RETURNS uuid
     LANGUAGE sql STABLE SECURITY DEFINER
@@ -3490,6 +3508,12 @@ CREATE TABLE public.security_postures (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
+CREATE TABLE public.session_archive_expiries (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    id text NOT NULL,
+    json jsonb NOT NULL
+);
+
 CREATE TABLE public.session_counts (
     tenant_id uuid NOT NULL,
     sessions bigint NOT NULL
@@ -4288,6 +4312,9 @@ ALTER TABLE ONLY public.secret_drops
 
 ALTER TABLE ONLY public.security_postures
     ADD CONSTRAINT security_postures_pkey PRIMARY KEY (tenant_id, id);
+
+ALTER TABLE ONLY public.session_archive_expiries
+    ADD CONSTRAINT session_archive_expiries_pkey PRIMARY KEY (tenant_id, id);
 
 ALTER TABLE ONLY public.session_counts
     ADD CONSTRAINT session_counts_pkey PRIMARY KEY (tenant_id);
@@ -5290,6 +5317,9 @@ ALTER TABLE ONLY public.secret_drops
 ALTER TABLE ONLY public.security_postures
     ADD CONSTRAINT security_postures_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.session_archive_expiries
+    ADD CONSTRAINT session_archive_expiries_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.session_counts
     ADD CONSTRAINT session_counts_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
@@ -5693,6 +5723,8 @@ ALTER TABLE public.secret_drops ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.security_postures ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.session_archive_expiries ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.session_counts ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.session_goals ENABLE ROW LEVEL SECURITY;
@@ -6009,6 +6041,8 @@ CREATE POLICY tenant_isolation ON public.secret_drops USING ((tenant_id = public
 
 CREATE POLICY tenant_isolation ON public.security_postures USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.session_archive_expiries USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.session_counts USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.session_goals USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -6198,3 +6232,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0073-d
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0074-harness-sessions', '6502c2f0168b03f2b5563afb91fe7cb2a07fa3ebbc981c36d64a0aa13ac24388');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0075-channel-membership', 'db54774700ac4b838bf30bcc7b6d3776ca4bb059c33ea6480949d8446775cb1b');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0076-tenant-for-slack-app', '379e8de6dd697cbafa6056bbd38eb912e7120a1450bc625581931cdcd5d50045');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0077-session-archive-expiries', 'ab982fb4dd0c0b46569e8b80d14f2f84ef772d003ad492fcef979876cd390442');
