@@ -1,7 +1,6 @@
 import { tenantTest as test } from "./support/tenant-test.ts";
 import assert from "node:assert/strict";
 import { createMcpServerStore, type McpServer } from "../src/mcp/mcp-server-store.ts";
-import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { createMcpToolService, mcpPublicOAuthClients } from "../src/mcp/mcp-tool-service.ts";
 import {
   authorizeUrl,
@@ -12,9 +11,7 @@ import {
   withPublicOAuthClients,
 } from "../src/connectors/oauth.ts";
 import { loopbackFetch, startMcpTestServer } from "./support/mcp-test-server.ts";
-import { testMap } from "./support/test-database.ts";
-
-const mcpKey = deriveConnectorKey("mcp-test-encryption-key");
+import { mcpKey, testMap } from "./support/test-database.ts";
 
 const HOST = "mcp.example.com";
 

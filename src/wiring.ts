@@ -229,7 +229,7 @@ import {
   type MemoryRegistryStore,
 } from "./memory/registry.ts";
 import { createPostgresMemoryService } from "./memory/postgres-memory-service.ts";
-import { createMcpServerStore, sealPlaintextMcpSecrets, type McpServer } from "./mcp/mcp-server-store.ts";
+import { createMcpServerStore, sealPlaintextMcpSecrets, type StoredMcpServer } from "./mcp/mcp-server-store.ts";
 import { createMcpToolService, mcpServerAuth } from "./mcp/mcp-tool-service.ts";
 import { createMcpClient } from "./mcp/mcp-client.ts";
 import { createMcpPackFetcher } from "./skills/mcp-pack-fetcher.ts";
@@ -923,7 +923,7 @@ export function buildApp(
     }),
     (scope) => memoryTidy.ensure(scope),
   );
-  const mcpServerMap = artifactMap<McpServer>("mcp_servers");
+  const mcpServerMap = artifactMap<StoredMcpServer>("mcp_servers");
   const mcpServerKey = deriveConnectorKey(connectorSecretKey, "mcp-servers");
   const mcpServers = createMcpServerStore(mcpServerMap, mcpServerKey);
   const errors = withErrorReporting(createPostgresErrorLog(databaseUrl));

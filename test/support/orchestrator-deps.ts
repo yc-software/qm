@@ -1,7 +1,6 @@
 import type { ReviewRecord } from "../../src/auto-pilot/review.ts";
 import { emptyDeploymentLayer } from "../../src/deployment/load-layer.ts";
 import { createMcpServerStore } from "../../src/mcp/mcp-server-store.ts";
-import { deriveConnectorKey } from "../../src/connectors/connector-client-store.ts";
 import { createMcpToolService } from "../../src/mcp/mcp-tool-service.ts";
 import { createPostgresErrorLog } from "../../src/admin/postgres-error-log.ts";
 import { createMemoryDeliveryStore } from "../../src/delivery/delivery-store.ts";
@@ -21,9 +20,7 @@ import { createMemoryEventBus } from "../../src/util/event-bus.ts";
 import { testSessionSyscalls } from "./session-syscalls.ts";
 import { singleProcessDeps } from "./single-process.ts";
 import { testConfig } from "./test-config.ts";
-import { testAdvisoryLock, testDatabaseUrl, testMap, testPgPool } from "./test-database.ts";
-
-const mcpKey = deriveConnectorKey("mcp-test-encryption-key");
+import { mcpKey, testAdvisoryLock, testDatabaseUrl, testMap, testPgPool } from "./test-database.ts";
 
 export const orchestratorTestDeps = () => {
   const config = testConfig();

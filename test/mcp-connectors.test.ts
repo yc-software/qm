@@ -10,7 +10,6 @@ import {
 } from "../src/mcp/mcp-server-store.ts";
 import { createMcpToolService } from "../src/mcp/mcp-tool-service.ts";
 import { createKeychain, type KeychainCredential } from "../src/credentials/keychain.ts";
-import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
@@ -18,12 +17,11 @@ import { settle } from "./support/settle.ts";
 import { sleep } from "../src/util/async.ts";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { loopbackFetch, startMcpTestServer } from "./support/mcp-test-server.ts";
-import { testAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-database.ts";
+import { mcpKey, testAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-database.ts";
 import { createPostgresAuditLog } from "../src/admin/postgres-audit-log.ts";
 import { installPrincipalLinks, UnattestableActor } from "../src/directory/person.ts";
 import { personalScope } from "../src/types.ts";
 
-const mcpKey = deriveConnectorKey("mcp-test-encryption-key");
 const hourlyService = (
   servers: ReturnType<typeof createMcpServerStore>,
   options: Partial<Parameters<typeof createMcpToolService>[0]> = {},
@@ -269,11 +267,17 @@ test("shared MCP secrets are stored encrypted, used in plain, and legacy plainte
   await store.put(server({ id: "cc", auth: "client-credentials", clientId: "cid", clientSecret: "cs-plain" }));
   assert.doesNotMatch(await raw(), /tok-plain|cs-plain/);
   assert.equal((await store.get("cc"))?.clientSecret, "cs-plain");
-  await backing.put("cc", server({ id: "cc", auth: "client-credentials", clientId: "cid", clientSecret: "cs-legacy" }));
-  assert.equal((await store.get("cc"))?.clientSecret, "cs-legacy");
+  const legacy = "v2:not:an:envelope";
+  await backing.put("cc", server({ id: "cc", auth: "client-credentials", clientId: "cid", clientSecret: legacy }));
+  assert.equal((await store.get("cc"))?.clientSecret, legacy);
   await sealPlaintextMcpSecrets(backing, mcpKey);
-  assert.doesNotMatch(await raw(), /tok-plain|cs-plain|cs-legacy/);
-  assert.equal((await store.get("cc"))?.clientSecret, "cs-legacy");
+  assert.ok(!(await raw()).includes(legacy));
+  assert.equal((await store.get("cc"))?.clientSecret, legacy);
+  await store.merge("cc", { clientSecret: "cs-rotated" });
+  assert.ok(!(await raw()).includes("cs-rotated"));
+  assert.equal((await store.get("cc"))?.clientSecret, "cs-rotated");
+  await store.merge("cc", { clientSecret: undefined });
+  assert.equal((await store.get("cc"))?.clientSecret, undefined);
 });
 
 test("a call that changes the server's tool list lists the new tools before it returns", async (t) => {
@@ -587,7 +591,7 @@ function tokenStore() {
     creds: testMap<KeychainCredential>(),
     grants: testMap(),
     asks: testMap(),
-    key: deriveConnectorKey("mcp-test-encryption-key"),
+    key: mcpKey,
   });
 }
 

@@ -1,9 +1,4 @@
-import {
-  decryptSecret,
-  encryptSecret,
-  isEncryptedSecret,
-  type SecretKey,
-} from "../connectors/connector-client-store.ts";
+import { decryptSecret, encryptSecret, type SecretKey } from "../connectors/connector-client-store.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { tenantListeners } from "../tenants/cache.ts";
 import { claimThenBind } from "../tenants/claim.ts";
@@ -66,30 +61,38 @@ export interface McpServerStore {
 
 const SECRET_FIELDS = ["bearerToken", "clientSecret"] as const;
 
-function mapSecrets<T extends Partial<McpServer>>(server: T, each: (secret: string) => string): T {
-  const out = { ...server };
+export type StoredMcpServer = McpServer & Partial<Record<`${(typeof SECRET_FIELDS)[number]}Enc`, string>>;
+
+function seal<T extends Partial<McpServer>>(server: T, key: SecretKey): T {
+  const out: T & Partial<StoredMcpServer> = { ...server };
   for (const field of SECRET_FIELDS) {
-    const value = out[field];
-    if (typeof value === "string") out[field] = each(value);
+    if (!Object.hasOwn(server, field)) continue;
+    const value = server[field];
+    out[`${field}Enc`] = value === undefined ? undefined : encryptSecret(value, key);
+    out[field] = undefined;
   }
   return out;
 }
 
-export async function sealPlaintextMcpSecrets(backing: DurableMap<McpServer>, key: SecretKey): Promise<void> {
-  const sealPlain = (server: McpServer) =>
-    mapSecrets(server, (s) => (isEncryptedSecret(s) ? s : encryptSecret(s, key)));
+export async function sealPlaintextMcpSecrets(backing: DurableMap<StoredMcpServer>, key: SecretKey): Promise<void> {
   await claimThenBind(backing.claimTenants, async () => {
     for (const [id, stored] of await backing.entries())
-      if (SECRET_FIELDS.some((field) => stored[field] !== undefined && !isEncryptedSecret(stored[field])))
-        await backing.update(id, sealPlain);
+      if (SECRET_FIELDS.some((field) => stored[field] !== undefined))
+        await backing.update(id, (current) => seal(current, key));
   });
 }
 
-export function createMcpServerStore(backing: DurableMap<McpServer>, key: SecretKey): McpServerStore {
+export function createMcpServerStore(backing: DurableMap<StoredMcpServer>, key: SecretKey): McpServerStore {
   const listeners = tenantListeners<[]>("mcp server change");
-  const seal = <T extends Partial<McpServer>>(server: T): T => mapSecrets(server, (s) => encryptSecret(s, key));
-  const open = (server: McpServer): McpServer =>
-    mapSecrets(server, (s) => (isEncryptedSecret(s) ? decryptSecret(s, key) : s));
+  const open = (stored: StoredMcpServer): McpServer => {
+    const server = { ...stored };
+    for (const field of SECRET_FIELDS) {
+      const encrypted = stored[`${field}Enc`];
+      if (encrypted !== undefined) server[field] = decryptSecret(encrypted, key);
+      delete server[`${field}Enc`];
+    }
+    return server;
+  };
   return {
     async list() {
       const entries = await backing.entries();
@@ -100,11 +103,11 @@ export function createMcpServerStore(backing: DurableMap<McpServer>, key: Secret
       return server && open(server);
     },
     put: async (server) => {
-      await backing.put(server.id, seal(server));
+      await backing.put(server.id, seal(server, key));
       listeners.emit();
     },
     merge: async (id, patch) => {
-      await backing.merge(id, seal(patch));
+      await backing.merge(id, seal(patch, key));
       listeners.emit();
     },
     delete: async (id) => {

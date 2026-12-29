@@ -37,7 +37,6 @@ OAuth:
 
 Secret box:
 
-- `src/connectors/connector-client-store.ts#isEncryptedSecret` recognizes the four-part `v2:` envelope by shape only; authentication requires `decryptSecret`.
 - `encryptSecret` always writes the `v2:` format (AES-256-GCM under an HKDF key per purpose). `decryptSecret` also reads the three-part format with the `legacy` key, and on failure tries each key in `fallbacks` (`src/connectors/connector-client-store.ts#fallbacks`).
 
 Gmail:

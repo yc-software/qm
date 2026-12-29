@@ -10,14 +10,11 @@ import { createInsecureTestServer } from "../src/api/server.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createMcpServerStore, type McpServer } from "../src/mcp/mcp-server-store.ts";
-import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { loopbackFetch, startMcpTestServer } from "./support/mcp-test-server.ts";
 import { createMcpToolService } from "../src/mcp/mcp-tool-service.ts";
 import { discoverOAuth, registerPublicClient } from "../src/mcp/oauth-discovery.ts";
 import { errMessage } from "../src/util/errors.ts";
-import { testMap } from "./support/test-database.ts";
-
-const mcpKey = deriveConnectorKey("mcp-test-encryption-key");
+import { mcpKey, testMap } from "./support/test-database.ts";
 
 const ADMIN = { "content-type": "application/json", "x-admin-actor": "admin-alice@default-org" };
 

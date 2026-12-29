@@ -13,6 +13,10 @@ import { orgId } from "../../src/config.ts";
 import { scopeId } from "../../src/types.ts";
 import { createPostgresUserStore } from "../../src/identity/user-store.ts";
 
+import { deriveConnectorKey } from "../../src/connectors/connector-client-store.ts";
+
+export const mcpKey = deriveConnectorKey("mcp-test-encryption-key", "mcp-servers");
+
 function baseDatabaseUrl(): URL {
   const base = process.env.DATABASE_URL;
   if (!base) throw new Error("Set DATABASE_URL to a Postgres server the tests may create databases on");
