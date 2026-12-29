@@ -6,6 +6,7 @@ import { tip } from "./tooltip.ts";
 import { Check, ChevronDown, Download, type IconNode } from "lucide";
 import { icon } from "./icons.ts";
 import { reportHandledError } from "./browser-errors.ts";
+import { snippet } from "../../chassis/src/text.ts";
 
 export function brandName(): string {
   if (typeof document === "undefined") return "QM";
@@ -310,8 +311,7 @@ export async function copyText(text: string, btn?: HTMLButtonElement): Promise<v
 }
 
 export function actionSnippet(action: string): string {
-  const s = action.trim().replace(/\s+/g, " ");
-  return s.length > 48 ? `${s.slice(0, 47)}…` : s || "(no action)";
+  return snippet(action, 48) || "(no action)";
 }
 
 export function closeFormMenus(): boolean {

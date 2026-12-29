@@ -61,6 +61,7 @@ The service is built once at boot as nested wrappers, inside out: `createPostgre
 
 ## Already here, don't rebuild
 
+- Surrogate-safe head cut for captured and injected text: `plugins/chassis/src/text.ts#headSlice`.
 - Per-conversation filtering: wrap with `src/memory/disclosure.ts#disclosedMemory` (API routes: `src/api/routes/memory-access.ts#memoryForRequest`). Do not filter facts by hand.
 - Writes and forgets that must report provider problems: `src/memory/provider-outcome.ts#writeFacts`, `forgetFacts`. For other operations `withProviders` collects outcomes, and `problemOf` and `problemLine` phrase them. `requestKey` makes the deterministic idempotency key.
 - Multi-scope reads with de-duplication across notebooks and providers: `recallAcrossScopes`, `searchAcrossScopes` (`src/memory/cross-scope.ts#copyRounds`). Rendering: `renderRecall` (fact blocks and brain cards in one fenced block, `src/util/text.ts#quotedSections`), `renderFacts`, `factLine`; other untrusted text is fenced by `src/util/text.ts#quotedData`.

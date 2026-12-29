@@ -140,6 +140,7 @@ This is the browser side of the web UI: one flat folder of TypeScript that rende
 
 ## Already here, don't rebuild
 
+- Clipping a label without leaving half an emoji: `plugins/chassis/src/text.ts#headSlice` for a raw cut, `plugins/chassis/src/text.ts#snippet` for one line ending in `…` (`plugins/web-ui/src/ui.ts#actionSnippet` and `plugins/web-ui/src/goal-strip.ts#goalObjectiveLabel` call it). Not `slice(0, n)`.
 - **Core client** (`plugins/web-ui/src/core-fetch.ts`, `plugins/web-ui/src/core-bridge.ts`)
   - HTTP: `api`, `webFetch`, `withBase`, `ApiError`; a promise delay is `plugins/web-ui/src/core-bridge.ts#export function sleep`. Every session route already has a thin wrapper in `plugins/web-ui/src/core-bridge.ts` (`plugins/web-ui/src/core-bridge.ts#export async function fetchTranscript`); look there before adding a fetch.
   - Runs without a chat UI: `plugins/web-ui/src/core-bridge.ts#export async function watchRun` (returns the terminal run and reply text), `stopThreadRun`, `activeRunForThread`, `submitTurn`, `fireTurn` (adds `fireAndForget: true`), and `plugins/web-ui/src/core-bridge.ts#export function watchSessionState` (fed by the one deliveries stream; the watcher gets `null` on a resync).

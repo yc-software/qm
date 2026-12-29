@@ -147,6 +147,7 @@ Credential brokers, context and meetings
 
 ## Already here, don't rebuild
 
+- Surrogate-safe one-line preview ending in `…`: `plugins/chassis/src/text.ts#snippet`.
 - A new endpoint is a `Route` in a table under `src/api/routes/`; the gate enforces its fields (`src/api/routes/INDEX.md`).
 - Putting a route behind a person's sign-off: `src/api/action-approval.ts#actionApproved`; `src/api/action-approval.ts#routeSignOff` when the handler passes a `signOff(summary)` callback down and later asks `held()`.
 - Cron, webhook, share and SOUL operations with their permission checks for token callers: `ControlService`. The predicates: `ownsCron`, `canAdministerCron`, `administersCron`, `retiresCron` in `src/api/cron-administration.ts`; `canAdministerLoop` in `src/api/loop-administration.ts`; `cronTaskRewrite` and `cronTrialAudience` in `src/api/cron-administration.ts`; `canAdministerWebhook` in `src/api/control-service.ts`. For a list, `cronAdministration` and `loopAdministration` answer from one membership snapshot.

@@ -9,7 +9,8 @@ import { hasAllPeople, ownPrivateConversation, personKey, samePerson } from "../
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import { sleep } from "../util/async.ts";
-import { pgTextSafe, snippet } from "../util/text.ts";
+import { pgTextSafe } from "../util/text.ts";
+import { snippet } from "../../plugins/chassis/src/text.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { randomUUID } from "node:crypto";
