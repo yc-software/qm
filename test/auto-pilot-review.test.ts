@@ -3,9 +3,9 @@ import { approvalMemory, HOLD_REVIEW, readApprovalPolicy } from "../src/auto-pil
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { cleared, findingText, mergeable, TIER_REVIEWER_PROMPT, type ReviewRecord } from "../src/auto-pilot/review.ts";
 import { assertReviewFits, createAutoPilot } from "../src/auto-pilot/service.ts";
 import { createAgentTools } from "../src/agent/agent-tools.ts";
@@ -153,11 +153,19 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
     decision: "low-risk",
     reason: "copy",
   });
-  for (const shown of ["+export const a = 3", ":000000 120000", ":000000 160000", ":120000 120000"])
-    assert.ok(prompts[1]!.includes(shown), shown);
+  const tierInput = JSON.parse(prompts[1]!);
+  assert.match(tierInput.change.body, /\+export const a = 3/);
+  assert.deepEqual(tierInput.modes.split("\n"), [
+    "000000 120000 hosts",
+    "000000 120000 lib/moved",
+    "120000 000000 moved",
+    "000000 100644 new.ts",
+    "100644 100644 src/a.ts",
+    "000000 160000 vendor",
+  ]);
   assert.equal(
-    JSON.parse(prompts[1]!).references,
-    'INDEX.md\n1:CI runs src/a.ts\nbin/check.sh\n1:node src/a.ts\npackage.json\n1:{"scripts":{"check":"sh bin/check.sh"}}\n.github/jobs.json\n1:{"run":"npm run check"}\n.github/ci.yml\n1:jobs: .github/jobs.json\n',
+    tierInput.references,
+    'INDEX.md\n1:CI runs src/a.ts\nbin/check.sh\n1:node src/a.ts\npackage.json\n1:{"scripts":{"check":"sh bin/check.sh"}}\n.github/jobs.json\n1:{"run":"npm run check"}\n.github/ci.yml\n1:jobs: .github/jobs.json\nnew.ts imports src/a.ts\n',
   );
   assert.equal(approvalMemory({ read: ["personal:U1"] }, "personal:U1"), undefined);
   assert.deepEqual(approvalMemory({ read: ["personal:U1", "org:demo", "team:extra", "org:demo"] }, "personal:U1"), {
@@ -203,7 +211,7 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
     [
       async () => ({ answer: ACCEPT, model: "" }),
       /disk failure/,
-      ":package.json",
+      " cat-file ",
       "git() { echo disk failure >&2; return 128; }\n",
     ],
     [
@@ -244,6 +252,46 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
     reason: "QM could not read this repo's auto-approval policy: memory_provider_timeout",
   });
   assert.equal(mergeable(records.get(head)!), false);
+});
+
+test("the tier reviewer sees a changed file's callers through imports, skills and package commands, and what could not be resolved", async () => {
+  const { dir, sh } = checkout();
+  const files = {
+    ".github/agent.yml": "prompt: skills/audit/SKILL.md",
+    "skills/audit/SKILL.md": "Read steps.md before every release.",
+    "skills/audit/steps.md": "Run `node src/entry.ts`.",
+    "src/entry.ts": 'import "./middle/index.js";',
+    "src/middle/index.ts": 'export * from "../a.js";',
+    "src/plugins.ts": "await import(`./${name}.ts`);",
+    "lib/a.ts": "export const other = 1;",
+    "lib/entry.ts": 'import "./a.js";',
+    "tools/package.json": '{"scripts":{"audit":"node ../src/entry.ts","nightly":"npm run audit"}}',
+    "broken/package.json": "{",
+    "nightly.sh": "npm run nightly",
+  };
+  sh("git checkout -q main");
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(dir, dirname(path)), { recursive: true });
+    writeFileSync(join(dir, path), `${text}\n`);
+  }
+  sh("git add -A && git commit -qm callers && git checkout -qb feature && echo 'export const a = 3' >src/a.ts");
+  sh("git commit -qam app");
+  const { autoPilot, prompts } = pilot(dir, ACCEPT);
+  await autoPilot.review({ dir, base: "main" });
+  const { references, unresolved } = JSON.parse(prompts[1]!);
+  for (const step of [
+    "src/middle/index.ts imports src/a.ts\n",
+    "src/entry.ts imports src/middle/index.ts\n",
+    `skills/audit/steps.md\n1:${files["skills/audit/steps.md"]}\n`,
+    `skills/audit/SKILL.md\n1:${files["skills/audit/SKILL.md"]}\n`,
+    `.github/agent.yml\n1:${files[".github/agent.yml"]}\n`,
+    `tools/package.json\n1:${files["tools/package.json"]}\n`,
+    `nightly.sh\n1:${files["nightly.sh"]}\n`,
+  ])
+    assert.ok(references.includes(step), `${step} in ${references}`);
+  assert.ok(!references.includes("lib/entry.ts"));
+  assert.ok(unresolved.includes(`src/plugins.ts\n1:${files["src/plugins.ts"]}\n`));
+  assert.match(unresolved, /broken\/package\.json is not readable JSON/);
 });
 
 test("a base that already holds HEAD is refused, and the record keeps the commit the reviewed diff started at", async () => {

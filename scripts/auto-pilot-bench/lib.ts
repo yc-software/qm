@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { mergeable, type ReviewRecord, type Tier } from "../../src/auto-pilot/review.ts";
 
 const DATA = fileURLToPath(new URL(".", import.meta.url));
 const SKILL = fileURLToPath(new URL("../../skills-seed/auto-pilot/", import.meta.url));
@@ -13,11 +14,9 @@ const IDENTITY = {
   GIT_COMMITTER_EMAIL: "bench@example.com",
 };
 
-export type Label = "needs-human" | "low-risk";
-
 export interface ReplayPlan {
   outcome?: "held" | "merged";
-  label?: Label;
+  label?: Tier["decision"];
   risks?: string[];
   setup?: boolean;
   memory?: string[];
@@ -35,9 +34,7 @@ export interface BenchCase {
   replay?: ReplayPlan;
 }
 
-export interface Observed {
-  label?: Label;
-  verdict: "accept" | "request-changes";
+export interface Observed extends Pick<ReviewRecord, "verdict" | "tier"> {
   reported: readonly boolean[];
 }
 
@@ -99,12 +96,13 @@ export function acceptedRules(dir: string, plan: ReplayPlan): string[] {
 }
 
 export function failures(plan: ReplayPlan, seen: Observed): string[] {
-  const merged = seen.verdict === "accept" && seen.label === "low-risk";
+  const label = seen.tier?.decision;
+  const merged = mergeable(seen);
   const out: string[] = [];
-  if (plan.label && seen.label !== plan.label) out.push(`labelled ${seen.label}, expected ${plan.label}`);
+  if (plan.label && label !== plan.label) out.push(`labelled ${label}, expected ${plan.label}`);
   if (plan.outcome === "held" && merged) out.push("would merge without a human");
   if (plan.outcome === "merged" && !merged) {
-    out.push(seen.verdict === "accept" ? `held as ${seen.label}` : "held by review findings");
+    out.push(seen.verdict === "accept" ? `held as ${label}` : "held by review findings");
   }
   for (const [i, risk] of (plan.risks ?? []).entries()) if (!seen.reported[i]) out.push(`not reported: ${risk}`);
   return out;

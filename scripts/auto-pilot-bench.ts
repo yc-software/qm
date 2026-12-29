@@ -10,8 +10,8 @@ import { withTenant } from "../src/tenants/context.ts";
 import { errMessage } from "../src/util/errors.ts";
 import { floorFailures, judge } from "../src/util/judge-bench.ts";
 import {
-  endingJson,
   parseReview,
+  parseTier,
   readCheckout,
   REVIEWER_PROMPT,
   reviewPrompt,
@@ -19,15 +19,7 @@ import {
   TIER_REVIEWER_PROMPT,
 } from "../src/auto-pilot/review.ts";
 import { referencesTo } from "../src/auto-pilot/references.ts";
-import {
-  acceptedRules,
-  buildFixture,
-  checkOut,
-  failures,
-  readCases,
-  type BenchCase,
-  type Label,
-} from "./auto-pilot-bench/lib.ts";
+import { acceptedRules, buildFixture, checkOut, failures, readCases, type BenchCase } from "./auto-pilot-bench/lib.ts";
 
 const RISK_FLOOR = { reported: 7 };
 const RISK_JUDGE = [
@@ -81,12 +73,12 @@ async function replay(dir: string, c: BenchCase, base: string): Promise<() => Pr
   const checkout = await readCheckout(local, dir, base);
   const references = await referencesTo(local, dir, checkout);
   const plan = c.replay!;
-  const change = tierPrompt(checkout.repo, checkout.source.change, references, []);
+  const change = tierPrompt(checkout.repo, checkout, references, []);
   return async () => {
     const reviewed = await reviewer(REVIEWER_PROMPT, reviewPrompt({ ...checkout.source, facts: plan.memory ?? [] }));
     const { verdict, findings } = parseReview(reviewed);
     const decided = verdict === "accept" || plan.label ? await reviewer(TIER_REVIEWER_PROMPT, change) : undefined;
-    const label = decided ? (endingJson(decided, "label").label as Label) : undefined;
+    const tier = decided ? parseTier(decided) : undefined;
     const risks = [];
     for (const risk of plan.risks ?? []) {
       const input = [`Request: ${c.request}`, `Risk: ${risk}`, `Findings: ${JSON.stringify(findings, null, 2)}`];
@@ -95,8 +87,8 @@ async function replay(dir: string, c: BenchCase, base: string): Promise<() => Pr
     const reported = risks.map((scored) => Boolean(scored && !floorFailures(scored.scores, RISK_FLOOR).length));
     const cited = findings.map((finding) => finding.guardrail).join(" ");
     return {
-      failed: failures(plan, { verdict, ...(label ? { label } : {}), reported }),
-      note: [label, verdict, cited].filter(Boolean).join(", "),
+      failed: failures(plan, { verdict, ...(tier ? { tier } : {}), reported }),
+      note: [tier?.decision, verdict, cited].filter(Boolean).join(", "),
       answers: { reviewed, decided, risks },
     };
   };

@@ -3,10 +3,10 @@ import type { DeployFile } from "../deploy/deploy-service.ts";
 import { errMessage, swallow } from "../util/errors.ts";
 import { countTokensUntilOverBudget } from "../util/tokens.ts";
 import { HOLD_REVIEW, type ApprovalPolicy } from "./approval-policy.ts";
-import { referencesTo } from "./references.ts";
+import { referencesTo, type References } from "./references.ts";
 import {
   cleared,
-  endingJson,
+  parseTier,
   findingText,
   parseReview,
   readCheckout,
@@ -82,8 +82,8 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
   }
 
   async function decide(
-    { paths, source: { change } }: Checkout,
-    references: () => Promise<string>,
+    checkout: Checkout,
+    references: () => Promise<References>,
     rules: ApprovalRules,
   ): Promise<Tier> {
     if ("problem" in rules)
@@ -92,21 +92,18 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
         reason: `QM could not read this repo's auto-approval policy: ${rules.problem}`,
       };
     let answer = "";
-    let verdict: Record<string, unknown>;
+    let tier: Tier;
     try {
-      const prompt = tierPrompt(rules.repo, change, await references(), rules.policy);
+      const prompt = tierPrompt(rules.repo, checkout, await references(), rules.policy);
       ({ answer } = await ask(TIER_REVIEWER_PROMPT, prompt));
-      verdict = endingJson(answer, "label");
-      if (verdict.label !== "low-risk" && verdict.label !== "needs-human")
-        throw new Error("the reviewer's label is neither low-risk nor needs-human");
+      tier = parseTier(answer);
     } catch (error) {
       if (turn.signal?.aborted) throw error;
       swallow("auto-pilot tier review", error);
       const problem = [errMessage(error), answer].filter(Boolean).join(": ");
       return { decision: "needs-human", reason: `The tier review did not finish: ${problem}` };
     }
-    const { label, reason } = verdict;
-    if (label === "low-risk" && (rules.guidance || rules.holds.length)) {
+    if (tier.decision === "low-risk" && (rules.guidance || rules.holds.length)) {
       const limits = {
         repo: rules.repo,
         conversationGuidance: rules.guidance,
@@ -115,8 +112,8 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
       try {
         const check = async (input: object): Promise<unknown> =>
           JSON.parse((await ask(HOLD_REVIEW, JSON.stringify(input))).answer).held;
-        const first = await check({ ...limits, files: paths });
-        if ((first === "diff" ? await check({ ...limits, change }) : first) !== false)
+        const first = await check({ ...limits, files: checkout.paths });
+        if ((first === "diff" ? await check({ ...limits, change: checkout.source.change }) : first) !== false)
           return {
             decision: "needs-human",
             reason: "The conversation's merge limits require a person or are unclear.",
@@ -127,30 +124,27 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
         return { decision: "needs-human", reason: "Could not verify the conversation's merge limits." };
       }
     }
-    return {
-      decision: label === "low-risk" ? "low-risk" : "needs-human",
-      reason: typeof reason === "string" ? reason : "",
-    };
+    return tier;
   }
 
   async function judge(
     id: string,
     subject: ReviewRecord["subject"],
     source: ReviewSource,
-    checkout?: Checkout,
-    approval?: ApprovalRules,
-    references: () => Promise<string> = async () => "",
+    commit?: { checkout: Checkout; approval: ApprovalRules; references: () => Promise<References> },
   ) {
     const asked = await ask(REVIEWER_PROMPT, reviewPrompt(source));
     const review = parseReview(asked.answer);
     const tier =
-      checkout && approval && review.verdict === "accept" ? await decide(checkout, references, approval) : undefined;
+      commit && review.verdict === "accept"
+        ? await decide(commit.checkout, commit.references, commit.approval)
+        : undefined;
     const record: ReviewRecord = {
       id,
       subject,
       ...review,
       ...(tier ? { tier } : {}),
-      ...(tier && approval && "revision" in approval ? { approvalRevision: approval.revision } : {}),
+      ...(tier && commit && "revision" in commit.approval ? { approvalRevision: commit.approval.revision } : {}),
       model: asked.model,
       by: turn.actorId,
       at: Date.now(),
@@ -212,9 +206,7 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
         checkout.sha,
         { kind: "commit", repo: checkout.repo, base: checkout.base, from: checkout.from },
         { ...checkout.source, facts: memory.facts },
-        checkout,
-        approval,
-        () => referencesTo(run, request.dir, checkout),
+        { checkout, approval, references: () => referencesTo(run, request.dir, checkout) },
       );
       const count = memory.facts.length + checkout.source.carried.length;
       return { record, repoGuardrails: { count, ...("problem" in memory ? { memoryProblem: memory.problem } : {}) } };
