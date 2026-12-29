@@ -1,4 +1,4 @@
-import { scopeId, type ActorAssertion, type TurnRequest } from "../types.ts";
+import { scopeId, type ActorAssertion, type Session, type TurnRequest } from "../types.ts";
 import { pullSurfaceFiles } from "./surface-context-puller.ts";
 import { personLabel } from "../identity/person-names.ts";
 import type { TurnSurfaceOrigin } from "../surfaces/contract.ts";
@@ -24,6 +24,8 @@ import { errMessage, reportFailureAs, swallow, swallowAs } from "../util/errors.
 import { buildWakeEnvelope, type WakeMessage } from "../wake/wake-envelope.ts";
 import { liveTurnOf, routeIncoming } from "../wake/route-incoming.ts";
 import type { AppHelpers } from "./app-helpers.ts";
+import { isUserItem } from "../sessions/items.ts";
+import { sessionTreeRuns } from "../sessions/session-syscalls.ts";
 import { withModelRequestContext } from "../model/request-context.ts";
 
 import type { App, AppDeps } from "./app-types.ts";
@@ -420,6 +422,13 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     return true;
   }
 
+  async function alreadyStarted(earlier: Session): Promise<string> {
+    const [first] = (await deps.sessions.getItems(earlier.id, { messagesOnly: "user" })).filter(isUserItem);
+    if (!first) return "";
+    const running = (await sessionTreeRuns(deps.sessions, deps.runs, earlier)).length > 0;
+    return ` Another session of yours picked this message up before they edited it to mention you. What it was given: ${JSON.stringify(first.body.display ?? first.text)}. Its work ${running ? "is still running and is expected to post in this thread" : "has finished"}. Compare the message as it read then with how it reads now, and use \`read_thread\` to see what was posted. If the edit changed what they want, do the new version and say it replaces the earlier one. If they want the same thing and it was answered or is still running, stay silent. Otherwise answer as usual.`;
+  }
+
   async function addressedWakeText(input: OrchestratorInput): Promise<string> {
     const container = input.conversation.channelRef ?? input.conversation.threadRef;
     const policy = deps.channelPolicy
@@ -428,17 +437,20 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     const orders = policy?.orders;
     const sender = personLabel(input.actor.id, { displayName: input.actor.displayName });
     const surface = input.surface ?? "slack";
+    const ts = input.origin.kind === "human" ? (input.origin.messageTs ?? "") : "";
+    const ambientRef = `${surface}:${container}:ambient:${ts}`;
+    const earlier = ts && ambientRef !== input.conversation.threadRef && (await deps.sessions.getByThread(ambientRef));
     return buildWakeEnvelope({
       reason: "addressed",
       surface,
       channel: container,
       at: new Date(),
-      why: `${sender} addressed you directly; they expect a response.`,
+      why: `${sender} addressed you directly; they expect a response.${earlier ? await alreadyStarted(earlier) : ""}`,
       ...(orders ? { orders } : {}),
       recentMessages: [],
       addressedMessages: [
         {
-          ts: input.origin.kind === "human" ? (input.origin.messageTs ?? "") : "",
+          ts,
           ...(input.actor.displayName ? { authorName: input.actor.displayName } : {}),
           authorId: input.actor.id,
           ...(input.botActor ? { bot: true } : {}),

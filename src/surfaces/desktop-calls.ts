@@ -17,7 +17,7 @@ const UNNAMED_MAC = "Unnamed Mac";
 function noDesktop(publicWebUrl?: string): ClientToolResult {
   const url = webUiUrl(publicWebUrl, "/api/desktop/download");
   return {
-    content: `No QM desktop app answered, so nothing ran on the person's Mac. Only if their Mac is needed, offer once with this sentence, naming the step in place of “that”: “I can do that for you via QM’s ${url ? `[desktop app](${url})` : "desktop app"} if you like.” Don't ask them to install or open the app, and give no setup steps unless asked. Don't repeat the offer or make it after a decline.`,
+    content: `No QM desktop app answered, so nothing ran on the person's Mac. Give the best help you can without it. Suggesting the app is unwelcome if it already came up in this conversation, if they don't want to install anything, if setting it up failed, if their words or file paths point to Linux or Windows, or if the task can be done without their Mac; then don't mention it. Otherwise, if they asked you to do the step, end with this one sentence, naming the step in place of “that”: “I can do that for you via QM’s ${url ? `[desktop app](${url})` : "desktop app"} if you like.” Unless they ask, add nothing else about the app: no benefits, setup steps or requests to open it.`,
     isError: true,
   };
 }

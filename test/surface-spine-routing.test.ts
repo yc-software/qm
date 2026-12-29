@@ -475,7 +475,7 @@ function threadFollow(text: string, channel: string, root: string, live: boolean
   };
 }
 
-test("a person's thread follow-up answered in plain text → one nudge → the agent posts", async () => {
+test("a person's thread follow-up or a helper's wake answered in plain text → one nudge → the agent posts", async () => {
   const built = freshApp();
   built.runtime.start();
   try {
@@ -485,6 +485,11 @@ test("a person's thread follow-up answered in plain text → one nudge → the a
     assert.equal(posted.destination.target, "slack:C-live:720.1", "posted in the follow-up's thread");
     const all = await settledDeliveries(built);
     assert.equal(all.length, 1, "only the deliberate post goes out; the first plain text is not auto-posted");
+
+    const wake = { ...threadFollow("the draft", "C-wake", "720.4", false), spawned: true, sessionSenderId: "helper" };
+    await built.app.turn(wake);
+    const fromWake = await delivered(built, (d) => d.destination.target === "slack:C-wake:720.4");
+    assert.equal(fromWake?.text, "nudged reply", "a session woken by its helper is nudged too");
   } finally {
     await built.runtime.stop();
   }
