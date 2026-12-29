@@ -10,6 +10,7 @@ import {
 } from "../src/mcp/mcp-server-store.ts";
 import { createMcpToolService } from "../src/mcp/mcp-tool-service.ts";
 import { createKeychain, type KeychainCredential } from "../src/credentials/keychain.ts";
+import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
@@ -591,7 +592,7 @@ function tokenStore() {
     creds: testMap<KeychainCredential>(),
     grants: testMap(),
     asks: testMap(),
-    key: mcpKey,
+    key: deriveConnectorKey("mcp-test-encryption-key"),
   });
 }
 

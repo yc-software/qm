@@ -12,7 +12,6 @@ import { configStoreMaps, createConfigStore } from "../../src/resolution/config-
 import { orgId } from "../../src/config.ts";
 import { scopeId } from "../../src/types.ts";
 import { createPostgresUserStore } from "../../src/identity/user-store.ts";
-
 import { deriveConnectorKey } from "../../src/connectors/connector-client-store.ts";
 
 export const mcpKey = deriveConnectorKey("mcp-test-encryption-key", "mcp-servers");
