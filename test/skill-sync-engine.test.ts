@@ -80,7 +80,7 @@ test("pinned pack: clears a stale updateAvailable when HEAD == pinned commit", a
   const packs = createSkillPackStore({ backing: testMap() });
   const s = await packs.create({ ...base, syncMode: "pinned", ref: "c1" });
   await packs.recordImport(s.id, { at: 0, commit: "c1", status: "ok" });
-  await packs.update(s.id, { updateAvailable: true });
+  await packs.updateStatus(s.id, { updateAvailable: true });
   const engine = createSkillSyncEngine({
     ...singleProcessDeps(),
     packs,

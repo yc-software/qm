@@ -33,7 +33,7 @@ export function createSkillSyncEngine(deps: SkillSyncDeps): SkillSyncEngine {
       const head = await deps.fetcher.resolveRef(pack);
       const available = pack.lastImport ? head !== pack.lastImport.commit : false;
       if (available !== Boolean(pack.updateAvailable)) {
-        await deps.packs.update(pack.id, { updateAvailable: available });
+        await deps.packs.updateStatus(pack.id, { updateAvailable: available });
       }
     }
   }

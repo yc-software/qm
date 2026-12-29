@@ -28,20 +28,23 @@ export interface SkillPack {
   subset: "all" | string[];
   authCredentialSlug?: string;
   createdBy: string;
+  sourceEditedBy?: string;
   createdAt: number;
   lastImport?: ImportRecord;
   updateAvailable?: boolean;
   available?: number;
 }
 
-export type NewSkillPack = Omit<SkillPack, "id" | "createdAt" | "lastImport">;
+export type NewSkillPack = Omit<SkillPack, "id" | "createdAt" | "lastImport" | "sourceEditedBy">;
+export type SkillPackPatch = Partial<Pick<SkillPack, "url" | "ref" | "syncMode" | "trustTier" | "subset" | "config">>;
 
 export interface SkillPackStore {
   create(input: NewSkillPack): Promise<SkillPack>;
   get(id: string): Promise<SkillPack | null>;
   list(): Promise<SkillPack[]>;
   claimTenants(): Promise<ClaimedRow[]>;
-  update(id: string, patch: Partial<Omit<SkillPack, "id" | "createdAt">>): Promise<SkillPack>;
+  update(id: string, patch: SkillPackPatch, editor: string): Promise<SkillPack>;
+  updateStatus(id: string, status: Pick<SkillPack, "available" | "updateAvailable">): Promise<SkillPack>;
   remove(id: string): Promise<void>;
   recordImport(id: string, result: ImportRecord): Promise<void>;
 }
@@ -58,8 +61,17 @@ export function createSkillPackStore(opts: { backing: DurableMap<SkillPack>; now
     get: (id) => packs.get(id),
     list: () => packs.all(),
     claimTenants: () => packs.claimTenants(),
-    async update(id, patch) {
-      const merged = await packs.merge(id, patch);
+    async update(id, patch, editor) {
+      const merged = await packs.update(id, (current) => {
+        const next = { ...current, ...patch };
+        if (next.url !== current.url || next.ref !== current.ref) next.sourceEditedBy = editor;
+        return next;
+      });
+      if (!merged) throw new Error(`unknown skill pack: ${id}`);
+      return merged;
+    },
+    async updateStatus(id, { available, updateAvailable }) {
+      const merged = await packs.merge(id, { available, updateAvailable });
       if (!merged) throw new Error(`unknown skill pack: ${id}`);
       return merged;
     },
