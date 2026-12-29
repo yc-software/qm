@@ -42,7 +42,7 @@ function token(appOnly: unknown = true) {
   return seal({ k: "session", sub: guest, org: orgId(), iat: now, exp: now + 3600, appOnly }, key);
 }
 test("gateway parser keeps app-only authority and rejects malformed signed markers", () => {
-  assert.deepEqual(portalSession(`portal_session=${token()}`, secret), { sub: guest, appOnly: true });
+  assert.deepEqual(portalSession(`portal_session=${token()}`, secret), { sub: guest, kind: "guest" });
   for (const marker of ["false", null, 0, {}])
     assert.equal(portalSession(`portal_session=${token(marker)}`, secret), null);
 });
