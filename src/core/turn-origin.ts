@@ -51,6 +51,7 @@ export function answersPersonInChat(
     | "proactiveOpener"
     | "envelopeWrapped"
     | "displayText"
+    | "typedOn"
   >,
   conversationKind: Conversation["kind"],
 ): boolean {
@@ -60,7 +61,7 @@ export function answersPersonInChat(
     !input.botActor &&
     !input.approval &&
     !input.proactiveOpener &&
-    (!input.envelopeWrapped || !!input.displayText?.trim())
+    (!input.envelopeWrapped || (!!input.typedOn && !!input.displayText?.trim()))
   );
 }
 

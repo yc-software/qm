@@ -6,7 +6,7 @@ import { compareRevisions } from "./revision-evidence.ts";
 import { describeMerge, judgeMergeConsent } from "./merge-judge.ts";
 import type { AskReviewer } from "./service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
-import { chatBefore, followUps, followUpTimeline, type ChatSignals } from "./merge-chat.ts";
+import { chatBefore, followUps, followUpTimelines, type ChatSignals } from "./merge-chat.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
 import { delegatedAuthorization } from "../sessions/session-syscalls.ts";
@@ -153,11 +153,9 @@ export async function chatMergeConsent(
     if (recorded.disclosure) concerns.add(recorded.disclosure);
     concerns.add(decision.reason);
   }
-  const followUpHold = async (update: Parameters<typeof followUpTimeline>[2]) => {
-    const own = update.evidence.filter(({ from }) => from === "person");
-    const views = own.length < update.evidence.length ? [own, update.evidence] : [own];
-    for (const evidence of views.filter((view) => view.length > 1)) {
-      const pending = await judge(await followUpTimeline(deps.sessions, chat.reply, { ...update, evidence }));
+  const followUpHold = async (update: Parameters<typeof followUpTimelines>[2]) => {
+    for (const timeline of await followUpTimelines(deps.sessions, chat.reply, update)) {
+      const pending = await judge(timeline);
       if (pending.consent === true) continue;
       if (!pending.withdrawal) return refuse(pending.reason);
       await deps.questions.withdraw(tenant, replyId, recorded, pending.withdrawal);
@@ -199,7 +197,12 @@ export async function chatMergeConsent(
       for (const prior of verified) {
         while (i < latest.evidence.length && latest.evidence[i]!.id !== prior.id) i++;
         const current = latest.evidence[i++];
-        if (!current || current.text !== prior.text || (prior.confirmed && !current.confirmed))
+        if (
+          !current ||
+          current.text !== prior.text ||
+          current.from !== prior.from ||
+          (prior.confirmed && !current.confirmed)
+        )
           return refuse("the recorded approval changed");
       }
       if (Date.now() >= deadline) break;

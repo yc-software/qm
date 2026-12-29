@@ -37,7 +37,7 @@ export const CHAT_INPUTS = `WITH active AS (
                 req->'conversation'->>'threadRef' AS "threadRef", req->'conversation'->>'kind' AS "conversationKind",
                 req->>'sessionSenderId' AS "sessionSenderId", req->>'delegatingRunId' AS "delegatingRunId",
                 req->'approval' IS NOT NULL AS "isApproval", req->'botActor' AS "botActor",
-                req->'envelopeWrapped' AS "envelopeWrapped", CASE WHEN queued THEN req->>'displayText' END AS "displayText", req->'proactiveOpener' AS "proactiveOpener",
+                req->'envelopeWrapped' AS "envelopeWrapped", req->>'displayText' AS "displayText", req->'typedOn' AS "typedOn", req->'proactiveOpener' AS "proactiveOpener",
                 COALESCE(req->'attachments','[]'::jsonb) <> '[]'::jsonb AS attachments
          FROM inputs ORDER BY queued, id`;
 

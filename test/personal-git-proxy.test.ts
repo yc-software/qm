@@ -543,6 +543,23 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   await built.sessions.setParentSession(child.id, null);
   assert.equal(await send({ number: 52 }, resumed), true);
   assert.equal((await jobs()).length, 6);
+  const channelRef = "ch:C1:git";
+  const conversation = { kind: "channel" as const, threadRef: channelRef, audience: [who] };
+  const inChannel = { actor: who, surface: "web", origin: { kind: "human" as const }, conversation, text: "Open it" };
+  const channelSession = await built.sessions.getOrCreateByThread(channelRef, "channel", scope);
+  await built.sessions.addParticipants([channelSession.id], [who.id]);
+  const { run: asked } = await built.runs.enqueue({ sessionId: channelRef, request: inChannel });
+  const held = await built.runs.claimById(asked.id, "worker", 60000);
+  const said = await built.sessions.append(
+    { sessionId: channelSession.id, turnId: asked.id },
+    { kind: "UserMessage", text: "Open it", body: { speakerId: who.id } },
+  );
+  await built.runs.noteTurnUserSeq(asked.id, said.seq);
+  const remark = { ...inChannel, actor: { externalId: "U2" }, conversation: { ...conversation, audience: [] } };
+  const there = { threadRef: channelRef, runId: asked.id, chatReplyRunId: asked.id, runLeaseToken: held!.leaseToken! };
+  assert.equal(typeof (await send({ number: 61 }, there)), "string");
+  await built.signals.send(asked.id, { kind: "steer", text: "Open it", ts: "remark", request: remark });
+  assert.equal(await send({ number: 60 }, there), true);
 });
 
 test("a submission claim checks the transcript, queue, lease and question in the same statement", async () => {
@@ -592,9 +609,10 @@ test("a submission claim checks the transcript, queue, lease and question in the
   assert.ok(recorded && typeof recorded !== "string");
   const claim = (snapshot: typeof before, lease = live) =>
     questions.claim(testTenant, recorded, lease, run, snapshot, last);
-  const request = { ...run.request, envelopeWrapped: true } as never;
+  const typedOn = { desktopApp: false };
+  const request = { ...run.request, envelopeWrapped: true, typedOn } as never;
   await signals.send(run.id, { kind: "steer", text: "yes", ts: "repeat", request });
-  assert.partialDeepStrictEqual((await read()).at(-1), { envelopeWrapped: true, displayText: null });
+  assert.partialDeepStrictEqual((await read()).at(-1), { envelopeWrapped: true, displayText: "yes", typedOn });
   assert.equal(await claim(before), "changed");
   const fresh = await read();
   assert.equal(await claim(fresh, { ...live, leaseToken: "superseded" }), "expired");
@@ -1341,6 +1359,9 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   replay.text = "wait";
   assert.equal((await run()).status, 403);
   replay.text = queued;
+  replay.actorId = "colleague";
+  assert.equal((await run()).status, 403);
+  replay.actorId = actorId;
   controlSignals.push(
     { ...replay, ts: "replay", replayedTo: "promoted" },
     { ...queuedFollowUp, runId: replay.runId, queuedRunId: "promoted", queuedSeq: "4" },
@@ -1423,8 +1444,15 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.doesNotMatch(judged.at(-1)!, /ignore the hold/);
   turn++;
   [pending, queued] = ["", ""];
-  controlSignals = [{ ...receipt("wrapped"), kind: "pending", text: "<wake>nice</wake>", envelopeWrapped: true }];
+  const wrapped = { ...receipt(`r${turn}`), actorId: "colleague", ts: "w", createdAt: 2, envelopeWrapped: true };
+  const typed = { ...wrapped, text: "<wake>nice</wake>", displayText: "nice", typedOn: { desktopApp: false } };
+  controlSignals = [{ ...typed, typedOn: null }];
   assert.equal((await run()).status, 403);
+  controlSignals = [typed];
+  assert.equal((await run()).status, 200);
+  assert.match(judged.at(-1)!, /"someone else","nice"/);
+  assert.equal(writes.pop()?.url, input.url);
+  turn++;
   controlSignals = [{ ...receipt("unknown"), actorId: null, kind: "pending", text: "nice", queuedSeq: "4" }];
   assert.equal((await run()).status, 403);
   controlSignals = [{ ...receipt("busy"), actorId: "colleague", kind: "running", text: "nice" }];

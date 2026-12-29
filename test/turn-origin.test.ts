@@ -92,7 +92,8 @@ test("a turn names its sender only when a person spoke it themselves", () => {
 
 test("only a person's own web or Slack message can answer a merge question", () => {
   const reply = { origin: { kind: "human" as const }, surface: "slack" };
-  assert.equal(answersPersonInChat({ ...reply, envelopeWrapped: true, displayText: "yes" }, "channel"), true);
+  const typed = { envelopeWrapped: true, displayText: "yes", typedOn: { desktopApp: false as const } };
+  assert.equal(answersPersonInChat({ ...reply, ...typed }, "channel"), true);
   assert.equal(answersPersonInChat({ ...reply, origin: { kind: "ambient", live: true } }, "channel"), true);
   for (const patch of [
     { origin: { kind: "automation" as const } },
@@ -100,8 +101,9 @@ test("only a person's own web or Slack message can answer a merge question", () 
     { botActor: true },
     { approval: { id: "a", decision: "approve" } },
     { proactiveOpener: true },
-    { envelopeWrapped: true },
-    { envelopeWrapped: true, displayText: "yes", sessionSenderId: "s1" },
+    { ...typed, displayText: undefined },
+    { ...typed, typedOn: undefined },
+    { ...typed, sessionSenderId: "s1" },
     { delegatingRunId: "r1" },
   ])
     assert.equal(answersPersonInChat({ ...reply, ...patch } as never, "dm"), false, JSON.stringify(patch));

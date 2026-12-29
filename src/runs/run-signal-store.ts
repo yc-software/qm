@@ -51,6 +51,7 @@ export type ChatInput = Pick<
   | "botActor"
   | "envelopeWrapped"
   | "displayText"
+  | "typedOn"
   | "proactiveOpener"
 > & {
   kind: "steer" | "abort" | "unknown" | "pending" | "running" | "done" | "unrecorded";

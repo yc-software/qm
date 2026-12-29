@@ -92,18 +92,19 @@ interface Reply {
   at: number;
 }
 
-export async function followUpTimeline(
+export async function followUpTimelines(
   sessions: Pick<SessionStore, "getItems">,
   reply: Item,
   { evidence, userItems }: { evidence: Reply[]; userItems: Item[] },
 ) {
-  const added = evidence.slice(1).map(({ from, text, at }) => ({ from, text, at }));
+  const own = evidence.filter(({ from }) => from === "person");
+  const views = [own, ...(own.length < evidence.length ? [evidence] : [])].filter((view) => view.length > 1);
   const pages: Item[][] = [];
   for (let beforeSeq: number | undefined; ;) {
     const page = await sessions.getItems(reply.sessionId, {
       sinceSeq: reply.seq + 1,
       ...(beforeSeq === undefined ? {} : { beforeSeq }),
-      createdThrough: added.at(-1)!.at,
+      createdThrough: evidence.at(-1)!.at,
       messagesOnly: "assistant",
       limit: CHAT_PAGE,
     });
@@ -116,7 +117,10 @@ export async function followUpTimeline(
   const posts = visibleMessages([...userItems, ...chat, ...results].sort((a, b) => a.seq - b.seq))
     .filter(({ role }) => role === "assistant")
     .map(({ text, createdAt }) => ({ from: "QM", text, at: createdAt }));
-  return JSON.stringify([...posts, ...added].sort((a, b) => a.at - b.at).map(({ from, text }) => [from, text]));
+  return views.map((view) => {
+    const seen = [...posts.filter(({ at }) => at <= view.at(-1)!.at), ...view.slice(1)];
+    return JSON.stringify(seen.sort((a, b) => a.at - b.at).map(({ from, text }) => [from, text]));
+  });
 }
 
 export async function followUps(
@@ -218,7 +222,8 @@ export async function followUps(
     if (saved && !samePerson(typedBy(item), input.actorId)) return { why: "a later message does not match its sender" };
     if (input.threadRef !== conversation.threadRef || input.conversationKind !== conversation.kind)
       return { why: "the follow-up is from another conversation" };
-    if (!input.text || (kind === "steer" && !ts)) return { why: "missing chat identity or text" };
+    const text = input.envelopeWrapped ? input.displayText : input.text;
+    if (!text || (kind === "steer" && !ts)) return { why: "missing chat identity or text" };
     const files = saved ? item.body.attachments : null;
     if (input.attachments || (files != null && (!Array.isArray(files) || files.length)))
       return { why: "the reply has attachments" };
@@ -248,7 +253,7 @@ export async function followUps(
       replays.set(replayedTo, input);
     }
     if (queuedId && replay) {
-      if (replay.text !== input.text || replay.surface !== input.surface)
+      if (replay.text !== input.text || replay.surface !== input.surface || !samePerson(replay.actorId, input.actorId))
         return { why: "the replay does not match its queued reply" };
       replays.delete(queuedId);
       continue;
@@ -259,7 +264,7 @@ export async function followUps(
       lastRecordedAt = input.createdAt;
     }
     const id = queuedId ? `queue:${queuedId}` : JSON.stringify([runId, ts]);
-    replies.push({ id, text: input.text, from: speaker(own), at: input.createdAt, confirmed, queue });
+    replies.push({ id, text, from: speaker(own), at: input.createdAt, confirmed, queue });
   }
   if (replays.size) return { why: "a replay has no verified personal turn" };
   if (byTurn.size) return { why: "a later message has no matching completed turn" };
