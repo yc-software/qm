@@ -614,7 +614,7 @@ export interface ToolContextDeps {
   personAuthority?: boolean;
   toolOutput?: ToolOutputStore;
   sessionId?: string;
-  autoPilot?: Pick<AutoPilotTurn, "store" | "ask" | "credentialHost">;
+  autoPilot?: Pick<AutoPilotTurn, "store" | "ask" | "credentialHost" | "gitProxy">;
 }
 
 const scratchOnlyHandles = (credentials: readonly CommandCredential[]): string =>

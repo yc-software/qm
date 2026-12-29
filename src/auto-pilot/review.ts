@@ -125,7 +125,12 @@ const GITLAB = "gitlab.com";
 
 export type CredentialHost = (handle: string) => Promise<string | undefined>;
 
-async function repoName(remote: string, dir: string, credentialHost: CredentialHost): Promise<string> {
+async function repoName(
+  remote: string,
+  dir: string,
+  credentialHost: CredentialHost,
+  gitProxy: string | undefined,
+): Promise<string> {
   const url = remote.trim();
   const bare = url.endsWith(".git") ? url.slice(0, -4) : url;
   const scheme = bare.indexOf("://");
@@ -134,7 +139,7 @@ async function repoName(remote: string, dir: string, credentialHost: CredentialH
   const path = address.slice(cut + 1);
   const parts = path.split("/").filter(Boolean);
   if (parts.length < 2) return `local/${dir.split("/").filter(Boolean).at(-1) ?? "repo"}`;
-  const [handle, ...proxied] = path.split("v1/credentials/git/")[1]?.split("/") ?? [];
+  const [handle, ...proxied] = gitProxy && bare.startsWith(gitProxy) ? bare.slice(gitProxy.length).split("/") : [];
   const named = handle
     ? await credentialHost(decodeURIComponent(handle))
     : address.slice(0, Math.max(cut, 0)).split("@").at(-1)!;
@@ -185,6 +190,7 @@ export async function readCheckout(
   dir: string,
   base: string | undefined,
   credentialHost: CredentialHost,
+  gitProxy?: string,
 ): Promise<Checkout> {
   const git = `git -C ${shq(dir)} -c core.quotePath=false`;
   const [sha = "", top = "", baseSha = ""] = (
@@ -241,7 +247,7 @@ export async function readCheckout(
   return {
     sha,
     raw: raw!.body,
-    repo: await repoName(origin.stdout, top, credentialHost),
+    repo: await repoName(origin.stdout, top, credentialHost, gitProxy),
     base: base ?? null,
     from,
     source: {

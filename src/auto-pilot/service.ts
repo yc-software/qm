@@ -32,6 +32,7 @@ export interface AutoPilotTurn {
   store: ReviewStore;
   ask: AskReviewer;
   credentialHost(handle: string, actorId: string): ReturnType<CredentialHost>;
+  gitProxy?: string;
   actorId: string;
   run(sandboxId?: string): Promise<Run>;
   collect(dir: string, sandboxId?: string): Promise<DeployFile[]>;
@@ -187,8 +188,12 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
         const files = await turn.collect(request.publishDir, request.sandboxId);
         return { record: await reviewContent(files, request.publishDir) };
       }
-      const checkout = await readCheckout(await turn.run(request.sandboxId), request.dir, request.base, (handle) =>
-        turn.credentialHost(handle, turn.actorId),
+      const checkout = await readCheckout(
+        await turn.run(request.sandboxId),
+        request.dir,
+        request.base,
+        (handle) => turn.credentialHost(handle, turn.actorId),
+        turn.gitProxy,
       );
       const [memory, approval] = await Promise.all([
         guardrailFacts(checkout.repo).then(
