@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import {
   closeSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -18,13 +19,19 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
+// Size bounds the archive is asked to keep. A file over head + tail keeps its start (how the
+// session began) and its larger end (where it failed); the report says how much was cut.
 const FILE_HEAD_BYTES = 1024 * 1024;
 const FILE_TAIL_BYTES = 4 * 1024 * 1024;
+// Uncompressed budget before tar: room for several capped files, so the gzip (logs compress
+// roughly 3-5x) usually lands under UPLOAD_BYTES; anything left out is listed in the report.
 const TOTAL_BYTES = 48 * 1024 * 1024;
+// Core's per-archive logs limit (MAX_LOGS_BYTES in src/harness/session-archive.ts).
 const UPLOAD_BYTES = 20 * 1024 * 1024;
+// The report is read in a thread and by the next agent; it lists the first problems and the
+// exact count of the rest, which stay in the logs.
 const REPORT_ITEMS = 40;
 const REPORT_LINE_CHARS = 300;
-const WALK_DEPTH = 4;
 const HARNESS_SECRETS = new Set(["config.json", "model-token", "attach.sock", "supervisor.pid"]);
 
 const { values: flags } = parseArgs({
@@ -165,16 +172,17 @@ function readBounded(path) {
   }
 }
 
-function walk(path, depth = 0) {
+// Follows a symlink only for the path it was named by, so a link back up the tree cannot loop.
+function walk(path, named = true) {
   let stat;
   try {
-    stat = statSync(path);
+    stat = named ? statSync(path) : lstatSync(path);
   } catch {
     return [];
   }
   if (stat.isFile()) return stat.mtimeMs >= since ? [path] : [];
-  if (!stat.isDirectory() || depth >= WALK_DEPTH) return [];
-  return list(path).flatMap((name) => walk(join(path, name), depth + 1));
+  if (!stat.isDirectory()) return [];
+  return list(path).flatMap((name) => walk(join(path, name), false));
 }
 
 function expand(pattern) {
@@ -216,8 +224,9 @@ for (const pattern of flags.path)
   for (const path of expand(pattern)) add("log", path, join("files", path.replace(/^\/+/, "")));
 
 const problems = [];
+let problemCount = 0;
 const note = (source, text) => {
-  if (problems.length < REPORT_ITEMS * 4)
+  if (problemCount++ < REPORT_ITEMS)
     problems.push({ source, text: scrubText(String(text)).replaceAll("\n", " ").slice(0, REPORT_LINE_CHARS) });
 };
 function textOf(content) {
@@ -332,14 +341,12 @@ const report = [
   "",
   `Collected ${new Date().toISOString()} on \`${scrubText(process.env.HOSTNAME ?? "this computer")}\`${since ? `, files changed since ${new Date(since).toISOString()}` : ""}. Secrets are scrubbed from every file and line below (known token formats, secret-named fields and this computer's secret environment values); treat the archive as internal all the same.`,
   "",
-  `## Problems hit (${problems.length ? Math.min(problems.length, REPORT_ITEMS) : "none found"})`,
+  `## Problems hit (${problemCount || "none found"})`,
   "",
   ...(problems.length
     ? problems.slice(0, REPORT_ITEMS).map((p) => `- \`${p.source}\`: ${p.text.replaceAll("`", "'")}`)
     : ["No tool errors, failed commands, harness errors or error lines were found."]),
-  ...(problems.length > REPORT_ITEMS
-    ? ["", `…and ${problems.length - REPORT_ITEMS} more; the logs have them all.`]
-    : []),
+  ...(problemCount > REPORT_ITEMS ? ["", `…and ${problemCount - REPORT_ITEMS} more; the logs have them all.`] : []),
   "",
   "## Files in the archive",
   "",

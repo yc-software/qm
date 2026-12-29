@@ -14,10 +14,14 @@ import type { HarnessSession } from "./harness-sessions.ts";
 export const SESSION_ARCHIVE_PATH = "/v1/session-archives";
 export const HARNESS_ARCHIVE_PATH = "/v1/harness-sessions/archive";
 export const SANDBOX_RELEASE_NOTICE_PATH = "/v1/sandboxes/:id/release-notice";
+// An upload is held whole in memory while it is saved, and the request body limit below is
+// sized from it; 20 MiB fits a capped Claude Code transcript plus app logs once compressed.
 const MAX_LOGS_BYTES = 20 * 1024 * 1024;
 const MAX_REPORT_CHARS = 256 * 1024;
 const DAY_MS = 86_400_000;
 const SWEEP_BATCH = 100;
+// The devbox manager waits 150 s for a release notice before destroying the box; collecting
+// must finish inside that with time left to read the bundle back and save it.
 const COLLECT_TIMEOUT_MS = 90_000;
 export const SESSION_ARCHIVE_MAX_BODY_BYTES = Math.ceil((MAX_LOGS_BYTES * 4) / 3) + MAX_REPORT_CHARS * 4 + 4096;
 
@@ -32,11 +36,13 @@ export const sessionArchiveBody = z.strictObject({
 });
 
 export const releaseNoticeBody = z.strictObject({
+  // The reason only labels the archive's thread post, so a long one is cut rather than refused:
+  // refusing it would lose the archive of a box that is about to go.
   reason: z
     .string()
     .trim()
     .min(1)
-    .max(300)
+    .transform((reason) => reason.slice(0, 300))
     .refine((reason) => !reason.includes("<") && !reason.includes(">"), "reason may not contain < or >"),
 });
 
@@ -197,7 +203,14 @@ export function createSessionArchives(deps: SessionArchivesDeps) {
     }
   }
 
-  return { save, releaseNotice, collectorSource: deps.collectorSource };
+  // QM retiring a computer itself saves the logs its provider names, as the provider's own
+  // release notice would; a provider that names none has nothing to save beyond stopped sessions.
+  async function beforeRetire(computer: SandboxResource): Promise<SavedArchive | undefined> {
+    const logPaths = deps.backends[computer.backend]?.releaseNotices?.logPaths;
+    return logPaths ? archiveComputer(computer, "retired by QM", logPaths) : undefined;
+  }
+
+  return { save, releaseNotice, beforeRetire, collectorSource: deps.collectorSource };
 }
 
 export async function sweepExpiredArchives(

@@ -111,4 +111,7 @@ test("a release notice from the computer's provider saves its logs; anyone else 
     [thread.target],
   );
   assert.ok(posted[0]!.text.includes(`(${linked.report.url})`));
+
+  assert.ok(await service.beforeRetire(requested));
+  assert.equal(await service.beforeRetire({ ...requested, backend: "plain" }), undefined);
 });
