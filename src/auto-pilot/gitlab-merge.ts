@@ -1,6 +1,7 @@
 import type { BrokerResult } from "../api/credential-broker.ts";
 import { read, type ForgeRequest, type ReadPull } from "./github-merge.ts";
 import type { MergeTarget } from "./merge-gate.ts";
+import { CONFIG_DEFAULTS } from "../config.ts";
 import { sleep } from "../util/async.ts";
 
 const gitlabGraphqlPageMaximum = 100;
@@ -11,7 +12,7 @@ const mergeRequestQuery = `query ReviewedMergeRequest($project: ID!, $iid: Strin
       id state draft diffHeadSha targetBranch autoMergeEnabled mergeTrainCar { id }
       ... @include(if: $gate) {
         detailedMergeStatus approvalsLeft
-        headPipeline { status sha }
+        headPipeline { status sha mergeRequestEventType }
         discussions(first: ${gitlabGraphqlPageMaximum}, after: $after) {
           nodes { resolvable resolved }
           pageInfo { hasNextPage endCursor }
@@ -20,6 +21,12 @@ const mergeRequestQuery = `query ReviewedMergeRequest($project: ID!, $iid: Strin
     }
   }
 }`;
+
+interface Pipeline {
+  status: string;
+  sha: string;
+  mergeRequestEventType: string | null;
+}
 
 interface MergeRequest {
   id: string;
@@ -31,7 +38,7 @@ interface MergeRequest {
   mergeTrainCar: { id: string } | null;
   detailedMergeStatus?: string;
   approvalsLeft?: number | null;
-  headPipeline?: { status: string; sha: string } | null;
+  headPipeline?: Pipeline | null;
   discussions?: {
     nodes: { resolvable: boolean; resolved: boolean }[];
     pageInfo: { hasNextPage: boolean; endCursor: string | null };
@@ -92,11 +99,17 @@ function mergeHold(mr: MergeRequest, head: string, train: boolean): string | und
     return `merge status is ${mr.detailedMergeStatus ?? "unknown"}`;
 }
 
-async function pipelineHold(request: ForgeRequest, target: Project, ran: string | undefined, head: string) {
+const MERGED_PIPELINES = ["MERGED_RESULT", "MERGE_TRAIN"];
+
+async function pipelineHold(request: ForgeRequest, target: Project, pipeline: Pipeline, head: string) {
+  const ran = pipeline.sha;
   if (ran === head) return;
+  const why = `the pipeline ran on ${ran}, not on ${head} or GitLab's merge of it into the target branch`;
+  if (!MERGED_PIPELINES.includes(pipeline.mergeRequestEventType ?? "")) return why;
   const merged = read<{ parent_ids?: string[] }>(await request(`${projectApi(target)}/repository/commits/${ran}`));
   if ("why" in merged) return merged.why;
-  if (!merged.json?.parent_ids?.includes(head)) return `the pipeline ran on ${ran}, not on ${head} or a merge of it`;
+  const parents = merged.json?.parent_ids;
+  if (parents?.length !== 2 || parents[1] !== head) return why;
 }
 
 const STATES: Record<string, string> = { opened: "OPEN", merged: "MERGED", closed: "CLOSED" };
@@ -110,13 +123,20 @@ async function usesTrain(request: ForgeRequest, target: Project) {
 
 const SETTLING = ["unchecked", "checking", "preparing", "approvals_syncing"];
 
+const SETTLE_MS = (CONFIG_DEFAULTS.execTimeoutDefaultSec * 1000) / 2;
+
 async function settleMergeStatus(request: ForgeRequest, target: Omit<MergeTarget, "sha">) {
-  for (let reads = 1; ; reads++) {
+  const deadline = Date.now() + SETTLE_MS;
+  for (let wait = 1000; ; wait *= 2) {
     const mr = read<{ detailed_merge_status?: string }>(
       await request(`${projectApi(target)}/merge_requests/${target.number}`),
     );
-    if ("why" in mr || reads === 5 || !SETTLING.includes(mr.json?.detailed_merge_status ?? "")) return mr;
-    await sleep(1000);
+    const status = "why" in mr ? "" : (mr.json?.detailed_merge_status ?? "");
+    if (!SETTLING.includes(status)) return mr;
+    const left = deadline - Date.now();
+    if (left <= 0)
+      return { why: `GitLab is still working out whether it can merge (${status}); send the merge again shortly` };
+    await sleep(Math.min(wait, left));
   }
 }
 
@@ -137,7 +157,7 @@ export async function readMergeRequest(
     const mr = page.json;
     const why = head === undefined ? undefined : mergeHold(mr, head, train.json);
     if (why) return { why };
-    const stale = head && !after ? await pipelineHold(request, target, mr.headPipeline?.sha, head) : undefined;
+    const stale = head && !after ? await pipelineHold(request, target, mr.headPipeline!, head) : undefined;
     if (stale) return { why: stale };
     const next = mr.discussions?.pageInfo;
     if (next?.hasNextPage) {

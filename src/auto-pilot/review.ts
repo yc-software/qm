@@ -135,14 +135,17 @@ async function repoName(remote: string, dir: string, credentialHost: CredentialH
   const parts = path.split("/").filter(Boolean);
   if (parts.length < 2) return `local/${dir.split("/").filter(Boolean).at(-1) ?? "repo"}`;
   const [handle, ...proxied] = path.split("v1/credentials/git/")[1]?.split("/") ?? [];
-  const host = handle
+  const named = handle
     ? await credentialHost(decodeURIComponent(handle))
-    : address.slice(0, Math.max(cut, 0)).split("@").at(-1)!.split(":")[0]!.toLowerCase();
-  if (host !== GITLAB && !host?.endsWith(`.${GITLAB}`)) return parts.slice(-2).join("/");
+    : address.slice(0, Math.max(cut, 0)).split("@").at(-1)!;
+  if (named === undefined)
+    throw new Error(
+      `QM could not find the git credential ${decodeURIComponent(handle!)} named in remote.origin.url, so it cannot tell which host this repository is on. Point origin at a credential this person can use here`,
+    );
+  const host = named.trim().toLowerCase().split(":")[0]!;
+  if (host !== GITLAB && !host.endsWith(`.${GITLAB}`)) return parts.slice(-2).join("/");
   return [GITLAB, ...(handle ? proxied : parts)].join("/");
 }
-
-export const repoPath = (repo: string) => (repo.startsWith(`${GITLAB}/`) ? repo.slice(GITLAB.length + 1) : repo);
 
 export function repoFacts(lines: readonly string[], repo: string): string[] {
   const prefix = `auto-pilot guardrail [${repo.toLowerCase()}]`;

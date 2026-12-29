@@ -11,7 +11,6 @@ import {
   parseReview,
   readCheckout,
   repoFacts,
-  repoPath,
   REVIEWER_PROMPT,
   reviewPrompt,
   tierPrompt,
@@ -192,7 +191,7 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
         turn.credentialHost(handle, turn.actorId),
       );
       const [memory, approval] = await Promise.all([
-        guardrailFacts(repoPath(checkout.repo)).then(
+        guardrailFacts(checkout.repo).then(
           (facts) => ({ facts }),
           (error: unknown) => ({ facts: [], problem: errMessage(error) }),
         ),

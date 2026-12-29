@@ -65,7 +65,8 @@ function pilot(dir: string, answer: string, facts: string[] = [], approval: { te
       return { answer: tiering ? '{"label": "low-risk", "reason": "copy"}' : answer, model: "reviewer-model" };
     },
     actorId: "U1",
-    credentialHost: async (handle) => (handle === "glab:1" ? "gitlab.com" : "github.com"),
+    credentialHost: async (handle) =>
+      ({ "glab:1": "gitlab.com", "org-git": "GitLab.com:443", "gh:1": "github.com" })[handle],
     run: async () => async (command) => {
       try {
         return { stdout: execFileSync("sh", ["-c", command], { cwd: dir, encoding: "utf8" }), stderr: "", code: 0 };
@@ -220,21 +221,26 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
 test("a base that already holds HEAD is refused, and the record keeps the commit the reviewed diff started at", async () => {
   const { dir, sh, head } = checkout();
   sh("git branch ahead && git checkout -q ahead && git commit -q --allow-empty -m later && git checkout -q change");
-  const { autoPilot, records } = pilot(dir, ACCEPT);
+  const hosted = (repo: string) => `Auto-pilot guardrail [${repo}] REPO-X`;
+  const { autoPilot, records } = pilot(dir, ACCEPT, [hosted("acme/app"), hosted("gitlab.com/g/sub/app")]);
   for (const base of ["HEAD", "change", "ahead"])
     await assert.rejects(autoPilot.review({ dir, base }), /already contains HEAD/);
   assert.equal(records.size, 0);
   await autoPilot.review({ dir, base: "main" });
   const from = sh("git rev-parse main").trim();
   assert.deepEqual(records.get(head)?.subject, { kind: "commit", repo: "acme/app", base: "main", from });
-  for (const [remote, repo] of [
-    ["git@gitlab.com:acme/app.git", "gitlab.com/acme/app"],
-    ["https://core.test/v1/credentials/git/glab:1/g/sub/app.git", "gitlab.com/g/sub/app"],
-    ["https://core.test/v1/credentials/git/gh:1/acme/app.git", "acme/app"],
-  ]) {
+  for (const [remote, repo, count] of [
+    ["git@gitlab.com:acme/app.git", "gitlab.com/acme/app", 1],
+    ["https://core.test/v1/credentials/git/glab:1/g/sub/app.git", "gitlab.com/g/sub/app", 2],
+    ["https://core.test/v1/credentials/git/org-git/g/sub/app.git", "gitlab.com/g/sub/app", 2],
+    ["https://core.test/v1/credentials/git/gh:1/acme/app.git", "acme/app", 2],
+  ] as const) {
     sh(`git remote set-url origin ${remote}`);
-    assert.partialDeepStrictEqual((await autoPilot.review({ dir, base: "main" })).record.subject, { repo });
+    const { record, repoGuardrails } = await autoPilot.review({ dir, base: "main" });
+    assert.partialDeepStrictEqual({ ...record.subject, ...repoGuardrails }, { repo, count });
   }
+  sh("git remote set-url origin https://core.test/v1/credentials/git/gone:1/acme/app.git");
+  await assert.rejects(autoPilot.review({ dir, base: "main" }), /could not find the git credential gone:1/);
 });
 
 test("output the computer cut short is never reviewed", async () => {

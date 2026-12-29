@@ -171,10 +171,10 @@ export async function watchCreatedPull(
   let pr;
   try {
     pr = JSON.parse(body);
-    if (project.host) pr = asPull(pr, slug);
   } catch {
     throw new WatchError(`Invalid JSON in PR response (${status}, ${body.length} characters)`);
   }
+  if (project.host) pr = asPull(pr, slug);
   const number: number = pr?.number;
   const sha: unknown = pr?.head?.sha;
   if (!Number.isSafeInteger(number) || number < 1 || !isCommit(sha)) throw new WatchError("Incomplete PR identity");

@@ -1,7 +1,7 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { Cron, CronFireLogEntry, CronSchedule } from "../../triggers/types.ts";
-import { submissionHead } from "../../cron/watch.ts";
+import { submissionHead, WATCH_KEY_MAX_LENGTH } from "../../cron/watch.ts";
 import { effectiveFire, isPullKey, WATCH_ID_LENGTH } from "../../auto-pilot/pull-watch.ts";
 import { intervalEnd } from "../../cron/schedule.ts";
 import { formatCronRuntime } from "../../cron/runtime.ts";
@@ -172,6 +172,7 @@ export function cronTools(kit: ToolKit) {
       watchKey: Type.Optional(
         Type.String({
           minLength: 1,
+          maxLength: WATCH_KEY_MAX_LENGTH,
           description:
             "create: stable printable ASCII key without spaces for one bounded task requiring a final report. Silence on the last check sends a missing-result notice. Reuses the original watch unchanged; check returned task and schedule. No scripts.",
         }),

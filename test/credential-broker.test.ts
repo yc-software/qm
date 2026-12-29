@@ -961,7 +961,7 @@ test("an armed merge is held with GitHub's reason unless the pull request is ope
   }
 });
 
-test("a reviewed GitLab merge request merges or joins the train only when every gate passes", async () => {
+test("a reviewed GitLab merge request merges or joins the train only when every gate passes", async (t) => {
   const sha = "a".repeat(40);
   const from = "c".repeat(40);
   const project = "https://gitlab.com/api/v4/projects/g%2Fsub%2Fr";
@@ -988,7 +988,8 @@ test("a reviewed GitLab merge request merges or joins the train only when every 
           if (path === `${project}/merge_requests/7`) answer = { detailed_merge_status: statuses.shift() };
           else if (path.endsWith("/graphql"))
             answer = gitlabMergeRequest(sha, statuses.length ? { detailedMergeStatus: "UNCHECKED" } : fields);
-          else if (path.includes("/commits/")) answer = { parent_ids: [from, path.endsWith("1") ? sha : from] };
+          else if (path.includes("/commits/"))
+            answer = { parent_ids: path.endsWith("3") ? [sha] : [from, path.endsWith("1") ? sha : from] };
           else if (path.includes("/merge_base?")) answer = { id: mergeBase };
           else if (path.includes("/compare?")) answer = { diffs: [], compare_timeout: true };
           else if (init.method !== "GET") writes.push(`${init.method} ${path.slice(project.length)} ${init.body}`);
@@ -1002,8 +1003,10 @@ test("a reviewed GitLab merge request merges or joins the train only when every 
     return { writes, answer: JSON.stringify(result.json), result };
   };
   assert.deepEqual((await merge({}, {})).writes, [`PUT /merge_requests/7/merge {"sha":"${sha}"}`]);
-  const mergedResult = { status: "SUCCESS", sha: "1".repeat(40) };
-  const train = await merge({ detailedMergeStatus: "NEED_REBASE", headPipeline: mergedResult }, { trains: true });
+  const ran = (digit: string, mergeRequestEventType = "MERGED_RESULT") => ({
+    headPipeline: { status: "SUCCESS", sha: digit.repeat(40), mergeRequestEventType },
+  });
+  const train = await merge({ detailedMergeStatus: "NEED_REBASE", ...ran("1") }, { trains: true });
   assert.deepEqual(train.writes, [`POST /merge_trains/merge_requests/7 {"sha":"${sha}"}`]);
   assert.match(train.answer, /"status":202.*queued/);
   const untiered = async (id: string) => ({
@@ -1025,7 +1028,9 @@ test("a reviewed GitLab merge request merges or joins the train only when every 
     [{ headPipeline: { status: "FAILED" } }, /pipeline .* is FAILED/],
     [{ headPipeline: { status: "RUNNING" } }, /pipeline .* is RUNNING/],
     [{ headPipeline: null }, /pipeline .* is missing/],
-    [{ headPipeline: { status: "SUCCESS", sha: "2".repeat(40) } }, /pipeline ran on 2{40}, not on/],
+    [ran("1", "DETACHED"), /pipeline ran on 1{40}, not on/],
+    [ran("2"), /pipeline ran on 2{40}, not on/],
+    [ran("3"), /pipeline ran on 3{40}, not on/],
     [{ approvalsLeft: 1 }, /approvals are missing/],
     [{ approvalsLeft: null }, /approvals are missing/],
     [discussions({ resolvable: true, resolved: false }), /unresolved discussions/],
@@ -1042,6 +1047,16 @@ test("a reviewed GitLab merge request merges or joins the train only when every 
     assert.deepEqual(held.writes, [], String(why));
     assert.match(held.answer, why);
   }
+  let clock = Date.now();
+  t.mock.method(Date, "now", () => clock);
+  t.mock.method(globalThis, "setTimeout", (done: () => void, ms: number) => {
+    clock += ms;
+    return setImmediate(done);
+  });
+  statuses.push(...Array(6).fill("checking"), "mergeable");
+  assert.equal((await merge({}, {})).writes.length, 1);
+  statuses.push(...Array(50).fill("checking"));
+  assert.match((await merge({}, {})).answer, /still working out whether it can merge \(checking\)/);
 });
 
 test("marking a reviewed draft ready is a separate GitHub write, not a merge or enqueue", async () => {
