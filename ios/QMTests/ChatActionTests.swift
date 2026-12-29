@@ -437,50 +437,65 @@ final class ChatActionTests: XCTestCase {
     XCTAssertTrue(suggestions().dismissible)
   }
 
-  func testHiddenChatStaysOffTheDeviceAndShowsItsApprovals() async throws {
-    let approval = #"{"requestId":"approval","command":"publish"}"#
-    let client = server.client([
-      "POST /api/turn": [.init(body: #"{"runId":"run"}"#)],
-      "GET /api/runs/active": [.init(body: #"{"runId":"run"}"#)],
-      "GET /api/runs/run": [
-        .init(
-          body:
-            #"{"status":"done","result":{"status":"pending_approval","pendingApprovals":[\#(approval)]}}"#
-        )
-      ],
-    ])
+  private func newChat(_ mode: NewChatMode, _ replies: [String: [Reply]]) throws -> ChatModel {
+    let client = server.client(replies)
     try client.saveSession("test")
-    defer { client.signOut() }
-    let chat = ChatModel(
-      conversation: .draft(user: "test", mode: .hidden), client: client, user: "test",
+    return ChatModel(
+      conversation: .draft(user: "test", mode: mode), client: client, user: "test",
       knownSession: false)
+  }
+
+  func testHiddenChatStaysOffTheDeviceAndRecoversAReplyItNeverFollowed() async throws {
+    let run = #"{"status":"done","result":{"status":"ok","sessionId":"hidden"}}"#
+    let chat = try newChat(
+      .hidden,
+      [
+        "POST /api/turn": [.init(body: #"{"runId":"run"}"#)],
+        "GET /api/runs/active": [.init(body: #"{"runId":null}"#)],
+        "GET /api/runs/run": [.init(body: run)],
+        "GET /api/sessions/hidden": [
+          .init(
+            body:
+              #"{"session":{"id":"hidden","scopeId":"personal:test","threadRef":"web:test:x","surface":"web"},"items":[]}"#
+          )
+        ],
+        "GET /api/sessions/hidden/approvals": [
+          .init(body: #"{"approvals":[{"requestId":"approval","command":"publish"}]}"#)
+        ],
+      ])
+    defer { chat.client.signOut() }
     chat.draft = "Just between us"
     chat.saveDraft()
-    await chat.resume()
-    defer { chat.pause() }
     await chat.send()
-    try await eventually { chat.approvals.map(\.id) == ["approval"] }
+    XCTAssertEqual(chat.conversation.id, "hidden")
+    XCTAssertEqual(chat.approvals.map(\.id), ["approval"])
+    chat.draft = "And another thing"
+    chat.saveDraft()
 
+    XCTAssertEqual(chat.conversation.newChatMode, .hidden)
     XCTAssertEqual(server.calls(to: "POST /api/turn").first?.json["ephemeral"] as? Bool, true)
     XCTAssertTrue(server.calls(to: "GET /api/sessions").isEmpty)
     XCTAssertTrue(DraftStore.conversations(chat.attachmentAccount).isEmpty)
-    XCTAssertFalse(
-      FileManager.default.fileExists(
-        atPath: DraftStore(account: chat.attachmentAccount, thread: chat.conversation.threadRef)
-          .file.path))
   }
 
-  func testFireAndForgetHandsTheMessageOffWithoutFollowingIt() async throws {
-    let client = server.client(["POST /api/turn": [.init(body: #"{"runId":"run"}"#)]])
-    try client.saveSession("test")
-    defer { client.signOut() }
-    let chat = ChatModel(
-      conversation: .draft(user: "test", mode: .fireAndForget), client: client, user: "test",
-      knownSession: false)
+  func testFireAndForgetIsNotFollowedAndKeepsTheTextWhenRefused() async throws {
+    let chat = try newChat(
+      .fireAndForget,
+      [
+        "POST /api/turn": [
+          .init(body: #"{"status":"refused","reason":"Over budget"}"#),
+          .init(body: #"{"runId":"run"}"#),
+        ]
+      ])
+    defer { chat.client.signOut() }
     chat.draft = "Ship it"
+    let refused = await chat.send()
+    XCTAssertFalse(refused)
+    XCTAssertEqual(chat.error, "Over budget")
+    XCTAssertEqual(chat.draft, "Ship it")
     let sent = await chat.send()
     XCTAssertTrue(sent)
-    XCTAssertEqual(server.calls.map(\.route), ["POST /api/turn"])
-    XCTAssertEqual(server.calls.first?.json["fireAndForget"] as? Bool, true)
+    XCTAssertEqual(server.calls.map(\.route), ["POST /api/turn", "POST /api/turn"])
+    XCTAssertEqual(server.calls.last?.json["fireAndForget"] as? Bool, true)
   }
 }

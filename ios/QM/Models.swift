@@ -316,6 +316,7 @@ struct RunResult: Decodable {
   let pendingApprovals: [Approval]?
   var refusalKind: String? = nil
   var stopped: Bool? = nil
+  var sessionId: String? = nil
 }
 
 struct ActiveRun: Decodable { let runId: String? }

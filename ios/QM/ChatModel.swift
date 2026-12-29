@@ -72,7 +72,7 @@ final class ChatModel {
       .max()
     let built = Presentation(
       revision: revision, transcriptEntries: transcriptEntries, messages: messages,
-      forkableMessageIDs: conversation.isSubagent
+      forkableMessageIDs: conversation.isSubagent || conversation.newChatMode == .hidden
         ? []
         : Set(
           NativeForkPoint.points(
@@ -220,6 +220,7 @@ final class ChatModel {
   var attachmentAccount: String { drafts.account }
   private var seededTranscript = false
   private var knownSession: Bool
+  private var hiddenRunID: String?
   private var monitor: Task<Void, Never>?
   private var monitoredRunID: String?
   private var generation = UUID()
@@ -320,17 +321,28 @@ final class ChatModel {
     let revision = transcriptRevision
     let unassociatedReplies = Set(runPresentations.filter { $0.runID == nil }.map(\.id))
     do {
-      if !knownSession, conversation.newChatMode != .hidden {
+      var sessionID = conversation.id
+      if !knownSession, conversation.newChatMode == .hidden {
+        if let hiddenRunID {
+          let run: Run = try await client.fetch("api/runs/\(hiddenRunID)")
+          guard current == generation, revision == transcriptRevision else { return false }
+          if let id = run.result?.sessionId {
+            sessionID = id
+            knownSession = true
+          }
+        }
+      } else if !knownSession {
         let list: ConversationList = try await client.fetch("api/sessions")
         guard current == generation, revision == transcriptRevision else { return false }
         if let existing = list.sessions.first(where: { $0.threadRef == conversation.threadRef }) {
           conversation = existing
+          sessionID = existing.id
           knownSession = true
         }
       }
       if knownSession {
         let transcript: Transcript = try await client.fetch(
-          "api/sessions/\(conversation.id)", query: [.init(name: "tailTurns", value: "25")])
+          "api/sessions/\(sessionID)", query: [.init(name: "tailTurns", value: "25")])
         guard current == generation, revision == transcriptRevision else { return false }
         var session = transcript.session ?? conversation
         if session.isSubagent {
@@ -346,6 +358,10 @@ final class ChatModel {
         pins = transcript.pins ?? []
         recordedPromptAt = transcript.latestPromptAt
         goal = transcript.goal
+        if conversation.newChatMode == .hidden {
+          session.newChatMode = .hidden
+          session.localOnly = true
+        }
         conversation = session
         items = retained + transcript.items
         hasLoadedTranscript = true
@@ -584,10 +600,14 @@ final class ChatModel {
         throw QMError.rejected(
           result.reason ?? "This conversation is waiting on a pending approval.")
       }
+      if conversation.newChatMode == .fireAndForget, let failure = result.failure {
+        throw QMError.rejected(failure)
+      }
       guard result.runId != nil || result.isTerminalResult else {
         throw QMError.message(
           "QM did not confirm this submission. Retry with the saved message key.")
       }
+      if conversation.newChatMode == .hidden { hiddenRunID = result.runId ?? hiddenRunID }
       if let id = result.runId, let accepted = pending {
         if activeRunID == nil || activeRunID == id || result.isTerminalResult {
           updatePresentation(id: id) { presentation in
@@ -925,7 +945,6 @@ final class ChatModel {
     let refreshed = await refresh()
     guard current == generation, !Task.isCancelled else { return }
     if refreshed { syncError = nil }
-    if !knownSession, let own = run.result?.pendingApprovals, !own.isEmpty { showOwnApprovals(own) }
     if monitoredRunID == id {
       monitor?.cancel()
       monitor = nil
