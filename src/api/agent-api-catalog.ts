@@ -89,13 +89,13 @@ const FAMILIES: AgentApiFamily[] = [
         method: "GET",
         path: "/v1/watchers",
         summary:
-          "Your Gmail and Slack watches in this chat and their health. In private use ?accounts=slack for the workspace ID.",
+          "Your Gmail and Slack watches in this chat and their health (destination, deliveredCount, undeliveredCount, lastDeliveredAt, lastReceivedAt, lastError). In private use ?accounts=slack for the workspace ID.",
       },
       {
         method: "POST",
         path: "/v1/watchers",
         summary:
-          'One wake per batch. {source,instruction:string|null,runtime?:{modelId,effortLevel?,fastMode?}|null}. Replace the instruction (null pauses), preserve other requests. Omit runtime to keep it, null resets. Private: {kind:"slack",teamId,channelId} for an internal channel you and QM belong to, or {kind:"gmail",accountId,email,topic? (direct),webhook?:true (app)}. Group DM: {kind:"gmail",grantId,email} with a standing grant here. See google-workspace.',
+          'One wake per batch. {source,instruction:string|null,runtime?:{modelId,effortLevel?,fastMode?}|null,destinationKey?:string|null}. Replace the instruction (null pauses), preserve other requests. Omit runtime or destinationKey to keep it, null resets (destination defaults to this conversation or the owner\'s DM). Private: {kind:"slack",teamId,channelId} for an internal channel you and QM belong to, or {kind:"gmail",accountId,email,topic? (direct),webhook?:true (app)}. Group DM: {kind:"gmail",grantId,email} with a standing grant here. See google-workspace.',
       },
     ],
   },
