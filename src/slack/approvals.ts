@@ -222,6 +222,7 @@ export function createApprovals(deps: {
   }
 
   interface PostedCard {
+    clickerId: string;
     client: any;
     cardId: string;
     channel: string;
@@ -233,7 +234,9 @@ export function createApprovals(deps: {
     const { client, cardId, channel, messageTs, messageBlocks } = posted;
     const card = approvalMessage(calls, cardId);
     const blocks = withOrigin(notice ? [...slackSectionBlocks(notice), ...card.blocks] : card.blocks, messageBlocks);
-    await updateSlackMessage(client, channel, messageTs, withApprovalNotice(card.text, notice), blocks).catch(
+    const fallback = withApprovalNotice(card.text, notice);
+    if (notice && fallback === card.text) await tellClicker(client, channel, posted.clickerId, notice);
+    await updateSlackMessage(client, channel, messageTs, fallback, blocks).catch(
       swallowAs("slack: redraw approval card", undefined),
     );
   }
@@ -272,6 +275,7 @@ export function createApprovals(deps: {
     if (!viewId) return tellClicker(client, at.channel, click.clickerId, "I couldn't open that just now — try again.");
     const posted = {
       client,
+      clickerId: click.clickerId,
       cardId: at.card,
       channel: at.channel,
       messageTs: click.messageTs,
@@ -303,7 +307,7 @@ export function createApprovals(deps: {
     const { cardId, shown } = parseApprovalCardValue(decide.value);
     const { clickerId, messageTs, messageThreadTs, messageBlocks } = click;
     const channel = click.channel ?? pendingSlackApprovals.get(cardId)?.channel ?? "";
-    const posted = { client, cardId, channel, messageTs, messageBlocks };
+    const posted = { client, cardId, channel, messageTs, messageBlocks, clickerId };
     const pressed = approvalDecision(decide.actionId);
     const clicked = pressed === "session" ? null : pressed;
     const turn = await byApproval(
@@ -373,8 +377,10 @@ export function createApprovals(deps: {
       const card = approvalMessage(calls, cardId);
       const notice = slackSectionBlocks(escapeSlackText(lead));
       const room = SLACK_MESSAGE_MAX_BLOCKS - withOrigin(card.blocks, messageBlocks).length;
+      const fallback = withApprovalNotice(card.text, escapeSlackText(text));
+      if (text && fallback === card.text) await tellClicker(client, channel, clickerId, escapeSlackText(text));
       const shownAgain = await draw({
-        text: withApprovalNotice(card.text, escapeSlackText(text)),
+        text: fallback,
         blocks: [...notice.splice(0, room), ...card.blocks],
       })
         .then(() => true)

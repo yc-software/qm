@@ -339,6 +339,7 @@ test("a fresh and recovered sign-off offers only its exact action, not command e
           );
         } else {
           assert.ok(pending.incompleteInput);
+          assert.ok(!keys.has(err.approvalKey!));
           if (pending.summary === "Register webhook") {
             const reason = pending.incompleteInput === "omitted" ? /details are missing/ : /masked/;
             assert.match(msg.text.split("\n")[0]!, reason);

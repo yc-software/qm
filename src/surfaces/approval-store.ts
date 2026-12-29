@@ -5,12 +5,14 @@ import {
   type PendingApproval,
   type PendingApprovalRecord,
   type TurnRequest,
+  type Session,
 } from "../types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { principalDestination } from "../reach/reach.ts";
-import { approvalDeliveryKey } from "./approval-cards.ts";
+import { approvalView, grantModesWithin } from "../core/orchestrator/approvals.ts";
+import { approvalDeliveryKey, fileApprovalBatch } from "./approval-cards.ts";
 import { surfaceFiredSession } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { screenApprovalText } from "../core/approval-requester.ts";
@@ -18,6 +20,7 @@ import { screenApprovalText } from "../core/approval-requester.ts";
 export type ApprovalCardRoute = (
   request: TurnRequest,
   sessionId: string,
+  session?: Session | null,
 ) => Destination | undefined | Promise<Destination | undefined>;
 
 export async function deleteApprovalCards(
@@ -38,19 +41,15 @@ export function createApprovalStore(
   backing: DurableMap<PendingApprovalRecord>,
   deliveries: Pick<DeliveryStore, "enqueueMany">,
   routes: Readonly<Record<string, ApprovalCardRoute>>,
-  sessions: Pick<SessionStore, "get" | "updateParticipantView">,
-  planPrincipalCards: (
-    group: readonly string[],
-    records: ReadonlyMap<string, PendingApprovalRecord>,
-    views: ReadonlyMap<string, PendingApproval>,
-  ) => void,
+  sessions: Pick<SessionStore, "get" | "getMany" | "updateParticipantView">,
+  partition: (calls: readonly PendingApproval[]) => string[][],
   automationRoute?: ApprovalCardRoute,
 ) {
-  async function routed(record: PendingApprovalRecord): Promise<Destination | undefined> {
+  async function routed(record: PendingApprovalRecord, session?: Session | null): Promise<Destination | undefined> {
     const req = record.request;
     if (!req || req.surface === "web") return undefined;
     const route = routes[req.surface] ?? (req.origin?.kind === "automation" ? automationRoute : undefined);
-    return await route?.(req, record.sessionId);
+    return await route?.(req, record.sessionId, session);
   }
   async function withCardHome(record: PendingApprovalRecord): Promise<PendingApprovalRecord> {
     const owner = record.request?.actor.externalId;
@@ -60,9 +59,12 @@ export function createApprovalStore(
     const fired = await surfaceFiredSession(sessions, record.sessionId, owner);
     return web && !fired ? record : { ...record, cardTo: owner };
   }
-  async function cardDestination(record: PendingApprovalRecord): Promise<Destination | undefined> {
+  async function cardDestination(
+    record: PendingApprovalRecord,
+    session?: Session | null,
+  ): Promise<Destination | undefined> {
     return (
-      (await routed(record)) ??
+      (await routed(record, session)) ??
       (record.cardTo ? { ...principalDestination(record.cardTo, record.cardTo), webHome: true } : undefined)
     );
   }
@@ -83,11 +85,21 @@ export function createApprovalStore(
   }
   async function deliver(records: Map<string, PendingApprovalRecord>) {
     const leaders = [...records].filter(([id, record]) => !record.cardBatch || record.cardBatch.leader === id);
-    await enqueue(
-      await Promise.all(
-        leaders.map(async ([id, record]) => ({ id, record, destination: await cardDestination(record) })),
-      ),
-    );
+    const ids = new Set<string>();
+    for (const [, { request, sessionId }] of leaders) {
+      if (request?.origin?.kind === "automation" && request.surface !== "web" && !routes[request.surface])
+        ids.add(sessionId);
+    }
+    const loaded = ids.size ? await sessions.getMany({ ids: [...ids], threadRefs: [] }) : [];
+    const byId = new Map(loaded.map((session) => [session.id, session]));
+    const cards = [];
+    for (const [id, record] of leaders) {
+      const destination = await cardDestination(record, byId.get(record.sessionId) ?? null).catch(
+        swallowAs("approvals: route pending card", undefined),
+      );
+      if (destination) cards.push({ id, record, destination });
+    }
+    await enqueue(cards);
   }
   async function rehome(orphaned: ReadonlyMap<string, string>) {
     const remaining = new Map<string, PendingApprovalRecord>();
@@ -104,7 +116,7 @@ export function createApprovalStore(
     );
     await deliver(remaining);
   }
-  async function putTurn(records: Map<string, PendingApprovalRecord>, views: ReadonlyMap<string, PendingApproval>) {
+  async function putTurn(records: Map<string, PendingApprovalRecord>) {
     const routed = await Promise.all(
       [...records].map(async ([id, issued]) => {
         const homed = await withCardHome(issued).catch(swallowAs("approvals: home card", issued));
@@ -112,13 +124,22 @@ export function createApprovalStore(
         return { id, homed, destination };
       }),
     );
+    const homedRecords = new Map(routed.map(({ id, homed }) => [id, homed]));
+    const views = new Map(Array.from(homedRecords, ([id, record]) => [id, approvalView(id, record)]));
     const apart = new Set(
       routed.filter(({ destination }) => destination?.type !== "principal").map(({ homed }) => homed.cardBatch?.leader),
     );
     for (const { id, homed, destination } of routed) {
       const group = homed.cardBatch?.members;
       if (!group || apart.has(id) || destination?.webHome) continue;
-      planPrincipalCards(group, records, views);
+      const batches = partition(group.map((key) => views.get(key)!));
+      if (batches.length < 2) continue;
+      for (const members of batches) fileApprovalBatch(homedRecords, members);
+      for (const key of group) {
+        const record = homedRecords.get(key)!;
+        Object.assign(record, grantModesWithin({ session: false, always: false }, record.grantModes));
+        views.set(key, approvalView(key, record));
+      }
     }
     const cards = routed.map(({ id, homed, destination }) => {
       const { cardBatch, ...own } = homed;
@@ -126,13 +147,16 @@ export function createApprovalStore(
     });
     await backing.mutateMany(cards.map(({ id, record }) => ({ id, apply: () => record })));
     await enqueue(cards).catch(swallowAs("approvals: enqueue delivery", undefined));
+    return [...views.values()];
   }
   return {
     ...backing,
     putTurn,
     async put(id: string, record: PendingApprovalRecord) {
       const { cardBatch, ...single } = record;
-      await putTurn(new Map([[id, cardBatch?.members ? single : record]]), new Map());
+      const sibling =
+        cardBatch && cardBatch.leader !== id && (await backing.get(cardBatch.leader))?.cardBatch?.members?.includes(id);
+      await putTurn(new Map([[id, sibling ? record : single]]));
     },
     async take(id: string) {
       const record = await backing.take(id);

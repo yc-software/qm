@@ -5,7 +5,6 @@ import {
   wornOn,
   type Destination,
   type PendingApproval,
-  type PendingApprovalRecord,
   type Session,
   type TurnRequest,
 } from "../types.ts";
@@ -26,7 +25,6 @@ import {
   type CardButton,
   approvalCardValue,
   replayableTurn,
-  fileApprovalBatch,
 } from "../surfaces/approval-cards.ts";
 import { type ToolCallView, incompleteApprovalInput, toolCallView } from "../core/approval-disclosure.ts";
 
@@ -273,21 +271,6 @@ export function slackApprovalBatches(calls: readonly PendingApproval[]): string[
   }
   if (incomplete.length) batches.push(incomplete);
   return batches;
-}
-
-export function planSlackApprovalCards(
-  group: readonly string[],
-  records: ReadonlyMap<string, PendingApprovalRecord>,
-  views: ReadonlyMap<string, PendingApproval>,
-) {
-  const batches = slackApprovalBatches(group.map((key) => views.get(key)!));
-  if (batches.length < 2) return;
-  for (const key of group) {
-    const record = records.get(key)!;
-    record.grantModes = { session: false, always: false };
-    views.get(key)!.grantModes = record.grantModes;
-  }
-  for (const members of batches) fileApprovalBatch(records, members);
 }
 
 export function approvalOffer(approvals: readonly PendingApproval[]) {

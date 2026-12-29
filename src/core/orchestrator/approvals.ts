@@ -30,7 +30,7 @@ import { approvedCallsOnEarlierAttempt, approvedRequestsStarted, type EarlierApp
 import { canonicalJson } from "../../../cli/src/canonical-json.ts";
 import { SCREEN_RELEASE_PREFIX, screenReleaseKey } from "../../security/security-posture.ts";
 
-function grantModesWithin(
+export function grantModesWithin(
   allowed: ApprovalGrantModes,
   requested: ApprovalGrantModes | undefined,
 ): { grantModes?: ApprovalGrantModes } {

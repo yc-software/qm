@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createApprovalStore as createRoutedApprovalStore } from "../src/surfaces/approval-store.ts";
-import { planSlackApprovalCards, slackApprovalCardRoute } from "../src/slack/approval-cards.ts";
+import { slackApprovalBatches, slackApprovalCardRoute } from "../src/slack/approval-cards.ts";
 import { genericChatApprovalCardRoute } from "../src/surfaces/generic-chat/approvals.ts";
 import { GENERIC_CHAT } from "../src/surfaces/generic-chat/protocol.ts";
 import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
@@ -12,12 +12,15 @@ import { personalScope } from "../src/types.ts";
 import { withoutClient } from "./support/turn-extra.ts";
 import { expireStaleApprovals, expiredApprovalNote } from "../src/core/approval-requester.ts";
 import { ambientTenant } from "../src/tenants/context.ts";
-import { approvalView } from "../src/core/orchestrator/approvals.ts";
 
 type StoreArgs = Parameters<typeof createRoutedApprovalStore>;
-const noSessions: StoreArgs[3] = { get: async () => null, updateParticipantView: async () => {} };
+const noSessions: StoreArgs[3] = {
+  get: async () => null,
+  getMany: async () => [],
+  updateParticipantView: async () => {},
+};
 const createApprovalStore = (backing: StoreArgs[0], deliveries: StoreArgs[1]) =>
-  createRoutedApprovalStore(backing, deliveries, { slack: slackApprovalCardRoute }, noSessions, planSlackApprovalCards);
+  createRoutedApprovalStore(backing, deliveries, { slack: slackApprovalCardRoute }, noSessions, slackApprovalBatches);
 
 function record(threadRef: string, createdAt = 1): PendingApprovalRecord {
   return {
@@ -158,7 +161,7 @@ test("automation approvals route through the fallback route and generic-chat des
     deliveries,
     { slack: slackApprovalCardRoute },
     noSessions,
-    planSlackApprovalCards,
+    slackApprovalBatches,
     (req) => genericChatApprovalCardRoute({ surface: GENERIC_CHAT }, req) ?? slackApprovalCardRoute(req),
   );
   const auto = {
@@ -195,7 +198,7 @@ test("calls filed under one card share its delivery wherever the card goes to a 
       deliveries,
       { slack: slackApprovalCardRoute },
       noSessions,
-      planSlackApprovalCards,
+      slackApprovalBatches,
       (req) => genericChatApprovalCardRoute({ surface: GENERIC_CHAT }, req) ?? slackApprovalCardRoute(req),
     );
     const held = { ...record("dm:D1"), kind: "approval" as const, request };
@@ -203,7 +206,7 @@ test("calls filed under one card share its delivery wherever the card goes to a 
       ["b1", { ...held, request: first, cardBatch: { leader: "b2" } }],
       ["b2", { ...held, cardBatch: { leader: "b2", members: ["b1", "b2"] } }],
     ]);
-    await store.putTurn(records, new Map(Array.from(records, ([id, row]) => [id, approvalView(id, row)])));
+    await store.putTurn(records);
     const posted = [...(await deliveries.pending("principal")), ...(await deliveries.pending(GENERIC_CHAT))];
     const shared = (await Promise.all(["b1", "b2"].map((id) => store.get(id)))).some((held) => held?.cardBatch);
     if (shared) {
@@ -214,6 +217,7 @@ test("calls filed under one card share its delivery wherever the card goes to a 
       await store.put("b2", leader);
       for (const id of ["b1", "b2"]) assert.equal((await store.get(id))!.cardBatch, undefined);
       await store.put("b1", sibling);
+      assert.equal((await store.get("b1"))!.cardBatch, undefined);
       await store.deliverPending();
       assert.equal((await store.get("b1"))!.cardBatch, undefined);
     }

@@ -569,7 +569,6 @@ export function recoveryVerifyOldest(createdAt: number | undefined, editRef: str
 }
 
 export const SLACK_TEXT_LIMIT = 40000;
-const SLACK_BLOCK_FALLBACK_LIMIT = 39_000;
 export const SLACK_MESSAGE_MAX_BLOCKS = 50;
 
 export const SLACK_POST_SPLIT_LIMIT = 3_800;
@@ -598,7 +597,7 @@ export function batchPostMessageArgs(args: PostMessageArgs): PostMessageArgs[] {
       batches.push({
         ...args,
         blocks,
-        text: text.length > SLACK_BLOCK_FALLBACK_LIMIT ? safeClip(text, SLACK_BLOCK_FALLBACK_LIMIT) : text,
+        text: text.length > SLACK_TEXT_LIMIT ? safeClip(text, SLACK_TEXT_LIMIT) : text,
       });
     }
     return batches;
@@ -606,8 +605,8 @@ export function batchPostMessageArgs(args: PostMessageArgs): PostMessageArgs[] {
   if (!args.blocks && fullText.length > SLACK_POST_SPLIT_LIMIT) {
     return safeChunks(fullText, SLACK_POST_SPLIT_LIMIT).map((text) => ({ ...args, text }));
   }
-  if (args.blocks && fullText.length > SLACK_BLOCK_FALLBACK_LIMIT) {
-    return [{ ...args, text: safeClip(fullText, SLACK_BLOCK_FALLBACK_LIMIT) }];
+  if (args.blocks && fullText.length > SLACK_TEXT_LIMIT) {
+    return [{ ...args, text: safeClip(fullText, SLACK_TEXT_LIMIT) }];
   }
   return [args];
 }

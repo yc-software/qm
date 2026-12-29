@@ -152,7 +152,6 @@ import {
   applyTurnApprovals,
   decisionDelivery,
   approvalGrantsOf,
-  approvalView,
   createApprovalDecisions,
   createApprovalLedger,
   grantSessionId,
@@ -724,9 +723,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ),
           );
         await supersedeEarlierApprovals(pending, records);
-        const views = new Map(Array.from(records, ([id, record]) => [id, approvalView(id, record)] as const));
-        await pending.putTurn(records, views);
-        const approvals = [...views.values()];
+        const approvals = await pending.putTurn(records);
         reportIncompleteDisclosures(tenant, deps.errors, scopeId, approvals);
         return approvals;
       };
