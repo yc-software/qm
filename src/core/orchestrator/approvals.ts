@@ -621,7 +621,7 @@ async function approveDecision(
   const { deps, input, actor, conversation, session, scopeId, resolution, writer, audit, withManagedRosterVersion } =
     turn;
   const { commandUses, standingUnits, approvedCalls, turnEvents, setReleasedToolOutput } = turn;
-  const { recordApprovalDecision, expiredRefusal } = decisions;
+  const { recordApprovalDecision, expiredRefusal, grantOnce } = decisions;
   const approvalGrants = deps.approvalGrants;
   const scope = approval.scope ?? "once";
   const quarantineRelease = p.approvalKey?.startsWith(SCREEN_RELEASE_PREFIX) === true;
@@ -697,9 +697,7 @@ async function approveDecision(
         requestId: approval.requestId,
       }),
     });
-  } else {
-    commandUses.set(useKey, (commandUses.get(useKey) ?? 0) + 1);
-  }
+  } else grantOnce(useKey);
   if (p.grant && scope !== "once") {
     if (isToolGrantKey(p.grant.key)) standingUnits.add(p.grant.key);
     else commandUses.set(p.grant.key, Infinity);

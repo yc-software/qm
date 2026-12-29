@@ -24,8 +24,9 @@ export function resolveIndividualAuthRouting(
   oaiCred: UserModelCredential | null,
   requestedModel: string | undefined,
 ): IndividualAuthRouting {
-  if (requestedModel && (modelUnavailableReason(requestedModel) || !resolveModel(requestedModel))) return null;
-  const rawProvider = requestedModel ? resolveModel(requestedModel)?.provider : undefined;
+  const resolved = requestedModel ? resolveModel(requestedModel) : undefined;
+  if (requestedModel && (modelUnavailableReason(requestedModel) || !resolved)) return null;
+  const rawProvider = resolved?.provider;
   const requestedProvider = rawProvider === CODEX_SUBSCRIPTION_PROVIDER ? "openai" : rawProvider;
   const pick = ((): { provider: "anthropic" | "openai"; cred: UserModelCredential } | null => {
     if (requestedProvider === "anthropic" && anthCred) return { provider: "anthropic", cred: anthCred };
@@ -37,14 +38,8 @@ export function resolveIndividualAuthRouting(
   if (!pick) return null;
   if (
     requestedModel &&
-    modelRequestOverrides(requestedModel) &&
-    (pick.provider !== requestedProvider || pick.cred.kind !== "apikey")
-  )
-    return null;
-  if (
-    requestedModel &&
-    isOverlayModel(requestedModel) &&
-    (pick.cred.kind !== "apikey" || requestedProvider !== pick.provider)
+    (modelRequestOverrides(requestedModel) || isOverlayModel(requestedModel)) &&
+    (pick.cred.kind !== "apikey" || pick.provider !== requestedProvider)
   )
     return null;
   if (pick.cred.kind === "apikey" && rawProvider === CODEX_SUBSCRIPTION_PROVIDER) return null;
@@ -92,15 +87,6 @@ export async function loadPersonalModelAuth(
   if (routing?.kind !== "oauth") return undefined;
   const derived = await credentials.derivedOAuth(actorId, routing.provider);
   if (!derived) return undefined;
-  return routing.provider === "anthropic"
-    ? {
-        keys: { anthropic: derived.accessToken },
-        modelId: routing.model,
-        subscription: "anthropic",
-      }
-    : {
-        keys: { [CODEX_SUBSCRIPTION_PROVIDER]: derived.accessToken },
-        modelId: routing.model,
-        subscription: "openai",
-      };
+  const key = routing.provider === "anthropic" ? "anthropic" : CODEX_SUBSCRIPTION_PROVIDER;
+  return { keys: { [key]: derived.accessToken }, modelId: routing.model, subscription: routing.provider };
 }
