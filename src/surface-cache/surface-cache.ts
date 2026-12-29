@@ -33,6 +33,7 @@ const DEFAULT_READ_LIMIT = 100;
 const MAX_READ_LIMIT = 500;
 const DEFAULT_SEARCH_LIMIT = 50;
 const DEFAULT_THREADS_LIMIT = 50;
+const PASSIVE_MEMORY_BATCH_LIMIT = 50;
 
 function normalizeEvent(event: IngestEvent): IngestEvent {
   return JSON.parse(jsonbStringify(event)) as IngestEvent;
@@ -410,7 +411,7 @@ export function createPostgresSurfaceCache(
           rooms.map((r) => r.surface),
           rooms.map((r) => r.account),
           rooms.map((r) => r.container),
-          DEFAULT_SEARCH_LIMIT,
+          PASSIVE_MEMORY_BATCH_LIMIT,
         ],
       );
       for (const r of rows) {
@@ -455,7 +456,7 @@ export function createPostgresSurfaceCache(
           rooms.map((r) => r.surface),
           rooms.map((r) => r.account),
           rooms.map((r) => r.container),
-          DEFAULT_SEARCH_LIMIT,
+          PASSIVE_MEMORY_BATCH_LIMIT,
         ],
       );
     },
