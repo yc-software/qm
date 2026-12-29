@@ -65,7 +65,6 @@ final class WorkspaceFilesModel {
     get { loader.loading }
     set { loader.loading = newValue }
   }
-  private var visited: Set<String> = []
 
   init(client: APIClient, scope: String?) {
     self.client = client
@@ -75,7 +74,6 @@ final class WorkspaceFilesModel {
   func load(reset: Bool = false) async {
     if loading && !reset { return }
     if !reset && nextCursor == nil { return }
-    if reset { visited = [] }
     let cursor = reset ? nil : nextCursor
     var query = [URLQueryItem(name: "limit", value: "60")]
     if let scope { query.append(.init(name: "scope", value: scope)) }
@@ -86,11 +84,6 @@ final class WorkspaceFilesModel {
       if reset { files = [] }
       var ids = Set(files.map(\.id))
       files.append(contentsOf: result.files.filter { ids.insert($0.id).inserted })
-      if let cursor { visited.insert(cursor) }
-      if let next = result.nextCursor, visited.contains(next) {
-        nextCursor = nil
-        throw QMError.message("The file list did not advance. Pull to refresh and try again.")
-      }
       nextCursor = result.nextCursor
       self.loaded = true
       error = nil
