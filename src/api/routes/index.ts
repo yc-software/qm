@@ -1,5 +1,4 @@
 import { bootTenant, inBootTenant } from "../../tenants/boot.ts";
-import { mcpRawRoutes, mcpRoutes } from "./mcp.ts";
 import { browserModelRoutes } from "./browser-model.ts";
 import { sandboxModelRoutes } from "./sandbox-model.ts";
 import { deploymentLiveSmokeRoutes } from "./deployment-live-smoke.ts";
@@ -28,6 +27,7 @@ import { turnRoutes } from "./turns.ts";
 import { webTurnRoutes } from "./web-turns.ts";
 import { approvalGrantRoutes } from "./approval-grants.ts";
 import { webEventRoutes } from "./web-events.ts";
+import { personalTokenRoutes } from "./personal-tokens.ts";
 import { webMeRoutes } from "./web-me.ts";
 import { pushDeviceRoutes } from "./push-devices.ts";
 import { voiceRoutes } from "./voice.ts";
@@ -70,7 +70,6 @@ import { swarmRoutes } from "./swarms.ts";
 import { personaRoutes } from "./personas.ts";
 
 export const rawRoutes: ReadonlyArray<Route<BaseCtx>> = [
-  ...mcpRawRoutes,
   {
     method: "GET",
     path: "/healthz",
@@ -131,7 +130,6 @@ function closedToNotebookOnly(routes: ReadonlyArray<Route<ApiCtx>>): Route<ApiCt
 }
 
 export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
-  ...mcpRoutes,
   ...browserModelRoutes,
   ...browserUploadRoutes,
   ...sandboxModelRoutes,
@@ -145,6 +143,7 @@ export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...approvalGrantRoutes,
   ...webEventRoutes,
   ...webMeRoutes,
+  ...personalTokenRoutes,
   ...pushDeviceRoutes,
   ...voiceRoutes,
   ...meetingRoutes,

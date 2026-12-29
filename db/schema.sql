@@ -3143,12 +3143,6 @@ CREATE TABLE public.mcp_servers (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
-CREATE TABLE public.mcp_tokens (
-    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
-    id text NOT NULL,
-    json jsonb NOT NULL
-);
-
 CREATE TABLE public.meetings (
     id uuid NOT NULL,
     session_id text NOT NULL,
@@ -3276,6 +3270,14 @@ CREATE TABLE public.persona_versions (
     edited_at timestamp with time zone DEFAULT now() NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     CONSTRAINT persona_versions_version_check CHECK ((version > 0))
+);
+
+CREATE TABLE public.personal_access_tokens (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    principal_id text NOT NULL,
+    name text NOT NULL,
+    expires_at timestamp with time zone NOT NULL
 );
 
 CREATE TABLE public.personas (
@@ -4199,9 +4201,6 @@ ALTER TABLE ONLY public.loops
 ALTER TABLE ONLY public.mcp_servers
     ADD CONSTRAINT mcp_servers_pkey PRIMARY KEY (tenant_id, id);
 
-ALTER TABLE ONLY public.mcp_tokens
-    ADD CONSTRAINT mcp_tokens_pkey PRIMARY KEY (tenant_id, id);
-
 ALTER TABLE ONLY public.meetings
     ADD CONSTRAINT meetings_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4243,6 +4242,9 @@ ALTER TABLE ONLY public.persona_access
 
 ALTER TABLE ONLY public.persona_versions
     ADD CONSTRAINT persona_versions_pkey PRIMARY KEY (tenant_id, persona_id, version);
+
+ALTER TABLE ONLY public.personal_access_tokens
+    ADD CONSTRAINT personal_access_tokens_pkey PRIMARY KEY (tenant_id, id);
 
 ALTER TABLE ONLY public.personas
     ADD CONSTRAINT personas_pkey PRIMARY KEY (tenant_id, id);
@@ -4737,6 +4739,8 @@ CREATE INDEX persona_access_grantee ON public.persona_access USING btree (grante
 
 CREATE UNIQUE INDEX persona_access_one_pin ON public.persona_access USING btree (tenant_id, grantee_scope_id) WHERE pinned;
 
+CREATE INDEX personal_access_tokens_by_owner ON public.personal_access_tokens USING btree (tenant_id, principal_id);
+
 CREATE INDEX pinned_sessions_by_scope_pinned_at ON public.pinned_sessions USING btree (tenant_id, scope_id, pinned_at DESC, session_id DESC);
 
 CREATE INDEX pinned_sessions_by_session ON public.pinned_sessions USING btree (tenant_id, session_id);
@@ -5199,9 +5203,6 @@ ALTER TABLE ONLY public.loops
 ALTER TABLE ONLY public.mcp_servers
     ADD CONSTRAINT mcp_servers_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
-ALTER TABLE ONLY public.mcp_tokens
-    ADD CONSTRAINT mcp_tokens_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
-
 ALTER TABLE ONLY public.meetings
     ADD CONSTRAINT meetings_session_id_fkey FOREIGN KEY (tenant_id, session_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
 
@@ -5255,6 +5256,9 @@ ALTER TABLE ONLY public.persona_versions
 
 ALTER TABLE ONLY public.persona_versions
     ADD CONSTRAINT persona_versions_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.personal_access_tokens
+    ADD CONSTRAINT personal_access_tokens_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.personas
     ADD CONSTRAINT personas_created_by_fkey FOREIGN KEY (tenant_id, created_by) REFERENCES public.users(tenant_id, id);
@@ -5665,8 +5669,6 @@ ALTER TABLE public.loops ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.mcp_servers ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public.mcp_tokens ENABLE ROW LEVEL SECURITY;
-
 ALTER TABLE public.meetings ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.memory_facts ENABLE ROW LEVEL SECURITY;
@@ -5692,6 +5694,8 @@ ALTER TABLE public.participants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.persona_access ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.persona_versions ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.personal_access_tokens ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.personas ENABLE ROW LEVEL SECURITY;
 
@@ -5985,8 +5989,6 @@ CREATE POLICY tenant_isolation ON public.loops USING ((tenant_id = public.qm_bou
 
 CREATE POLICY tenant_isolation ON public.mcp_servers USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
-CREATE POLICY tenant_isolation ON public.mcp_tokens USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
-
 CREATE POLICY tenant_isolation ON public.meetings USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.memory_facts USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -6012,6 +6014,8 @@ CREATE POLICY tenant_isolation ON public.participants USING ((tenant_id = public
 CREATE POLICY tenant_isolation ON public.persona_access USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.persona_versions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.personal_access_tokens USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.personas USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -6253,4 +6257,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0076-t
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0077-session-archive-expiries', 'ab982fb4dd0c0b46569e8b80d14f2f84ef772d003ad492fcef979876cd390442');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0078-watcher-destination-backfill', '52df68917fe19e68f66be57cf68e9e19d019cfa4477e7f2c78e2f040289136d0');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0079-watch-receipts-health-index', '30a8f94757c2b7876b958c587ee61456d88e73b92b24bfc9d4d1d40979118641');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0080-mcp-tokens', '52fbc60c5fe3af89364c3462b4d4a34fd05f121b6ae91852c8941c45ac8d1a96');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0080-personal-access-tokens', 'c1c9c28ee13ca617841822b42c1cbab89cbac1e6a6930a2206b782c6de3989b2');

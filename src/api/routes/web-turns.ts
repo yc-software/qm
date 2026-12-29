@@ -13,7 +13,7 @@ import type { TurnRequest } from "../../types.ts";
 import { desktopInstallationOfTurn } from "../../surfaces/desktop-calls.ts";
 import { cleanDisplayName } from "../../identity/user-store.ts";
 import type { Meeting } from "../../sessions/session-meetings.ts";
-import { refuseImpersonated, sendJson } from "../http.ts";
+import { refuseImpersonated, refuseUnlessPresent, sendJson } from "../http.ts";
 import { inboxView } from "./inbox.ts";
 import { meetingHeader, meetingIdOf, meetingResource } from "../meeting-header.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
@@ -159,7 +159,7 @@ export async function webTurnBase(
     clientSurface: clientSurfaceOf(ctx.req.headers),
     actor: { externalId: user, ...(displayName ? { displayName } : {}) },
     conversation,
-    origin: ctx.actor?.imp ? { kind: "direct" } : { kind: "human" },
+    origin: ctx.actor?.imp ? { kind: "direct" } : { kind: "human", ...(ctx.actor?.token ? { viaToken: true } : {}) },
     deliveryTarget: threadRef,
     ...(inbox ? { conversationHeader: inbox } : {}),
     ...(meeting ? { conversationHeader: meetingHeader(Boolean(shared)) } : {}),
@@ -257,7 +257,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
   const threadRef = linkedRef ?? webThreadRef(p.threadRef) ?? `web:${user}:default`;
   const attachments = attachmentsOf(p.attachments);
   const approval = approvalOf(p.approval);
-  if (approval && ctx.actor?.imp) return refuseImpersonated(ctx.res);
+  if (approval && refuseUnlessPresent(ctx.actor, ctx.res)) return;
   const proactiveOpener = p.proactiveOpener === true;
   if (!text.trim() && attachments.length === 0 && !approval && !proactiveOpener)
     return sendJson(ctx.res, 400, { error: "empty message" });
@@ -345,7 +345,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
       ...(desktopClientId && !proactiveOpener ? { desktopClientId } : {}),
       ...(typeof p.desktopName === "string" ? { desktopName: p.desktopName } : {}),
       ...(idempotencyKey ? { idempotencyKey } : {}),
-      ...(p.midTurn ? { midTurn: p.midTurn } : {}),
+      ...(ctx.actor?.token ? { midTurn: "queue" } : p.midTurn ? { midTurn: p.midTurn } : {}),
     } as TurnRequest,
     own ? { typedOn } : {},
   );
@@ -366,7 +366,7 @@ async function webApproval(ctx: ApiCtx): Promise<void> {
   const { res } = ctx;
   const user = ctx.actor?.p;
   if (!user) return sendJson(res, 401, { error: "unauthorized" });
-  if (ctx.actor?.imp) return refuseImpersonated(res);
+  if (refuseUnlessPresent(ctx.actor, res)) return;
   const requestId = ctx.params.requestId!;
   if (!requestId || requestId.includes("/")) return sendJson(res, 404, { error: "not_found" });
   const p = isObj(ctx.body) ? ctx.body : {};
@@ -411,7 +411,7 @@ async function webRunSignal(ctx: ApiCtx): Promise<void> {
   if (!user) return sendJson(ctx.res, 401, { error: "unauthorized" });
   const p = isObj(ctx.body) ? ctx.body : {};
   const kind = typeof p.kind === "string" ? p.kind : "";
-  if ((kind === "steer" || kind === "client_result") && ctx.actor?.imp) return refuseImpersonated(ctx.res);
+  if ((kind === "steer" || kind === "client_result") && refuseUnlessPresent(ctx.actor, ctx.res)) return;
   const text = typeof p.text === "string" ? p.text : undefined;
   const threadRef = webThreadRef(p.threadRef);
   let request: TurnRequest | undefined;

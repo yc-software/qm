@@ -2,7 +2,7 @@ import { settingsChoice, settingsSection as titledSection } from "./settings-lay
 import "./onboarding-welcome";
 import "./slack-account";
 import "./model-connect";
-import "./mcp-token";
+import "./personal-tokens";
 import {
   alwaysSteer,
   fetchUiState,
@@ -513,7 +513,8 @@ function generalPane(): TemplateResult {
       ${can("voice") ? titledSection("Voice", voiceRow()) : nothing}
       ${titledSection("Sidebar", html`${sidebarSurfaceRow()} ${sidebarGroupingRow()}`)}
       ${titledSection("Approvals", approvalGrantRows(drawSettings), { id: "approvals" })}
-      ${titledSection("Account", html`${accountRow()}<qm-mcp-token class="settings-row"></qm-mcp-token>`)}
+      ${titledSection("Account", accountRow())}
+      ${titledSection("Personal tokens", html`<qm-personal-tokens></qm-personal-tokens>`)}
     </div>
   `;
 }

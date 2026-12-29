@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { PortalIdentity } from "../auth/portal-identity.ts";
 import { verifySignature, type SourceAuth, SOURCE_AUTH_REPLAY_WINDOW_MS } from "../auth/source-auth.ts";
 
 import { json as sendJson, PayloadTooLargeError, readBody, sendBuffered } from "../../plugins/chassis/src/http.ts";
@@ -7,6 +8,17 @@ export { PayloadTooLargeError, sendJson };
 
 export function refuseImpersonated(res: ServerResponse): void {
   sendJson(res, 403, { error: "forbidden", message: "Unavailable while impersonating." });
+}
+
+export function refuseUnlessPresent(actor: PortalIdentity | null | undefined, res: ServerResponse): boolean {
+  if (actor?.imp) refuseImpersonated(res);
+  else if (actor?.token)
+    sendJson(res, 403, {
+      error: "sign_in_required",
+      message: "A personal token can't do this. Sign in to QM instead.",
+    });
+  else return false;
+  return true;
 }
 
 const PERSON_REQUIRED =

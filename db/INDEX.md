@@ -156,7 +156,7 @@ Terms. A tenant is one row of `tenants`. Most tables carry `tenant_id`, defaulti
 | `db/migrations/0073-drop-render-app-storage.sql`                           | Refuses while Render Web Service app rows remain; strips old fields from `render_deploy_bodies`; drops `render_app_storage` and its claim functions.                                           |
 | `db/migrations/0078-watcher-destination-backfill.sql`                      | Backfills `watchers.json->'destination'` to the owner's principal DM where missing and bumps `durable_map_versions` for `watchers`.                                                            |
 | `db/migrations/0079-watch-receipts-health-index.sql`                       | Concurrent partial index `watch_receipts_watch_run` on `watch_receipts (tenant_id, watch_id, run_key) WHERE run_key IS NOT NULL`.                                                              |
-| `db/migrations/0080-mcp-tokens.sql`                                        | One personal MCP token per person: `json` holds the token digest. Tenant RLS.                                                                                                                  |
+| `db/migrations/0080-personal-access-tokens.sql`                            | One row per personal token: owner, name and expiry; the token itself is not stored. Tenant RLS.                                                                                                |
 
 ## Tests
 

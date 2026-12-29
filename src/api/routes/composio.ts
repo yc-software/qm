@@ -537,7 +537,7 @@ async function execute(ctx: ApiCtx): Promise<void> {
   const body = ctx.body as Record<string, unknown> | null;
   if (
     !body ||
-    Object.keys(body).some((key) => !["tool", "accountId", "version", "arguments", "readOnly"].includes(key)) ||
+    Object.keys(body).some((key) => !["tool", "accountId", "version", "arguments"].includes(key)) ||
     typeof body.tool !== "string" ||
     !/^[A-Z][A-Z0-9_]{1,199}$/.test(body.tool) ||
     body.tool.startsWith("COMPOSIO_") ||
@@ -575,11 +575,6 @@ async function execute(ctx: ApiCtx): Promise<void> {
       tool.version !== body.version
     )
       return sendJson(ctx.res, 403, { error: "tool_not_authorized" });
-    if (body.readOnly && !(Array.isArray(tool.tags) && tool.tags.includes("readOnlyHint")))
-      return sendJson(ctx.res, 403, {
-        error: "approval_required",
-        message: "This tool can change data, so run it in QM.",
-      });
     if (!composioUserIds(access.principal).includes(String(account.user_id)))
       return sendJson(ctx.res, 403, { error: "connection_not_authorized" });
     audit(ctx, {

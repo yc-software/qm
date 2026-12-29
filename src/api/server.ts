@@ -39,7 +39,7 @@ import {
   armBodyDeadline,
   PayloadTooLargeError,
   readRawBody,
-  refuseImpersonated,
+  refuseUnlessPresent,
   sendJson,
   verifyOrReject,
 } from "./http.ts";
@@ -320,10 +320,7 @@ async function gate(
         sendJson(res, signedIn.status, { error: signedIn.error, message: signedIn.message });
         return null;
       }
-      if ((route?.browser === "self" || route?.admin) && signedIn.imp) {
-        refuseImpersonated(res);
-        return null;
-      }
+      if ((route?.browser === "self" || route?.admin) && refuseUnlessPresent(signedIn, res)) return null;
       actor = signedIn;
       const release = await deps.web?.shell.release();
       if (release) res.setHeader("x-qm-release", release);

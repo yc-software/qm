@@ -125,6 +125,7 @@ import { readSeedSkills } from "./skills/seed.ts";
 import { createPostgresMap, createPostgresMapFactory, type DurableMap } from "./persistence/durable-map.ts";
 import type { PersistedUiState, UiStateStore } from "./surfaces/ui-state.ts";
 import { slackUserClientFactory } from "./loops/sources/slack.ts";
+import { createPersonalTokenStore, type PersonalTokenStore } from "./auth/personal-access-token.ts";
 import { configurePgCaTrust, configurePgPooling } from "./persistence/pg-pool.ts";
 import { configurePublicFetch } from "./util/network.ts";
 import { createPostgresLeaderLease, type LeaderLease } from "./persistence/leader-lease.ts";
@@ -523,6 +524,7 @@ export function stopWithBackstop(
 }
 
 export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
+  personalTokens: PersonalTokenStore;
   auditResourcePage: ReturnType<typeof createPostgresAuditLog>["resourcePage"];
   checkReadiness: (signal: AbortSignal) => Promise<void>;
   drain: DrainController;
@@ -567,7 +569,6 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   principalLinks: PrincipalLinkService;
   slackAccounts: DurableMap<SlackAccountLink>;
   appPins: DurableMap<AppPinsDoc>;
-  mcpTokens: DurableMap<{ digest: string }>;
   composioReturns: DurableMap<ComposioReturn>;
   keychain?: Keychain;
   serviceCreds: ServiceCredentialStore;
@@ -3405,6 +3406,7 @@ export function buildApp(
     auditResourcePage: auditLog.resourcePage,
     ...coreSettings(config, sandbox, drain),
     inProcessApi,
+    personalTokens: createPersonalTokenStore(pgArtifactMap.pool),
     baseModelDefault: configuredModel(config) ?? fallback.modelId,
     app,
     checkReadiness: async (signal) => {
@@ -3452,7 +3454,6 @@ export function buildApp(
     principalLinks,
     slackAccounts: artifactMap<SlackAccountLink>("slack_accounts"),
     appPins: artifactMap<AppPinsDoc>("app_pins"),
-    mcpTokens: createPostgresMap(pgArtifactMap.pool, "mcp_tokens", [], { versioned: false }),
     composioReturns,
     memory,
     keychain,

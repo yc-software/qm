@@ -122,6 +122,25 @@ npm run dev-instance:both   # web and Slack together
 
 `npm test` creates a throwaway database per test file and test app. Run `npm run dev-instance:doctor` to check local prerequisites and Slack pool slots; bare `npm run dev-instance` defaults to web for new instances and keeps the active surface on reload.
 
+## Start QM from a script
+
+Create a personal token in Settings → General → Personal tokens. It calls the same `/api` routes the web app uses, as you, until it expires or you revoke it.
+
+```sh
+export QM_URL=https://qm.example.com QM_TOKEN=qm_pat_...
+qm chat "Summarize yesterday's support tickets"
+qm chat "Now draft a reply to the oldest one" --session <id>
+```
+
+Without the CLI, start a turn and stream its reply:
+
+```sh
+curl "$QM_URL/api/turn" -H "Authorization: Bearer $QM_TOKEN" --json '{"text":"Hello"}'
+curl -N "$QM_URL/api/runs/<runId>/events" -H "Authorization: Bearer $QM_TOKEN"
+```
+
+A token can't approve anything, call admin routes, manage tokens or let QM use your computer. Those need you to sign in.
+
 ## Security and secrets
 
 QM follows local coding agents (OpenCode, Codex, Claude Code): the agent acts as the person it works for, using their credentials and permissions, with security-relevant actions recorded in the audit log. An org sets a baseline security posture (`HARNESS_SECURITY_POSTURE`) that narrower scopes can only tighten:

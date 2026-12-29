@@ -28,8 +28,6 @@ const EXPORT_HEADERS = ["authorization", "accept"] as const;
 const WEBHOOK_HEADERS = [...FORWARD_WEBHOOK_HEADERS, "authorization"] as const;
 
 export function matchPublicPassthrough(method: string, pathname: string): PublicPassthroughMatch | null {
-  if (pathname === "/mcp" && (method === "POST" || method === "GET"))
-    return { headers: [...BEARER_HOST_HEADERS, "accept", "mcp-protocol-version", "origin"], forwardSearch: false };
   for (const route of [INBOX_PUSH, APP_PUSH])
     if (method === route.method && pathname === route.path) return route.passthrough;
   if (
