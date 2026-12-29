@@ -94,11 +94,11 @@ export function createWorkspacePolicy(
     snapshot?: StoredSlackInstallation | null,
     cachedOnly = false,
   ): Promise<SlackWorkspace | "unverified" | undefined> => {
+    if (!source) return undefined;
     const stored = snapshot === undefined ? await map.get(keyFor()) : snapshot;
     const base = isActiveConnected(stored) ? stored : null;
-    const fallback = workspaceFallbackToken(!!stored, source?.envBotToken);
+    const fallback = workspaceFallbackToken(!!stored, source.envBotToken);
     if (!base && !fallback) return undefined;
-    if (!source) return cachedOnly ? undefined : resolve(base, fallback);
     const cache = cached(source.tenant);
     const version = base?.version ?? "environment";
     if (cachedOnly) {
@@ -140,7 +140,7 @@ export function createWorkspacePolicy(
       const reason = app && personaBindingError(app, workspace);
       return { record: reason ? null : app, reason, inactive: Boolean(reason), workspace };
     },
-    async eligiblePersonas(source?: SlackWorkspaceSource) {
+    async eligiblePersonas(source: SlackWorkspaceSource) {
       const entries = await map.entries();
       const active = entries.flatMap(([key, rec]) =>
         isActiveConnected(rec) && rec.personaId && key === keyFor(rec.personaId) ? [rec] : [],
@@ -148,18 +148,18 @@ export function createWorkspacePolicy(
       const workspace = active.some((record) => record.personaWorkspace)
         ? await approvedWorkspace(source, entries.find(([k]) => k === keyFor())?.[1] ?? null)
         : undefined;
-      const reported = source && reports(source.tenant);
+      const reported = reports(source.tenant);
       const inactive = new Map<string, string>();
       const eligible = active.filter((record) => {
         const reason = personaBindingError(record, workspace);
         if (!reason) return true;
         const id = record.personaId!;
-        if (reported?.get(id) !== reason) console.warn(`[slack] persona=${id} inactive: ${reason}`);
+        if (reported.get(id) !== reason) console.warn(`[slack] persona=${id} inactive: ${reason}`);
         inactive.set(id, reason);
         return false;
       });
-      reported?.clear();
-      inactive.forEach((reason, id) => reported?.set(id, reason));
+      reported.clear();
+      inactive.forEach((reason, id) => reported.set(id, reason));
       return eligible;
     },
   };

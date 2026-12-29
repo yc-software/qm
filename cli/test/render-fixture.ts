@@ -103,6 +103,14 @@ interface Project {
   owner: { id: string };
   environmentIds: string[];
 }
+interface SandboxGroup {
+  id: string;
+  ownerId: string;
+  name: string;
+  region: string;
+  isDefault: boolean;
+  environmentId?: string | null;
+}
 interface CustomDomainRecord {
   id: string;
   name: string;
@@ -131,6 +139,7 @@ function renderState() {
     projects: new Map<string, Project>(),
     customDomains: new Map<string, CustomDomainRecord[]>(),
     database: undefined as Database | undefined,
+    sandboxGroup: undefined as SandboxGroup | undefined,
     intercept: undefined as ((call: Call) => Response | undefined | Promise<Response | undefined>) | undefined,
     nextDeployStatus: "live",
     automaticDeployStatus: "build_in_progress",
@@ -418,6 +427,12 @@ function diskRequest(state: RenderState, d: Deployment, { path, method, body }: 
   return empty();
 }
 
+function sandboxRequest(_state: RenderState, _d: Deployment, { path, method }: Call) {
+  if (method !== "GET") return undefined;
+  if (path === "/sandboxes" || path === "/shared-filesystems") return Response.json([]);
+  return undefined;
+}
+
 function logRequest(state: RenderState, d: Deployment, { path }: Call) {
   if (path !== "/logs") return undefined;
   return Response.json({
@@ -426,12 +441,39 @@ function logRequest(state: RenderState, d: Deployment, { path }: Call) {
   });
 }
 
+function sandboxGroupRequest(state: RenderState, _d: Deployment, { path, method, body, url }: Call) {
+  if (path === "/sandbox-groups") {
+    if (method === "GET") {
+      assert.equal(url.searchParams.has("name"), false);
+      return Response.json(state.sandboxGroup ? [{ sandboxGroup: state.sandboxGroup, cursor: "sbg" }] : []);
+    }
+    assert.deepEqual(body, {
+      name: "acme-sandboxes",
+      ownerId: "tea-acme",
+      environmentId: "evm-acme",
+    });
+    state.sandboxGroup = { id: "sbg-acme", isDefault: false, region: "oregon", ...body };
+    return Response.json(state.sandboxGroup);
+  }
+  if (path === "/sandbox-groups/sbg-acme") {
+    if (!state.sandboxGroup) return missing();
+    if (method === "DELETE") {
+      state.sandboxGroup = undefined;
+      return empty();
+    }
+    return Response.json(state.sandboxGroup);
+  }
+  return undefined;
+}
+
 const renderHandlers: Handler[] = [
   projectRequest,
   postgresRequest,
+  sandboxGroupRequest,
   createService,
   serviceRequest,
   diskRequest,
+  sandboxRequest,
   logRequest,
 ];
 

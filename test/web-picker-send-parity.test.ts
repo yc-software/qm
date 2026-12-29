@@ -27,7 +27,7 @@ test("the web picker offers exactly the models a web turn accepts", async () => 
       deps,
       { surface: "web", model, conversation: { kind: "dm" } } as unknown as TurnRequest,
       "alice",
-      false,
+      undefined,
       undefined,
     );
   try {

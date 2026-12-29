@@ -15,7 +15,7 @@ import {
   wornPersona,
 } from "../types.ts";
 import type { ScopeId, Session, WornPersona } from "../types.ts";
-import { recordErrorInBinding, type ErrorLog } from "../admin/error-log.ts";
+import type { ErrorLog } from "../admin/error-log.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { PERSONA_ROLES, activeHolder, atLeast, type PersonaRole } from "./persona-schema.ts";
 import {
@@ -75,6 +75,7 @@ export interface PersonaService {
   summaries(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
   consultation: PersonaStore["consultation"];
   detail(principalId: string, id: string, onlyScopes?: readonly ScopeId[]): Promise<PersonaResult<PersonaDetail>>;
+  credentialAudience(principalId: string, id: string): Promise<PersonaResult<Pick<PersonaDetail, "name" | "access">>>;
   validateAccess(access: unknown): { ok: true; entries: PersonaAccessEntry[] } | { ok: false; message: string };
   validateCreate(
     principalId: string,
@@ -133,7 +134,7 @@ export interface PersonaService {
     personaId: string | undefined,
     actorId: string,
     contextScope: ScopeId,
-    context?: { tenant: Tenant } | { tenant: Tenant; via: readonly string[]; scopes: readonly ScopeId[] },
+    context: { tenant: Tenant } | { tenant: Tenant; via: readonly string[]; scopes: readonly ScopeId[] },
   ): Promise<PersonaForTurn | string | null>;
 }
 
@@ -213,6 +214,10 @@ function fieldsFrom(input: unknown, requireName: boolean): PersonaFields | strin
   return fields;
 }
 
+function boundPersonaContext() {
+  return { tenant: ambientTenant() };
+}
+
 export function createPersonaService(deps: {
   store: PersonaStore;
   orgScope: ScopeId;
@@ -224,7 +229,7 @@ export function createPersonaService(deps: {
   config?: Pick<ScopedConfigStore, "getRuntimeSelectionDurable" | "getBrandingDurable">;
   settingModelId?: (scope: ScopeId) => Promise<string | undefined>;
   suggestModel?: SuggestModel;
-  hasApp?: (personaId: string, tenant?: Tenant) => Promise<boolean>;
+  hasApp?: (personaId: string, tenant: Tenant) => Promise<boolean>;
 }): PersonaService {
   const { store } = deps;
   const pickIcon = async (fields: Pick<Persona, "name" | "description" | "instructions">) =>
@@ -234,7 +239,7 @@ export function createPersonaService(deps: {
   async function granteeScopes(
     principalId: string,
     contextScope?: ScopeId,
-    tenant = ambientTenant(),
+    tenant = boundPersonaContext().tenant,
     id?: string,
     onlyScopes?: readonly ScopeId[],
   ): Promise<ScopeId[]> {
@@ -366,6 +371,12 @@ export function createPersonaService(deps: {
       const grantees = await granteeScopes(principalId, contextScope, tenant);
       return grantees.length ? store.summariesFor(tenant, grantees) : [];
     },
+    credentialAudience(principalId, id) {
+      return guarded(principalId, id, "owner", async ({ name }) => ({
+        status: "ok",
+        value: { name, access: await store.access(id) },
+      }));
+    },
     detail(principalId, id, onlyScopes) {
       return guarded<PersonaDetail>(
         principalId,
@@ -463,7 +474,7 @@ export function createPersonaService(deps: {
     grantChat(tenant, principalId, id, recipient) {
       return guarded<PersonaAccess[]>(principalId, id, "read", async () => {
         if (id === recipient || !(await role(principalId, recipient))) return { status: "forbidden" };
-        return (await store.addChatAccess(tenant, id, personaScope(recipient), principalId))
+        return (await store.addChatAccess(tenant, id, recipient, principalId))
           ? { status: "ok", value: await store.access(id) }
           : { status: "not_found" };
       });
@@ -522,7 +533,7 @@ export function createPersonaService(deps: {
     adopt,
     pinnedIn: (scopes) => store.pinnedIn(scopes),
     async forTurn(personaId, actorId, contextScope, context) {
-      const consultation = context && "via" in context ? context : undefined;
+      const consultation = "via" in context ? context : undefined;
       if (consultation) {
         if (!personaId) return "This consultation no longer has a target bot.";
         let sources = consultation.scopes;
@@ -543,7 +554,7 @@ export function createPersonaService(deps: {
       if (!persona) return "This conversation's persona was deleted, so this turn runs without one.";
       if (!consultation && !own && !(await role(actorId, personaId, contextScope)))
         return `This conversation uses the persona "${persona.name}", but the person who sent this message has no access to it, so this turn runs without it.`;
-      const app = (await deps.hasApp?.(personaId, context?.tenant)) ? personaSlackAccount(personaId) : undefined;
+      const app = (await deps.hasApp?.(personaId, context.tenant)) ? personaSlackAccount(personaId) : undefined;
       return { persona, scope: personaScope(personaId), ...(app ? { app } : {}), ...(pinned ? { pinned: true } : {}) };
     },
   };
@@ -556,9 +567,11 @@ export async function personaWornBy(
   contextScope: ScopeId,
   what: string,
 ): Promise<WornPersona | undefined> {
-  const held = personaId ? await deps.personas?.forTurn(personaId, actorId, contextScope) : null;
+  if (!personaId || !deps.personas) return undefined;
+  const context = boundPersonaContext();
+  const held = await deps.personas.forTurn(personaId, actorId, contextScope, context);
   if (typeof held === "string")
-    recordErrorInBinding(deps.errors, {
+    deps.errors?.record(context.tenant, {
       category: "persona",
       code: "persona_unavailable",
       message: `${what} goes out without its persona ${personaId}: ${held}`,
@@ -604,7 +617,7 @@ export async function routedPersonaTurn(
   current: PersonaForTurn | string | null,
   actorId: string,
   contextScope: ScopeId,
-  tenant?: Tenant,
+  tenant: Tenant,
 ): Promise<{ turn: PersonaForTurn | string | null; note?: string }> {
   const currentId = current && typeof current === "object" ? current.persona.id : personaId;
   if (!routed?.persona || routed.persona === currentId) return { turn: current };
@@ -613,7 +626,7 @@ export async function routedPersonaTurn(
       turn: current,
       note: `The decision rule ${routed.ruleId} picked the persona ${routed.persona} for this message, but this conversation already wears ${current.persona.name}${current.pinned ? ", pinned here," : ""} which takes precedence. PUT /v1/sessions/:id/persona switches to another persona.`,
     };
-  const picked = await personas.forTurn(routed.persona, actorId, contextScope, tenant && { tenant });
+  const picked = await personas.forTurn(routed.persona, actorId, contextScope, { tenant });
   if (picked && typeof picked === "object")
     return {
       turn: { ...picked, routedBy: routed.ruleId },

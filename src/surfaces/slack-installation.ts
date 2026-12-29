@@ -203,8 +203,8 @@ export interface SlackInstallationStore {
     deleteRemote?: boolean;
     configToken?: string;
   }): Promise<void>;
-  listPersonaApps(source?: SlackWorkspaceSource): Promise<SlackInstallation[]>;
-  hasPersonaApp(personaId: string, source?: SlackWorkspaceSource): Promise<boolean>;
+  listPersonaApps(source: SlackWorkspaceSource): Promise<SlackInstallation[]>;
+  hasPersonaApp(personaId: string, source: SlackWorkspaceSource): Promise<boolean>;
 
   receiver(target: string, signingSecret: string, staging?: EnvelopeStaging, version?: string): Receiver;
   handleHttpEvent(

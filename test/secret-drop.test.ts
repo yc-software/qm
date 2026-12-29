@@ -275,6 +275,8 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
       owner,
     );
   const linkToken = (formPath: string) => new URL(formPath, "http://x").searchParams.get("t");
+  const fires: DropResolution[] = [];
+  let fired: (() => void) | undefined;
   const botCap = async (botId: string) => {
     const conversation = { kind: "channel", threadRef: `ch:C1:${botId}`, channelRef: "C1" } as const;
     await built.app.turn({ surface: "test", actor: { externalId: botId }, conversation, text: "hi", botActor: true });
@@ -293,6 +295,11 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
       ...testCore(built),
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
       signingSecret: SECRET,
+      fireDropResolution: async (drop) => {
+        fires.push(drop);
+        fired?.();
+        return built.fireDropResolution?.(drop);
+      },
     });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
@@ -805,85 +812,43 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
     const minted = await post("/v1/keychain/drops", { service: "deploy", purpose: "deploy" }, cap);
     assert.equal(minted.status, 403);
   });
-});
-
-describe("/v1/keychain/drops — sibling-aware resume", () => {
   it("first redeem reports its pending sibling; the last redeem fires clean", async () => {
-    const built = buildApp(
-      testConfig({ dataDir: mkdtempSync(join(tmpdir(), "secret-drop-sib-")), signingSecret: SECRET }),
-    );
-    await storeChannels(built.directory, [publicRoom("C1", "drops")], [channelPair("C1", "U_A")]);
-    const fires: DropResolution[] = [];
-    let fired: (() => void) | undefined;
-    const server = createServer(built.app, {
-      ...testCore(built),
-      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
-      signingSecret: SECRET,
-      fireDropResolution: async (drop) => {
-        fires.push(drop);
-        fired?.();
-      },
-    });
-    await new Promise<void>((resolve) => server.listen(0, resolve));
-    const base = `http://localhost:${(server.address() as AddressInfo).port}`;
+    const cap = await capFor("U_A", scopeId("channel", "C1"), { threadRef: "th-siblings" });
+    const mint = async (service: string) => {
+      const r = await post("/v1/keychain/drops", { service, purpose: "the task" }, cap);
+      const { dropId, formPath } = (await r.json()) as { dropId: string; formPath: string };
+      return { dropId, t: linkToken(formPath)! };
+    };
+    const redeemOk = async ({ dropId, t }: { dropId: string; t: string }, secret: string) => {
+      const waited = new Promise<void>((resolve) => {
+        fired = resolve;
+      });
+      assert.equal((await redeem(dropId, { secret }, "U_A", t)).status, 200);
+      await waited;
+    };
+    fires.length = 0;
+
+    const alpha = await mint("alphasvc");
+    const beta = await mint("betasvc");
+
+    await redeemOk(alpha, "sk-alpha");
+    assert.equal(fires.length, 1);
+    assert.deepEqual(fires[0]!.pendingSiblings, ["betasvc"], "the first redeem knows its sibling is still pending");
+
+    await redeemOk(beta, "sk-beta");
+    assert.equal(fires.length, 2);
+    assert.equal(fires[1]!.pendingSiblings, undefined, "the last redeem fires the plain resume");
+
+    const gamma = await mint("gammasvc");
+    await mint("deltasvc");
+    const broken = built.secretDrops!.siblings;
+    built.secretDrops!.siblings = () => Promise.reject(new Error("boom"));
     try {
-      const cap = await mintCapabilityToken(
-        { actorId: "U_A", scopeId: scopeId("channel", "C1"), threadRef: "th1", exp: Date.now() + CAPABILITY_TTL_MS },
-        SECRET,
-      );
-      const mint = async (service: string) => {
-        const r = await fetch(`${base}/v1/keychain/drops`, {
-          method: "POST",
-          headers: { "content-type": "application/json", "x-agent-capability": cap },
-          body: JSON.stringify({ service, purpose: "the task" }),
-        });
-        const { dropId, formPath } = (await r.json()) as { dropId: string; formPath: string };
-        return { dropId, t: new URL(formPath, "http://x").searchParams.get("t")! };
-      };
-      let nonce = 0;
-      const redeem = async ({ dropId, t }: { dropId: string; t: string }, secret: string) => {
-        const waited = new Promise<void>((resolve) => {
-          fired = resolve;
-        });
-        const path = `/v1/keychain/drops/${dropId}?t=${encodeURIComponent(t)}&_n=${nonce++}`;
-        const body = JSON.stringify({ secret });
-        const r = await fetch(`${base}${path}`, {
-          method: "POST",
-          headers: {
-            ...signedRequestHeaders(SECRET, "POST", path, body),
-            [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity({ p: "U_A", exp: Date.now() + 60_000 }, SECRET),
-            "content-type": "application/json",
-          },
-          body,
-        });
-        assert.equal(r.status, 200);
-        await waited;
-      };
-
-      const alpha = await mint("alphasvc");
-      const beta = await mint("betasvc");
-
-      await redeem(alpha, "sk-alpha");
-      assert.equal(fires.length, 1);
-      assert.deepEqual(fires[0]!.pendingSiblings, ["betasvc"], "the first redeem knows its sibling is still pending");
-
-      await redeem(beta, "sk-beta");
-      assert.equal(fires.length, 2);
-      assert.equal(fires[1]!.pendingSiblings, undefined, "the last redeem fires the plain resume");
-
-      const gamma = await mint("gammasvc");
-      await mint("deltasvc");
-      const broken = built.secretDrops!.siblings;
-      built.secretDrops!.siblings = () => Promise.reject(new Error("boom"));
-      try {
-        await redeem(gamma, "sk-gamma");
-      } finally {
-        built.secretDrops!.siblings = broken;
-      }
-      assert.equal(fires.length, 3, "a failed sibling scan must not cancel the wake");
-      assert.equal(fires[2]!.pendingSiblings, undefined, "scan failure degrades to a wake with no sibling note");
+      await redeemOk(gamma, "sk-gamma");
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      built.secretDrops!.siblings = broken;
     }
+    assert.equal(fires.length, 3, "a failed sibling scan must not cancel the wake");
+    assert.equal(fires[2]!.pendingSiblings, undefined, "scan failure degrades to a wake with no sibling note");
   });
 });

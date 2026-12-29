@@ -17,14 +17,14 @@ import { conversationPayload } from "../src/loops/verdict/payload.ts";
 import { createInboxPass } from "../src/loops/verdict/pass.ts";
 import { testMap } from "./support/test-database.ts";
 
-const OWNER = "regan@example.com";
+const OWNER = "riley@example.com";
 const loop = { id: "slack-loop", owner: OWNER, sources: ["slack"] } as Loop;
 const mailLoop = { id: "mail-loop", owner: OWNER, sources: ["gmail"] } as Loop;
 const tokens = { connectorAccessToken: async () => "synthetic-token" };
 const json = (body: unknown) => Response.json(body);
 
 function message(ts: number, owner: boolean, text: string, extra: Partial<TranscriptMessage> = {}): TranscriptMessage {
-  return { ts: String(ts), at: ts * 1000, author: owner ? "Regan" : "Josh", owner, text, ...extra };
+  return { ts: String(ts), at: ts * 1000, author: owner ? "Riley" : "Dana", owner, text, ...extra };
 }
 
 async function slackFixture(overrides: Record<string, unknown> = {}) {
@@ -36,9 +36,9 @@ async function slackFixture(overrides: Record<string, unknown> = {}) {
       source: "slack",
       sourceAt: 1_000_000,
       sourcePayload: {
-        title: "DM with Josh",
+        title: "DM with Dana",
         snippet: "Do you have a link to the repo?",
-        slack: { channelId: "D1", ts: "1762275400.000100", isDirectMessage: true, channelLabel: "DM with Josh" },
+        slack: { channelId: "D1", ts: "1762275400.000100", isDirectMessage: true, channelLabel: "DM with Dana" },
         ...overrides,
       },
       proposal: { by: "agent", data: { body: "Here is the link" } },
@@ -57,13 +57,13 @@ interface SlackWorld {
 
 function slackApi(world: SlackWorld) {
   const users: Record<string, { name: string; avatar: string }> = {
-    U_JOSH: { name: "Josh", avatar: "https://avatars.example/josh.png" },
-    U_REGAN: { name: "Regan", avatar: "https://avatars.example/regan.png" },
+    U_DANA: { name: "Dana", avatar: "https://avatars.example/dana.png" },
+    U_RILEY: { name: "Riley", avatar: "https://avatars.example/riley.png" },
   };
   return (_token: string) => ({
     apiCall: async (method: string, params: Record<string, unknown> = {}) => {
       world.calls?.push(method);
-      if (method === "auth.test") return { ok: true, user_id: "U_REGAN", url: "https://acme.slack.com/" };
+      if (method === "auth.test") return { ok: true, user_id: "U_RILEY", url: "https://acme.slack.com/" };
       if (method === "conversations.info") {
         const id = String(params.channel);
         return { ok: true, channel: id.startsWith("D") ? { is_im: true } : { name: "eng" } };
@@ -157,8 +157,8 @@ test("the fetcher reports a change only when the newest message differs from the
   const { item } = await slackFixture();
   const world: SlackWorld = {
     history: [
-      { ts: "1762275400.000100", user: "U_JOSH", text: "Do you have a link to the repo?" },
-      { ts: "1762275400.000200", user: "U_REGAN", text: "github.com/x/y" },
+      { ts: "1762275400.000100", user: "U_DANA", text: "Do you have a link to the repo?" },
+      { ts: "1762275400.000200", user: "U_RILEY", text: "github.com/x/y" },
     ],
     calls: [],
   };
@@ -169,19 +169,19 @@ test("the fetcher reports a change only when the newest message differs from the
   assert.equal(changedSinceLastLook(item, first.conversation), true);
   const seen = { ...item, verdict: { lastSeenTs: "1762275400.000200" } as LoopItem["verdict"] };
   assert.equal(changedSinceLastLook(seen, first.conversation), false);
-  world.history.push({ ts: "1762275400.000300", user: "U_JOSH", text: "Bruh" });
+  world.history.push({ ts: "1762275400.000300", user: "U_DANA", text: "Bruh" });
   const second = await fetchConversation(OWNER, item);
   assert.ok(second.kind === "conversation" && changedSinceLastLook(seen, second.conversation));
   assert.deepEqual(
     second.conversation.messages.map((m) => [m.author, m.owner]),
     [
-      ["Josh", false],
-      ["Regan", true],
-      ["Josh", false],
+      ["Dana", false],
+      ["Riley", true],
+      ["Dana", false],
     ],
   );
   assert.equal(second.conversation.externalUrl, "https://acme.slack.com/archives/D1/p1762275400000300");
-  assert.deepEqual(second.conversation.participants?.map((p) => p.id).sort(), ["U_JOSH", "U_REGAN"]);
+  assert.deepEqual(second.conversation.participants?.map((p) => p.id).sort(), ["U_DANA", "U_RILEY"]);
   assert.equal(world.calls!.filter((call) => call === "auth.test").length, 1);
   assert.equal(world.calls!.filter((call) => call === "users.info").length, 2);
   assert.equal(world.calls!.filter((call) => call === "conversations.info").length, 0);
@@ -191,10 +191,10 @@ test("Slack history pages back until the window holds 30 messages and the owner'
   const { item } = await slackFixture();
   const world: SlackWorld = {
     history: [
-      { ts: "1.000001", user: "U_REGAN", text: "owner long ago" },
+      { ts: "1.000001", user: "U_RILEY", text: "owner long ago" },
       ...Array.from({ length: 70 }, (_, i) => ({
         ts: `2.${String(i).padStart(6, "0")}`,
-        user: "U_JOSH",
+        user: "U_DANA",
         text: `m${i}`,
       })),
     ],
@@ -213,13 +213,13 @@ test("Slack history pages back until the window holds 30 messages and the owner'
     history: [
       ...Array.from({ length: 80 }, (_, i) => ({
         ts: `1.${String(i).padStart(6, "0")}`,
-        user: "U_JOSH",
+        user: "U_DANA",
         text: `old${i}`,
       })),
-      { ts: "2.000000", user: "U_REGAN", text: "owner" },
+      { ts: "2.000000", user: "U_RILEY", text: "owner" },
       ...Array.from({ length: 40 }, (_, i) => ({
         ts: `3.${String(i).padStart(6, "0")}`,
-        user: "U_JOSH",
+        user: "U_DANA",
         text: `m${i}`,
       })),
     ],
@@ -247,9 +247,9 @@ test("Slack history pages back until the window holds 30 messages and the owner'
   });
   const thread: SlackWorld = {
     history: [
-      { ts: "2.000003", user: "U_JOSH", text: "root" },
-      { ts: "2.000004", user: "U_REGAN", text: "reply", thread_ts: "2.000003" },
-      { ts: "9.000000", user: "U_JOSH", text: "unrelated channel message" },
+      { ts: "2.000003", user: "U_DANA", text: "root" },
+      { ts: "2.000004", user: "U_RILEY", text: "reply", thread_ts: "2.000003" },
+      { ts: "9.000000", user: "U_DANA", text: "unrelated channel message" },
     ],
   };
   const result = await createConversationFetcher(clientsFor(thread))(OWNER, threaded.item);
@@ -278,8 +278,8 @@ function gmailThread() {
         snippet: "snippet",
         payload: {
           headers: [
-            { name: "From", value: "Josh <josh@example.com>" },
-            { name: "To", value: "Regan <regan@example.com>, Sam <sam@example.com>" },
+            { name: "From", value: "Dana <dana@example.com>" },
+            { name: "To", value: "Riley <riley@example.com>, Sam <sam@example.com>" },
             { name: "Cc", value: "cc@example.com" },
             { name: "Subject", value: "Repo link?" },
             { name: "Message-ID", value: "<a@mail>" },
@@ -288,7 +288,7 @@ function gmailThread() {
             { mimeType: "text/html", body: { data: b64("<p>html</p>") } },
             {
               mimeType: "text/plain",
-              body: { data: b64("Can you send the repo link?\n\nOn Mon, Josh wrote:\n> old") },
+              body: { data: b64("Can you send the repo link?\n\nOn Mon, Dana wrote:\n> old") },
             },
           ],
         },
@@ -300,7 +300,7 @@ function gmailThread() {
         labelIds: ["SENT"],
         snippet: "Here you go",
         payload: {
-          headers: [{ name: "From", value: "regan@example.com" }],
+          headers: [{ name: "From", value: "riley@example.com" }],
           mimeType: "text/plain",
           body: { data: b64("Here you go") },
         },
@@ -325,7 +325,7 @@ async function gmailFixture() {
 
 const gmailFetch: typeof fetch = async (url) => {
   const path = String(url);
-  if (path.endsWith("/profile")) return json({ emailAddress: "Regan@Example.com" });
+  if (path.endsWith("/profile")) return json({ emailAddress: "Riley@Example.com" });
   if (/threads\?/.test(path)) return json({ threads: [{ id: "t1" }, { id: "t2" }] });
   assert.match(path, /threads\/t1\?format=full$/);
   return json(gmailThread());
@@ -337,7 +337,7 @@ test("Gmail threads mark SENT messages as the owner's, drop drafts, decode bodie
   assert.ok(outcome.kind === "conversation");
   const { conversation } = outcome;
   assert.equal(conversation.label, "Repo link?");
-  assert.equal(conversation.externalUrl, "https://mail.google.com/mail/u/regan%40example.com/#inbox/t1");
+  assert.equal(conversation.externalUrl, "https://mail.google.com/mail/u/riley%40example.com/#inbox/t1");
   assert.deepEqual(
     conversation.messages.map((m) => [m.ts, m.owner, m.text]),
     [
@@ -348,7 +348,7 @@ test("Gmail threads mark SENT messages as the owner's, drop drafts, decode bodie
   assert.deepEqual(conversation.messages[0]!.reply, {
     messageId: "a",
     rfcMessageId: "<a@mail>",
-    to: ["Josh <josh@example.com>", "Sam <sam@example.com>"],
+    to: ["Dana <dana@example.com>", "Sam <sam@example.com>"],
     cc: ["cc@example.com"],
   });
   assert.equal(conversation.messages[1]!.reply, undefined);
@@ -360,18 +360,18 @@ test("the payload builder keeps send metadata and previews the waiting message",
   assert.ok(outcome.kind === "conversation");
   const payload = conversationPayload(item.sourcePayload, outcome.conversation, "2000");
   assert.equal(payload.title, "Repo link?");
-  assert.equal(payload.from, "Josh");
-  assert.equal(payload.fromDetail, "josh@example.com");
+  assert.equal(payload.from, "Dana");
+  assert.equal(payload.fromDetail, "dana@example.com");
   assert.equal(payload.snippet, "Can you send the repo link?");
   assert.equal(payload.receivedAt, 3000);
   assert.deepEqual(payload.gmail, {
     threadId: "t1",
     accountType: "personal",
     subject: "Repo link?",
-    accountEmail: "regan@example.com",
+    accountEmail: "riley@example.com",
     messageId: "a",
     rfcMessageId: "<a@mail>",
-    to: ["Josh <josh@example.com>", "Sam <sam@example.com>"],
+    to: ["Dana <dana@example.com>", "Sam <sam@example.com>"],
     cc: ["cc@example.com"],
   });
   assert.equal((payload.context as unknown[]).length, 2);
@@ -383,9 +383,9 @@ test("the pass stores the verdict and transcript, leaves human state alone, and 
   const { items, item } = await slackFixture();
   const world: SlackWorld = {
     history: [
-      { ts: "1762275400.000100", user: "U_JOSH", text: "Do you have a link to the repo?" },
-      { ts: "1762275400.000200", user: "U_REGAN", text: "github.com/x/y" },
-      { ts: "1762275400.000300", user: "U_JOSH", text: "Bruh" },
+      { ts: "1762275400.000100", user: "U_DANA", text: "Do you have a link to the repo?" },
+      { ts: "1762275400.000200", user: "U_RILEY", text: "github.com/x/y" },
+      { ts: "1762275400.000300", user: "U_DANA", text: "Bruh" },
     ],
   };
   const { model, prompts } = scriptedModel(['{"state":"resolved","reason":"owner sent the link","waiting_ts":null}']);
@@ -395,7 +395,7 @@ test("the pass stores the verdict and transcript, leaves human state alone, and 
     model,
     fetch: createConversationFetcher(clients),
     discover: async () => [],
-    ownerName: async () => "Regan",
+    ownerName: async () => "Riley",
     now: () => 5_000_000,
   });
   const summary = await pass(loop, { discover: false });
@@ -412,12 +412,12 @@ test("the pass stores the verdict and transcript, leaves human state alone, and 
   });
   assert.equal(after.sourceAt, 1_762_275_400_000);
   assert.equal(after.sourcePayload?.snippet, "Bruh");
-  assert.equal(after.sourcePayload?.title, "DM with Josh");
+  assert.equal(after.sourcePayload?.title, "DM with Dana");
   const payload = after.sourcePayload!;
   assert.equal((payload.context as unknown[]).length, 3);
-  assert.deepEqual((payload.participants as Array<{ id: string }>).map((p) => p.id).sort(), ["U_JOSH", "U_REGAN"]);
-  assert.match(prompts[0]!, /Owner: Regan \(regan@example.com\)/);
-  assert.match(prompts[0]!, /owner \(Regan\): github.com\/x\/y/);
+  assert.deepEqual((payload.participants as Array<{ id: string }>).map((p) => p.id).sort(), ["U_DANA", "U_RILEY"]);
+  assert.match(prompts[0]!, /Owner: Riley \(riley@example.com\)/);
+  assert.match(prompts[0]!, /owner \(Riley\): github.com\/x\/y/);
   assert.match(prompts[0]!, /"previousDraft":"Here is the link"/);
 
   await pass(loop, { discover: false });
@@ -428,11 +428,11 @@ test("a textless message after the owner's answer still gets a fresh verdict and
   const { items, item } = await slackFixture();
   const world: SlackWorld = {
     history: [
-      { ts: "1762275400.000100", user: "U_JOSH", text: "Do you have a link to the repo?" },
-      { ts: "1762275400.000200", user: "U_REGAN", text: "github.com/x/y" },
+      { ts: "1762275400.000100", user: "U_DANA", text: "Do you have a link to the repo?" },
+      { ts: "1762275400.000200", user: "U_RILEY", text: "github.com/x/y" },
       {
         ts: "1762275400.000300",
-        user: "U_JOSH",
+        user: "U_DANA",
         text: "",
         files: [{ id: "F1", mimetype: "image/png", url_private: "https://files.slack.com/F1" }],
       },
@@ -448,7 +448,7 @@ test("a textless message after the owner's answer still gets a fresh verdict and
     discover: async () => [],
   })(loop, { discover: false });
   assert.equal(prompts.length, 1);
-  assert.match(prompts[0]!, /Josh: \(no text\) \[1 attachment\]/);
+  assert.match(prompts[0]!, /Dana: \(no text\) \[1 attachment\]/);
   assert.equal(drafts.length, 1);
   assert.match(drafts[0]!, /Waiting message: ts=1762275400.000300/);
   const after = (await items.get(item.id))!;
@@ -464,8 +464,8 @@ test("a sent item stays handled when only the owner's own messages arrived since
   const { items, item } = await slackFixture();
   const world: SlackWorld = {
     history: [
-      { ts: "1762275400.000100", user: "U_JOSH", text: "Do you have a link to the repo?" },
-      { ts: "1762275400.000200", user: "U_REGAN", text: "github.com/x/y" },
+      { ts: "1762275400.000100", user: "U_DANA", text: "Do you have a link to the repo?" },
+      { ts: "1762275400.000200", user: "U_RILEY", text: "github.com/x/y" },
     ],
   };
   const { model, prompts } = scriptedModel([
@@ -481,11 +481,11 @@ test("a sent item stays handled when only the owner's own messages arrived since
   world.history.pop();
   await pass(loop, { discover: true });
   await items.recordAction(item.id, { kind: "send", outcome: "actioned", result: "github.com/x/y" });
-  world.history.push({ ts: "1762275400.000200", user: "U_REGAN", text: "github.com/x/y" });
+  world.history.push({ ts: "1762275400.000200", user: "U_RILEY", text: "github.com/x/y" });
   await pass(loop, { discover: true });
   assert.equal(prompts.length, 1);
   assert.equal((await items.get(item.id))!.status, "shipped");
-  world.history.push({ ts: "1762275400.000300", user: "U_JOSH", text: "thanks!" });
+  world.history.push({ ts: "1762275400.000300", user: "U_DANA", text: "thanks!" });
   await pass(loop, { discover: true });
   assert.equal(prompts.length, 2);
   const after = (await items.get(item.id))!;
@@ -497,8 +497,8 @@ test("a conversation the owner answered in the source lands in Handled as replie
   const { items, item } = await slackFixture();
   const world: SlackWorld = {
     history: [
-      { ts: "1762275400.000100", user: "U_JOSH", text: "Do you have a link to the repo?" },
-      { ts: "1762275400.000200", user: "U_REGAN", text: "github.com/x/y" },
+      { ts: "1762275400.000100", user: "U_DANA", text: "Do you have a link to the repo?" },
+      { ts: "1762275400.000200", user: "U_RILEY", text: "github.com/x/y" },
     ],
   };
   const { model } = scriptedModel([
@@ -520,11 +520,11 @@ test("a conversation the owner answered in the source lands in Handled as replie
   assert.equal(replied.verdict?.state, "resolved");
   assert.equal(replied.proposal, undefined);
 
-  world.history.push({ ts: "1762275400.000300", user: "U_JOSH", text: "thanks!" });
+  world.history.push({ ts: "1762275400.000300", user: "U_DANA", text: "thanks!" });
   await pass(loop, { discover: true });
   assert.equal((await items.get(item.id))!.status, "skipped");
 
-  world.history.push({ ts: "1762275400.000400", user: "U_JOSH", text: "also, can you review my PR?" });
+  world.history.push({ ts: "1762275400.000400", user: "U_DANA", text: "also, can you review my PR?" });
   await pass(loop, { discover: true });
   const reopened = (await items.get(item.id))!;
   assert.equal(reopened.status, "ready");
@@ -537,9 +537,9 @@ test("a resolved conversation whose newest message is not the owner's stays open
   const { items, item } = await slackFixture();
   const world: SlackWorld = {
     history: [
-      { ts: "1762275400.000100", user: "U_JOSH", text: "Do you have a link to the repo?" },
-      { ts: "1762275400.000200", user: "U_REGAN", text: "github.com/x/y" },
-      { ts: "1762275400.000300", user: "U_JOSH", text: "thanks!" },
+      { ts: "1762275400.000100", user: "U_DANA", text: "Do you have a link to the repo?" },
+      { ts: "1762275400.000200", user: "U_RILEY", text: "github.com/x/y" },
+      { ts: "1762275400.000300", user: "U_DANA", text: "thanks!" },
     ],
   };
   const { model } = scriptedModel(['{"state":"resolved","reason":"owner answered","waiting_ts":null}']);
@@ -563,20 +563,20 @@ test("discovery ingests new Slack DMs and mentions and Gmail threads, keyed like
     search: [
       {
         ts: "1762275400.000001",
-        user: "U_JOSH",
+        user: "U_DANA",
         channel: { id: "D1" },
         permalink: "https://acme.slack.com/archives/D1/p1762275400000001",
       },
-      { ts: "1762275400.000002", user: "U_REGAN", channel: { id: "D1" } },
+      { ts: "1762275400.000002", user: "U_RILEY", channel: { id: "D1" } },
       {
         ts: "1762275400.000003",
-        user: "U_JOSH",
+        user: "U_DANA",
         channel: { id: "C1" },
         permalink: "https://acme.slack.com/archives/C1/p1762275400000003?thread_ts=1762275300.000001&cid=C1",
       },
-      { ts: "1762275400.000004", user: "U_JOSH", channel: { id: "C1" } },
-      { ts: "1.000001", user: "U_JOSH", channel: { id: "D9" } },
-      { ts: "1000000600.000001", user: "U_JOSH", channel: { id: "D2" } },
+      { ts: "1762275400.000004", user: "U_DANA", channel: { id: "C1" } },
+      { ts: "1.000001", user: "U_DANA", channel: { id: "D9" } },
+      { ts: "1000000600.000001", user: "U_DANA", channel: { id: "D2" } },
     ],
   };
   const clients = clientsFor(world, gmailFetch);
@@ -712,7 +712,7 @@ test("the pass skips items without a usable source reference and logs model fail
     return { item: (await items.byLoop(loop.id)).find((row) => row.sourceKey === "D1")! };
   });
   const world: SlackWorld = {
-    history: [{ ts: "1762275400.000100", user: "U_JOSH", text: "Do you have a link to the repo?" }],
+    history: [{ ts: "1762275400.000100", user: "U_DANA", text: "Do you have a link to the repo?" }],
   };
   const { model, prompts } = scriptedModel(["not json at all"]);
   const errors: Array<{ code: string; message: string }> = [];
@@ -740,7 +740,7 @@ test("a malformed draft keeps the verdict and logs the model's reply, an empty d
     ['{"draft": " "}', /^$/],
   ] as const) {
     const { items, item } = await slackFixture();
-    const history = [{ ts: "1762275400.000100", user: "U_JOSH", text: "Do you have a link to the repo?" }];
+    const history = [{ ts: "1762275400.000100", user: "U_DANA", text: "Do you have a link to the repo?" }];
     const errors: Array<{ code: string; message: string }> = [];
     const model: VerdictModel = {
       verdict: async () => '{"state":"needs_reply","reason":"open ask","waiting_ts":"1762275400.000100"}',
@@ -840,7 +840,7 @@ test("Gmail reads the item's own mailbox and treats a missing thread as gone", a
   const seen: string[] = [];
   const missing: typeof fetch = async (url, init) => {
     seen.push(new Headers(init?.headers).get("authorization") ?? "");
-    if (String(url).endsWith("/profile")) return json({ emailAddress: "regan@company.example" });
+    if (String(url).endsWith("/profile")) return json({ emailAddress: "riley@company.example" });
     return Response.json({ error: { code: 404, message: "Requested entity was not found." } }, { status: 404 });
   };
   const fetcher = createConversationFetcher(createSourceClients({ tokens: accountTokens, fetchImpl: missing }));

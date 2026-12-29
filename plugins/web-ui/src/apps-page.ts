@@ -77,29 +77,17 @@ function setAppsLayout(layout: ListLayout): void {
   drawAppsPage();
 }
 
-function statusLabel(d: AppView): string {
-  if (
+function appStatus(d: AppView): TemplateResult {
+  const deploying =
     d.status === "running" &&
     d.appliedVersion !== undefined &&
     d.currentVersion !== undefined &&
-    d.appliedVersion !== d.currentVersion
-  )
-    return "Deploying";
-  const status = d.status || "unknown";
-  return status.charAt(0).toLocaleUpperCase() + status.slice(1);
-}
-
-function statusClass(d: AppView): string {
-  if (
-    d.status === "running" &&
-    d.appliedVersion !== undefined &&
-    d.currentVersion !== undefined &&
-    d.appliedVersion !== d.currentVersion
-  )
-    return "deploying";
-  if (d.status === "running") return "running";
-  if (d.status === "archived") return "archived";
-  return "stopped";
+    d.appliedVersion !== d.currentVersion;
+  const status = deploying ? "deploying" : d.status || "unknown";
+  const tone = deploying || status === "running" || status === "archived" ? status : "stopped";
+  return html`<span class="app-status ${tone}"
+    ><span></span>${status.charAt(0).toLocaleUpperCase() + status.slice(1)}</span
+  >`;
 }
 
 function permissionBadge(d: AppView): TemplateResult {
@@ -201,7 +189,7 @@ function appCard(d: AppView, shown: boolean): TemplateResult {
       <div class="app-card-body">
         <span class="list-row-title" dir="auto" title=${appTitle(d)}>${appTitle(d)}</span>
         <div class="app-card-meta">
-          <span class="app-status ${statusClass(d)}"><span></span>${statusLabel(d)}</span>
+          ${appStatus(d)}
           <button
             class="btn app-manage"
             type="button"
@@ -254,8 +242,7 @@ function appRow(d: AppView): TemplateResult {
           : html`<span class="app-row-main">${title}</span>`
       }
       <div class="app-row-actions" aria-label="App status and actions">
-        ${cardPin(d)}
-        <span class="app-status ${statusClass(d)}"><span></span>${statusLabel(d)}</span>
+        ${cardPin(d)} ${appStatus(d)}
         <button
           class="btn app-manage"
           type="button"
@@ -395,7 +382,7 @@ function drawAppDetail(d: AppView, loading = false): void {
           <div>
             <div class="app-heading-title">
               <h2 dir="auto">${appTitle(d)}</h2>
-              <span class="app-status ${statusClass(d)}"><span></span>${statusLabel(d)}</span>
+              ${appStatus(d)}
             </div>
             <div class="app-detail-url" title=${d.webUrl ?? appSlug(d)}>${d.webUrl ?? appSlug(d)}</div>
           </div>
@@ -713,14 +700,8 @@ async function commitEditApp(d: AppView): Promise<void> {
   appSaving = true;
   drawAppDetail(d);
   try {
-    const { endpoint } = APP_EDIT_FIELDS[field];
-    const payloads: Record<AppEditField, object> = {
-      displayName: { displayName: value },
-      name: { name: value },
-      embedAncestors: { embedAncestors },
-    };
-    const payload = payloads[field];
-    await saveAppSetting(d.id, endpoint, payload);
+    const payload = field === "embedAncestors" ? { embedAncestors } : { [field]: value };
+    await saveAppSetting(d.id, APP_EDIT_FIELDS[field].endpoint, payload);
     editingApp = null;
     appDraft = "";
     embedDraft = [];
@@ -735,15 +716,18 @@ async function commitEditApp(d: AppView): Promise<void> {
     }
   } catch (error) {
     appSaving = false;
-    const message = errMessage(error, "Could not save app settings.");
-    if (currentAppActionView(d.id) === "target") {
-      appNotices.detail = { id: d.id, text: message };
-      drawAppDetail(activeApp!);
-    } else {
-      appNotices.list = "";
-      appToast = { app: d, text: message };
-      drawCurrentAppView();
-    }
+    showAppError(d, errMessage(error, "Could not save app settings."));
+  }
+}
+
+function showAppError(d: AppView, message: string): void {
+  if (currentAppActionView(d.id) === "target") {
+    appNotices.detail = { id: d.id, text: message };
+    drawAppDetail(activeApp!);
+  } else {
+    appNotices.list = "";
+    appToast = { app: d, text: message };
+    drawCurrentAppView();
   }
 }
 
@@ -777,7 +761,7 @@ function setAppBackgroundInert(inert: boolean): void {
   if (appState.currentView === "apps" && appState.mainEl) roots.add(appState.mainEl);
   roots.forEach((root) =>
     root
-      .querySelectorAll<HTMLElement>(".list-page-head, .list-search, .list-rows, .app-detail, .app-toast")
+      .querySelectorAll<HTMLElement>(".list-page-head, .list-search, .list-rows, .app-detail, .action-toast")
       .forEach((element) => {
         element.inert = inert;
       }),
@@ -859,15 +843,7 @@ async function archiveApp(d: AppView): Promise<void> {
     }
   } catch (error) {
     appSaving = false;
-    const message = errMessage(error, "Could not archive app.");
-    if (currentAppActionView(d.id) === "target") {
-      appNotices.detail = { id: d.id, text: message };
-      drawAppDetail(activeApp!);
-    } else {
-      appNotices.list = "";
-      appToast = { app: d, text: message };
-      drawCurrentAppView();
-    }
+    showAppError(d, errMessage(error, "Could not archive app."));
   }
 }
 
@@ -903,21 +879,13 @@ async function restoreApp(d: AppView): Promise<void> {
     }
   } catch (error) {
     appSaving = false;
-    const message = errMessage(error, "Could not restore app.");
-    if (currentAppActionView(d.id) === "target") {
-      appNotices.detail = { id: d.id, text: message };
-      drawAppDetail(activeApp!);
-    } else {
-      appNotices.list = "";
-      appToast = { app: d, text: message };
-      drawCurrentAppView();
-    }
+    showAppError(d, errMessage(error, "Could not restore app."));
   }
 }
 
 function undoToast(toast: { app: AppView; text: string; undo?: boolean }): TemplateResult {
   const archived = toast.undo && appArchiveUndoAvailable(toast.app);
-  return html`<div class="app-toast" role="status">
+  return html`<div class="action-toast" role="status">
     <span>${toast.text}</span
     >${archived ? html`<button type="button" ?disabled=${appSaving} @click=${() => void restoreApp(toast.app)}>Undo</button>` : nothing}<button
       class="icon-btn"

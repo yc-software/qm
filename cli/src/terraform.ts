@@ -23,7 +23,6 @@ const DERIVED_VARS = new Set([
   "transfer_lifecycle_prefix",
   "deploy_microvm_image",
   "deploy_microvm_execution_role_arn",
-  "db_instance_class",
   "services",
   "secret_names",
 ]);
@@ -224,12 +223,8 @@ export function terraformVars(
   const { strings, json } = derivedValues(config, managedTaskRoles(existing));
   const line = (name: string, value: string): string => `${name.padEnd(19)} = ${value}`;
   const lines = Object.entries(strings).map(([name, value]) => line(name, JSON.stringify(value)));
-  if (!config.aws?.dbInstanceClass) {
-    const preserved = hclAssignment(existing, "db_instance_class");
-    if (preserved !== undefined) lines.push(preserved);
-  }
   for (const name of new Set([...Object.keys(OPERATOR_DEFAULTS), ...declared])) {
-    if (DERIVED_VARS.has(name)) continue;
+    if (DERIVED_VARS.has(name) || Object.hasOwn(strings, name)) continue;
     const preserved = hclAssignment(existing, name);
     if (preserved !== undefined) lines.push(preserved);
     else if (OPERATOR_DEFAULTS[name] !== undefined) lines.push(line(name, JSON.stringify(OPERATOR_DEFAULTS[name])));
@@ -277,11 +272,6 @@ export function renderTerraformVars(config: QmConfig, configDir: string): void {
   assertTerraformScaffoldSupportsConfig(config, configDir);
   const existing = readFileSync(path, "utf8");
   const declared = declaredInDir(configDir);
-  if (declared && !declared.includes("core_public_hosts") && derivedValues(config).json["core_public_hosts"]) {
-    throw new CliError(
-      "the vendored AWS scaffold predates core API host routing; update infra/variables.tf and infra/main.tf from the current scaffold before configuring apiUrl or the apps domain",
-    );
-  }
   writeFileSync(path, terraformVars(config, existing, ...(declared ? [declared] : [])));
   ok("rendered infra/terraform.tfvars from the QM deployment config");
 }

@@ -397,14 +397,6 @@ impl Focus {
         Ok(guard)
     }
 
-    pub fn finish(&mut self) -> Result<(), Failure> {
-        INPUT_ACTIVE.store(false, Ordering::Release);
-        ACTIVATION.with(|current| *current.borrow_mut() = Weak::new());
-        self.activation.activated.borrow_mut().clear();
-        self.intervention.take();
-        Ok(())
-    }
-
     pub fn check(&self) -> Result<(), Failure> {
         check_current()?;
         self.activation.retained.check(self.activation.selected.get().0)?;
@@ -434,9 +426,10 @@ pub fn check_current() -> Result<(), Failure> {
 
 impl Drop for Focus {
     fn drop(&mut self) {
-        if let Err(error) = self.finish() {
-            eprintln!("Background focus cleanup failed: {}", error.message);
-        }
+        INPUT_ACTIVE.store(false, Ordering::Release);
+        ACTIVATION.with(|current| *current.borrow_mut() = Weak::new());
+        self.activation.activated.borrow_mut().clear();
+        self.intervention.take();
     }
 }
 

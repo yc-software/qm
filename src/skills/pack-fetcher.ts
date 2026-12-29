@@ -10,6 +10,7 @@ import { errMessage, swallowAs } from "../util/errors.ts";
 import { isPrivateNetworkIp } from "../util/network.ts";
 import { isProbablyBinary } from "../../cli/src/deployment-files.ts";
 import type { FetchedRepo, RepoFile } from "./ingest.ts";
+import { byPath } from "./skill-store.ts";
 import type { PackKind, SkillPack } from "./skill-pack-store.ts";
 
 export interface SkillPackFetcher {
@@ -249,41 +250,39 @@ export function createGitFetcher(opts: GitFetcherOptions = {}): SkillPackFetcher
       }
     };
     await walk(root);
-    return files.sort((a, b) => {
-      if (a.path < b.path) return -1;
-      if (a.path > b.path) return 1;
-      return 0;
-    });
+    return files.sort(byPath);
+  }
+
+  async function inTempDir<T>(
+    pack: SkillPack,
+    prefix: string,
+    run: (ctx: { ref: string; repo: ValidatedRepo; auth: GitAuth | undefined; work: string }) => Promise<T>,
+  ): Promise<T> {
+    const ref = (pack.ref ?? "").trim();
+    if (ref && !SHA_PREFIX_RE.test(ref) && !BRANCH_RE.test(ref)) throw new Error(`invalid skill pack ref: ${ref}`);
+    const repo = await validateRepoUrl(pack.url, allowLocalRepos, lookup);
+    const auth = opts.resolveAuth ? await opts.resolveAuth(pack) : undefined;
+    const work = await mkdtemp(join(tmpdir(), prefix));
+    try {
+      return await run({ ref, repo, auth, work });
+    } finally {
+      await rm(work, { recursive: true, force: true }).catch(swallowAs("skill pack: remove temp clone", undefined));
+    }
   }
 
   return {
-    async fetch(pack) {
-      const ref = (pack.ref ?? "").trim();
-      if (ref && !SHA_PREFIX_RE.test(ref) && !BRANCH_RE.test(ref)) throw new Error(`invalid skill pack ref: ${ref}`);
-      const repo = await validateRepoUrl(pack.url, allowLocalRepos, lookup);
-      const auth = opts.resolveAuth ? await opts.resolveAuth(pack) : undefined;
-
-      const work = await mkdtemp(join(tmpdir(), "qm-skill-src-"));
-      const repoDir = join(work, "repo");
-      try {
+    fetch: (pack) =>
+      inTempDir(pack, "qm-skill-src-", async ({ ref, repo, auth, work }) => {
+        const repoDir = join(work, "repo");
         await git(["clone", "--no-checkout", "--quiet", repo.url, "repo"], work, auth, repo.gitConfig);
         await git(["checkout", "--detach", "--quiet", ref || "HEAD"], repoDir, undefined);
         const commit = (await git(["rev-parse", "HEAD"], repoDir, undefined)).trim();
-        const files = await readTree(repoDir);
-        return { commit, files };
-      } finally {
-        await rm(work, { recursive: true, force: true }).catch(swallowAs("skill pack: remove temp clone", undefined));
-      }
-    },
+        return { commit, files: await readTree(repoDir) };
+      }),
 
-    async resolveRef(pack) {
-      const ref = (pack.ref ?? "").trim();
-      if (ref && !SHA_PREFIX_RE.test(ref) && !BRANCH_RE.test(ref)) throw new Error(`invalid skill pack ref: ${ref}`);
-      const repo = await validateRepoUrl(pack.url, allowLocalRepos, lookup);
-      const auth = opts.resolveAuth ? await opts.resolveAuth(pack) : undefined;
-      const target = ref && BRANCH_RE.test(ref) && !SHA_PREFIX_RE.test(ref) ? ref : "HEAD";
-      const work = await mkdtemp(join(tmpdir(), "qm-skill-ref-"));
-      try {
+    resolveRef: (pack) =>
+      inTempDir(pack, "qm-skill-ref-", async ({ ref, repo, auth, work }) => {
+        const target = ref && BRANCH_RE.test(ref) && !SHA_PREFIX_RE.test(ref) ? ref : "HEAD";
         const out = await git(["ls-remote", repo.url, target], work, auth, repo.gitConfig);
         const sha =
           out
@@ -293,9 +292,6 @@ export function createGitFetcher(opts: GitFetcherOptions = {}): SkillPackFetcher
             ?.split(/\s+/)[0] ?? "";
         if (!SHA_PREFIX_RE.test(sha)) throw new Error(`could not resolve ref "${target}" for skill pack`);
         return sha;
-      } finally {
-        await rm(work, { recursive: true, force: true }).catch(swallowAs("skill pack: remove temp clone", undefined));
-      }
-    },
+      }),
   };
 }

@@ -106,7 +106,6 @@ export function createSlackSurface(deps: {
         timestamps: [threadTs],
         limit: 1,
         includeDeleted: true,
-        noFallback: true,
       });
       return `${container}:${message?.sub ?? threadTs}`;
     },

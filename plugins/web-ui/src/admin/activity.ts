@@ -1,5 +1,6 @@
 import { html, render } from "lit";
 import { relTime } from "../ui.ts";
+import { headSlice } from "../../../chassis/src/text.ts";
 import { bareCard, load, pageHeader, pager, skeletonTable, stacked, table } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
 import { scopePicker } from "./scope-picker.ts";
@@ -85,7 +86,7 @@ function errors(page: AdminPage, data: Row): [string, unknown] {
         {
           node: html`<details class="error-message">
             <summary>
-              <span class="error-preview">${text.split("\n")[0].slice(0, 160)}</span
+              <span class="error-preview">${headSlice(text.split("\n")[0], 160)}</span
               ><span class="error-full">${text}</span>
             </summary>
           </details>`,

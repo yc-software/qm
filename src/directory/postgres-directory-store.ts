@@ -338,24 +338,13 @@ export function createPostgresDirectoryStore(connectionString: string): Director
         const covers = rosterCoversAudience(row);
         const isExternal = row.is_external === true;
         const observed = row.observed_at != null;
-        const prev = out.get(key);
-        if (!prev) {
-          out.set(key, { kind, covers, isExternal, observed });
-        } else if (prev.kind !== "channel" && kind === "channel") {
-          out.set(key, {
-            kind,
-            covers: prev.covers && covers,
-            isExternal: prev.isExternal || isExternal,
-            observed: prev.observed || observed,
-          });
-        } else {
-          out.set(key, {
-            kind: prev.kind,
-            covers: prev.covers && covers,
-            isExternal: prev.isExternal || isExternal,
-            observed: prev.observed || observed,
-          });
-        }
+        const prev = out.get(key) ?? { kind, covers, isExternal, observed };
+        out.set(key, {
+          kind: kind === "channel" ? kind : prev.kind,
+          covers: prev.covers && covers,
+          isExternal: prev.isExternal || isExternal,
+          observed: prev.observed || observed,
+        });
       }
       const sync = syncRows[0];
       return {
@@ -374,7 +363,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       return rosterPrincipalIds("channel", channelId);
     },
 
-    async channelRosters(tenant, channelIds) {
+    async channelRosters(tenant, channelIds, principals) {
       const rosters = new Map<string, string[]>();
       if (!channelIds.length) return rosters;
       const rows = await pg.forTenant(tenant).q(
@@ -382,8 +371,9 @@ export function createPostgresDirectoryStore(connectionString: string): Director
          FROM unnest($3::text[]) AS ids(channel_id)
          JOIN directory_channels c ON c.tenant_id = $1 AND c.org_id = $2 AND c.channel_id = ids.channel_id
          LEFT JOIN directory_channel_members m ON m.tenant_id = $1 AND m.org_id = $2 AND m.channel_id = c.channel_id
+          AND ($4::text[] IS NULL OR m.principal_id = ANY($4::text[]))
          WHERE c.roster_known = TRUE AND c.is_external = FALSE`,
-        [tenant.id, orgId, [...new Set(channelIds)]],
+        [tenant.id, orgId, [...new Set(channelIds)], principals?.flatMap(rosterIds)],
       );
       for (const row of rows) {
         const channelId = row.channel_id as string;
@@ -502,7 +492,12 @@ export function createPostgresDirectoryStore(connectionString: string): Director
 
     memberRecallRooms: createMemberRecallRooms({ pg, orgId }),
 
-    async list() {
+    async list(principalIds) {
+      if (principalIds) {
+        if (!principalIds.length) return [];
+        const matches = await membersMatching(principalIds);
+        return matches.sort((a, b) => Number(a.principalId > b.principalId) - Number(a.principalId < b.principalId));
+      }
       const rows = await q(`SELECT ${MEMBER_COLS} FROM directory_members WHERE org_id = $1`, [orgId]);
       return rows.map(memberRow);
     },

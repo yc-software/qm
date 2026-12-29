@@ -185,7 +185,9 @@ describe("unified slackInstallationStore provisioning", () => {
       assert.equal(baseDone.personaId, undefined);
       assert.equal((await store.get())?.signingSecret, "sign-1");
 
+      const workspace = { tenant };
       const personaCreated = await store.createApp({
+        workspace,
         personaId: "p-1",
         name: "Bosun",
         iconUrl: "https://cdn.example.com/bosun.png",
@@ -193,7 +195,12 @@ describe("unified slackInstallationStore provisioning", () => {
       });
       assert.equal(iconsSet.at(-1), "A0APP2 512x512");
       const setIcon = (name: string, personaId = "p-1") =>
-        store.setAppIcon({ personaId, iconUrl: `https://cdn.example.com/${name}.png`, updatedBy: "owner-1" });
+        store.setAppIcon({
+          workspace,
+          personaId,
+          iconUrl: `https://cdn.example.com/${name}.png`,
+          updatedBy: "owner-1",
+        });
       assert.deepEqual(await setIcon("bosun-v2"), { ok: true });
       assert.deepEqual(await setIcon("gone"), {
         ok: false,
@@ -208,16 +215,17 @@ describe("unified slackInstallationStore provisioning", () => {
       await map.put(key, { ...pending, personaWorkspace: undefined });
       await assert.rejects(store.completeOAuth({ code: "unused", state: personaState }), /Re-create/);
       await map.put(key, pending);
-      await assert.rejects(store.completeOAuth({ code: "wrong-team", state: personaState }), /workspace/);
-      assert.deepEqual(await store.listPersonaApps(), []);
-      const personaDone = await store.completeOAuth({ code: "code-p1", state: personaState });
+      await assert.rejects(store.completeOAuth({ workspace, code: "wrong-team", state: personaState }), /workspace/);
+      assert.deepEqual(await store.listPersonaApps(workspace), []);
+      const personaDone = await store.completeOAuth({ workspace, code: "code-p1", state: personaState });
       assert.equal(personaDone.personaId, "p-1");
-      const listed = await store.listPersonaApps();
+      const listed = await store.listPersonaApps(workspace);
       assert.equal(listed.length, 1);
       assert.equal(listed[0]!.personaId, "p-1");
 
       let receivedEvent: Record<string, unknown> | undefined;
-      const recv = store.receiver("p-1", "sign-2", undefined, listed[0]!.version);
+      const worker = createSlackInstallationStore("org-1", map, "test-key", { fetchImpl });
+      const recv = worker.receiver("p-1", "sign-2", undefined, listed[0]!.version);
       recv.init({
         processEvent: async (ev: { body: Record<string, unknown>; ack: () => Promise<void> }) => {
           receivedEvent = ev.body;
@@ -234,17 +242,17 @@ describe("unified slackInstallationStore provisioning", () => {
       const send = async (body: string, type = "application/json") => {
         const result = mockRes();
         const headers = { ...signedHeaders("sign-2", body), "content-type": type };
-        await store.handleHttpEvent("p-1", mockReq({ headers, body }), result.res, { tenant });
+        await worker.handleHttpEvent("p-1", mockReq({ headers, body }), result.res, { tenant });
         return result.status;
       };
       const before = calls.length;
       assert.equal(await send(eventBody), 503);
-      await store.listPersonaApps({ tenant });
+      await worker.listPersonaApps(workspace);
       assert.equal(calls.length, before + 1);
       assert.equal(await send(eventBody.replace("T0TEAM", "T2")), 403);
       assert.equal(receivedEvent, undefined);
       const badRes = mockRes();
-      await store.handleHttpEvent(
+      await worker.handleHttpEvent(
         "p-1",
         mockReq({ headers: signedHeaders("wrong", eventBody), body: eventBody }),
         badRes.res,
@@ -271,13 +279,13 @@ describe("unified slackInstallationStore provisioning", () => {
       const rotated = createSlackInstallationStore("org-1", map, "test-key", { fetchImpl });
       await rotated.set({ botToken: "xoxb-rotated", teamId: "T0TEAM", updatedBy: "admin-1" });
       assert.equal(await send(eventBody), 503);
-      await store.listPersonaApps({ tenant });
+      await worker.listPersonaApps(workspace);
       assert.equal(await send(eventBody), 200);
       const legacy = await map.get(key);
       assert.ok(legacy && legacy.kind !== "config-token" && !legacy.disabled);
       await rotated.set({ botToken: "xoxb-grid", teamId: "T0TEAM", updatedBy: "admin-1" });
       await map.put(key, { ...legacy, personaWorkspace: { teamId: "T0TEAM", enterpriseId: "E1" } });
-      await store.listPersonaApps({ tenant });
+      await worker.listPersonaApps(workspace);
       const grid = (team: string, id: string, top?: string) =>
         JSON.stringify({
           ...JSON.parse(eventBody),
@@ -304,18 +312,18 @@ describe("unified slackInstallationStore provisioning", () => {
       assert.equal(receivedEvent, undefined);
       delete legacy.personaWorkspace;
       await map.put(key, legacy);
-      assert.deepEqual(await store.listPersonaApps(), []);
-      assert.equal(await store.hasPersonaApp("p-1"), false);
+      assert.deepEqual(await store.listPersonaApps(workspace), []);
+      assert.equal(await store.hasPersonaApp("p-1", workspace), false);
       assert.equal(await send(eventBody), 403);
       assert.equal(receivedEvent, undefined);
       await recv.stop();
 
-      assert.equal((await store.appStatus("p-1")).inactive, true);
+      assert.equal((await store.appStatus("p-1", undefined, workspace)).inactive, true);
       assert.deepEqual(await setIcon("bosun"), { ok: false, error: "missing_workspace_binding" });
       await assert.rejects(store.deleteApp({ personaId: "p-1", updatedBy: "owner-1", deleteRemote: true }), /inactive/);
       assert.ok(!calls.some((c) => c.url.endsWith("/apps.manifest.delete")));
       await store.deleteApp({ personaId: "p-1", updatedBy: "owner-1" });
-      assert.equal((await store.appStatus("p-1")).inactive, undefined);
+      assert.equal((await store.appStatus("p-1", undefined, workspace)).inactive, undefined);
     }));
 
   it("only accepts manual apps in the approved workspace and rechecks stored bindings on base rotation", () =>
@@ -359,24 +367,26 @@ describe("unified slackInstallationStore provisioning", () => {
       assert.equal(baseLookups, 2);
       await store.attachHttpApp({ ...manual, workspace });
       assert.equal(await store.hasPersonaApp(manual.personaId, workspace), true);
+      assert.equal(await store.hasPersonaApp(manual.personaId, { ...workspace }), true);
+      assert.equal(baseLookups, 2);
       await store.set({ botToken: "xoxb-other", teamId: "T2", updatedBy: "admin" });
       await assert.rejects(store.attachHttpApp({ ...manual, workspace }), /workspace/);
       assert.deepEqual(await store.listPersonaApps(workspace), []);
       await store.set({ botToken: "xoxb-base", teamId: "T0BYO", updatedBy: "admin" });
-      const status = await store.attachHttpApp(manual);
+      const status = await store.attachHttpApp({ ...manual, workspace });
       assert.equal(status.status, "connected");
       assert.equal(status.teamId, "T0BYO");
       assert.equal(status.appId, "A0BYO");
       await store.set({ botToken: "xoxb-rotated", teamId: "T0BYO", updatedBy: "admin" });
       assert.equal((await store.listPersonaApps(workspace)).length, 1);
       await store.set({ botToken: "xoxb-grid", teamId: "T0BYO", updatedBy: "admin" });
-      assert.deepEqual(await store.listPersonaApps(), []);
-      assert.equal(await store.hasPersonaApp(manual.personaId), false);
-      assert.equal((await store.appStatus(manual.personaId)).status, "unconnected");
-      await assert.rejects(store.attachHttpApp(manual), /workspace/);
+      assert.deepEqual(await store.listPersonaApps(workspace), []);
+      assert.equal(await store.hasPersonaApp(manual.personaId, workspace), false);
+      assert.equal((await statusFor()).status, "unconnected");
+      await assert.rejects(store.attachHttpApp({ ...manual, workspace }), /workspace/);
     }));
   it("aims the org config token at the app Slack reports for the persona's bot token, not one the caller names", () =>
-    withTenant("00000000-0000-0000-0000-000000000001", async () => {
+    withTenant("00000000-0000-0000-0000-000000000001", async (tenant) => {
       const orgTokenCalls: string[] = [];
       let rotateOk = true;
       const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
@@ -398,7 +408,13 @@ describe("unified slackInstallationStore provisioning", () => {
       });
       await store.setConfigToken({ refreshToken: "xoxe-1-initial", updatedBy: "admin-1" });
       await store.set({ botToken: "xoxb-base", teamId: "T0BYO", updatedBy: "admin" });
-      const input = { personaId: "p-9", botToken: "xoxb-owner", signingSecret: "sec", updatedBy: "admin" };
+      const input = {
+        workspace: { tenant },
+        personaId: "p-9",
+        botToken: "xoxb-owner",
+        signingSecret: "sec",
+        updatedBy: "admin",
+      };
       assert.equal((await store.attachHttpApp({ ...input, appId: "A0MAINQM" } as typeof input)).appId, "A0BYO");
       assert.deepEqual(await store.setAppIcon({ ...input, iconUrl: "https://cdn.example.com/x.png" }), { ok: true });
       assert.equal(iconsSet.at(-1), "A0BYO 512x512");

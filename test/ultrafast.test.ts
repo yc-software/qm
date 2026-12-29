@@ -37,12 +37,12 @@ for (const [baseId, shortCost, longCost] of [
     const oauth = { kind: "oauth", oauth: { accessToken: "test" } } as never;
     assert.equal(resolveIndividualAuthRouting(null, oauth, id), null);
     const apiKey = { kind: "apikey", apiKey: "test" } as never;
-    assert.equal(resolveIndividualAuthRouting(null, apiKey, id)?.model, id);
+    assert.equal(resolveIndividualAuthRouting(null, apiKey, id), null);
     assert.equal(resolveIndividualAuthRouting(apiKey, null, id), null);
   });
 
   for (const gateway of [false, true]) {
-    test(`${baseId} Ultrafast reaches the wire across every runtime call path (${gateway ? "gateway" : "direct"})`, async (t) => {
+    test(`${baseId} Ultrafast reaches the gateway, and an own key sends no service tier, on every runtime call path (${gateway ? "gateway" : "direct"})`, async (t) => {
       const config = gateway
         ? {
             url: "https://gateway.example.test/v1",
@@ -83,7 +83,7 @@ for (const [baseId, shortCost, longCost] of [
         const response = "result" in result ? await result.result() : await result;
         assert.ok(request, `${method}: ${response.errorMessage}`);
         assert.equal(request.body.model, gateway ? `router/${baseId}` : baseId);
-        assert.equal(request.body.service_tier, "ultrafast");
+        assert.equal(request.body.service_tier, gateway ? "ultrafast" : undefined);
         assert.deepEqual(request.body.metadata, { preserved: "yes" });
         assert.equal(response.model, id);
         if (gateway) assert.equal(request.headers.get("api-key"), "gateway-key");

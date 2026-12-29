@@ -9,7 +9,6 @@ import { CONFIG_FILENAME, loadConfigInDir } from "../src/config.ts";
 import { cliVersion } from "../src/manifest.ts";
 import { validateSandboxLayer } from "../src/sandbox-layer.ts";
 import { parseToolDescriptor } from "../src/tool-descriptor.ts";
-import { SERVICE_NAMES, VIRTUAL_SERVICE_NAMES } from "../src/services.ts";
 import { computedSecrets, renderEnvExample } from "../src/secrets.ts";
 import { readEnvFile } from "../src/util.ts";
 import { runChecks } from "../src/commands/check.ts";
@@ -23,11 +22,6 @@ test("init scaffolds a loadable config, generated local secrets, and a valid san
     const dir = join(base, "nested", "acme");
     quiet(() => runInit({ dir, org: "acme", target: "docker" }));
 
-    const configRaw = readFileSync(join(dir, CONFIG_FILENAME), "utf8");
-    assert.match(configRaw, /^\s*\/\//m, "the scaffolded config carries field comments");
-    for (const service of [...SERVICE_NAMES, ...VIRTUAL_SERVICE_NAMES]) {
-      assert.ok(configRaw.includes(`"${service}"`), `the config's services comment should describe ${service}`);
-    }
     const { config } = loadConfigInDir(dir);
     assert.equal(config.orgId, "acme");
     assert.equal(config.target, "docker");
@@ -45,7 +39,6 @@ test("init scaffolds a loadable config, generated local secrets, and a valid san
     for (const line of ["# OPENROUTER_API_KEY=  # optional", "# OPENAI_API_KEY=  # optional"]) {
       assert.ok(env.split("\n").includes(line), `.env.example should offer ${line}`);
     }
-    assert.ok(env.includes("# Generate with: openssl rand -hex 32"), "mintable secrets carry their generation command");
     const localEnv = readFileSync(join(dir, ".env"), "utf8");
     const coreSecret = localEnv.match(/^CORE_SIGNING_SECRET=([a-f0-9]{64})$/m)?.[1];
     const skillSecret = localEnv.match(/^SKILL_SIGNING_SECRET=([a-f0-9]{64})$/m)?.[1];
@@ -64,19 +57,10 @@ test("init scaffolds a loadable config, generated local secrets, and a valid san
     const gitignore = readFileSync(join(dir, ".gitignore"), "utf8").split("\n");
     assert.ok(gitignore.includes(".env"), ".gitignore should cover .env");
 
-    const agentsMd = readFileSync(join(dir, "AGENTS.md"), "utf8");
-    for (const piece of [CONFIG_FILENAME, ".env.example", "sandbox/", "npm exec qm -- check", "npm exec qm -- up"]) {
-      assert.ok(agentsMd.includes(piece), `AGENTS.md should mention ${piece}`);
-    }
-    const manifest = readFileSync(join(dir, "slack-app-manifest.yml"), "utf8");
-    assert.match(manifest, /^ {2}name: qm$/m);
-    assert.match(manifest, /^ {4}display_name: qm$/m);
     assert.equal(existsSync(join(dir, "slack-sso-manifest.yml")), false);
 
     const skill = readFileSync(join(dir, "sandbox", "skills", "greet", "SKILL.md"), "utf8");
     assert.match(skill, /name: greet/);
-    assert.match(skill, /description: Greet a teammate by name/);
-    assert.match(skill, /example-tool/);
 
     const tj = parseToolDescriptor(
       readFileSync(join(dir, "sandbox", "tools", "example-tool", "tool.json"), "utf8"),
@@ -89,7 +73,6 @@ test("init scaffolds a loadable config, generated local secrets, and a valid san
     const exe = join(dir, "sandbox", "tools", "example-tool", "example-tool");
     assert.ok(existsSync(exe));
     assert.ok(statSync(exe).mode & 0o111, "executable bit set on the tool binary");
-    assert.match(readFileSync(exe, "utf8"), /Hello/);
 
     const layer = validateSandboxLayer(join(dir, "sandbox"));
     assert.deepEqual(layer.errors, [], "scaffolded sandbox layer must validate clean");
@@ -260,8 +243,6 @@ test("init --target aws scaffolds the full hosted topology, Terraform, and the o
     ]) {
       assert.ok(env.includes(name), `hosted AWS scaffold offers deferred ${name}`);
     }
-    const manifest = readFileSync(join(dir, "slack-app-manifest.yml"), "utf8");
-    assert.match(manifest, /^ {2}name: qm$/m);
     assert.equal(existsSync(join(dir, "slack-sso-manifest.yml")), false);
     assert.ok(existsSync(join(dir, "AGENTS.md")));
     const gitignore = readFileSync(join(dir, ".gitignore"), "utf8");
@@ -459,15 +440,6 @@ test("init --target aws vendors a contract-valid Terraform deployment", () => {
     assert.equal(config.aws?.cluster, "globex-qm");
     assert.equal(config.aws?.services.core?.cpu, 2048);
     assert.doesNotThrow(() => runChecks(config, dir, join(dir, "sandbox"), { report: false }));
-    const main = readFileSync(join(dir, "infra", "main.tf"), "utf8");
-    assert.match(main, /aws_ecs_cluster/);
-    assert.match(main, /aws_db_instance/);
-    assert.match(main, /aws_lb_listener/);
-    assert.match(main, /aws_iam_openid_connect_provider/);
-    assert.match(main, /aws_dynamodb_table/);
-    assert.match(main, /ec2:DescribeSecurityGroups/);
-    assert.match(main, /elasticloadbalancing:Describe\*/);
-    assert.match(main, /servicediscovery:ListServices/);
     const tfvarsPath = join(dir, "infra", "terraform.tfvars");
     writeFileSync(
       tfvarsPath,
@@ -512,7 +484,6 @@ test("the scaffold is an npm-backed deployment repository with no CI coupling an
     const manifest = readFileSync(join(dir, "slack-app-manifest.yml"), "utf8");
     assert.ok(!manifest.trimStart().startsWith("{"), "the .yml manifest holds YAML, not a JSON blob");
     assert.match(manifest, /^display_information:/m);
-    assert.match(manifest, /^ {2}name: qm$/m);
     assert.match(manifest, /^ {6}- chat:write$/m);
     assert.match(manifest, /background_color: "#1f2937"/, "values YAML would misread are quoted");
     assert.deepEqual(

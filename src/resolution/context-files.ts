@@ -146,7 +146,12 @@ export function createSharedFileAccess(input: SharedFileAccessInput) {
                 const { kind, ref } = parseScopeId(scope);
                 const worn =
                   kind === "persona" && ref
-                    ? await input.personas!.forTurn(ref, input.actor.id, input.targetScope, consultation)
+                    ? await input.personas!.forTurn(
+                        ref,
+                        input.actor.id,
+                        input.targetScope,
+                        consultation ?? { tenant: input.tenant },
+                      )
                     : null;
                 return worn && typeof worn === "object" ? scope : null;
               }),

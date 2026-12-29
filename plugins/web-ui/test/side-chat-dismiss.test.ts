@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { item } from "./item-fixture.ts";
-import { harness, settle } from "./deep-link-boot-fixture.ts";
+import { harness, runtimeConfig, settle } from "./deep-link-boot-fixture.ts";
 import type { CoreSession } from "../src/core-bridge.ts";
 
-test("clicking outside an open side chat collapses it, clicking inside keeps it open", async () => {
+test("an open side chat leaves the main composer working and collapses only on an outside click", async () => {
   const source: CoreSession = {
     id: "source",
     threadRef: "web:tester:source",
@@ -28,6 +28,7 @@ test("clicking outside an open side chat collapses it, clicking inside keeps it 
     listSessions: [source, side],
     items,
     api(path) {
+      if (path.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
       if (path.startsWith("/api/sessions/side?")) return Response.json({ session: side, items: sideItems });
       return undefined;
     },
@@ -53,6 +54,16 @@ test("clicking outside an open side chat collapses it, clicking inside keeps it 
     press(open()!.querySelector(".message-row")!);
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.ok(open(), "a click inside the side chat keeps it open");
+    const main = [...document.querySelectorAll<HTMLElement>(".composer-wrap")].find((form) => !open()!.contains(form))!;
+    const button = main.querySelector<HTMLButtonElement>(".loadout-button")!;
+    button.getBoundingClientRect = () => new window.DOMRect(400, 600, 120, 30);
+    button.click();
+    await settle(() => Boolean(main.querySelector<HTMLElement>(".loadout-popover")?.style.left));
+    assert.equal(main.querySelector<HTMLElement>(".loadout-popover")!.style.left, "400px");
+    let attaching = false;
+    main.querySelector(".file-input")!.addEventListener("click", () => (attaching = true));
+    main.querySelector<HTMLButtonElement>(".composer-attach")!.click();
+    assert.ok(attaching, "Attach opens the main composer's file input");
     press(document.querySelector(".chat-scroll > .message-stack > .message-row")!);
     await settle(() => !open() && Boolean(document.querySelector(".side-chat-card.collapsed")));
     assert.ok(!open() && document.querySelector(".side-chat-card.collapsed"));

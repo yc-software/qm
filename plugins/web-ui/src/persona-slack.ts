@@ -72,12 +72,22 @@ export function personaSlackSection(
   const current = state;
   const isOrgAdmin = can("admin");
 
-  const runCreate = async (body: Record<string, unknown> = {}) => {
+  const act = async (fallback: string, work: () => Promise<void>) => {
     current.busy = true;
     current.error = "";
     current.notice = "";
     redraw();
     try {
+      await work();
+    } catch (e) {
+      current.error = errMessage(e, fallback);
+    }
+    current.busy = false;
+    redraw();
+  };
+
+  const runCreate = (body: Record<string, unknown> = {}) =>
+    act("Couldn't create Slack app.", async () => {
       const next = await api<PersonaSlackStatus>(`/api/personas/${encodeURIComponent(personaId)}/slack/create`, {
         method: "POST",
         body: JSON.stringify(body),
@@ -89,12 +99,7 @@ export function personaSlackSection(
         next.slackIconWarning,
       );
       if (next.oauthAuthorizeUrl) window.open(next.oauthAuthorizeUrl, "_blank", "noopener");
-    } catch (e) {
-      current.error = errMessage(e, "Couldn't create Slack app.");
-    }
-    current.busy = false;
-    redraw();
-  };
+    });
 
   const onAddClick = () => {
     if (current.status?.hasOrgConfigToken && current.status.publicUrlConfigured) {
@@ -106,12 +111,16 @@ export function personaSlackSection(
     }
   };
 
-  const submitConfigToken = async (e: SubmitEvent) => {
+  const submitted = (e: SubmitEvent): FormData | null => {
     e.preventDefault();
-    if (current.busy) return;
-    const form = e.currentTarget as HTMLFormElement;
-    const raw = ((form.elements.namedItem("token") as HTMLInputElement | null)?.value ?? "").trim();
-    const saveOrg = Boolean((form.elements.namedItem("saveOrg") as HTMLInputElement | null)?.checked);
+    return current.busy || !(e.currentTarget instanceof HTMLFormElement) ? null : new FormData(e.currentTarget);
+  };
+  const text = (form: FormData, name: string): string => String(form.get(name) ?? "").trim();
+
+  const submitConfigToken = async (e: SubmitEvent) => {
+    const form = submitted(e);
+    if (!form) return;
+    const raw = text(form, "token");
     if (!raw) {
       current.error = "Paste a Slack App Configuration refresh token (xoxe-1-…) or access token (xoxe.xoxp-…).";
       redraw();
@@ -119,45 +128,28 @@ export function personaSlackSection(
     }
     const tokenBody = raw.startsWith("xoxe.") ? { accessToken: raw } : { refreshToken: raw };
     const createBody = raw.startsWith("xoxe.") ? { configToken: raw } : { refreshToken: raw };
-    current.busy = true;
-    current.error = "";
-    redraw();
-    try {
-      if (isOrgAdmin && saveOrg) {
+    await act("Couldn't save config token.", async () => {
+      if (isOrgAdmin && form.has("saveOrg")) {
         await api("/api/admin/slack-config-token", { method: "PUT", body: JSON.stringify(tokenBody) });
         await runCreate({});
       } else {
         await runCreate(createBody);
       }
-    } catch (err) {
-      current.error = errMessage(err, "Couldn't save config token.");
-      current.busy = false;
-      redraw();
-    }
+    });
   };
 
   const submitManual = async (e: SubmitEvent) => {
-    e.preventDefault();
-    if (current.busy) return;
-    const form = e.currentTarget as HTMLFormElement;
-    const botToken = ((form.elements.namedItem("botToken") as HTMLInputElement | null)?.value ?? "").trim();
-    const signingSecret = ((form.elements.namedItem("signingSecret") as HTMLInputElement | null)?.value ?? "").trim();
-    current.busy = true;
-    current.error = "";
-    redraw();
-    try {
+    const form = submitted(e);
+    if (!form) return;
+    await act("Couldn't connect Slack app.", async () => {
       current.status = await api<PersonaSlackStatus>(`/api/personas/${encodeURIComponent(personaId)}/slack`, {
         method: "PUT",
-        body: JSON.stringify({ botToken, signingSecret }),
+        body: JSON.stringify({ botToken: text(form, "botToken"), signingSecret: text(form, "signingSecret") }),
       });
       current.showSetup = false;
       current.showManual = false;
       current.notice = "Slack app connected.";
-    } catch (err) {
-      current.error = errMessage(err, "Couldn't connect Slack app.");
-    }
-    current.busy = false;
-    redraw();
+    });
   };
 
   const disconnect = async (deleteRemote: boolean) => {
@@ -166,21 +158,13 @@ export function personaSlackSection(
       ? "Disconnect and delete this Slack app from Slack?"
       : "Disconnect this Slack app from the bot?";
     if (!window.confirm(prompt)) return;
-    current.busy = true;
-    current.error = "";
-    current.notice = "";
-    redraw();
-    try {
+    await act("Couldn't disconnect Slack app.", async () => {
       current.status = await api<PersonaSlackStatus>(`/api/personas/${encodeURIComponent(personaId)}/slack`, {
         method: "DELETE",
         body: JSON.stringify({ deleteRemote }),
       });
       current.notice = "Slack app disconnected.";
-    } catch (err) {
-      current.error = errMessage(err, "Couldn't disconnect Slack app.");
-    }
-    current.busy = false;
-    redraw();
+    });
   };
 
   const status = current.status;

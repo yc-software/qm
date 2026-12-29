@@ -23,7 +23,7 @@ import type { Tenant } from "../tenants/context.ts";
 import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
-import { snippet } from "../util/text.ts";
+import { snippet } from "../../plugins/chassis/src/text.ts";
 import {
   fileArtifactId,
   artifactPath,
@@ -210,7 +210,6 @@ export function createSessionMethods(
     managedGroupMemberships,
     filesForViewer,
     sharedRefsForViewer,
-    canUseContext,
     currentResourceScopesForViewer,
     contextsFor,
     currentApprovals,
@@ -464,7 +463,7 @@ export function createSessionMethods(
     const session = await deps.sessions.get(sessionId);
     if (!session?.origin || !fireOrigins.has(session.origin)) return null;
     if (fireScope !== "accessible" && session.scopeId !== fireScope) return null;
-    return (await canUseContext(principalId, session.scopeId)) ? session : null;
+    return (await principalCanAccessCurrentScope(principalId, session.scopeId)) ? session : null;
   };
   const pinView = (
     rec: { id: string; text?: string; entrySeq?: number; addedBy: string; createdAt: number },
@@ -855,7 +854,7 @@ export function createSessionMethods(
     async uploadFileForViewer(tenant, principalId, input) {
       const personal = scopeId("personal", principalId);
       const createdInScope = input.scopeId ?? personal;
-      if (!(await canUseContext(principalId, createdInScope))) return null;
+      if (!(await principalCanAccessCurrentScope(principalId, createdInScope))) return null;
       const ownerScopeId = holdsItsFiles(createdInScope) ? createdInScope : personal;
       const name = safeAttachmentName(input.name);
       const mimetype = (input.mimetype ?? mimeFromName(name)).split(";")[0]!.trim().toLowerCase() || mimeFromName(name);
@@ -1825,6 +1824,7 @@ export function createSessionMethods(
             id: d.id,
             ownerScopeId: d.ownerScopeId,
             createdBy: d.createdBy,
+            createdInScope: d.createdInScope,
             grantRef: encodeRef(deployRef(d.id)),
             ...((d.name ?? d.displayName) ? { name: d.name ?? d.displayName } : {}),
           }
