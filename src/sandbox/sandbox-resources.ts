@@ -36,6 +36,7 @@ import type {
   LiveComputerLimit,
 } from "./sandbox.ts";
 import type { SandboxImages } from "./sandbox-settings.ts";
+import type { Destination } from "../types.ts";
 import { JOB_COMPUTER_SCOPE_PREFIX } from "./home-snapshot.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import type { LoadSample } from "./load-probe.ts";
@@ -64,6 +65,7 @@ export interface SandboxResource {
   personUsed?: true;
   actsAsCreator?: true;
   internalOnly?: true;
+  origin?: Destination;
 }
 
 export interface SandboxAccessPlan {
@@ -111,6 +113,7 @@ export interface SandboxResources {
     swarmId?: string,
     personUsed?: boolean,
     turn?: MemberTurn,
+    origin?: Destination,
   ): Promise<SandboxResource>;
   eachJobComputer(work: (computer: SandboxResource) => Promise<void>): Promise<void>;
   retireJobComputer(id: string, seenState: SandboxResource["state"]): Promise<void>;
@@ -560,7 +563,7 @@ export function createSandboxResources(opts: {
         );
         if (record.state === "retired")
           availableActions = (record.cleanupPending || record.error) && backend?.destroyScope ? ["retire"] : [];
-        sandboxes.push({ ...record, holders: undefined, availableActions });
+        sandboxes.push({ ...record, holders: undefined, origin: undefined, availableActions });
       }
       return {
         sandboxes,
@@ -569,7 +572,7 @@ export function createSandboxResources(opts: {
         providers: profiles(),
       };
     },
-    async create(actorId, scopeId, backend, name, reservationId, jobOnly, machine, swarmId, personUsed, turn) {
+    async create(actorId, scopeId, backend, name, reservationId, jobOnly, machine, swarmId, personUsed, turn, origin) {
       await initialize();
       await authorize(actorId, scopeId);
       const sandbox = provider(backend);
@@ -608,6 +611,7 @@ export function createSandboxResources(opts: {
         ...(personUsed ? { personUsed } : {}),
         ...(actsAsCreator ? { actsAsCreator } : {}),
         ...(internalOnly ? { internalOnly } : {}),
+        ...(origin ? { origin } : {}),
       };
       return opts.lock.withLock(`sandbox-resource:${id}`, async () => {
         const existing = await opts.records.get(id);

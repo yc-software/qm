@@ -2126,6 +2126,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           accessSandboxResource: accessResource,
           usableSandboxResources: usableResources,
           memberTurn,
+          ...(defaultDestination ? { computerOrigin: defaultDestination } : {}),
           defaultComputer: turnDefault,
           boundSandboxId,
           workdir,

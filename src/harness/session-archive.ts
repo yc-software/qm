@@ -178,11 +178,13 @@ export function createSessionArchives(deps: SessionArchivesDeps) {
       if (!report)
         throw new Error(`collecting logs failed (exit ${ran.code}): ${(ran.stderr || ran.stdout).slice(-500)}`);
       const logs = await deps.sandbox.readFileBytes(handle, `${work}/out/logs.tar.gz`);
-      const latest = sessions.toSorted((a, b) => b.createdAt - a.createdAt).find((s) => s.destination);
+      const destination =
+        sessions.toSorted((a, b) => b.createdAt - a.createdAt).find((s) => s.destination)?.destination ??
+        computer.origin;
       return await save({
         ownerScopeId: computer.ownerScopeId,
         createdBy: computer.createdBy,
-        ...(latest?.destination ? { destination: latest.destination } : {}),
+        ...(destination ? { destination } : {}),
         label: `${computer.name} before release (${reason})`,
         body: {
           archiveId: randomUUID(),

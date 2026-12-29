@@ -25,6 +25,8 @@ const computer = {
   state: "ready",
   createdAt: "2026-01-01T00:00:00Z",
 };
+const thread = { type: "slack" as const, target: "C1:2.2", audienceScopeId: owner };
+const requested = { ...computer, id: "box-3", origin: thread };
 let clock = Date.now();
 
 function archives(retentionDays: number) {
@@ -51,7 +53,9 @@ function archives(retentionDays: number) {
       readFileBytes: async (_handle, path) => readFileSync(join(root, path)),
       teardown: async () => {},
     },
-    computers: { getMany: async (ids) => (ids[0] === computer.id ? [computer as SandboxResource] : []) },
+    computers: {
+      getMany: async (ids) => [computer, requested].filter((c) => c.id === ids[0]) as SandboxResource[],
+    },
     backends: {
       box: { releaseNotices: { authorized: (auth) => auth === "Bearer ok", logPaths: [`${root}/app.log`] } },
     },
@@ -85,7 +89,7 @@ test("an archive is saved once, linked in the thread, and deleted when its reten
 });
 
 test("a release notice from the computer's provider saves its logs; anyone else is refused", async () => {
-  const { files, service, sweep } = archives(0);
+  const { files, deliveries, service, sweep } = archives(0);
   writeFileSync(join(root, "app.log"), "booted\nERROR password=hunter2hunter2 failed\n");
   assert.equal(await service.releaseNotice("box-1", "Bearer wrong", { reason: "idle" }), "unauthorized");
   assert.equal(await service.releaseNotice("box-2", "Bearer wrong", { reason: "idle" }), "unauthorized");
@@ -97,4 +101,14 @@ test("a release notice from the computer's provider saves its logs; anyone else 
   assert.ok(report.includes("ERROR password=[redacted] failed"), report);
   assert.ok(saved.logs);
   assert.equal(await sweep(), 0);
+  assert.equal((await deliveries.pending("slack")).length, 0);
+
+  const linked = await service.releaseNotice("box-3", "Bearer ok", { reason: "idle" });
+  assert.ok(typeof linked === "object");
+  const posted = await deliveries.pending("slack");
+  assert.deepEqual(
+    posted.map((p) => p.destination.target),
+    [thread.target],
+  );
+  assert.ok(posted[0]!.text.includes(`(${linked.report.url})`));
 });
