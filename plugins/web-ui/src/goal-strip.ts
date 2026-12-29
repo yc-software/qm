@@ -66,14 +66,14 @@ export function goalDetails(goal: GoalStripState, workedMs: number, id: string):
       ${pauseReason ? row("Waiting on", pauseReason) : nothing}
       ${row("Time worked", floor ? `${goalElapsedLabel(0, workedMs)} of at least ${floor}` : goalElapsedLabel(0, workedMs))}
       ${
-        tokensUsed === undefined
-          ? nothing
-          : row(
+        tokensUsed
+          ? row(
               "Tokens used",
               capTokens
                 ? `${tokensUsed.toLocaleString()} of ${capTokens.toLocaleString()}`
                 : tokensUsed.toLocaleString(),
             )
+          : nothing
       }
       ${row("Started", formatMessageTime(goal.createdAt))}
       ${
