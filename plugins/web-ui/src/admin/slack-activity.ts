@@ -4,8 +4,12 @@ import { badge, denseList, empty, pageHeader, skeleton, skeletonCard, skeletonLi
 import type { AdminPage } from "./sections.ts";
 
 type Row = Record<string, any>;
-let containers: Promise<Row[]> | null = null;
 let known: Row[] = [];
+const FASTLANE = "@mention, routed past the judge";
+const loadMirror = async (page: AdminPage) => {
+  const r = await page.api("GET", "/api/slack-mirror");
+  known = (r.ok && r.data?.containers) || [];
+};
 
 function label(id: string) {
   const c = known.find((x) => x.container === id) || {};
@@ -56,8 +60,6 @@ export async function mount(page: AdminPage) {
       page.params.get("jid") ? skeletonCard() : skeletonList(14),
     ),
   );
-  containers ??= page.api("GET", "/api/slack-mirror").then((r) => (known = (r.ok && r.data?.containers) || []));
-  await containers;
   const p = (key: string) => page.params.get(key);
   const jid = p("jid");
   if (jid) return detail(page, ack, jid, paint);
@@ -70,7 +72,7 @@ export async function mount(page: AdminPage) {
     : "/api/ambient-judgments?decision=" +
       encodeURIComponent(decision!) +
       (container ? "&container=" + encodeURIComponent(container) : "");
-  const result = await page.api("GET", path);
+  const [, result] = await Promise.all([loadMirror(page), page.api("GET", path)]);
   if (!page.current()) return;
   if (!result.ok) {
     const denied = ack
@@ -113,7 +115,7 @@ export async function mount(page: AdminPage) {
     name: label(ack ? r.channel : r.container),
     preview: html`<span class="badges"
       >${ack ? ackBadge(r) : judgmentBadge(r.decision)}<span class=${ack ? "pill" : "pill judgment-reason"}
-        >${ack ? r.message || "None" : r.reason || (r.decision === "fastlane" ? "@mention, routed past the judge" : "None")}</span
+        >${ack ? r.message || "None" : r.reason || (r.decision === "fastlane" ? FASTLANE : "None")}</span
       >${r.latencyMs != null ? html`<span class="dense-time">${r.latencyMs + "ms"}</span>` : nothing}</span
     >`,
     time: relTime(r.createdAt),
@@ -158,10 +160,8 @@ async function detail(page: AdminPage, ack: boolean, jid: string, paint: (h: Hea
   const title = ack ? "Ack emoji" : "Judgment";
   const params = { container: page.params.get("container"), decision: page.params.get("decision") };
   const back = { label: ack ? "Ack emoji" : "Judgments", href: page.href(page.view, params) };
-  const result = await page.api(
-    "GET",
-    (ack ? "/api/ack-emoji-picks?id=" : "/api/ambient-judgments?id=") + encodeURIComponent(jid),
-  );
+  const path = (ack ? "/api/ack-emoji-picks?id=" : "/api/ambient-judgments?id=") + encodeURIComponent(jid);
+  const [, result] = await Promise.all([loadMirror(page), page.api("GET", path)]);
   if (!page.current()) return;
   if (!result.ok) return paint({ back, title }, empty(result.data?.message || `Failed to load (${result.status}).`));
   const item = result.data[ack ? "pick" : "judgment"];
@@ -203,7 +203,7 @@ async function detail(page: AdminPage, ack: boolean, jid: string, paint: (h: Hea
   const reason =
     item.reason ||
     (item.decision === "ignore" && "Stayed silent.") ||
-    (item.decision === "fastlane" ? "@mention, routed past the judge." : "None");
+    (item.decision === "fastlane" ? FASTLANE + "." : "None");
   const prompt =
     item.prompt ||
     (item.decision === "fastlane"

@@ -35,9 +35,11 @@ const dm = (thread: string, text: string): NonWebInput => ({
   text,
 });
 
-const tick = () => new Promise((r) => setTimeout(r, 5));
+async function until(done: () => boolean) {
+  for (let i = 0; i < 2000 && !done(); i++) await new Promise((r) => setTimeout(r, 5));
+}
 
-function gatedSandbox() {
+function gatedSandbox(gated = true) {
   const handle: SandboxHandle = { id: "vm1", rootDir: "/workspace", homeDir: "/root", coldStart: false };
   let provisioned = 0;
   let teardownStarted = 0;
@@ -46,16 +48,7 @@ function gatedSandbox() {
   const gates: Array<() => void> = [];
   const noop = async () => {};
   const sandbox = {
-    profile: {
-      backend: "fake",
-      isolation: "microvm",
-      lifetime: "per_scope",
-      writablePersistence: "resident_disk",
-      homePersistence: "resident_disk",
-      egress: "provider_governed",
-      auth: "resident_machine",
-      processSessions: false,
-    },
+    profile: { backend: "fake", writablePersistence: "resident_disk", processSessions: false },
     async provision() {
       provisioned++;
       return handle;
@@ -78,7 +71,7 @@ function gatedSandbox() {
     async teardown(_h: SandboxHandle, opts?: TeardownOptions) {
       teardownStarted++;
       teardownOpts.push(opts);
-      await new Promise<void>((res) => gates.push(res));
+      if (gated) await new Promise<void>((res) => gates.push(res));
       teardownFinished++;
     },
   } as unknown as Sandbox;
@@ -145,11 +138,11 @@ test("detached tail: the run finishes as soon as the reply is ready; backup/tear
 
   assert.equal(g.teardownFinished, 0, "the VM was NOT torn down before the reply returned");
 
-  for (let i = 0; i < 2000 && g.teardownStarted === 0; i++) await tick();
+  await until(() => g.teardownStarted > 0);
   assert.equal(g.teardownStarted, 1, "the detached tail reached teardown");
   assert.equal(g.teardownFinished, 0, "...and it ran AFTER the reply returned (still gated here)");
   g.release();
-  for (let i = 0; i < 2000 && g.teardownFinished === 0; i++) await tick();
+  await until(() => g.teardownFinished > 0);
   assert.equal(g.teardownFinished, 1, "the detached tail completed once unblocked");
 });
 
@@ -170,7 +163,7 @@ test("detached tail: title persistence finishes before the run while teardown st
     "Simulate four-way title outage from the visible message",
   );
   assert.equal(g.teardownFinished, 0);
-  for (let i = 0; i < 2000 && g.teardownStarted === 0; i++) await tick();
+  await until(() => g.teardownStarted > 0);
   g.release();
 });
 
@@ -201,9 +194,9 @@ test("detached tail: a turn that never used its eagerly provisioned box returns 
 
   const first = await orch.handleTurn({ ...dm("dm:U1:t4", "!run echo hi"), runId: "r4" });
   assert.equal(first.status, "ok");
-  for (let i = 0; i < 2000 && g.teardownStarted === 0; i++) await tick();
+  await until(() => g.teardownStarted > 0);
   g.release();
-  for (let i = 0; i < 2000 && g.teardownFinished === 0; i++) await tick();
+  await until(() => g.teardownFinished > 0);
   assert.equal(g.provisioned, 1);
 
   const second = await orch.handleTurn({ ...dm("dm:U1:t4", "just chatting"), runId: "r5" });
@@ -211,12 +204,12 @@ test("detached tail: a turn that never used its eagerly provisioned box returns 
   assert.equal(g.provisioned, 2, "the session had used tools before, so the box was provisioned eagerly");
   assert.equal(g.teardownFinished, 1, "the reply returned without waiting for the unused box's teardown");
 
-  for (let i = 0; i < 2000 && g.teardownStarted < 2; i++) await tick();
+  await until(() => g.teardownStarted >= 2);
   assert.equal(g.teardownStarted, 2, "the detached tail reached teardown");
   assert.equal(g.teardownOpts[1]?.homeUnchanged, true, "an unused box tells the backend there is nothing to snapshot");
   assert.equal(g.teardownOpts[0]?.homeUnchanged, undefined, "a used box does not");
   g.release();
-  for (let i = 0; i < 2000 && g.teardownFinished < 2; i++) await tick();
+  await until(() => g.teardownFinished >= 2);
   assert.equal(g.teardownFinished, 2);
 });
 
@@ -226,9 +219,9 @@ test("detached tail: a turn paused on approval returns its card before the eager
 
   const first = await orch.handleTurn({ ...dm("dm:U1:t7", "!run echo hi"), runId: "r7" });
   assert.equal(first.status, "ok");
-  for (let i = 0; i < 200 && g.teardownStarted === 0; i++) await tick();
+  await until(() => g.teardownStarted > 0);
   g.release();
-  for (let i = 0; i < 200 && g.teardownFinished === 0; i++) await tick();
+  await until(() => g.teardownFinished > 0);
 
   const turn = orch.handleTurn({ ...dm("dm:U1:t7", "!finish-silent-paused"), runId: "r8" });
   const paused = await Promise.race([turn, new Promise<null>((resolve) => setTimeout(() => resolve(null), 2_000))]);
@@ -238,10 +231,10 @@ test("detached tail: a turn paused on approval returns its card before the eager
   assert.equal(g.provisioned, 2, "the box was provisioned eagerly for the paused turn");
   assert.equal(g.teardownFinished, 1, "the approval card returned without waiting for that box's teardown");
 
-  for (let i = 0; i < 200 && g.teardownStarted < 2; i++) await tick();
+  await until(() => g.teardownStarted >= 2);
   assert.equal(g.teardownStarted, 2, "the detached tail still reclaims the box");
   g.release();
-  for (let i = 0; i < 200 && g.teardownFinished < 2; i++) await tick();
+  await until(() => g.teardownFinished >= 2);
   assert.equal(g.teardownFinished, 2);
 });
 
@@ -271,42 +264,7 @@ test("detached tail: the message edit catch-up still runs before the turn return
 });
 
 test("detached tail: an error in the detached tail still reclaims the box (no machine refcount leak)", async () => {
-  const handle: SandboxHandle = { id: "vm-err", rootDir: "/workspace", homeDir: "/root", coldStart: false };
-  let teardowns = 0;
-  const noop = async () => {};
-  const sandbox = {
-    profile: {
-      backend: "fake",
-      isolation: "microvm",
-      lifetime: "per_scope",
-      writablePersistence: "resident_disk",
-      homePersistence: "resident_disk",
-      egress: "provider_governed",
-      auth: "resident_machine",
-      processSessions: false,
-    },
-    async provision() {
-      return handle;
-    },
-    async run(_h: SandboxHandle, command: string) {
-      return { stdout: `ran:${command}`, stderr: "", code: 0, timedOut: false };
-    },
-    async readFile() {
-      return null;
-    },
-    writeFile: noop,
-    writeFileBytes: noop,
-    async readFileBytes() {
-      return null;
-    },
-    async listDir() {
-      return [];
-    },
-    removeDir: noop,
-    async teardown() {
-      teardowns++;
-    },
-  } as unknown as Sandbox;
+  const g = gatedSandbox(false);
   const throwingErrors: ErrorLog = {
     record() {
       throw new Error("error log unavailable");
@@ -319,11 +277,11 @@ test("detached tail: an error in the detached tail still reclaims the box (no ma
   agent.generateTitle = async () => {
     throw new Error("title gen blew up");
   };
-  const { orch } = buildOrchestrator(sandbox, throwingErrors, agent);
+  const { orch } = buildOrchestrator(g.sandbox, throwingErrors, agent);
 
   const result = await orch.handleTurn({ ...dm("dm:U1:t3", "!run echo hi"), runId: "r3" });
   assert.equal(result.status, "ok");
 
-  for (let i = 0; i < 2000 && teardowns === 0; i++) await tick();
-  assert.equal(teardowns, 1, "the box is reclaimed even though the tail failed");
+  await until(() => g.teardownStarted > 0);
+  assert.equal(g.teardownFinished, 1, "the box is reclaimed even though the tail failed");
 });

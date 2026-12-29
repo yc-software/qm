@@ -180,14 +180,8 @@ test("provisioning deadlines isolate healthy swarms and retire late private reso
       if (left.id === first.root.id) return -1;
       return right.id === first.root.id ? 1 : 0;
     });
-  let release!: () => void;
-  let reached!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const entered = new Promise<void>((resolve) => {
-    reached = resolve;
-  });
+  const gate = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
   const create = first.sandboxes.create.bind(first.sandboxes);
   const list = first.sandboxes.list.bind(first.sandboxes);
   let inventoryReads = 0;
@@ -198,14 +192,14 @@ test("provisioning deadlines isolate healthy swarms and retire late private reso
   let late!: ReturnType<typeof create>;
   first.sandboxes.create = (...args) => {
     if (args[4] !== slow!.id) return create(...args);
-    late = gate.then(() => create(...args));
-    reached();
+    late = gate.promise.then(() => create(...args));
+    entered.resolve();
     return late;
   };
   await enableMockTimers(context, { apis: ["Date", "setTimeout"], now: Date.now() });
   try {
     const sweep = first.service.sweep();
-    await entered;
+    await entered.promise;
     await until(async () => (await first.store.get(second.root.id))!.members[1]!.state === "ready");
     await unlocked(first.serviceOptions.lock, `swarm-reconcile:${second.root.id}`);
     context.mock.timers.tick((SWARM_LIMITS.provisionMs ?? 10_000) + 1);
@@ -218,7 +212,7 @@ test("provisioning deadlines isolate healthy swarms and retire late private reso
     assert.equal(failed.cleanupPending, true);
     await first.service.sweep();
     assert.equal((await first.store.get(first.root.id))!.members[1]!.attempts, 1);
-    release();
+    gate.resolve();
     await late;
     await unlocked(first.serviceOptions.lock, `swarm-reconcile:${first.root.id}`);
     await createSwarmService(first.serviceOptions).sweep();
@@ -228,7 +222,7 @@ test("provisioning deadlines isolate healthy swarms and retire late private reso
     assert.equal((await first.store.get(first.root.id))!.messages[0]!.notifications[slow!.id]!.state, "failed");
     assert.equal(await first.sessions.getByThread(slow!.threadRef), null);
   } finally {
-    release();
+    gate.resolve();
     context.mock.timers.reset();
   }
 });
@@ -262,7 +256,7 @@ test("timed-out provider calls retain bounded execution slots across repeated sw
       active--;
     }
   };
-  const unlocked = async () =>
+  const freeLocks = async () =>
     (
       await Promise.all(
         fixtures.map((fixture) =>
@@ -280,7 +274,7 @@ test("timed-out provider calls retain bounded execution slots across repeated sw
     await first.service.sweep();
     assert.equal(entered.length, SWARM_LIMITS.sweepConcurrency);
     for (const release of releases.slice(1)) release();
-    await until(async () => active === 1 && (await unlocked()) === fixtures.length - 1);
+    await until(async () => active === 1 && (await freeLocks()) === fixtures.length - 1);
     await first.service.sweep();
     assert.equal(entered.length, fixtures.length * 4 - SWARM_LIMITS.sweepConcurrency - 2);
     assert.equal(maximum, SWARM_LIMITS.sweepConcurrency);
@@ -348,16 +342,13 @@ test("ready notifications progress while every provider slot remains fenced afte
 
 test("timed-out pending selection stays single-flight until the query settles", async (context) => {
   const { service, store } = await swarmFixture();
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const gate = Promise.withResolvers<void>();
   const pending = store.pending.bind(store);
   let selections = 0;
   let settled = 0;
   store.pending = async (afterId) => {
     selections++;
-    await gate;
+    await gate.promise;
     try {
       return await pending(afterId);
     } finally {
@@ -372,12 +363,12 @@ test("timed-out pending selection stays single-flight until the query settles", 
       await sweep;
     }
     assert.equal(selections, 1);
-    release();
+    gate.resolve();
     await until(() => settled === 1);
     await service.sweep();
     assert.equal(selections, 2);
   } finally {
-    release();
+    gate.resolve();
     await new Promise<void>((resolve) => setImmediate(resolve));
     context.mock.timers.reset();
   }
@@ -403,20 +394,14 @@ test("late session creation remains fenced from cleanup until its side effect se
   await fixture.store.update(fixture.root.id, (swarm) => {
     swarm.members[1]!.attempts = 2;
   });
-  let release!: () => void;
-  let reached!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const entered = new Promise<void>((resolve) => {
-    reached = resolve;
-  });
+  const gate = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
   const createSession = fixture.sessions.getOrCreateByThread.bind(fixture.sessions);
   let late: Promise<unknown> | undefined;
   fixture.sessions.getOrCreateByThread = async (...args) => {
     if (args[0] !== member!.threadRef) return createSession(...args);
-    reached();
-    await gate;
+    entered.resolve();
+    await gate.promise;
     const created = createSession(...args);
     late = created;
     return created;
@@ -424,14 +409,14 @@ test("late session creation remains fenced from cleanup until its side effect se
   await enableMockTimers(context, { apis: ["Date", "setTimeout"], now: Date.now() });
   try {
     const sweep = fixture.service.sweep();
-    await Promise.race([entered, sweep]);
+    await Promise.race([entered.promise, sweep]);
     assert.partialDeepStrictEqual((await fixture.store.get(fixture.root.id))!.members[1], { state: "reserved" });
     context.mock.timers.tick(SWARM_LIMITS.reconcileMs + 1);
     await sweep;
     await until(async () => (await fixture.store.get(fixture.root.id))!.members[1]!.cleanupPending === true);
     await createSwarmService(fixture.serviceOptions).sweep();
     assert.equal((await fixture.records.get(member!.id))!.state, "ready");
-    release();
+    gate.resolve();
     await until(() => late !== undefined);
     await late;
     await unlocked(fixture.serviceOptions.lock, `swarm-reconcile:${fixture.root.id}`);
@@ -440,7 +425,7 @@ test("late session creation remains fenced from cleanup until its side effect se
     assert.equal((await fixture.records.get(member!.id))!.state, "retired");
     assert.equal((await fixture.store.get(fixture.root.id))!.pending, false);
   } finally {
-    release();
+    gate.resolve();
     context.mock.timers.reset();
   }
 });
@@ -453,29 +438,23 @@ test("failed participant writes retain every sibling write before session cleanu
     swarm.members[1]!.attempts = 2;
   });
   const addParticipant = fixture.sessions.addParticipant.bind(fixture.sessions);
-  let release!: () => void;
-  let reached!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const entered = new Promise<void>((resolve) => {
-    reached = resolve;
-  });
+  const gate = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
   fixture.sessions.addParticipant = async (sessionId, principalId) => {
     if (principalId === "alice") throw new Error("participant write failed");
-    reached();
-    await gate;
+    entered.resolve();
+    await gate.promise;
     return addParticipant(sessionId, principalId);
   };
   const sweep = fixture.service.sweep();
   try {
-    await entered;
+    await entered.promise;
     await until(async () => (await fixture.store.get(fixture.root.id))!.members[1]!.cleanupPending === true);
     await createSwarmService(fixture.serviceOptions).sweep();
     const session = (await fixture.sessions.getByThread(member!.threadRef))!;
     assert.ok(session);
     assert.equal((await fixture.store.get(fixture.root.id))!.members[1]!.cleanupPending, true);
-    release();
+    gate.resolve();
     await sweep;
     await createSwarmService(fixture.serviceOptions).sweep();
     assert.equal(await fixture.sessions.getByThread(member!.threadRef), null);
@@ -483,7 +462,7 @@ test("failed participant writes retain every sibling write before session cleanu
     assert.equal((await fixture.records.get(member!.id))!.state, "retired");
     assert.equal((await fixture.store.get(fixture.root.id))!.pending, false);
   } finally {
-    release();
+    gate.resolve();
     await sweep;
   }
 });
@@ -764,20 +743,17 @@ test("sandbox reservation survives a crash after provisioning without creating a
 
 test("slow provisioning does not accumulate overlapping outbox sweeps", async () => {
   const { service, caller, backend } = await swarmFixture();
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const gate = Promise.withResolvers<void>();
   const provision = backend.provision;
   backend.provision = async (owner, options) => {
-    await gate;
+    await gate.promise;
     return provision(owner, options);
   };
   await service.spawn(caller, { requestId: "one", text: "Work" });
   const first = service.sweep();
   const second = service.sweep();
   assert.equal(first, second);
-  release();
+  gate.resolve();
   await first;
   assert.equal((await service.inspect(caller)).peers[1]!.state, "ready");
 });

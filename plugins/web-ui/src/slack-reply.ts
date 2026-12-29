@@ -5,7 +5,9 @@ import { api, withBase } from "./core-fetch";
 import { embeddedComposer } from "./embedded-composer";
 import type { MentionRow } from "./emoji-completion";
 import { reportHandledError } from "./browser-errors.ts";
-import "./slack-account";
+import { SLACK_CONNECT_PATH } from "./slack-account";
+import { ArrowUpRight } from "lucide";
+import { icon } from "./icons";
 import { speakerAvatar } from "./speaker-avatars";
 import { avatarTpl } from "./ui";
 import "./slack-reply.css";
@@ -18,6 +20,13 @@ type Known = { user: string; connected: boolean; label: string };
 type Participant = { name: string; id: string };
 const SLACK_USER = /^[UW][A-Z0-9]{6,}$/;
 const BROADCASTS = ["here", "channel"];
+
+export const reconnectSlackLink = (message: object) =>
+  (message as { reconnectSlack?: boolean }).reconnectSlack
+    ? html`<a class="btn compact" href=${withBase(SLACK_CONNECT_PATH)} target="_blank" rel="noopener"
+        >Reconnect Slack ${icon(ArrowUpRight, 12)}</a
+      >`
+    : nothing;
 
 function remembered(user: string): Known | null {
   try {
@@ -177,6 +186,7 @@ export class SlackReply extends LitElement {
 
   private async send(reply: object): Promise<string> {
     let message = "The send outcome is unknown. Check Slack before trying again.";
+    let reconnectSlack = false;
     try {
       const response = await this.request("reply", reply);
       const result = await response.json();
@@ -187,10 +197,11 @@ export class SlackReply extends LitElement {
         remember({ user: this.user, connected: false, label: this.label });
       }
       message = result.message ?? "Could not send your Slack message.";
+      reconnectSlack = result.reconnect === true;
     } catch (error) {
       reportHandledError("web:slack_reply_send", error);
     }
-    throw new Error(message);
+    throw Object.assign(new Error(message), { reconnectSlack });
   }
 
   protected render() {

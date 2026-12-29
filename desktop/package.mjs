@@ -36,7 +36,7 @@ const apps = await packager({
   out: output,
   overwrite: true,
   asar: true,
-  ignore: /^\/(dist|test|desk(\/|$)|installer(\/|$)|README\.md|package\.mjs)/,
+  ignore: /^\/(dist|test|desk(\/|$)|installer(\/|$)|package\.mjs)/,
   ...(mac ? { extraResource: [path.join(directory, "desk/target/release/desk")] } : {}),
   ...(mac && identity ? { osxSign: { identity } } : {}),
 });

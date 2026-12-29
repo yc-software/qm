@@ -56,8 +56,6 @@ interface ChatState {
   contextName: string | null;
   rememberedThreadRef: string | null;
   rememberedSessionId: string | null;
-  rememberedScopeId: string | null;
-  rememberedContextName: string | null;
   pendingSend: string | null;
   resolvingApprovals: Set<string>;
   declineApprovalsOnSend: boolean;
@@ -170,6 +168,7 @@ export interface ComposerSurface {
   resizeComposer(): void;
   currentModelOption(): ModelOption | undefined;
   followsDefault(): boolean;
+  pickedAccount(): import("./runtime-config-cache.ts").ModelAccount | undefined;
   followScopeDefault(agent: Agent): Promise<void>;
   carryModelPick(fromThreadRef: string | null, toThreadRef: string): void;
   refreshRuntimeSelection(scopeId: string | null, agent?: Agent, refresh?: boolean): Promise<void>;

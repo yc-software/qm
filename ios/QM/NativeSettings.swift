@@ -73,37 +73,6 @@ final class ModelAccountsModel {
   }
 }
 
-struct NativeActionLabel: View {
-  let title: String
-  let busyTitle: String
-  let busy: Bool
-  var compact = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.scenePhase) private var scenePhase
-  @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 18
-
-  var body: some View {
-    let symbolSize = min(iconSize, compact ? 18 : 24)
-    HStack(spacing: 8) {
-      if busy {
-        Image(systemName: "arrow.triangle.2.circlepath")
-          .font(.system(size: symbolSize))
-          .symbolEffect(
-            .rotate, options: .repeating, isActive: !reduceMotion && scenePhase == .active
-          )
-          .symbolEffectsRemoved(reduceMotion || scenePhase != .active)
-          .frame(width: symbolSize * 1.5, height: symbolSize * 1.5)
-          .accessibilityHidden(true)
-      }
-      Text(busy ? busyTitle : title)
-        .lineLimit(compact ? 1 : nil)
-        .fixedSize(horizontal: false, vertical: !compact)
-        .dynamicTypeSize(...(compact ? DynamicTypeSize.xxxLarge : .accessibility5))
-    }
-    .accessibilityElement(children: .combine)
-  }
-}
-
 struct NativeSettingsView: View {
   let client: APIClient
   let identity: Identity
@@ -154,15 +123,14 @@ struct NativeSettingsView: View {
       }
       Section("About") {
         Link("About QM", destination: URL(string: "https://github.com/yc-software/qm")!)
-        LabeledContent(
-          "Version",
-          value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0")
+        if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
+          LabeledContent("Version", value: version)
+        }
         NavigationLink("Open source licenses") {
           ScrollView {
             Text(
-              (try? String(
-                contentsOf: Bundle.main.url(forResource: "ThirdPartyNotices", withExtension: "txt")
-                  ?? URL(fileURLWithPath: "/nonexistent"), encoding: .utf8))
+              Bundle.main.url(forResource: "ThirdPartyNotices", withExtension: "txt")
+                .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
                 ?? "See the licenses included with QM."
             ).font(.footnote).textSelection(.enabled).padding()
           }.navigationTitle("Licenses")

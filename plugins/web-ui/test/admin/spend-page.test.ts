@@ -20,6 +20,10 @@ const DATA = {
   scopes: [],
   crons: [{ cronId: "cr1", scopeId: "personal:alex@example.com", costUsd: 2, info: { title: "Digest" } }],
   models: [],
+  providers: [
+    { provider: "openai", billing: "personal_account", costUsd: 5 },
+    { provider: null, billing: null, costUsd: 1 },
+  ],
 };
 
 test("spend: custom window query, chart, rows linking to user and cron runs, and custom range apply", async () => {
@@ -33,6 +37,8 @@ test("spend: custom window query, chart, rows linking to user and cron runs, and
   assert.ok(hrefs.includes("/settings/user?user=U0OLD"), "spend from someone with no user row links by sign-in");
   assert.ok(hrefs.includes("/settings/history?scope=personal%3Aalex%40example.com&kind=cron&cron=cr1"));
   assert.ok(hrefs.includes("/settings/spend?range=7d"));
+  assert.match(page.host.textContent!, /OpenAI\s*Personal account\s*\$5\.00/);
+  assert.match(page.host.textContent!, /Unknown\s*Unknown\s*\$1\.00/);
   const [first, last] = page.document.querySelectorAll<HTMLInputElement>(".spend-custom input");
   first!.value = "2026-09-10";
   last!.value = "2026-09-05";

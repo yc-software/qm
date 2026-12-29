@@ -33,6 +33,7 @@ export const tenantSettingsSchema = z
     teams: z.object({ tenantId: z.uuid(), appId: z.uuid(), appSecret: text }).strict(),
     oidcClient: z.object({ clientId: text, clientSecret: text.optional() }).strict(),
     allowedEmails: z.array(emailOrDomain),
+    allowGuestActions: z.boolean(),
     brandName: z.string().trim().min(1),
     modelGatewayKey: text,
     orgSlug: z.string().refine(isDnsLabel, "expected a lowercase org slug"),

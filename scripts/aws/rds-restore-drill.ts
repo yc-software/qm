@@ -146,8 +146,8 @@ function currentRestorePoint(config: QmConfig): string {
   let restorePoint: unknown;
   try {
     restorePoint = JSON.parse(stored.Item?.manifest?.S ?? "").dbRestorePoint;
-  } catch {
-    throw new Error(`deployment manifest ${manifestId} is invalid`);
+  } catch (err) {
+    throw new Error(`deployment manifest ${manifestId} is invalid`, { cause: err });
   }
   if (
     typeof restorePoint !== "string" ||

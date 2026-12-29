@@ -50,8 +50,15 @@ function dropGone(reason: "not_found" | "expired"): string {
 interface BrainDestination {
   label: string;
   endpoint: string;
+  changed: string;
   scopes: string[];
 }
+
+const brainLabel = (label: string): string =>
+  label
+    .replace(/\p{Cf}/gu, "")
+    .replace(/[\p{Cc}\p{Z}\s\u2800\u3164\uFFA0\u115F\u1160]+/gu, " ")
+    .trim();
 
 function dropPage(title: string, content: string): string {
   return `<!doctype html>
@@ -267,7 +274,7 @@ function dropFormHtml(
 ${dropDisclosureHtml(rec.service, disclosure)}
 ${
   brain
-    ? `<div class="request"><p>Where conversation text goes:</p><strong>${escapeHtml(brain.label)} at ${escapeHtml(brain.endpoint)}</strong><span class="requested">QM sends recall queries to this brain and saves facts only where capture is enabled. Bound scopes: ${escapeHtml(brain.scopes.length ? brain.scopes.join(", ") : "none yet")}.</span></div>`
+    ? `<div class="request"><p>Where conversation text goes:</p><strong><code>${escapeHtml(brain.endpoint)}</code></strong><span class="requested">Named “<bdi>${escapeHtml(brain.label)}</bdi>”. ${escapeHtml(brain.changed)}</span><span class="requested">QM sends recall queries to this brain and saves facts only where capture is enabled. Bound scopes: ${escapeHtml(brain.scopes.length ? brain.scopes.join(", ") : "none yet")}.</span></div>`
     : ""
 }
 <form id=f data-drop="${escapeHtml(dropId)}">
@@ -330,8 +337,9 @@ async function brainDestination(
   if (brain.url !== target.url) return { status: 409, refused: `brain ${target.id} changed after this link was made` };
   const url = new URL(target.url);
   return {
-    label: brain.label,
+    label: brainLabel(brain.label),
     endpoint: `${url.origin}${url.pathname}`,
+    changed: `Last changed by ${brain.updatedBy}${brain.updatedByAgent ? " through the agent" : ""}, ${utcStamp(brain.updatedAt)}.`,
     scopes: record.bindings
       .filter((binding) => binding.brain === target.id)
       .map(({ scope }) => {

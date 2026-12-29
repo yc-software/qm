@@ -22,7 +22,7 @@ test("labels: elapsed, floor, objective trim", () => {
   assert.equal(goalFloorLabel({ minTurns: 5, minTokens: 2000 }), "5 turns, 2,000 tokens");
   assert.equal(goalFloorLabel(null), null);
   assert.equal(goalObjectiveLabel("a\nb\tc"), "a b c");
-  assert.equal(goalObjectiveLabel("x".repeat(200)).length, 120);
+  assert.equal(goalObjectiveLabel("😀".repeat(200)), `${"😀".repeat(59)}…`);
 });
 
 test("worked time leads the label, the floor follows", () => {
