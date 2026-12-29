@@ -191,7 +191,7 @@ async function listSkillEntries(
   client: Client,
   limits: McpSkillLimits,
   signal: AbortSignal,
-  maxListingBytes = limits.maxTotalBytes,
+  maxResponseBytes: number,
 ): Promise<McpSkillEntry[]> {
   const entries: McpSkillEntry[] = [];
   let cursor: string | undefined;
@@ -207,8 +207,8 @@ async function listSkillEntries(
     if (entries.length + page.skills.length > limits.maxFiles)
       throw new McpSkillLimitError(`mcp skills/list lists more than ${limits.maxFiles} skills`);
     listingBytes += Buffer.byteLength(JSON.stringify(page));
-    if (listingBytes > maxListingBytes)
-      throw new McpSkillLimitError(`mcp skills/list listing exceeded ${maxListingBytes} bytes across pages`);
+    if (listingBytes > maxResponseBytes)
+      throw new McpSkillLimitError(`mcp skills/list listing exceeded ${maxResponseBytes} bytes across pages`);
     for (const skill of page.skills) {
       const file = Array.isArray(skill.resources) ? skill.resources.find((r) => r.uri === skill.uri) : undefined;
       if (!file)
@@ -236,9 +236,9 @@ async function readSkillEntries(
   client: Client,
   limits: McpSkillLimits,
   signal: AbortSignal,
-  maxListingBytes?: number,
+  maxResponseBytes: number,
 ): Promise<McpSkill[]> {
-  const entries = await listSkillEntries(client, limits, signal, maxListingBytes);
+  const entries = await listSkillEntries(client, limits, signal, maxResponseBytes);
   const skills: McpSkill[] = [];
   let remaining = limits.maxTotalBytes;
   for (const entry of entries) {
@@ -388,10 +388,22 @@ export function createMcpClient(opts: {
     }
   }
 
-  function skillSession<T>(work: (client: Client, signal: AbortSignal) => Promise<T>): Promise<T> {
+  async function skillSession<T>(
+    limits: McpSkillLimits,
+    work: (client: Client, limits: McpSkillLimits, signal: AbortSignal, maxResponseBytes: number) => Promise<T>,
+  ): Promise<T> {
+    if (maxResponseBytes === undefined) throw new Error("mcp skills/list requires a response byte limit");
     const serialSyncDeadline = AbortSignal.timeout(CALL_TIMEOUT_MS);
     return withAbort(
-      () => session("skills/list", work, {}, undefined, undefined, serialSyncDeadline),
+      () =>
+        session(
+          "skills/list",
+          (client, signal) => work(client, limits, signal, maxResponseBytes),
+          {},
+          undefined,
+          undefined,
+          serialSyncDeadline,
+        ),
       serialSyncDeadline,
     ).catch((e: unknown) => {
       if (serialSyncDeadline.aborted && e === serialSyncDeadline.reason)
@@ -440,10 +452,8 @@ export function createMcpClient(opts: {
         opts?.headers,
         opts?.signal,
       ),
-    listSkills: (limits) =>
-      skillSession((client, signal) => listSkillEntries(client, limits, signal, maxResponseBytes)),
-    readSkills: (limits) =>
-      skillSession((client, signal) => readSkillEntries(client, limits, signal, maxResponseBytes)),
+    listSkills: (limits) => skillSession(limits, listSkillEntries),
+    readSkills: (limits) => skillSession(limits, readSkillEntries),
     async callTool(name, args, headers, signal) {
       let toolsChanged = false;
       const result = (await session(

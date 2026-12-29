@@ -54,6 +54,9 @@ test("the MCP client lists skills and reads each SKILL.md over the skills extens
     });
   const client = clientAt(url);
   const limits = { maxFiles: 2, maxTotalBytes: listed[0]!.size + listed[1]!.size };
+  const uncapped = createMcpClient({ url, auth: { mode: "none" }, fetch });
+  await assert.rejects(uncapped.listSkills(limits), /requires a response byte limit/);
+  assert.equal(requests.length, 0);
   assert.deepEqual(await client.readSkills(limits), listed);
   const limit = (message: string) => (e: unknown) => e instanceof McpSkillLimitError && e.message.includes(message);
   await assert.rejects(client.listSkills({ maxFiles: 1, maxTotalBytes: 1 << 20 }), limit("more than 1 skills"));
@@ -83,6 +86,7 @@ test("a skill session deadline also bounds connection setup", async (t) => {
   t.mock.method(AbortSignal, "timeout", () => deadline.signal);
   const client = createMcpClient({
     url: pack.url,
+    maxResponseBytes: 1 << 20,
     auth: { mode: "none" },
     fetch: async () => {
       deadline.abort(new Error("deadline reached"));
