@@ -86,7 +86,7 @@ test("the Resend transport reports the provider's message id and surfaces refusa
   }
   for (const [name, status] of [
     ["rate_limit_exceeded", 429],
-    ["email_above_quota", 403],
+    ["daily_quota_exceeded", 429],
     ["invalid_parameter", 422],
     ["dns_lookup_failed", 503],
   ] as const) {
@@ -95,6 +95,10 @@ test("the Resend transport reports the provider's message id and surfaces refusa
     );
     await assert.rejects(failed.send(message), { message: `HTTP ${status} (${name})` });
   }
+  const unknown = resendMailer(cfg.resendApiKey, cfg.emailFrom, async () =>
+    Response.json({ name: message.to, message: "API key is invalid" }, { status: 403 }),
+  );
+  await assert.rejects(unknown.send(message), { message: "HTTP 403" });
   for (const code of ["ECONNRESET", "ERR_TLS_CERT_ALTNAME_INVALID", message.to]) {
     const offline = resendMailer(cfg.resendApiKey, cfg.emailFrom, async () => {
       throw new TypeError(message.text, { cause: { code } });
