@@ -257,11 +257,14 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
 test("the tier reviewer sees a changed file's callers through imports, skills and package commands, and what could not be resolved", async () => {
   const { dir, sh } = checkout();
   const files = {
-    ".github/agent.yml": "prompt: skills/audit/SKILL.md",
+    ".github/agent.test.yml": "prompt: skills/audit/SKILL.md",
+    ".github/all.yml": "run: node src/ent*.ts",
     "skills/audit/SKILL.md": "Read steps.md before every release.",
     "skills/audit/steps.md": "Run `node src/entry.ts`.",
     "src/entry.ts": 'import "./middle/index.js";',
     "src/middle/index.ts": 'export * from "../a.js";',
+    ".github/steps/audit.sh": "node src/entry.ts",
+    "all.sh": 'sh "$ROOT"/steps/*.sh',
     "src/plugins.ts": "await import(`./${name}.ts`);",
     "lib/a.ts": "export const other = 1;",
     "lib/entry.ts": 'import "./a.js";',
@@ -284,13 +287,14 @@ test("the tier reviewer sees a changed file's callers through imports, skills an
     "src/entry.ts imports src/middle/index.ts\n",
     `skills/audit/steps.md\n1:${files["skills/audit/steps.md"]}\n`,
     `skills/audit/SKILL.md\n1:${files["skills/audit/SKILL.md"]}\n`,
-    `.github/agent.yml\n1:${files[".github/agent.yml"]}\n`,
+    `.github/agent.test.yml\n1:${files[".github/agent.test.yml"]}\n`,
     `tools/package.json\n1:${files["tools/package.json"]}\n`,
     `nightly.sh\n1:${files["nightly.sh"]}\n`,
   ])
     assert.ok(references.includes(step), `${step} in ${references}`);
   assert.ok(!references.includes("lib/entry.ts"));
-  assert.ok(unresolved.includes(`src/plugins.ts\n1:${files["src/plugins.ts"]}\n`));
+  for (const path of ["src/plugins.ts", ".github/all.yml", "all.sh"] as const)
+    assert.ok(unresolved.includes(`${path}\n1:${files[path]}\n`), path);
   assert.match(unresolved, /broken\/package\.json is not readable JSON/);
 });
 

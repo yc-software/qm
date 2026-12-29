@@ -18,9 +18,15 @@ type Commands = Record<string, string>;
 
 const BREAKS = new Set("\"'`()<>[],;|&=#?! \t\r\\");
 const isManifest = (path: string) => posix.basename(path) === "package.json";
-const isListing = (path: string) => posix.basename(path) === "INDEX.md" || posix.basename(path).includes(".test.");
+const LISTINGS = ["INDEX.md", "*.test.[jt]s", "*.test.[jt]sx", "*.test.[cm][jt]s"];
+const isListing = (path: string) => LISTINGS.some((glob) => posix.matchesGlob(posix.basename(path), glob));
 const isRelative = (name: string) => name.startsWith("./") || name.startsWith("../");
 const isOpen = (segment: string) => ["$", "*", "{", "%"].some((mark) => segment.includes(mark));
+const undotted = (path: string) =>
+  path
+    .split("/")
+    .map((part) => (part.startsWith(".") ? `_${part}` : part))
+    .join("/");
 const stem = (path: string) => path.slice(0, path.length - posix.extname(path).length);
 const tails = (path: string) => path.split("/").map((_, i, parts) => parts.slice(i).join("/"));
 const moduleNames = (path: string) =>
@@ -141,9 +147,9 @@ export async function referencesTo(run: Run, dir: string, checkout: Checkout): P
   const seen = new Set<string>();
   const search = async (names: string[], first: boolean): Promise<void> => {
     const forms = names.flatMap((name) => (calls.has(name) ? callForms(name) : pathForms(name)));
-    const listings = first ? "" : "':(top,exclude)*INDEX.md' ':(top,exclude)*.test.*'";
+    const listings = first ? "" : LISTINGS.map((glob) => shq(`:(top,exclude,glob)**/${glob}`)).join(" ");
     const output = await readWhole(run, [
-      `printf '%s\\n' ${[`${sha}:`, ...new Set([...forms, ...(first ? paths.flatMap(openForms) : [])])].map(shq).join(" ")} >"$d/forms" || exit`,
+      `printf '%s\\n' ${[`${sha}:`, ...new Set([...forms, ...names.filter((name) => !calls.has(name)).flatMap(openForms)])].map(shq).join(" ")} >"$d/forms" || exit`,
       `{ ${git} grep --full-name --heading -nIF -e '' ${sha} -- :/ ':(top,exclude)*-lock.json' ${listings} 2>"$d/said"; echo $? >"$d/code"; } | { LC_ALL=C grep -aF -f "$d/forms"; [ $? -le 1 ] || : >"$d/failed"; } | awk 'index($0, "${sha}:") == 1 { file = $0; next } file { print file; file = "" } { print }' || exit`,
       `code=$(cat "$d/code"); case $(cat "$d/said") in *'error: '*) code=128 ;; esac`,
       `[ ! -e "$d/failed" ] || exit 1`,
@@ -213,14 +219,27 @@ export async function referencesTo(run: Run, dir: string, checkout: Checkout): P
   const reached = new Map<string, string[]>();
   for (const name of reachedBy.keys())
     for (const key of new Set([posix.basename(name), posix.basename(stem(name))])) put(reached, key, name);
+  const files = [...reachedBy.keys()].filter((name) => !calls.has(name)).map(undotted);
+  const matched = new Map<string, boolean>();
+  const matches = (glob: string) => {
+    if (!matched.has(glob))
+      matched.set(
+        glob,
+        files.some((path) => posix.matchesGlob(path, undotted(glob))),
+      );
+    return matched.get(glob)!;
+  };
   const couldName = ({ mention, name }: (typeof open)[number]) => {
     const parts = name.split("/").map((part) => (isOpen(part) && !part.includes("*") ? "*" : part));
     if (isListing(mention.path) || parts.every((part) => !part || isOpen(part))) return false;
     const last = parts.at(-1)!;
-    const glob = isRelative(name) ? posix.join(posix.dirname(mention.path), parts.join("/")) : `**/${parts.join("/")}`;
+    const glob = isRelative(name)
+      ? posix.join(posix.dirname(mention.path), parts.join("/"))
+      : posix.join("**", ...parts);
     const alike = reached.get(last) ?? (isRelative(name) ? reached.get(stem(last)) : undefined) ?? [];
-    if (isOpen(last) || !name.includes("/")) return paths.some((path) => posix.matchesGlob(path, glob));
-    return alike.some((path) => isRelative(name) || posix.matchesGlob(path, glob));
+    if (isOpen(last)) return matches(glob);
+    if (!name.includes("/")) return paths.some((path) => posix.basename(path) === name);
+    return alike.some((path) => isRelative(name) || posix.matchesGlob(undotted(path), undotted(glob)));
   };
   const unresolved = new Map<string, Map<string, string>>();
   for (const at of open)

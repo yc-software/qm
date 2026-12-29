@@ -69,6 +69,14 @@ const local = async (command: string) => {
   }
 };
 
+function readTier(answer: string) {
+  try {
+    return parseTier(answer);
+  } catch (error) {
+    throw new Error(`${errMessage(error)}: ${answer}`, { cause: error });
+  }
+}
+
 async function replay(dir: string, c: BenchCase, base: string): Promise<() => Promise<Result>> {
   const checkout = await readCheckout(local, dir, base);
   const references = await referencesTo(local, dir, checkout);
@@ -78,7 +86,7 @@ async function replay(dir: string, c: BenchCase, base: string): Promise<() => Pr
     const reviewed = await reviewer(REVIEWER_PROMPT, reviewPrompt({ ...checkout.source, facts: plan.memory ?? [] }));
     const { verdict, findings } = parseReview(reviewed);
     const decided = verdict === "accept" || plan.label ? await reviewer(TIER_REVIEWER_PROMPT, change) : undefined;
-    const tier = decided ? parseTier(decided) : undefined;
+    const tier = decided ? readTier(decided) : undefined;
     const risks = [];
     for (const risk of plan.risks ?? []) {
       const input = [`Request: ${c.request}`, `Risk: ${risk}`, `Findings: ${JSON.stringify(findings, null, 2)}`];
