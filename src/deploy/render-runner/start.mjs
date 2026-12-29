@@ -325,19 +325,25 @@ async function startAppSlot({
     manifest.startupTimeoutMs > 0
       ? manifest.startupTimeoutMs
       : startupTimeoutMs;
-  spawnApp();
-  try {
+  const waitReady = async () => {
     const deadline = Date.now() + effectiveStartupTimeoutMs;
-    while (true) {
-      if (spawnError) throw new Error(`Render app could not start: ${spawnError.message}`);
+    while (!stopping) {
+      if (spawnError) return `could not start: ${spawnError.message}`;
       if (child.exitCode !== null || child.signalCode !== null)
-        throw new Error(`Render app exited before it was ready (${child.signalCode ?? child.exitCode})`);
-      if (await tcpListening(appPort, 1_000)) break;
-      if (Date.now() >= deadline)
-        throw new Error(`Render app did not become ready within ${effectiveStartupTimeoutMs}ms`);
+        return `exited before it was ready (${child.signalCode ?? child.exitCode})`;
+      if (await tcpListening(appPort, 1_000)) {
+        missed = 0;
+        ready = !stopping;
+        return;
+      }
+      if (Date.now() >= deadline) return `did not become ready within ${effectiveStartupTimeoutMs}ms`;
       await delay(200);
     }
-    ready = !stopping;
+  };
+  spawnApp();
+  try {
+    const failure = await waitReady();
+    if (failure) throw new Error(`Render app ${failure}`);
   } catch (error) {
     await stop("SIGTERM").catch((stopError) => reportError("stop failed candidate", stopError));
     throw error;
@@ -377,20 +383,9 @@ async function startAppSlot({
       backoffMs = Math.min(30_000, backoffMs * 2);
       startedAt = Date.now();
       spawnApp();
-      const restartDeadline = Date.now() + effectiveStartupTimeoutMs;
-      let restartedReady = false;
-      while (!stopping && Date.now() < restartDeadline) {
-        if (spawnError || child.exitCode !== null || child.signalCode !== null) break;
-        if (await tcpListening(appPort, 1_000)) {
-          missed = 0;
-          ready = !stopping;
-          restartedReady = true;
-          break;
-        }
-        await delay(200);
-      }
-      if (!stopping && !restartedReady && !spawnError && child.exitCode === null && child.signalCode === null)
-        console.error("Render app did not become ready after restart");
+      const failure = await waitReady();
+      if (failure && !spawnError && child.exitCode === null && child.signalCode === null)
+        console.error(`Render app ${failure} after restart`);
     }
   })();
 
