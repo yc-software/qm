@@ -8,7 +8,7 @@ import { refuseImpersonated, refuseWithoutPerson, sendJson } from "../http.ts";
 import type { ApiCtx } from "./route.ts";
 import type { LoopServiceDeps } from "./loops.ts";
 import type { Loop } from "../../loops/types.ts";
-import { parseScopeId, type ScopeId } from "../../types.ts";
+import { isSystemActor, parseScopeId, type ScopeId } from "../../types.ts";
 import { errMessage } from "../../util/errors.ts";
 
 interface ActingPrincipal {
@@ -93,7 +93,13 @@ export async function authorizeDefinition(ctx: ApiCtx, summary: string): Promise
     refuseImpersonated(ctx.res);
     return false;
   }
-  return !ctx.capability || ctx.capability.botActor === true || requireSignOff(ctx, summary, true);
+  if (!ctx.capability) return true;
+  if (!ctx.capability.botActor) return requireSignOff(ctx, summary, true);
+  const { actorId } = ctx.capability;
+  if (!isSystemActor(actorId) && (await ctx.deps.admin.users?.resolve([actorId]))?.get(actorId)?.kind === "app")
+    return true;
+  refuseWithoutPerson(ctx.res);
+  return false;
 }
 
 export async function loadLoopForWork(ctx: ApiCtx, operation: "stage" | "action") {

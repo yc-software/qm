@@ -115,7 +115,10 @@ async function call(
       runs,
       sessions: signOff.sessions,
       approvals,
-      admin: { adminStatusOf: async () => ({ isAdmin }) },
+      admin: {
+        adminStatusOf: async () => ({ isAdmin }),
+        users: { resolve: async () => new Map([[actor, { kind: actor === "release-bot" ? "app" : "person" }]]) },
+      },
     },
   } as unknown as ApiCtx;
   await found.route.handle(ctx);
@@ -443,6 +446,13 @@ test("a Slack bot's turn raises approval cards at its loop's ship gates", async 
   const deps = loopServices();
   const bot = (method: string, path: string, body?: unknown) =>
     call(deps, method, path, body, "release-bot", "capability", { signed: false, botActor: true });
+  for (const actor of ["system:ambient:acme", "josh"]) {
+    const inherited = await call(deps, "POST", "/v1/loops", CREATE, actor, "capability", {
+      ...unsigned,
+      botActor: true,
+    });
+    assert.equal(inherited.status, 403);
+  }
   const autoGate = await bot("POST", "/v1/loops", { ...CREATE, shipActions: [{ action: "open_pr", gate: "auto" }] });
   const created = await bot("POST", "/v1/loops", CREATE);
   assert.equal(created.status, 200);
