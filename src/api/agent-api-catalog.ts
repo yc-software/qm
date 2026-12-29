@@ -1080,7 +1080,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "GET",
         path: "/v1/admin/watchers?scope=",
         summary:
-          "every watch in a scope. POST takes the /v1/watchers body: starts a watch you own in a group DM on its standing grant (find it in /v1/admin/keychain), or pauses anyone's with its source, owner and instruction:null (DM or effective Open sharing)",
+          "every watch in a scope; POST takes the /v1/watchers body to start your own on a group's standing grant (/v1/admin/keychain), or pauses anyone's with source, owner, instruction:null (DM or effective Open sharing)",
       },
       {
         method: "GET",

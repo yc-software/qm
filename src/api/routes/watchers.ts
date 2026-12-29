@@ -23,30 +23,39 @@ const setup = z.strictObject({
 async function manage(ctx: ApiCtx) {
   const { capability, res } = ctx;
   if (!capability || !canManageWatchers(capability)) return sendJson(res, 403, { error: "private_connections" });
-  return manageScope(ctx, capability.actorId, capability.scopeId);
+  const { actorId, scopeId } = capability;
+  if (ctx.method === "POST") return saveWatch(ctx, actorId, scopeId);
+  const group = parseScopeId(scopeId).kind === "group";
+  try {
+    const accounts = !group && (await watchAccounts(ctx));
+    if (accounts) return sendJson(res, 200, accounts);
+    const watches = await ctx.deps.watchers.list(tenantOf(ctx), actorId, scopeId);
+    return sendJson(res, 200, { ...watchOptions(ctx.deps, group), watches });
+  } catch (error) {
+    return setupFailed(res, error);
+  }
+}
+
+function setupFailed(res: ApiCtx["res"], error: unknown) {
+  reportFailure("Watch setup", error);
+  return sendJson(res, 400, { error: "watch_setup_failed", message: errMessage(error) });
 }
 
 async function manageAsAdmin(ctx: ApiCtx) {
   const authz = await requireScopedAdmin(ctx);
   if (!authz) return;
   const { actor, scope } = authz;
-  if (ctx.method === "POST") return manageScope(ctx, actor.id, scope, true);
+  if (ctx.method === "POST") return saveWatch(ctx, actor.id, scope, true);
   audit(ctx, { principalId: actor.id, action: "watchers.read", resource: "watchers", scopeLabel: scope });
   const watches = await ctx.deps.watchers.listScope(tenantOf(ctx), scope);
   return sendJson(ctx.res, 200, { scopeId: scope, watches });
 }
 
-async function manageScope(ctx: ApiCtx, actor: string, scope: ScopeId, admin = false) {
+async function saveWatch(ctx: ApiCtx, actor: string, scope: ScopeId, admin = false) {
   const { capability, res } = ctx;
   const { watchers } = ctx.deps;
   const group = parseScopeId(scope).kind === "group";
   try {
-    if (ctx.method === "GET") {
-      const accounts = !group && (await watchAccounts(ctx));
-      if (accounts) return sendJson(res, 200, accounts);
-      const watches = await watchers.list(tenantOf(ctx), actor, scope);
-      return sendJson(res, 200, { ...watchOptions(ctx.deps, group), watches });
-    }
     const parsed = setup.safeParse(ctx.body);
     if (!parsed.success) return sendJson(res, 400, { error: "bad_request" });
     const { source, instruction, runtime, destinationKey, owner = actor } = parsed.data;
@@ -111,8 +120,7 @@ async function manageScope(ctx: ApiCtx, actor: string, scope: ScopeId, admin = f
       });
     return watch ? sendJson(res, 201, { watch }) : sendJson(res, 404, { error: "not_found" });
   } catch (error) {
-    reportFailure("Watch setup", error);
-    return sendJson(res, 400, { error: "watch_setup_failed", message: errMessage(error) });
+    return setupFailed(res, error);
   }
 }
 
