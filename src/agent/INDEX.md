@@ -102,6 +102,7 @@ Utilities (`src/agent/agent-run.ts#createAgent`):
 
 ## Already here, don't rebuild
 
+- Surrogate-safe cuts: `plugins/chassis/src/text.ts#headSlice` for the head, `src/util/text.ts#tailSlice` for the tail.
 - One model call with no tools: `Agent.oneShot` or `Agent.judge` (utility route), or the exported `oneShot` (Entry points) when you have a route.
 - Items to provider messages: `src/agent/replay.ts#reconstructMessagesFromHistory`. Items to a plain text transcript: `src/agent/context-compaction.ts#compactTranscript`.
 - Token estimates for items, cached: `src/agent/context-compaction.ts#estimateHistoryTokens`.

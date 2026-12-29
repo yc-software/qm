@@ -67,6 +67,7 @@ Everything here is browser memory and is lost on reload; durable state sits behi
 
 ## Already here, don't rebuild
 
+- Clipping a label or preview without leaving half an emoji: `plugins/chassis/src/text.ts#headSlice`, not `slice(0, n)`. The activity, artifacts and history pages use it.
 - Admin JSON client: `page.api(method, "/api/…", body)`. Link building: `page.href(view, params, path)` (`plugins/web-ui/src/admin/sections.ts#function settingsHref`). Stale-mount guard: `page.current()`.
 - Adding a view: add it to `plugins/web-ui/src/admin/sections.ts#const ADMIN_VIEWS` (through `ADMIN_SECTIONS` if it needs a nav entry; an Organization view goes in `ORGANIZATION_VIEWS` with the role that may open it), to `plugins/web-ui/src/admin/sections.ts#VIEW_TITLE` and to `plugins/web-ui/src/admin/sections.ts#const pages`.
 - Fetch with a skeleton and a failure message: `plugins/web-ui/src/admin/shared.ts#export async function load`.
