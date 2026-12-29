@@ -39,7 +39,7 @@ class PersonalTokens extends LitElement {
     this.error = "";
     try {
       if (write) this.issued = (await write()).token ?? "";
-      this.tokens = (await api<{ tokens: Token[] }>(PATH)).tokens;
+      this.tokens = (await api<{ tokens?: Token[] }>(PATH)).tokens ?? [];
     } catch (error) {
       reportHandledError("web:personal_tokens", error);
       this.error = errMessage(error);
