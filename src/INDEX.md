@@ -6,6 +6,8 @@ This index describes the files directly in `src/` and the one-file directories (
 
 ## Entry points
 
+- `src/wiring.ts#planSlackApprovalCards` supplies the Slack card partitioner to the approval store for durable batch membership.
+
 - `node src/index.ts` (`package.json#src/index.ts`, `deploy/core/Dockerfile#src/index.ts`): the core process. Imports `src/instrument.ts` (error reporting) first, then runs `loadConfig()` and `startQm(config, { env: process.env })`. SIGINT, SIGTERM and uncaught errors go to `src/wiring.ts#stopWithBackstop`.
 - `src/config.ts#loadConfig`: parses an environment object into `Config` and throws on invalid or missing settings. The egress service does not use it.
 - `src/start.ts#startQm`: `buildApp` → `migrateDatabase` → `installCronQueue` → bind the boot tenant → `createServer` → listen on `config.port` → front door → `built.runtime.start({ resume, standDown })`. Returns `{ built, server, releaseInFlightRuns, stop }`. Also called by smoke scripts (`scripts/api-livetest.ts#startQm`) and the live-Slack test harness (`test/live-slack/local-provider.ts#startQm`).

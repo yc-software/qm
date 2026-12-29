@@ -554,7 +554,7 @@ export async function applyTurnApprovals(
     );
   if (refusal && !settled.length && undecided.length === asked.length) {
     if (!("createdAt" in refusal)) return { refusal };
-    if (!retained.has(refusal.id)) return { refusal: decisions.alreadyDecided(refusal.id) };
+    if (!retained.has(refusal.id)) return { refusal: decisions.expiredRefusal(refusal.id) };
     return {
       refusal: {
         status: "pending_approval",

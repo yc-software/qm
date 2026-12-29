@@ -6,6 +6,8 @@ Covers: `test/`
 
 ## Entry points
 
+- `test/slack-approval-repost.test.ts` covers restoring pending siblings after an interrupted approval batch.
+
 - `test/support/signed-off-action.ts#runApproved` captures the issued action before replay so tests exercise the actual resolved decision.
 
 `test/slack-verified-channel.test.ts#roster refresh bounds` checks concurrent Slack lookups and repeated IDs at two roster sizes.
