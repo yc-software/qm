@@ -65,6 +65,7 @@ function pilot(dir: string, answer: string, facts: string[] = [], approval: { te
       return { answer: tiering ? '{"label": "low-risk", "reason": "copy"}' : answer, model: "reviewer-model" };
     },
     actorId: "U1",
+    credentialHost: async (handle) => (handle === "glab:1" ? "gitlab.com" : "github.com"),
     run: async () => async (command) => {
       try {
         return { stdout: execFileSync("sh", ["-c", command], { cwd: dir, encoding: "utf8" }), stderr: "", code: 0 };
@@ -226,6 +227,14 @@ test("a base that already holds HEAD is refused, and the record keeps the commit
   await autoPilot.review({ dir, base: "main" });
   const from = sh("git rev-parse main").trim();
   assert.deepEqual(records.get(head)?.subject, { kind: "commit", repo: "acme/app", base: "main", from });
+  for (const [remote, repo] of [
+    ["git@gitlab.com:acme/app.git", "gitlab.com/acme/app"],
+    ["https://core.test/v1/credentials/git/glab:1/g/sub/app.git", "gitlab.com/g/sub/app"],
+    ["https://core.test/v1/credentials/git/gh:1/acme/app.git", "acme/app"],
+  ]) {
+    sh(`git remote set-url origin ${remote}`);
+    assert.partialDeepStrictEqual((await autoPilot.review({ dir, base: "main" })).record.subject, { repo });
+  }
 });
 
 test("output the computer cut short is never reviewed", async () => {

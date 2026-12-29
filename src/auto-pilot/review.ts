@@ -121,21 +121,28 @@ export function cleared(record: ReviewRecord | null): boolean {
 export const mergeable = (record: ReviewRecord | null) =>
   record?.verdict === "accept" && record.tier?.decision === "low-risk";
 
-function repoName(remote: string, dir: string): string {
+const GITLAB = "gitlab.com";
+
+export type CredentialHost = (handle: string) => Promise<string | undefined>;
+
+async function repoName(remote: string, dir: string, credentialHost: CredentialHost): Promise<string> {
   const url = remote.trim();
   const bare = url.endsWith(".git") ? url.slice(0, -4) : url;
   const scheme = bare.indexOf("://");
-  const path =
-    scheme >= 0
-      ? bare
-          .slice(scheme + 3)
-          .split("/")
-          .slice(1)
-          .join("/")
-      : bare.split(":").at(-1)!;
+  const address = scheme >= 0 ? bare.slice(scheme + 3) : bare;
+  const cut = address.indexOf(scheme >= 0 ? "/" : ":");
+  const path = address.slice(cut + 1);
   const parts = path.split("/").filter(Boolean);
-  return parts.length >= 2 ? parts.slice(-2).join("/") : `local/${dir.split("/").filter(Boolean).at(-1) ?? "repo"}`;
+  if (parts.length < 2) return `local/${dir.split("/").filter(Boolean).at(-1) ?? "repo"}`;
+  const [handle, ...proxied] = path.split("v1/credentials/git/")[1]?.split("/") ?? [];
+  const host = handle
+    ? await credentialHost(decodeURIComponent(handle))
+    : address.slice(0, Math.max(cut, 0)).split("@").at(-1)!.split(":")[0]!.toLowerCase();
+  if (host !== GITLAB && !host?.endsWith(`.${GITLAB}`)) return parts.slice(-2).join("/");
+  return [GITLAB, ...(handle ? proxied : parts)].join("/");
 }
+
+export const repoPath = (repo: string) => (repo.startsWith(`${GITLAB}/`) ? repo.slice(GITLAB.length + 1) : repo);
 
 export function repoFacts(lines: readonly string[], repo: string): string[] {
   const prefix = `auto-pilot guardrail [${repo.toLowerCase()}]`;
@@ -170,7 +177,12 @@ const ascii = (text: string) => {
   return n;
 };
 
-export async function readCheckout(run: Run, dir: string, base?: string): Promise<Checkout> {
+export async function readCheckout(
+  run: Run,
+  dir: string,
+  base: string | undefined,
+  credentialHost: CredentialHost,
+): Promise<Checkout> {
   const git = `git -C ${shq(dir)} -c core.quotePath=false`;
   const [sha = "", top = "", baseSha = ""] = (
     await ok(run, `${git} rev-parse HEAD --show-toplevel${base ? ` ${shq(`${base}^{commit}`)}` : ""}`)
@@ -226,7 +238,7 @@ export async function readCheckout(run: Run, dir: string, base?: string): Promis
   return {
     sha,
     raw: raw!.body,
-    repo: repoName(origin.stdout, top),
+    repo: await repoName(origin.stdout, top, credentialHost),
     base: base ?? null,
     from,
     source: {

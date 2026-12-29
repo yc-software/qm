@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { canReconfigureCron } from "../../plugins/chassis/src/cron.ts";
+import { isPullKey } from "../auto-pilot/pull-watch.ts";
 import { isCommit } from "../util/git.ts";
 import type { TriggerSpec } from "../triggers/run-trigger.ts";
 import type { Cron } from "../triggers/types.ts";
@@ -14,20 +15,23 @@ export function isBangCommand(task: string): boolean {
 
 const GITHUB_SIGNUP_LOGIN_MAX_LENGTH = 39;
 const GITHUB_NEW_REPOSITORY_NAME_MAX_LENGTH = 100;
-export const WATCH_KEY_MAX_LENGTH =
+const WATCH_KEY_MAX_LENGTH =
   "github.com/".length +
   GITHUB_SIGNUP_LOGIN_MAX_LENGTH +
   "/".length +
   GITHUB_NEW_REPOSITORY_NAME_MAX_LENGTH +
   "#".length +
   String(Number.MAX_SAFE_INTEGER).length;
-export const INVALID_WATCH_KEY = `watchKey must be 1 to ${WATCH_KEY_MAX_LENGTH} printable ASCII characters without spaces`;
+const GITLAB_PROJECT_PATH_MAX_LENGTH = 255;
+const PULL_KEY_MAX_LENGTH =
+  "gitlab.com/".length + GITLAB_PROJECT_PATH_MAX_LENGTH + "!".length + String(Number.MAX_SAFE_INTEGER).length;
+export const INVALID_WATCH_KEY = `watchKey must be 1 to ${WATCH_KEY_MAX_LENGTH} printable ASCII characters without spaces (${PULL_KEY_MAX_LENGTH} for a pull or merge request key)`;
 
 export function validWatchKey(value: unknown): value is string {
   return (
     typeof value === "string" &&
     value.length > 0 &&
-    value.length <= WATCH_KEY_MAX_LENGTH &&
+    value.length <= (isPullKey(value) ? PULL_KEY_MAX_LENGTH : WATCH_KEY_MAX_LENGTH) &&
     [...value].every((c) => c >= "!" && c <= "~")
   );
 }

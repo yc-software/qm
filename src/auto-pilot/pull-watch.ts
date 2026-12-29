@@ -8,17 +8,29 @@ import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 
 export const CI_WINDOW = 30 * 60_000;
 
-export function pullWatchKey({ owner, repo, number }: Pick<MergeTarget, "owner" | "repo" | "number">) {
-  return `github.com/${owner}/${repo}#${number}`.toLowerCase();
+export function pullRef({ host, owner, repo, number }: Omit<MergeTarget, "sha">) {
+  return `${owner}/${repo}${host ? "!" : "#"}${number}`;
+}
+
+export function pullLink({ host, owner, repo, number }: Omit<MergeTarget, "sha">) {
+  return host
+    ? `https://${host}/${owner}/${repo}/-/merge_requests/${number}`
+    : `https://github.com/${owner}/${repo}/pull/${number}`;
+}
+
+export function pullWatchKey(target: Omit<MergeTarget, "sha">) {
+  return `${target.host ?? "github.com"}/${pullRef(target)}`.toLowerCase();
 }
 
 export function isPullKey(valueKey: string) {
   const key = valueKey.toLowerCase();
-  const [host, owner, ref, path] = key.split("/");
-  if (host !== "github.com" || !owner || !ref || path !== undefined) return false;
-  const [repo, value] = ref.split("#");
+  const [domain, ...path] = key.split("/");
+  const host = domain === "gitlab.com" ? domain : undefined;
+  const [repo, value] = (path.pop() ?? "").split(host ? "!" : "#");
+  if ((!host && (domain !== "github.com" || path.length !== 1)) || !path.length || !path.every(Boolean)) return false;
+  const owner = path.join("/");
   const number = Number(value);
-  return !!repo && Number.isSafeInteger(number) && number > 0 && pullWatchKey({ owner, repo, number }) === key;
+  return !!repo && Number.isSafeInteger(number) && number > 0 && pullWatchKey({ host, owner, repo, number }) === key;
 }
 
 export function effectiveFire(watch: Pick<Cron, "schedule" | "nextFireAt" | "deferUntil">) {

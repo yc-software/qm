@@ -12,7 +12,7 @@ import { testDatabaseUrl, testMap } from "./support/test-database.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
 import type { CronSchedule } from "../src/triggers/types.ts";
-import { check, clearedReview, githubPull, rollup } from "./support/reviewed-pull.ts";
+import { check, clearedReview, githubPull, rollup, gitlabMergeRequest } from "./support/reviewed-pull.ts";
 
 import { installPrincipalLinks } from "../src/directory/person.ts";
 import { personalScope } from "../src/types.ts";
@@ -952,12 +952,95 @@ test("an armed merge is held with GitHub's reason unless the pull request is ope
     [advanced, /diverges from e{40}, but QM reviewed the diff from c{40}/, "e".repeat(40)],
     [{ ...pr, errors: [{ message: "queue unavailable" }] }, /queue unavailable/],
     [githubPull("f".repeat(40), from), /got OPEN at f{40}/],
-    [404, /could not read pull request 7: GitHub answered HTTP 404: .*Not Found/],
+    [404, /could not read pull request 7: HTTP 404: .*Not Found/],
   ];
   for (const [pull, why, mergeBase] of holds) {
     const held = await merge(pull, mergeBase);
     assert.equal(held.merged, false, String(why));
     assert.match(held.message, why);
+  }
+});
+
+test("a reviewed GitLab merge request merges or joins the train only when every gate passes", async () => {
+  const sha = "a".repeat(40);
+  const from = "c".repeat(40);
+  const project = "https://gitlab.com/api/v4/projects/g%2Fsub%2Fr";
+  const statuses = ["unchecked", "mergeable"];
+  const merge = async (
+    fields: object,
+    {
+      trains = false,
+      mergeBase = from,
+      url = `${project}/merge_requests/7/merge`,
+      reviewed = "gitlab.com/g/sub/r",
+      reviews = clearedReview(sha, from, reviewed),
+    },
+  ) => {
+    const writes: string[] = [];
+    const result = await brokerCredentialCall(
+      base({
+        ...reviewedMerge(sha, from),
+        body: { credential: "github", method: "PUT", url, body: JSON.stringify({ sha, auto_merge: true }) },
+        reader: reader({ slug: "github", host: "gitlab.com", allowedMethods: ["GET", "POST", "PUT"] }),
+        reviews,
+        fetchImpl: async (path, init) => {
+          let answer: object = { merge_method: "ff", merge_trains_enabled: trains };
+          if (path === `${project}/merge_requests/7`) answer = { detailed_merge_status: statuses.shift() };
+          else if (path.endsWith("/graphql"))
+            answer = gitlabMergeRequest(sha, statuses.length ? { detailedMergeStatus: "UNCHECKED" } : fields);
+          else if (path.includes("/commits/")) answer = { parent_ids: [from, path.endsWith("1") ? sha : from] };
+          else if (path.includes("/merge_base?")) answer = { id: mergeBase };
+          else if (path.includes("/compare?")) answer = { diffs: [], compare_timeout: true };
+          else if (init.method !== "GET") writes.push(`${init.method} ${path.slice(project.length)} ${init.body}`);
+          return {
+            status: init.method === "POST" && trains && writes.length ? 201 : 200,
+            text: async () => JSON.stringify(answer),
+          };
+        },
+      }),
+    );
+    return { writes, answer: JSON.stringify(result.json), result };
+  };
+  assert.deepEqual((await merge({}, {})).writes, [`PUT /merge_requests/7/merge {"sha":"${sha}"}`]);
+  const mergedResult = { status: "SUCCESS", sha: "1".repeat(40) };
+  const train = await merge({ detailedMergeStatus: "NEED_REBASE", headPipeline: mergedResult }, { trains: true });
+  assert.deepEqual(train.writes, [`POST /merge_trains/merge_requests/7 {"sha":"${sha}"}`]);
+  assert.match(train.answer, /"status":202.*queued/);
+  const untiered = async (id: string) => ({
+    ...(await clearedReview(sha, from, "gitlab.com/g/sub/r").get(id))!,
+    tier: undefined,
+  });
+  const { result } = await merge({}, { reviews: { get: untiered } as never });
+  assert.match(
+    JSON.stringify(await result.changesAt!({ ...result.mergeConsent!, sha, from })),
+    /compare_timeout: true/,
+  );
+  const discussions = (node: object, hasNextPage = false) => ({
+    discussions: { nodes: [node], pageInfo: { hasNextPage } },
+  });
+  for (const [fields, why, options] of [
+    [{ diffHeadSha: "f".repeat(40) }, /got opened at f{40}/],
+    [{ state: "merged" }, /got merged/],
+    [{ draft: true }, /draft/],
+    [{ headPipeline: { status: "FAILED" } }, /pipeline .* is FAILED/],
+    [{ headPipeline: { status: "RUNNING" } }, /pipeline .* is RUNNING/],
+    [{ headPipeline: null }, /pipeline .* is missing/],
+    [{ headPipeline: { status: "SUCCESS", sha: "2".repeat(40) } }, /pipeline ran on 2{40}, not on/],
+    [{ approvalsLeft: 1 }, /approvals are missing/],
+    [{ approvalsLeft: null }, /approvals are missing/],
+    [discussions({ resolvable: true, resolved: false }), /unresolved discussions/],
+    [discussions({ resolvable: false }, true), /incomplete discussions/],
+    [{ detailedMergeStatus: "NEED_REBASE" }, /NEED_REBASE/],
+    [{ mergeTrainCar: { id: "car" } }, /already on a merge train/],
+    [{ autoMergeEnabled: true }, /already on a merge train/],
+    [{}, /diverges from e{40}/, { mergeBase: "e".repeat(40) }],
+    [{}, /not gitlab.com\/g\/other/, { url: `${project.replace("sub%2Fr", "other")}/merge_requests/7/merge` }],
+    [{}, /URL-encoded project path/, { url: "https://gitlab.com/api/v4/projects/12/merge_requests/7/merge" }],
+    [{}, /for g\/sub\/r, not gitlab.com\/g\/sub\/r/, { reviewed: "g/sub/r" }],
+  ] as [object, RegExp, { mergeBase?: string; url?: string; reviewed?: string }?][]) {
+    const held = await merge(fields, options ?? {});
+    assert.deepEqual(held.writes, [], String(why));
+    assert.match(held.answer, why);
   }
 });
 

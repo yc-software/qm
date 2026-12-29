@@ -53,7 +53,7 @@ interface CtxOpts {
   provision?: () => Promise<SandboxHandle>;
   runId?: string;
   splitEnv?: Record<string, string>;
-  autoPilot?: Pick<AutoPilotTurn, "store" | "ask">;
+  autoPilot?: Pick<AutoPilotTurn, "store" | "ask" | "credentialHost">;
   user?: string;
   botActor?: boolean;
   config?: ReturnType<typeof testConfigStore>;
@@ -581,7 +581,8 @@ test("publish reviews mixed-density app assets together before clearing the exac
     prompts.push(prompt);
     return { answer: '{"verdict": "accept", "findings": []}', model: "m" };
   };
-  const tc = ctx(deploy, { files, autoPilot: { store, ask } });
+  const credentialHost = async () => undefined;
+  const tc = ctx(deploy, { files, autoPilot: { store, ask, credentialHost } });
   const publish = () => tc.publish({ entrypoint: "node server.js", name: "gated-app" });
 
   await assert.rejects(publish(), (error: Error) => error.message.includes("has no review recorded by QM"));
@@ -594,7 +595,7 @@ test("publish reviews mixed-density app assets together before clearing the exac
   assert.deepEqual(captured()?.files, files);
   assert.equal(captured()?.expected, undefined);
   const { deploy: service } = svc();
-  const gated = ctx(service, { files, autoPilot: { store, ask } });
+  const gated = ctx(service, { files, autoPilot: { store, ask, credentialHost } });
   const input = { name: "gated-app", entrypoint: "node server.js" };
   const { id, version } = await gated.publish(input);
   await assert.rejects(gated.publish(input), /requires expected/);

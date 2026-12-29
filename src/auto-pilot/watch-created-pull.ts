@@ -12,10 +12,10 @@ import { ProviderTurnError } from "../core/turn-error.ts";
 import { isCommit } from "../util/git.ts";
 import { WatchConflict } from "../cron/cron-store.ts";
 import { followUps } from "./merge-chat.ts";
-import { CI_WINDOW, pullWatchKey, withinWatchWindow } from "./pull-watch.ts";
+import { CI_WINDOW, pullLink, pullRef, pullWatchKey, withinWatchWindow } from "./pull-watch.ts";
 import type { ApprovalPolicy } from "./approval-policy.ts";
 import { liveBrokerRun, watchChatRun } from "./broker-chat-run.ts";
-import { reviewedHead, type MergeTarget } from "./merge-gate.ts";
+import { gitlabProject, reviewedHead, type MergeTarget } from "./merge-gate.ts";
 
 class WatchError extends Error {}
 
@@ -114,6 +114,27 @@ async function watchScope(
   return { scope, watchCreatedAt } as const;
 }
 
+function createdIn(url: URL): Omit<MergeTarget, "sha" | "number"> | undefined {
+  const gitlab = gitlabProject(url);
+  if (gitlab) return gitlab.rest.length ? undefined : { host: gitlab.host, owner: gitlab.owner, repo: gitlab.repo };
+  const [, , owner, repo] = url.pathname.split("/");
+  if (url.origin === "https://api.github.com" && owner && repo && url.pathname === `/repos/${owner}/${repo}/pulls`)
+    return { owner, repo };
+}
+
+function asPull(mr: any, slug: string) {
+  const { source_project_id: source, target_project_id: target, references } = mr ?? {};
+  const same = source === target && references?.full?.toLowerCase() === `${slug}!${mr?.iid}`;
+  const identified = source && target && references?.full;
+  return {
+    number: mr?.iid,
+    draft: mr?.draft,
+    state: mr?.state === "opened" ? "open" : mr?.state,
+    base: { repo: { full_name: slug } },
+    head: { sha: mr?.sha, repo: { full_name: identified && (same ? slug : "another project") } },
+  };
+}
+
 export async function watchCreatedPull(
   tenant: Tenant,
   deps: WatchDeps,
@@ -140,24 +161,24 @@ export async function watchCreatedPull(
   const { status, body, truncated } = result.json as { status?: number; body?: string; truncated?: boolean };
   if (status !== 201) return;
   const url = new URL(request.url);
-  const [, , owner, repo] = url.pathname.split("/");
-  if (url.origin !== "https://api.github.com" || !owner || !repo || url.pathname !== `/repos/${owner}/${repo}/pulls`)
-    return;
+  const project = createdIn(url);
+  if (!project) return;
   const live = await liveBrokerRun(deps.runs, claims).catch(failed("broker lease"));
   if (!live) throw new WatchError("No live broker run");
   if (live.request.approval) return;
-  if (truncated || typeof body !== "string") throw new WatchError("Incomplete GitHub PR response");
+  if (truncated || typeof body !== "string") throw new WatchError("Incomplete PR response");
+  const slug = `${project.owner}/${project.repo}`.toLowerCase();
   let pr;
   try {
     pr = JSON.parse(body);
+    if (project.host) pr = asPull(pr, slug);
   } catch {
-    throw new WatchError(`Invalid JSON in GitHub PR response (${status}, ${body.length} characters)`);
+    throw new WatchError(`Invalid JSON in PR response (${status}, ${body.length} characters)`);
   }
   const number: number = pr?.number;
   const sha: unknown = pr?.head?.sha;
-  const slug = `${owner}/${repo}`.toLowerCase();
   if (!Number.isSafeInteger(number) || number < 1 || !isCommit(sha)) throw new WatchError("Incomplete PR identity");
-  const target = { owner, repo, number, sha };
+  const target = { ...project, number, sha };
   const watchKey = pullWatchKey(target);
   const base = pr.base?.repo?.full_name;
   const head = pr.head.repo?.full_name;
@@ -181,7 +202,7 @@ export async function watchCreatedPull(
   const origin = { watchKey, sessionRef: run.sessionId, ownerScopeId: claims.scopeId, owner: claims.actorId };
   const sessionId = await watchSession(origin, deps.sessions).catch(failed("watch session"));
   if (!sessionId) throw new WatchError("Origin session unavailable");
-  const policy = await policyFor(slug).catch(failed("policy"));
+  const policy = await policyFor(review.subject.repo).catch(failed("policy"));
   const deadline = Math.min(live.leaseExpiresAt!, claims.exp || Infinity);
   const plan = await watchScope(tenant, deps, live, run, sessionId, target, policy, deadline, disconnect).catch(
     failed("scope"),
@@ -202,14 +223,14 @@ export async function watchCreatedPull(
     ...(scope === "submit" || scope === "monitor" ? { everyMs: CHECK_INTERVAL, until: start + CI_WINDOW } : {}),
   });
   const submit = scope === "submit" || scope === "once";
-  const action = `Automatic follow-up for https://github.com/${slug}/pull/${number} (${review.subject.from}..${sha}). Verify Auto-pilot is still on and follow the auto-pilot skill's wake.md in full. On not_queued complete live PR and reviewThreads checks even on the last run. Respect each instruction's time scope. Never submit on PR-only work; preserve explicitly requested read-only status checks. Disable without touching the PR on draft, hold, cancellation or uncertainty. Don't duplicate active work or a reported outcome.`;
+  const action = `Automatic follow-up for ${pullLink(target)} (${review.subject.from}..${sha}). Verify Auto-pilot is still on and follow the auto-pilot skill's wake.md in full. On not_queued complete live PR and reviewThreads checks even on the last run. Respect each instruction's time scope. Never submit on PR-only work; preserve explicitly requested read-only status checks. Disable without touching the PR on draft, hold, cancellation or uncertainty. Don't duplicate active work or a reported outcome.`;
   const made = await deps.control
     .createCron(
       tenant,
       {
         watchKey,
         ...(submit ? { watchSubmitSha: sha } : {}),
-        title: `Check ${slug}#${number}`,
+        title: `Check ${pullRef(target)}`,
         schedule: scheduleFor(watchCreatedAt),
         action,
       },

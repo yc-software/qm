@@ -2,7 +2,7 @@ import { GITHUB_TOKEN_PREFIXES, GITLAB_TOKEN_PREFIXES } from "../../plugins/chas
 import { isScalar, parseDocument } from "yaml";
 import type { BrokerFetch } from "../api/credential-broker.ts";
 import { samePerson } from "../directory/person.ts";
-import { personalScope } from "../types.ts";
+import { personalScope, type ScopeId } from "../types.ts";
 import { errMessage } from "../util/errors.ts";
 import { publicFetch } from "../util/network.ts";
 import {
@@ -14,6 +14,7 @@ import {
   type KeychainCredential,
   type MaterializedCred,
   type ServiceCredentialReader,
+  type ServiceCredentialStore,
 } from "./keychain.ts";
 
 interface PersonalGitRemote {
@@ -181,6 +182,24 @@ export function personalCredentialId(handle: string): string | undefined {
   return separator > 0 ? handle.slice(separator + 1) : undefined;
 }
 
+async function ownGitCredential(keychain: Keychain, actorId: string, handle: string) {
+  const id = personalCredentialId(handle);
+  const credential = id ? await keychain.getCredential(id) : null;
+  if (!credential || !samePerson(credential.ownerId, actorId) || credentialHandle(credential) !== handle) return;
+  const remote = personalGitRemote(credential);
+  return remote && { credential, remote };
+}
+
+export async function gitCredentialHost(
+  handle: string,
+  actorId: string,
+  { serviceCreds, keychain }: { serviceCreds: ServiceCredentialStore; keychain: Keychain },
+  orgScopeId: ScopeId,
+): Promise<string | undefined> {
+  if (personalCredentialId(handle)) return (await ownGitCredential(keychain, actorId, handle))?.remote.host;
+  return (await serviceCreds.listServiceCredentials(orgScopeId)).find((rec) => rec.slug === handle)?.host;
+}
+
 function personalGitReader(
   keychain: Keychain,
   actorId: string,
@@ -189,13 +208,9 @@ function personalGitReader(
 ): ServiceCredentialReader {
   return {
     async getServiceCredentialSecret(_orgScopeId, handle) {
-      const id = personalCredentialId(handle);
-      const credential = id ? await keychain.getCredential(id) : null;
-      const remote =
-        credential && samePerson(credential.ownerId, actorId) && credentialHandle(credential) === handle
-          ? personalGitRemote(credential)
-          : undefined;
-      if (!credential || !remote) return null;
+      const own = await ownGitCredential(keychain, actorId, handle);
+      if (!own) return null;
+      const { credential, remote } = own;
       const materialized = await keychain.materializeOwnById(actorId, credential.id, personalScope(actorId));
       const secret = await personalGitSecret(keychain, remote, materialized, credential.envKey, fetchImpl);
       if (!secret) return null;

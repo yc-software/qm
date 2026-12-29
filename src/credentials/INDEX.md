@@ -75,24 +75,24 @@ This directory stores the secrets QM keeps for people and for the org, and decid
 
 ## Files
 
-| File                                         | What it is                                                                                                                                          |
-| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/credentials/connector-status.ts`        | Connector status per OAuth provider host (`providerTokenStatuses`) and which providers have a resolvable client (`configuredConnectorProviders`).   |
-| `src/credentials/connector-token.ts`         | `connectorEnvKey` names the env var for a host token; `withOperatorTokenFallback` adds a secret-source fallback to a `ConnectorTokenStore`.         |
-| `src/credentials/credential-injection.ts`    | `CredentialInjection` type, its validation, and `credentialRequestHeaders`, which builds the auth header and fixed headers.                         |
-| `src/credentials/deployment-credentials.ts`  | Parses `BROKER_CREDENTIALS` and overlays those credentials on a `ServiceCredentialStore`. Exports `isDeploymentDefault`, `nonDeploymentCredential`. |
-| `src/credentials/execute-files.ts`           | Writes file credentials into a per-command sandbox directory, reads them back, saves changes; background-job variant with retry.                    |
-| `src/credentials/file-merge.ts`              | `mergeCredentialFiles` three-way merge and `credentialFileExpiry` for AWS token caches.                                                             |
-| `src/credentials/keychain-approval.ts`       | `createKeychainApprovals` (`get`, `card`, `decide`) and `approvalCardDestination`, where an ask's card is delivered.                                |
-| `src/credentials/keychain-env-credential.ts` | `keychainEnvCredential`: one env credential as a cached env getter limited to allowed keys.                                                         |
-| `src/credentials/keychain.ts`                | The keychain: record types, `createKeychain`, grants, asks, service credentials, connector tokens, materializing, and the prompt renderers.         |
-| `src/credentials/paths.ts`                   | `homeRelativePath`: normalizes and validates a home-relative path.                                                                                  |
-| `src/credentials/personal-git.ts`            | A person's GitHub or GitLab credential as a synthetic broker credential; `brokerCredentialReader`, `isGitCredential`, `carriesGitToken`.            |
-| `src/credentials/resident-paths.ts`          | Shell script that symlinks home credential paths into `/tmp/agent-creds`; path lists and `credentialServiceForPath`.                                |
-| `src/credentials/secret-drop.ts`             | `createSecretDropStore`: single-use drop records with `mint`, `peek`, `redeem`, `siblings`.                                                         |
-| `src/credentials/secret-source.ts`           | `SecretSource` readers: env, AWS Secrets Manager with cache, and a layered source.                                                                  |
-| `src/credentials/secret-store.ts`            | `SecretStore` interface, the inline-encrypted store, `VAULT_REF`, `deleteReplacedSecrets`.                                                          |
-| `src/credentials/vault-secret-store.ts`      | `createVaultSecretStores`: `SecretStore` on Vault KV (data and metadata paths) with token, kubernetes or jwt auth.                                  |
+| File                                         | What it is                                                                                                                                                    |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/credentials/connector-status.ts`        | Connector status per OAuth provider host (`providerTokenStatuses`) and which providers have a resolvable client (`configuredConnectorProviders`).             |
+| `src/credentials/connector-token.ts`         | `connectorEnvKey` names the env var for a host token; `withOperatorTokenFallback` adds a secret-source fallback to a `ConnectorTokenStore`.                   |
+| `src/credentials/credential-injection.ts`    | `CredentialInjection` type, its validation, and `credentialRequestHeaders`, which builds the auth header and fixed headers.                                   |
+| `src/credentials/deployment-credentials.ts`  | Parses `BROKER_CREDENTIALS` and overlays those credentials on a `ServiceCredentialStore`. Exports `isDeploymentDefault`, `nonDeploymentCredential`.           |
+| `src/credentials/execute-files.ts`           | Writes file credentials into a per-command sandbox directory, reads them back, saves changes; background-job variant with retry.                              |
+| `src/credentials/file-merge.ts`              | `mergeCredentialFiles` three-way merge and `credentialFileExpiry` for AWS token caches.                                                                       |
+| `src/credentials/keychain-approval.ts`       | `createKeychainApprovals` (`get`, `card`, `decide`) and `approvalCardDestination`, where an ask's card is delivered.                                          |
+| `src/credentials/keychain-env-credential.ts` | `keychainEnvCredential`: one env credential as a cached env getter limited to allowed keys.                                                                   |
+| `src/credentials/keychain.ts`                | The keychain: record types, `createKeychain`, grants, asks, service credentials, connector tokens, materializing, and the prompt renderers.                   |
+| `src/credentials/paths.ts`                   | `homeRelativePath`: normalizes and validates a home-relative path.                                                                                            |
+| `src/credentials/personal-git.ts`            | A person's GitHub or GitLab credential as a synthetic broker credential; `brokerCredentialReader`, `gitCredentialHost`, `isGitCredential`, `carriesGitToken`. |
+| `src/credentials/resident-paths.ts`          | Shell script that symlinks home credential paths into `/tmp/agent-creds`; path lists and `credentialServiceForPath`.                                          |
+| `src/credentials/secret-drop.ts`             | `createSecretDropStore`: single-use drop records with `mint`, `peek`, `redeem`, `siblings`.                                                                   |
+| `src/credentials/secret-source.ts`           | `SecretSource` readers: env, AWS Secrets Manager with cache, and a layered source.                                                                            |
+| `src/credentials/secret-store.ts`            | `SecretStore` interface, the inline-encrypted store, `VAULT_REF`, `deleteReplacedSecrets`.                                                                    |
+| `src/credentials/vault-secret-store.ts`      | `createVaultSecretStores`: `SecretStore` on Vault KV (data and metadata paths) with token, kubernetes or jwt auth.                                            |
 
 ## Tests
 

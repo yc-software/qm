@@ -130,7 +130,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
   )
     return sendJson(res, 403, {
       error: "private_connections",
-      message: "Use your GitHub connection in your own conversation, or open sharing to this conversation.",
+      message: "Use your GitHub or GitLab connection in your own conversation, or open sharing to this conversation.",
     });
   const merged = await call(decision.consent);
   const upstream = upstreamStatus(merged);

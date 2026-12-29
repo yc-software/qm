@@ -136,6 +136,7 @@ test("guest publish reviews the exact files before deploying without exposing ot
       allowGuestActions: async () => true,
       autoPilot: {
         store: testMap(),
+        credentialHost: async () => undefined,
         ask: async (_system, prompt) => {
           assert.match(prompt, /listen\(\)/);
           return {

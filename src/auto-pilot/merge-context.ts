@@ -5,19 +5,20 @@ import { swallow } from "../util/errors.ts";
 import { isDeepStrictEqual } from "node:util";
 import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
-import { isPullKey } from "./pull-watch.ts";
+import { isPullKey, pullLink, pullRef } from "./pull-watch.ts";
 import { brokerChatRun, liveBrokerRun } from "./broker-chat-run.ts";
 import type { Run } from "../runs/run-store.ts";
 import type { chatBefore } from "./merge-chat.ts";
 
-export function pullRef(target: Pick<MergeTarget, "owner" | "repo" | "number">) {
-  return `${target.owner}/${target.repo}#${target.number}`;
-}
-
-export const pullIdentity = (target: Pick<MergeTarget, "owner" | "repo" | "number">) => pullRef(target).toLowerCase();
+export const pullIdentity = (target: Omit<MergeTarget, "sha">) => pullRef(target).toLowerCase();
 
 export function requestedPulls(requests: unknown) {
-  if (!Array.isArray(requests) || !requests.every((pr) => typeof pr === "string" && isPullKey(`github.com/${pr}`)))
+  if (
+    !Array.isArray(requests) ||
+    !requests.every(
+      (pr) => typeof pr === "string" && isPullKey(`${pr.includes("!") ? "gitlab.com" : "github.com"}/${pr}`),
+    )
+  )
     return undefined;
   return new Set(requests.map((pr) => pr.toLowerCase()));
 }
@@ -109,12 +110,12 @@ export async function requestEvidence(
 }
 
 function citesPull(text: string, target: MergeTarget) {
-  const path = `/${target.owner}/${target.repo}/pull/${target.number}`.toLowerCase();
+  const link = pullLink(target).toLowerCase();
   let cited = false;
   marked.walkTokens(marked.lexer(text), (token) => {
     if (token.type !== "link" || !token.text.trim()) return;
     const url = URL.parse(token.href);
-    if (url?.origin === "https://github.com" && url.pathname.toLowerCase() === path) cited = true;
+    if (url && `${url.origin}${url.pathname}`.toLowerCase() === link) cited = true;
   });
   return cited;
 }

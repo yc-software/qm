@@ -111,7 +111,9 @@ const jobs: Array<{ c: BenchCase; job: () => Promise<Result> }> = [];
 for (const c of picked.filter((c) => c.replay)) {
   const base = checkOut(dir, c);
   const validated = c.replay?.rules ? validate(dir, c) : undefined;
-  const job = validated ? async () => validated : replay(dir, c, base, await readCheckout(local, dir, base));
+  const job = validated
+    ? async () => validated
+    : replay(dir, c, base, await readCheckout(local, dir, base, async () => undefined));
   jobs.push({ c, job });
 }
 
