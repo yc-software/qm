@@ -169,6 +169,7 @@ export async function loadSentMail(draw: () => void, more = false): Promise<void
           ...(more ? messages : []),
           ...page.messages.map((message) => ({
             ...message,
+            snippet: plainSnippet(message.snippet),
             accountType: page.accountType ?? accountType ?? "default",
           })),
         ].map((message) => [message.id, message]),
@@ -244,7 +245,7 @@ export function sentMailTpl(
                     ><span class="inbox-item-heading">To: ${message.to || "Undisclosed recipients"}</span
                     ><span class="inbox-item-sub">${message.subject || "(No subject)"}</span></span
                   >
-                  <span class="inbox-item-snippet">${plainSnippet(message.snippet)}</span>
+                  <span class="inbox-item-snippet">${message.snippet}</span>
                 </span>
                 <span class="inbox-item-side"
                   ><span class="inbox-item-time" title=${new Date(message.sentAt).toLocaleString()}
