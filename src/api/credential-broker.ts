@@ -510,7 +510,10 @@ export async function brokerCredentialCall(opts: {
           opts.approvalRevision,
         )
       : null;
-  if (typeof merge === "string") return deny(403, "auto_pilot_merge_held", merge, rec.host);
+  if (typeof merge === "string") {
+    const why = `auto_pilot_merge_held: ${brokerAuditError(merge, rec.secret)}`;
+    return deny(403, "auto_pilot_merge_held", merge, rec.host, why);
+  }
   if (!merge && opts.approvedMerge)
     return deny(403, "auto_pilot_merge_held", "Only a reviewed GitHub pull request can use consent.", rec.host);
   if (merge?.needsConsent && !opts.approvedMerge) {

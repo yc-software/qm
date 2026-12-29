@@ -745,6 +745,7 @@ test("an armed turn merges through the broker only the head core cleared", async
   const cleared = "a".repeat(40);
   const from = "c".repeat(40);
   const reviews = clearedReview(cleared, from);
+  const audited: (string | undefined)[] = [];
   const call = (slug: string, method: string, url: string, body: string | undefined, armed = true) => {
     const cap = captureFetch(JSON.stringify(githubPull(cleared, from)));
     return brokerCredentialCall(
@@ -754,6 +755,7 @@ test("an armed turn merges through the broker only the head core cleared", async
         reader: reader({ slug, host: new URL(url).hostname, allowedMethods: ["GET", "POST", "PUT"] }),
         fetchImpl: cap.fetch,
         reviews,
+        audit: (e) => audited.push(e.detail),
       }),
     ).then((r) => ({ status: r.status, fetched: cap.calls.length }));
   };
@@ -788,6 +790,7 @@ test("an armed turn merges through the broker only the head core cleared", async
     ["PUT", `${gitlab}/merge_requests/2/merge.json`, JSON.stringify({ sha: cleared })],
     ["POST", `${gitlab}/merge_trains/merge_requests/2`, "{}"],
     ["POST", `${gitlab}/merge_requests/2/notes`, '{"body":"done\\n/Merge "}'],
+    ["PUT", `${gitlab}/issues/2`, '{"features":{"description":{"text":["/merge"]}}}'],
     ["POST", `${gitlab}/merge_requests/2/notes?body=/merge`, "{}"],
     ["POST", `${gitlab}/merge_requests/2/notes`, "body=/merge"],
     ["POST", `${gitlab}/merge_requests/2/approve`, "{}"],
@@ -798,6 +801,7 @@ test("an armed turn merges through the broker only the head core cleared", async
     ["POST", `${gitlab}/deploy_tokens`, "{}"],
     ["POST", `${gitlab}/deploy_keys.json`, "{}"],
     ["POST", "https://gitlab.com/api/v4/user/keys", "{}"],
+    ["POST", "https://gitlab.com/api/v4/mcp", '{"method":"tools/call","params":{"name":"accept_merge_request"}}'],
     ["DELETE", "https://gitlab.com/api/v4/groups/1/service_accounts/2/personal_access_tokens/3", undefined],
     ["POST", "https://gitlab.com/api/graphql", "query=%6Dutation"],
   ] as const)
@@ -807,8 +811,9 @@ test("an armed turn merges through the broker only the head core cleared", async
     await call("gitlab", "POST", `${gitlab}/repository/commits/${cleared}/comments`, '{"note":"x"}'),
     ok,
   );
+  assert.match(audited.at(-3)!, /^auto_pilot_merge_held: .* may only read GitHub and GitLab through GraphQL/);
   for (const name of ["MONKEYS", "repository"])
-    assert.deepEqual(await call("gitlab", "PUT", `${gitlab}/variables/${name}`, '{"value":"x"}'), ok);
+    assert.deepEqual(await call("gitlab", "PUT", `${gitlab}/variables/${name}`, '{"value":"/merge"}'), ok);
   assert.deepEqual(await call("github", "POST", "https://api.github.com/graphql?a=b", "{ viewer { login } }"), ok);
   assert.deepEqual(
     await call("github", "POST", "https://api.github.com/graphql", '{"query":"{ viewer { login } }"}'),

@@ -53,13 +53,22 @@ export const isGitLab = (url: URL) => onHost(url, "gitlab.com");
 
 const HELD_QUICK_ACTIONS = ["/merge", "/approve", "/submit_review", "/tag"];
 
-function heldQuickAction(value: unknown): boolean {
+const QUICK_ACTION_FIELDS = ["body", "note", "description", "merge_requests_template"];
+
+function heldQuickAction(value: unknown, runs = false): boolean {
   if (typeof value === "string")
-    return value
-      .replaceAll("\r", "")
-      .split("\n")
-      .some((line) => HELD_QUICK_ACTIONS.includes(line.trim().toLowerCase().split(/\s/)[0]!));
-  return typeof value === "object" && value !== null && Object.values(value).some(heldQuickAction);
+    return (
+      runs &&
+      value
+        .replaceAll("\r", "")
+        .split("\n")
+        .some((line) => HELD_QUICK_ACTIONS.includes(line.trim().toLowerCase().split(/\s/)[0]!))
+    );
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Object.entries(value).some(([key, field]) => heldQuickAction(field, runs || QUICK_ACTION_FIELDS.includes(key)))
+  );
 }
 
 const GITLAB_PARENT_SEGMENTS = new Map([
@@ -83,6 +92,7 @@ function gitlabHold(url: URL, body: string | undefined): string | undefined {
   const resource = path[0] ?? "";
   if (resource.endsWith("_tokens") || resource.endsWith("keys"))
     return "an access token or key made here would let this computer merge without QM";
+  if (resource === "mcp") return "GitLab's MCP server has its own merge tool; make GitLab writes with the REST API";
   const comment = path[1] === "commits" && ["comments", "discussions", "notes"].includes(path.at(-1)!);
   if (resource === "repository" && !comment)
     return "code leaves this computer only by git push, past the review gate, never by writing commits through the API";
