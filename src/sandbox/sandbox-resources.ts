@@ -89,6 +89,8 @@ interface SandboxProviderProfile {
   actions: string[];
 }
 
+type OpenedComputer = Pick<SandboxResource, "id" | "backend">;
+
 export interface SandboxResources {
   profiles(): SandboxProviderProfile[];
   forTurn(turn: { actorId: string; scopeId: ScopeId; isCurrent: () => Promise<boolean> }): SandboxResources;
@@ -126,7 +128,7 @@ export interface SandboxResources {
   createdBy(backingScopeId: string): Promise<string | undefined>;
   retire(actorId: string, id: string): Promise<void>;
   notePersonUse(id: string): Promise<SandboxResource>;
-  use<T>(id: string, action: () => Promise<T>, lock?: "shared" | "exclusive"): Promise<T>;
+  use<T>(computer: OpenedComputer, action: () => Promise<T>, lock?: "shared" | "exclusive"): Promise<T>;
   hold(id: string, runId: string): Promise<void>;
   recordLoad(id: string, sample: LoadSample): Promise<void>;
   load(id: string): Promise<LoadSample | null>;
@@ -356,10 +358,16 @@ export function createSandboxResources(opts: {
       throw error;
     }
   };
-  const use = async <T>(id: string, action: () => Promise<T>, lock?: "shared" | "exclusive"): Promise<T> => {
+  const use = async <T>(
+    { id, backend }: OpenedComputer,
+    action: () => Promise<T>,
+    lock?: "shared" | "exclusive",
+  ): Promise<T> => {
     const guarded = async (): Promise<T> => {
       const current = await get(id);
       if (current.state === "retired") throw new Error("sandbox has been retired");
+      if (current.backend !== backend)
+        throw new Error(`sandbox ${id} moved from ${backend} to ${current.backend}; open it again to use it`);
       return action();
     };
     if (!lock) return guarded();
@@ -525,7 +533,7 @@ export function createSandboxResources(opts: {
       const record = await agentRecord(actorId, id);
       const backend = provider(record.backend);
       if (!backend?.computerStatus) throw new Error(`sandbox status unavailable: ${record.backend}`);
-      return use(id, () => backend.computerStatus!(record.backingScopeId));
+      return use(record, () => backend.computerStatus!(record.backingScopeId));
     },
     async restart(actorId, id, memoryGb) {
       await initialize();
@@ -535,7 +543,7 @@ export function createSandboxResources(opts: {
       if (!backend?.restartComputer) throw new Error(`sandbox restart unavailable: ${record.backend}`);
       checkMemory(backend, memoryGb);
       await use(
-        id,
+        record,
         async () => {
           await backend.restartComputer!(record.backingScopeId, memoryGb ?? record.memoryGb);
           if (memoryGb !== undefined) await opts.records.update(id, (current) => ({ ...current, memoryGb }));
