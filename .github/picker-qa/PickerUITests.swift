@@ -12,9 +12,10 @@ final class PickerUITests: XCTestCase {
     let picker = app.buttons["picker"]
     let add = app.buttons["Add a model"].firstMatch
     let close = app.buttons["Close"].firstMatch
-    let sonnet = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Sonnet 5")).firstMatch
-    let fresh = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Opus 5.6")).firstMatch
-    let old = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Opus 5.5")).firstMatch
+    let rows = app.buttons.matching(NSPredicate(format: "identifier != %@", "picker"))
+    let sonnet = rows.matching(NSPredicate(format: "label CONTAINS %@", "Sonnet 5")).firstMatch
+    let fresh = rows.matching(NSPredicate(format: "label CONTAINS %@", "Opus 5.6")).firstMatch
+    let old = rows.matching(NSPredicate(format: "label CONTAINS %@", "Opus 5.5")).firstMatch
     XCTAssertTrue(picker.waitForExistence(timeout: 15))
     XCTAssertEqual(picker.label, "Pick: Opus 5.5")
     picker.tap()
@@ -61,7 +62,10 @@ final class PickerUITests: XCTestCase {
     app.buttons["Reload chat"].tap()
     XCTAssertTrue(app.buttons["Reading"].waitForExistence(timeout: 3))
     picker.tap()
+    XCTAssertTrue(add.waitForExistence(timeout: 5))
     XCTAssertTrue(sonnet.waitForExistence(timeout: 5))
+    XCTAssertTrue(sonnet.isHittable)
+    print("QA: tapping Sonnet preset inside the presented sheet")
     sonnet.tap()
     let bar = app.navigationBars["Sonnet 5"]
     XCTAssertTrue(bar.waitForExistence(timeout: 4))
