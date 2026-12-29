@@ -25,6 +25,7 @@ test("codex subscription requests reach chatgpt.com with the bare model id on bo
     const messages = [{ role: "user" as const, content: "hello", timestamp: 0 }];
     const options = { transport: "sse", maxRetries: 0 } as const;
     const response = await runtime[method](getRequiredModel("codex/gpt-5.6-sol"), { messages }, options).result();
+    assert.ok(fetched.mock.callCount(), `${method} must reach the provider request: ${response.errorMessage}`);
     const [url, init] = fetched.mock.calls.at(-1)!.arguments as unknown as [string, RequestInit];
     assert.match(url, /^https:\/\/chatgpt\.com\/backend-api\//);
     const encoded = new Headers(init.headers).get("content-encoding") === "zstd";
