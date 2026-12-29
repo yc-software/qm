@@ -92,7 +92,6 @@ Feature flags, teams and the rest
 
 ## Already here, don't rebuild
 
-- Surrogate-safe cuts shared with the web UI: `plugins/chassis/src/text.ts#headSlice`, `plugins/chassis/src/text.ts#snippet`. Core-only text helpers are in `src/util/INDEX.md`.
 - Periodic background work: inside `buildApp`, `createSweeper` is a wrapper that runs each tick through `admittedWork`, so ticks are refused while background work is paused (`src/wiring.ts#const createSweeper`, `src/util/admitted-work.ts#WorkAdmissionClosed`). Most periodic jobs are listed once in `src/wiring.ts#const periodicWorkers`, which `src/wiring.ts#startBackground` starts and `src/wiring.ts#stopBackground` stops; the run worker, run-preemption sweeper, monitor poller and skill sync engine are started and stopped by name in those two functions.
 - A chat host that speaks the generic-chat protocol: `src/wiring.ts#function chatRuntime` gives the partner surface, Ando, Teams and Discord the same turns, inbound handler and delivery relay.
 - Run-at-most-once by key with a renewed lease: `src/idempotency/idempotency-store.ts#createIdempotencyStore`.

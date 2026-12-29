@@ -9,8 +9,7 @@ import {
   proseText,
   stepMessage,
 } from "../sessions/items.ts";
-import { tailSlice } from "../util/text.ts";
-import { headSlice } from "../../plugins/chassis/src/text.ts";
+import { headSlice, tailSlice } from "../util/text.ts";
 import { countTokens } from "../util/tokens.ts";
 import { replayableDocumentMetas } from "../core/documents.ts";
 

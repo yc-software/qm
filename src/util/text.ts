@@ -1,3 +1,5 @@
+export { headSlice, snippet } from "../../plugins/chassis/src/text.ts";
+
 export function tailSlice(s: string, n: number): string {
   if (n <= 0) return "";
   if (s.length <= n) return s;

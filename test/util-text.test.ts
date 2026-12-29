@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { tailSlice, jsonbStringify, trimTrailing, trimTrailingSlashes } from "../src/util/text.ts";
-import { headSlice } from "../plugins/chassis/src/text.ts";
+import { headSlice, tailSlice, jsonbStringify, trimTrailing, trimTrailingSlashes } from "../src/util/text.ts";
 
 test("headSlice and tailSlice pass short strings through and cut long ones", () => {
   assert.equal(headSlice("abc", 5), "abc");

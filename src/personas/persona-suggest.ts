@@ -1,7 +1,6 @@
 import { validIcon } from "../util/icon.ts";
 import { reportFailure } from "../util/errors.ts";
-import { outermostJsonObject, untrustedText } from "../util/text.ts";
-import { snippet } from "../../plugins/chassis/src/text.ts";
+import { outermostJsonObject, snippet, untrustedText } from "../util/text.ts";
 
 export interface PersonaSuggestion {
   name: string;

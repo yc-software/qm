@@ -46,7 +46,6 @@ A persona is a named identity (name, description, instructions, icon) that a con
 
 ## Already here, don't rebuild
 
-- Surrogate-safe one-line preview ending in `…`: `plugins/chassis/src/text.ts#snippet`.
 - Role comparison: `src/personas/persona-schema.ts#atLeast`. Active-owner test: `src/personas/persona-schema.ts#activeHolder`.
 - "Which persona owns this new artifact, and may the caller do that": `src/personas/persona-owner.ts#personaOwner`. It is about artifact ownership, not the `owner` role and not `src/personas/persona-handover.ts`.
 - Persona stamp for an outgoing message: `src/personas/persona-service.ts#personaWornBy`.

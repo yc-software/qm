@@ -1,7 +1,6 @@
 import { isOverheard, itemFields, type Item, proseText } from "./items.ts";
 import { itemSearchAuthor, matchesSearchTerms, searchSnippet, searchTerms } from "./entry-search.ts";
-import { tailSlice } from "../util/text.ts";
-import { headSlice } from "../../plugins/chassis/src/text.ts";
+import { headSlice, tailSlice } from "../util/text.ts";
 
 const MAX_HIT_CHARS = 500;
 

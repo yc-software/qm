@@ -95,7 +95,6 @@ Live runner:
 
 ## Already here, don't rebuild
 
-- Surrogate-safe cuts in test text: `plugins/chassis/src/text.ts#headSlice` for the head, `src/util/text.ts#tailSlice` for the tail.
 - Mock agent vocabulary: the `!command` branches in `test/support/mock-agent.ts#runTurn` (for example `!run`, `!boom`, `!hold <name>`, `!sysprompt`, `!post`). Anything else replies `You said: ` followed by the input and environment text.
 - Mock side models (`judge`, `screenSecurity`, `summarizeApproval`, `generateTitle`) in `test/support/mock-agent.ts` react to trigger text in their input, such as `!security-risk`.
 - Reading the assembled system prompt outside a whole app: `test/support/prompt-modes.ts#sysprompt`.
