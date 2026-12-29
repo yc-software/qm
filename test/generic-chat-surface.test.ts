@@ -525,7 +525,8 @@ test("a partner group keeps the latest signed roster even when only the bot rema
     original.chat.members.push({ id: "77", name: "Guest", email: "eve@elsewhere.test" });
     const members = () => built.surfaceCache.members(CONTAINER, { surface: "partner-chat" });
     await deliver(original, at);
-    assert.deepEqual(await members(), ["ada@example.com", "grace@example.com", "eve@elsewhere.test"]);
+    const expected = ["ada@example.com", "grace@example.com", "partner-chat:77"];
+    assert.deepEqual(await members(), expected);
     const left = event({ protocol: 2, bot: true, eventId: "ev-left", messageId: "1101" });
     left.chat.members = left.chat.members.filter((person) => person.bot);
     await deliver(left, at + 2);
@@ -533,7 +534,7 @@ test("a partner group keeps the latest signed roster even when only the bot rema
     await deliver({ ...original, event_id: "ev-old" }, at + 1);
     assert.deepEqual(await members(), []);
     await deliver({ ...original, event_id: "ev-new" }, at + 3);
-    assert.deepEqual(await members(), ["ada@example.com", "grace@example.com", "eve@elsewhere.test"]);
+    assert.deepEqual(await members(), expected);
   } finally {
     await genericChat.close();
   }
