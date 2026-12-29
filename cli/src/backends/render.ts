@@ -721,7 +721,7 @@ export function createRenderBackend(ctx: DeployContext): Backend {
           throw new CliError(`Cannot resolve Render Git branch ${source.branch}: ${errMessage(error)}`);
         }
         const [commit, ref] = remote.split("\t");
-        if (!commit || !/^[a-f0-9]{40}$/.test(commit) || ref !== `refs/heads/${source.branch}`)
+        if (!commit || ref !== `refs/heads/${source.branch}`)
           throw new CliError("Render Git source did not resolve to one branch commit");
         if (state.pendingPurge)
           throw new CliError("Render cleanup is incomplete; run qm down --purge before deployment");
