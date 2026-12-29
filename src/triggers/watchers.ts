@@ -189,7 +189,7 @@ export function createWatchers(deps: {
     const destination = watch.destination;
     try {
       if (!(await deps.active(owner))) return;
-      await conversation(owner, ownerScopeId);
+      const home = await conversation(owner, ownerScopeId);
       const subscription = await open?.(tenant, owner, ownerScopeId);
       async function wake(key: string, payload: string) {
         if (allowed && !(await allowed(tenant, owner))) {
@@ -201,7 +201,7 @@ export function createWatchers(deps: {
         const result = await deps.app.turn({
           actor: { externalId: owner },
           surface: "webhook",
-          conversation: { ...(await conversation(owner, ownerScopeId)), threadRef: key },
+          conversation: { ...home, threadRef: key },
           model: runtime?.modelId,
           thinkingLevel: runtime?.effortLevel,
           fastMode: runtime?.fastMode,
