@@ -436,4 +436,51 @@ final class ChatActionTests: XCTestCase {
     identity.suggestedActivitiesGeneration = true
     XCTAssertTrue(suggestions().dismissible)
   }
+
+  func testHiddenChatStaysOffTheDeviceAndShowsItsApprovals() async throws {
+    let approval = #"{"requestId":"approval","command":"publish"}"#
+    let client = server.client([
+      "POST /api/turn": [.init(body: #"{"runId":"run"}"#)],
+      "GET /api/runs/active": [.init(body: #"{"runId":"run"}"#)],
+      "GET /api/runs/run": [
+        .init(
+          body:
+            #"{"status":"done","result":{"status":"pending_approval","pendingApprovals":[\#(approval)]}}"#
+        )
+      ],
+    ])
+    try client.saveSession("test")
+    defer { client.signOut() }
+    let chat = ChatModel(
+      conversation: .draft(user: "test", mode: .hidden), client: client, user: "test",
+      knownSession: false)
+    chat.draft = "Just between us"
+    chat.saveDraft()
+    await chat.resume()
+    defer { chat.pause() }
+    await chat.send()
+    try await eventually { chat.approvals.map(\.id) == ["approval"] }
+
+    XCTAssertEqual(server.calls(to: "POST /api/turn").first?.json["ephemeral"] as? Bool, true)
+    XCTAssertTrue(server.calls(to: "GET /api/sessions").isEmpty)
+    XCTAssertTrue(DraftStore.conversations(chat.attachmentAccount).isEmpty)
+    XCTAssertFalse(
+      FileManager.default.fileExists(
+        atPath: DraftStore(account: chat.attachmentAccount, thread: chat.conversation.threadRef)
+          .file.path))
+  }
+
+  func testFireAndForgetHandsTheMessageOffWithoutFollowingIt() async throws {
+    let client = server.client(["POST /api/turn": [.init(body: #"{"runId":"run"}"#)]])
+    try client.saveSession("test")
+    defer { client.signOut() }
+    let chat = ChatModel(
+      conversation: .draft(user: "test", mode: .fireAndForget), client: client, user: "test",
+      knownSession: false)
+    chat.draft = "Ship it"
+    let sent = await chat.send()
+    XCTAssertTrue(sent)
+    XCTAssertEqual(server.calls.map(\.route), ["POST /api/turn"])
+    XCTAssertEqual(server.calls.first?.json["fireAndForget"] as? Bool, true)
+  }
 }

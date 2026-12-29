@@ -296,9 +296,14 @@ final class ChatModel {
     saveDraft()
   }
 
+  private func storeDraft(_ record: DraftStore.Record) throws {
+    guard conversation.newChatMode != .hidden else { return }
+    try drafts.write(record)
+  }
+
   func saveDraft() {
     do {
-      try drafts.write(
+      try storeDraft(
         .init(
           text: draft, pending: pending, conversation: conversation, attachments: attachments,
           runtime: runtimeSelection))
@@ -315,7 +320,7 @@ final class ChatModel {
     let revision = transcriptRevision
     let unassociatedReplies = Set(runPresentations.filter { $0.runID == nil }.map(\.id))
     do {
-      if !knownSession {
+      if !knownSession, conversation.newChatMode != .hidden {
         let list: ConversationList = try await client.fetch("api/sessions")
         guard current == generation, revision == transcriptRevision else { return false }
         if let existing = list.sessions.first(where: { $0.threadRef == conversation.threadRef }) {
@@ -518,7 +523,7 @@ final class ChatModel {
         text: text, idempotencyKey: UUID().uuidString.lowercased(), attachments: attachments,
         runtime: runtimeSelection)
     do {
-      try drafts.write(
+      try storeDraft(
         .init(
           text: draft, pending: saved, conversation: conversation, attachments: attachments,
           runtime: runtimeSelection))
@@ -552,7 +557,7 @@ final class ChatModel {
       guard client.generation == accountGeneration else { throw CancellationError() }
       submission.attachments = staged
       attachments = staged
-      try drafts.write(
+      try storeDraft(
         .init(
           text: draft, pending: submission, conversation: conversation, attachments: attachments,
           runtime: runtimeSelection))
@@ -571,6 +576,7 @@ final class ChatModel {
         body.merge(runtime.turnOptions) { _, selected in selected }
       }
       if decliningApprovals { body["declinePendingApprovals"] = true }
+      if let mode = conversation.newChatMode { body[mode.turnOption] = true }
       pending = submission
       let result: Submission = try await client.fetch("api/turn", body: body)
       if result.runId == nil, result.status == "pending_approval" {
@@ -604,7 +610,7 @@ final class ChatModel {
         approvalDecisions += 1
         approvals.removeAll { blocksThisChat($0) }
       }
-      try drafts.write(.init(runtime: runtimeSelection))
+      try storeDraft(.init(runtime: runtimeSelection))
       error = nil
       acceptedSubmission = result
     } catch {
@@ -615,7 +621,7 @@ final class ChatModel {
       self.error = error.localizedDescription
     }
     sending = false
-    if let acceptedSubmission {
+    if let acceptedSubmission, conversation.newChatMode != .fireAndForget {
       settlingSends += 1
       await reconcileSubmission(acceptedSubmission)
       settlingSends -= 1
@@ -919,6 +925,7 @@ final class ChatModel {
     let refreshed = await refresh()
     guard current == generation, !Task.isCancelled else { return }
     if refreshed { syncError = nil }
+    if !knownSession, let own = run.result?.pendingApprovals, !own.isEmpty { showOwnApprovals(own) }
     if monitoredRunID == id {
       monitor?.cancel()
       monitor = nil
