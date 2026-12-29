@@ -597,7 +597,7 @@ export function batchPostMessageArgs(args: PostMessageArgs): PostMessageArgs[] {
       batches.push({
         ...args,
         blocks,
-        text: text.length > SLACK_TEXT_LIMIT ? safeClip(text, SLACK_TEXT_LIMIT) : text,
+        text: text.length > SLACK_TEXT_LIMIT - 1_000 ? safeClip(text, SLACK_TEXT_LIMIT - 1_000) : text,
       });
     }
     return batches;
@@ -605,8 +605,8 @@ export function batchPostMessageArgs(args: PostMessageArgs): PostMessageArgs[] {
   if (!args.blocks && fullText.length > SLACK_POST_SPLIT_LIMIT) {
     return safeChunks(fullText, SLACK_POST_SPLIT_LIMIT).map((text) => ({ ...args, text }));
   }
-  if (args.blocks && fullText.length > SLACK_TEXT_LIMIT) {
-    return [{ ...args, text: safeClip(fullText, SLACK_TEXT_LIMIT) }];
+  if (args.blocks && fullText.length > SLACK_TEXT_LIMIT - 1_000) {
+    return [{ ...args, text: safeClip(fullText, SLACK_TEXT_LIMIT - 1_000) }];
   }
   return [args];
 }

@@ -56,7 +56,7 @@ export function createApprovalStore(
     if (!record.request || !owner || isSystemActor(owner)) return record;
     const web = record.request.surface === "web";
     if (!web && (await routed(record, session))) return record;
-    const fired = await surfaceFiredSession(sessions, session ?? record.sessionId, owner);
+    const fired = session && (await surfaceFiredSession(sessions, session, owner));
     return web && !fired ? record : { ...record, cardTo: owner };
   }
   async function cardDestination(
@@ -76,10 +76,13 @@ export function createApprovalStore(
       idempotencyKey: approvalDeliveryKey(id, record),
     });
   }
-  async function loadSessions(records: Iterable<PendingApprovalRecord>) {
+  async function loadSessions(records: Iterable<PendingApprovalRecord>, homing = false) {
     const ids = new Set<string>();
     for (const { request, sessionId } of records) {
-      if (request?.origin?.kind === "automation" && request.surface !== "web" && !routes[request.surface])
+      if (
+        request &&
+        (homing || (request.origin?.kind === "automation" && request.surface !== "web" && !routes[request.surface]))
+      )
         ids.add(sessionId);
     }
     const loaded = ids.size ? await sessions.getMany({ ids: [...ids], threadRefs: [] }) : [];
@@ -111,7 +114,7 @@ export function createApprovalStore(
     await deliver(remaining);
   }
   async function putTurn(records: Map<string, PendingApprovalRecord>) {
-    const byId = await loadSessions(records.values());
+    const byId = await loadSessions(records.values(), true);
     const routed = await Promise.all(
       [...records].map(async ([id, issued]) => {
         const session = byId.get(issued.sessionId) ?? null;
