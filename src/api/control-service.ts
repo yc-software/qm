@@ -1,3 +1,4 @@
+import { canonicalJson } from "../../cli/src/canonical-json.ts";
 import { isDeepStrictEqual } from "node:util";
 import { isPullKey } from "../auto-pilot/pull-watch.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
@@ -904,7 +905,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         ...(req.filters?.length ? { filters: req.filters } : {}),
         ...(resolved.destination ? { destination: resolved.destination } : {}),
       };
-      const key = `webhook:${JSON.stringify([req, input])}`;
+      const key = `webhook:${canonicalJson([req, input])}`;
       if (!(await signOff(webhookSignOff(input, home, key))))
         return { ok: false, code: "approval_required", message: SIGN_OFF_PENDING };
       try {

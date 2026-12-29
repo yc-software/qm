@@ -13,7 +13,7 @@ export function issuedDecision(records: PendingApprovalRecord[], card: string) {
   if (record?.call?.tool !== API_ACTION_TOOL || !record.call.input.decision) throw new Error("Missing issued decision");
   const { decision, signOffId } = record.call.input;
   if (typeof signOffId !== "string") throw new Error("Missing sign-off identity");
-  return { decision, signOffId };
+  return { body: record.call.input.body, decision, signOffId };
 }
 
 interface ItemSource {

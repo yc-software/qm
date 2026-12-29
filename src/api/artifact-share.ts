@@ -1,3 +1,4 @@
+import { canonicalJson } from "../../cli/src/canonical-json.ts";
 import { appTransferPolicy, type DeployAccessErrorCode } from "../deploy/deploy-service.ts";
 import type { App } from "./app.ts";
 import type { SignOffStep } from "../tools/sign-off.ts";
@@ -227,7 +228,7 @@ export async function shareSignOff(
   const summary = orgSkillCede
     ? `Promote ${decision.artifact} org-wide`
     : await shareSummary(app, req, home, toScope, label);
-  const key = `share:${JSON.stringify([req, home.id, home.ownerScopeId, toScope, decision])}`;
+  const key = `share:${canonicalJson([req, home.id, home.ownerScopeId, toScope, decision])}`;
   return { summary, key, decision };
 }
 
