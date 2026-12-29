@@ -1516,6 +1516,24 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     assert.doesNotMatch(judged.at(-2)!, /someone else/i);
     assert.match(judged.at(-1)!, before || silent ? /Someone else: / : /<pending>[^]*"someone else"/);
   }
+  pending = "";
+  const bot = { ...receipt("bot"), kind: "unrecorded", botActor: true, origin: { kind: "automation" }, queuedSeq: "3" };
+  const colleague = { ...receipt("quiet"), kind: "unrecorded", actorId: sender, text: "nice work", queuedSeq: "1" };
+  const moved = { ...colleague, kind: "steer", ts: "moved", text: "please wait", pending: false, replayedTo: "moved" };
+  const landed = { ...colleague, runId: "moved", text: "please wait", queuedSeq: "2" };
+  for (const [signal, status] of [
+    [{ ...bot, kind: "abort", botRunsOnly: true }, 200],
+    [{ ...bot, kind: "abort" }, 403],
+    [{ ...moved, text: "nice work" }, 200],
+    [moved, 403],
+  ] as const) {
+    turn++;
+    const words = signal.kind === "steer" ? [colleague, { ...landed, text: signal.text }] : [bot];
+    unseen = [signal, ...words];
+    assert.equal((await run()).status, status);
+  }
+  assert.match(judged.at(-1)!, /<pending>[^]*please wait/);
+  unseen = [];
   turn++;
   controlSignals = [];
   earlier = [{ kind: "UserMessage", seq: 9.5, turnId: "unnamed", text: "nice work", body: {} }];
@@ -1533,7 +1551,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     controlSignals = [{ ...typed, ...change }];
     assert.equal((await run()).status, Object.keys(change).length ? 403 : 200);
   }
-  assert.equal(writes.splice(6).length, 4);
+  assert.equal(writes.splice(6).length, 6);
   turn++;
   shown = "wait";
   assert.match(JSON.stringify((await run()).response), /does not match the person's original/);

@@ -223,7 +223,9 @@ export async function followUps(
   const replies: (Reply & { queue: bigint | null })[] = [];
   let index = 0;
   let lastRecordedAt = 0;
-  const active = new Map(received.filter((i) => i.kind === "pending" || i.kind === "running").map((i) => [i.runId, i]));
+  const active = new Map(
+    received.filter((i) => ["pending", "running", "unrecorded"].includes(i.kind)).map((i) => [i.runId, i]),
+  );
   const replays = new Map<string, ChatInput>();
   for (const input of received) {
     const { kind, runId, ts, origin, replayedTo } = input;
@@ -281,7 +283,8 @@ export async function followUps(
     if (
       kind === "steer" &&
       !queuedSteer &&
-      !((saved || replayedTo) && Object.hasOwn(completed, runId)) &&
+      !(saved && Object.hasOwn(completed, runId)) &&
+      !(replayedTo && (settled.has(runId) || Object.hasOwn(completed, runId))) &&
       runId !== replied.id &&
       (runId !== run.id || run.sessionId !== replied.sessionId)
     )
