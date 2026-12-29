@@ -7,6 +7,7 @@ export interface Me {
   browserErrors?: { dsn: string; release?: string; tracesSampleRate?: number };
   analytics?: { module: string; options?: unknown };
   companyName?: string | null;
+  greeting?: string;
   workspace?: string | null;
   welcome?: ActivitySeeds;
   suggestedActivities?: SuggestedActivity[];
@@ -20,7 +21,8 @@ export interface Me {
   slackWorkspaceUrl?: string | null;
   slackAppIconUrl?: string | null;
   slackConnected?: boolean;
-  chatSurfaces?: { kind: string; label: string; mark?: string }[];
+  appConnections?: boolean;
+  chatSurfaces?: { kind: string; label: string; mark?: string; url?: string }[];
   impersonatedBy?: string | null;
   displayName?: string | null;
   hasSentWebMessage?: boolean;
@@ -60,11 +62,15 @@ export const appState = {
   topEl: null as HTMLElement | null,
   listEl: null as HTMLElement | null,
   mainEl: null as HTMLElement | null,
+  botRailEl: null as HTMLElement | null,
+  botDetailsEl: null as HTMLElement | null,
 };
 
 export function freshThreadRef(): string {
   return `web:${appState.me?.user ?? "anon"}:${crypto.randomUUID()}`;
 }
+
+export const DEFAULT_GREETING = "What can I help with?";
 
 export function orgName(fallback = "your organization"): string {
   return appState.me?.companyName?.trim() || fallback;

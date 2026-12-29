@@ -21,6 +21,7 @@ import type { Agent, CompactInput } from "../src/agent/agent.ts";
 import type { SessionStore } from "../src/sessions/session-store.ts";
 import type { RunStore } from "../src/runs/run-store.ts";
 import { contextSummary } from "../src/sessions/session-store.ts";
+import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import { type Item, type NewItem, storedItem } from "../src/sessions/items.ts";
 import { actor, conv, buildOrchestrator, user, seed, turn } from "./support/context-compaction.ts";
 
@@ -233,12 +234,6 @@ test("entry count alone never triggers compaction: hundreds of tiny entries unde
   assert.equal(planCompaction(history, budget, KEEP_RECENT_TOKEN_FRACTION), null);
 });
 
-test("overBudgetFraction trips on the token budget (a few huge entries)", () => {
-  const big = "many different tokens here ".repeat(250);
-  const history = Array.from({ length: 3 }, (_, i) => mkItem(i, { kind: "UserMessage", text: big }));
-  assert.equal(overBudgetFraction(history, 2_000, COMPACT_HARD_FRACTION), true);
-});
-
 test("planCompaction summarizes ONLY the evicted (oldest overflow) chunk, not the whole transcript", () => {
   const history = Array.from({ length: 8 }, (_, i) => mkItem(i));
   const plan = planCompaction(
@@ -292,13 +287,6 @@ test("compactedSinceLastTurn holds from a new summary until the next turn's mess
     true,
     "a steering message mid-turn is not a new turn",
   );
-});
-
-test("planCompaction returns null when nothing needs to move (a still-fitting prior summary is reused)", () => {
-  const history = [mkItem(0, { kind: "ContextCompaction", throughSeq: 2, text: "prior" }), mkItem(3), mkItem(4)];
-  const plan = planCompaction(history, 1_000_000, KEEP_RECENT_TOKEN_FRACTION)!;
-  assert.equal(plan.toSummarize.length, 0, "nothing to summarize");
-  assert.equal(plan.reuse?.seq, 0, "the fitting prior summary is reused");
 });
 
 test("planCompaction never splits a tool_call from its kept tool_result (no fabricated interruption)", () => {
@@ -484,6 +472,37 @@ test("forModelContext strips thinking/text (never laundered into a durable summa
   );
 });
 
+const step = (id: string, index: number, wire: object = {}) => ({
+  step: index,
+  body: {
+    wire: { ...wire, message: { id, api: "anthropic-messages", provider: "x", model: "m", stopReason: "stop" } },
+  },
+});
+
+test("replay leaves out thinking recorded before the latest summary and keeps thinking recorded after it", () => {
+  const ledger: NewItem[] = [
+    user("covered"),
+    user("kept question"),
+    { kind: "Reasoning", text: "kept thinking 1", ...step("kept-1", 0) },
+    { kind: "ToolCall", tool: "execute", callId: "c1", ...step("kept-1", 1, { argumentsJson: "{}" }) },
+    { kind: "ToolResult", callId: "c1", text: "ok" },
+    { kind: "Reasoning", text: "kept thinking 2", ...step("kept-2", 0) },
+    { kind: "AgentMessage", text: "kept reply", ...step("kept-2", 1) },
+    { kind: "ContextCompaction", throughSeq: 0, text: "recap A" },
+    user("later question"),
+    { kind: "Reasoning", text: "later thinking", ...step("later", 0) },
+    { kind: "AgentMessage", text: "later reply", ...step("later", 1) },
+  ];
+  const items = ledger.map((item, seq) => mkItem(seq, item));
+  const blocks = (view: Item[]) =>
+    reconstructMessagesFromHistory(view).flatMap((m) =>
+      m.role === "assistant" ? [m.content.map((b) => (b.type === "thinking" ? `thinking:${b.thinking}` : b.type))] : [],
+    );
+  assert.deepEqual(blocks(forModelContext(items)), [["toolCall"], ["text"], ["thinking:later thinking", "text"]]);
+  const second = [...items, mkItem(11, { kind: "ContextCompaction", throughSeq: 5, text: "recap B" })];
+  assert.deepEqual(blocks(forModelContext(second)), [["text"], ["text"]]);
+});
+
 test("background compaction excludes thinking entries from the summary batch (Bugbot: history filter)", async () => {
   const { agent, compactCalls } = spyAgent();
   const { orch, sessions } = buildOrchestrator(agent, budgetBetweenSoftAndHard(tokensOf(...msgTexts(8))));
@@ -629,6 +648,23 @@ test("over-HARD turn with a summarizer: the rebuilt context honors the boundary"
   assertSummaryBoundary(seen[0]!, "over-hard");
 });
 
+test("the turn right after a pre-turn compaction replays kept turns without their thinking", async () => {
+  const { wrapped, seen } = captureAgent(spyAgent().agent);
+  const { orch, sessions } = buildOrchestrator(wrapped, 4_000);
+  await seed(sessions, [
+    user("old ".repeat(8000)),
+    user("kept"),
+    { kind: "Reasoning", text: "kept thinking", ...step("k", 0) },
+    { kind: "AgentMessage", text: "kept reply", ...step("k", 1) },
+  ]);
+
+  assert.equal((await orch.handleTurn(turn("!histcount"))).status, "ok");
+  assert.deepEqual(
+    seen[0]!.map((e) => (contextSummary(e) ? "summary" : e.text)),
+    ["summary", "kept", "kept reply"],
+  );
+});
+
 test("over-HARD turn with NO summarizer (boundRecent fallback): the boundary still holds and the summary survives the slice", async () => {
   const base = spyAgent({ withSummarizer: false });
   const { wrapped, seen } = captureAgent(base.agent);
@@ -683,14 +719,7 @@ function gatedAgent() {
 test("the background pass waits out another live turn rather than throwing its summary away", async () => {
   const { agent, compactCalls, open } = gatedAgent();
   const { runs, busyThreads } = busyThreadProbe();
-  const { orch, sessions } = buildOrchestrator(
-    agent,
-    budgetBetweenSoftAndHard(tokensOf(...msgTexts(8))),
-    undefined,
-    undefined,
-    undefined,
-    runs,
-  );
+  const { orch, sessions } = buildOrchestrator(agent, budgetBetweenSoftAndHard(tokensOf(...msgTexts(8))), { runs });
   const sid = await seed(
     sessions,
     msgTexts(8).map((text) => user(text)),

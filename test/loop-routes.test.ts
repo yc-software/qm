@@ -10,7 +10,7 @@ import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts"
 import type { Loop, ShipGrant } from "../src/loops/types.ts";
 import { testMap } from "./support/test-database.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
-import { signOffs } from "./support/signed-off-action.ts";
+import { approvedRequest, signOffs } from "./support/signed-off-action.ts";
 import { fakeFire, loopServices } from "./support/loop-services.ts";
 import { fakeRes } from "./support/route-response.ts";
 import { testCore } from "./support/build-app.ts";
@@ -66,15 +66,15 @@ async function call(
   const url = new URL(`http://x${path}`);
   if (mode === "source") url.searchParams.set("principalId", actor);
   const run = runOf(actor);
-  const headers =
+  const approved =
     mode === "capability" && signed
       ? signOff.approve(
           { actorId: actor, sessionId: run.sessionId, runId: run.runId },
           { method, path: `${url.pathname}${url.search}`, ...(body === undefined ? {} : { body }) },
         )
-      : {};
+      : undefined;
   const ctx = {
-    req: { headers },
+    req: approvedRequest(approved),
     res,
     method,
     url,
@@ -748,9 +748,7 @@ test("a grant failure while enabling autopilot leaves every gate holding", async
       },
     },
   };
-  const out = await call(broken, "POST", `/v1/loops/${loop.id}/autopilot`, { enabled: true });
-  assert.equal(out.status, 403);
-  assert.equal((out.body as { error: string }).error, "grant_refused");
+  await assert.rejects(call(broken, "POST", `/v1/loops/${loop.id}/autopilot`, { enabled: true }), /grant store down/);
   const after = await deps.store.get(loop.id);
   assert.ok(after, "loop survives the failed enable");
   assert.ok(

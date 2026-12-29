@@ -141,9 +141,9 @@ function showIndex(): void {
 }
 
 function startChat(draft: string, scopeId?: string): void {
-  const shared = (id: string | undefined) =>
-    contextsState.list.find((candidate) => candidate.scopeId === id && candidate.kind !== "personal");
-  const context = shared(scopeId);
+  const context = contextsState.list.find(
+    (candidate) => candidate.scopeId === scopeId && candidate.kind !== "personal",
+  );
   startChatWithDraft(draft, context?.scopeId, context?.name);
 }
 
@@ -312,18 +312,19 @@ function emptyTpl(state: "loading" | "filtered" | "empty"): TemplateResult {
   </div>`;
 }
 
-function shelfHeading(group: SkillShelf): TemplateResult {
-  const first = group.skills[0]!;
-  return html`<span class="skill-shelf-head" style=${placeTint(first)}>
-    <span class="skill-dot" aria-hidden="true"></span><span dir="auto">${placeLabel(first)}</span
-    ><span class="skill-shelf-count">${group.skills.length}</span>
+function shelfHeading(label: string, count: number, style: string): TemplateResult {
+  return html`<span class="skill-shelf-head" style=${style}>
+    <span class="skill-dot" aria-hidden="true"></span><span dir="auto">${label}</span
+    ><span class="skill-shelf-count">${count}</span>
   </span>`;
 }
 
+const noticeTpl = (): TemplateResult | typeof nothing =>
+  notice ? html`<div class="status" role="status">${notice}</div>` : nothing;
+
 function indexTpl(loading: boolean): TemplateResult {
-  const visible = skillRows;
-  const active = visible.filter((skill) => !isArchivedSkill(skill));
-  const archived = visible.filter(isArchivedSkill);
+  const active = skillRows.filter((skill) => !isArchivedSkill(skill));
+  const archived = skillRows.filter(isArchivedSkill);
   const ownKey = appState.me?.personalScope;
   const shelves = shelveSkills(active, placeLabel, ownKey);
   if (shelf && !shelves.some((candidate) => candidate.key === shelf)) shelf = null;
@@ -336,21 +337,17 @@ function indexTpl(loading: boolean): TemplateResult {
     ? []
     : found.map((group) => ({
         label: placeLabel(group.skills[0]!),
-        heading: shelfHeading(group),
+        heading: shelfHeading(placeLabel(group.skills[0]!), group.skills.length, placeTint(group.skills[0]!)),
         rows: group.skills.map(rowTpl),
       }));
   if (foundArchived.length)
     groups.push({
       label: "Archived",
-      heading: html`<span class="skill-shelf-head" style="--skill-sat:0">
-        <span class="skill-dot" aria-hidden="true"></span>Archived<span class="skill-shelf-count"
-          >${foundArchived.length}</span
-        >
-      </span>`,
+      heading: shelfHeading("Archived", foundArchived.length, "--skill-sat:0"),
       rows: foundArchived.map(rowTpl),
     });
   const shown = found.reduce((count, group) => count + group.skills.length, 0) + foundArchived.length;
-  const state = skillEmptyState(visible.length, shown, loading, queryWords(query).length > 0);
+  const state = skillEmptyState(skillRows.length, shown, loading, queryWords(query).length > 0);
   return html`<div class="skills-index">
       ${listPageTpl({
         title: "Skills",
@@ -363,8 +360,7 @@ function indexTpl(loading: boolean): TemplateResult {
             draw();
           },
         },
-        filters: html`${shelvesTpl(shelves, matched)}
-        ${notice ? html`<div class="status" role="status">${notice}</div>` : nothing}`,
+        filters: html`${shelvesTpl(shelves, matched)} ${noticeTpl()}`,
         rows: flat ? found.flatMap((group) => group.skills).map(rowTpl) : [],
         groups,
         empty: state === "none" ? "" : emptyTpl(state),
@@ -408,7 +404,7 @@ function draw(loading = false): void {
   }
   render(
     skillPageOpen()
-      ? html`${notice ? html`<div class="status" role="status">${notice}</div>` : nothing}${skillPageTpl(pageDeps)}
+      ? html`${noticeTpl()}${skillPageTpl(pageDeps)}
         ${archiveConfirmation ? archiveDialog(archiveConfirmation) : nothing}`
       : indexTpl(loading),
     host,

@@ -250,8 +250,7 @@ struct QueuedRunsView: View {
             rows
           }
         }
-        .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(QMTheme.border, lineWidth: 1) }
+        .composerStripChrome()
         .padding(.bottom, 10)
       }
       if model.retrying {

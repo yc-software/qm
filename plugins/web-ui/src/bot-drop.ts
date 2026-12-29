@@ -1,4 +1,5 @@
 import { errMessage } from "../../chassis/src/errors";
+import { mainChatBot } from "../../chassis/src/main-chat";
 import { wearPersona } from "./bot-chat";
 import { redrawBots } from "./bot-watch";
 import { reportHandledError } from "./browser-errors";
@@ -7,6 +8,7 @@ import type { CoreSession } from "./core-bridge";
 import { personaName } from "./personas";
 import { repliesAsViewer } from "./session-list";
 import { endSessionDrag, queueSessionWrite, renderList, sessionsState } from "./sessions";
+import { appState } from "./shell-state";
 import { canvasToast, drawCanvas, splitState } from "./split";
 
 export const SESSION_DRAG_TYPE = "application/x-webui-session";
@@ -17,8 +19,14 @@ let dragged: readonly CoreSession[] = [];
 function movable(e: DragEvent, arrives: (session: CoreSession) => boolean): CoreSession[] {
   if (!e.dataTransfer?.types.includes(SESSION_DRAG_TYPE)) return [];
   const current = dragged.map((s) => sessionsState.list.find((row) => row.id === s.id) ?? s);
+  const user = appState.me?.user;
   return current.filter(
-    (s) => Boolean(s.id) && !s.parentSessionId && (repliesAsViewer(s) || Boolean(s.canContinue)) && arrives(s),
+    (s) =>
+      Boolean(s.id) &&
+      !s.parentSessionId &&
+      !mainChatBot(s.threadRef, user) &&
+      (repliesAsViewer(s) || Boolean(s.canContinue)) &&
+      arrives(s),
   );
 }
 

@@ -47,7 +47,7 @@ test("scoped errors hide the scope column and audit and egress render their rows
   });
   await f.settle();
   assert.equal(f.host.querySelector(".empty")!.textContent, "No errors recorded for this scope.");
-  assert.equal(f.host.querySelector<HTMLSelectElement>("select")!.value, "personal:alice");
+  assert.equal(f.host.querySelector(".scope-filter .menu-label")!.textContent, "Alice");
   f.window.history.pushState(null, "", "/settings/audit");
   await f.mount();
   await f.settle();

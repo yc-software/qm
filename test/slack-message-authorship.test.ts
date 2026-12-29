@@ -24,7 +24,7 @@ async function copiedIn(raw: SlackHistoryMessage[], threadTs: string, ts: string
   const serializer = createConversationSerializer({
     ids,
     directory,
-    externalParticipantsEnabled: async () => true,
+    outsiderAccess: async () => "allowed" as const,
     readHistory: async () => ({ raw, hasMore: false }),
   });
   const { view } = await serializer.serializeSlackConversation(
@@ -78,7 +78,7 @@ test("a mention in a file's thread carries the thread files QM has not answered 
   const serializer = createConversationSerializer({
     ids,
     directory,
-    externalParticipantsEnabled: async () => true,
+    outsiderAccess: async () => "allowed" as const,
     readHistory: async () => ({ raw, hasMore: false }),
     siblings: () => [{ botUserId: "UOTHER", ownBotId: "BOTHER" } as BotIdentity],
   });

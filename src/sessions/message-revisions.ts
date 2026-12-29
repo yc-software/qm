@@ -1,6 +1,6 @@
 import type { SessionStore } from "./session-store.ts";
 import { isoFromTs, speakerAttrs, xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
-import type { Item } from "./items.ts";
+import { isHidden, isShownReply, type Item } from "./items.ts";
 
 export interface MessageRevisionPayload {
   action: "edited" | "deleted";
@@ -39,6 +39,17 @@ function messageVersions(original: Item, edits: readonly Item[]): MessageVersion
       versions.push({ seq: e.seq, text: revision.text, at: e.createdAt });
   }
   return versions;
+}
+
+export function latestShownReply(items: readonly Item[]): string | undefined {
+  const deleted = new Set(
+    items.flatMap((item) => {
+      const revision = messageRevision(item);
+      return revision?.action === "deleted" && revision.targetSeq !== undefined ? [revision.targetSeq] : [];
+    }),
+  );
+  const reply = items.findLast((item) => isShownReply(item) && !isHidden(item) && !deleted.has(item.seq));
+  return reply && messageVersions(reply, items).at(-1)!.text;
 }
 
 export async function currentVersions(

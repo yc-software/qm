@@ -1,3 +1,4 @@
+import { isObj } from "../../util/objects.ts";
 import type { LoopItem, LoopSourcePayload } from "../types.ts";
 
 export interface ConnectorTokenSource {
@@ -50,8 +51,6 @@ export interface LoopSourceAdapter {
   parseProposal(raw: unknown): LoopSourcePayload | null;
   act(deps: SourceActionDeps, item: LoopItem, kind: string, args: LoopSourcePayload): Promise<SourceActionResult>;
 }
-
-export const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
 export function clip(v: unknown, max: number): string | null {
   if (typeof v !== "string") return null;

@@ -31,7 +31,6 @@ import {
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import { resolveBranding } from "../resolution/branding.ts";
 import { MAX_BRIEF_CHARS, suggestPersona, type PersonaSuggestion, type SuggestModel } from "./persona-suggest.ts";
-import { routePersona } from "./persona-route.ts";
 
 const personaScope = (id: string): ScopeId => scopeId("persona", id);
 
@@ -76,6 +75,7 @@ export interface PersonaService {
   summaries(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
   consultation: PersonaStore["consultation"];
   detail(principalId: string, id: string, onlyScopes?: readonly ScopeId[]): Promise<PersonaResult<PersonaDetail>>;
+  credentialAudience(principalId: string, id: string): Promise<PersonaResult<Pick<PersonaDetail, "name" | "access">>>;
   validateAccess(access: unknown): { ok: true; entries: PersonaAccessEntry[] } | { ok: false; message: string };
   validateCreate(
     principalId: string,
@@ -92,7 +92,6 @@ export interface PersonaService {
     brief: unknown,
     onlyScopes?: readonly ScopeId[],
   ): Promise<PersonaResult<PersonaSuggestion>>;
-  route(tenant: Tenant, principalId: string, draft: unknown): Promise<PersonaResult<{ personaId: string | null }>>;
   fillMissingIcons(tenant: Tenant): Promise<number>;
   update(principalId: string, id: string, input: unknown): Promise<PersonaResult<PersonaView>>;
   remove(
@@ -226,7 +225,6 @@ export function createPersonaService(deps: {
   config?: Pick<ScopedConfigStore, "getRuntimeSelectionDurable" | "getBrandingDurable">;
   settingModelId?: (scope: ScopeId) => Promise<string | undefined>;
   suggestModel?: SuggestModel;
-  routeModel?: SuggestModel;
   hasApp?: (personaId: string) => Promise<boolean>;
 }): PersonaService {
   const { store } = deps;
@@ -369,6 +367,12 @@ export function createPersonaService(deps: {
       const grantees = await granteeScopes(principalId, contextScope, tenant);
       return grantees.length ? store.summariesFor(tenant, grantees) : [];
     },
+    credentialAudience(principalId, id) {
+      return guarded(principalId, id, "owner", async ({ name }) => ({
+        status: "ok",
+        value: { name, access: await store.access(id) },
+      }));
+    },
     detail(principalId, id, onlyScopes) {
       return guarded<PersonaDetail>(
         principalId,
@@ -416,12 +420,6 @@ export function createPersonaService(deps: {
           botNames: bots.map((bot) => bot.name),
         }),
       };
-    },
-    async route(tenant, principalId, draft) {
-      if (typeof draft !== "string" || !draft.trim()) return { status: "invalid", message: "draft required" };
-      const grantees = await granteeScopes(principalId, undefined, tenant);
-      const bots = grantees.length ? await store.summariesFor(tenant, grantees) : [];
-      return { status: "ok", value: { personaId: await routePersona(deps.routeModel, draft, bots) } };
     },
     async fillMissingIcons(tenant) {
       let filled = 0;
@@ -472,7 +470,7 @@ export function createPersonaService(deps: {
     grantChat(tenant, principalId, id, recipient) {
       return guarded<PersonaAccess[]>(principalId, id, "read", async () => {
         if (id === recipient || !(await role(principalId, recipient))) return { status: "forbidden" };
-        return (await store.addChatAccess(tenant, id, personaScope(recipient), principalId))
+        return (await store.addChatAccess(tenant, id, recipient, principalId))
           ? { status: "ok", value: await store.access(id) }
           : { status: "not_found" };
       });

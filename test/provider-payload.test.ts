@@ -135,3 +135,8 @@ test("sanitizeLlmPayload redacts image bytes that appear outside the message arr
   const block = (envelope as any).system[0];
   assert.match(block.source.data, /<base64 image\/png omitted: \d+ chars>/, "image bytes never persist");
 });
+
+test("sanitizeLlmPayload keeps the reason a capture failed", () => {
+  const { envelope } = sanitizeLlmPayload({ max_tokens: 1n, messages: [] });
+  assert.match((envelope as { note: string }).note, /^payload not serializable: .*BigInt/);
+});

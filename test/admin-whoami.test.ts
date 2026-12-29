@@ -48,34 +48,14 @@ test("whoami reports an org_admin as admin with the org scope", async () => {
   }
 });
 
-test("whoami reports an ungranted actor as not-admin", async () => {
+test("whoami reports ungranted, foreign-org and missing actors as not-admin (200)", async () => {
   const s = start();
   try {
-    const r = await whoami(s.base, "U-nobody@default-org");
-    assert.equal(r.status, 200);
-    assert.deepEqual(await r.json(), { isAdmin: false, permissions: [] });
-  } finally {
-    await s.close();
-  }
-});
-
-test("whoami reports a foreign-org actor as not-admin (resolveActor null → 200, not 500/403)", async () => {
-  const s = start();
-  try {
-    const r = await whoami(s.base, "admin-alice@other-org");
-    assert.equal(r.status, 200);
-    assert.deepEqual(await r.json(), { isAdmin: false, permissions: [] });
-  } finally {
-    await s.close();
-  }
-});
-
-test("whoami with no x-admin-actor is not-admin (200)", async () => {
-  const s = start();
-  try {
-    const r = await whoami(s.base);
-    assert.equal(r.status, 200);
-    assert.deepEqual(await r.json(), { isAdmin: false, permissions: [] });
+    for (const actor of ["U-nobody@default-org", "admin-alice@other-org", undefined]) {
+      const r = await whoami(s.base, actor);
+      assert.equal(r.status, 200, String(actor));
+      assert.deepEqual(await r.json(), { isAdmin: false, permissions: [] });
+    }
   } finally {
     await s.close();
   }

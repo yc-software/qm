@@ -41,7 +41,11 @@ test("a Mac's desktop app names the machine alongside its window id on every tur
     bodies.push(JSON.parse(String(init?.body)));
     return Response.json({ status: "queued", runId: "run-1" }, { status: 202 });
   }) as typeof fetch;
-  const computer = { call: async () => ({ content: "" }), name: async () => "Ada's Mac Studio" };
+  const computer = {
+    call: async () => ({ content: "" }),
+    name: async () => "Ada's Mac Studio",
+    prove: async (route: string) => `signed ${route}`,
+  };
   (globalThis as { window?: unknown }).window = {
     qmDesktop: { platform: "darwin", computer },
     dispatchEvent: () => true,
@@ -50,10 +54,10 @@ test("a Mac's desktop app names the machine alongside its window id on every tur
   await queueTurn("web:u:t", "one", agent);
   await queueTurn("web:u:t", "two", agent);
   assert.deepEqual(
-    bodies.map((body) => [body.desktopName, typeof body.desktopClientId]),
+    bodies.map((body) => [body.desktopName, typeof body.desktopClientId, body.desktopInstallationProof]),
     [
-      ["Ada's Mac Studio", "string"],
-      ["Ada's Mac Studio", "string"],
+      ["Ada's Mac Studio", "string", "signed /api/turn"],
+      ["Ada's Mac Studio", "string", "signed /api/turn"],
     ],
   );
 });

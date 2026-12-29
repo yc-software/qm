@@ -16,15 +16,15 @@ test("group avatar stack shows photos, initials, the extra class and a +N chip",
     const two = mount(
       [
         { principalId: "a", displayName: "Maya", avatarUrl: "https://example.test/maya.png" },
-        { principalId: "b", displayName: "theo" },
+        { principalId: "b", displayName: "🚀 theo" },
       ],
       "context-row-avatars",
     );
     const stack = two.querySelector(".group-avatar-stack.context-row-avatars")!;
-    assert.equal(stack.getAttribute("aria-label"), "With Maya, theo");
+    assert.equal(stack.getAttribute("aria-label"), "With Maya, 🚀 theo");
     const [maya, theo] = stack.querySelectorAll(".inbox-avatar");
     assert.equal(maya?.querySelector("img")?.getAttribute("src"), "https://example.test/maya.png");
-    assert.equal(theo?.textContent?.trim(), "TH");
+    assert.equal(theo?.textContent?.trim(), "🚀T");
     assert.equal(theo?.querySelector("img"), null);
     assert.equal(stack.querySelector(".inbox-avatar.more"), null);
 

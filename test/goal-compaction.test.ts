@@ -6,6 +6,7 @@ import { forModelContext } from "../src/agent/context-compaction.ts";
 import { createGoalRecord } from "../src/agent/goal.ts";
 import type { ScopeId } from "../src/types.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
+import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresErrorLog } from "../src/admin/postgres-error-log.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
@@ -27,6 +28,7 @@ test("compaction leaves the session goal on its row and writes no goal entries",
   }
   const compaction = createCompaction({
     sessions,
+    runs: createPostgresRunStore(testDatabaseUrl()).runs,
     errors: createPostgresErrorLog(testDatabaseUrl()),
     config: { getCompactionSettingsDurable: async () => ({ keepPercent: null, historyBudgetTokens: null }) },
     agent: { contextTokenBudget: () => 400, compactHistory: async () => "Earlier work." },
@@ -63,6 +65,7 @@ test("background compaction cannot revive an older goal over one closed while it
   const finish = Promise.withResolvers<string>();
   const compaction = createCompaction({
     sessions,
+    runs: createPostgresRunStore(testDatabaseUrl()).runs,
     errors: createPostgresErrorLog(testDatabaseUrl()),
     config: { getCompactionSettingsDurable: async () => ({ keepPercent: null, historyBudgetTokens: null }) },
     agent: {

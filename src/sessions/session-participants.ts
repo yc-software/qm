@@ -1,9 +1,11 @@
+import { distinctKeys } from "./session-admin-reads.ts";
 import { hasAllPeople, rosterIds } from "../directory/person.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { likeContains } from "../persistence/like.ts";
 import { jsonbStringify } from "../util/text.ts";
 import { canonicalScopeId, personalScope, type ScopeId, type Session } from "../types.ts";
+import { mainChatThreadRef, PERSONAL_BOT, SHARED_BOT } from "../../plugins/chassis/src/main-chat.ts";
 import type {
   Participant,
   ParticipantPage,
@@ -24,7 +26,7 @@ import {
   USER_ACTIVITY,
 } from "./session-rows.ts";
 
-const samePerson = (column: string, param: string): string => `${column} = ANY(${param}::text[])`;
+const inRoster = (column: string, param: string): string => `${column} = ANY(${param}::text[])`;
 const COMPANION_HALF_LIFE_MS = 30 * 24 * 60 * 60 * 1000;
 const SEES_ITEMS = "COALESCE(s.messages, 0) > 0";
 export const LISTED_SIDE_CHAT = "(s.side_chat IS NULL OR s.side_chat->>'expanded' = 'true')";
@@ -33,9 +35,17 @@ export const preferredParticipant = (alias: string, param: string): string =>
   `NOT EXISTS (
      SELECT 1 FROM participants p2
       WHERE p2.session_id = ${alias}.session_id
-        AND ${samePerson("p2.principal_id", param)}
+        AND ${inRoster("p2.principal_id", param)}
         AND array_position(${param}::text[], p2.principal_id) < array_position(${param}::text[], ${alias}.principal_id)
    )`;
+const listedChat = (people: string): string[] => [
+  inRoster("p.principal_id", people),
+  preferredParticipant("p", people),
+  OWN_CHAT("s"),
+  LISTED_SIDE_CHAT,
+  HAS_CONTENT,
+];
+const BOT_KEY = `COALESCE(s.persona_id, CASE WHEN s.type = 'dm' THEN '${PERSONAL_BOT}' ELSE '${SHARED_BOT}' END) AS bot`;
 const PINNABLE_SESSION_SQL = `NOT s.ephemeral AND s.parent_session_id IS NULL AND ${NOT_SUBAGENT_THREAD_SQL("s")}`;
 
 const participantViewColumns = (
@@ -65,7 +75,7 @@ export const participantSessionsSql = (
   `SELECT ${participantViewColumns(columns, pinScopeParam, people)}
      FROM sessions s
      JOIN participants p ON p.session_id = s.id
-    WHERE ${samePerson("p.principal_id", people)}
+    WHERE ${inRoster("p.principal_id", people)}
       AND ${preferredParticipant("p", people)}${extraWhere}`;
 
 export async function filterSessionsByParticipants<T extends { id: string }>(
@@ -95,6 +105,7 @@ export function createSessionParticipants(
   | "listByParticipant"
   | "participantScopes"
   | "listParticipantPage"
+  | "botOverviewIds"
   | "getForParticipant"
   | "getForParticipants"
   | "updateParticipantView"
@@ -133,9 +144,9 @@ export function createSessionParticipants(
          FROM participants p
         CROSS JOIN LATERAL (
           SELECT s.scope_id, s.channel_name, ${USER_ACTIVITY} AS activity, ${HAS_CONTENT} AS has_content
-            FROM sessions s WHERE s.id = p.session_id AND NOT s.ephemeral AND ${NOT_AUTOMATION_SURFACE("s")} OFFSET 0
+            FROM sessions s WHERE s.tenant_id = p.tenant_id AND s.id = p.session_id AND NOT s.ephemeral AND ${NOT_AUTOMATION_SURFACE("s")} OFFSET 0
         ) s
-        WHERE ${samePerson("p.principal_id", "$1")}
+        WHERE ${inRoster("p.principal_id", "$1")}
           AND ${preferredParticipant("p", "$1")}
         GROUP BY s.scope_id`,
       [rosterIds(principalId)],
@@ -150,13 +161,7 @@ export function createSessionParticipants(
   const participantPage = async (principalId: string, query: ParticipantPageQuery): Promise<ParticipantPage> => {
     const ownScope = personalScope(principalId);
     const params: unknown[] = [rosterIds(principalId)];
-    const where: string[] = [
-      samePerson("p.principal_id", "$1"),
-      preferredParticipant("p", "$1"),
-      OWN_CHAT("s"),
-      LISTED_SIDE_CHAT,
-      HAS_CONTENT,
-    ];
+    const where = listedChat("$1");
     const param = (value: unknown): string => {
       params.push(value);
       return `$${params.length}`;
@@ -169,6 +174,9 @@ export function createSessionParticipants(
       );
     if (query.surface !== undefined) where.push(`s.surface = ${param(query.surface)}`);
     if (query.scopeId !== undefined) where.push(`s.scope_id = ${param(query.scopeId)}`);
+    if (query.bot === PERSONAL_BOT) where.push("s.persona_id IS NULL AND s.type = 'dm'");
+    else if (query.bot === SHARED_BOT) where.push("s.persona_id IS NULL AND s.type <> 'dm'");
+    else if (query.bot !== undefined) where.push(`s.persona_id = ${param(query.bot)}`);
     if (query.meeting === true)
       where.push(`EXISTS (SELECT 1 FROM meetings m WHERE m.tenant_id = ${TENANT} AND m.session_id = p.session_id)`);
     if (query.sessionIds !== undefined) where.push(`p.session_id = ANY(${param([...query.sessionIds])}::text[])`);
@@ -189,7 +197,7 @@ export function createSessionParticipants(
         ? "pinned_sessions ps JOIN participants p ON p.session_id = ps.session_id JOIN sessions s ON s.id = ps.session_id"
         : `participants p ${
             query.scopeId === undefined && narrowedByParticipant
-              ? "CROSS JOIN LATERAL (SELECT * FROM sessions WHERE id = p.session_id OFFSET 0) s"
+              ? "CROSS JOIN LATERAL (SELECT * FROM sessions WHERE tenant_id = p.tenant_id AND id = p.session_id OFFSET 0) s"
               : "JOIN sessions s ON s.id = p.session_id"
           }`;
     const page = await q(
@@ -214,6 +222,32 @@ export function createSessionParticipants(
       sessions: ids.flatMap((id) => byId.get(id) ?? []),
       next: more && last ? { activity: Number(last.activity), id: last.id as string } : null,
     };
+  };
+  const botOverviewIds: SessionStore["botOverviewIds"] = async (tenant, principalId, query) => {
+    const params: unknown[] = [
+      tenant.id,
+      rosterIds(principalId),
+      personalScope(principalId),
+      mainChatThreadRef(principalId, ""),
+    ];
+    const surface = query.surface === undefined ? "" : ` AND s.surface = $${params.push(query.surface)}`;
+    const rows = await forTenant(tenant).q(
+      `SELECT DISTINCT ON (c.bot, k.kind) c.id
+         FROM (
+           SELECT ${participantViewColumns(`s.id, s.thread_ref, s.type, s.scope_id, ${BOT_KEY}`, "$3", "$2", "$1")}
+             FROM participants p JOIN sessions s ON s.tenant_id = p.tenant_id AND s.id = p.session_id
+            WHERE p.tenant_id = $1 AND ${listedChat("$2").join(" AND ")} AND NOT p.archived${surface}
+         ) c
+        CROSS JOIN LATERAL (VALUES
+          ('latest', true),
+          ('unread', (starts_with(c.thread_ref, 'web:') AND c.agent_last_reply > COALESCE(c.p_read_at, 0)) OR c.p_mentions > 0),
+          ('main', c.thread_ref = $4 || c.bot AND c.type = 'dm' AND c.scope_id = $3)
+        ) k(kind, hit)
+        WHERE k.hit
+        ORDER BY c.bot, k.kind, c.user_last_activity DESC, c.id DESC`,
+      params,
+    );
+    return [...new Set(rows.map((row) => row.id as string))];
   };
   const participantSessionRows = async (
     pairs: readonly { principalId: string; sessionId: string }[],
@@ -287,7 +321,7 @@ export function createSessionParticipants(
     const params: unknown[] = [uniqueSessions, ids, scopes];
     const tenantClause = tenant ? `tenant_id = $${params.push(tenant.id)} AND ` : "";
     const sql = `WITH removed AS (
-         DELETE FROM participants WHERE ${tenantClause}session_id = ANY($1::text[]) AND ${samePerson("principal_id", "$2")}
+         DELETE FROM participants WHERE ${tenantClause}session_id = ANY($1::text[]) AND ${inRoster("principal_id", "$2")}
        )
        DELETE FROM pinned_sessions WHERE ${tenantClause}session_id = ANY($1::text[]) AND scope_id = ANY($3::text[])`;
     await (tenant ? forTenant(tenant).q(sql, params) : q(sql, params));
@@ -297,6 +331,7 @@ export function createSessionParticipants(
     listByParticipant: participantSessions,
     participantScopes,
     listParticipantPage: participantPage,
+    botOverviewIds,
     getForParticipant: participantSession,
 
     getForParticipants: async (pairs) =>
@@ -308,28 +343,28 @@ export function createSessionParticipants(
 
     async updateParticipantView(sessionId, principalId, patch): Promise<void> {
       if (patch.title !== undefined) {
-        await q(`UPDATE participants SET title = $3 WHERE session_id = $1 AND ${samePerson("principal_id", "$2")}`, [
+        await q(`UPDATE participants SET title = $3 WHERE session_id = $1 AND ${inRoster("principal_id", "$2")}`, [
           sessionId,
           rosterIds(principalId),
           patch.title,
         ]);
       }
       if (patch.archived !== undefined) {
-        await q(`UPDATE participants SET archived = $3 WHERE session_id = $1 AND ${samePerson("principal_id", "$2")}`, [
+        await q(`UPDATE participants SET archived = $3 WHERE session_id = $1 AND ${inRoster("principal_id", "$2")}`, [
           sessionId,
           rosterIds(principalId),
           patch.archived,
         ]);
       }
       if (patch.color !== undefined) {
-        await q(`UPDATE participants SET color = $3 WHERE session_id = $1 AND ${samePerson("principal_id", "$2")}`, [
+        await q(`UPDATE participants SET color = $3 WHERE session_id = $1 AND ${inRoster("principal_id", "$2")}`, [
           sessionId,
           rosterIds(principalId),
           patch.color,
         ]);
       }
       if (patch.readAt !== undefined) {
-        await q(`UPDATE participants SET read_at = $3 WHERE session_id = $1 AND ${samePerson("principal_id", "$2")}`, [
+        await q(`UPDATE participants SET read_at = $3 WHERE session_id = $1 AND ${inRoster("principal_id", "$2")}`, [
           sessionId,
           rosterIds(principalId),
           patch.readAt,
@@ -373,7 +408,7 @@ export function createSessionParticipants(
            JOIN participants p ON p.tenant_id = $1 AND p.session_id = s.id
           WHERE ps.tenant_id = $1
             AND ps.scope_id = ANY($4::text[])
-            AND ${samePerson("p.principal_id", "$2")}
+            AND ${inRoster("p.principal_id", "$2")}
             AND ${preferredParticipant("p", "$2")}
             AND ${OWN_CHAT("s")}
             AND ${LISTED_SIDE_CHAT}${BOT_VISIBLE(opts?.botActor)}
@@ -395,8 +430,19 @@ export function createSessionParticipants(
       return rows.map((r) => ({ sessionId: r.session_id as string, principalId: r.principal_id as string }));
     },
 
-    async distinctParticipants(): Promise<string[]> {
-      const rows = await q("SELECT DISTINCT principal_id FROM participants");
+    async distinctParticipants(only): Promise<string[]> {
+      const rows = only
+        ? await forTenant(only.tenant).q(
+            `SELECT id AS principal_id FROM unnest($2::text[]) ids(id)
+             WHERE (SELECT true FROM participants WHERE tenant_id = $1 AND principal_id = ids.id LIMIT 1)
+             UNION
+             SELECT principal_id FROM participants WHERE tenant_id = $1 AND cardinality($3::text[]) > 0
+               AND strpos(principal_id, '@') > 0 AND principal_id <> lower(principal_id)
+               AND lower(principal_id) = ANY($3)
+             ORDER BY principal_id`,
+            [only.tenant.id, only.ids, only.ids.filter((id) => id.includes("@"))],
+          )
+        : await q(`${distinctKeys("participants")} SELECT id AS principal_id FROM keys`);
       return rows.map((r) => r.principal_id as string);
     },
 
@@ -409,8 +455,8 @@ export function createSessionParticipants(
         `SELECT o.principal_id
            FROM participants p
            JOIN sessions s ON s.id = p.session_id AND ${OWN_CHAT("s")}
-           JOIN participants o ON o.session_id = p.session_id AND NOT ${samePerson("o.principal_id", "$1")}
-          WHERE ${samePerson("p.principal_id", "$1")}
+           JOIN participants o ON o.session_id = p.session_id AND NOT ${inRoster("o.principal_id", "$1")}
+          WHERE ${inRoster("p.principal_id", "$1")}
           GROUP BY o.principal_id
           ORDER BY SUM(power(0.5::float8, ($2::float8 - ${USER_ACTIVITY}) / $3::float8)) DESC, o.principal_id
           LIMIT $4`,

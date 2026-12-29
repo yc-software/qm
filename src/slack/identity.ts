@@ -1,12 +1,6 @@
 import { personLabel } from "../identity/person-names.ts";
 import { LRUCache } from "lru-cache";
-
-export interface ActorAssertion {
-  externalId: string;
-  isExternalGuest?: boolean;
-  isBot?: boolean;
-  displayName?: string;
-}
+import type { ActorAssertion } from "../types.ts";
 
 export interface SlackUser {
   id?: string;
@@ -67,6 +61,9 @@ export function classifyUser(
     isExternalGuest: isGuest,
     ...(user.is_bot ? { isBot: true } : {}),
     ...(displayName ? { displayName } : {}),
+    ...((isGuest || user.is_restricted || user.is_ultra_restricted) && !user.deleted && user.team_id && user.id
+      ? { outsiderKey: `${user.team_id}:${user.id}` }
+      : {}),
   };
 }
 
@@ -165,7 +162,7 @@ export function computeChannelAudience(
 ): ActorAssertion[] {
   if (members && members.length) {
     const byId = new Map<string, ActorAssertion>();
-    for (const m of [actor, ...members]) if (m.externalId) byId.set(m.externalId, m);
+    for (const m of [actor, ...members]) if (m.externalId) byId.set(m.outsiderKey ?? m.externalId, m);
     const audience = [...byId.values()];
     if (isExternallyShared(info) && audience.every((m) => !m.isExternalGuest)) {
       audience.push(externalMarker());

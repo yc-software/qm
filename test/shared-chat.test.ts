@@ -1,3 +1,4 @@
+import { seedMembers } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import assert from "node:assert/strict";
@@ -19,7 +20,8 @@ const shared = { kind: "group" as const, channelRef: threadRef, threadRef, audie
 
 async function chatWith(name: string) {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), name)) }));
-  await built.app.upsertDirectory(
+  await seedMembers(
+    built.app,
     ["owner", "member", "outsider"].map((principalId) => ({
       principalId,
       displayName: principalId,
@@ -219,8 +221,8 @@ test("a subagent's pending approval moves with the chat, and sessions started fr
   );
   assert.deepEqual(
     [
-      (await built.app.listSessionApprovals(child.id, "owner")).map((approval) => approval.requestId),
-      (await built.app.listSessionApprovals(child.id, "member")).length,
+      (await built.app.listSessionApprovals(tenant, child.id, "owner")).map((approval) => approval.requestId),
+      (await built.app.listSessionApprovals(tenant, child.id, "member")).length,
     ],
     [["HELD"], 0],
   );
@@ -231,6 +233,9 @@ test("a subagent's pending approval moves with the chat, and sessions started fr
     [fork?.session.type, fork?.session.scopeId, spawned?.session.type, spawned?.session.scopeId],
     ["dm", personalScope("owner"), "dm", personalScope("member")],
   );
+  await built.approvals.put("OWN", { ...(await built.approvals.get("HELD"))!, sessionId: session.id });
+  const waits = async (who: string) => (await built.app.sessionRow(who, { id: session.id }))?.approvals?.pending;
+  assert.deepEqual([await waits("owner"), await waits("member")], [1, undefined]);
 });
 
 test("members open files attached in the chat, before and after it was shared", async () => {
@@ -265,7 +270,7 @@ test("people suggested for a mention are those the person shares the most chats 
   const { built, say, session } = await chatWith("shared-chat-suggest-");
   const suggested = async (who: string, limit = 8) =>
     (await built.app.suggestedPeople(tenant, who, limit)).map((person) => person.principalId);
-  await built.app.upsertDirectory([
+  await seedMembers(built.app, [
     ...["owner", "member", "outsider"].map((principalId) => ({
       principalId,
       displayName: principalId,

@@ -12,7 +12,8 @@ import { createDeployService } from "../src/deploy/deploy-service.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { portalSession } from "../src/deploy/viewer-session.ts";
-import { deriveKey, seal } from "../plugins/portal/src/session.ts";
+import { seal } from "../plugins/chassis/src/sealed.ts";
+import { deriveKey } from "../plugins/portal/src/session.ts";
 import { scopeId } from "../src/types.ts";
 import { deployRef, encodeRef } from "../src/acl/resource-ref.ts";
 import type { FeatureFlagStore } from "../src/feature-flags.ts";
@@ -41,7 +42,7 @@ function token(appOnly: unknown = true) {
   return seal({ k: "session", sub: guest, org: orgId(), iat: now, exp: now + 3600, appOnly }, key);
 }
 test("gateway parser keeps app-only authority and rejects malformed signed markers", () => {
-  assert.deepEqual(portalSession(`portal_session=${token()}`, secret), { sub: guest, appOnly: true });
+  assert.deepEqual(portalSession(`portal_session=${token()}`, secret), { sub: guest, kind: "guest" });
   for (const marker of ["false", null, 0, {}])
     assert.equal(portalSession(`portal_session=${token(marker)}`, secret), null);
 });

@@ -1,4 +1,4 @@
-import { sendJson, readRawBody, PayloadTooLargeError } from "../http.ts";
+import { sendJson, readRawBody } from "../http.ts";
 import { forInboxLoopsPeople, inboxPreviewEnabled, loadAdministrable, requireSignOff } from "./loops.ts";
 import { isObj } from "./shared.ts";
 import { withActor, type ApiCtx, type BaseCtx, type Route } from "./route.ts";
@@ -61,15 +61,10 @@ async function change(ctx: ApiCtx) {
 }
 
 async function receive(ctx: BaseCtx, sourceId: string) {
-  try {
-    const rawBody = await readRawBody(ctx.req);
-    const result = await ctx.deps.loopIngress.receive(sourceId, { headers: ctx.req.headers, rawBody });
-    ctx.res.writeHead(result.status, { "content-type": "text/plain", "cache-control": "no-store" });
-    ctx.res.end(result.body);
-  } catch (error) {
-    if (error instanceof PayloadTooLargeError) return sendJson(ctx.res, 413, { error: "payload_too_large" });
-    throw error;
-  }
+  const rawBody = await readRawBody(ctx.req);
+  const result = await ctx.deps.loopIngress.receive(sourceId, { headers: ctx.req.headers, rawBody });
+  ctx.res.writeHead(result.status, { "content-type": "text/plain", "cache-control": "no-store" });
+  ctx.res.end(result.body);
 }
 
 export const loopIngressRoutes: ReadonlyArray<Route<ApiCtx>> = [

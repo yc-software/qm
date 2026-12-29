@@ -1,12 +1,12 @@
-import { desktopTurnId, desktopTurnName } from "./desktop-computer.ts";
+import { desktopProof, desktopTurnId, desktopTurnName } from "./desktop-computer.ts";
 import { appPageTurnFields } from "./app-page.ts";
 import { reportHandledError } from "./browser-errors.ts";
 import { captureMessage } from "./product-analytics.ts";
-import { api, ApiError, webFetch, withBase } from "./core-fetch.ts";
+import { api, ApiError, NetworkError, webFetch, withBase } from "./core-fetch.ts";
 import { streamedAnswer } from "./timeline.ts";
 import { fetchServerSentEvents } from "@tanstack/ai-client";
 import { postCallText, postResultOk } from "./surface-post.ts";
-import type { RuntimeChange, RuntimeConfig } from "./runtime-config-cache.ts";
+import type { ModelAccount, RuntimeChange, RuntimeConfig } from "./runtime-config-cache.ts";
 import type { ChatBrowseStatus } from "./session-list.ts";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { Attachment } from "@earendil-works/pi-web-ui";
@@ -16,7 +16,6 @@ import type {
   AssistantMessageEventStream,
   Context,
   Model,
-  Usage,
   TextContent,
 } from "@earendil-works/pi-ai";
 import type { Agent, AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
@@ -139,6 +138,7 @@ export interface DeliveredFile {
 }
 
 export interface CoreSession {
+  replyPreview?: string;
   id: string;
   type: "dm" | "channel" | "group";
   scopeId: string;
@@ -154,6 +154,7 @@ export interface CoreSession {
   lastActivityAt?: number;
   working?: boolean;
   awaitingInput?: boolean;
+  approvals?: { pending: number; latestAt: number };
   lastTurnFailed?: boolean;
   canContinue?: boolean;
   backgroundJobs?: number;
@@ -175,6 +176,7 @@ export interface CoreSession {
 }
 
 export interface SessionPageQuery {
+  bot?: string;
   limit: number;
   before?: string | null;
   status?: ChatBrowseStatus;
@@ -195,6 +197,7 @@ export function fetchSessionPage(query: SessionPageQuery): Promise<SessionPage> 
   const qs = new URLSearchParams({ limit: String(query.limit) });
   if (query.before) qs.set("before", query.before);
   if (query.status && query.status !== "active") qs.set("status", query.status);
+  if (query.bot) qs.set("bot", query.bot);
   if (query.meeting) qs.set("meeting", "1");
   if (query.surface) qs.set("surface", query.surface);
   if (query.scope) qs.set("scope", query.scope);
@@ -211,8 +214,11 @@ export async function fetchSessionChildren(id: string): Promise<CoreSession[] | 
   }
 }
 
-export async function fetchSessionRow(ref: { id: string } | { threadRef: string }): Promise<CoreSession | null> {
+export async function fetchSessionRow(
+  ref: { id: string } | { threadRef: string; surfaceMessageId?: string },
+): Promise<CoreSession | null> {
   const qs = new URLSearchParams("id" in ref ? { id: ref.id } : { threadRef: ref.threadRef });
+  if ("surfaceMessageId" in ref && ref.surfaceMessageId !== undefined) qs.set("surfaceMessageId", ref.surfaceMessageId);
   try {
     return (await api<{ session: CoreSession }>(`/api/sessions/row?${qs.toString()}`)).session;
   } catch (err) {
@@ -486,6 +492,10 @@ export async function suggestNextPrompt(id: string): Promise<{ suggestion: strin
   });
 }
 
+export async function clearMainChat(id: string): Promise<void> {
+  await api(`/api/sessions/${encodeURIComponent(id)}/clear`, { method: "POST" });
+}
+
 export async function detachSession(id: string): Promise<{ detached: true }> {
   return api<{ detached: true }>(`/api/sessions/${encodeURIComponent(id)}/detach`, { method: "POST" });
 }
@@ -547,16 +557,19 @@ export interface PendingApproval {
   summary?: string;
   matched?: string;
   grantModes?: { session: boolean; always: boolean };
+  grantCovers?: string;
+  grantCaution?: string;
   blocksInput?: boolean;
   executesOnApprove?: boolean;
   call?: { tool: string; input: Record<string, unknown> };
+  subagent?: string;
 }
 
 export function approvalDecidableDuringRun(approval: PendingApproval): boolean {
   return approval.executesOnApprove === true && approval.blocksInput === false;
 }
 
-export interface ApprovalDecision {
+export interface ApprovalAnswer {
   requestId: string;
   approved: boolean;
   scope?: "once" | "session" | "always";
@@ -626,18 +639,22 @@ export interface RunPoll {
   finishedAt?: number | null;
 }
 export interface TurnOptions {
+  modelAccount?: ModelAccount;
   effortLevel?: string;
   fastMode?: boolean;
   scopeId?: string | null;
   channelName?: string | null;
   ephemeral?: boolean;
   declinePendingApprovals?: boolean;
+  spoken?: boolean;
 }
 
 export async function deleteEphemeralSession(threadRef: string, keepalive = false): Promise<void> {
   const path = `/api/ephemeral?threadRef=${encodeURIComponent(threadRef)}`;
   if (keepalive) {
-    void webFetch(withBase(path), { method: "DELETE", keepalive: true }).catch(() => {});
+    void webFetch(withBase(path), { method: "DELETE", keepalive: true }).catch((e) =>
+      swallow("web-ui: delete ephemeral session", e),
+    );
     return;
   }
   await api<{ deleted?: boolean }>(path, { method: "DELETE" }).catch((e) =>
@@ -701,17 +718,7 @@ export function continuableMessages(
       timestamp: input.createdAt,
       ...(input.speakerId ? { speakerId: input.speakerId } : {}),
       ...(input.speaker ? { speaker: input.speaker } : {}),
-      ...(input.attachments?.length
-        ? {
-            attachments: input.attachments.map((attachment, index) => ({
-              id: `${input.runId}:${index}`,
-              type: attachment.mimetype.startsWith("image/") ? ("image" as const) : ("document" as const),
-              fileName: attachment.name,
-              mimeType: attachment.mimetype,
-              size: attachment.sizeBytes,
-            })),
-          }
-        : {}),
+      ...(input.attachments?.length ? { attachments: historyAttachments(input.attachments, input.runId) } : {}),
     };
     return { messages: [...kept, user as AgentMessage], popped };
   }
@@ -727,25 +734,21 @@ export function continuableMessages(
   return { messages: kept.length ? kept : [resumeAnchor()], popped };
 }
 
-function zeroUsage(): Usage {
-  return {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 0,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  };
-}
-
-function baseAssistant(model: Model<Api>): AssistantMessage {
+function placeholderAssistant(model?: Model<Api>): AssistantMessage {
   return {
     role: "assistant",
     content: [{ type: "text", text: "" }],
-    api: model.api,
-    provider: model.provider,
-    model: model.id,
-    usage: zeroUsage(),
+    api: model?.api ?? "unknown",
+    provider: model?.provider ?? "unknown",
+    model: model?.id ?? "unknown",
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
     stopReason: "stop",
     timestamp: Date.now(),
   };
@@ -858,20 +861,18 @@ export function putUiState(
 
 const PIN_LATEST_PROMPT_KEY = "pin-latest-prompt";
 const ALWAYS_STEER_KEY = "always-steer";
-const BOT_ROUTING_KEY = "bot-routing";
 
-type ChatPrefKey = typeof PIN_LATEST_PROMPT_KEY | typeof ALWAYS_STEER_KEY | typeof BOT_ROUTING_KEY;
+type ChatPrefKey = typeof PIN_LATEST_PROMPT_KEY | typeof ALWAYS_STEER_KEY;
 
 const CHAT_PREF_DEFAULTS: Record<ChatPrefKey, boolean> = {
   [PIN_LATEST_PROMPT_KEY]: true,
   [ALWAYS_STEER_KEY]: false,
-  [BOT_ROUTING_KEY]: true,
 };
 
 const CHAT_PREF_CACHE_PREFIX = "chat-pref:";
 
 const chatPrefValues = new Map<ChatPrefKey, boolean>();
-const chatPrefTouched = new Set<ChatPrefKey>();
+const chatPrefChosenAt = new Map<ChatPrefKey, number>();
 const chatPrefListeners = new Set<() => void>();
 
 function cachedChatPref(key: ChatPrefKey): boolean {
@@ -907,9 +908,10 @@ function applyChatPref(key: ChatPrefKey, value: boolean): void {
 }
 
 function writeChatPref(key: ChatPrefKey, value: boolean): void {
-  chatPrefTouched.add(key);
+  const at = Date.now();
+  chatPrefChosenAt.set(key, at);
   applyChatPref(key, value);
-  void putUiState(key, value, Date.now()).catch((error: unknown) => reportHandledError("web:save_chat_pref", error));
+  void putUiState(key, value, at).catch((error: unknown) => reportHandledError("web:save_chat_pref", error));
 }
 
 export function pinLatestPrompt(): boolean {
@@ -920,10 +922,6 @@ export function alwaysSteer(): boolean {
   return readChatPref(ALWAYS_STEER_KEY);
 }
 
-export function botRouting(): boolean {
-  return readChatPref(BOT_ROUTING_KEY);
-}
-
 export function setPinLatestPrompt(value: boolean): void {
   writeChatPref(PIN_LATEST_PROMPT_KEY, value);
 }
@@ -932,8 +930,8 @@ export function setAlwaysSteer(value: boolean): void {
   writeChatPref(ALWAYS_STEER_KEY, value);
 }
 
-export function setBotRouting(value: boolean): void {
-  writeChatPref(BOT_ROUTING_KEY, value);
+export function reloadChatPref(key: string | undefined): void {
+  if (key && Object.hasOwn(CHAT_PREF_DEFAULTS, key)) void loadChatPrefs();
 }
 
 export function onChatPrefsChange(listener: () => void): () => void {
@@ -946,7 +944,7 @@ export async function loadChatPrefs(): Promise<void> {
     (Object.keys(CHAT_PREF_DEFAULTS) as ChatPrefKey[]).map(async (key) => {
       try {
         const rec = await fetchUiState(key);
-        if (chatPrefTouched.has(key)) return;
+        if (rec.updatedAt < (chatPrefChosenAt.get(key) ?? 0)) return;
         applyChatPref(key, typeof rec.value === "boolean" ? rec.value : CHAT_PREF_DEFAULTS[key]);
       } catch (error) {
         reportHandledError("web:load_chat_pref", error);
@@ -1014,6 +1012,8 @@ export interface SteerContext {
   scopeId?: string | null;
   channelName?: string | null;
   remark?: boolean;
+  spoken?: boolean;
+  modelAccount?: ModelAccount;
 }
 
 export async function signalLiveRun(
@@ -1032,6 +1032,8 @@ export async function signalLiveRun(
           ...(context.scopeId ? { scopeId: context.scopeId } : {}),
           ...(context.channelName ? { channelName: context.channelName } : {}),
           ...(context.remark ? { remark: true } : {}),
+          ...(context.spoken ? { spoken: true } : {}),
+          ...(context.modelAccount ? { modelAccount: context.modelAccount } : {}),
         }
       : {};
   try {
@@ -1158,7 +1160,7 @@ export interface LocatedRun {
 export type ApprovalSubmission =
   { status: "gone" } | { status: "settled" } | { status: "queued" } | { status: "resumed"; runId: string };
 
-export async function resolveApproval(decision: ApprovalDecision): Promise<ApprovalSubmission> {
+export async function resolveApproval(decision: ApprovalAnswer): Promise<ApprovalSubmission> {
   if (decision.requestId.startsWith("keychain:")) {
     if (resolvedCredentialApprovals.has(decision.requestId)) return { status: "settled" };
     const id = decision.requestId.slice("keychain:".length);
@@ -1192,7 +1194,7 @@ export async function resolveApproval(decision: ApprovalDecision): Promise<Appro
 
 export async function runApprovalTurn(
   agent: Agent,
-  decision: ApprovalDecision,
+  decision: ApprovalAnswer,
   onWork: WorkObserver | undefined,
   slot?: RunSlot,
 ): Promise<void> {
@@ -1214,19 +1216,14 @@ const APPROVAL_NOT_APPLIED_MESSAGE =
 async function driveApproval(
   stream: AssistantMessageEventStream,
   model: Model<Api>,
-  decision: ApprovalDecision,
+  decision: ApprovalAnswer,
   onWork?: WorkObserver,
   slot?: RunSlot,
 ): Promise<void> {
-  const gen = beginSubmit(slot);
-  const partial = baseAssistant(model);
+  const partial = placeholderAssistant(model);
   const work: WorkBlock = { status: "thinking", activity: [] };
-  (partial as AssistantWork).work = work;
-  const notify = (): void => onWork?.(work);
-  try {
-    notify();
-    stream.push({ type: "start", partial });
-    stream.push({ type: "text_start", contentIndex: 0, partial });
+  const onError = (e: unknown): void => fail(stream, partial, approvalFailureMessage(e));
+  await placeholderTurn(stream, partial, work, onWork, slot, onError, async (notify, gen) => {
     const submit = await api<{ status?: string; runId?: string; reply?: string; reason?: string }>(
       `/api/approvals/${encodeURIComponent(decision.requestId)}`,
       {
@@ -1245,15 +1242,37 @@ async function driveApproval(
     if (submit.status === "pending_approval") {
       throw new Error(submit.reason?.trim() ? submit.reason : APPROVAL_NOT_APPLIED_MESSAGE);
     }
-    work.status = "complete";
-    work.finishedAt = Date.now();
-    notify();
+    settle(work, notify, "complete");
     finish(stream, partial, { acc: "", startOffset: 0, lastProgressAt: now() }, submit.reply ?? "");
-  } catch (e) {
-    work.status = "failed";
-    work.finishedAt = Date.now();
+  });
+}
+
+function settle(work: WorkBlock, notify: () => void, status: "complete" | "failed"): void {
+  work.status = status;
+  work.finishedAt = Date.now();
+  notify();
+}
+
+async function placeholderTurn(
+  stream: AssistantMessageEventStream,
+  partial: AssistantMessage,
+  work: WorkBlock,
+  onWork: WorkObserver | undefined,
+  slot: RunSlot | undefined,
+  onError: (e: unknown) => void,
+  body: (notify: () => void, gen: number) => Promise<void>,
+): Promise<void> {
+  const gen = beginSubmit(slot);
+  (partial as AssistantWork).work = work;
+  const notify = (): void => onWork?.(work);
+  try {
     notify();
-    fail(stream, partial, approvalFailureMessage(e));
+    stream.push({ type: "start", partial });
+    stream.push({ type: "text_start", contentIndex: 0, partial });
+    await body(notify, gen);
+  } catch (e) {
+    settle(work, notify, "failed");
+    onError(e);
   } finally {
     dropStopForGeneration(slot, gen);
   }
@@ -1269,7 +1288,8 @@ function approvalFailureMessage(e: unknown): string {
 }
 
 async function postTurn<T>(body: Record<string, unknown>): Promise<T> {
-  const submit = await api<T>("/api/turn", { method: "POST", body: JSON.stringify(body) });
+  const proven = { ...body, ...(await desktopProof("/api/turn")) };
+  const submit = await api<T>("/api/turn", { method: "POST", body: JSON.stringify(proven) });
   window.dispatchEvent(new Event(WEB_MESSAGE_SENT_EVENT));
   return submit;
 }
@@ -1293,11 +1313,13 @@ function turnRequestBody(
     threadRef,
     ...(thinkingLevel && model ? { model, thinkingLevel } : {}),
     ...(typeof turnOptions.fastMode === "boolean" ? { fastMode: turnOptions.fastMode } : {}),
+    ...(turnOptions.modelAccount ? { modelAccount: turnOptions.modelAccount } : {}),
     ...(timezone ? { timezone } : {}),
     ...(turnOptions.scopeId ? { scopeId: turnOptions.scopeId } : {}),
     ...(turnOptions.channelName ? { channelName: turnOptions.channelName } : {}),
     ...(turnOptions.ephemeral ? { ephemeral: true } : {}),
     ...(turnOptions.declinePendingApprovals ? { declinePendingApprovals: true } : {}),
+    ...(turnOptions.spoken ? { spoken: true } : {}),
     ...(attachments.length ? { attachments } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
     ...appPageTurnFields(threadRef),
@@ -1314,8 +1336,8 @@ export function submitTurn<T>(
 }
 
 export async function fireTurn(threadRef: string, text: string, selection: ComposerSubmission): Promise<void> {
-  const { model, thinkingLevel, fastMode, attachments } = selection;
-  const turn = turnRequestBody(threadRef, text, model, () => ({ effortLevel: thinkingLevel, fastMode }), {
+  const { model, thinkingLevel, fastMode, modelAccount, attachments } = selection;
+  const turn = turnRequestBody(threadRef, text, model, () => ({ effortLevel: thinkingLevel, fastMode, modelAccount }), {
     idempotencyKey: mintSendKey(),
     attachments,
   });
@@ -1353,21 +1375,19 @@ async function drive(
   slot?: RunSlot,
   onSendIssues?: SendIssueObserver,
 ): Promise<void> {
-  const gen = beginSubmit(slot);
-  const partial = baseAssistant(model);
+  const partial = placeholderAssistant(model);
   const work: WorkBlock = { status: "thinking", activity: [] };
-  (partial as AssistantWork).work = work;
-  const notify = (): void => onWork?.(work);
-  try {
-    notify();
-    stream.push({ type: "start", partial });
-    stream.push({ type: "text_start", contentIndex: 0, partial });
-
+  const onError = (e: unknown): void => {
+    if (!(e instanceof NetworkError)) return fail(stream, partial, errChain(e));
+    const errorMessage = "Message wasn’t sent. Check your connection and try again.";
+    const message = latestUserMessage(agent);
+    if (message) message.sendFailure = errorMessage;
+    fail(stream, partial, errorMessage, true);
+  };
+  await placeholderTurn(stream, partial, work, onWork, slot, onError, async (notify, gen) => {
     const { text, attachments, idempotencyKey, issues, droppedIds, retryable } = await latestUserTurn(agent);
     if ((!text.trim() && attachments.length === 0) || retryable.length > 0) {
-      work.status = "failed";
-      work.finishedAt = Date.now();
-      notify();
+      settle(work, notify, "failed");
       if (issues.length) {
         (partial as AssistantWork).sendFailed = "attachments";
         (partial as AssistantWork).droppedAttachmentIds = droppedIds;
@@ -1394,33 +1414,15 @@ async function drive(
     }
 
     if (submit.status === "pending_approval") {
-      work.status = "failed";
-      work.finishedAt = Date.now();
-      notify();
+      settle(work, notify, "failed");
       (partial as AssistantWork).sendBlocked = "pending_approval";
       fail(stream, partial, submit.reason ?? PENDING_APPROVAL_REASON);
       return;
     }
 
-    work.status = "complete";
-    work.finishedAt = Date.now();
-    notify();
+    settle(work, notify, "complete");
     finish(stream, partial, { acc: "", startOffset: 0, lastProgressAt: now() }, submit.reply ?? "");
-  } catch (e) {
-    work.status = "failed";
-    work.finishedAt = Date.now();
-    notify();
-    if (e instanceof TypeError) {
-      const errorMessage = "Message wasn’t sent. Check your connection and try again.";
-      const message = latestUserMessage(agent);
-      if (message) message.sendFailure = errorMessage;
-      fail(stream, partial, errorMessage, true);
-      return;
-    }
-    fail(stream, partial, errChain(e));
-  } finally {
-    dropStopForGeneration(slot, gen);
-  }
+  });
 }
 
 async function resumeDrive(
@@ -1434,27 +1436,20 @@ async function resumeDrive(
   seedText?: string,
   seedWork?: Pick<WorkBlock, "startedAt" | "activity">,
 ): Promise<void> {
-  const gen = beginSubmit(slot);
-  const partial = baseAssistant(model);
+  const partial = placeholderAssistant(model);
   const baseline = (run: RunPoll | undefined): string =>
     (run?.partial?.length ?? 0) > (seedText?.length ?? 0) ? run!.partial! : (seedText ?? "");
   (partial as AssistantWork).streamingBaseline = baseline(knownRun);
   const work: WorkBlock = seedWork
     ? { status: "working", startedAt: seedWork.startedAt, activity: seedWork.activity }
     : { status: "thinking", activity: [] };
-  (partial as AssistantWork).work = work;
-  const notify = (): void => onWork?.(work);
-  try {
-    notify();
-    stream.push({ type: "start", partial });
-    stream.push({ type: "text_start", contentIndex: 0, partial });
+  const onError = (e: unknown): void => fail(stream, partial, errChain(e));
+  await placeholderTurn(stream, partial, work, onWork, slot, onError, async (notify, gen) => {
     const st: Acc = { acc: "", startOffset: 0, lastProgressAt: now() };
     if (seedText?.trim()) pushDelta(stream, partial, st, seedText);
     const located = typeof target === "string" ? { runId: target, run: knownRun } : await target;
     if (!located) {
-      work.status = "complete";
-      work.finishedAt = Date.now();
-      notify();
+      settle(work, notify, "complete");
       finish(stream, partial, st, st.acc);
       return;
     }
@@ -1462,14 +1457,7 @@ async function resumeDrive(
     (partial as AssistantWork).streamingBaseline = baseline(initialRun);
     if (initialRun && applyRun(stream, partial, st, initialRun, notify) === "terminal") return;
     await followRun(stream, partial, located.runId, signal, notify, st, slot, gen);
-  } catch (e) {
-    work.status = "failed";
-    work.finishedAt = Date.now();
-    notify();
-    fail(stream, partial, errChain(e));
-  } finally {
-    dropStopForGeneration(slot, gen);
-  }
+  });
 }
 
 async function followRun(
@@ -1485,7 +1473,8 @@ async function followRun(
   try {
     if (slot && slot.stopGeneration === gen) {
       slot.runId = runId;
-      void signalLiveRun(slot, "abort", undefined, { threadRef: null }).catch(() => {
+      void signalLiveRun(slot, "abort", undefined, { threadRef: null }).catch((error: unknown) => {
+        reportHandledError("web:request_stop", error);
         if (slot.generation !== gen || slot.stopGeneration !== gen) return;
         slot.stopGeneration = null;
         slot.onStopError?.("Could not request stop. Try again.");
@@ -1524,29 +1513,15 @@ export interface Acc {
   onRun?: (run: RunPoll) => void;
 }
 
-export async function watchRun(
-  runId: string,
-  onRun: (run: RunPoll) => void,
-  signal?: AbortSignal,
-): Promise<{ run: RunPoll; reply: string } | null> {
+export async function watchRun(runId: string, signal?: AbortSignal): Promise<{ run: RunPoll; reply: string } | null> {
   let latest: RunPoll | null = null;
-  const partial: AssistantMessage = {
-    role: "assistant",
-    content: [{ type: "text", text: "" }],
-    api: "unknown",
-    provider: "unknown",
-    model: "unknown",
-    usage: zeroUsage(),
-    stopReason: "stop",
-    timestamp: Date.now(),
-  };
+  const partial = placeholderAssistant();
   const st: Acc = {
     acc: "",
     startOffset: 0,
     lastProgressAt: now(),
     onRun: (run) => {
       latest = run;
-      onRun(run);
     },
   };
   await followRun(createAssistantMessageEventStream(), partial, runId, signal, undefined, st);
@@ -1990,9 +1965,9 @@ function finish(stream: AssistantMessageEventStream, partial: AssistantMessage, 
   stream.end(message);
 }
 
-function deliveredFilesFromAttachments(
-  attachments: Array<{ name?: string; mimetype?: string; sizeBytes?: number; artifactId?: string }> | undefined,
-): DeliveredFile[] {
+type UserAttachment = { name?: string; mimetype?: string; sizeBytes?: number; artifactId?: string };
+
+function deliveredFilesFromAttachments(attachments: UserAttachment[] | undefined): DeliveredFile[] {
   return (attachments ?? [])
     .filter((a) => typeof a?.name === "string" && a.name.trim())
     .map((a) => ({
@@ -2003,7 +1978,7 @@ function deliveredFilesFromAttachments(
     }));
 }
 
-function sleep(ms: number): Promise<void> {
+export function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
@@ -2108,20 +2083,21 @@ export type HistorySystemNote = MessageRevisionNote | GoalCancelledNote | Transc
 export interface HistoryApprovalDecision {
   role: "approval-decision";
   entrySeq?: number;
-  requestId?: string;
+  requestId: string;
   approved: boolean;
   command: string;
   scope?: string;
   declined?: string;
   purpose?: string;
   summary?: string;
+  grantCovers?: string;
   call?: { tool: string; input: Record<string, unknown> };
   timestamp: number;
 }
 
 function approvalDecisionMessage(item: Item): HistoryApprovalDecision | null {
   if (item.kind !== "ElicitationResponse") return null;
-  const { command, scope, declined, purpose, summary } = item.body;
+  const { command, scope, declined, purpose, summary, grantCovers } = item.body;
   const call = item.body.call as { tool?: unknown; input?: unknown } | undefined;
   if (typeof item.approved !== "boolean" || typeof command !== "string") return null;
   return {
@@ -2134,6 +2110,7 @@ function approvalDecisionMessage(item: Item): HistoryApprovalDecision | null {
     ...(typeof declined === "string" ? { declined } : {}),
     ...(typeof purpose === "string" ? { purpose } : {}),
     ...(typeof summary === "string" ? { summary } : {}),
+    ...(typeof grantCovers === "string" ? { grantCovers } : {}),
     ...(typeof call?.tool === "string" && call.input && typeof call.input === "object" && !Array.isArray(call.input)
       ? { call: { tool: call.tool, input: call.input as Record<string, unknown> } }
       : {}),
@@ -2144,24 +2121,21 @@ function approvalDecisionMessage(item: Item): HistoryApprovalDecision | null {
 export function messagesWithStreaming(messages: AgentMessage[], streaming?: AgentMessage | null): AgentMessage[] {
   const source = streaming ? [...messages, streaming] : messages;
   const out: AgentMessage[] = [];
-  const recorded = source.filter(
-    (message) => (message as { role: string }).role === "approval-decision",
-  ) as unknown as HistoryApprovalDecision[];
+  const recorded = new Set<string>();
+  const decidedAt = new Map<string, number>();
+  const record = (decision: HistoryApprovalDecision): void => {
+    recorded.add(`${decision.requestId}\n${decision.timestamp}`);
+    decidedAt.set(decision.requestId, Math.max(decidedAt.get(decision.requestId) ?? -Infinity, decision.timestamp));
+  };
+  for (const message of source)
+    if ((message as { role: string }).role === "approval-decision")
+      record(message as unknown as HistoryApprovalDecision);
   for (const message of source) {
     for (const item of activityItems((message as AssistantWork).work?.activity ?? [])) {
       const decision = approvalDecisionMessage(item);
-      if (!decision) continue;
-      const exists = recorded.some((existing) =>
-        decision.requestId
-          ? existing.requestId === decision.requestId && existing.timestamp === decision.timestamp
-          : existing.timestamp === decision.timestamp &&
-            existing.command === decision.command &&
-            existing.approved === decision.approved,
-      );
-      if (!exists) {
-        out.push(decision as unknown as AgentMessage);
-        recorded.push(decision);
-      }
+      if (!decision || recorded.has(`${decision.requestId}\n${decision.timestamp}`)) continue;
+      out.push(decision as unknown as AgentMessage);
+      record(decision);
     }
     out.push(message);
   }
@@ -2171,8 +2145,7 @@ export function messagesWithStreaming(messages: AgentMessage[], streaming?: Agen
     if (!work?.pendingApprovals?.length) return message;
     const requestedAt = work.activity.length ? Math.max(...work.activity.map(activityCreatedAt)) : assistant.timestamp;
     const pendingApprovals = work.pendingApprovals.filter(
-      (approval) =>
-        !recorded.some((decision) => decision.requestId === approval.requestId && decision.timestamp >= requestedAt),
+      (approval) => !((decidedAt.get(approval.requestId) ?? -Infinity) >= requestedAt),
     );
     if (pendingApprovals.length === work.pendingApprovals.length) return message;
     return { ...assistant, work: { ...work, pendingApprovals } };
@@ -2241,8 +2214,6 @@ function userItemText(item: Item): string | null {
   return item.text?.trim() ? item.text : null;
 }
 
-type UserAttachment = { name?: string; mimetype?: string; sizeBytes?: number; artifactId?: string };
-
 export function userItemMessage(item: Item): HistoryUserMessage | null {
   if (isHidden(item) || isAgentEcho(item)) return null;
   const text = userItemText(item) ?? "";
@@ -2263,19 +2234,19 @@ export function userItemMessage(item: Item): HistoryUserMessage | null {
     ...(item.body.overheard === true ? { overheard: true } : {}),
     ...(typeof name === "string" && name.trim() ? { speaker: name.trim() } : {}),
     ...(ts ? { ts } : {}),
-    ...(attachments.length
-      ? {
-          attachments: attachments.map((a, i) => ({
-            id: a.artifactId ?? `${item.seq}:${i}`,
-            type: a.mimetype?.startsWith("image/") ? ("image" as const) : ("document" as const),
-            fileName: a.name ?? "file",
-            mimeType: a.mimetype ?? "application/octet-stream",
-            ...(typeof a.sizeBytes === "number" ? { size: a.sizeBytes } : {}),
-            ...(a.artifactId ? { artifactId: a.artifactId } : {}),
-          })),
-        }
-      : {}),
+    ...(attachments.length ? { attachments: historyAttachments(attachments, String(item.seq)) } : {}),
   };
+}
+
+function historyAttachments(attachments: UserAttachment[], idPrefix: string): HistoryAttachment[] {
+  return attachments.map((a, i) => ({
+    id: a.artifactId ?? `${idPrefix}:${i}`,
+    type: a.mimetype?.startsWith("image/") ? ("image" as const) : ("document" as const),
+    fileName: a.name ?? "file",
+    mimeType: a.mimetype ?? "application/octet-stream",
+    ...(typeof a.sizeBytes === "number" ? { size: a.sizeBytes } : {}),
+    ...(a.artifactId ? { artifactId: a.artifactId } : {}),
+  }));
 }
 
 export function appendConsumedSteers(messages: AgentMessage[], work: WorkBlock): void {
@@ -2391,15 +2362,11 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
       }
     }
     const msg: AssistantWork = {
+      ...placeholderAssistant(model),
       persisted: true,
       ...(turn.id !== null ? { runId: turn.id } : {}),
       ...(entrySeqs.length ? { entrySeqs } : {}),
-      role: "assistant",
       content: [{ type: "text", text }],
-      api: model?.api ?? "unknown",
-      provider: model?.provider ?? "unknown",
-      model: model?.id ?? "unknown",
-      usage: zeroUsage(),
       stopReason: stopped ? "aborted" : "stop",
       timestamp: at ?? pending[pending.length - 1]?.createdAt,
     };
@@ -2553,12 +2520,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
       spillHeldPosts();
       flushWork("", e.createdAt);
       const msg: AssistantWork = {
-        role: "assistant",
-        content: [{ type: "text", text: "" }],
-        api: model?.api ?? "unknown",
-        provider: model?.provider ?? "unknown",
-        model: model?.id ?? "unknown",
-        usage: zeroUsage(),
+        ...placeholderAssistant(model),
         stopReason: "error",
         errorMessage: e.text,
         timestamp: e.createdAt,
@@ -2595,16 +2557,7 @@ export function attachPendingApprovals(
     if (trailing) return trailing;
     const tail = messages[messages.length - 1] as AssistantWork | undefined;
     if (tail && tail.role === "assistant") return (trailing = tail);
-    trailing = {
-      role: "assistant",
-      content: [{ type: "text", text: "" }],
-      api: model?.api ?? "unknown",
-      provider: model?.provider ?? "unknown",
-      model: model?.id ?? "unknown",
-      usage: zeroUsage(),
-      stopReason: "stop",
-      timestamp: Date.now(),
-    };
+    trailing = placeholderAssistant(model);
     messages.push(trailing as AgentMessage);
     return trailing;
   };

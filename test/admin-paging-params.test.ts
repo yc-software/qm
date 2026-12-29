@@ -11,9 +11,7 @@ import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testMigratedDatabaseUrl } from "./support/test-database.ts";
 
-const URL = process.env.DATABASE_URL;
-
-test("admin list endpoints accept fractional limit values", { skip: !URL }, async () => {
+test("admin list endpoints accept fractional limit values", async () => {
   const config = testConfig({
     dataDir: mkdtempSync(join(tmpdir(), "admin-paging-")),
     databaseUrl: testMigratedDatabaseUrl(),

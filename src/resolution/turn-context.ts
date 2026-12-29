@@ -20,13 +20,12 @@ import {
 import { deliveredCards, shownFacts } from "../memory/recall-delta.ts";
 import { brainCards } from "../memory/brain-card.ts";
 import type { Item } from "../sessions/items.ts";
-import { RECALL_MAX_CHARS } from "../memory/notebook.ts";
 import type { AclStore } from "../acl/acl-store.ts";
 import { parseRef } from "../acl/resource-ref.ts";
 import { entitledScopes, loadsScopeContext } from "./context-filter.ts";
 import { swallowAs } from "../util/errors.ts";
 import { tracePhase } from "../../plugins/chassis/src/error-reporting.ts";
-import { readContextFile } from "./context-files.ts";
+import { createSharedFileAccess } from "./context-files.ts";
 import type { FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { AuditLog } from "../audit/audit-log.ts";
 import {
@@ -38,7 +37,7 @@ import {
   type MemoryService,
 } from "../memory/memory-service.ts";
 import { connectorTool, uniqueTools, type McpToolDescriptor } from "../mcp/mcp-tool-service.ts";
-import type { MemoryFact } from "../memory/facts.ts";
+import { RECALL_MAX_CHARS, type MemoryFact } from "../memory/facts.ts";
 import { recallMemoryScopes, type MemoryPolicy } from "../memory/policy.ts";
 import type { SkillStore, GrantedSkillRef } from "../skills/skill-store.ts";
 import type { PersonaService } from "../personas/persona-service.ts";
@@ -66,17 +65,19 @@ type ContextInput = Omit<Parameters<typeof sharingSourcesForTurn>[0], "posture">
   publishMembers?: Principal[];
   teams?: TeamStore;
   sessionParticipantIds?: readonly string[];
-  acl: Pick<AclStore, "sharedOfKindForAudience">;
+  acl: Pick<AclStore, "sharedOfKindForAudience" | "find">;
   memoryPolicy: MemoryPolicy;
   useMemory: boolean;
   ownScopeBotWork: boolean;
   notebookOnly?: boolean;
-  personas?: Pick<PersonaService, "summaries">;
+  personas?: Pick<PersonaService, "summaries" | "forTurn">;
+  personaConsultation?: () => Promise<{ tenant: Tenant; via: readonly string[]; scopes: readonly ScopeId[] }>;
   sharedNotebook?: ScopeId;
   memory: MemoryService;
   files: FileArtifactStore;
   skills?: SkillStore;
   auditLog?: AuditLog;
+  liveSharedScopeMember?: ContextInput["isCurrentSharedScopeMember"];
   currentScopeMembers?: CurrentScopeMembers;
   directory?: DirectoryStore;
   surfaceCache?: Pick<SurfaceCache, "recallRoomMessages">;
@@ -221,8 +222,13 @@ export async function resolveTurnContext(input: ContextInput) {
         : input.personas
             .summaries(input.tenant, input.actor.id, input.targetScope)
             .then((held) => held.map((persona) => scopeId("persona", persona.id))));
-  const carried = resolution.personaScopeId ? [...sharingSources, resolution.personaScopeId] : sharingSources;
-  const handles = [...resolution.grantedHandles, ...(await carriedFileHandles(carried, input.files))];
+  const [openHandles, personaHandles] = await Promise.all([
+    carriedFileHandles(sharingSources, input.files, "open_posture"),
+    resolution.personaScopeId
+      ? carriedFileHandles([resolution.personaScopeId], input.files, "persona")
+      : Promise.resolve([]),
+  ]);
+  const handles = [...resolution.grantedHandles, ...openHandles, ...personaHandles];
   const memoryLabels = await memoryRecallLabels(read, input.directory);
   return {
     sharingSources,
@@ -398,6 +404,25 @@ export async function resolveTurnContext(input: ContextInput) {
       );
     },
     listFiles: () => handles,
+    ...createSharedFileAccess({
+      tenant: input.tenant,
+      external: Boolean(input.external),
+      actor: input.actor,
+      audience: input.audience,
+      targetScope: input.targetScope,
+      orgScopeId: resolution.orgScopeId,
+      personAuthority: input.personAuthority,
+      ownScopeBotWork: input.ownScopeBotWork,
+      handles,
+      acl: input.acl,
+      files: input.files,
+      config: input.config,
+      isCurrentSharedScopeMember: input.liveSharedScopeMember ?? input.isCurrentSharedScopeMember,
+      personas: input.personas,
+      personaConsultation: input.personaConsultation,
+      auditLog: input.auditLog,
+      onCarriedRead: recordRead,
+    }),
     personaSkillScopes,
     listSkills: async (sources?: readonly string[]) => {
       const sharingSources = input.external
@@ -438,10 +463,6 @@ export async function resolveTurnContext(input: ContextInput) {
         skillSources: [...new Set([...skillScopes, ...grantedSkills.map((grant) => grant.ownerScopeId)])],
       };
     },
-    readFile: (path: string) =>
-      readContextFile(path, handles, input.files, (grant) => {
-        if (grant.carried) recordRead(grant.ownerScopeId, grant.fileId);
-      }),
   };
 }
 

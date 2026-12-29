@@ -3,7 +3,7 @@ import { it } from "node:test";
 import { createMonitorStore } from "../src/monitors/monitor-store.ts";
 import { createMonitorPoller } from "../src/monitors/monitor-poller.ts";
 import { createPostgresProcessRegistry } from "../src/processes/process-registry.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import type { ProcessSandbox } from "../src/sandbox/sandbox.ts";
@@ -88,7 +88,7 @@ describeTwoTenants("monitor, approval, skill and swarm sweeps bind each row's te
       monitors,
       processes,
       sandbox,
-      deliveries: createDeliveryStore(),
+      deliveries: createMemoryDeliveryStore(),
       idempotency: createIdempotencyStore(db.maps.map("idempotency")),
       identity: createIdentityService(db.maps.map("deactivated_principals"), {
         externalMembers: db.maps.map("external_members"),

@@ -1,3 +1,4 @@
+import { channelPair, seedChannels, testChannel } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -6,9 +7,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { buildApp, testCore } from "./support/build-app.ts";
+import { ADMIN_RESOURCE_BY_ID } from "../src/api/routes/admin-resources.ts";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { type PersistedScopedFlag } from "../src/resolution/config-store.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testConfigStore, testMap } from "./support/test-database.ts";
 
@@ -31,11 +34,11 @@ function freshApp() {
 
 test("external-slack-participants: default off; the org flip is what turns it on", async () => {
   const c = testConfigStore("default-org");
-  assert.equal(c.getExternalSlackParticipants(org), false);
+  assert.equal(await c.getExternalSlackParticipantsDurable(org), null);
   await c.setExternalSlackParticipants(org, true);
-  assert.equal(c.getExternalSlackParticipants(org), true);
+  assert.equal(await c.getExternalSlackParticipantsDurable(org), true);
   await c.setExternalSlackParticipants(org, false);
-  assert.equal(c.getExternalSlackParticipants(org), false);
+  assert.equal(await c.getExternalSlackParticipantsDurable(org), false);
 });
 
 test("external-slack-participants: the durable read sees a flip from another instance without a restart", async () => {
@@ -46,8 +49,7 @@ test("external-slack-participants: the durable read sees a flip from another ins
   await a.setExternalSlackParticipants(org, true);
   await Promise.resolve();
 
-  assert.equal(b.getExternalSlackParticipants(org), false, "the sibling's stale read-cache hasn't seen the flip");
-  assert.equal(await b.getExternalSlackParticipantsDurable(org), true, "but the durable read picks it up at once");
+  assert.equal(await b.getExternalSlackParticipantsDurable(org), true);
 });
 
 test("a Slack channel turn with an external in the audience is refused while the toggle is off", async () => {
@@ -64,9 +66,57 @@ test("with the toggle on, an internal actor may drive a Slack turn in a room wit
   const res = await built.app.turn(externalChannelTurn("slack"));
   assert.equal(res.status, "ok");
   assert.match(res.reply ?? "", /You said: hello channel/);
-  await built.app.upsertChannels([{ channelId: "C1", name: "c1" }], [{ channelId: "C1", principalId: "U1" }]);
+  await seedChannels(built.app, [testChannel("C1", "c1")], [channelPair("C1", "U1")]);
   const runId = (await built.runs.list())[0]!.id;
   assert.equal(await built.app.swarms!.authorizes({ actorId: "U1", scopeId: scopeId("channel", "C1"), runId }), false);
+});
+
+test("trust covers the named outsiders in one room, reaches the turn gate, and is undone from the admin resource", async () => {
+  const built = freshApp();
+  const outsider = { ...guest, outsiderKey: "T2:G9" };
+  const trust = (...args: [TurnRequest["actor"], string, (string | undefined)[]]) =>
+    built.slackCore.trustOutsiders(testTenant, ...args);
+  const turn = (people: TurnRequest["actor"][], channelRef = "C1") =>
+    built.app.turn({
+      ...externalChannelTurn("slack"),
+      conversation: {
+        kind: "channel",
+        threadRef: `ch:${channelRef}:t1`,
+        channelRef,
+        audience: [internalActor, ...people],
+      },
+    });
+  assert.equal((await turn([outsider])).status, "refused");
+  await assert.rejects(trust(internalActor, "channel:C1", ["T2:G9"]), /owner or admin/);
+  const admin = { externalId: "admin-alice" };
+  await assert.rejects(trust(admin, "channel:C1", ["T2:G9", undefined]), /confirm who/);
+  await trust(admin, "channel:C1", ["T2:G9"]);
+  assert.equal((await turn([outsider])).status, "ok");
+  assert.equal((await turn([outsider], "C2")).status, "refused");
+  assert.equal((await turn([outsider, { ...guest, externalId: "G8", outsiderKey: "T2:G8" }])).status, "refused");
+  assert.equal((await turn([guest])).status, "refused");
+  const apply = (body: unknown) =>
+    ADMIN_RESOURCE_BY_ID.get("external-slack-participants")!.apply(
+      { body, deps: built, tenant: testTenant } as never,
+      { id: "a" },
+      org,
+    );
+  assert.ok("error" in (await apply({ on: true, room: "channel:C1" })));
+  assert.deepEqual(await apply({ on: false, room: "channel:C1" }), { ok: true });
+  assert.equal((await turn([outsider])).status, "refused");
+});
+
+test("installation-wide trust yields to a room's or the organization's off", async () => {
+  const c = testConfigStore("default-org", { trustedOutsiders: async () => ["T9:U9"] });
+  assert.equal(await c.outsiderAccess("channel:C1", ["T9:U9"]), "allowed");
+  assert.equal(await c.outsiderAccess("channel:C1", ["T9:U9", "T2:G9"]), "askable");
+  assert.equal(await c.outsiderAccess("channel:C1", [undefined]), "blocked");
+  await c.setExternalSlackParticipants("channel:C1", false);
+  assert.equal(await c.outsiderAccess("channel:C1", ["T9:U9"]), "askable");
+  await c.setExternalSlackParticipants(org, false);
+  assert.equal(await c.outsiderAccess("channel:C2", ["T9:U9"]), "blocked");
+  await c.setExternalSlackParticipants(org, null);
+  assert.equal(await c.outsiderAccess("channel:C2", ["T9:U9"]), "allowed");
 });
 
 test("the toggle relaxes only Slack: a non-Slack surface with an external audience stays refused", async () => {

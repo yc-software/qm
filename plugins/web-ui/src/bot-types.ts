@@ -74,5 +74,3 @@ export function personaRoleMenuOptions(
 }
 export const canEditPersona = (role: PersonaRole): boolean => role === "owner" || role === "write";
 export const canSharePersona = (role: PersonaRole): boolean => role === "owner";
-export const cronTitle = (cron: BotCron): string =>
-  cron.title?.trim() || cron.action?.trim() || cron.message?.trim() || "Scheduled task";

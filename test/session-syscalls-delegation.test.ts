@@ -1,10 +1,13 @@
 import { wireRunResultDeliveries, runResultDelivery } from "../src/delivery/run-result-delivery.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { createControlService } from "../src/api/control-service.ts";
-import { deliveryCandidatesFor } from "../src/core/orchestrator/turn-helpers.ts";
+import { candidateDestinationsFor } from "../src/core/orchestrator/turn-helpers.ts";
 import { jsonbStringify } from "../src/util/text.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
 import { test } from "node:test";
+import { createAgentTools } from "../src/agent/agent-tools.ts";
+import { call, fakeToolContext } from "./support/agent-tools-fixtures.ts";
 import assert from "node:assert/strict";
 import {
   requiresDelegation,
@@ -24,6 +27,7 @@ import { testAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-datab
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { actor, scope, conversation, rig, freshSession, testSessionSyscalls } from "./support/session-syscalls.ts";
+import type { InputExtra } from "./support/turn-extra.ts";
 
 const unexpectedSteer: SessionSyscallDeps["steerRun"] = async () => {
   throw new Error("unexpected steer");
@@ -169,46 +173,48 @@ test("coordinators and their children can delegate", async () => {
   assert.ok((await childApi.open({ task: "Inspect an independent log" })).ok);
 });
 
-test("completion wakes preserve a spine trigger's delivery destination", async () => {
-  const r = await rig();
-  const destination = { type: "slack", target: "slack:C-trigger:100.1" };
-  const parent = await r.runs.enqueue({
-    sessionId: r.room.threadRef,
-    dedupKey: "trigger-parent",
-    maxAttempts: 3,
-    request: {
-      actor,
-      conversation,
-      surface: "slack",
-      surfaceTools: true,
-      origin: { kind: "automation", destination },
-      text: "inspect logs",
-    },
+for (const surface of ["slack", "secret-drop"])
+  test(`a ${surface} trigger's completion wake reports to its destination`, async () => {
+    const r = await rig();
+    const destination = { type: "slack", target: "slack:C-trigger:100.1" };
+    const parent = await r.runs.enqueue({
+      sessionId: r.room.threadRef,
+      dedupKey: "trigger-parent",
+      maxAttempts: 3,
+      request: {
+        actor,
+        conversation,
+        surface,
+        ...(surface === "slack" ? { surfaceTools: true } : {}),
+        origin: { kind: "automation", destination },
+        text: "inspect logs",
+      },
+    });
+    const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+      session: r.room,
+      scopeId: scope,
+      request: { ...parent.run.request, runId: parent.run.id },
+    });
+    const opened = await api.open({ task: "inspect logs" });
+    assert.ok(opened.ok);
+    const child = await freshSession(r.sessions, opened.sessionId);
+    const queued = (await r.runs.inFlightForThread(child.threadRef))[0]!;
+    const claimed = await r.runs.claimById(queued.id, "w1", 60000);
+    await r.runs.complete(queued.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
+    for (const pending of await r.runs.inFlightForThread(r.room.threadRef)) {
+      const parentTurn = await r.runs.claimById(pending.id, "parent", 60_000);
+      assert.ok(parentTurn);
+      await r.runs.complete(pending.id, parentTurn.leaseToken!, { status: "silent" });
+    }
+    await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(queued.id))!);
+    const wake = (await r.runs.inFlightForThread(r.room.threadRef)).find((run) => run.id !== parent.run.id)!;
+    assert.ok(wake);
+    assert.equal(wake.request.surfaceTools, surface === "slack" || undefined);
+    assert.equal(wake.request.deliveryTarget, undefined);
+    assert.deepEqual(wake.request.origin, { kind: "automation", destination, screenData: wake.request.text });
+    const delivery = runResultDelivery({ ...wake, result: { status: "ok", reply: "Booked." } });
+    assert.deepEqual(delivery?.destination, surface === "slack" ? undefined : destination);
   });
-  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
-    session: r.room,
-    scopeId: scope,
-    request: { ...parent.run.request, runId: parent.run.id },
-  });
-  const opened = await api.open({ task: "inspect logs" });
-  assert.ok(opened.ok);
-  const child = await freshSession(r.sessions, opened.sessionId);
-  const queued = (await r.runs.inFlightForThread(child.threadRef))[0]!;
-  const claimed = await r.runs.claimById(queued.id, "w1", 60000);
-  await r.runs.complete(queued.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
-  for (const pending of await r.runs.inFlightForThread(r.room.threadRef)) {
-    const parentTurn = await r.runs.claimById(pending.id, "parent", 60_000);
-    assert.ok(parentTurn);
-    await r.runs.complete(pending.id, parentTurn.leaseToken!, { status: "silent" });
-  }
-  await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(queued.id))!);
-  const wake = (await r.runs.inFlightForThread(r.room.threadRef)).find((run) => run.id !== parent.run.id)!;
-  assert.ok(wake);
-  assert.equal(wake.request.surfaceTools, true);
-  assert.equal(wake.request.deliveryTarget, undefined);
-  assert.ok(wake.request.origin.kind === "automation");
-  assert.deepEqual(wake.request.origin.destination, destination);
-});
 
 test("coordinator delegation follows the surface and excludes external actors", () => {
   const request = { surface: "slack", conversation };
@@ -242,7 +248,7 @@ async function webChildRig(audience: Principal[] = [actor]) {
   const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: room,
     scopeId: scope,
-    request: { surface: "web", conversation: webConversation, actor },
+    request: { surface: "web", conversation: webConversation, actor, origin: { kind: "human" } },
   });
   const opened = await api.open({ task: "inspect logs" });
   assert.ok(opened.ok);
@@ -256,12 +262,35 @@ async function webChildRig(audience: Principal[] = [actor]) {
 
 test("a finished child wakes an idle web parent without spine tools once", async () => {
   const r = await webChildRig();
+  const current = fakeToolContext();
+  const waits: number[] = [];
+  current.sessionSyscalls = {
+    ...r.api,
+    receive: async (ms = 0) => {
+      waits.push(ms);
+      return [];
+    },
+  };
+  const tools = createAgentTools({ current });
+  assert.ok(tools.some((tool) => tool.name === "execute"));
+  await call(
+    tools.find((tool) => tool.name === "subagents")!,
+    { action: "wait", timeoutMs: 60000 },
+  );
+  assert.ok(waits.length && waits.every((ms) => ms === 0));
   assert.equal(await r.deliver(), false);
   assert.equal(await r.deliver(), false);
   const wakes = await r.runs.inFlightForThread(r.room.threadRef);
   assert.equal(wakes.length, 1);
   assert.equal(wakes[0]!.dedupKey, r.wakeKey);
   assert.equal(wakes[0]!.request.surfaceTools, undefined);
+  const factory = testSessionSyscalls({ ...r, maxAttempts: 3 });
+  const binding = { session: r.room, scopeId: scope, request: wakes[0]!.request };
+  assert.equal(factory.forTurn(binding).backgroundSubagents, true);
+  for (const kind of ["direct", "automation", "ambient"] as const) {
+    const request = { ...binding.request, origin: { kind } };
+    assert.equal(factory.forTurn({ ...binding, request }).backgroundSubagents, kind === "direct");
+  }
   assert.equal(wakes[0]!.request.actor.id, actor.id);
   assert.equal((await r.mailbox.pending(r.room.id)).length, 1);
 });
@@ -312,7 +341,7 @@ test("no wake once the parent already consumed the completion", async () => {
   assert.equal((await r.runs.inFlightForThread(r.room.threadRef)).length, 0);
 });
 
-async function delegatedHumanRig(context: Partial<OrchestratorInput> = {}) {
+async function delegatedHumanRig(context: InputExtra = {}) {
   const r = await rig();
   const parent = await r.runs.enqueue({
     sessionId: r.room.threadRef,
@@ -674,7 +703,7 @@ for (const addressed of [true, false]) {
       skipMemory: true,
       turnWallClockMs: 120000,
     };
-    const transient: Partial<OrchestratorInput> = {
+    const transient: InputExtra = {
       runId: "old-run",
       attempt: 3,
       runLeaseToken: "old-lease",
@@ -730,7 +759,7 @@ test("nested delegated work retains the reminder destination without exposing su
   const grandchild = await freshSession(r.sessions, second.sessionId);
   const request = (await r.runs.inFlightForThread(grandchild.threadRef))[0]!.request;
   assert.equal(request.surfaceTools, undefined);
-  const destinations = deliveryCandidatesFor(request, scope);
+  const destinations = candidateDestinationsFor(request, scope);
   const control = createControlService({
     isOpenScopeMember: async () => false,
     authorizesCapabilityScope: async () => true,
@@ -738,6 +767,7 @@ test("nested delegated work retains the reminder destination without exposing su
     createCron: async (input: unknown) => ({ id: "reminder", ...(input as object) }),
   } as never);
   const reminder = await control.createCron(
+    testTenant,
     { schedule: { firstFireAt: Date.now() + 60_000 }, text: "the result" },
     {
       actorId: actor.id,
@@ -754,7 +784,7 @@ test("nested delegated work retains the reminder destination without exposing su
 for (const status of ["ok", "pending_approval"] as const) {
   test(`child ${status} forwards files once without creating approval deliveries`, async () => {
     const r = await rig();
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const out = await r.syscallsFor(r.room).open({ task: "prepare the report" });
     assert.ok(out.ok);
     const child = await freshSession(r.sessions, out.sessionId);
@@ -782,7 +812,7 @@ for (const status of ["ok", "pending_approval"] as const) {
 
 test("file-only child completion is a result", async () => {
   const r = await rig();
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const out = await r.syscallsFor(r.room).open({ task: "make a chart" });
   assert.ok(out.ok);
   const child = await freshSession(r.sessions, out.sessionId);
@@ -845,7 +875,7 @@ for (const surface of ["slack", "web"] as const) {
   for (const nested of [false, true]) {
     test(`${surface}: ${nested ? "nested child" : "child"} results stay internal while files and parent replies deliver once`, async () => {
       const r = await rig();
-      const deliveries = createDeliveryStore();
+      const deliveries = createMemoryDeliveryStore();
       wireRunResultDeliveries(r.runs, deliveries);
       const request: OrchestratorInput = {
         surface,
@@ -1105,12 +1135,14 @@ test("stopping a session tree tells its root who stopped it and its descendants 
   } as unknown as Session;
   const stopped = await stopSessionTree(
     {
-      sessions: { childrenOf: async (id: string) => (id === "root" ? [child] : []) },
+      sessions: {
+        descendantsOf: async () => [{ id: child.id, rootId: root.id, threadRef: child.threadRef, parentId: root.id }],
+        getMany: async () => [child],
+      },
       runs: {
-        inFlightForThread: async (threadRef: string) =>
-          [{ id: `run-${threadRef}`, status: "running" }] as unknown as Run[],
+        inFlightForThreads: async (threadRefs: readonly string[]) =>
+          threadRefs.map((threadRef) => ({ id: `run-${threadRef}`, sessionId: threadRef, status: "running" })) as Run[],
         withdraw: async () => true,
-        get: async () => null,
       },
       signals: {
         send: async (runId: string, signal: unknown) => {

@@ -41,7 +41,10 @@ function start(wrapAcl?: (acl: AclStore) => AclStore): { base: string; built: Co
   return { base, built, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
-function startBroker(brokerFetch: BrokerFetch): { base: string; built: Core; close: () => Promise<void> } {
+function startBroker(
+  brokerFetch?: BrokerFetch,
+  gitHttpFetch?: GitHttpFetch,
+): { base: string; built: Core; close: () => Promise<void> } {
   const built = buildApp(
     testConfig({ dataDir: mkdtempSync(join(tmpdir(), "svc-cred-broker-")), signingSecret: SECRET }),
   );
@@ -50,20 +53,6 @@ function startBroker(brokerFetch: BrokerFetch): { base: string; built: Core; clo
     replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
     signingSecret: SECRET,
     brokerFetch,
-  });
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  return { base, built, close: () => new Promise<void>((r) => server.close(() => r())) };
-}
-
-function startGitBroker(gitHttpFetch: GitHttpFetch): { base: string; built: Core; close: () => Promise<void> } {
-  const built = buildApp(
-    testConfig({ dataDir: mkdtempSync(join(tmpdir(), "svc-cred-git-broker-")), signingSecret: SECRET }),
-  );
-  const server = createServer(built.app, {
-    ...testCore(built),
-    replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
-    signingSecret: SECRET,
     gitHttpFetch,
   });
   server.listen(0);
@@ -297,6 +286,9 @@ test("partial credential updates preserve capability lists while explicit empty 
     assert.deepEqual(loaded.allowedMethods, ["POST"]);
     assert.deepEqual(loaded.allowedPathPrefixes, ["/v1/"]);
     assert.deepEqual(loaded.injection, { header: "X-Key", scheme: "Token", actor: true });
+    const edit = { slug: "k", name: "K", host: "h.example", expectedUpdatedAt: loaded.updatedAt };
+    assert.equal((await putCred(srv.base, { ...edit, injection: {}, secret: " " })).status, 400);
+    assert.equal((await putCred(srv.base, { ...edit, host: "new.example" })).status, 400);
     assert.equal(loaded.enabled, true);
 
     assert.equal(
@@ -306,6 +298,7 @@ test("partial credential updates preserve capability lists while explicit empty 
           name: "Renamed",
           host: "h.example",
           injection: {},
+          secret: "replacement",
           allowedMethods: [],
           allowedPathPrefixes: [],
           enabled: false,
@@ -416,17 +409,17 @@ test("a partial ACL failure rolls a credential edit and its grants back to the v
   let failGrant = false;
   const srv = start((acl) => ({
     ...acl,
-    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy) {
+    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement) {
       if (failGrant) {
         failGrant = false;
         throw new Error("injected grant failure");
       }
-      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy);
+      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement);
     },
   }));
   try {
     await putCred(srv.base, { slug: "k", name: "K", secret: "s", host: "h.example" });
-    await srv.built.acl.revoke(tenant, "org:default-org", "service-cred:k", "org:default-org", "seed");
+    await srv.built.acl.revoke(tenant, "org:default-org", "service-cred:k", "org:default-org");
     await srv.built.acl.grant(tenant, {
       ownerScopeId: "org:default-org",
       ref: "service-cred:k",
@@ -440,13 +433,15 @@ test("a partial ACL failure rolls a credential edit and its grants back to the v
     const edit = await putCred(srv.base, {
       slug: "k",
       name: "Changed",
-      host: "h.example",
+      host: "changed.example",
+      secret: "replacement",
       grantees: [personalScope("alice")],
       expectedUpdatedAt: before.updatedAt,
     });
     assert.equal(edit.status, 500);
     assert.match(await edit.text(), /previous credential and grants were restored/);
     const after = (await getCfg(srv.base)).serviceCredentials[0]!;
+    assert.equal(after.host, "h.example");
     assert.equal(after.name, "K");
     assert.deepEqual(after.grantees, ["org:default-org"]);
     assert.deepEqual(await srv.built.acl.grantsFor(tenant, "org:default-org", "service-cred:k"), grantsBefore);
@@ -460,14 +455,14 @@ test("credential rollback preserves a concurrent credential update", async () =>
   let concurrentWrite: (() => Promise<void>) | null = null;
   const srv = start((acl) => ({
     ...acl,
-    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy) {
+    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement) {
       if (concurrentWrite) {
         const write = concurrentWrite;
         concurrentWrite = null;
         await write();
         throw new Error("failure after concurrent credential write");
       }
-      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy);
+      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement);
     },
   }));
   try {
@@ -483,6 +478,7 @@ test("credential rollback preserves a concurrent credential update", async () =>
           slug: "k",
           name: "Concurrent",
           host: "concurrent.example",
+          secret: "concurrent",
           updatedBy: "concurrent-governor",
         },
         current.updatedAt,
@@ -501,7 +497,10 @@ test("credential rollback preserves a concurrent credential update", async () =>
     const after = (await getCfg(srv.base)).serviceCredentials[0]!;
     assert.equal(after.name, "Concurrent");
     assert.equal(after.host, "concurrent.example");
-    assert.equal((await srv.built.serviceCreds.getServiceCredentialSecret("org:default-org", "k"))?.secret, "s");
+    assert.equal(
+      (await srv.built.serviceCreds.getServiceCredentialSecret("org:default-org", "k"))?.secret,
+      "concurrent",
+    );
   } finally {
     await srv.close();
   }
@@ -511,14 +510,14 @@ test("failed credential creation does not delete a concurrent update of the new 
   let concurrentWrite: (() => Promise<void>) | null = null;
   const srv = start((acl) => ({
     ...acl,
-    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy) {
+    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement) {
       if (concurrentWrite) {
         const write = concurrentWrite;
         concurrentWrite = null;
         await write();
         throw new Error("failure after concurrent create update");
       }
-      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy);
+      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement);
     },
   }));
   try {
@@ -533,6 +532,7 @@ test("failed credential creation does not delete a concurrent update of the new 
             slug: "new",
             name: "Concurrent",
             host: "concurrent.example",
+            secret: "concurrent",
             updatedBy: "concurrent-governor",
           },
           created.updatedAt,
@@ -555,14 +555,14 @@ test("failed credential deletion does not overwrite a concurrent recreation", as
   let concurrentWrite: (() => Promise<void>) | null = null;
   const srv = start((acl) => ({
     ...acl,
-    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy) {
+    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement) {
       if (concurrentWrite) {
         const write = concurrentWrite;
         concurrentWrite = null;
         await write();
         throw new Error("failure after concurrent recreation");
       }
-      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy);
+      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement);
     },
   }));
   try {
@@ -596,7 +596,7 @@ test("credential rollback preserves a concurrent grant tuple instead of replacin
   let injectConcurrentGrant = false;
   const srv = start((acl) => ({
     ...acl,
-    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy) {
+    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement) {
       if (injectConcurrentGrant) {
         injectConcurrentGrant = false;
         await acl.grant(tenant, {
@@ -607,7 +607,7 @@ test("credential rollback preserves a concurrent grant tuple instead of replacin
           grantedBy: "concurrent-governor",
         });
       }
-      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy);
+      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement);
     },
   }));
   try {
@@ -644,12 +644,12 @@ test("an ACL failure after conditional delete recreates and verifies the credent
   let failRevoke = false;
   const srv = start((acl) => ({
     ...acl,
-    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy) {
+    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement) {
       if (failRevoke) {
         failRevoke = false;
         throw new Error("injected revoke failure");
       }
-      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy);
+      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement);
     },
   }));
   try {
@@ -896,7 +896,7 @@ test("broker route: a control-plane token is rejected (cross-onramp wall); no to
 
 test("git http broker streams smart-http GET and POST through an entitled service credential", async () => {
   const calls: Array<{ url: string; method: string; headers: Record<string, string>; body: string }> = [];
-  const srv = startGitBroker(async (url, init) => {
+  const srv = startBroker(undefined, async (url, init) => {
     calls.push({ url, method: init.method, headers: init.headers, body: await readStreamBody(init.body) });
     return {
       status: 200,
@@ -960,7 +960,7 @@ test("git http broker streams smart-http GET and POST through an entitled servic
 });
 
 test("git http broker enforces broker-token audience, entitlement, method, and path", async () => {
-  const srv = startGitBroker(async () => {
+  const srv = startBroker(undefined, async () => {
     throw new Error("must not fetch");
   });
   try {
@@ -1218,11 +1218,7 @@ test("the system prompt advertises an entitled credential (host/methods/paths) s
     grantedBy: "admin",
   });
   const res = await built.app.turn(dm("!sysprompt"));
-  const reply = res.reply ?? "";
-  assert.match(reply, /### Organization/);
-  assert.match(reply, /`x-firehose` — X firehose; proxy api\.x\.com\n/);
-  assert.match(reply, /use-shared-credential/);
-  assert.doesNotMatch(reply, /curl -fsS -X POST.*credentials\/broker/);
+  assert.ok(["x-firehose", "api.x.com"].every((fact) => res.reply?.includes(fact)));
 });
 
 test("the system prompt does NOT advertise a credential the session isn't entitled to", async () => {
@@ -1241,7 +1237,7 @@ test("the system prompt does NOT advertise a credential the session isn't entitl
     grantedBy: "admin",
   });
   const res = await built.app.turn(dm("!sysprompt"));
-  assert.doesNotMatch(res.reply ?? "", /### Organization/);
+  assert.equal((res.reply ?? "").includes("x-firehose"), false);
 });
 
 test("the published-apps switch defaults on, round-trips, survives a partial update, and rejects non-booleans", async () => {

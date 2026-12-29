@@ -170,7 +170,6 @@ export function createAppMethods(
       const grantee = await appShareScope(personalScope(email), "read");
       const publishedApp = await deps.deploy.getApp(idOrName);
       if (!publishedApp) throw new DeployAccessError("not_found", `no such app: ${idOrName}`);
-      await deps.deploy.assertAppOwner(publishedApp, actor);
       return invitationLock.withLock(`deployment-invite:${publishedApp.id}:${email}`, async () => {
         const previous = await deps.deploy.appGrantees(publishedApp.id);
         const alreadyShared = previous.some((g) => g.scope === grantee);
@@ -383,12 +382,11 @@ export function createAppMethods(
     async listEnvironments() {
       if (!deps.environments) return [];
       const envs = await deps.environments.list();
-      return Promise.all(
-        envs.map(async (environment) => ({
-          environment,
-          attachments: await deps.environments!.attachmentsFor(environment.id),
-        })),
-      );
+      const attachments = await deps.environments.attachmentsOf(envs.map((e) => e.id));
+      return envs.map((environment) => ({
+        environment,
+        attachments: attachments.filter((a) => a.environmentId === environment.id),
+      }));
     },
     async createEnvironment(input) {
       if (!deps.environments) throw new Error("environments not wired");
@@ -408,7 +406,7 @@ export function createAppMethods(
     },
     resolveEnvironmentByName(name) {
       if (!deps.environments) return Promise.resolve(null);
-      return deps.environments.list().then((envs) => envs.find((e) => e.name === name) ?? null);
+      return deps.environments.list(name).then((envs) => envs[0] ?? null);
     },
     async attachScope(input) {
       if (!deps.environments) throw new Error("environments not wired");

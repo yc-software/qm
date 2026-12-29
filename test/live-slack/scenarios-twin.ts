@@ -1,11 +1,12 @@
 import { assert, type Scenario } from "./harness.ts";
-import { sleep } from "./slack.ts";
+import { slackEventsUrl } from "./slack.ts";
+import { sleep } from "../../src/util/async.ts";
 import { redeliverChannelMessage, type TwinAdmin } from "./arga.ts";
 
 function pumpTarget(): { signingSecret: string; targetUrl: string } {
   return {
     signingSecret: process.env.SLACK_SIGNING_SECRET ?? "",
-    targetUrl: `http://127.0.0.1:${process.env.SLACK_EVENTS_PORT ?? "8182"}/slack/events`,
+    targetUrl: slackEventsUrl(),
   };
 }
 

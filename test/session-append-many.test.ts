@@ -6,70 +6,58 @@ import { createPostgresSessionStore } from "../src/sessions/postgres-session-sto
 import { scopeId } from "../src/types.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 
-for (const backend of ["memory", "postgres"] as const) {
-  test(
-    `appendMany preserves ordering and counters, and rejects writes to a deleted session: ${backend}`,
-    {
-      skip: backend === "postgres" && !process.env.DATABASE_URL,
-    },
-    async () => {
-      const store =
-        backend === "memory"
-          ? createPostgresSessionStore(testDatabaseUrl())
-          : createPostgresSessionStore(process.env.DATABASE_URL!);
-      const scope = scopeId("personal", "batch-test");
-      const session = await store.getOrCreateByThread(`web:batch-test:${randomUUID()}`, "dm", scope);
-      await store.addParticipant(session.id, "batch-test");
-      const writer = { sessionId: session.id };
-      await store.append(writer, { kind: "UserMessage", text: "Before batch" });
-      const batch = await store.appendMany(writer, [
-        { kind: "AgentMessage", text: "First answer" },
-        { kind: "UserMessage", text: "Next question" },
-        { kind: "AgentMessage", text: "Next answer" },
-      ]);
-      assert.deepEqual(
-        batch.map((item) => [item.seq, item.kind, item.text]),
-        [
-          [1, "AgentMessage", "First answer"],
-          [2, "UserMessage", "Next question"],
-          [3, "AgentMessage", "Next answer"],
-        ],
-      );
-      assert.deepEqual((await store.getItems(session.id)).slice(1), batch);
-      assert.deepEqual(await store.appendMany(writer, []), []);
-      const pool = backend === "postgres" ? new pg.Pool({ connectionString: process.env.DATABASE_URL }) : null;
-      try {
-        if (pool) {
-          const { rows } = await pool.query("SELECT messages, turns FROM sessions WHERE id = $1", [session.id]);
-          assert.equal(Number(rows[0].messages), 4);
-          assert.equal(Number(rows[0].turns), 2);
-          const constraint = `batch_failure_${randomUUID().replaceAll("-", "")}`;
-          await pool.query(
-            `ALTER TABLE items ADD CONSTRAINT ${constraint} CHECK (session_id <> '${session.id}' OR seq <> 5)`,
-          );
-          try {
-            await assert.rejects(
-              store.appendMany(writer, [
-                { kind: "UserMessage", text: "Rolled back" },
-                { kind: "AgentMessage", text: "Fails item insert" },
-              ]),
-            );
-            assert.equal((await store.getItems(session.id)).length, 4);
-            const after = await pool.query("SELECT messages, turns FROM sessions WHERE id = $1", [session.id]);
-            assert.deepEqual(after.rows, rows);
-          } finally {
-            await pool.query(`ALTER TABLE items DROP CONSTRAINT ${constraint}`);
-          }
-        }
-        await store.deleteSession(session.id);
-        await assert.rejects(store.appendMany(writer, [{ kind: "UserMessage", text: "Rejected" }]), /foreign key/);
-        assert.equal((await store.getItems(session.id)).length, 0);
-      } finally {
-        await pool?.end();
-      }
-    },
+test("appendMany preserves ordering and counters, and rejects writes to a deleted session", async () => {
+  const url = testDatabaseUrl();
+  const store = createPostgresSessionStore(url);
+  const scope = scopeId("personal", "batch-test");
+  const session = await store.getOrCreateByThread(`web:batch-test:${randomUUID()}`, "dm", scope);
+  await store.addParticipant(session.id, "batch-test");
+  const writer = { sessionId: session.id };
+  await store.append(writer, { kind: "UserMessage", text: "Before batch" });
+  const batch = await store.appendMany(writer, [
+    { kind: "AgentMessage", text: "First answer" },
+    { kind: "UserMessage", text: "Next question" },
+    { kind: "AgentMessage", text: "Next answer" },
+  ]);
+  assert.deepEqual(
+    batch.map((item) => [item.seq, item.kind, item.text]),
+    [
+      [1, "AgentMessage", "First answer"],
+      [2, "UserMessage", "Next question"],
+      [3, "AgentMessage", "Next answer"],
+    ],
   );
-}
+  assert.deepEqual((await store.getItems(session.id)).slice(1), batch);
+  assert.deepEqual(await store.appendMany(writer, []), []);
+  const pool = new pg.Pool({ connectionString: url });
+  try {
+    const { rows } = await pool.query("SELECT messages, turns FROM sessions WHERE id = $1", [session.id]);
+    assert.equal(Number(rows[0].messages), 4);
+    assert.equal(Number(rows[0].turns), 2);
+    const constraint = `batch_failure_${randomUUID().replaceAll("-", "")}`;
+    await pool.query(
+      `ALTER TABLE items ADD CONSTRAINT ${constraint} CHECK (session_id <> '${session.id}' OR seq <> 5)`,
+    );
+    try {
+      await assert.rejects(
+        store.appendMany(writer, [
+          { kind: "UserMessage", text: "Rolled back" },
+          { kind: "AgentMessage", text: "Fails item insert" },
+        ]),
+      );
+      assert.equal((await store.getItems(session.id)).length, 4);
+      const after = await pool.query("SELECT messages, turns FROM sessions WHERE id = $1", [session.id]);
+      assert.deepEqual(after.rows, rows);
+    } finally {
+      await pool.query(`ALTER TABLE items DROP CONSTRAINT ${constraint}`);
+    }
+    await store.deleteSession(session.id);
+    await assert.rejects(store.appendMany(writer, [{ kind: "UserMessage", text: "Rejected" }]), /foreign key/);
+    assert.equal((await store.getItems(session.id)).length, 0);
+  } finally {
+    await pool.end();
+  }
+});
 
 test(
   "a postgres append takes the session lock and writes in five statements, and concurrent appends keep distinct sequences",

@@ -15,6 +15,7 @@ import {
   readCheckout,
   REVIEWER_PROMPT,
   reviewPrompt,
+  tierPrompt,
   TIER_REVIEWER_PROMPT,
   type Checkout,
 } from "../src/auto-pilot/review.ts";
@@ -23,7 +24,6 @@ import {
   buildFixture,
   checkOut,
   failures,
-  git,
   readCases,
   tier,
   type BenchCase,
@@ -43,8 +43,6 @@ interface Result {
   note: string;
   answers?: unknown;
 }
-
-const document = (name: string, body: string) => `<document name="${name}">\n${body.trimEnd()}\n</document>`;
 
 const routes = createModelRoutes(configRouteOptions(loadConfig()));
 const reviewerRoute = await routes.route(routes.baseModelId());
@@ -73,9 +71,8 @@ function validate(dir: string, c: BenchCase): Result {
 
 function replay(dir: string, c: BenchCase, base: string, checkout: Checkout): () => Promise<Result> {
   const plan = c.replay!;
-  const range = `${base}...HEAD`;
   const tiered = tier(dir, base);
-  const change = document(`git diff ${range}`, git(dir, "diff", "--find-renames", range));
+  const change = tierPrompt(checkout.repo, checkout.source.change, []);
   return async () => {
     const reviewed = await reviewer(REVIEWER_PROMPT, reviewPrompt({ ...checkout.source, facts: plan.memory ?? [] }));
     const { verdict, findings } = parseReview(reviewed);

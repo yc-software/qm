@@ -1,3 +1,4 @@
+import { seedChannels, seedMembers, testChannel, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
@@ -109,14 +110,46 @@ test("the admin scope directory lists every known scope with labels and counts (
   }
 });
 
+test("the picker view searches scopes, skips rooms that only hold automation runs, and labels requested scopes", async () => {
+  const s = start();
+  try {
+    for (const [thread, scope, name] of [
+      ["T1", "channel:C1", "eng"],
+      ["T2", "channel:C2", "design"],
+      ["T3", "group:G1", undefined],
+      ["cron:c1:fire:abc", "group:cron:c1:fire:abc", undefined],
+      ["webhook:w1:d1", "group:webhook:w1:d1", undefined],
+    ] as const)
+      await s.built.sessions.getOrCreateByThread(thread, "channel", scope, name);
+    const read = async (query: string) =>
+      json(await fetch(`${s.base}/v1/admin/scopes?${query}`, { headers: ALICE_ADMIN }));
+    for (let i = 0; i < 50 && (await read("")).activityAsOf === undefined; i++)
+      await new Promise((r) => setTimeout(r, 10));
+
+    assert.deepEqual(await read("view=picker&scope=channel:C2&scope=channel:NONE"), {
+      labels: { "channel:C2": "#design" },
+    });
+    const ids = (await read("view=picker&q=")).matches.map((row: { scopeId: string }) => row.scopeId);
+    assert.deepEqual(ids.filter((id: string) => !id.startsWith("personal:")).sort(), [
+      "channel:C1",
+      "channel:C2",
+      "group:G1",
+    ]);
+    assert.deepEqual(await read("view=picker&q=DES"), {
+      labels: {},
+      matches: [{ scopeId: "channel:C2", label: "#design" }],
+      more: false,
+    });
+  } finally {
+    await s.close();
+  }
+});
+
 test("scopes without a session label fall back to the org directory (people's names, channel names)", async () => {
   const s = start();
   try {
-    await s.built.app.upsertDirectory([{ principalId: "U1", displayName: "Uma Ada", type: "internal" }]);
-    await s.built.app.upsertChannels([
-      { channelId: "C7", name: "random" },
-      { channelId: "C8", name: "quiet" },
-    ]);
+    await seedMembers(s.built.app, [testMember("U1", "Uma Ada")]);
+    await seedChannels(s.built.app, [testChannel("C7", "random"), testChannel("C8", "quiet")]);
     const session = await s.built.sessions.getOrCreateByThread("T7", "channel", "channel:C7");
     await s.built.sessions.addParticipant(session.id, "U1");
     await s.built.app.createCron({
@@ -152,10 +185,7 @@ test("scopes without a session label fall back to the org directory (people's na
 test("the admin scope directory exposes named environments and attached scopes", async () => {
   const s = start();
   try {
-    await s.built.app.upsertChannels([
-      { channelId: "A", name: "source" },
-      { channelId: "B", name: "attached" },
-    ]);
+    await seedChannels(s.built.app, [testChannel("A", "source"), testChannel("B", "attached")]);
     await s.built.app.createEnvironment({ scopeId: "channel:A", name: "A-permanent", actorId: "U1" });
     await s.built.app.attachScope({ scopeId: "channel:B", environmentId: "channel:A", actorId: "U1" });
 

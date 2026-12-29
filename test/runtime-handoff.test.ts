@@ -2,6 +2,7 @@ import { swarmFixture } from "./support/swarm-fixture.ts";
 import { withResolvedRuntime, resolveRuntimeChoice } from "../src/agent/runtime-choice.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import type { ModelRoute } from "../src/model/model-route.ts";
 import { randomUUID } from "node:crypto";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { estimateHistoryTokens } from "../src/agent/context-compaction.ts";
@@ -36,7 +37,7 @@ test("runtime handoff continues once with saved results under the original run a
       return { reply: "continued", modelCalls: 1 };
     },
   };
-  const { orch, sessions } = buildOrchestrator(agent, undefined, 60000);
+  const { orch, sessions } = buildOrchestrator(agent, undefined, { defaultTurnWallClockMs: 60000 });
   await orch.handleTurn({ ...turn("switch then finish"), runId: "runtime-run", surfaceTools: false });
   assert.equal(seen.length, 2);
   const session = await sessions.getByThread(conv.threadRef);
@@ -304,7 +305,7 @@ test("verified swarm workers resolve their own defaults instead of copying the r
         throw new Error("no compaction in this test");
       },
     );
-    const built = buildOrchestrator(router, undefined, undefined, f);
+    const built = buildOrchestrator(router, undefined, { swarm: f });
     if (configured) await built.config.setPurposeRuntime("subagent", category);
     const result = await built.orch.handleTurn({ ...run.request, runId: run.id });
     assert.equal(result.status, "ok");
@@ -338,7 +339,7 @@ test("a teamed owner's swarm worker can start its default computer mid-turn", as
       return { reply: `exit ${result.code}` };
     },
   };
-  const built = buildOrchestrator(agent, undefined, undefined, f, teams);
+  const built = buildOrchestrator(agent, undefined, { swarm: f, teams });
   const result = await built.orch.handleTurn({ ...run.request, runId: run.id });
   assert.equal(result.status, "ok", JSON.stringify(result));
   assert.equal(result.reply, "exit 0");
@@ -394,7 +395,7 @@ test("swarm workers keep the runtime chosen at spawn over the category and scope
           throw new Error("no compaction in this test");
         },
       );
-      const built = buildOrchestrator(router, undefined, undefined, f);
+      const built = buildOrchestrator(router, undefined, { swarm: f });
       if (configured) await built.config.setPurposeRuntime("subagent", category);
       assert.equal((await built.orch.handleTurn({ ...run.request, runId: run.id })).status, "ok");
     }
@@ -496,4 +497,37 @@ test("retry recovery supplies an excluded request without rerunning its complete
   assert.equal(result.status, "ok");
   assert.equal(result.reply, "resumed");
   assert.equal(mainCalls, 1);
+});
+
+test("the agent is told when the inference source changes between turns, and only then", async () => {
+  const environments: (string | undefined)[] = [];
+  const adapter: Agent = {
+    ...createMockAgent(),
+    runTurn: async (input) => {
+      environments.push(input.environment);
+      return { reply: "done" };
+    },
+  };
+  const choice = { modelId: "gpt-6-astra" };
+  let paid: Pick<ModelRoute, "source" | "billing">;
+  const router = withResolvedRuntime(
+    adapter,
+    () => choice,
+    async () => choice,
+    async () => paid as ModelRoute,
+  );
+  const built = buildOrchestrator(router);
+  for (const [source, billing] of [
+    ["Shared gateway", "model_gateway"],
+    ["Acme Labs", "model_gateway"],
+    ["Company OpenAI key", "org_key"],
+    ["Company OpenAI key", "org_key"],
+  ] as const) {
+    paid = { source, billing };
+    assert.equal((await built.orch.handleTurn(turn("source"))).status, "ok");
+  }
+  assert.deepEqual(
+    environments.map((text) => /was "Acme Labs", now "Company OpenAI key"/.test(text ?? "")),
+    [false, false, true, false],
+  );
 });

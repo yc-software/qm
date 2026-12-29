@@ -2,7 +2,7 @@ import type { Session } from "../types.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import type { SessionStore } from "./session-store.ts";
 import { xmlEscape } from "../util/message-tag.ts";
-import { snippet } from "../util/text.ts";
+import { snippet } from "../../plugins/chassis/src/text.ts";
 import { mailOf, pendingWork } from "./subagent-mail.ts";
 import { sessionVisibleTo } from "./session-rows.ts";
 
@@ -116,10 +116,10 @@ export async function sessionActivity(
 function ago(ms: number): string {
   const seconds = Math.round(ms / 1000);
   if (seconds < 120) return `${seconds}s`;
-  const minutes = Math.round(seconds / 60);
+  const minutes = Math.round(ms / 60_000);
   if (minutes < 120) return `${minutes}m`;
-  const hours = Math.round(minutes / 60);
-  return hours < 48 ? `${hours}h` : `${Math.round(hours / 24)}d`;
+  const hours = Math.round(ms / 3_600_000);
+  return hours < 48 ? `${hours}h` : `${Math.round(ms / 86_400_000)}d`;
 }
 
 const count = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;

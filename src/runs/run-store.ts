@@ -1,4 +1,5 @@
 import type { Tenant } from "../tenants/context.ts";
+import type { PoolClient } from "../persistence/pg-pool.ts";
 import type { SubscribeOptions } from "../util/event-bus.ts";
 import type { RunSignal, RunSignalStore } from "./run-signal-store.ts";
 import type { TurnOrigin, TurnResult } from "../types.ts";
@@ -119,14 +120,19 @@ type RehomedRequest = Partial<
   Pick<OrchestratorInput, "conversation" | "sessionParticipantIds" | "scopeVersion" | "modelAccount">
 >;
 
+export interface ApprovalDecisionsInFlight {
+  decided: Map<string, number>;
+  replies: Array<{ threadRef: string; actor: string; at: number }>;
+}
+
 export interface RunStore {
   readonly maxClaims?: number;
 
   subscribeAvailable?(listener: () => void, options?: SubscribeOptions & { pollMs?: number }): () => void;
   watchSession(sessionId: string): SessionWatch;
 
-  enqueue(input: EnqueueInput): Promise<EnqueueResult>;
-  getByDedupKey(dedupKey: string): Promise<Run | null>;
+  enqueue(input: EnqueueInput, client?: PoolClient): Promise<EnqueueResult>;
+  getByDedupKey(dedupKey: string, client?: PoolClient): Promise<Run | null>;
 
   claim(workerId: string, ttlMs: number, limit?: number): Promise<Run[]>;
 
@@ -157,6 +163,7 @@ export interface RunStore {
   rehomeInFlight(tenant: Tenant, requests: ReadonlyMap<string, RehomedRequest>): Promise<void>;
 
   activeForThreads(threadRefs: readonly string[]): Promise<Map<string, Run>>;
+  approvalDecisionsInFlight(tenant: Tenant, threadRefs: readonly string[]): Promise<ApprovalDecisionsInFlight>;
   hasRunningForThreads(tenant: Tenant, threadRefs: readonly string[]): Promise<boolean>;
   lastFinishedForThreads(threadRefs: readonly string[]): Promise<Map<string, Run>>;
   pendingReturns(limit?: number, afterId?: string, threadRefs?: readonly string[]): Promise<Run[]>;
@@ -171,22 +178,20 @@ export interface RunStore {
   requestSources(
     tenant: Tenant,
     runIds: readonly string[],
-  ): Promise<Map<string, { actorId: string; origin?: Pick<TurnOrigin, "kind">; surface?: string }>>;
+  ): Promise<
+    Map<string, { actorId: string; origin?: Pick<TurnOrigin, "kind">; surface?: string; delegatingRunId?: string }>
+  >;
 
   activeForThread(sessionId: string): Promise<Run | null>;
 
   inFlightForThread(sessionId: string): Promise<Run[]>;
+  inFlightForThreads(threadRefs: readonly string[]): Promise<Run[]>;
 
   inFlight(tenant: Tenant, actorIds: string[]): Promise<Run[]>;
 
   withdraw(runId: string, opts?: { unstartedOnly?: boolean }): Promise<boolean>;
   withdrawPendingForThreads(tenant: Tenant, threadRefs: readonly string[]): Promise<number>;
-  steerQueued(
-    queuedRunId: string,
-    targetRunId: string,
-    signal: RunSignal,
-    signals: RunSignalStore,
-  ): Promise<string | undefined>;
+  steerQueued(tenant: Tenant, queuedRunId: string, targetRunId: string, signal: RunSignal): Promise<string | undefined>;
 
   editPendingText(runId: string, text: string, expectedText: string): Promise<boolean>;
 

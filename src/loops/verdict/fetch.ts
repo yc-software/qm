@@ -2,20 +2,21 @@ import { ErrorCode, WebClient } from "@slack/web-api";
 import { LRUCache } from "lru-cache";
 import addressparser from "nodemailer/lib/addressparser";
 import type { LoopItem } from "../types.ts";
-import { isObj, tokenFor, type ConnectorTokenSource } from "../sources/adapter.ts";
+import { isObj } from "../../util/objects.ts";
+import { tokenFor, type ConnectorTokenSource } from "../sources/adapter.ts";
 import { gmailAccountOf, gmailThreadOf, gmailToken } from "../sources/gmail.ts";
 import { slackConversationOf } from "../sources/slack.ts";
 import { normalizeSlackApiUrl } from "../../slack/config.ts";
 import { slackMessageContent } from "../../slack/message-content.ts";
 import { slackBotName } from "../../slack/payloads.ts";
 import { slackWebClient } from "../../slack/web-client.ts";
-import { GmailApiError, gmailApi } from "../../connectors/gmail-api.ts";
+import { GmailApiError, gmailApi, gmailHeader, walkParts, type GmailMessage } from "../../connectors/gmail-api.ts";
 import { TransientTurnFailure } from "../../core/turn-error.ts";
 import { perTenant } from "../../tenants/cache.ts";
 import {
   newestTs,
   TRANSCRIPT_TAIL,
-  type Conversation,
+  type VerdictTranscript,
   type Participant,
   type TranscriptMessage,
 } from "./transcript.ts";
@@ -30,7 +31,7 @@ export interface SourceClientDeps {
 }
 
 type FetchOutcome =
-  | { kind: "conversation"; conversation: Conversation }
+  | { kind: "conversation"; conversation: VerdictTranscript }
   | { kind: "skipped"; reason: "not_connected" | "not_inbox" | "bad_item" }
   | { kind: "skipped"; reason: "source_gone"; message: string };
 
@@ -73,7 +74,7 @@ const DAY_TTL = 24 * 60 * 60 * 1000;
 const SOURCE_TIMEOUT_MS = 10_000;
 const SLACK_PAGE = 200;
 
-export function changedSinceLastLook(item: Pick<LoopItem, "verdict">, conversation: Conversation): boolean {
+export function changedSinceLastLook(item: Pick<LoopItem, "verdict">, conversation: VerdictTranscript): boolean {
   const newest = newestTs(conversation);
   return newest !== undefined && newest !== item.verdict?.lastSeenTs;
 }
@@ -188,34 +189,10 @@ export function createSourceClients(deps: SourceClientDeps): SourceClients {
   return clients;
 }
 
-function plainText(part: Record<string, unknown>): string | undefined {
-  const body = isObj(part.body) ? part.body : {};
-  if (part.mimeType === "text/plain" && typeof body.data === "string")
-    return Buffer.from(body.data, "base64url").toString("utf8");
-  const parts = Array.isArray(part.parts) ? part.parts.filter(isObj) : [];
-  for (const nested of parts) {
-    const text = plainText(nested);
-    if (text) return text;
-  }
-  return undefined;
-}
-
-function header(payload: Record<string, unknown>, name: string): string {
-  const headers = Array.isArray(payload.headers) ? payload.headers.filter(isObj) : [];
-  const found = headers.find((h) => typeof h.name === "string" && h.name.toLowerCase() === name.toLowerCase());
-  return typeof found?.value === "string" ? found.value : "";
-}
-
 function stripQuoted(text: string): string {
   const lines = text.split(/\r?\n/);
   const cut = lines.findIndex((line) => /^On .+wrote:\s*$/.test(line.trim()) || line.startsWith(">"));
   return (cut > 0 ? lines.slice(0, cut) : lines).join("\n").trim();
-}
-
-function countAttachments(part: Record<string, unknown>): number {
-  const own = typeof part.filename === "string" && part.filename ? 1 : 0;
-  const parts = Array.isArray(part.parts) ? part.parts.filter(isObj) : [];
-  return own + parts.reduce((sum, nested) => sum + countAttachments(nested), 0);
 }
 
 function mailboxes(value: string): Array<{ address: string; name: string }> {
@@ -346,28 +323,30 @@ export function createConversationFetcher(clients: SourceClients): ConversationF
     const token = await clients.gmailToken(owner, item);
     if (!token) return { kind: "skipped", reason: "not_connected" };
     const address = await clients.gmailAddress(owner, token, item);
-    const thread = await clients.gmailRead<{ messages?: unknown[] }>(
+    const thread = await clients.gmailRead<{ messages?: GmailMessage[] }>(
       owner,
       token,
       `threads/${encodeURIComponent(threadId)}?format=full`,
     );
-    const raw = (Array.isArray(thread.messages) ? thread.messages.filter(isObj) : [])
-      .filter((m) => !(Array.isArray(m.labelIds) && m.labelIds.includes("DRAFT")))
+    const raw = (thread.messages ?? [])
+      .filter((m) => !m.labelIds?.includes("DRAFT"))
       .sort((a, b) => Number(a.internalDate) - Number(b.internalDate));
     let subject = "";
     const isOwner = (box: { address: string }) => address !== undefined && box.address.toLowerCase() === address;
     const messages = raw.map((m): TranscriptMessage => {
-      const payload = isObj(m.payload) ? m.payload : {};
-      subject ||= header(payload, "Subject");
-      const from = mailboxes(header(payload, "From"))[0];
-      const sent = Array.isArray(m.labelIds) && m.labelIds.includes("SENT");
+      const header = (name: string) => gmailHeader(m.payload, name) ?? "";
+      subject ||= header("Subject");
+      const from = mailboxes(header("From"))[0];
+      const sent = m.labelIds?.includes("SENT") === true;
       const owner = sent || (from !== undefined && isOwner(from));
-      const body = plainText(payload);
-      const snippet = typeof m.snippet === "string" ? m.snippet : "";
-      const attachments = countAttachments(payload);
-      const to = mailboxes(header(payload, "To")).filter((box) => !isOwner(box));
-      const cc = mailboxes(header(payload, "Cc")).filter((box) => !isOwner(box));
-      const rfcMessageId = header(payload, "Message-ID");
+      const parts = walkParts(m.payload);
+      const data = parts.find((part) => part.mimeType === "text/plain" && part.body?.data)?.body?.data;
+      const body = data ? Buffer.from(data, "base64url").toString("utf8") : undefined;
+      const snippet = m.snippet ?? "";
+      const attachments = parts.filter((part) => part.filename).length;
+      const to = mailboxes(header("To")).filter((box) => !isOwner(box));
+      const cc = mailboxes(header("Cc")).filter((box) => !isOwner(box));
+      const rfcMessageId = header("Message-ID");
       return {
         ts: String(m.internalDate),
         at: Number(m.internalDate),
@@ -376,7 +355,7 @@ export function createConversationFetcher(clients: SourceClients): ConversationF
         owner,
         text: body ? stripQuoted(body) : snippet,
         ...(attachments ? { attachments } : {}),
-        ...(!owner && typeof m.id === "string"
+        ...(!owner
           ? {
               reply: {
                 messageId: m.id,

@@ -53,9 +53,12 @@ test("a bad thumbnail is refused before anything is published, and a good one ou
   const { id } = (await deployStore.getByName("board"))!;
   assert.equal(await deployStore.thumbnailOf(id), "<body>first</body>");
   capacity = true;
-  await deploy.deployOrUpdate(board);
+  const updated = await deploy.deployOrUpdate({ ...board, expected: { id, version: 1 } });
   capacity = false;
-  await assert.rejects(publish(card), /no capacity/);
+  await assert.rejects(
+    deploy.deployOrUpdate({ ...board, thumbnail: card, expected: { id, version: updated.currentVersion } }),
+    /no capacity/,
+  );
   assert.equal(await deployStore.thumbnailOf(id), card);
 });
 
@@ -90,7 +93,10 @@ test("a published thumbnail survives republishing, is replaced over HTTP by a ma
     assert.equal((await call("U1", `/v1/apps/${bare.id}/thumbnail`)).status, 404);
 
     const created = await deploy.deployOrUpdate({ ...board, thumbnail: "<body>first</body>" });
-    const kept = await deploy.deployOrUpdate(board);
+    const kept = await deploy.deployOrUpdate({
+      ...board,
+      expected: { id: created.id, version: created.currentVersion },
+    });
     assert.equal(kept.currentVersion, 2);
     assert.equal(await deploy.appThumbnail(kept.id), "<body>first</body>");
     assert.equal(kept.thumbnailAt, created.thumbnailAt);

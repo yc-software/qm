@@ -1,5 +1,6 @@
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
-import type { DeliveryProvenance, Destination, OutgoingAttachment } from "../types.ts";
+import { refusalNote } from "../surfaces/refusals.ts";
+import type { DeliveryProvenance, Destination, OutgoingAttachment, TurnResult } from "../types.ts";
 import { waitForNoRunningRun, type Run, type RunStore } from "../runs/run-store.ts";
 import { turnDeliveryProvenance, type DeliveryStore } from "./delivery-store.ts";
 import { automationDestination, isSessionTurn } from "../core/turn-origin.ts";
@@ -35,19 +36,24 @@ export function replyEditNote(retracted: readonly string[] | undefined): string 
 
 export type RunNotice = (run: Run) => string | undefined;
 
+export function outboxReply(result: TurnResult, direct: boolean): boolean {
+  if (result.status === "ok") return !!(result.reply || result.attachments?.length);
+  return direct && (result.status === "refused" || result.status === "failed");
+}
+
 export function runResultDelivery(run: Run, adminUrlFor?: AdminUrlFor, notice?: RunNotice): RunResultDelivery | null {
   if (isSubagentThreadRef(run.sessionId) || run.request.swarm || run.request.privateSessionMessage) return null;
   const origin = run.request.origin;
   const surfaceOrigin = run.request.surfaceOrigin;
   const target = run.request.deliveryTarget;
   const surface = run.request.surface;
-  const autoDest =
-    run.request.approval?.approved === true && !(origin.kind === "automation" && origin.fire)
-      ? automationDestination(run.request)
-      : undefined;
+  const autoDest = origin.kind === "automation" && !origin.fire ? automationDestination(run.request) : undefined;
   if (!autoDest && (!target || !surface)) return null;
-  const editRef = run.deliveryState?.editRef;
-  const failed = run.status === "failed";
+  const direct = origin.kind === "human" && run.request.conversation.kind === "dm";
+  const outboxOnly =
+    surfaceOrigin?.outboxOnly && !run.request.approval && run.result && outboxReply(run.result, direct);
+  const editRef = !outboxOnly && run.deliveryState?.editRef;
+  const failed = run.status === "failed" || (!!outboxOnly && run.result?.status === "failed");
   const webTranscript = autoDest ? undefined : webTranscriptNote(run, surface!, failed);
   const destination: Destination = autoDest ?? {
     type: surface!,
@@ -62,6 +68,7 @@ export function runResultDelivery(run: Run, adminUrlFor?: AdminUrlFor, notice?: 
         }
       : {}),
     ...(editRef ? { editRef } : {}),
+    ...(outboxOnly ? { outboxOnly: true } : {}),
     ...(webTranscript ? { webTranscript } : {}),
   };
   const idempotencyKey = `run:${run.id}`;
@@ -78,6 +85,9 @@ export function runResultDelivery(run: Run, adminUrlFor?: AdminUrlFor, notice?: 
       ? { sourceAssistantEntrySeq: run.result.sourceAssistantEntrySeq }
       : {}),
   });
+  if (outboxOnly && run.result?.status === "refused") {
+    return { destination, text: refusalNote(run.result, "dm"), provenance, idempotencyKey };
+  }
   const noticeText = notice?.(run);
   if (noticeText) return { destination, text: noticeText, provenance, idempotencyKey };
   if (

@@ -18,6 +18,7 @@ import type { AddressInfo } from "node:net";
 import type { TurnRequest } from "../src/types.ts";
 import { isUserItem } from "../src/sessions/items.ts";
 import { personalScope } from "../src/types.ts";
+import { withoutClient } from "./support/turn-extra.ts";
 
 const screenedPayloads: string[] = [];
 let exerciseTurn: ((turn: AgentTurnInput) => Promise<void | { stopped: true }>) | undefined;
@@ -439,7 +440,7 @@ test("unbound request fields cannot claim verified swarm provenance", async () =
   }
 });
 
-test("a resolved command approval informs the model without changing its requested command", async () => {
+test("a resolved command approval wakes the model with the approved command, not its old message", async () => {
   const built = buildApp(testConfig());
   const sandbox = await built.sandboxResources.create("U1", personalScope("U1"), "sprites");
   await built.sandboxResources.setDefault("U1", personalScope("U1"), sandbox.id);
@@ -465,16 +466,9 @@ test("a resolved command approval informs the model without changing its request
       approval: { requestId: initial.pendingApprovals![0]!.requestId, approved: true, scope: "once" },
     });
     assert.equal(approved.status, "ok");
-    assert.equal(turns.at(-1)!.input, request.text);
-    assert.ok(
-      (turns.at(-1)!.environment ?? "").includes(
-        "The requesting human has approved the pending operation for this turn",
-      ),
-    );
-    assert.equal(
-      (turns[0]!.environment ?? "").includes("The requesting human has approved the pending operation for this turn"),
-      false,
-    );
+    assert.match(turns.at(-1)!.input, /^<wake reason="approval"[^>]*status="approved"/);
+    assert.match(turns.at(-1)!.input, /has not run: [^\n]*printf approval-isolation/);
+    assert.doesNotMatch(turns.at(-1)!.input, /!run/);
     const count = turns.length;
     const stale = await built.app.turn({
       ...request,
@@ -508,7 +502,7 @@ test("disabled swarms park queued notifications once without running the model o
     const { run } = await built.runs.enqueue({
       sessionId: root.threadRef,
       request: {
-        ...rootRun.request,
+        ...withoutClient(rootRun.request),
         surface: "swarm",
         turnWallClockMs: 600_000,
         origin: { kind: "automation" },
@@ -532,7 +526,7 @@ test("disabled swarms park queued notifications once without running the model o
       const { run: manual } = await built.runs.enqueue({
         sessionId: threadRef!,
         request: {
-          ...rootRun.request,
+          ...withoutClient(rootRun.request),
           surface: surface!,
           conversation: { ...rootRun.request.conversation, threadRef: threadRef! },
           origin: { kind: "human" },

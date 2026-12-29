@@ -31,7 +31,8 @@ process.env.PORTAL_SESSION_SECRET = "onboarding-test-portal-secret";
 process.env.CORE_SIGNING_SECRET = "onboarding-test-core-secret";
 process.env.CORE_API_URL = upstreamUrl;
 
-const { deriveKey, seal } = await import("../src/session.ts");
+const { deriveKey } = await import("../src/session.ts");
+const { seal } = await import("../../chassis/src/sealed.ts");
 const { base, close } = await startWithFakeCore();
 
 const sessionKey = deriveKey("onboarding-test-portal-secret", "portal.session.v1");

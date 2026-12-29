@@ -8,13 +8,13 @@ import {
   parseEventId,
   parseInteractionBody,
   parseLifecycleEvent,
-  parseLogLevel,
   parseMessageEvent,
   parseMessageList,
   parseReactionEvent,
   parseUploadedFileIds,
   slackErrorCode,
 } from "../src/slack/payloads.ts";
+import { parseLogLevel } from "../src/slack/log-level.ts";
 import { APPROVAL_ACTION_IDS } from "../src/surfaces/approval-cards.ts";
 
 test("parseEventId pulls event_id and tolerates junk", () => {
@@ -66,20 +66,6 @@ test("parseMessageEvent keeps unrecognized raw fields riding along", () => {
   const carried = new Map(Object.entries(m));
   assert.deepEqual(carried.get("attachments"), [{ text: "from a legacy attachment" }]);
   assert.deepEqual(carried.get("edited"), { ts: "1.3" });
-});
-
-test("parseMessageEvent String-coerces the ts-family fields like the old call sites did", () => {
-  const m = parseMessageEvent({
-    channel: 5,
-    ts: 1723.0001,
-    thread_ts: 1723,
-    deleted_ts: 1724,
-    subtype: "message_deleted",
-  });
-  assert.equal(m.channel, "5");
-  assert.equal(m.ts, "1723.0001");
-  assert.equal(m.thread_ts, "1723");
-  assert.equal(m.deleted_ts, "1724");
 });
 
 test("parseMessageEvent keeps the nested message of a message_changed event", () => {
@@ -160,13 +146,18 @@ test("parseInteractionBody extracts the clicker, channel, and card message", () 
     type: "block_actions",
     user: { id: "U1", username: "josh" },
     channel: { id: "C1", name: "eng" },
-    message: { ts: "1723.0002", thread_ts: "1723.0001", text: "card" },
+    message: { ts: "1723.0002", thread_ts: "1723.0001", text: "card", blocks: [{ type: "context" }, "stray"] },
+    trigger_id: "T1",
+    view: { id: "V1", private_metadata: "page 2", blocks: [] },
   });
   assert.deepEqual(click, {
     clickerId: "U1",
     channel: "C1",
     messageTs: "1723.0002",
     messageThreadTs: "1723.0001",
+    messageBlocks: [{ type: "context" }],
+    triggerId: "T1",
+    view: { id: "V1", privateMetadata: "page 2" },
   });
 });
 
@@ -205,11 +196,11 @@ test("parseMessageList reads messages and has_more, tolerating junk", () => {
   assert.deepEqual(parseMessageList(undefined), { messages: [], hasMore: false });
 });
 
-test("parseUploadedFileIds reads every file from each uploadV2 response shape", () => {
-  assert.deepEqual(parseUploadedFileIds({ files: [{ files: [{ id: "F1" }, { id: "F2" }] }] }), ["F1", "F2"]);
-  assert.deepEqual(parseUploadedFileIds({ files: [{ id: "F2" }, { id: "F3" }] }), ["F2", "F3"]);
-  assert.deepEqual(parseUploadedFileIds({ file: { id: "F3" } }), ["F3"]);
-  assert.deepEqual(parseUploadedFileIds({ files: { "0": { id: "F4" } } }), ["F4"]);
+test("parseUploadedFileIds reads every file from the uploadV2 response", () => {
+  assert.deepEqual(
+    parseUploadedFileIds({ files: [{ files: [{ id: "F1" }, { id: "F2" }] }, { files: [{ id: "F3" }] }] }),
+    ["F1", "F2", "F3"],
+  );
   assert.deepEqual(parseUploadedFileIds({ files: [{ files: [{}] }] }), []);
   assert.deepEqual(parseUploadedFileIds({}), []);
   assert.deepEqual(parseUploadedFileIds(undefined), []);

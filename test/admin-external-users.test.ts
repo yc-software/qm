@@ -1,3 +1,4 @@
+import { storeMembers, testMember } from "./support/directory-fixtures.ts";
 import { randomUUID } from "node:crypto";
 import { signedHeaders, withSourceAuthNonce } from "../plugins/chassis/src/core-client.ts";
 import { mintSignedPayload, verifySignedPayload } from "../src/auth/signed-token.ts";
@@ -14,7 +15,7 @@ import { buildApp, testCore } from "./support/build-app.ts";
 import { INVITE_EMAIL_NOT_CONFIGURED, renderInviteEmail } from "../src/admin/invite-email.ts";
 import type { Mailer } from "../plugins/chassis/src/resend.ts";
 import { adminStatusFromGrants } from "../src/admin/admin-service.ts";
-import { coreEmailAdmission, coreEmailAllowed } from "../plugins/chassis/src/external-members.ts";
+import { coreEmailAdmission } from "../plugins/chassis/src/external-members.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, CONTROL_PLANE_AUD } from "../src/auth/capability-token.ts";
 import { scopeId, type TurnRequest, personalScope } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -27,6 +28,19 @@ const SECRET = "external-users-test-secret".repeat(2);
 const PORTAL = "https://portal.example.com";
 const ORG = scopeId("org", "default-org");
 const DAY_MS = 24 * 60 * 60 * 1000;
+const externalMember = (
+  email: string,
+  expiresAt: number,
+  fields: { role?: "member" | "org_admin"; invitedBy?: string } = {},
+) => ({
+  email,
+  role: "member" as const,
+  expiresAt,
+  invitedBy: "admin-alice",
+  createdAt: Date.now(),
+  updatedAt: Date.now(),
+  ...fields,
+});
 
 type Sent = { to: string; subject: string; text: string; html: string };
 
@@ -106,14 +120,7 @@ test("broker admission preserves configured email members without external invit
   }
   await s.built.identity.deactivate("ops@allowed.example");
   assert.deepEqual(await coreEmailAdmission(s.base, SECRET, "ops@allowed.example"), { allowed: false });
-  await s.built.identity.putExternalMember({
-    email: "person@corp.example",
-    role: "member",
-    expiresAt: Date.now() - 1,
-    invitedBy: ALICE,
-    createdAt: Date.now() - DAY_MS,
-    updatedAt: Date.now(),
-  });
+  await s.built.identity.putExternalMember(externalMember("person@corp.example", Date.now() - 1));
   assert.deepEqual(await coreEmailAdmission(s.base, SECRET, "person@corp.example"), { allowed: false });
 });
 
@@ -210,15 +217,7 @@ test("role org_admin grants admin; member revokes it; DELETE drops the grant and
     assert.equal(((await back.json()) as any).created, false);
     assert.equal(s.built.identity.classify("boss@partner.example").type, "internal", "a new expiry readmits them");
 
-    const now = Date.now();
-    await s.built.identity.putExternalMember({
-      email: "old@partner.example",
-      role: "member",
-      expiresAt: now - 2 * DAY_MS,
-      invitedBy: "admin-alice",
-      createdAt: now - 30 * DAY_MS,
-      updatedAt: now - 2 * DAY_MS,
-    });
+    await s.built.identity.putExternalMember(externalMember("old@partner.example", Date.now() - 2 * DAY_MS));
     const forgotten: any = await (await revoke(s.base, "old@partner.example")).json();
     assert.deepEqual(forgotten, { ok: true, removed: true });
     assert.equal(s.built.identity.externalMember("old@partner.example"), undefined);
@@ -235,7 +234,7 @@ test("an address that already belongs to an org member cannot be invited", async
     const alice = s.built.admin.resolveActor(ALICE)!;
     for (const principalId of ["ceo@other.example", "anyone@corp.example"])
       await s.built.admin.createGrant(tenant, alice, { principalId, role: "org_admin", scopeId: ORG });
-    await s.built.directory.replace([{ principalId: "dana@slack.example", displayName: "Dana", type: "internal" }]);
+    await storeMembers(s.built.directory, [testMember("dana@slack.example", "Dana")]);
     const dm: TurnRequest = {
       surface: "test",
       actor: { externalId: "seen@elsewhere.example" },
@@ -261,7 +260,7 @@ test("an address that already belongs to an org member cannot be invited", async
     assert.deepEqual((await roster(s.base)).externalUsers, []);
 
     assert.equal((await invite(s.base, { email: "pat@partner.example", expiresAt })).status, 200);
-    await s.built.directory.replace([{ principalId: "pat@partner.example", displayName: "Pat", type: "internal" }]);
+    await storeMembers(s.built.directory, [testMember("pat@partner.example", "Pat")]);
     const resend = await invite(s.base, { email: "pat@partner.example", expiresAt, resendInvite: true });
     assert.equal(resend.status, 200, "an invited guest synced into the directory can still be re-invited");
     await s.built.admin.createGrant(tenant, alice, {
@@ -448,15 +447,9 @@ test("an agent token may invite a member but never grant, demote, or revoke an o
     assert.match(((await promote.json()) as any).message, /admin\/grants/);
     assert.equal(s.built.identity.externalMember("boss@partner.example"), undefined);
 
-    const now = Date.now();
-    await s.built.identity.putExternalMember({
-      email: "boss@partner.example",
-      role: "org_admin",
-      expiresAt,
-      invitedBy: "admin-bob",
-      createdAt: now,
-      updatedAt: now,
-    });
+    await s.built.identity.putExternalMember(
+      externalMember("boss@partner.example", expiresAt, { role: "org_admin", invitedBy: "admin-bob" }),
+    );
     const alice = s.built.admin.resolveActor(ALICE)!;
     await s.built.admin.createGrant(tenant, alice, {
       principalId: "boss@partner.example",
@@ -485,14 +478,9 @@ test("an agent token may invite a member but never grant, demote, or revoke an o
     assert.equal(adminStatusFromGrants(await s.built.admin.listGrants(tenant), "ceo@corp.example").isAdmin, true);
     assert.equal(s.built.identity.externalMember("ceo@corp.example"), undefined);
 
-    await s.built.identity.putExternalMember({
-      email: "promoted@partner.example",
-      role: "member",
-      expiresAt,
-      invitedBy: "admin-bob",
-      createdAt: now,
-      updatedAt: now,
-    });
+    await s.built.identity.putExternalMember(
+      externalMember("promoted@partner.example", expiresAt, { invitedBy: "admin-bob" }),
+    );
     await s.built.admin.createGrant(tenant, alice, {
       principalId: "promoted@partner.example",
       role: "org_admin",
@@ -522,29 +510,25 @@ test("expiry classifies an external as guest, and the signed broker check answer
   const s = start({ signed: true });
   try {
     const now = Date.now();
-    const record = (email: string, expiresAt: number) => ({
-      email,
-      role: "member" as const,
-      expiresAt,
-      invitedBy: "admin-alice",
-      createdAt: now,
-      updatedAt: now,
-    });
-    await s.built.identity.putExternalMember(record("live@partner.example", now + DAY_MS));
-    await s.built.identity.putExternalMember(record("gone@partner.example", now - 1));
+    await s.built.identity.putExternalMember(externalMember("live@partner.example", now + DAY_MS));
+    await s.built.identity.putExternalMember(externalMember("gone@partner.example", now - 1));
     assert.equal(s.built.identity.classify("live@partner.example").type, "internal");
     assert.equal(s.built.identity.classify("Gone@Partner.example").type, "guest");
 
-    assert.equal(await coreEmailAllowed(s.base, SECRET, "Live@Partner.example", "test"), true);
-    assert.equal(await coreEmailAllowed(s.base, SECRET, "gone@partner.example", "test"), false);
-    assert.equal(await coreEmailAllowed(s.base, SECRET, "stranger@partner.example", "test"), false);
-    assert.equal(await coreEmailAllowed(s.base, "wrong-secret".repeat(4), "live@partner.example", "test"), false);
-    assert.equal(await coreEmailAllowed("http://127.0.0.1:1", SECRET, "live@partner.example", "test"), false);
+    assert.deepEqual(await coreEmailAdmission(s.base, SECRET, "Live@Partner.example"), { allowed: true });
+    assert.deepEqual(await coreEmailAdmission(s.base, SECRET, "gone@partner.example"), { allowed: false });
+    assert.deepEqual(await coreEmailAdmission(s.base, SECRET, "stranger@partner.example"), { allowed: false });
+    assert.deepEqual(await coreEmailAdmission(s.base, "wrong-secret".repeat(4), "live@partner.example"), {
+      allowed: false,
+    });
+    assert.deepEqual(await coreEmailAdmission("http://127.0.0.1:1", SECRET, "live@partner.example"), {
+      allowed: false,
+    });
     const unsigned = await fetch(`${s.base}/v1/auth/broker/email-allowed?email=live%40partner.example`);
     assert.equal(unsigned.status, 401);
 
     await s.built.identity.deactivate("live@partner.example");
-    assert.equal(await coreEmailAllowed(s.base, SECRET, "live@partner.example", "test"), false);
+    assert.deepEqual(await coreEmailAdmission(s.base, SECRET, "live@partner.example"), { allowed: false });
     await s.built.identity.reactivate("live@partner.example");
 
     const list = await roster(s.base, { "x-agent-capability": await capFor("admin-alice") });
@@ -583,16 +567,8 @@ test("the directory resolves an active external member and not an expired one", 
   const s = start();
   try {
     const now = Date.now();
-    const record = (email: string, expiresAt: number) => ({
-      email,
-      role: "member" as const,
-      expiresAt,
-      invitedBy: "admin-alice",
-      createdAt: now,
-      updatedAt: now,
-    });
-    await s.built.identity.putExternalMember(record("live@partner.example", now + DAY_MS));
-    await s.built.identity.putExternalMember(record("gone@partner.example", now - 1));
+    await s.built.identity.putExternalMember(externalMember("live@partner.example", now + DAY_MS));
+    await s.built.identity.putExternalMember(externalMember("gone@partner.example", now - 1));
 
     assert.deepEqual(await s.built.app.directoryMember("Live@Partner.example"), {
       principalId: "live@partner.example",
@@ -619,15 +595,7 @@ test("the directory resolves an active external member and not an expired one", 
 test("directory sync never deactivates an external member; manual deactivation still wins", async () => {
   const s = start();
   try {
-    const now = Date.now();
-    await s.built.identity.putExternalMember({
-      email: "live@partner.example",
-      role: "member",
-      expiresAt: now + DAY_MS,
-      invitedBy: "admin-alice",
-      createdAt: now,
-      updatedAt: now,
-    });
+    await s.built.identity.putExternalMember(externalMember("live@partner.example", Date.now() + DAY_MS));
     const outcome = await s.built.identity.recordDirectorySync(["live@partner.example"], []);
     assert.deepEqual(outcome.deactivated, []);
     assert.equal(s.built.identity.classify("live@partner.example").type, "internal");
@@ -661,12 +629,12 @@ test("teammates receive permanent access and appear before their first session",
     const list = await roster(s.base);
     assert.ok(list.users.some((u: any) => u.principalId === "engineer@corp.example" && u.sessionCount === 0));
     assert.equal(list.externalUsers[0].status, "active");
-    assert.equal(await coreEmailAllowed(s.base, undefined, "engineer@corp.example", "test"), true);
+    assert.deepEqual(await coreEmailAdmission(s.base, undefined, "engineer@corp.example"), { allowed: true });
     assert.equal((await inviteTeammate(s.base, { email: "engineer@corp.example" })).status, 200);
     assert.equal(sent.length, 2);
     assert.equal((await roster(s.base)).externalUsers.length, 1);
     assert.equal((await revoke(s.base, "engineer@corp.example")).status, 200);
-    assert.equal(await coreEmailAllowed(s.base, undefined, "engineer@corp.example", "test"), false);
+    assert.deepEqual(await coreEmailAdmission(s.base, undefined, "engineer@corp.example"), { allowed: false });
     assert.equal(s.built.identity.classify("engineer@corp.example").type, "guest");
   } finally {
     await s.close();

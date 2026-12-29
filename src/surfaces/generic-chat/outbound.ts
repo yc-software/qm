@@ -34,11 +34,12 @@ export function genericChatSender(
   },
 ): Send {
   async function deliver(d: Delivery, tenant: Tenant): Promise<{ messageTs: string } | void> {
-    const ref = parseGenericChatRef(d.destination.target);
+    const { surface } = deps.client;
+    const ref = parseGenericChatRef(surface, d.destination.target);
     if (!ref) throw new UnsupportedDelivery(`generic-chat: unroutable target ${d.destination.target}`);
     if ((await deps.accountTenant(parseGenericChatAccount(ref.account)!.id)) !== tenant.id)
       throw new UnsupportedDelivery(`generic-chat: account ${ref.account} is not bound to this workspace`);
-    const card = await genericChatCard(deps, d);
+    const card = await genericChatCard(surface, deps, d);
     if (card === null) return;
     let body = card?.body ?? d.text.trim();
     const { react, delete: del, pin, edit, editRef } = d.destination;
@@ -47,7 +48,15 @@ export function genericChatSender(
       if (badId(messageId)) throw new UnsupportedDelivery(`generic-chat: bad message id ${messageId}`);
       return setGenericChatReaction(deps.client, ref, messageId, react.emoji, true);
     }
-    if (pin) throw new UnsupportedDelivery("generic-chat: pins are not supported");
+    if (pin) {
+      if (!deps.client.pin) throw new UnsupportedDelivery("This surface does not support pins");
+      await deps.client.pin(ref.account, {
+        chat_id: ref.chat,
+        message_id: genericChatMessageId(pin.messageTs),
+        ...(ref.thread ? { thread_id: ref.thread } : {}),
+      });
+      return;
+    }
     if (del) return deleteGenericChatMessage(deps, ref, del.messageTs);
     if (edit) {
       if (body) return editGenericChatMessage(deps, ref, edit.messageTs, body);
@@ -56,11 +65,13 @@ export function genericChatSender(
     }
     const thread = d.destination.threadTs ? genericChatMessageId(d.destination.threadTs) : ref.thread;
     if (badId(thread)) throw new UnsupportedDelivery(`generic-chat: bad thread id ${thread}`);
-    const { fileIds = [], failureNote } = d.attachments?.length
-      ? await uploadGenericChatFiles(deps, ref, d.attachments)
-      : {};
+    const {
+      fileIds = [],
+      files = [],
+      failureNote,
+    } = d.attachments?.length ? await uploadGenericChatFiles(deps, ref, d.attachments) : {};
     body = [body, failureNote].filter(Boolean).join("\n\n");
-    if (editRef && !fileIds.length) {
+    if (editRef && !fileIds.length && !files.length) {
       const settled = await (
         body ? editGenericChatMessage(deps, ref, editRef, body) : deleteGenericChatMessage(deps, ref, editRef)
       ).then(
@@ -73,14 +84,16 @@ export function genericChatSender(
       );
       if (settled) return;
     }
-    if (!body && !fileIds.length) throw new UnsupportedDelivery("generic-chat: only text or file posts are supported");
+    if (!body && !fileIds.length && !files.length)
+      throw new UnsupportedDelivery("generic-chat: only text or file posts are supported");
     const posted = await postGenericChatMessage(
       deps,
-      { account: ref.account, kind: ref.kind, chat: ref.chat, ...(thread ? { thread } : {}) },
+      { surface, account: ref.account, kind: ref.kind, chat: ref.chat, ...(thread ? { thread } : {}) },
       {
         text: body,
         idempotencyKey: card?.key ?? d.idempotencyKey,
         fileIds,
+        files,
         ...(card ? { actions: card.actions } : {}),
       },
     );

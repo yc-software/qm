@@ -14,7 +14,9 @@ import {
 } from "./shared.ts";
 import { VIEW_TITLE, type AdminPage } from "./sections.ts";
 import { orgWide, plural, scopeName, scopeRows, scopeSelect, when } from "./activity.ts";
+import { cronName } from "./history.ts";
 import { errChain } from "../../../chassis/src/errors.ts";
+import { headSlice } from "../../../chassis/src/text.ts";
 
 type Row = Record<string, any>;
 const queries = new Map<string, string>();
@@ -46,9 +48,9 @@ export async function mount(page: AdminPage) {
   const id = page.view === "crons" ? page.params.get("cron") : null;
   if (id) return cronDetail(page, id);
   const request = page.api("GET", scoped(page, page.view));
-  const rows = await scopeRows(page);
+  await scopeRows(page);
   if (!page.current()) return;
-  const header: Header = { actions: scopeSelect(page, rows) };
+  const header: Header = { actions: scopeSelect(page) };
   const data = await load(page, request, header, bareCard(skeletonList(12)));
   if (!data) return;
   (({ files, apps, crons }) as Record<string, typeof files>)[page.view]!(page, data, header);
@@ -180,13 +182,6 @@ function apps(page: AdminPage, data: Row, header: Header) {
   );
 }
 
-const cronName = (c: Row) =>
-  c.title ||
-  c.message ||
-  String(c.action || "")
-    .split("\n")[0]
-    .slice(0, 96) ||
-  "Cron " + c.id;
 const cronStatus = (c: Row) => (c.archived && "archived") || (c.enabled === false ? "disabled" : "enabled");
 
 function crons(page: AdminPage, data: Row, header: Header) {
@@ -197,7 +192,7 @@ function crons(page: AdminPage, data: Row, header: Header) {
     preview: dot(
       orgWide(page) && scopeName(r.ownerScopeId),
       cronStatus(r) !== "enabled" && cronStatus(r),
-      (r.title ? r.action || r.message : r.message && r.action)?.split("\n")[0].slice(0, 200),
+      headSlice((r.title ? r.action || r.message : r.message && r.action)?.split("\n")[0] ?? "", 200),
     ),
     time: cronScheduleSummary(r as never) + " · " + (r.lastFiredAt ? relTime(r.lastFiredAt) : "never fired"),
     cls: cronStatus(r) === "enabled" ? "" : "dim",
@@ -410,10 +405,7 @@ async function memory(page: AdminPage) {
       editing = null;
       if (method === "POST") draft = "";
       [message, tone] = ["Saved ✓", "ok"];
-    } else {
-      const denied = response.status === 403 && "You don't administer this scope.";
-      [message, tone] = [denied || response.data?.message || "Save failed.", "err"];
-    }
+    } else [message, tone] = [response.data?.message || `Save failed (${response.status}).`, "err"];
     draw();
   };
   const row = (fact: Row) =>

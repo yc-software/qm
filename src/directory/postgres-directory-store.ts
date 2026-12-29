@@ -5,7 +5,6 @@ import type { PrincipalType } from "../types.ts";
 import { foldPrincipalId, rosterIds } from "./person.ts";
 import {
   MAX_CANDIDATES,
-  groupParticipantsKey,
   normDirectoryQuery,
   rosterCoverageKey,
   type ChannelMembershipFacts,
@@ -19,6 +18,7 @@ import { createDirectorySync } from "./directory-sync.ts";
 import { createMemberRecallRooms } from "./member-recall-rooms.ts";
 import { withTenant } from "../tenants/context.ts";
 import { APP_HOSTS_KEY } from "../tenants/app-handle.ts";
+import { loadTenantSettings } from "../tenants/settings.ts";
 import { GENERIC_CHAT } from "../surfaces/generic-chat/protocol.ts";
 
 function memberRow(r: Record<string, unknown>): DirectoryMember {
@@ -58,23 +58,22 @@ function groupMembershipOf(row: Record<string, unknown>): boolean | undefined {
 export function createPostgresDirectoryStore(connectionString: string): DirectoryStore {
   const orgId = configOrgId();
   const pg = createPgPool(connectionString);
-  const { q, pool } = pg;
+  const { q } = pg;
 
-  async function tenantFrom(lookup: "qm_tenant_for_app_handle" | "qm_tenant_for_app_host", key: string) {
-    const rows = await q(`SELECT ${lookup}($1)::text AS id`, [key]);
-    return typeof rows[0]?.id === "string" ? rows[0].id : undefined;
+  async function membersMatching(ids: readonly string[]): Promise<DirectoryMember[]> {
+    const emails = ids.map(foldPrincipalId).filter((id) => id.includes("@"));
+    return (
+      await q(
+        `SELECT ${MEMBER_COLS} FROM directory_members WHERE org_id = $1
+        AND (principal_id = ANY($2::text[]) OR slack_id = ANY($2::text[]) OR lower(principal_id) = ANY($3::text[]))`,
+        [orgId, ids, emails],
+      )
+    ).map(memberRow);
   }
 
   async function getMany(principalIds: readonly string[]): Promise<Map<string, DirectoryMember>> {
     if (!principalIds.length) return new Map();
-    const emails = principalIds.map(foldPrincipalId).filter((id) => id.includes("@"));
-    const rows = (
-      await q(
-        `SELECT ${MEMBER_COLS} FROM directory_members WHERE org_id = $1
-        AND (principal_id = ANY($2::text[]) OR slack_id = ANY($2::text[]) OR lower(principal_id) = ANY($3::text[]))`,
-        [orgId, principalIds, emails],
-      )
-    ).map(memberRow);
+    const rows = await membersMatching(principalIds);
     return new Map(
       principalIds.flatMap((id) => {
         const key = foldPrincipalId(id);
@@ -242,7 +241,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
   }
 
   return {
-    ...createDirectorySync({ q, pool, orgId }),
+    ...createDirectorySync(pg, orgId),
     async meta() {
       const rows = await q("SELECT workspace_url, app_icon_url FROM directory_meta WHERE org_id = $1", [orgId]);
       return {
@@ -263,7 +262,17 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       return branded(rows);
     },
 
-    tenantForAppHost: (label) => tenantFrom("qm_tenant_for_app_host", label),
+    async setTeamsBot(tenant, bot) {
+      const db = pg.forTenant(tenant);
+      try {
+        await db.q("SELECT qm_set_tenant_teams($1::jsonb)", [bot ? JSON.stringify(bot) : null]);
+      } catch (error) {
+        if ((error as { code?: string }).code === "23505") return "taken";
+        throw error;
+      }
+      await loadTenantSettings(db);
+      return "ok";
+    },
 
     async setAppHandle(handle) {
       try {
@@ -329,24 +338,13 @@ export function createPostgresDirectoryStore(connectionString: string): Director
         const covers = rosterCoversAudience(row);
         const isExternal = row.is_external === true;
         const observed = row.observed_at != null;
-        const prev = out.get(key);
-        if (!prev) {
-          out.set(key, { kind, covers, isExternal, observed });
-        } else if (prev.kind !== "channel" && kind === "channel") {
-          out.set(key, {
-            kind,
-            covers: prev.covers && covers,
-            isExternal: prev.isExternal || isExternal,
-            observed: prev.observed || observed,
-          });
-        } else {
-          out.set(key, {
-            kind: prev.kind,
-            covers: prev.covers && covers,
-            isExternal: prev.isExternal || isExternal,
-            observed: prev.observed || observed,
-          });
-        }
+        const prev = out.get(key) ?? { kind, covers, isExternal, observed };
+        out.set(key, {
+          kind: kind === "channel" ? kind : prev.kind,
+          covers: prev.covers && covers,
+          isExternal: prev.isExternal || isExternal,
+          observed: prev.observed || observed,
+        });
       }
       const sync = syncRows[0];
       return {
@@ -365,7 +363,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       return rosterPrincipalIds("channel", channelId);
     },
 
-    async channelRosters(tenant, channelIds) {
+    async channelRosters(tenant, channelIds, principals) {
       const rosters = new Map<string, string[]>();
       if (!channelIds.length) return rosters;
       const rows = await pg.forTenant(tenant).q(
@@ -373,8 +371,9 @@ export function createPostgresDirectoryStore(connectionString: string): Director
          FROM unnest($3::text[]) AS ids(channel_id)
          JOIN directory_channels c ON c.tenant_id = $1 AND c.org_id = $2 AND c.channel_id = ids.channel_id
          LEFT JOIN directory_channel_members m ON m.tenant_id = $1 AND m.org_id = $2 AND m.channel_id = c.channel_id
+          AND ($4::text[] IS NULL OR m.principal_id = ANY($4::text[]))
          WHERE c.roster_known = TRUE AND c.is_external = FALSE`,
-        [tenant.id, orgId, [...new Set(channelIds)]],
+        [tenant.id, orgId, [...new Set(channelIds)], principals?.flatMap(rosterIds)],
       );
       for (const row of rows) {
         const channelId = row.channel_id as string;
@@ -422,16 +421,17 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     },
 
     async resolveGroupByParticipants(participants, surface) {
-      const key = groupParticipantsKey(participants);
-      if (!key) return { kind: "none" };
+      const ids = [...new Set(participants.filter(Boolean))];
+      if (!ids.length) return { kind: "none" };
       const rows = await q(
         `SELECT m.group_id FROM directory_group_members m
          JOIN directory_groups g ON g.org_id = m.org_id AND g.group_id = m.group_id AND g.surface = $3
          WHERE m.org_id = $1
          GROUP BY m.group_id
-         HAVING string_agg(DISTINCT m.principal_id, ',' ORDER BY m.principal_id) = $2
+         HAVING array_agg(m.principal_id ORDER BY m.principal_id) =
+                ARRAY(SELECT id FROM unnest($2::text[]) AS ids(id) ORDER BY id)
          LIMIT 1`,
-        [orgId, key, surface],
+        [orgId, ids, surface],
       );
       return rows.length ? { kind: "one", groupId: rows[0]!.group_id as string } : { kind: "none" };
     },
@@ -492,7 +492,12 @@ export function createPostgresDirectoryStore(connectionString: string): Director
 
     memberRecallRooms: createMemberRecallRooms({ pg, orgId }),
 
-    async list() {
+    async list(principalIds) {
+      if (principalIds) {
+        if (!principalIds.length) return [];
+        const matches = await membersMatching(principalIds);
+        return matches.sort((a, b) => Number(a.principalId > b.principalId) - Number(a.principalId < b.principalId));
+      }
       const rows = await q(`SELECT ${MEMBER_COLS} FROM directory_members WHERE org_id = $1`, [orgId]);
       return rows.map(memberRow);
     },
@@ -543,6 +548,8 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       );
       return new Map(rows.map(memberRow).map((member) => [member.slackId ?? member.principalId, member]));
     },
+
+    membersForSlackUser: (slackUserId) => membersMatching([slackUserId]),
 
     async resolve(query) {
       const bySlackId = await q(

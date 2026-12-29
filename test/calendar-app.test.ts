@@ -97,7 +97,6 @@ test("the app lists selected calendars' events and RSVPs through the publisher's
   const { google, calls } = fakeBroker((method, url, body) => {
     if (url.pathname.endsWith("/calendarList"))
       return { status: 200, body: { items: [{ id: "primary", summary: "Ada", selected: true }, { id: "hidden" }] } };
-    if (url.pathname.endsWith("/calendarList/primary")) return { status: 200, body: { id: "primary" } };
     if (url.pathname.endsWith("/colors")) return { status: 200, body: { event: {} } };
     if (method === "PATCH") return { status: 200, body: { ...meeting, ...(body as object) } };
     if (url.searchParams.get("pageToken")) return { status: 200, body: { items: [] } };
@@ -121,7 +120,7 @@ test("the app lists selected calendars' events and RSVPs through the publisher's
 
 test("a missing loan asks to connect and a revoked grant asks to reconnect", async () => {
   const revoked = fakeBroker(() => ({ status: 401 })).google;
-  await assert.rejects(listEvents(revoked, "2026-11-15", "2026-11-22"), { status: 409, extra: { reconnect: true } });
+  await assert.rejects(listEvents(revoked, "2026-11-15", "2026-11-22"), { status: 409, code: "reconnect_required" });
   const fetchImpl = (async () =>
     Response.json({ error: "connector_unavailable" }, { status: 409 })) as unknown as typeof fetch;
   const unlent = brokerClient({ apiUrl: "https://qm.example.com", token: "t", fetchImpl });

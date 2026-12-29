@@ -5,7 +5,7 @@ import { samePerson } from "../directory/person.ts";
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import type { CurrentScopeMembers, IsCurrentSharedScopeMember } from "../resolution/scope-membership.ts";
 import { MemoryFactsMissing, parseFactId, renderFacts, type MemoryFact, type MemoryProvenance } from "./facts.ts";
-import { queryFacts, type MemoryService } from "./memory-service.ts";
+import { queryFacts, type MemoryService, type NotebookHint } from "./memory-service.ts";
 import { swallow, swallowAs } from "../util/errors.ts";
 import { onTeam, type TurnTeam } from "../teams/teams.ts";
 
@@ -194,11 +194,11 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
     };
   }
   let shared: { policy: ReturnType<typeof memoryDisclosurePolicy>; readers: number } | undefined;
-  async function visible(scope: ScopeId): Promise<MemoryFact[]> {
+  async function visible(scope: ScopeId, hint?: NotebookHint): Promise<MemoryFact[]> {
     const slot = (shared ??= { policy: memoryDisclosurePolicy(access), readers: 0 });
     slot.readers++;
     try {
-      const facts = await listed!(scope);
+      const facts = await listed!(scope, hint);
       const allowed = await Promise.all(facts.map((fact) => slot.policy.allows(scope, fact)));
       return facts.filter((_, index) => allowed[index]);
     } finally {

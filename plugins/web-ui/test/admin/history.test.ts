@@ -1,10 +1,20 @@
 import { item } from "../item-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { mock } from "node:test";
 import { mountPage, tabText } from "./fixture.ts";
 
 const SCOPE = "personal:alice@example.com";
-const scopes = { scopes: [{ scopeId: "org:acme" }, { scopeId: "channel:C1", label: "#eng" }, { scopeId: SCOPE }] };
+const scopes = ({ url }: { url: URL }) =>
+  url.searchParams.has("q")
+    ? {
+        labels: {},
+        matches: [
+          { scopeId: "channel:C1", label: "#eng" },
+          { scopeId: SCOPE, label: "" },
+        ],
+        more: true,
+      }
+    : { labels: { "channel:C1": "#eng" } };
 
 test("the org-wide landing lists newest sessions with scope tags, a scope filter and snapshot tab counts", async () => {
   const page = await mountPage("/settings/history", {
@@ -40,13 +50,23 @@ test("the org-wide landing lists newest sessions with scope tags, a scope filter
   assert.equal(doc.querySelector(".dense-name")!.textContent, "hello");
   assert.equal(doc.querySelector<HTMLAnchorElement>(".dense-row")!.getAttribute("href"), "/settings/history/s/s1");
   assert.equal(doc.querySelector(".pager"), null);
-  const select = doc.querySelector("select")!;
+  const scopeReads = () => page.requests.filter((r) => r.path === "/scopes").map((r) => r.url.search);
+  assert.deepEqual(scopeReads(), ["?view=picker&scope=channel%3AC1"]);
+  doc.querySelector<HTMLButtonElement>(".scope-filter .menu-button")!.click();
+  await page.settle();
   assert.deepEqual(
-    [...select.options].map((o) => o.textContent!.trim()),
-    ["All scopes", "#eng", "Alice"],
+    [...doc.querySelectorAll(".scope-filter :is(.menu-option, .loadout-empty)")].map((e) => e.textContent!.trim()),
+    ["All scopes", "#eng", "Alice", "Type to narrow the list."],
   );
-  select.value = SCOPE;
-  select.dispatchEvent(new page.window.Event("change"));
+  const search = doc.querySelector<HTMLInputElement>(".scope-filter input")!;
+  search.value = "ali";
+  mock.timers.enable({ apis: ["setTimeout"] });
+  search.dispatchEvent(new page.window.Event("input"));
+  mock.timers.tick(250);
+  mock.timers.reset();
+  await page.settle();
+  assert.equal(scopeReads().at(-1), "?view=picker&q=ali");
+  [...doc.querySelectorAll<HTMLButtonElement>(".scope-filter .menu-option")].at(-1)!.click();
   await page.settle();
   assert.equal(page.location(), "/settings/history?scope=" + encodeURIComponent(SCOPE));
   assert.equal(
@@ -56,7 +76,6 @@ test("the org-wide landing lists newest sessions with scope tags, a scope filter
       .url.searchParams.get("scope"),
     SCOPE,
   );
-  assert.equal(page.requests.filter((r) => r.path === "/scopes").length, 1);
   page.close();
 });
 
@@ -174,7 +193,9 @@ test("a developer reaches a person's sessions from Users and unlocks them with a
     href,
     {
       "/sessions": () =>
-        unlocked ? { sessions: [{ id: "s1", firstMessage: "hello" }] } : { status: 403, body: { error: "locked" } },
+        unlocked
+          ? { sessions: [{ id: "s1", firstMessage: "hello" }] }
+          : Response.json({ error: "locked" }, { status: 403 }),
       "POST /unlocks": ({ body }) => ((unlocked = body), {}),
     },
     { fullAdmin: false, developer: true },

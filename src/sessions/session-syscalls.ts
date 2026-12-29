@@ -1,5 +1,6 @@
 import { isAgentReply, type Item, proseText } from "./items.ts";
-import { answersPersonInChat, isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
+import { answersPersonInChat, isPersonAuthored, isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
+import type { FeatureFlagStore } from "../feature-flags.ts";
 import type { ScopePinResult } from "../api/app-types.ts";
 import type { SessionMailbox, SessionMessage } from "./session-mailbox.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
@@ -8,7 +9,8 @@ import { hasAllPeople, ownPrivateConversation, personKey, samePerson } from "../
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import { sleep } from "../util/async.ts";
-import { pgTextSafe, snippet } from "../util/text.ts";
+import { pgTextSafe } from "../util/text.ts";
+import { snippet } from "../../plugins/chassis/src/text.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { randomUUID } from "node:crypto";
@@ -83,11 +85,14 @@ export function isPersonFire(request: Pick<OrchestratorInput, "origin" | "botAct
 export async function delegatedAuthorization(
   request: OrchestratorInput,
   deps: { runs: Pick<RunStore, "get">; sessions: Pick<SessionStore, "get" | "getByThread"> },
-): Promise<{ origin: OrchestratorInput["origin"]; readOnly: boolean; chatReplyRunId?: string } | undefined> {
+): Promise<
+  { origin: OrchestratorInput["origin"]; readOnly: boolean; chatReplyRunId?: string; fromChild?: true } | undefined
+> {
   const seen = new Set<string>();
   let readOnly = false;
+  let fromChild = false;
   let current = request;
-  for (let depth = 0; depth < 32; depth++) {
+  for (;;) {
     if (
       (current.origin.kind === "automation" && !isPersonFire(current)) ||
       current.privateSessionMessage ||
@@ -116,6 +121,7 @@ export async function delegatedAuthorization(
       !isSubagentThreadRef(child.threadRef) &&
       source.sessionId === sender.threadRef;
     if (!delegated && !continued && !started) return;
+    if (current === request) fromChild = continued;
     const parent = source.request;
     readOnly ||= !!(current.readOnly || parent.readOnly || child.spawnMeta?.readOnly || sender.spawnMeta?.readOnly);
     const audience = new Set([parent.actor.id, ...parent.conversation.audience.map((person) => person.id)]);
@@ -145,6 +151,7 @@ export async function delegatedAuthorization(
       return {
         origin: parent.origin,
         readOnly,
+        ...(fromChild ? { fromChild } : {}),
         ...(answersPersonInChat(parent, parent.conversation.kind) ? { chatReplyRunId: source.id } : {}),
       };
     current = parent;
@@ -241,14 +248,14 @@ export function sessionContextOf(input: OrchestratorInput): SpawnMeta {
   };
 }
 
-const SESSION_MESSAGE_DEPTH_CAP = 8;
+export const SESSION_MESSAGE_DEPTH_CAP = 8;
 const READ_DEFAULT_LIMIT = 30;
 const SESSION_LIST_LIMIT = 50;
 const HIDDEN_PARENT =
   "your parent conversation is hidden from bot work, so you can't read it; you can still write to it.";
 const READ_DEFAULT_MAX_CHARS = 4_000;
 const READ_MAX_CHARS_CEILING = 20_000;
-const LAST_SAID_SCAN = 40;
+export const LAST_SAID_SCAN = 40;
 
 export interface SessionOpenInput {
   persona?: string;
@@ -310,7 +317,7 @@ interface SessionStartInput {
 type SessionStartResult =
   { ok: true; sessionId: string; title: string; refused?: string } | { ok: false; message: string };
 
-interface SessionSummary {
+interface SessionListEntry {
   sessionId: string;
   title: string;
   status: SessionStatus;
@@ -318,7 +325,7 @@ interface SessionSummary {
   pinned?: boolean;
 }
 
-type SessionListResult = { ok: true; sessions: SessionSummary[] } | { ok: false; message: string };
+type SessionListResult = { ok: true; sessions: SessionListEntry[]; omitted?: number } | { ok: false; message: string };
 
 type SessionPinActionResult =
   { ok: true; scopeId: ScopeId; sessionId: string; pinned: boolean } | { ok: false; message: string };
@@ -337,6 +344,7 @@ type SessionReadResult =
   | { ok: false; message: string };
 
 export interface SessionSyscallBinding {
+  mainChat?: boolean;
   tenant?: Tenant;
   session: Session;
   scopeId: ScopeId;
@@ -373,13 +381,14 @@ export interface SessionSyscallBinding {
 }
 
 export interface SessionSyscalls {
+  backgroundSubagents?: boolean;
   receive?(timeoutMs?: number, signal?: AbortSignal): Promise<SessionMessage[]>;
   acknowledge?(ids: string[]): Promise<void>;
   open(input: SessionOpenInput): Promise<SessionOpenResult>;
   write(input: SessionWriteInput): Promise<SessionWriteResult>;
   read(input: SessionReadInput): Promise<SessionReadResult>;
   liveSubagents?(): Promise<string>;
-  search?(input: { query: string; limit?: number }): ReturnType<CoreSearch["search"]>;
+  search?(input: { query: string; limit?: number; offset?: number }): ReturnType<CoreSearch["search"]>;
   list?(input?: { scope?: ScopeId }): Promise<SessionListResult>;
   start?(input: SessionStartInput): Promise<SessionStartResult>;
   pin?(input: { target?: string; scope?: ScopeId }): Promise<SessionPinActionResult>;
@@ -393,6 +402,7 @@ export interface SessionSyscallsFactory {
 
 export interface SessionSyscallDeps {
   mailbox: SessionMailbox;
+  featureFlags?: Pick<FeatureFlagStore, "enabled">;
   enabled?: (actorId: string) => Promise<boolean>;
   sessions: Pick<
     SessionStore,
@@ -437,10 +447,12 @@ export interface SessionSyscallDeps {
         scopeId: ScopeId;
         forkOf?: string;
         text?: string;
+        displayText?: string;
         title?: string;
         origin?: OrchestratorInput["origin"];
         sessionSenderId?: string;
         delegatingRunId?: string;
+        personaId?: string;
       },
     ): Promise<{ session: Session; refused?: string } | { error: string }>;
     listPins?(
@@ -459,7 +471,7 @@ function autoTitle(task: string): string {
   return line.length <= 60 ? line : `${line.slice(0, 57).trimEnd()}…`;
 }
 
-function itemText(item: Item): string | undefined {
+function replyText(item: Item): string | undefined {
   const text = proseText(item);
   if (text?.trim()) return text;
   return item.tool === null ? undefined : `[${item.tool}]`;
@@ -470,12 +482,12 @@ function lastAssistantText(items: readonly Item[]): string | undefined {
     const e = items[i]!;
     if (e.kind === "Stop") {
       const before = items[i - 1];
-      const partial = before && isAgentReply(before) ? itemText(before) : "";
+      const partial = before && isAgentReply(before) ? replyText(before) : "";
       const reason = e.body.reason;
       return partial || `[system] Subagent stopped${typeof reason === "string" ? ` ${reason}` : ""}. No reply.`;
     }
     if (e.kind !== "AgentMessage" || e.variant === "files_delivered") continue;
-    const text = itemText(e);
+    const text = replyText(e);
     if (text) return text;
   }
   return undefined;
@@ -483,17 +495,17 @@ function lastAssistantText(items: readonly Item[]): string | undefined {
 
 function renderSubagentTask(input: { title: string; parentTitle: string; task: string }): string {
   return [
-    `<subagent-task session="${xmlAttrEscape(input.title)}">`,
-    `You are the subagent session "${input.title}", spawned from the conversation "${input.parentTitle}". To message your parent use subagents send_message with target="parent"; use an exact sibling title or sessionId for peers, never filesystem paths. When your turn ends, your final message is delivered to your current parent session — make it the result, stated plainly. Your parent can change while you work; detached sessions have no automatic return. Use your judgment on details within the task's real limits; if an instruction seems to work against the goal, follow the goal and say so. Do not contact people, post to conversations, or change standing configuration unless the task says to. If you are blocked, end your turn saying exactly what you need.`,
-    "",
+    "<subagent-task>",
     "<task>",
     input.task.trim(),
     "</task>",
+    "",
+    `You are the subagent session "${input.title}", spawned from the conversation "${input.parentTitle}". To message your parent use subagents send_message with target="parent"; use an exact sibling title or sessionId for peers, never filesystem paths. When your turn ends, your final message is delivered to your current parent session — make it the result, stated plainly. Your parent can change while you work; detached sessions have no automatic return. Use your judgment on details within the task's real limits; if an instruction seems to work against the goal, follow the goal and say so. Do not contact people, post to conversations, or change standing configuration unless the task says to. If you are blocked, end your turn saying exactly what you need.`,
     "</subagent-task>",
   ].join("\n");
 }
 
-function renderSubagentMessage(sender: { title: string; sessionId: string }, text: string): string {
+export function renderSubagentMessage(sender: { title: string; sessionId: string }, text: string): string {
   return [
     `<subagent-message from="${xmlAttrEscape(sender.title)}" fromSessionId="${sender.sessionId}">`,
     xmlEscape(text.trim()),
@@ -558,14 +570,12 @@ export async function stoppableRoot(
 }
 
 export async function sessionTreeWorking(
-  sessions: Pick<SessionStore, "childrenOf">,
-  runs: Pick<RunStore, "activeForThread">,
+  sessions: Pick<SessionStore, "descendantsOf" | "getMany">,
+  runs: Pick<RunStore, "activeForThreads">,
   root: Session,
 ): Promise<boolean> {
-  for (const session of await treeSessions(sessions, root)) {
-    if (session.scopeId === root.scopeId && (await runs.activeForThread(session.threadRef))) return true;
-  }
-  return false;
+  const tree = (await treeSessions(sessions, root)).filter((session) => session.scopeId === root.scopeId);
+  return (await runs.activeForThreads(tree.map((session) => session.threadRef))).size > 0;
 }
 
 export async function workingSessionThreadRefs(
@@ -580,21 +590,13 @@ export async function workingSessionThreadRefs(
   return working;
 }
 
-export async function treeSessions(sessions: Pick<SessionStore, "childrenOf">, root: Session): Promise<Session[]> {
-  const all: Session[] = [root];
-  const queue = [root];
-  const seen = new Set([root.id]);
-  while (queue.length) {
-    const next = queue.shift()!;
-    const children = await sessions.childrenOf(next.id);
-    for (const child of children) {
-      if (seen.has(child.id)) throw new Error("session parent cycle");
-      seen.add(child.id);
-      all.push(child);
-      queue.push(child);
-    }
-  }
-  return all;
+export async function treeSessions(
+  sessions: Pick<SessionStore, "descendantsOf" | "getMany">,
+  root: Session,
+): Promise<Session[]> {
+  const ids = (await sessions.descendantsOf([root.id])).map((d) => d.id).filter((id) => id !== root.id);
+  const below = await sessions.getMany({ ids, threadRefs: [] });
+  return [root, ...below.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))];
 }
 
 export const PARENT_INTERRUPT = "by the parent agent";
@@ -662,6 +664,7 @@ export async function stopSessionRuns(
       kind: "abort",
       ...(stop.reason ? { reason: stop.reason } : {}),
       ...(stop.scope ? { scope: stop.scope } : {}),
+      ...(stop.botRunsOnly ? { botRunsOnly: true } : {}),
     });
     const withdrawn =
       run.status === "pending" && (await deps.runs.withdraw(run.id, { unstartedOnly: sparesDescendants(stop.scope) }));
@@ -718,33 +721,33 @@ async function steerRunningTurn(
 
 export async function stopSessionTree(
   deps: {
-    sessions: Pick<SessionStore, "childrenOf">;
-    runs: Pick<RunStore, "inFlightForThread" | "withdraw" | "get">;
+    sessions: Pick<SessionStore, "descendantsOf" | "getMany">;
+    runs: Pick<RunStore, "inFlightForThreads" | "withdraw">;
     signals: Pick<RunSignalStore, "send">;
   },
   root: Session,
   reason?: string,
   botRunsOnly?: boolean,
 ): Promise<boolean> {
+  const tree = (await treeSessions(deps.sessions, root)).filter((session) => session.scopeId === root.scopeId);
+  const live = await deps.runs.inFlightForThreads(tree.map((session) => session.threadRef));
+  const inFlightForThread = async (threadRef: string) => live.filter((run) => run.sessionId === threadRef);
+  const treeDeps = { signals: deps.signals, runs: { withdraw: deps.runs.withdraw, inFlightForThread } };
   let stopped = false;
-  for (const session of await treeSessions(deps.sessions, root)) {
+  for (const session of tree) {
     const stop: StopRequest =
       session.id === root.id ? { reason, botRunsOnly } : { reason: ANCESTOR_STOP, scope: "ancestor", botRunsOnly };
-    if (session.scopeId === root.scopeId && (await stopSessionRuns(deps, session, stop)).length) stopped = true;
+    if ((await stopSessionRuns(treeDeps, session, stop)).length) stopped = true;
   }
   return stopped;
 }
 
 export async function sessionTreeRuns(
-  sessions: Pick<SessionStore, "childrenOf">,
-  runs: Pick<RunStore, "inFlightForThread">,
+  sessions: Pick<SessionStore, "descendantsOf" | "getMany">,
+  runs: Pick<RunStore, "inFlightForThreads">,
   root: Session,
 ): Promise<Run[]> {
-  const live: Run[] = [];
-  for (const session of await treeSessions(sessions, root)) {
-    live.push(...(await runs.inFlightForThread(session.threadRef)));
-  }
-  return live;
+  return runs.inFlightForThreads((await treeSessions(sessions, root)).map((session) => session.threadRef));
 }
 
 export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscallsFactory {
@@ -977,11 +980,20 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
       const currentCaller = async (): Promise<OrchestratorInput> => (await resolveCaller()).request;
 
       return {
+        backgroundSubagents:
+          binding.request.surface === "web" &&
+          !!binding.request.origin &&
+          isPersonAuthored(binding.request.origin.kind) &&
+          isSidebarSession(binding.session),
         async receive(timeoutMs = 0, signal) {
           const deadline = Date.now() + Math.min(60_000, Math.max(0, timeoutMs));
           do {
             binding.request.cancel?.throwIfAborted();
-            const messages = await deps.mailbox.pending(binding.session.id);
+            const startedBy = binding.request.delegatingRunId;
+            const messages = (await deps.mailbox.pending(binding.session.id)).flatMap((message) => {
+              if (message.fromPerson === undefined || message.senderRunId === startedBy) return [message];
+              return message.wake ? [] : [{ ...message, fromPerson: undefined }];
+            });
             if (!messages.length && !timeoutMs) return [];
             const { request: caller, current } = await resolveCaller();
             const audience = await liveAudience();
@@ -1049,7 +1061,6 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               }
               if (!ok) continue;
               visible.push(message);
-              if (visible.length >= 4) break;
             }
             if (visible.length || Date.now() >= deadline || signal?.aborted) return visible;
             await sleep(Math.min(250, deadline - Date.now()));
@@ -1459,7 +1470,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           const items = await deps.sessions.visibleItems(target.id, binding.request.actor.id, { limit });
           const lines: string[] = [];
           for (const item of items) {
-            const text = itemText(item);
+            const text = replyText(item);
             if (!text) continue;
             lines.push(`${item.kind}#${item.seq} ${snippet(text, 300)}`);
           }
@@ -1517,6 +1528,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             query: input.query,
             principals,
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
+            ...(input.offset !== undefined ? { offset: input.offset } : {}),
             botActor: caller.botActor,
             capability: binding.capability,
           });
@@ -1563,21 +1575,26 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           ]);
           const pinnedIds = new Set(pinViews.flatMap((view) => view?.sessions.map((s) => s.id) ?? []));
           const candidates = allListed.filter(
-            (s) => s.scopeId === binding.scopeId && isSidebarSession(s) && !s.archived,
+            (s) =>
+              s.scopeId === binding.scopeId &&
+              isSidebarSession(s) &&
+              !s.archived &&
+              (!binding.mainChat || s.personaId === binding.request.personaId),
           );
           const visible = await filterByParticipants(candidates, audience.members);
           const recent = visible
             .sort((a, b) => (b.lastActivityAt ?? b.createdAt) - (a.lastActivityAt ?? a.createdAt))
             .slice(0, SESSION_LIST_LIMIT);
           const active = await deps.runs.activeForThreads(recent.map((session) => session.threadRef));
-          const sessions: SessionSummary[] = recent.map((session) => ({
+          const sessions: SessionListEntry[] = recent.map((session) => ({
             sessionId: session.id,
             title: session.title?.trim() || "Untitled",
             status: runState(active.get(session.threadRef)),
             current: session.id === binding.session.id,
             ...(pinnedIds.has(session.id) ? { pinned: true } : {}),
           }));
-          return { ok: true, sessions };
+          const omitted = visible.length - recent.length;
+          return { ok: true, sessions, ...(omitted > 0 ? { omitted } : {}) };
         },
         async pin(input) {
           return mutatePin("pin", input);
@@ -1602,6 +1619,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           if (!input.fork && !text)
             return { ok: false, message: "new requires `text`: the new session's first message." };
           if (text && text.length > 16_000) return { ok: false, message: "text exceeds 16000 characters" };
+          const coordinated = binding.mainChat === true && !input.fork;
           const out = await conversations
             .start(binding.request.actor.id, {
               scopeId: binding.scopeId,
@@ -1610,7 +1628,9 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               ...(binding.request.runId ? { delegatingRunId: binding.request.runId } : {}),
               ...(input.fork ? { forkOf: binding.session.id } : {}),
               ...(text ? { text } : {}),
+              ...(coordinated ? { reportTo: binding.session.id } : {}),
               ...(input.title?.trim() ? { title: input.title.trim() } : {}),
+              ...(coordinated && binding.request.personaId ? { personaId: binding.request.personaId } : {}),
             })
             .catch((error: unknown) => ({ error: errMessage(error) }));
           if ("error" in out) return { ok: false, message: out.error };

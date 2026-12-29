@@ -61,7 +61,7 @@ test("a retry gets a new output and supersession links", async () => {
   const second = await outputs.capture({ ...captured, attemptId: "A2" });
   assert.notEqual(second.id, first.id);
   assert.deepEqual(second.supersedesOutputIds, [first.id]);
-  assert.deepEqual((await outputs.get(first.id))?.supersededByOutputIds, [second.id]);
+  assert.equal((await outputs.get(first.id))?.state, "staged");
 });
 
 test("the classifier relabels an output without disturbing the human decision", async () => {

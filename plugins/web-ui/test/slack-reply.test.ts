@@ -32,7 +32,7 @@ test("Slack chats offer the account link once the check finds no link, recheckin
     await h.openSession(session);
     await until(() => !!document.querySelector("qm-slack-reply .welcome-slack"));
     assert.equal(document.querySelector("qm-slack-reply textarea"), null);
-    assert.match(document.querySelector("qm-slack-reply")!.textContent!, /Send replies here as yourself/);
+    assert.match(document.querySelector("qm-slack-reply")!.textContent!, /Connect your Slack account to reply/);
     linked = true;
     now += 30_000;
     window.dispatchEvent(new window.Event("focus"));
@@ -46,10 +46,7 @@ test("Slack chats offer the account link once the check finds no link, recheckin
       document.querySelector("qm-slack-reply .composer-input")!.getAttribute("aria-label")!,
       /Reply in Slack as Alice/,
     );
-    assert.equal(
-      document.querySelector("qm-slack-reply .composer-input")!.getAttribute("placeholder"),
-      "Reply in thread…",
-    );
+    assert.equal(document.querySelector("qm-slack-reply .composer-input")!.getAttribute("placeholder"), "Reply…");
     assert.match(document.querySelector(".split-pane-title")!.textContent!, /Slack discussion/);
   } finally {
     await h.close();

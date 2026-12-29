@@ -16,25 +16,15 @@ import {
 } from "../src/composer-loadout.ts";
 import type { ModelOption } from "../src/model-options.ts";
 
-test("saved loadouts migrate harness prefixes once and keep every model across default and account preferences", () => {
+test("saved loadouts keep every model across default and account preferences", () => {
   const dom = new JSDOM("", { url: "http://localhost/" });
   const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: dom.window.localStorage });
   try {
     for (const key of ["web-ui:loadout", "web-ui:loadout:account:a", "web-ui:loadout:account:b"]) {
       const others = ["provider:model", "c", "d", "e", "f", "g", "h"].map((id) => entry(id, "medium"));
-      localStorage.setItem(
-        key,
-        JSON.stringify([
-          entry("pi:alpha", "high", true),
-          entry("claude:alpha", "low"),
-          entry("pi:gpt-6.1-sol-ultrafast", "xhigh"),
-          ...others,
-        ]),
-      );
       const expected = [entry("alpha", "high", true), entry("gpt-6.1-sol-ultrafast", "xhigh"), ...others];
-      assert.deepEqual(loadLoadout(key), expected);
-      assert.deepEqual(JSON.parse(localStorage.getItem(key)!), expected);
+      localStorage.setItem(key, JSON.stringify([...expected, entry("alpha", "low")]));
       assert.deepEqual(loadLoadout(key), expected);
     }
   } finally {
@@ -209,7 +199,7 @@ for (const modelId of ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-ast
   });
 }
 
-test("picker models group by provider label, branded providers first and the rest A-Z, keeping order inside groups", () => {
+test("picker models group by provider label, branded providers first and the rest A-Z, each family's newest version first inside groups", () => {
   const as = (id: string, groupLabel: string, provider: string, displayProvider?: string): ModelOption => {
     const base = option(id);
     return { ...base, groupLabel, model: { ...base.model, provider }, ...(displayProvider ? { displayProvider } : {}) };
@@ -219,18 +209,32 @@ test("picker models group by provider label, branded providers first and the res
     as("gateway/router/grok", "Gateway", "qm:gateway"),
     as("gateway/router/gemini-flash", "Google", "qm:gateway", "google"),
     as("sonnet", "Anthropic", "anthropic"),
-    as("gpt-sol", "OpenAI", "openai"),
+    as("gpt-5.6-sol", "OpenAI", "openai"),
+    as("gpt-6.2-sol", "OpenAI", "openai"),
+    as("gpt-6.3-astra", "OpenAI", "openai"),
+    as("gpt-6.2-astra", "OpenAI", "openai"),
+    as("gpt-6-luna", "OpenAI", "openai"),
     as("gateway/claude-opus", "Anthropic", "qm:gateway", "anthropic"),
     as("gateway/bedrock/glm", "Gateway", "qm:gateway"),
+    as("gateway/wafer/glm-5.3", "Gateway", "qm:gateway"),
   ]);
   assert.deepEqual(
-    groups.map(({ label, options }) => [label, options.map(({ value }) => value)]),
+    groups.map(({ label, options, latest }) => [label, options.map(({ value }) => value), latest]),
     [
-      ["Anthropic", ["sonnet", "gateway/claude-opus"]],
-      ["OpenAI", ["gpt-sol"]],
-      ["Google", ["gateway/router/gemini-flash"]],
-      ["Abliteration", ["custom"]],
-      ["Gateway", ["gateway/router/grok", "gateway/bedrock/glm"]],
+      ["Anthropic", ["sonnet", "gateway/claude-opus"], 2],
+      ["OpenAI", ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-6.2-astra", "gpt-5.6-sol"], 3],
+      ["Google", ["gateway/router/gemini-flash"], 1],
+      ["Abliteration", ["custom"], 1],
+      ["Gateway", ["gateway/wafer/glm-5.3", "gateway/router/grok", "gateway/bedrock/glm"], 2],
     ],
+  );
+  const sourced = [
+    { ...as("a", "OpenAI", "openai"), source: "Shared gateway" },
+    { ...as("b", "OpenAI", "openai"), source: "Company OpenAI key" },
+    { ...as("c", "Anthropic", "anthropic"), source: "Shared gateway" },
+  ];
+  assert.deepEqual(
+    groupModelsByProvider(sourced).map(({ label }) => label),
+    ["Company OpenAI key", "Shared gateway · Anthropic", "Shared gateway · OpenAI"],
   );
 });

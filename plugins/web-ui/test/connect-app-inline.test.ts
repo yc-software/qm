@@ -10,31 +10,12 @@ test("a card for one app shows only that app and marks it connected after a veri
   });
   try {
     await h.boot();
-    const other = Object.assign(document.createElement("qm-onboarding-welcome"), {
-      me: { org: "test", user: "tester" },
-      widget: "apps",
-      setupOnly: true,
-      toolkit: "notion",
-      returnKey: "reply:0:0:0",
-    });
-    const scoped = Object.assign(document.createElement("qm-onboarding-welcome"), {
-      me: { org: "test", user: "tester" },
-      widget: "apps",
-      setupOnly: true,
-      toolkit: "gmail",
-      returnKey: "reply:1:0:0",
-    });
-    const twin = Object.assign(document.createElement("qm-onboarding-welcome"), {
-      me: { org: "test", user: "tester" },
-      widget: "apps",
-      setupOnly: true,
-      toolkit: "gmail",
-      returnKey: "reply:1:0:0",
-    });
+    const other = connectWidget({ toolkit: "notion", returnKey: "reply:0:0:0" });
+    const scoped = connectWidget();
+    connectWidget();
     const g = Object.assign(document.createElement("qm-onboarding-welcome"), { widget: "apps", toolkit: "granola" });
-    document.querySelector(".message-stack")!.append(other, scoped, twin, g);
-    for (let i = 0; i < 100 && sessionStorage.getItem("qm-connection-return:test:tester"); i++)
-      await new Promise((resolve) => setTimeout(resolve, 5));
+    document.querySelector(".message-stack")!.append(g);
+    await settle(() => !sessionStorage.getItem("qm-connection-return:test:tester"));
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(scoped.querySelector(".connection-card strong")?.textContent, "Gmail");
     assert.equal(scoped.querySelector(".connection-card-status")?.textContent?.trim(), "Connected");

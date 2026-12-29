@@ -18,6 +18,7 @@ const seeded = () => [
   chat("s-bug", "Fix bug", { personaId: "p-ada" }),
   chat("s-stuck", "Stuck chat"),
   chat("s-theirs", "Someone else's", { canContinue: false }),
+  chat("s-main", "Main chat", { threadRef: "web:tester:main:personal" }),
 ];
 const personas = ["Ada", "Bo"].map((name) => ({ id: `p-${name.toLowerCase()}`, name, description: "", role: "owner" }));
 const contexts = [{ scopeId: "personal:tester", kind: "personal", name: null, sessionCount: 4 }];
@@ -82,9 +83,11 @@ test("dropping a chat on a bot's group moves it there, and dropping it on its ow
   ]);
 });
 
-test("a chat the person cannot write in is not accepted, and a refused move goes back with the reason shown", async () => {
-  drag("s-theirs");
-  assert.equal(fire(group("Bo bot"), "dragover"), false);
+test("a main chat or a chat the person cannot write in is not accepted, and a refused move goes back with the reason shown", async () => {
+  for (const id of ["s-theirs", "s-main"]) {
+    drag(id);
+    assert.equal(fire(group("Bo bot"), "dragover"), false);
+  }
   drag("s-stuck");
   transfer.types = ["Files"];
   assert.equal(fire(group("Bo bot"), "dragover"), false);

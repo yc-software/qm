@@ -20,6 +20,7 @@ import { hashId } from "../../util/crypto.ts";
 import type { PersonaForTurn } from "../../personas/persona-service.ts";
 import { deliveryMenu } from "./prompt-blocks.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
+import { surfaceClient } from "../../../plugins/chassis/src/client-surface.ts";
 
 export const MAX_AUTO_ATTACHMENT_SCREEN_BYTES = 12_000;
 
@@ -51,6 +52,7 @@ const GATED_SKILLS: Readonly<Record<string, { provider: string; appConnection?: 
   "google-drive-sheets": { provider: "google", appConnection: true },
   "google-workspace": { provider: "google", appConnection: true },
   linear: { provider: "linear", appConnection: true },
+  "microsoft-365": { provider: "microsoft" },
   "morning-digest": { provider: "x" },
   "auto-pilot": "review-gate",
   "slack-drafts": { provider: "slack" },
@@ -194,14 +196,16 @@ function principalAssertion(p: Principal): ActorAssertion {
     ...(p.type === "guest" ? { isExternalGuest: true } : {}),
     ...(p.teamIds ? { teamIds: p.teamIds } : {}),
     ...(p.displayName ? { displayName: p.displayName } : {}),
+    ...(p.outsiderKey ? { outsiderKey: p.outsiderKey } : {}),
   };
 }
 
 export function replayableRequest(input: OrchestratorInput): TurnRequest {
   const c = input.conversation;
   return {
-    surface: input.surface ?? "unknown",
+    ...surfaceClient(input.surface ?? "unknown", input.clientSurface),
     ...(input.surfaceOrigin ? { surfaceOrigin: input.surfaceOrigin } : {}),
+    ...(input.typedOn ? { typedOn: input.typedOn } : {}),
     ...(input.personaId ? { personaId: input.personaId } : {}),
     ...(input.sessionSenderId ? { sessionSenderId: input.sessionSenderId } : {}),
     ...(input.delegatingRunId ? { delegatingRunId: input.delegatingRunId } : {}),
@@ -231,6 +235,7 @@ export function replayableRequest(input: OrchestratorInput): TurnRequest {
     ...(input.detectOpener ? { detectOpener: input.detectOpener } : {}),
     ...(input.attachments?.length ? { attachments: input.attachments } : {}),
     ...(input.inboundNotes?.length ? { inboundNotes: input.inboundNotes } : {}),
+    ...(input.modelAccount ? { modelAccount: input.modelAccount } : {}),
     ...(input.model ? { model: input.model } : {}),
     ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
     ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
@@ -250,9 +255,9 @@ export function replayableRequest(input: OrchestratorInput): TurnRequest {
 }
 
 export function approvalGrantId(
-  grant: Pick<CommandApprovalGrant, "actorId" | "command" | "scope" | "sessionId" | "approvalKey">,
+  grant: Pick<CommandApprovalGrant, "actorId" | "scope" | "sessionId" | "approvalKey">,
 ): string {
-  return hashId([grant.actorId, grant.scope, grant.sessionId ?? "*", grant.approvalKey ?? grant.command], 24);
+  return hashId([grant.actorId, grant.scope, grant.sessionId ?? "*", grant.approvalKey], 24);
 }
 
 function candidateKey(target: string, audienceScopeId: ScopeId): string {
@@ -311,7 +316,7 @@ export interface TurnPostKeys {
   seed(completed: number): void;
   take(): number;
   key(destination: Destination, seq: number): string;
-  isFinalPostKey(key: string): boolean;
+  postSlot(key: string): number | undefined;
   readonly postPrefix: string;
   readonly ackKey: string;
 }
@@ -329,16 +334,16 @@ export function turnPostKeys(turnKey: string): TurnPostKeys {
     key(destination, seq) {
       return `${postPrefix}${destination.type}:${destination.target}:${seq}`;
     },
-    isFinalPostKey(key) {
-      if (!key.startsWith(postPrefix)) return false;
+    postSlot(key) {
+      if (!key.startsWith(postPrefix)) return undefined;
       const slot = key.slice(key.lastIndexOf(":") + 1);
       const n = Number(slot);
-      return slot.length > 0 && Number.isInteger(n) && n >= 0 && String(n) === slot;
+      return slot.length > 0 && Number.isInteger(n) && n >= 0 && String(n) === slot ? n : undefined;
     },
   };
 }
 
-export function deliveryCandidatesFor(
+export function candidateDestinationsFor(
   request: Pick<Partial<TurnRequest>, "surface" | "deliveryTarget" | "deliveryCandidates">,
   sessionScopeId: ScopeId,
 ): { candidates: CandidateDestination[]; defaultKey?: string } {
@@ -367,12 +372,15 @@ export function deliveryCandidatesFor(
 
 export function resolveTurnDelivery(turn: {
   deps: Pick<OrchestratorDeps, "signingSecret" | "apiBaseUrl">;
-  input: OrchestratorInput;
+  input: Pick<
+    OrchestratorInput,
+    "surface" | "deliveryTarget" | "deliveryCandidates" | "surfaceOrigin" | "surfaceTools" | "origin"
+  >;
   scopeId: ScopeId;
   persona: PersonaForTurn | null;
 }) {
   const { deps, input, scopeId, persona } = turn;
-  const delivery = deliveryCandidatesFor(input, scopeId);
+  const delivery = candidateDestinationsFor(input, scopeId);
   if (input.surfaceOrigin)
     for (const candidate of delivery.candidates) candidate.account = accountOf(input.surfaceOrigin);
   const defaultCandidate = delivery.candidates.find((c) => c.key === delivery.defaultKey);

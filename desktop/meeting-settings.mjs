@@ -8,6 +8,7 @@ export const providerLabels = models.labels;
 
 export let automatic = false;
 export let local = true;
+export let prompting = true;
 const writes = [];
 const settingsPath = () => path.join(app.getPath("userData"), "meetings.json");
 const valid = (choice) => typeof choice === "string" && Object.hasOwn(providerLabels, choice);
@@ -29,6 +30,7 @@ export async function loadSettings(stillCurrent) {
   if (!stillCurrent()) return;
   automatic = saved?.automatic === true;
   local = saved?.local !== false;
+  prompting = saved?.prompting !== false;
 }
 
 export async function saveSettings(change) {
@@ -36,11 +38,11 @@ export async function saveSettings(change) {
   const write = previous
     .catch(() => {})
     .then(async () => {
-      const next = { automatic, local, ...change() };
+      const next = { automatic, local, prompting, ...change() };
       const file = settingsPath();
       await writeFile(`${file}.tmp`, JSON.stringify(next));
       await rename(`${file}.tmp`, file);
-      ({ automatic, local } = next);
+      ({ automatic, local, prompting } = next);
     });
   writes.push(write);
   try {

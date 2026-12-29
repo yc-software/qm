@@ -3,23 +3,9 @@ import { testTenant } from "./support/test-tenant.ts";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { AddressInfo } from "node:net";
-import { createInsecureTestServer } from "../src/api/server.ts";
-import { buildApp, testCore } from "./support/build-app.ts";
-import { testConfig } from "./support/test-config.ts";
+import { startTestServer as start } from "./support/test-server.ts";
 import { settle } from "./support/settle.ts";
 import { personalScope } from "../src/types.ts";
-
-function start() {
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-egress-")) }));
-  const server = createInsecureTestServer(built.app, testCore(built));
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  return { base, built, close: () => new Promise<void>((r) => server.close(() => r())) };
-}
 
 const ALICE = { "x-admin-actor": "admin-alice@default-org" };
 const getJson = async (base: string, path: string, headers: Record<string, string> = ALICE): Promise<any> =>
@@ -239,46 +225,23 @@ test("egress-audit ingest: a hostile over-long hostname is truncated, never drop
   }
 });
 
-test("egress-audit ingest: a record naming a malformed tenant is rejected, the rest land", async () => {
+test("egress-audit ingest: a record naming a malformed or unknown tenant is rejected, the rest land", async () => {
   const s = start();
   try {
-    const res = await fetch(s.base + "/v1/egress-audit", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        records: [
-          { host: "api.github.com", verdict: "ok", scopeLabel: personalScope("U1"), tenant: "not-a-tenant" },
-          { host: "example.com", verdict: "ok", scopeLabel: personalScope("U1") },
-        ],
-      }),
-    });
-    assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), { accepted: 1, rejected: 1 });
-  } finally {
-    await s.close();
-  }
-});
-
-test("egress-audit ingest: a record naming a tenant that does not exist is rejected", async () => {
-  const s = start();
-  try {
-    const res = await fetch(s.base + "/v1/egress-audit", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        records: [
-          {
-            host: "api.github.com",
-            verdict: "ok",
-            scopeLabel: personalScope("U1"),
-            tenant: "7d1f0c52-3b8e-4f6a-9c2d-5e4b3a2f1c0d",
-          },
-          { host: "example.com", verdict: "ok", scopeLabel: personalScope("U1") },
-        ],
-      }),
-    });
-    assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), { accepted: 1, rejected: 1 });
+    for (const tenant of ["not-a-tenant", "7d1f0c52-3b8e-4f6a-9c2d-5e4b3a2f1c0d"]) {
+      const res = await fetch(s.base + "/v1/egress-audit", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          records: [
+            { host: "api.github.com", verdict: "ok", scopeLabel: personalScope("U1"), tenant },
+            { host: "example.com", verdict: "ok", scopeLabel: personalScope("U1") },
+          ],
+        }),
+      });
+      assert.equal(res.status, 200);
+      assert.deepEqual(await res.json(), { accepted: 1, rejected: 1 }, tenant);
+    }
   } finally {
     await s.close();
   }

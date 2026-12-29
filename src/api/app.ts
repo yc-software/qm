@@ -33,10 +33,10 @@ export function createApp(deps: AppDeps): App {
     ...createSkillMethods(deps, helpers),
   };
   const turn = methods.turn;
-  methods.turn = async (req, replay) => {
-    if (!deps.admittedWork || req.async) return turn(req, replay);
+  methods.turn = async (req, replay, queue) => {
+    if (!deps.admittedWork || req.async) return turn(req, replay, queue);
     try {
-      return await deps.admittedWork.run(() => turn(req, replay));
+      return await deps.admittedWork.run(() => turn(req, replay, queue));
     } catch (error) {
       if (error instanceof WorkAdmissionClosed) return { status: "refused", reason: error.message };
       throw error;

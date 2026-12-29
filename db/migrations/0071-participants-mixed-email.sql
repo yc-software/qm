@@ -1,0 +1,1 @@
+CREATE INDEX CONCURRENTLY IF NOT EXISTS participants_by_tenant_mixed_email ON participants (tenant_id, lower(principal_id)) WHERE strpos(principal_id, '@') > 0 AND principal_id <> lower(principal_id);

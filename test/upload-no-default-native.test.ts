@@ -1,10 +1,11 @@
+import { channelPair, privateRoom, storeChannels, storeMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import * as mockAgent from "./support/mock-agent.ts";
 import type { AgentTurnInput, AgentTurnResult } from "../src/agent/agent.ts";
-import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
+import type { NonWebTurn } from "./support/turn-extra.ts";
 
 let exercise: ((turn: AgentTurnInput) => Promise<AgentTurnResult | void>) | undefined;
 mock.module("./support/mock-agent.ts", {
@@ -27,13 +28,10 @@ const PNG = Buffer.from(
 
 async function scopeWithoutDefault() {
   const built = buildApp(testConfig());
-  await built.directory.replace([{ principalId: "U1", displayName: "Synthetic User", type: "internal" }]);
-  await built.directory.replaceChannels(
-    [{ channelId: "C1", name: "synthetic-upload", isPrivate: true }],
-    [{ channelId: "C1", principalId: "U1" }],
-  );
+  await storeMembers(built.directory, [testMember("U1", "Synthetic User")]);
+  await storeChannels(built.directory, [privateRoom("C1", "synthetic-upload")], [channelPair("C1", "U1")]);
   await built.sandboxResources.initialize();
-  const base: Omit<TurnRequest, "text"> = {
+  const base: Omit<NonWebTurn, "text"> = {
     surface: "slack",
     actor: { externalId: "U1" },
     conversation: { kind: "channel", threadRef: "ch:C1:native", channelRef: "C1", audience: [{ externalId: "U1" }] },

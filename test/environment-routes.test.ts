@@ -1,3 +1,4 @@
+import { channelPair, publicRoom, storeChannels } from "./support/directory-fixtures.ts";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
@@ -39,10 +40,7 @@ describe("environment verbs (list / create / attach, owner-gated)", async () => 
         signingSecret: SECRET,
       }),
     );
-    await built.directory.replaceChannels(
-      [{ channelId: "C-eng", name: "eng", isPrivate: false }],
-      [{ channelId: "C-eng", principalId: "U-owner" }],
-    );
+    await storeChannels(built.directory, [publicRoom("C-eng", "eng")], [channelPair("C-eng", "U-owner")]);
     server = createServer(built.app, {
       ...testCore(built),
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),

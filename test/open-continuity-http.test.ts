@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, publicRoom, seedMembers, storeChannels } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { test, mock, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -54,7 +55,8 @@ async function fixture(t: TestContext) {
   await b.config.hydrate?.();
   await b.identity.refresh();
   await b.deploymentLayerReady();
-  await b.app.upsertDirectory(
+  await seedMembers(
+    b.app,
     ["alice", "bob", "stranger"].map((principalId) => ({
       principalId,
       displayName: principalId,
@@ -62,9 +64,10 @@ async function fixture(t: TestContext) {
     })),
   );
   const roster = (ids: string[]) =>
-    b.directory.replaceChannels(
-      [{ channelId: "public-room", name: "public-room", isPrivate: false }],
-      ids.map((principalId) => ({ channelId: "public-room", principalId })),
+    storeChannels(
+      b.directory,
+      [publicRoom("public-room", "public-room")],
+      ids.map((principalId) => channelPair("public-room", principalId)),
     );
   await roster(["alice", "bob"]);
   await b.config.setSharingPosture("org:default-org", "open");
@@ -104,18 +107,14 @@ async function fixture(t: TestContext) {
     });
     return {
       status: response.status,
-      body: (await response.json()) as { cron: { id: string; runAs?: string }; runs?: Array<{ status: string }> },
+      body: (await response.json()) as { cron: { id: string; runAs?: string } },
     };
   };
-  const awaitFire = async (id: string, token: string) => {
-    const deadline = Date.now() + 10000;
-    while (Date.now() < deadline) {
-      const response = await request("GET", `/v1/crons/${id}/runs`, token);
-      assert.equal(response.status, 200, JSON.stringify(response.body));
-      if (response.body.runs?.some((f) => f.status !== "running")) return response.body.runs;
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    assert.fail("HTTP scheduler fire did not finish within 10s");
+  const fire = async (id: string) => {
+    const result = await b.scheduler.runNow(id);
+    assert.equal(result.started, true);
+    if (result.started) await result.settled;
+    return (await b.crons.listFires(id)).runs;
   };
   const turn = async (
     text: string,
@@ -147,7 +146,7 @@ async function fixture(t: TestContext) {
     const result = (await response.json()) as { status: string; reply?: string; reason?: string };
     return { ...result, http: response.status };
   };
-  return { ...b, cap, request, turn, roster, awaitFire };
+  return { ...b, cap, request, turn, roster, fire };
 }
 
 test("HTTP Open continuity: personal sandbox follows owner into shared channel and back, never another member", async (t) => {
@@ -205,9 +204,7 @@ test("HTTP Open continuity: only the owner or a write grantee edits; grantee edi
     (await b.request("PATCH", `/v1/crons/${id}`, await b.cap("stranger"), { title: "hijacked" })).status,
     403,
   );
-  const fired = await b.request("POST", `/v1/crons/${id}/run`, owner, {});
-  assert.equal(fired.status, 200, JSON.stringify(fired.body));
-  const log = await b.awaitFire(id, owner);
+  const log = await b.fire(id);
   assert.ok(log?.length, "HTTP scheduler created a fire log");
   assert.ok(
     (await b.deliveries.pending("slack")).some((d) => d.text.includes("cron-owner-resource")),
@@ -241,8 +238,7 @@ test("HTTP Open shared cron isolates synthetic owner credential and revokes reso
   });
   assert.equal(created.status, 200, JSON.stringify(created.body));
   const id = created.body.cron.id;
-  assert.equal((await b.request("POST", `/v1/crons/${id}/run`, owner, {})).status, 200);
-  const log = await b.awaitFire(id, owner);
+  const log = await b.fire(id);
   assert.ok(
     (await b.deliveries.pending("slack")).some((d) => d.text.includes("owner-credential-present")),
     JSON.stringify(log),
@@ -294,8 +290,7 @@ test("HTTP an owner's cron fire and their own turn both write back changes to th
       schedule: { everyMs: 3600000 },
       task: proof(session!, config!),
     });
-    assert.equal((await b.request("POST", `/v1/crons/${created.body.cron.id}/run`, owner, {})).status, 200);
-    await b.awaitFire(created.body.cron.id, owner);
+    await b.fire(created.body.cron.id);
     assert.deepEqual(await saved(), { ".aws/config": config, ".aws/sso/cache/session.json": session });
   }
   await b.turn(proof(token("https://other.example", "t3"), "[profile typed]"), "alice");
@@ -310,9 +305,10 @@ for (const isPrivate of [false, true]) {
     test(`HTTP Open cron opt-out stops owner credentials before materialization (${isPrivate ? "private" : "public"}, ${veto})`, async (t) => {
       const b = await fixture(t);
       assert.ok(b.keychain);
-      await b.directory.replaceChannels(
+      await storeChannels(
+        b.directory,
         [{ channelId: "public-room", name: "public-room", isPrivate }],
-        ["alice", "bob"].map((principalId) => ({ channelId: "public-room", principalId })),
+        ["alice", "bob"].map((principalId) => channelPair("public-room", principalId)),
       );
       const credential = await b.keychain.save({
         ownerId: "alice",
@@ -327,9 +323,7 @@ for (const isPrivate of [false, true]) {
       });
       assert.equal(response.status, 200, JSON.stringify(response.body));
       const id = response.body.cron.id;
-      const initial = await b.scheduler.runNow(id);
-      assert.equal(initial.started, true);
-      if (initial.started) await initial.settled;
+      await b.fire(id);
       assert.ok((await b.deliveries.pending("slack")).some((d) => d.text.includes("veto-credential-present")));
       const original = b.keychain.materializeOwnById.bind(b.keychain);
       let materializations = 0;
@@ -353,9 +347,10 @@ for (const isPrivate of [false, true]) {
 test("HTTP private channel cron runs without its owner's keychain once the conversation isn't Open", async (t) => {
   const b = await fixture(t);
   assert.ok(b.keychain);
-  await b.directory.replaceChannels(
-    [{ channelId: "public-room", name: "private-room", isPrivate: true }],
-    ["alice", "bob"].map((principalId) => ({ channelId: "public-room", principalId })),
+  await storeChannels(
+    b.directory,
+    [privateRoom("public-room", "private-room")],
+    ["alice", "bob"].map((principalId) => channelPair("public-room", principalId)),
   );
   await b.config.setSharingPosture("org:default-org", "isolated");
   const credential = await b.keychain.save({
@@ -372,10 +367,7 @@ test("HTTP private channel cron runs without its owner's keychain once the conve
     action: `!proof ${JSON.stringify({ credentials: [credentialHandle(credential)], command: 'test "$CONTINUITY_ISOLATED_TOKEN" = "synthetic-isolated-sentinel" && printf isolated-credential-present' })}`,
     destination: { type: "slack", target: "public-room", audienceScopeId: "channel:public-room" },
   });
-  const fired = await b.scheduler.runNow(cron.id);
-  assert.equal(fired.started, true);
-  if (fired.started) await fired.settled;
-  const { runs } = await b.crons.listFires(cron.id);
+  const runs = await b.fire(cron.id);
   assert.equal(runs.at(-1)?.status, "ok", "the fire still runs");
   assert.ok(!(await b.deliveries.pending("slack")).some((d) => d.text.includes("isolated-credential-present")));
   assert.equal((await b.crons.get(cron.id))?.enabled, true);

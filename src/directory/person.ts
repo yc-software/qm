@@ -1,5 +1,5 @@
 import { swallowAs } from "../util/errors.ts";
-import { uuidSchema } from "../util/ids.ts";
+import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 import { isSystemActor, parseScopeId } from "../types.ts";
 import type { ConnectorSource } from "../surfaces/contract.ts";
 
@@ -31,7 +31,7 @@ export class OutsideAudience extends Error {
 }
 
 export const UNATTESTABLE_ACTOR_FIX =
-  "Link this member to a principal id of 1 to 256 visible ASCII characters with POST /v1/admin/principal-links (docs/principal-links.md).";
+  "Link this member to a principal id of 1 to 256 visible ASCII characters with POST /v1/admin/principal-links.";
 
 export function attestableActor(id: unknown): string | undefined {
   return typeof id === "string" && /^[\x21-\x7e]{1,256}$/.test(id) ? id : undefined;
@@ -99,8 +99,7 @@ export function ownsWebThread(threadRef: string, id: string): boolean {
 
 export function freshWebThread(threadRef: string, id: string): boolean {
   return personIds(id).some(
-    (owner) =>
-      threadRef.startsWith(`web:${owner}:`) && uuidSchema.safeParse(threadRef.slice(`web:${owner}:`.length)).success,
+    (owner) => threadRef.startsWith(`web:${owner}:`) && isUuid(threadRef.slice(`web:${owner}:`.length)),
   );
 }
 

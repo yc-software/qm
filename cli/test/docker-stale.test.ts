@@ -3,10 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { rmDir, runCli, standInPlugin, tmp, writeConfig } from "./e2e/harness.ts";
-
-const s32 = "x".repeat(32);
-const KEYS = "CAPABILITY CORE_SIGNING PORTAL_IDENTITY SKILL_SIGNING OIDC_CLIENT PORTAL_SESSION".split(" ");
-const ENV = `PUBLIC_API_URL=http://qm-acme-core:8080\nOIDC_CLIENT_ID=c\nPORTAL_EXPECTED_TEAM_ID=T1\nCONNECTOR_SECRET_KEY=${s32}\n${KEYS.map((k) => `${k}_SECRET=${s32}`).join("\n")}\n`;
+import { writeDotEnv } from "./fly-fixture.ts";
 
 const FAKE_DOCKER = `#!/usr/bin/env node
 const fs = require("node:fs");
@@ -32,7 +29,7 @@ else if (cmd === "ps") {
 test("docker up/plan catch stale org services before mutation while keeping valid, sandbox, and other-org containers", () => {
   const dep = tmp("docker-stale");
   const [state, log] = [join(dep, ".state.json"), join(dep, ".docker.log")];
-  writeFileSync(join(dep, ".env"), ENV);
+  writeDotEnv(dep, { PUBLIC_API_URL: "http://qm-acme-core:8080" });
   writeFileSync(join(dep, "docker"), FAKE_DOCKER, { mode: 0o755 });
   const seed = { "qm-other-watcher": { "qm.org": "other" }, "qm-sbx-1": { "qm.org": "acme", "qm.sandbox": "1" } };
   writeFileSync(state, JSON.stringify({ containers: seed }));

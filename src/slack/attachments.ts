@@ -1,7 +1,7 @@
-import { sleep } from "./util.ts";
+import { sleep } from "../util/async.ts";
 import { channelShareTs, parseUploadedFileIds, slackErrorCode } from "./payloads.ts";
+import { MAX_INBOUND_FILES } from "../core/attachments.ts";
 import {
-  MAX_ATTACHMENTS_PER_TURN,
   processInboundFiles,
   readOutgoingFiles,
   responseBytes,
@@ -81,11 +81,11 @@ export async function stageSlackFiles(
   },
 ): Promise<ProcessedInbound> {
   const hydrated = await hydrateSlackFiles(
-    files.slice(0, MAX_ATTACHMENTS_PER_TURN),
+    files.slice(0, MAX_INBOUND_FILES),
     async (id) => ((await client.files.info({ file: id })) as { file?: SlackFile } | undefined)?.file,
   );
   return processInboundFiles(
-    [...hydrated, ...files.slice(MAX_ATTACHMENTS_PER_TURN)],
+    [...hydrated, ...files.slice(MAX_INBOUND_FILES)],
     (f) => downloadSlackFile(f, { token: deps.token, ...(deps.trustedHost ? { trustedHost: deps.trustedHost } : {}) }),
     (bytes) => deps.core.stageBlob(bytes),
     {
@@ -106,7 +106,8 @@ async function waitForShareCommit(client: UploadClient, channel: string, fileId:
     let info: unknown;
     try {
       info = await client.files.info({ file: fileId });
-    } catch {
+    } catch (err) {
+      swallow(`slack: files.info ${fileId}`, err);
       return undefined;
     }
     const ts = channelShareTs(info, channel);
@@ -132,12 +133,11 @@ export async function uploadAttachments(
     ...(opts.initialComment ? { initial_comment: opts.initialComment } : {}),
     file_uploads: fileUploads,
   });
-  let messageTs: string | undefined;
   for (const fileId of parseUploadedFileIds(res)) {
-    const sharedTs = await waitForShareCommit(client, channel, fileId);
-    messageTs ??= sharedTs;
+    const messageTs = await waitForShareCommit(client, channel, fileId);
+    if (messageTs) return { uploaded: true, messageTs };
   }
-  return { uploaded: true, ...(messageTs ? { messageTs } : {}) };
+  return { uploaded: true };
 }
 
 export function uploadFailureNote(err: unknown): string {

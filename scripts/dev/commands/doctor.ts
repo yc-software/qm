@@ -1,8 +1,7 @@
-import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { listSlots, readSlotFlag, slotFlagged, slotPorts } from "../lib/pool.ts";
-import { heartbeatFresh, leaseStale, listLeases, myLease, supervisorAlive } from "../lib/lease.ts";
+import { heartbeatFresh, leaseOrgId, leaseStale, listLeases, myLease, supervisorAlive } from "../lib/lease.ts";
 import { callerEnvSnapshot, gitHead, repoRoot } from "../lib/envctx.ts";
 import { portHolders } from "../lib/proc.ts";
 import { resolveSocketPath, supervisorReachable, supervisorRequest } from "../lib/client.ts";
@@ -154,23 +153,30 @@ export async function runDoctor(opts: { json: boolean; fix: boolean; store: stri
         sock,
         "POST",
         "/reload",
-        { callerEnv: callerEnvSnapshot(), force: false, dryRun: true },
+        {
+          callerEnv: callerEnvSnapshot(process.env.DEV_INSTANCE_ORG_ID ?? leaseOrgId(mine)),
+          force: false,
+          dryRun: true,
+        },
         60_000,
-      ).catch(() => null);
+      ).catch((err) => ({ status: 0, body: { reason: errMessage(err) } }));
+      const checked = reload.body?.ok === true && typeof reload.body.envSha === "string";
+      const matches = checked && reload.body.envSha === status.envSha;
+      const comparison = matches
+        ? `env matches boot (${status.envSha})`
+        : "environment changed since boot -- children run stale env";
       checks.push({
         id: "env-drift",
-        ok: reload?.body?.noop !== false,
+        ok: matches,
         severity: "warn",
-        detail:
-          reload?.body?.noop === false
-            ? "environment changed since boot -- children run stale env"
-            : `env matches boot (${status.envSha})`,
-        remedy: reload?.body?.noop === false ? "dev up  (rolling reload with fresh env)" : undefined,
+        detail: checked ? comparison : `could not check environment: ${reload.body?.reason ?? `HTTP ${reload.status}`}`,
+        remedy: checked && !matches ? "dev up  (rolling reload with fresh env)" : undefined,
       });
     }
   }
 
-  for (const lease of listLeases(opts.store)) {
+  const leases = listLeases(opts.store);
+  for (const lease of leases) {
     if (leaseStale(lease)) {
       checks.push({
         id: `stale-lease:${lease.slot}`,
@@ -192,9 +198,9 @@ export async function runDoctor(opts: { json: boolean; fix: boolean; store: stri
   }
 
   if (worktree) {
+    const leased = new Set(leases.map((l) => l.slot));
     for (const [slot, ports] of validSlots) {
-      const lease = listLeases(opts.store).find((l) => l.slot === slot);
-      if (lease) continue;
+      if (leased.has(slot)) continue;
       for (const [name, port] of Object.entries(ports)) {
         if (name === "supervisor" || name === "prodProxy" || name === "slackHealth") continue;
         const holders = portHolders(port);
@@ -219,16 +225,6 @@ export async function runDoctor(opts: { json: boolean; fix: boolean; store: stri
     detail: docker ? "docker daemon reachable" : "docker daemon unreachable (local Postgres + local sandbox need it)",
     remedy: docker ? undefined : "start Docker Desktop / colima",
   });
-  if (worktree) {
-    checks.push({
-      id: "local-sandbox-code",
-      ok: true,
-      severity: "info",
-      detail: existsSync(join(worktree, "src/sandbox/local-sandbox.ts"))
-        ? "worktree supports the local sandbox backend"
-        : "worktree predates the local sandbox backend (dev up will refuse; use --sandbox sprites)",
-    });
-  }
 
   const fixed: string[] = [];
   if (opts.fix) {

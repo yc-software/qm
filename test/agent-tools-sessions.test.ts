@@ -56,17 +56,10 @@ test("agent mail is screened separately, logged privately, and delivered once ac
 
 test("a peer task arrives mid-turn as handed-off work while other mail keeps the routine banner", async () => {
   const tc = fakeToolContext();
-  const mail = (id: string, text: string, peerDepth?: number) => ({
-    id,
-    senderId: "other",
-    recipientId: "here",
-    actor: { id: "U1", type: "internal" as const },
-    audience: [],
-    text,
-    createdAt: 1,
-    ...(peerDepth === undefined ? {} : { peerDepth }),
-  });
-  let pending = [mail("task", "please migrate the table", 1), mail("fyi", "build is green")];
+  let pending = [
+    childMail("please migrate the table", { id: "task", peerDepth: 1 }),
+    childMail("build is green", { id: "fyi" }),
+  ];
   tc.sessionSyscalls = {
     ...unusedSessionSyscalls(),
     receive: async () => pending,
@@ -90,7 +83,7 @@ test("a peer task arrives mid-turn as handed-off work while other mail keeps the
   assert.ok(!out.includes("do not acknowledge routine completions):\nplease migrate the table"));
 });
 
-test("quarantined mail remains pending for release and mailbox failures preserve carrier output", async () => {
+test("quarantined mail remains pending for release and mailbox failures are logged beside carrier output", async (t) => {
   const tc = fakeToolContext();
   let pending = true;
   let release = false;
@@ -128,11 +121,13 @@ test("quarantined mail remains pending for release and mailbox failures preserve
   tc.sessionSyscalls.receive = async () => {
     throw new Error("flag disabled");
   };
+  const warn = t.mock.method(console, "warn", () => undefined);
   const third = await call(
     createAgentTools(ref).find((tool) => tool.name === "files"),
     { action: "read", path: "a.txt" },
   );
   assert.ok(JSON.stringify(third).includes("data"));
+  assert.match(String(warn.mock.calls[0]?.arguments[0]), /receive session mail: .*flag disabled/);
 });
 
 test("conversation coordinators cannot execute commands through any command tool", async () => {
@@ -354,14 +349,14 @@ test("subagents read renders each child's liveness compactly", async () => {
               {
                 sessionId: "s2",
                 title: "fresh",
-                activity: { status: "running", startedAgoMs: 5_000, unread: 0 },
+                activity: { status: "running", startedAgoMs: 149_999, unread: 0 },
               },
               {
                 sessionId: "s3",
                 title: "reviewer",
                 activity: {
                   status: "idle",
-                  stepAgoMs: 7_200_000,
+                  stepAgoMs: 2.5 * 3_600_000 - 1,
                   tool: "files",
                   outcome: "errored",
 
@@ -371,7 +366,7 @@ test("subagents read renders each child's liveness compactly", async () => {
               {
                 sessionId: "s4",
                 title: "quiet",
-                activity: { status: "idle", stepAgoMs: 5_000, tool: "", unread: 2 },
+                activity: { status: "idle", stepAgoMs: 2.5 * 86_400_000 - 1, tool: "", unread: 2 },
               },
             ],
           },
@@ -382,9 +377,9 @@ test("subagents read renders each child's liveness compactly", async () => {
     textOut(await call(subagents, { action: "read" })),
     [
       "- builder (s1) — running; last step execute 42s ago; working on: Running tests; 1 message it has not read yet — last said: on it",
-      "- fresh (s2) — running; started 5s ago, no tool step yet",
+      "- fresh (s2) — running; started 2m ago, no tool step yet",
       "- reviewer (s3) — idle; last turn errored; last step files 2h ago",
-      "- quiet (s4) — idle; last step 5s ago; 2 messages it has not read yet",
+      "- quiet (s4) — idle; last step 2d ago; 2 messages it has not read yet",
     ].join("\n"),
   );
   assert.equal(
@@ -473,8 +468,12 @@ test("sessions search forwards a bounded query and preserves source references a
   const tool = createAgentTools({ current: tc }, { surfaceName: "web" }).find((t) => t.name === "sessions")!;
   assert.match(textOut(await call(tool, { action: "search" })), /requires `query`/);
   assert.deepEqual(seen, []);
-  const output = JSON.parse(textOut(await call(tool, { action: "search", query: "memo", limit: 3 })));
+  const [message, partial] = textOut(await call(tool, { action: "search", query: "memo", limit: 3 })).split(
+    " Partial results: ",
+  );
   assert.deepEqual(seen, [{ query: "memo", limit: 3 }]);
+  assert.match(message!, /^\[error\] search failed in: conversations\. .*not evidence that nothing exists/);
+  const output = JSON.parse(partial!);
   assert.deepEqual(output.hits[0].metadata, { sessionId: "source", seq: 7 });
   assert.deepEqual(output.failedBackends, ["conversations"]);
 });

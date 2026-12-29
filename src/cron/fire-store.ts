@@ -27,21 +27,20 @@ export const FIRE_RETENTION_KEEP_PER_CRON = 100;
 
 interface FireColumn {
   name: string;
-  cast: "text" | "bigint";
   value(cronId: string, entry: CronFireLogEntry): string | number | null;
 }
 
 const FIRE_COLUMN_DEFS: readonly FireColumn[] = [
-  { name: "cron_id", cast: "text", value: (cronId) => cronId },
-  { name: "fire_key", cast: "text", value: (_cronId, e) => e.fireKey },
-  { name: "thread_ref", cast: "text", value: (_cronId, e) => e.threadRef },
-  { name: "session_id", cast: "text", value: (_cronId, e) => e.sessionId ?? null },
-  { name: "fired_at", cast: "bigint", value: (_cronId, e) => e.firedAt },
-  { name: "scheduled_at", cast: "bigint", value: (_cronId, e) => e.scheduledAt ?? null },
-  { name: "ended_at", cast: "bigint", value: (_cronId, e) => e.endedAt ?? null },
-  { name: "status", cast: "text", value: (_cronId, e) => e.status ?? null },
-  { name: "note", cast: "text", value: (_cronId, e) => (e.note !== undefined ? pgTextSafe(e.note) : null) },
-  { name: "reply", cast: "text", value: (_cronId, e) => (e.reply !== undefined ? pgTextSafe(e.reply) : null) },
+  { name: "cron_id", value: (cronId) => cronId },
+  { name: "fire_key", value: (_cronId, e) => e.fireKey },
+  { name: "thread_ref", value: (_cronId, e) => e.threadRef },
+  { name: "session_id", value: (_cronId, e) => e.sessionId ?? null },
+  { name: "fired_at", value: (_cronId, e) => e.firedAt },
+  { name: "scheduled_at", value: (_cronId, e) => e.scheduledAt ?? null },
+  { name: "ended_at", value: (_cronId, e) => e.endedAt ?? null },
+  { name: "status", value: (_cronId, e) => e.status ?? null },
+  { name: "note", value: (_cronId, e) => (e.note !== undefined ? pgTextSafe(e.note) : null) },
+  { name: "reply", value: (_cronId, e) => (e.reply !== undefined ? pgTextSafe(e.reply) : null) },
 ];
 
 const FIRE_COLUMNS = FIRE_COLUMN_DEFS.map((c) => c.name).join(", ");

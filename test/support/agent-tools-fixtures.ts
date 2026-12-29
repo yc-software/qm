@@ -21,6 +21,7 @@ export const cronRecord = <T extends object>(over: T) => ({
 
 export function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute"]>[1] }): ToolContext {
   return {
+    scratchAvailable: true,
     async execute(command, opts) {
       if (sink) sink.lastExecOpts = opts;
       return { stdout: `ran ${command}`, stderr: "", code: 0, timedOut: false };
@@ -337,7 +338,7 @@ export const unusedSessionSyscalls = () => ({
   write: async () => ({ ok: false as const, message: "unused" }),
   read: async () => ({ ok: false as const, message: "unused" }),
 });
-export const childMail = (text: string) => ({
+export const childMail = (text: string, extra: { id?: string; peerDepth?: number } = {}) => ({
   id: "mail",
   senderId: "child",
   recipientId: "parent",
@@ -345,6 +346,7 @@ export const childMail = (text: string) => ({
   audience: [],
   text,
   createdAt: 1,
+  ...extra,
 });
 
 export const clientTool = (name: string, timeoutMs?: number): ClientToolDeclaration => ({

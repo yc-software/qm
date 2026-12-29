@@ -281,6 +281,20 @@ test("connector token route normalizes expiry seconds before storing", async () 
 const X_ENV = { X_OAUTH_CLIENT_ID: "xid", X_OAUTH_CLIENT_SECRET: "xsecret" } as NodeJS.ProcessEnv;
 const X_STATE_LIMIT = 500;
 
+test("an OAuth state store failure is a server error, not an unconfigured provider", async () => {
+  const srv = start(async () => ({ ok: true, status: 200, json: async () => ({}) }));
+  srv.built.oauthFlows.start = async () => {
+    throw new Error("state store down");
+  };
+  try {
+    const startPath = `/v1/connectors/oauth/google/start?principalId=U1&redirectUri=${encodeURIComponent(`${srv.base}/cb`)}`;
+    const res = await fetch(`${srv.base}${startPath}`, { headers: sign("GET", startPath) });
+    assert.equal(res.status, 500);
+  } finally {
+    await srv.close();
+  }
+});
+
 test("authorize state stays inside the tightest provider limit and still carries the PKCE verifier", async () => {
   let body = "";
   const srv = start(

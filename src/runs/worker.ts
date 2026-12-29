@@ -8,13 +8,11 @@ import type { Orchestrator } from "../core/orchestrator.ts";
 import {
   HeldTurnError,
   isNonRetryable,
-  NonRetryableTurnError,
   ProviderTurnError,
   turnErrorCode,
   turnFailureMessage,
 } from "../core/turn-error.ts";
 import {
-  countedClaims,
   CRASHED,
   errorParks,
   handbackStop,
@@ -26,8 +24,7 @@ import {
   type RunStore,
 } from "./run-store.ts";
 import { errMessage, errorAlreadyReported, reportFailure, swallow, swallowAs } from "../util/errors.ts";
-import { sleep } from "../util/async.ts";
-import { retryDelay } from "./retry-delay.ts";
+import { jitteredBackoffMs, sleep } from "../util/async.ts";
 import { FLUSH_MS, traceQueued } from "../../plugins/chassis/src/error-reporting.ts";
 import { type Tenant, withTenant } from "../tenants/context.ts";
 
@@ -44,6 +41,7 @@ export const LEASE_LOST_CONSECUTIVE = 3;
 export const SHUTDOWN_SETTLE_MS = 5_000;
 
 const SHUTDOWN_HANDBACK_MS = 3_000;
+const RUN_RETRY_BACKOFF = { baseDelayMs: 15_000, maxDelayMs: 60_000 };
 
 export const SHUTDOWN_RELEASE_MS = SHUTDOWN_SETTLE_MS + SHUTDOWN_HANDBACK_MS;
 
@@ -69,7 +67,7 @@ export async function processRun(
         "messaging.message.receive.latency":
           run.startedAt !== null ? Math.max(0, run.startedAt - run.createdAt) : undefined,
         "qm.surface": request.surface,
-        "qm.origin": "origin" in request ? request.origin.kind : undefined,
+        "qm.origin": request.origin.kind,
         "qm.tenant": run.tenantId,
       },
       () => attemptRun(tenant, deps, { ...run, request }, opts),
@@ -138,8 +136,6 @@ async function attemptRun(
   };
   try {
     if (opts?.shutdown?.aborted) return { status: "queued", sessionId: run.sessionId, runId: run.id };
-    if (run.request.swarm && countedClaims(run) > 3) throw new NonRetryableTurnError("swarm claim budget exhausted");
-    if (!("origin" in run.request)) throw new NonRetryableTurnError("stored run request has no origin");
     started = true;
     const turn = deps.orchestrator.handleTurn({
       ...run.request,
@@ -188,7 +184,7 @@ async function attemptRun(
       );
     await deps.runs.fail(run.id, token, turnFailureMessage(err), {
       retry: !isNonRetryable(err),
-      retryAfterMs: retryDelay(run.errorAttempts),
+      retryAfterMs: jitteredBackoffMs(run.errorAttempts + 1, RUN_RETRY_BACKOFF),
       stop: runStopFor(err),
     });
     throw err;

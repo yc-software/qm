@@ -12,8 +12,11 @@ import type { Principal, Session } from "../src/types.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import { testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
+import { mainChatThreadRef, PERSONAL_BOT } from "../plugins/chassis/src/main-chat.ts";
 import { testCore } from "./support/build-app.ts";
 import { testTenant } from "./support/test-tenant.ts";
+import { guestRef } from "../src/resolution/guest-audience.ts";
+import { genericChatTs } from "../src/surfaces/generic-chat/protocol.ts";
 
 type Page = { sessions: Session[]; pinned?: Session[]; nextCursor: string | null; hasArchived?: boolean };
 
@@ -105,6 +108,73 @@ test("the session list pages top-level chats newest first and keeps pinned, arch
   });
 });
 
+test("bot= lists only the personal, shared or one persona's chats", async () => {
+  await withServer(async (built, get) => {
+    const [personal, persona] = [await chat(built, "web:U1:me", "Me"), await chat(built, "web:U1:p", "P")];
+    await built.sessions.setPersona(persona.id, "p-1");
+    const shared = await built.sessions.getOrCreateByThread("web:U1:g", "group", personalScope("U1"), undefined, "web");
+    await built.sessions.addParticipant(shared.id, "U1", "Shared");
+    for (const [bot, want] of [
+      ["personal", personal],
+      ["shared", shared],
+      ["p-1", persona],
+    ] as const)
+      assert.deepEqual(
+        ((await get(`/v1/sessions?principalId=U1&bot=${bot}`)).body as Page).sessions.map((s) => s.id),
+        [want.id],
+      );
+  });
+});
+
+test("bot=overview returns each bot's latest, unread, main and working rows past the first page", async () => {
+  await withServer(async (built, get) => {
+    const overview = async () =>
+      (await get("/v1/sessions?principalId=U1&bot=overview")) as { status: number; body: Page };
+    assert.equal((await overview()).status, 403);
+    await built.featureFlags.setEnabled("bot-first", personalScope("U1"), true, "admin");
+    const main = await chat(built, mainChatThreadRef("U1", PERSONAL_BOT), "Main");
+    const say = (text: string, narration?: boolean) =>
+      built.sessions.append(
+        { sessionId: main.id },
+        { kind: "AgentMessage", text, ...(narration ? { variant: "narration" as const } : {}) },
+      );
+    const said = await say("draft");
+    await built.sessions.appendEdit(
+      { sessionId: main.id },
+      { kind: "Retraction", targetSeq: said.seq, body: { action: "edited", text: "final" } },
+      said.seq,
+    );
+    await say("internal", true);
+    const gone = await say("gone");
+    await built.sessions.append(
+      { sessionId: main.id },
+      { kind: "Retraction", targetSeq: gone.seq, body: { action: "deleted" } },
+    );
+    const unread = await chat(built, "web:U1:unread", "Unread");
+    await built.sessions.append({ sessionId: unread.id }, { kind: "AgentMessage", text: "hi" });
+    const persona = await chat(built, "web:U1:persona", "Persona");
+    await built.sessions.setPersona(persona.id, "p-1");
+    const working = await chat(built, "web:U1:working", "Working");
+    await built.runs.enqueue({ sessionId: working.threadRef, request: enqueueRequest(working.threadRef) });
+    const idle = await chat(built, "web:U1:idle", "Idle");
+    for (let i = 0; i < 55; i++) await chat(built, `web:U1:n${i}`, `Newer ${i}`);
+    const latest = await chat(built, "web:U1:latest", "Latest");
+
+    const { body } = await overview();
+    const ids = body.sessions.map((s) => s.id);
+    assert.deepEqual(new Set(ids), new Set([main.id, unread.id, persona.id, working.id, latest.id]));
+    assert.ok(!ids.includes(idle.id));
+    assert.equal(body.nextCursor, null);
+    assert.deepEqual(
+      new Map(body.sessions.filter((s) => s.replyPreview).map((s) => [s.id, s.replyPreview])),
+      new Map([
+        [main.id, "final"],
+        [unread.id, "hi"],
+      ]),
+    );
+  });
+});
+
 test("a parent row counts its running subagents and its children load on demand", async () => {
   await withServer(async (built, get) => {
     const parent = await chat(built, "web:U1:parent", "Parent");
@@ -147,6 +217,33 @@ test("one row can be looked up by id or thread, and only by someone who can see 
     assert.equal("spawnMeta" in byId.session, false);
     assert.equal((await get(`/v1/sessions/row?principalId=U2&id=${session.id}`)).status, 404);
     assert.equal((await get("/v1/sessions/row?principalId=U1")).status, 400);
+
+    const direct = await chat(built, "partner-chat:12:dm:42:7", "Earlier chat");
+    const group = await chat(built, "partner-chat:12:group:42:7", "Current chat");
+    const guestGroup = await chat(built, guestRef("partner-chat:12:group:42:9"), "Chat with guests");
+    await built.app.ingestSurfaceEvents(
+      [
+        { container: "partner-chat:12:dm:42", sub: "7" },
+        { container: "partner-chat:12:group:42", sub: "9" },
+      ].map(({ container, sub }) => ({
+        surface: "partner-chat",
+        container,
+        sub,
+        self: true,
+        bot: true,
+        ts: genericChatTs("2026-01-01T00:00:00Z", "8"),
+      })),
+      "partner-chat",
+    );
+    const lookup = (threadRef: string, principalId = "U1") =>
+      get(`/v1/sessions/row?${new URLSearchParams({ principalId, threadRef, surfaceMessageId: "8" })}`);
+    assert.equal((await lookup(group.threadRef)).status, 404);
+    for (const delivered of [direct, guestGroup]) {
+      const result = await lookup(delivered.threadRef);
+      assert.equal(result.status, 200, delivered.threadRef);
+      assert.equal((result.body as { session: Session }).session.id, delivered.id);
+      assert.equal((await lookup(delivered.threadRef, "U2")).status, 404);
+    }
   });
 });
 
@@ -168,7 +265,7 @@ test("meeting=1 pages owned and shared non-archived meetings past >50 newer chat
     };
     const owned = await mkMeeting("00000000-0000-4000-8000-000000000001", "U1", "Owned meeting");
     const shared = await mkMeeting("00000000-0000-4000-8000-000000000002", "U2", "Shared meeting");
-    await built.sessions.addMeetingAttendees(testTenant, shared.id, ["U1"]);
+    await built.sessions.addParticipant(shared.id, "U1");
     const archived = await mkMeeting("00000000-0000-4000-8000-000000000003", "U1", "Archived meeting");
     await built.sessions.updateParticipantView(archived.id, "U1", { archived: true });
     await mkMeeting("00000000-0000-4000-8000-000000000004", "U2", "Foreign meeting");

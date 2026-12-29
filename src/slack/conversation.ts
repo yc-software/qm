@@ -1,10 +1,10 @@
 import { resolveMentions } from "./mrkdwn.ts";
-import type { OverheardMessage } from "../types.ts";
+import type { ConversationKind, ConversationTurn, OverheardMessage } from "../types.ts";
 export { resolveMentions } from "./mrkdwn.ts";
 import { encodeTs } from "./reactions.ts";
 import { summarizeReactions, type ReactionTally } from "../surfaces/reactions.ts";
 import {
-  buildContextWindow as buildSurfaceContextWindow,
+  buildContextWindow,
   clipText,
   compareTs as compareSlackTimestamps,
   detectInputs,
@@ -13,12 +13,12 @@ import {
 } from "../surfaces/context-window.ts";
 export { MAX_RECENT_MESSAGES } from "../surfaces/context-window.ts";
 
-export function buildContextWindow(
+export function buildSlackContextWindow(
   scanned: readonly RecentMessage[],
   opts: { count: number; match?: string; scanHasMore?: boolean; nameById?: ReadonlyMap<string, string> },
-): ReturnType<typeof buildSurfaceContextWindow> {
+): ReturnType<typeof buildContextWindow> {
   const { nameById, ...rest } = opts;
-  return buildSurfaceContextWindow(scanned, {
+  return buildContextWindow(scanned, {
     ...rest,
     renderText: (text) => resolveMentions(text, nameById),
     clipChars: MAX_CONTEXT_MESSAGE_CHARS,
@@ -83,19 +83,13 @@ function arrangeForDisplay(messages: readonly RecentMessage[]): Array<{ message:
 
 export interface ConversationView {
   contextNote?: string;
-  channel: { kind: "dm" | "channel" | "group"; isPrivate?: boolean };
+  channel: { kind: ConversationKind; isPrivate?: boolean };
   messages: readonly RecentMessage[];
   here: { kind: "thread"; youOpenedIt: boolean; openerText?: string } | { kind: "top-level" };
   nameById?: ReadonlyMap<string, string>;
 }
 
-export interface ConversationTurn {
-  role: "user" | "bot" | "assistant";
-  name?: string;
-  text: string;
-}
-
-export type { OverheardMessage } from "../types.ts";
+export type { ConversationTurn, OverheardMessage } from "../types.ts";
 
 export interface RenderedConversation {
   header: string;

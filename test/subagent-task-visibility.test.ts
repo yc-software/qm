@@ -1,3 +1,4 @@
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
@@ -6,13 +7,14 @@ import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { settle } from "./support/settle.ts";
 import type { Run } from "../src/runs/run-store.ts";
-import { personalScope, type TurnRequest } from "../src/types.ts";
+import { personalScope } from "../src/types.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { isAgentReply, USER_ITEM_KINDS } from "../src/sessions/items.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { testCapability } from "./support/session-syscalls.ts";
+import type { TurnExtra } from "./support/turn-extra.ts";
 
-async function conversation(built: ReturnType<typeof buildApp>, threadRef: string, extra: Partial<TurnRequest> = {}) {
+async function conversation(built: ReturnType<typeof buildApp>, threadRef: string, extra: TurnExtra = {}) {
   await built.app.turn({
     surface: "test",
     actor: { externalId: "U1" },
@@ -96,11 +98,13 @@ test("a wake's reply in a web conversation replaces the agent's reply since the 
     rewritten.text!.includes(`your last message to the person, the one beginning "${stacked.text!.slice(0, 20)}`),
   );
 
+  const continued = await subagentReply({ ...dm, syscalls: dm.bind({ runId: rewritten.turnId! }) });
+  assert.deepEqual(continued.body.supersedes, [rewritten.seq], "a child of a wake replaces that wake's progress");
   assert.ok((await peer.syscalls.write({ wake: true, target: session.id, text: "take this over" })).ok);
   const fromPeer = async () => [await latestRun()].find((run) => run?.request.sessionSenderId === peer.session.id);
   assert.deepEqual(
     (await replyTo(fromPeer)).body.supersedes,
-    [rewritten.seq],
+    [continued.seq],
     "a handoff replaces the previous rewrite",
   );
 
@@ -132,13 +136,13 @@ test("a wake's reply in a web conversation replaces the agent's reply since the 
   const narration = typed.findLast((item) => item.kind === "AgentMessage" && item.variant === "narration")!;
   const answered = typed.findLast(isAgentReply)!;
   assert.deepEqual(answered.body.supersedes, [narration.seq], "a typed turn's answer supersedes its own narration");
-  const afterNarration = await subagentReply();
-  assert.deepEqual(afterNarration.body.supersedes, [answered.seq]);
+  const newer = { ...dm, syscalls: dm.bind({ runId: answered.turnId! }) };
+  const late = await subagentReply(dm);
+  assert.equal(late.body.supersedes, undefined, "an earlier task cannot overwrite the newer answer");
+  const afterNarration = await subagentReply(newer);
+  assert.deepEqual(afterNarration.body.supersedes, [answered.seq], "the newer task leaves the late result alone");
 
-  await built.app.upsertDirectory([
-    { principalId: "U1", displayName: "First", type: "internal" },
-    { principalId: "U2", displayName: "Second", type: "internal" },
-  ]);
+  await seedMembers(built.app, [testMember("U1", "First"), testMember("U2", "Second")]);
   const spawned = (await built.app.spawnSession("U1", { scopeId: personalScope("U1") }))!.session;
   assert.equal((await built.app.addSessionParticipants(testTenant, spawned.id, "U1", ["U2"], ["U2"])).status, "ok");
   const chat = { kind: "group" as const, channelRef: spawned.threadRef, threadRef: spawned.threadRef };
@@ -153,10 +157,10 @@ test("a wake's reply in a web conversation replaces the agent's reply since the 
   const theirs = await lastReply(shared.session.id);
   const added = await subagentReply(shared);
   assert.ok(added.seq > theirs.seq && added.body.supersedes === undefined, "a reply to someone else is not replaced");
-  await built.app.turn({ ...turn, conversation: chat });
+  const latest = await conversation(built, chat.threadRef, { ...turn, conversation: chat });
   const mine = await lastReply(shared.session.id);
   assert.equal((await subagentReply(second)).body.supersedes, undefined, "their wake leaves my reply alone");
-  assert.deepEqual((await subagentReply(shared)).body.supersedes, [mine.seq], "my wake passes over their report");
+  assert.deepEqual((await subagentReply(latest)).body.supersedes, [mine.seq], "my wake passes over their report");
 });
 
 test("a wake runs with a Slack bot's restrictions when either side does a bot's work, and never bot-flagged in a person's conversation", async () => {

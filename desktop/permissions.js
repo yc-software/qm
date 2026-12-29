@@ -2,35 +2,56 @@ const api = window.permissions;
 const message = document.getElementById("message");
 const enable = document.getElementById("enable");
 const proceed = document.getElementById("continue");
+const guide = document.getElementById("guide");
 const names = {
   accessibility: "Accessibility",
   screen_recording: "Screen & System Audio Recording",
   input_monitoring: "Input Monitoring",
 };
-let selected = "accessibility";
+let selected;
+let state = {};
 let checking = false;
 let requesting = false;
+function render() {
+  const missing = Object.keys(names).filter((permission) => !state[permission]);
+  const active = missing.includes(selected) ? selected : missing[0];
+  for (const step of document.querySelectorAll(".step")) {
+    const permission = step.dataset.permission;
+    step.classList.toggle("done", state[permission] === true);
+    step.classList.toggle("active", permission === active);
+    step.querySelector("[data-settings]").classList.toggle("primary", permission === active);
+    if (permission === active) step.append(guide);
+  }
+  guide.hidden = !active;
+  if (active) {
+    const destination = document.getElementById("destination");
+    destination.textContent = `Turn on ${state.name ?? "QM"} in the ${names[active]} list.`;
+  }
+}
 async function refresh() {
   if (checking || requesting) return;
   checking = true;
   try {
-    const state = await api.status();
+    state = await api.status();
     document.querySelectorAll("[data-name]").forEach((node) => {
       node.textContent = state.name;
     });
-    if (state.icon) document.getElementById("icon").src = state.icon;
+    if (state.icon) document.querySelectorAll("[data-icon]").forEach((node) => (node.src = state.icon));
     document.getElementById("location").hidden = !state.misplaced;
     for (const permission of Object.keys(names)) {
       const label = document.getElementById(`${permission}-status`);
-      label.textContent = state[permission] ? "✓ Allowed" : "Needs access";
+      label.textContent = state[permission] ? "Allowed" : "Needs access";
       label.classList.toggle("ready", state[permission]);
+      label.classList.toggle("pending", !state[permission]);
     }
-    const ready = Object.keys(names).every((permission) => state[permission]);
+    const granted = Object.keys(names).filter((permission) => state[permission]).length;
+    const ready = granted === Object.keys(names).length;
     enable.hidden = ready;
     proceed.hidden = !ready;
-    message.textContent = ready
-      ? "You're ready. All three permissions are enabled."
-      : "We haven’t detected all three permissions yet. Follow the steps above, then check again.";
+    document.querySelector(".help").hidden = ready;
+    document.getElementById("check").hidden = ready;
+    message.textContent = ready ? "All set." : `${granted} of 3 allowed · checking automatically`;
+    render();
   } catch (error) {
     message.textContent = error.message;
   } finally {
@@ -48,9 +69,7 @@ document.querySelectorAll("[data-settings]").forEach((button) => {
   button.addEventListener("click", () =>
     action(async () => {
       selected = button.dataset.settings;
-      document.getElementById("guide-title").textContent = `Enable ${names[selected]}`;
-      document.getElementById("destination").textContent =
-        `Drop this app into the ${names[selected]} list, then turn on its switch.`;
+      render();
       await api.settings(selected);
     }),
   );
@@ -70,7 +89,7 @@ document.getElementById("later").addEventListener("click", () => action(() => ap
 proceed.addEventListener("click", () =>
   action(async () => {
     if (!(await api.close(true))) {
-      message.textContent = "Access changed. Enable all three permissions to continue.";
+      message.textContent = "Access changed. Allow all three to continue.";
       await refresh();
     }
   }),

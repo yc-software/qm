@@ -2,7 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import type { QmConfig } from "./config.ts";
-import { isDeploymentJunkFile } from "./deployment-files.ts";
+import { isDeploymentJunkFile, isProbablyBinary } from "./deployment-files.ts";
 import { CliError, errMessage, step, warn } from "./log.ts";
 import { deploymentSecretValue, readEnvFile, sleep, trimTrailingSlashes } from "./util.ts";
 import { parseToolDescriptor } from "./tool-descriptor.ts";
@@ -40,7 +40,7 @@ function textFile(root: string, path: string, prefix: string): DeploymentLayerFi
   if (stat.isSymbolicLink() || !stat.isFile())
     throw new CliError(`deployment layer file must be a regular file: ${path}`);
   const bytes = readFileSync(path);
-  if (bytes.includes(0) || !Buffer.from(bytes.toString("utf8"), "utf8").equals(bytes)) {
+  if (isProbablyBinary(bytes)) {
     throw new CliError(`deployment layer API only accepts text skill assets: ${path}`);
   }
   const rel = relative(root, path).split(sep).join("/");
@@ -131,7 +131,7 @@ export function deploymentLayerBody(sandboxDir: string): string {
   return body;
 }
 
-function signingHeaders(secret: string, method: string, path: string, body: string): Record<string, string> {
+export function signingHeaders(secret: string, method: string, path: string, body: string): Record<string, string> {
   const timestamp = Math.floor(Date.now() / 1000);
   const canonical = `${method}\n${path}\n${body}`;
   const signature = createHmac("sha256", secret).update(`v0:${timestamp}:${canonical}`).digest("hex");
@@ -217,23 +217,6 @@ export function httpDeploymentLayerTransport(
   };
 }
 
-export async function deploymentLayerRequest(opts: {
-  config: QmConfig;
-  configDir: string;
-  method: "GET" | "PUT";
-  body?: string;
-  envFile?: string;
-  transport: DeploymentLayerTransport;
-}): Promise<{ status: number; body: string }> {
-  return opts.transport({
-    config: opts.config,
-    configDir: opts.configDir,
-    method: opts.method,
-    body: opts.body ?? "",
-    ...(opts.envFile ? { envFile: opts.envFile } : {}),
-  });
-}
-
 export async function syncDeploymentLayer(opts: {
   config: QmConfig;
   transport: DeploymentLayerTransport;
@@ -257,14 +240,14 @@ export async function currentDeploymentLayerState(opts: {
   configDir: string;
   envFile?: string;
 }): Promise<DeploymentLayerState> {
-  const response = await deploymentLayerRequest({ ...opts, method: "GET" });
+  const response = await opts.transport({ ...opts, method: "GET", body: "" });
   if (response.status < 200 || response.status >= 300)
     throw new CliError(`deployment layer read failed (${response.status}): ${response.body}`);
   let parsed: unknown;
   try {
     parsed = JSON.parse(response.body);
-  } catch {
-    throw new CliError("deployment layer read returned unparseable JSON");
+  } catch (error) {
+    throw new CliError(`deployment layer read returned unparseable JSON (${errMessage(error)}): ${response.body}`);
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
     throw new CliError("deployment layer read returned invalid JSON");
@@ -307,12 +290,11 @@ export async function syncDeploymentLayerBody(
   let response: { status: number; body: string };
   for (let attempt = 1; ; attempt++) {
     try {
-      response = await deploymentLayerRequest({
+      response = await opts.transport({
         config: opts.config,
         configDir: opts.configDir,
         method: "PUT",
         body,
-        transport: opts.transport,
         ...(opts.envFile ? { envFile: opts.envFile } : {}),
       });
       break;

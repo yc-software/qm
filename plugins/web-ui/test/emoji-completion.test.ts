@@ -1,24 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { JSDOM } from "jsdom";
-import { testViteServer } from "./vite-server.ts";
+import { browserEnv } from "./browser-env.ts";
 
 test("emoji completion converts names and accepts suggestions without sending", async () => {
-  const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost" });
-  const originals = new Map<string, PropertyDescriptor | undefined>();
-  for (const key of [
-    "window",
-    "document",
-    "HTMLElement",
-    "HTMLTextAreaElement",
-    "Element",
-    "Node",
-    "InputEvent",
-  ] as const) {
-    originals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] });
-  }
-  const server = await testViteServer();
+  const { dom, vite: server, close } = await browserEnv({ html: '<div id="root"></div>' });
   try {
     const { html, render } = await server.ssrLoadModule("lit");
     const { emojiCompletion } = await server.ssrLoadModule("/src/emoji-completion.ts");
@@ -161,11 +146,6 @@ test("emoji completion converts names and accepts suggestions without sending", 
     key("Enter");
     assert.equal(commits, 2);
   } finally {
-    await server.close();
-    dom.window.close();
-    for (const [key, descriptor] of originals) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else Reflect.deleteProperty(globalThis, key);
-    }
+    await close();
   }
 });

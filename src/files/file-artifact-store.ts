@@ -4,6 +4,7 @@ import { text } from "node:stream/consumers";
 import type { ScopeId } from "../types.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { ByteRange, ByteSource } from "./durable-byte-store.ts";
+import { swallow } from "../util/errors.ts";
 
 export type FileDirection = "in" | "out";
 export type FileSource = "live" | "backfill";
@@ -166,6 +167,73 @@ export interface FileArtifactStore {
   delete(id: string): Promise<void>;
 }
 
+export async function loadAuthorizedArtifacts(
+  files: Pick<FileArtifactStore, "get" | "getMany">,
+  ids: readonly string[],
+  authorize: (artifact: FileArtifact) => boolean | Promise<boolean>,
+): Promise<{ artifacts: Map<string, FileArtifact>; failed: Set<string> }> {
+  const unique = [...new Set(ids)];
+  const failed = new Set<string>();
+  if (!unique.length) return { artifacts: new Map(), failed };
+  const loaded: FileArtifact[] = [];
+  if (files.getMany) {
+    try {
+      loaded.push(...(await files.getMany(unique)));
+    } catch (e) {
+      swallow("files: load artifacts", e);
+      for (const id of unique) failed.add(id);
+    }
+  } else {
+    const settled = await Promise.allSettled(unique.map((id) => files.get(id)));
+    settled.forEach((r, i) => {
+      if (r.status === "fulfilled") {
+        if (r.value) loaded.push(r.value);
+        return;
+      }
+      swallow(`files: load artifact ${unique[i]}`, r.reason);
+      failed.add(unique[i]!);
+    });
+  }
+  const { readable, failed: authFailed } = await authorizeArtifacts(loaded, authorize);
+  for (const id of authFailed) failed.add(id);
+  return { artifacts: new Map(readable.map((artifact) => [artifact.id, artifact])), failed };
+}
+
+export async function recheckAuthorizedArtifacts(
+  files: Pick<FileArtifactStore, "get" | "getMany">,
+  loaded: readonly FileArtifact[],
+  authorize: (artifact: FileArtifact) => boolean | Promise<boolean>,
+): Promise<Set<string>> {
+  const { artifacts } = await loadAuthorizedArtifacts(
+    files,
+    loaded.map((artifact) => artifact.id),
+    authorize,
+  );
+  const unchanged = loaded.filter((artifact) => {
+    const current = artifacts.get(artifact.id);
+    return current?.ownerScopeId === artifact.ownerScopeId && current.blobKey === artifact.blobKey;
+  });
+  return new Set(unchanged.map((artifact) => artifact.id));
+}
+
+async function authorizeArtifacts(
+  artifacts: readonly FileArtifact[],
+  authorize: (artifact: FileArtifact) => boolean | Promise<boolean>,
+): Promise<{ readable: FileArtifact[]; failed: Set<string> }> {
+  const settled = await Promise.allSettled(artifacts.map(async (artifact) => authorize(artifact)));
+  const readable: FileArtifact[] = [];
+  const failed = new Set<string>();
+  settled.forEach((r, i) => {
+    if (r.status === "fulfilled") {
+      if (r.value) readable.push(artifacts[i]!);
+      return;
+    }
+    swallow(`files: authorize artifact ${artifacts[i]!.id}`, r.reason);
+    failed.add(artifacts[i]!.id);
+  });
+  return { readable, failed };
+}
+
 export async function openAuthorizedArtifact(
   files: Pick<FileArtifactStore, "open" | "openArtifact">,
   artifact: FileArtifact,
@@ -215,7 +283,7 @@ export function decodeCursor(cursor: string): { createdAt: number; id: string } 
   }
 }
 
-export function clampLimit(limit?: number): number {
+export function clampFilePageLimit(limit?: number): number {
   if (limit == null || !Number.isFinite(limit) || limit <= 0) return DEFAULT_LIMIT;
   return Math.min(Math.floor(limit), MAX_LIMIT);
 }

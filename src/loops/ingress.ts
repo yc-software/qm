@@ -3,20 +3,22 @@ import { inTenant } from "../tenants/claim.ts";
 import type { TenantLookup } from "../tenants/lookup.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
-import type { Loop, LoopItem } from "./types.ts";
+import type { Loop, LoopItem, LoopOutput } from "./types.ts";
 import type { LoopStore } from "./loop-store.ts";
 import { loopItemId, type IngestEntryInput, type LoopItemLedger } from "./item-ledger.ts";
 import type { LoopOutputStore } from "./output-store.ts";
 import type { LoopFireService } from "./loop-fire.ts";
 import { getVerifier, type VerifierInput } from "../webhooks/verifiers.ts";
 import { hashId } from "../util/crypto.ts";
+import { jitteredBackoffMs } from "../util/async.ts";
 import { errMessage, swallow } from "../util/errors.ts";
-import { isObj } from "./sources/adapter.ts";
+import { isObj } from "../util/objects.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { withTenant } from "../tenants/context.ts";
 import { slackConversationRef } from "./sources/slack.ts";
 import { isDirectChannelType } from "../slack/payloads.ts";
-import { createGmailPushClient, verifyGmailPush, type GmailCursor, type GmailPushConfig } from "./gmail-push.ts";
+import { createGmailPushClient, type GmailCursor } from "./gmail-push.ts";
+import { gmailNotification, verifyGmailPush, type GmailPushConfig } from "../connectors/gmail-push.ts";
 import { personalScope } from "../types.ts";
 
 export interface LoopIngress {
@@ -64,6 +66,9 @@ function ledgerEntry(raw: IngressEntry, existing: LoopItem | undefined): IngestE
     sourcePayload: { ...existing.sourcePayload, ...base.sourcePayload },
   };
 }
+
+const awaitingConfirmation = (output: LoopOutput): boolean =>
+  output.state === "shipping" || output.state === "unconfirmed";
 
 export interface IngressDelivery {
   id: string;
@@ -133,21 +138,20 @@ export function createLoopIngress(deps: LoopIngressDeps) {
         .sort((a, b) => a.receivedAt - b.receivedAt)
         .slice(0, 20);
       const ingest = async (entries: IngressEntry[]) => {
-        for (const raw of entries) {
-          const existing = (await deps.items.get(loopItemId(source.loopId, raw.dedupeKey))) ?? undefined;
-          const entry = ledgerEntry(raw, existing);
-          if (!entry) continue;
-          const refreshed = existing && (entry.sourceAt ?? 0) > (existing.sourceAt ?? 0);
-          if (
-            refreshed &&
-            (await deps.outputs.byItem(existing.id)).some(
-              (output) => output.state === "shipping" || output.state === "unconfirmed",
-            )
-          )
-            throw new Error("Confirm the previous output before refreshing this conversation");
-          await deps.items.ingest([entry]);
-          if (refreshed) await deps.outputs.supersedeActiveSiblings(existing.id, "");
-        }
+        const known = await deps.items.getMany(entries.map((raw) => loopItemId(source.loopId, raw.dedupeKey)));
+        const existing = new Map(known.map((item) => [item.sourceKey, item]));
+        const refreshed: string[] = [];
+        const planned = entries.flatMap((raw) => {
+          const prior = existing.get(raw.dedupeKey);
+          const entry = ledgerEntry(raw, prior);
+          if (!entry) return [];
+          if (prior && (entry.sourceAt ?? 0) > (prior.sourceAt ?? 0)) refreshed.push(prior.id);
+          return [entry];
+        });
+        if ((await deps.outputs.byItem(refreshed)).some(awaitingConfirmation))
+          throw new Error("Confirm the previous output before refreshing this conversation");
+        await deps.items.ingest(planned);
+        await deps.outputs.supersedeActiveSiblings(refreshed, "");
       };
       for (const delivery of pending) {
         const attempt = delivery.attempts + 1;
@@ -174,7 +178,7 @@ export function createLoopIngress(deps: LoopIngressDeps) {
           swallow("Loop ingress delivery", error);
           await deps.sources.merge(source.id, { lastError: errMessage(error) });
           await deps.deliveries.merge(delivery.id, {
-            nextAttemptAt: Date.now() + Math.min(3_600_000, 30_000 * 2 ** Math.min(attempt, 7)),
+            nextAttemptAt: Date.now() + jitteredBackoffMs(attempt + 1, { baseDelayMs: 30_000, maxDelayMs: 3_600_000 }),
           });
           return;
         }
@@ -193,15 +197,9 @@ export function createLoopIngress(deps: LoopIngressDeps) {
         return;
       const queued = await deps.items.queued(source.loopId);
       if (queued.length) {
-        for (const item of queued) {
-          if (
-            (await deps.outputs.byItem(item.id)).some(
-              (output) => output.state === "shipping" || output.state === "unconfirmed",
-            )
-          )
-            return;
-          await deps.outputs.supersedeActiveSiblings(item.id, "");
-        }
+        const ids = queued.map((item) => item.id);
+        if ((await deps.outputs.byItem(ids)).some(awaitingConfirmation)) return;
+        await deps.outputs.supersedeActiveSiblings(ids, "");
         await deps.sources.merge(source.id, { nextWorkAt: Date.now() + 30_000 });
         const result = await deps.fire.fire(source.loopId, `loop-ingress:${source.id}:${randomUUID()}`, undefined, {
           enumerate: false,
@@ -357,18 +355,13 @@ export function createLoopIngress(deps: LoopIngressDeps) {
           ))
         )
           return { status: 401, body: "Invalid Pub/Sub identity" };
-        let notification: Record<string, unknown>;
+        let notification;
         try {
-          const envelope = JSON.parse(request.rawBody);
-          if (typeof envelope.message?.data !== "string") throw new Error("Missing data");
-          notification = JSON.parse(Buffer.from(envelope.message.data, "base64").toString());
-          if (typeof notification.emailAddress !== "string" || !/^\d+$/.test(String(notification.historyId)))
-            throw new Error("Invalid notification");
+          notification = gmailNotification(request.rawBody);
         } catch {
           return { status: 400, body: "Invalid Gmail notification" };
         }
-        const email = String(notification.emailAddress).toLowerCase();
-        const historyId = String(notification.historyId);
+        const { email, historyId } = notification;
         for (const tenant of await deps.tenants.gmailTenants(email))
           await inTenant(tenant, async () => {
             for (const source of await deps.sources.all())

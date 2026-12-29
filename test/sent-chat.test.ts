@@ -7,6 +7,7 @@ import { createLoopStore } from "../src/loops/loop-store.ts";
 import { createLoopItemLedger } from "../src/loops/item-ledger.ts";
 import { createLoopOutputStore } from "../src/loops/output-store.ts";
 import { testMap } from "./support/test-database.ts";
+import { createNoopAdvisoryLock } from "../src/persistence/advisory-lock.ts";
 
 test("sent chats are durable, idempotent, and isolated to the signed-in owner", async () => {
   const store = createLoopStore(testMap());
@@ -92,7 +93,7 @@ test("a sent email draft saves and sends into the original Gmail thread exactly 
       text: "Original sent message",
     },
     deps: {
-      loops: { store, items, outputs: createLoopOutputStore(testMap()) },
+      loops: { lock: createNoopAdvisoryLock(), store, items, outputs: createLoopOutputStore(testMap()) },
       keychain: { connectorAccessToken: async () => "test-token" },
       featureFlags: { enabled: async () => true },
     },

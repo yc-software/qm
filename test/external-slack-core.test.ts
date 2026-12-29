@@ -218,7 +218,7 @@ test("external broker requires the current run lease and both external-safe and 
       await externalSlackCapabilityAllowed(tenant, { ...claims, ...patch }, { runs, acl, externalSlackPolicies }),
       false,
     );
-  await acl.revoke(tenant, "org:default-org", encodeRef(serviceCredRef("safe")), "org:default-org", "U1");
+  await acl.revoke(tenant, "org:default-org", encodeRef(serviceCredRef("safe")), "org:default-org");
   assert.equal(await externalSlackCapabilityAllowed(tenant, claims, { runs, acl, externalSlackPolicies }), false);
 });
 

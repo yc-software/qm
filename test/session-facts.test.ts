@@ -6,6 +6,7 @@ import { scopeId, type Conversation, type Principal } from "../src/types.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import type { TurnSurfaceOrigin } from "../src/surfaces/contract.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import type { InputExtra } from "./support/turn-extra.ts";
 
 const actor: Principal = { id: "U1", type: "internal" };
 const scope = scopeId("personal", "U1");
@@ -15,7 +16,7 @@ const binding: TurnSurfaceOrigin = {
   audience: "internal",
 };
 
-function request(threadRef: string, extra: Partial<OrchestratorInput> = {}): OrchestratorInput {
+function request(threadRef: string, extra: InputExtra = {}): OrchestratorInput {
   const conversation: Conversation = { kind: "dm", threadRef, audience: [actor] };
   return { actor, conversation, surface: "slack", origin: { kind: "human", messageTs: "1.1" }, text: "hi", ...extra };
 }

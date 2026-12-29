@@ -9,6 +9,7 @@ import { isAgentReply, stepMessage, storedItem, type Item } from "../src/session
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { NeedsApproval } from "../src/tools/primitives.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { sse, sseBody, textReplyEvents } from "./support/gateway-stream.ts";
 import { personalScope } from "../src/types.ts";
 
 const RUN_ID = "00000000-0000-4000-8000-000000000001";
@@ -45,208 +46,121 @@ function abortShapedError(): Error {
   return error;
 }
 
-test("a mid-prompt cancel takes the stopped exit and persists the stopped partial", async () => {
-  const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
-  const controller = new AbortController();
-  const sink = { entries: [] as Item[] };
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = ((_url: string | URL | Request, init?: RequestInit) =>
-    new Promise((_resolve, reject) => {
-      const signal = init?.signal;
-      if (signal?.aborted) {
-        reject(abortShapedError());
-        return;
-      }
-      signal?.addEventListener("abort", () => reject(abortShapedError()), { once: true });
-    })) as typeof globalThis.fetch;
-  try {
-    setTimeout(() => controller.abort(), 100);
-    const result = await agent.runTurn(cancelTurn("cancel-exit-stop", controller.signal, sink));
+function untilAborted(init?: RequestInit): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    if (init?.signal?.aborted) reject(abortShapedError());
+    init?.signal?.addEventListener("abort", () => reject(abortShapedError()), { once: true });
+  });
+}
 
-    assert.equal(result.stopped, true, "the cancelled turn reports itself stopped");
-    assert.equal(result.reply, "");
-    assert.equal(
-      sink.entries.filter(isAgentReply).length,
-      0,
-      "no placeholder assistant reply is recorded when the model wrote nothing",
-    );
-    const finalEntry = sink.entries.at(-1);
-    assert.equal(finalEntry?.kind, "Stop");
-    assert.deepEqual(finalEntry?.body, { reason: "because the run was cancelled" });
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+test("a mid-prompt cancel takes the stopped exit and persists the stopped partial", async () => {
+  const { result, entries } = await runCancel("cancel-exit-stop", untilAborted, ({ cancel }) => {
+    setTimeout(() => cancel.abort(), 100);
+    return {};
+  });
+  assert.equal(result.stopped, true, "the cancelled turn reports itself stopped");
+  assert.equal(result.reply, "");
+  assert.equal(
+    entries.filter(isAgentReply).length,
+    0,
+    "no placeholder assistant reply is recorded when the model wrote nothing",
+  );
+  const finalEntry = entries.at(-1);
+  assert.equal(finalEntry?.kind, "Stop");
+  assert.deepEqual(finalEntry?.body, { reason: "because the run was cancelled" });
 });
 
 test("a cancel that lands before the model request starts still stops the turn", { timeout: 10_000 }, async () => {
-  const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
-  const controller = new AbortController();
-  controller.abort();
-  const sink = { entries: [] as Item[] };
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = ((_url: string | URL | Request, init?: RequestInit) =>
-    new Promise((_resolve, reject) => {
-      const signal = init?.signal;
-      if (signal?.aborted) {
-        reject(abortShapedError());
-        return;
-      }
-      signal?.addEventListener("abort", () => reject(abortShapedError()), { once: true });
-    })) as typeof globalThis.fetch;
-  try {
-    const result = await agent.runTurn(cancelTurn("cancel-before-request", controller.signal, sink));
-
-    assert.equal(result.stopped, true);
-    assert.equal(result.reply, "");
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  const { result } = await runCancel("cancel-before-request", untilAborted, ({ cancel }) => {
+    cancel.abort();
+    return {};
+  });
+  assert.equal(result.stopped, true);
+  assert.equal(result.reply, "");
 });
 
 test("a user Stop before the model writes anything records only the Stop and replies with nothing", async () => {
   const signals = createPostgresRunSignalStore(testDatabaseUrl());
-  const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }), signals });
-  const sink = { entries: [] as Item[] };
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = ((_url: string | URL | Request, init?: RequestInit) =>
-    new Promise((_resolve, reject) => {
+  const { result, entries } = await runCancel(
+    "user-stop-silent",
+    (init) => {
       void signals.send("user-stop-silent", { kind: "abort", reason: "by user" });
-      init?.signal?.addEventListener("abort", () => reject(abortShapedError()), { once: true });
-    })) as typeof globalThis.fetch;
-  try {
-    const result = await agent.runTurn(
-      cancelTurn("user-stop-silent", new AbortController().signal, sink, { runId: "user-stop-silent" }),
-    );
-
-    assert.equal(result.stopped, true);
-    assert.equal(result.reply, "");
-    assert.deepEqual(
-      sink.entries.filter((entry) => entry.kind !== "UserMessage").map((entry) => [entry.kind, entry.body]),
-      [["Stop", { reason: "by user" }]],
-    );
-  } finally {
-    globalThis.fetch = realFetch;
-    await agent.close?.();
-  }
+      return untilAborted(init);
+    },
+    () => ({ signals, runId: "user-stop-silent" }),
+  );
+  assert.equal(result.stopped, true);
+  assert.equal(result.reply, "");
+  assert.deepEqual(
+    entries.filter((entry) => entry.kind !== "UserMessage").map((entry) => [entry.kind, entry.body]),
+    [["Stop", { reason: "by user" }]],
+  );
 });
 
 test("a genuine provider error racing a cancel still fails the turn instead of completing it as stopped", async () => {
-  const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
-  const controller = new AbortController();
-  const sink = { entries: [] as Item[] };
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async () =>
-    new Response(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "boom" } }), {
-      status: 400,
-      headers: { "content-type": "application/json" },
-    })) as typeof globalThis.fetch;
-  try {
-    await assert.rejects(
-      agent.runTurn(
-        cancelTurn("cancel-exit-error", controller.signal, sink, {
-          recordLlmRequest: async () => controller.abort(),
+  let ctx!: CancelCtx;
+  await assert.rejects(
+    runCancel(
+      "cancel-exit-error",
+      () =>
+        new Response(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "boom" } }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
         }),
-      ),
-      /boom|400|invalid_request_error/,
-      "the unrelated failure surfaces as a turn error, not a stopped completion",
-    );
-    assert.equal(controller.signal.aborted, true, "the cancel landed before the turn chose its exit");
-    assert.equal(
-      sink.entries.some((entry) => entry.kind === "Stop"),
-      false,
-      "a turn that genuinely failed is not recorded as stopped",
-    );
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+      (c) => ((ctx = c), { recordLlmRequest: async () => c.cancel.abort() }),
+    ),
+    /boom|400|invalid_request_error/,
+    "the unrelated failure surfaces as a turn error, not a stopped completion",
+  );
+  assert.equal(ctx.cancel.signal.aborted, true, "the cancel landed before the turn chose its exit");
+  assert.equal(
+    ctx.entries.some((entry) => entry.kind === "Stop"),
+    false,
+    "a turn that genuinely failed is not recorded as stopped",
+  );
 });
 
-function sse(events: Array<Record<string, unknown>>): Response {
-  const body = events.map((event) => `event: ${event.type as string}\ndata: ${JSON.stringify(event)}\n\n`).join("");
-  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
-}
-
-function textReplyEvents(text: string): Array<Record<string, unknown>> {
-  return [
-    {
-      type: "message_start",
-      message: {
-        id: "msg_1",
-        type: "message",
-        role: "assistant",
-        content: [],
-        model: "claude-test",
-        stop_reason: null,
-        usage: { input_tokens: 5, output_tokens: 0 },
-      },
-    },
-    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
-    { type: "content_block_stop", index: 0 },
-    { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } },
-    { type: "message_stop" },
-  ];
-}
-
 test("a cancel landing after the turn completed takes the normal exit, not the stopped hijack", async () => {
-  const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
-  const controller = new AbortController();
-  const sink = { entries: [] as Item[] };
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async () => sse(textReplyEvents("the finished answer"))) as typeof globalThis.fetch;
-  try {
-    const turn = cancelTurn("cancel-after-complete", controller.signal, sink);
-    turn.recordLlmRequest = () => {
-      controller.abort();
-    };
-    const result = await agent.runTurn(turn);
-    assert.equal(result.stopped, undefined, "a completed turn is never rewritten into a stopped one");
-    assert.equal(result.reply, "the finished answer");
-    assert.equal(
-      sink.entries.some((entry) => entry.kind === "Stop"),
-      false,
-      "a completed turn is not recorded as stopped",
-    );
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  const { result, entries } = await runCancel(
+    "cancel-after-complete",
+    () => sse(textReplyEvents("the finished answer")),
+    ({ cancel }) => ({ recordLlmRequest: () => cancel.abort() }),
+  );
+  assert.equal(result.stopped, undefined, "a completed turn is never rewritten into a stopped one");
+  assert.equal(result.reply, "the finished answer");
+  assert.equal(
+    entries.some((entry) => entry.kind === "Stop"),
+    false,
+    "a completed turn is not recorded as stopped",
+  );
 });
 
 test("Pi preserves the session's active goal when the worker cancels", async () => {
-  const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
-  const controller = new AbortController();
-  const sink = { entries: [] as Item[] };
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async () => {
-    controller.abort();
-    throw abortShapedError();
-  }) as typeof globalThis.fetch;
   const goal = createGoalRecord({
     objective: "resume after restart",
     floor: { minMs: 32_400_000 },
     capTokens: 50_000,
   });
   goal.tokensUsed = 1234;
-  try {
-    const saved: GoalRecord[] = [];
-    const turn = cancelTurn("cancel-rehydrated-goal", controller.signal, sink, {
+  const saved: GoalRecord[] = [];
+  const { result, entries } = await runCancel(
+    "cancel-rehydrated-goal",
+    (_init, { cancel }) => (cancel.abort(), Promise.reject(abortShapedError())),
+    () => ({
       goal: structuredClone(goal),
       saveGoal: async (record) => {
         saved.push(structuredClone(record));
       },
-    });
-    const result = await agent.runTurn(turn);
-    assert.equal(result.stopped, true);
-    assert.ok(
-      sink.entries.every((entry) => entry.kind === "UserMessage" || entry.kind === "Stop"),
-      "no goal snapshot entries",
-    );
-    const { activeMs, ...persisted } = saved.at(-1)!;
-    assert.deepEqual(persisted, goal);
-    assert.ok(activeMs! >= 0 && activeMs! < 60_000, "the cancelled turn banks only its own running time");
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+    }),
+  );
+  assert.equal(result.stopped, true);
+  assert.ok(
+    entries.every((entry) => entry.kind === "UserMessage" || entry.kind === "Stop"),
+    "no goal snapshot entries",
+  );
+  const { activeMs, ...persisted } = saved.at(-1)!;
+  assert.deepEqual(persisted, goal);
+  assert.ok(activeMs! >= 0 && activeMs! < 60_000, "the cancelled turn banks only its own running time");
 });
 
 function toolUseEvents(): Array<Record<string, unknown>> {
@@ -267,25 +181,11 @@ function toolUseEvents(): Array<Record<string, unknown>> {
 
 for (const shutdown of [false, true]) {
   test(`a cancel mid-tool ${shutdown ? "from shutdown leaves the turn open for resume" : "without shutdown records the stop marker"}`, async () => {
-    const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
-    const cancel = new AbortController();
-    const shutdownSignal = new AbortController();
-    const sink = { entries: [] as Item[] };
-    const realFetch = globalThis.fetch;
     let calls = 0;
-    globalThis.fetch = ((_url: string | URL | Request, init?: RequestInit) => {
-      if (++calls === 1) return Promise.resolve(sse(toolUseEvents()));
-      return new Promise((_resolve, reject) => {
-        const signal = init?.signal;
-        if (signal?.aborted) {
-          reject(abortShapedError());
-          return;
-        }
-        signal?.addEventListener("abort", () => reject(abortShapedError()), { once: true });
-      });
-    }) as typeof globalThis.fetch;
-    try {
-      const turn = cancelTurn("cancel-mid-tool", cancel.signal, sink, {
+    const run = await runCancel(
+      "cancel-mid-tool",
+      (init) => (++calls === 1 ? sse(toolUseEvents()) : untilAborted(init)),
+      ({ cancel, shutdown: shutdownSignal }) => ({
         readOnly: false,
         shutdown: shutdownSignal.signal,
         tools: {
@@ -296,29 +196,24 @@ for (const shutdown of [false, true]) {
             return "remembered facts";
           },
         } as unknown as AgentTurnInput["tools"],
-      });
-      const result = await agent.runTurn(turn);
-      assert.equal(result.stopped, true);
-      const entries = sink.entries.map((entry) =>
-        entry.kind === "UserMessage" ? { ...entry, turnId: RUN_ID } : entry,
-      );
-      const kinds = entries.map((entry) => entry.kind);
-      assert.deepEqual(kinds.slice(0, 3), ["UserMessage", "ToolCall", "ToolResult"]);
-      const stoppedEntries = entries.filter((entry) => isAgentReply(entry) || entry.kind === "Stop");
-      const partial = findTrailingPartialTurn(entries, RUN_ID);
-      if (shutdown) {
-        assert.deepEqual(stoppedEntries, [], "shutdown must not close the turn with a stop marker");
-        assert.equal(entries[2]!.body.interrupted, true);
-        assert.ok(partial, "the resumed attempt finds the open turn");
-        assert.deepEqual(reconcile(entries, partial), { settleItems: [], resumed: true });
-        assert.equal(turnAtSeq(entries, partial.userSeq)?.answer, undefined);
-      } else {
-        assert.equal(stoppedEntries.length, 1);
-        assert.equal(stoppedEntries[0]!.kind, "Stop");
-        assert.equal(partial, null, "a user-facing stop closes the turn");
-      }
-    } finally {
-      globalThis.fetch = realFetch;
+      }),
+    );
+    assert.equal(run.result.stopped, true);
+    const entries = run.entries.map((entry) => (entry.kind === "UserMessage" ? { ...entry, turnId: RUN_ID } : entry));
+    const kinds = entries.map((entry) => entry.kind);
+    assert.deepEqual(kinds.slice(0, 3), ["UserMessage", "ToolCall", "ToolResult"]);
+    const stoppedEntries = entries.filter((entry) => isAgentReply(entry) || entry.kind === "Stop");
+    const partial = findTrailingPartialTurn(entries, RUN_ID);
+    if (shutdown) {
+      assert.deepEqual(stoppedEntries, [], "shutdown must not close the turn with a stop marker");
+      assert.equal(entries[2]!.body.interrupted, true);
+      assert.ok(partial, "the resumed attempt finds the open turn");
+      assert.deepEqual(reconcile(entries, partial), { settleItems: [], resumed: true });
+      assert.equal(turnAtSeq(entries, partial.userSeq)?.answer, undefined);
+    } else {
+      assert.equal(stoppedEntries.length, 1);
+      assert.equal(stoppedEntries[0]!.kind, "Stop");
+      assert.equal(partial, null, "a user-facing stop closes the turn");
     }
   });
 }
@@ -330,103 +225,79 @@ function thinkingThenStall(signal: AbortSignal | null | undefined): Response {
     { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "**Checking** the " } },
     { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "cache" } },
   );
-  const body = events.map((event) => `event: ${event.type as string}\ndata: ${JSON.stringify(event)}\n\n`).join("");
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       signal?.addEventListener("abort", () => controller.error(abortShapedError()), { once: true });
-      controller.enqueue(new TextEncoder().encode(body));
+      controller.enqueue(new TextEncoder().encode(sseBody(events)));
     },
   });
   return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
 }
 
 test("reasoning streams before its thinking entry is persisted, and a cancel mid-reasoning persists it under the streamed id", async () => {
-  const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
-  const controller = new AbortController();
-  const sink = { entries: [] as Item[] };
   const streamed: Array<{ step: string; index: number; chunk: string; persistedSoFar: number }> = [];
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) =>
-    thinkingThenStall(init?.signal)) as typeof globalThis.fetch;
-  try {
-    const result = await agent.runTurn(
-      cancelTurn("reasoning-stream", controller.signal, sink, {
-        onReasoningDelta: (step, index, chunk) => {
-          streamed.push({
-            step,
-            index,
-            chunk,
-            persistedSoFar: sink.entries.filter((e) => e.kind === "Reasoning").length,
-          });
-          if (chunk === "cache") controller.abort();
-        },
-      }),
-    );
-    assert.equal(result.stopped, true);
-    assert.equal(streamed.map((s) => s.chunk).join(""), "**Checking** the cache");
-    assert.ok(
-      streamed.every((s) => s.persistedSoFar === 0),
-      "reasoning is visible before the block is persisted",
-    );
-    const persisted = sink.entries.filter((e) => e.kind === "Reasoning");
-    assert.equal(persisted.length, 1);
-    const thinking = persisted[0]!;
-    assert.equal(thinking.text, "**Checking** the cache");
-    assert.deepEqual(
-      new Set(streamed.map((s) => `${s.step}:${s.index}`)),
-      new Set([`${String(stepMessage(thinking)?.id)}:${thinking.step}`]),
-    );
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  const { result, entries } = await runCancel(
+    "reasoning-stream",
+    (init) => thinkingThenStall(init?.signal),
+    ({ cancel, entries }) => ({
+      onReasoningDelta: (step, index, chunk) => {
+        streamed.push({ step, index, chunk, persistedSoFar: entries.filter((e) => e.kind === "Reasoning").length });
+        if (chunk === "cache") cancel.abort();
+      },
+    }),
+  );
+  assert.equal(result.stopped, true);
+  assert.equal(streamed.map((s) => s.chunk).join(""), "**Checking** the cache");
+  assert.ok(
+    streamed.every((s) => s.persistedSoFar === 0),
+    "reasoning is visible before the block is persisted",
+  );
+  const persisted = entries.filter((e) => e.kind === "Reasoning");
+  assert.equal(persisted.length, 1);
+  const thinking = persisted[0]!;
+  assert.equal(thinking.text, "**Checking** the cache");
+  assert.deepEqual(
+    new Set(streamed.map((s) => `${s.step}:${s.index}`)),
+    new Set([`${String(stepMessage(thinking)?.id)}:${thinking.step}`]),
+  );
 });
 
 test("a cancel after the model has written some text records the partial as stopped by the run's cancel", async () => {
-  const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
-  const controller = new AbortController();
-  const sink = { entries: [] as Item[] };
-  const realFetch = globalThis.fetch;
   const head = textReplyEvents("the first half of an answer").slice(0, 3);
-  globalThis.fetch = ((_url: string | URL | Request, init?: RequestInit) => {
-    const encoder = new TextEncoder();
+  const { result, entries } = await runCancel("cancel-exit-partial", (init, { cancel }) => {
     const body = new ReadableStream<Uint8Array>({
       start(stream) {
-        for (const event of head)
-          stream.enqueue(encoder.encode(`event: ${event.type as string}\ndata: ${JSON.stringify(event)}\n\n`));
+        stream.enqueue(new TextEncoder().encode(sseBody(head)));
         init?.signal?.addEventListener("abort", () => stream.error(abortShapedError()), { once: true });
-        setTimeout(() => controller.abort(), 100);
+        setTimeout(() => cancel.abort(), 100);
       },
     });
-    return Promise.resolve(new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } }));
-  }) as typeof globalThis.fetch;
-  try {
-    const result = await agent.runTurn(cancelTurn("cancel-exit-partial", controller.signal, sink));
-    assert.equal(result.stopped, true);
-    const partial = sink.entries.find(isAgentReply);
-    assert.equal(partial?.text, "the first half of an answer");
-    assert.equal(partial?.body.stopped, true);
-    assert.equal(partial?.body.cancelled, true, "the partial records that the run's cancel stopped it");
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+    return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+  });
+  assert.equal(result.stopped, true);
+  const partial = entries.find(isAgentReply);
+  assert.equal(partial?.text, "the first half of an answer");
+  assert.equal(partial?.body.stopped, true);
+  assert.equal(partial?.body.cancelled, true, "the partial records that the run's cancel stopped it");
 });
 
-type CancelCtx = { cancel: AbortController; shutdown: AbortController; emit: AgentTurnInput["emit"] };
+type CancelCtx = { cancel: AbortController; shutdown: AbortController; emit: AgentTurnInput["emit"]; entries: Item[] };
 type CancelOver = Partial<AgentTurnInput> & { signals?: ReturnType<typeof createPostgresRunSignalStore> };
 async function runCancel(
   id: string,
-  onFetch: (init?: RequestInit) => Response | Promise<Response>,
-  setup: (c: CancelCtx) => CancelOver,
+  onFetch: (init: RequestInit | undefined, c: CancelCtx) => Response | Promise<Response>,
+  setup: (c: CancelCtx) => CancelOver = () => ({}),
 ) {
   const [cancel, shutdown, sink] = [new AbortController(), new AbortController(), { entries: [] as Item[] }];
   const base = cancelTurn(id, cancel.signal, sink);
-  const { signals, ...over } = setup({ cancel, shutdown, emit: base.emit });
+  const ctx = { cancel, shutdown, emit: base.emit, entries: sink.entries };
+  const { signals, ...over } = setup(ctx);
   const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }), ...(signals ? { signals } : {}) });
   const realFetch = globalThis.fetch;
   let calls = 0;
   globalThis.fetch = ((_u: string | URL | Request, init?: RequestInit) => (
     ++calls,
-    Promise.resolve(onFetch(init))
+    Promise.resolve(onFetch(init, ctx))
   )) as typeof fetch;
   try {
     return { result: await agent.runTurn({ ...base, ...over }), entries: sink.entries, calls };
@@ -462,11 +333,7 @@ test("a user Stop racing worker shutdown keeps stopScope and records Stop", asyn
     "user-stop-racing-shutdown",
     (init) => {
       void signals.send("user-stop-racing-shutdown", { kind: "abort", reason: "by user" });
-      return new Promise((_r, rej) =>
-        init?.signal?.aborted
-          ? rej(abortShapedError())
-          : init?.signal?.addEventListener("abort", () => rej(abortShapedError()), { once: true }),
-      );
+      return untilAborted(init);
     },
     ({ cancel, shutdown }) => ({
       signals,
@@ -490,7 +357,7 @@ test("a cancel interrupting reprompts, goals, or runtime barriers exits stopped,
     { type: t, [t]: "" },
     { type: `${t}_delta`, [t]: v },
   ];
-  const cmp = (id: string) => tb(id, "context", { action: "compact", mode: "recent" });
+  const cmp = (id: string) => tb(id, "context", {});
   const s5 = (r: Awaited<ReturnType<typeof runCancel>>) => [
     r.result.stopped,
     r.result.runtimeHandoff,

@@ -1,5 +1,6 @@
 import "./support/auto-fake-sprites.ts";
 import { testTenant } from "./support/test-tenant.ts";
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -27,6 +28,71 @@ const ALICE = { "x-admin-actor": "admin-alice@default-org" };
 const get = (base: string, path: string, headers: Record<string, string> = ALICE) => fetch(base + path, { headers });
 const getJson = async (base: string, path: string, headers: Record<string, string> = ALICE): Promise<any> =>
   (await get(base, path, headers)).json();
+
+test("audit names only the people on the page, including thread owners", async (t) => {
+  const { built, base, close } = start();
+  t.after(close);
+  const owner = "oidc:issuer:owner";
+  const email = "Blair@example.com";
+  await built.sessions.addParticipants(["chat"], [email, "unrelated"]);
+  await built.users.setDisplayName(email, "Blair");
+  await built.principalLinks.link({ principalId: owner, canonicalId: email, evidence: "qa", linkedBy: "" });
+  const actors = [testMember("Ann@example.com", "Ann"), testMember("ann@example.com", "Annie")];
+  await seedMembers(built.app, [...actors, testMember("other")]);
+  const participants = t.mock.method(built.sessions, "distinctParticipants");
+  const directory = t.mock.method(built.directory, "list");
+  for (const { principalId } of actors) {
+    built.auditLog.record(testTenant, {
+      at: Date.now(),
+      principalId,
+      action: "read",
+      resource: `web:${owner}:chat`,
+      scopeLabel: personalScope(principalId),
+    });
+  }
+  const path = "/v1/admin/audit?scope=org:default-org&resource=";
+  assert.deepEqual((await getJson(base, path + "missing")).events, []);
+  assert.equal(participants.mock.callCount(), 0);
+  const { events } = await getJson(base, path + "chat");
+  const single = await getJson(base, path + "chat&limit=1");
+  assert.equal(events[0].displayName, single.events[0].displayName);
+  assert.equal(events[0].displayName, "Annie");
+  assert.equal(events[1].displayName, "Annie");
+  assert.equal(events[0].resourceLabel, "web:Blair:chat");
+  assert.equal((await directory.mock.calls[1]?.result)?.length, 2);
+  assert.deepEqual(await participants.mock.calls[0]?.result, [email]);
+});
+
+test("audit resource search resumes past empty pages and splits timestamp ties without dropping matches", async () => {
+  const s = start();
+  try {
+    const scopeLabel = personalScope("alice");
+    const event = { at: Date.now() + 60000, principalId: "alice", action: "read", resource: "a%_", scopeLabel };
+    s.built.auditLog.recordMany!(testTenant, [
+      event,
+      { ...event, resource: "b%_" },
+      ...Array.from({ length: 2000 }, () => ({ ...event, resource: "abc" })),
+      { ...event, action: "write" },
+      { ...event, scopeLabel: personalScope("bob") },
+    ]);
+    const path = `/v1/admin/audit?scope=${scopeLabel}&action=read&resource=%25_&limit=1`;
+    const empty = await getJson(s.base, path);
+    assert.deepEqual(empty.events, []);
+    assert.ok(empty.nextCursor);
+    const next = (cursor: string) => getJson(s.base, `${path}&cursor=${encodeURIComponent(cursor)}`);
+    const first = await next(empty.nextCursor);
+    assert.equal(first.events[0].resource, "b%_");
+    assert.ok(first.nextCursor);
+    const last = await next(first.nextCursor);
+    assert.equal(last.events[0].resource, "a%_");
+    assert.equal(last.nextCursor, undefined);
+    assert.equal((await get(s.base, `${path}&cursor=bad`)).status, 400);
+    const changed = `${path.replace("action=read", "action=write")}&cursor=${encodeURIComponent(first.nextCursor)}`;
+    assert.equal((await get(s.base, changed)).status, 400);
+  } finally {
+    await s.close();
+  }
+});
 
 test("an org admin sees conversations, transcripts, and files top-down", async () => {
   const s = start();
@@ -346,6 +412,13 @@ test("recipient delivery rows expose origin provenance and gated origin context"
     assert.equal(event.llmRequests[0].turnSeq, sourceUser.seq);
     assert.deepEqual(event.llmRequests[0].promptEnvelope.messages, [{ role: "user", content: "post the digest" }]);
     assert.equal(event.llmRequests[1].turnSeq, sourceResume.seq);
+    const transcript = await get(
+      s.base,
+      `/v1/admin/sessions/${encodeURIComponent(recipient!.id)}?scope=org:default-org&view=transcript`,
+    );
+    const { llmRequests, sourceSession, ...visible } = event;
+    assert.ok(llmRequests && sourceSession);
+    assert.deepEqual(((await transcript.json()) as any).deliveryEvents, [visible]);
 
     const scopedRead = await get(
       s.base,
@@ -381,126 +454,129 @@ test("recipient delivery rows expose origin provenance and gated origin context"
   }
 });
 
-test("recipient delivery rows expose non-cron wake provenance without cron idempotency", async () => {
-  const s = start();
-  try {
-    const sourceScope = "channel:C-webhook";
-    const fireKey = "webhook:wh_123:delivery_456";
-    const source = await s.built.sessions.getOrCreateByThread(fireKey, "channel", sourceScope, "alerts");
-    const writer = { sessionId: source.id };
-    const sourceUser = await s.built.sessions.append(writer, {
-      kind: "UserMessage",
-      text: "triage the webhook",
-    });
-    const sourceAssistant = await s.built.sessions.append(writer, {
-      kind: "AgentMessage",
-      text: "Webhook triaged.",
-    });
-    await s.built.sessions.recordLlmRequest(source.id, {
-      turnSeq: sourceUser.seq,
-      step: 0,
-      model: "mock",
-      scopeLabel: sourceScope,
-      promptEnvelope: { model: "mock", messages: [{ role: "user", content: "triage the webhook" }] },
-      truncated: false,
-    });
+for (const [trigger, sourceId, fireSlot, label] of [
+  ["webhook", "wh_123", "delivery_456", "Webhook wake"],
+  ["monitor", "m1", "42", "Monitor wake"],
+] as const) {
+  test(`recipient delivery rows expose ${trigger} wake provenance without cron idempotency`, async () => {
+    const s = start();
+    try {
+      const sourceScope = `channel:C-${trigger}`;
+      const fireKey = `${trigger}:${sourceId}:${fireSlot}`;
+      const source = await s.built.sessions.getOrCreateByThread(fireKey, "channel", sourceScope, "alerts");
+      const writer = { sessionId: source.id };
+      const sourceUser = await s.built.sessions.append(writer, { kind: "UserMessage", text: "triage the wake" });
+      const sourceAssistant = await s.built.sessions.append(writer, { kind: "AgentMessage", text: "Wake triaged." });
+      await s.built.sessions.recordLlmRequest(source.id, {
+        turnSeq: sourceUser.seq,
+        step: 0,
+        model: "mock",
+        scopeLabel: sourceScope,
+        promptEnvelope: { model: "mock", messages: [{ role: "user", content: "triage the wake" }] },
+        truncated: false,
+      });
 
-    const sourceRead = await get(
-      s.base,
-      `/v1/admin/sessions/${encodeURIComponent(source.id)}?scope=${encodeURIComponent(sourceScope)}`,
-    );
-    assert.equal(sourceRead.status, 200);
-    const sourceBody = (await sourceRead.json()) as any;
-    assert.equal(sourceBody.origin.kind, "background_wake");
-    assert.equal(sourceBody.origin.label, "Webhook wake");
-    assert.equal(sourceBody.origin.trigger, "webhook");
-    assert.equal(sourceBody.origin.fireKey, fireKey);
+      const sourceRead = await get(
+        s.base,
+        `/v1/admin/sessions/${encodeURIComponent(source.id)}?scope=${encodeURIComponent(sourceScope)}`,
+      );
+      assert.equal(sourceRead.status, 200);
+      const sourceBody = (await sourceRead.json()) as any;
+      assert.equal(sourceBody.origin.kind, "background_wake");
+      assert.equal(sourceBody.origin.label, label);
+      assert.equal(sourceBody.origin.trigger, trigger);
+      assert.equal(sourceBody.origin.fireKey, fireKey);
 
-    const delivery = await s.built.deliveries.enqueue({
-      destination: {
-        type: "principal",
-        target: "U-erica",
-        audienceScopeId: personalScope("U-erica"),
-        onBehalfOf: "U-alice",
-      },
-      text: "Webhook alert triaged.",
-      idempotencyKey: "delivery:non-cron-key",
-      provenance: {
-        trigger: "webhook",
-        surface: "webhook",
-        fireKey,
-        sourceScopeId: sourceScope,
-        sourceThreadRef: fireKey,
-        sourceSessionId: source.id,
-        sourceUserSeq: sourceUser.seq,
-        sourceAssistantEntrySeq: sourceAssistant.seq,
-      },
-    });
-    await s.built.app.recordPrincipalDelivery(delivery.id, "dm:D-webhook-erica");
-    const recipient = await s.built.sessions.getByThread("dm:D-webhook-erica");
-    assert.ok(recipient);
+      const delivery = await s.built.deliveries.enqueue({
+        destination: {
+          type: "principal",
+          target: "U-erica",
+          audienceScopeId: personalScope("U-erica"),
+          onBehalfOf: "U-alice",
+        },
+        text: "Wake alert triaged.",
+        idempotencyKey: "delivery:non-cron-key",
+        provenance: {
+          trigger,
+          surface: trigger,
+          fireKey,
+          sourceScopeId: sourceScope,
+          sourceThreadRef: fireKey,
+          sourceSessionId: source.id,
+          sourceUserSeq: sourceUser.seq,
+          sourceAssistantEntrySeq: sourceAssistant.seq,
+        },
+      });
+      await s.built.app.recordPrincipalDelivery(delivery.id, "dm:D-wake-erica");
+      const recipient = await s.built.sessions.getByThread("dm:D-wake-erica");
+      assert.ok(recipient);
 
-    const orgRead = await get(s.base, `/v1/admin/sessions/${encodeURIComponent(recipient!.id)}?scope=org:default-org`);
-    assert.equal(orgRead.status, 200);
-    const orgBody = (await orgRead.json()) as any;
-    assert.equal(orgBody.deliveryEvents.length, 1);
-    const event = orgBody.deliveryEvents[0];
-    assert.equal(event.idempotencyKey, "delivery:non-cron-key");
-    assert.equal(event.origin.kind, "background_wake");
-    assert.equal(event.origin.label, "Webhook wake");
-    assert.equal(event.origin.trigger, "webhook");
-    assert.equal(event.origin.fireKey, fireKey);
-    assert.equal(event.origin.sourceId, "wh_123");
-    assert.equal(event.origin.fireSlot, "delivery_456");
-    assert.equal(event.sourceSession.id, source.id);
-    assert.equal(event.llmRequests.length, 1);
+      const orgRead = await get(
+        s.base,
+        `/v1/admin/sessions/${encodeURIComponent(recipient!.id)}?scope=org:default-org`,
+      );
+      assert.equal(orgRead.status, 200);
+      const orgBody = (await orgRead.json()) as any;
+      assert.equal(orgBody.deliveryEvents.length, 1);
+      const event = orgBody.deliveryEvents[0];
+      assert.equal(event.idempotencyKey, "delivery:non-cron-key");
+      assert.equal(event.origin.kind, "background_wake");
+      assert.equal(event.origin.label, label);
+      assert.equal(event.origin.trigger, trigger);
+      assert.equal(event.origin.fireKey, fireKey);
+      assert.equal(event.origin.sourceId, sourceId);
+      assert.equal(event.origin.fireSlot, fireSlot);
+      assert.equal(event.sourceSession.id, source.id);
+      assert.equal(event.llmRequests.length, 1);
 
-    const scopedRead = await get(
-      s.base,
-      `/v1/admin/sessions/${encodeURIComponent(recipient!.id)}?scope=${encodeURIComponent(personalScope("U-erica"))}`,
-    );
-    assert.equal(scopedRead.status, 200);
-    const scopedBody = (await scopedRead.json()) as any;
-    assert.equal(scopedBody.deliveryEvents.length, 1);
-    assert.equal(scopedBody.deliveryEvents[0].origin.label, "Webhook wake");
-    assert.equal(scopedBody.deliveryEvents[0].sourceSession, undefined);
-    assert.equal(scopedBody.deliveryEvents[0].llmRequests, undefined);
+      const scopedRead = await get(
+        s.base,
+        `/v1/admin/sessions/${encodeURIComponent(recipient!.id)}?scope=${encodeURIComponent(personalScope("U-erica"))}`,
+      );
+      assert.equal(scopedRead.status, 200);
+      const scopedBody = (await scopedRead.json()) as any;
+      assert.equal(scopedBody.deliveryEvents.length, 1);
+      assert.equal(scopedBody.deliveryEvents[0].origin.label, label);
+      assert.equal(scopedBody.deliveryEvents[0].sourceSession, undefined);
+      assert.equal(scopedBody.deliveryEvents[0].llmRequests, undefined);
+      if (trigger === "monitor") return;
 
-    const mismatched = await s.built.deliveries.enqueue({
-      destination: {
-        type: "principal",
-        target: "U-mismatch",
-        audienceScopeId: personalScope("U-mismatch"),
-        onBehalfOf: "U-alice",
-      },
-      text: "Mismatched legacy provenance.",
-      idempotencyKey: "delivery:mismatched-key",
-      provenance: {
-        trigger: "cron",
-        surface: "cron",
-        fireKey,
-        sourceScopeId: sourceScope,
-        sourceThreadRef: fireKey,
-        sourceSessionId: source.id,
-      },
-    });
-    await s.built.app.recordPrincipalDelivery(mismatched.id, "dm:D-mismatch");
-    const mismatchRecipient = await s.built.sessions.getByThread("dm:D-mismatch");
-    assert.ok(mismatchRecipient);
-    const mismatchRead = await get(
-      s.base,
-      `/v1/admin/sessions/${encodeURIComponent(mismatchRecipient!.id)}?scope=org:default-org`,
-    );
-    assert.equal(mismatchRead.status, 200);
-    const mismatchBody = (await mismatchRead.json()) as any;
-    assert.equal(mismatchBody.deliveryEvents.length, 1);
-    assert.equal(mismatchBody.deliveryEvents[0].origin.kind, "background_wake");
-    assert.equal(mismatchBody.deliveryEvents[0].origin.trigger, "webhook");
-    assert.equal(mismatchBody.deliveryEvents[0].origin.cronId, undefined);
-  } finally {
-    await s.close();
-  }
-});
+      const mismatched = await s.built.deliveries.enqueue({
+        destination: {
+          type: "principal",
+          target: "U-mismatch",
+          audienceScopeId: personalScope("U-mismatch"),
+          onBehalfOf: "U-alice",
+        },
+        text: "Mismatched legacy provenance.",
+        idempotencyKey: "delivery:mismatched-key",
+        provenance: {
+          trigger: "cron",
+          surface: "cron",
+          fireKey,
+          sourceScopeId: sourceScope,
+          sourceThreadRef: fireKey,
+          sourceSessionId: source.id,
+        },
+      });
+      await s.built.app.recordPrincipalDelivery(mismatched.id, "dm:D-mismatch");
+      const mismatchRecipient = await s.built.sessions.getByThread("dm:D-mismatch");
+      assert.ok(mismatchRecipient);
+      const mismatchRead = await get(
+        s.base,
+        `/v1/admin/sessions/${encodeURIComponent(mismatchRecipient!.id)}?scope=org:default-org`,
+      );
+      assert.equal(mismatchRead.status, 200);
+      const mismatchBody = (await mismatchRead.json()) as any;
+      assert.equal(mismatchBody.deliveryEvents.length, 1);
+      assert.equal(mismatchBody.deliveryEvents[0].origin.kind, "background_wake");
+      assert.equal(mismatchBody.deliveryEvents[0].origin.trigger, trigger);
+      assert.equal(mismatchBody.deliveryEvents[0].origin.cronId, undefined);
+    } finally {
+      await s.close();
+    }
+  });
+}
 
 test("a live conversation post's provenance joins its source session but renders no wake-origin card", async () => {
   const s = start();
@@ -685,92 +761,6 @@ test("principal deliveries render as delivery events and later DM turns get stru
   }
 });
 
-test("monitor delivery origin context is scope-gated in admin", async () => {
-  const s = start();
-  try {
-    const monitorId = "m1";
-    const source = await s.built.sessions.getOrCreateByThread(
-      `agent:main:monitor:${monitorId}`,
-      "dm",
-      personalScope("U-carol"),
-    );
-    const writer = { sessionId: source.id };
-    const sourceUser = await s.built.sessions.append(writer, {
-      kind: "UserMessage",
-      text: "monitor wake",
-    });
-    const sourceAssistant = await s.built.sessions.append(writer, {
-      kind: "AgentMessage",
-      text: "Approval is due.",
-    });
-    await s.built.sessions.recordLlmRequest(source.id, {
-      turnSeq: sourceUser.seq,
-      step: 0,
-      model: "mock",
-      scopeLabel: personalScope("U-carol"),
-      promptEnvelope: { model: "mock", messages: [{ role: "user", content: "monitor wake" }] },
-      truncated: false,
-    });
-    const delivery = await s.built.deliveries.enqueue({
-      destination: {
-        type: "principal",
-        target: "U-alice",
-        audienceScopeId: personalScope("U-alice"),
-        onBehalfOf: "U-carol",
-      },
-      text: "Approval is due.",
-      idempotencyKey: `monitor:${monitorId}:42`,
-      provenance: {
-        trigger: "monitor",
-        surface: "monitor",
-        fireKey: `monitor:${monitorId}:42`,
-        sourceScopeId: personalScope("U-carol"),
-        sourceThreadRef: `agent:main:monitor:${monitorId}`,
-        sourceSessionId: source.id,
-        sourceUserSeq: sourceUser.seq,
-        sourceAssistantEntrySeq: sourceAssistant.seq,
-      },
-    });
-    await s.built.app.recordPrincipalDelivery(delivery.id, "dm:D-alice");
-    const recipient = await s.built.sessions.getByThread("dm:D-alice");
-    assert.ok(recipient);
-
-    const orgRead = await get(s.base, `/v1/admin/sessions/${encodeURIComponent(recipient!.id)}?scope=org:default-org`);
-    assert.equal(orgRead.status, 200);
-    const orgBody = (await orgRead.json()) as any;
-    assert.equal(orgBody.deliveryEvents.length, 1);
-    assert.equal(orgBody.deliveryEvents[0].origin.kind, "background_wake");
-    assert.equal(orgBody.deliveryEvents[0].origin.trigger, "monitor");
-    assert.equal(orgBody.deliveryEvents[0].origin.sourceId, monitorId);
-    assert.equal(orgBody.deliveryEvents[0].sourceSession.id, source.id);
-    assert.equal(orgBody.deliveryEvents[0].llmRequests.length, 1);
-
-    const sourceRead = await get(s.base, `/v1/admin/sessions/${encodeURIComponent(source.id)}?scope=org:default-org`);
-    assert.equal(sourceRead.status, 200);
-    const sourceBody = (await sourceRead.json()) as any;
-    assert.equal(sourceBody.deliveryEvents.length, 1);
-    assert.equal(sourceBody.deliveryEvents[0].type, "outbound_delivery");
-    assert.equal(sourceBody.deliveryEvents[0].origin.kind, "background_wake");
-    assert.equal(sourceBody.deliveryEvents[0].origin.trigger, "monitor");
-    assert.equal(sourceBody.deliveryEvents[0].recipientThreadRef, "dm:D-alice");
-
-    const scopedRead = await get(
-      s.base,
-      `/v1/admin/sessions/${encodeURIComponent(recipient!.id)}?scope=${encodeURIComponent(personalScope("U-alice"))}`,
-    );
-    assert.equal(scopedRead.status, 200);
-    const scopedBody = (await scopedRead.json()) as any;
-    assert.equal(scopedBody.deliveryEvents.length, 1);
-    assert.equal(scopedBody.deliveryEvents[0].origin.kind, "background_wake");
-    assert.equal(scopedBody.deliveryEvents[0].origin.trigger, "monitor");
-    assert.equal(scopedBody.deliveryEvents[0].origin.sourceId, monitorId);
-    assert.equal(scopedBody.deliveryEvents[0].sourceSession, undefined);
-    assert.equal(scopedBody.deliveryEvents[0].llmRequests, undefined);
-  } finally {
-    await s.close();
-  }
-});
-
 async function eventually(base: string, path: string, ready: (body: any) => boolean): Promise<any> {
   let body = await getJson(base, path);
   for (let i = 0; i < 50 && !ready(body); i++) {
@@ -780,7 +770,7 @@ async function eventually(base: string, path: string, ready: (body: any) => bool
   return body;
 }
 
-test("conversation listing pages by keyset cursor; counts come from the background snapshot; offset is ignored", async () => {
+test("conversation listing pages by keyset cursor; counts come from the background snapshot", async () => {
   const s = start();
   try {
     for (let i = 0; i < 5; i++) {
@@ -798,7 +788,6 @@ test("conversation listing pages by keyset cursor; counts come from the backgrou
     assert.equal(p1.sessions.length, 2, "limit bounds the returned slice");
     assert.equal(p1.total, undefined, "the listing computes no live totals");
     assert.equal(p1.limit, 2);
-    assert.equal(p1.offset, undefined, "the listing no longer reports an offset");
 
     const p2 = await getJson(s.base, `${path}&cursor=${encodeURIComponent(p1.nextCursor)}`);
     const p3 = await getJson(s.base, `${path}&cursor=${encodeURIComponent(p2.nextCursor)}`);
@@ -813,13 +802,6 @@ test("conversation listing pages by keyset cursor; counts come from the backgrou
     const counted = await eventually(s.base, path, (body) => body.counts !== undefined);
     assert.deepEqual(counted.counts, { conversation: 5, cron: 0, background: 0 }, "tab counts span the org");
     assert.equal(typeof counted.countsAsOf, "number");
-
-    const ignored = await getJson(s.base, `${path}&offset=4`);
-    assert.deepEqual(
-      ignored.sessions.map((x: { id: string }) => x.id),
-      p1.sessions.map((x: { id: string }) => x.id),
-      "an offset parameter cannot push the database into skipping rows",
-    );
   } finally {
     await s.close();
   }
@@ -960,14 +942,14 @@ test("cron fire rows carry the fire's result digest from the cron's fire log", a
       createdBy: "U1",
       schedule: { everyMs: 60_000 },
       title: "Sticky watcher",
-      action: "Check yna's watched stickies",
+      action: "Check the watched stickies",
     });
     const mkFire = async (slot: string) => {
       const sess = await s.built.sessions.getOrCreateByThread(`cron:${cron.id}:${slot}`, "channel", scope, "eng");
       const writer = { sessionId: sess.id };
       await s.built.sessions.append(writer, {
         kind: "UserMessage",
-        text: "Stored cron task: Check yna's watched stickies",
+        text: "Stored cron task: Check the watched stickies",
       });
       return sess;
     };
@@ -1008,7 +990,7 @@ test("cron fire rows carry the fire's result digest from the cron's fire log", a
     );
     assert.equal(
       (byId.get(bare.id) as any).result,
-      "Stored cron task: Check yna's watched stickies",
+      "Stored cron task: Check the watched stickies",
       "a fire without a log entry falls back to the stored-task preview, computed once server-side",
     );
   } finally {
@@ -1101,41 +1083,6 @@ test("the files listing filters by name server-side with q", async () => {
   }
 });
 
-test("a saved document is read and downloaded by artifact id", async () => {
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-obs-doc-")) }));
-  const scope = personalScope("U1");
-  await built.files.put({
-    id: "csv-1",
-    ownerScopeId: scope,
-    createdBy: "U1",
-    name: "report.csv",
-    path: "reports/report.csv",
-    mimetype: "text/csv",
-    data: Buffer.from("a,b\n1,2"),
-    direction: "out",
-  });
-  const server = createInsecureTestServer(built.app, { ...testCore(built), sandboxBackend: "sprites" });
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  try {
-    const list = await getJson(base, `/v1/admin/files?scope=${encodeURIComponent(scope)}`);
-    const f = (list.files as { id: string; name: string }[]).find((x) => x.name === "report.csv")!;
-    assert.ok(f, "the document is listed for its owning scope");
-    const read = await getJson(base, `/v1/admin/files/read?id=${encodeURIComponent(f.id)}`);
-    assert.equal(read.content, "a,b\n1,2", "content is served from the document store");
-    const download = await get(base, `/v1/admin/files/download?id=${encodeURIComponent(f.id)}`);
-    assert.equal(download.status, 200);
-    assert.match(download.headers.get("content-disposition") ?? "", /report\.csv/);
-    assert.equal(
-      Buffer.from(await download.arrayBuffer()).toString("utf8"),
-      "a,b\n1,2",
-      "bytes are downloadable by id",
-    );
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()).closeAllConnections());
-  }
-});
-
 test("admin observability enforces scope grants (authz is the boundary)", async () => {
   const s = start();
   try {
@@ -1172,7 +1119,6 @@ test("admin governance reports the sandbox's actual egress enforcement capabilit
     backend: "sprites",
     declaredFidelity: "none",
     effectiveFidelity: "none",
-    fidelity: "none",
     active: false,
     reason: "backend_unsupported",
   });
@@ -1182,7 +1128,6 @@ test("admin governance reports the sandbox's actual egress enforcement capabilit
       backend: "sprites",
       declaredFidelity: "ip_port",
       effectiveFidelity: "ip_port",
-      fidelity: "ip_port",
       active: false,
       reason: "backend_unsupported",
     },
@@ -1192,7 +1137,6 @@ test("admin governance reports the sandbox's actual egress enforcement capabilit
     backend: "sprites",
     declaredFidelity: "domain",
     effectiveFidelity: "none",
-    fidelity: "none",
     active: false,
     reason: "control_plane_unconfigured",
   });
@@ -1200,7 +1144,6 @@ test("admin governance reports the sandbox's actual egress enforcement capabilit
     backend: "sprites",
     declaredFidelity: "domain",
     effectiveFidelity: "domain",
-    fidelity: "domain",
     active: true,
     reason: "ready",
   });

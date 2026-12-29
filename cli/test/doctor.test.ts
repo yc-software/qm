@@ -1,7 +1,6 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   doctorCommon,
@@ -13,7 +12,7 @@ import { flyDoctor, verifyLocalFlyTokens } from "../src/backends/fly.ts";
 import { dockerDoctor } from "../src/backends/docker.ts";
 import { validatePortalTrust, type QmConfig } from "../src/config.ts";
 import { captureConsole, captureOutputAsync } from "./console-capture.ts";
-import { fakeFly } from "./fly-fixture.ts";
+import { fakeFly, setEnv, tempDir } from "./fly-fixture.ts";
 
 const config: QmConfig = {
   contract: 1,
@@ -30,51 +29,43 @@ const config: QmConfig = {
 
 const SIGN_IN = { OIDC_CLIENT_ID: "real-client-id", OIDC_ALLOWED_EMAIL_DOMAIN: "example.com" };
 
-test("Docker doctor rejects missing and placeholder required secrets before external probes", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-doctor-required-"));
+const REQUIRED = new Map([
+  ["PUBLIC_API_URL", "https://acme.example.com"],
+  ["CAPABILITY_SECRET", "a".repeat(64)],
+  ["CONNECTOR_SECRET_KEY", "b".repeat(64)],
+  ["CORE_SIGNING_SECRET", "c".repeat(64)],
+  ["PORTAL_IDENTITY_SECRET", "d".repeat(64)],
+  ["SKILL_SIGNING_SECRET", "e".repeat(64)],
+]);
+
+test("Docker doctor rejects missing and placeholder required secrets before external probes", async (t) => {
+  const dir = tempDir(t);
   writeFileSync(join(dir, ".env"), "CORE_SIGNING_SECRET=replace-me\n");
-  const prior = process.env.ANTHROPIC_API_KEY;
-  process.env.ANTHROPIC_API_KEY = "";
-  try {
-    await assert.rejects(
-      dockerDoctor(config, dir),
-      /CAPABILITY_SECRET, CONNECTOR_SECRET_KEY, CORE_SIGNING_SECRET, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, PORTAL_EXPECTED_TEAM_ID, PORTAL_IDENTITY_SECRET, PORTAL_SESSION_SECRET, PUBLIC_API_URL, SKILL_SIGNING_SECRET/,
-    );
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-    if (prior === undefined) delete process.env.ANTHROPIC_API_KEY;
-    else process.env.ANTHROPIC_API_KEY = prior;
-  }
+  setEnv(t, "ANTHROPIC_API_KEY", "");
+  await assert.rejects(
+    dockerDoctor(config, dir),
+    /CAPABILITY_SECRET, CONNECTOR_SECRET_KEY, CORE_SIGNING_SECRET, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, PORTAL_EXPECTED_TEAM_ID, PORTAL_IDENTITY_SECRET, PORTAL_SESSION_SECRET, PUBLIC_API_URL, SKILL_SIGNING_SECRET/,
+  );
 });
 
 test("doctor allows deferred Slack setup but rejects a partial token pair", async () => {
-  const { sandbox: _sandbox, ...withoutSandbox } = config;
-  void _sandbox;
   const deferredConfig: QmConfig = {
-    ...withoutSandbox,
+    ...config,
+    sandbox: undefined,
     services: ["core", "slack"],
     env: { core: SIGN_IN },
   };
-  const required = new Map([
-    ["PUBLIC_API_URL", "https://acme.example.com"],
-    ["CAPABILITY_SECRET", "a".repeat(64)],
-    ["CONNECTOR_SECRET_KEY", "b".repeat(64)],
-    ["CORE_SIGNING_SECRET", "c".repeat(64)],
-    ["PORTAL_IDENTITY_SECRET", "d".repeat(64)],
-    ["SKILL_SIGNING_SECRET", "e".repeat(64)],
-  ]);
-  await assert.doesNotReject(doctorCommon(deferredConfig, required));
+  await assert.doesNotReject(doctorCommon(deferredConfig, REQUIRED));
   await assert.rejects(
-    doctorCommon(deferredConfig, new Map([...required, ["SLACK_BOT_TOKEN", "xoxb-only"]])),
+    doctorCommon(deferredConfig, new Map([...REQUIRED, ["SLACK_BOT_TOKEN", "xoxb-only"]])),
     /both SLACK_BOT_TOKEN and SLACK_APP_TOKEN/,
   );
 });
 
 test("doctor rejects missing and placeholder sign-in OIDC client ids and tenant gates", async () => {
-  const { sandbox: _sandbox, ...withoutSandbox } = config;
-  void _sandbox;
   const signInConfig: QmConfig = {
-    ...withoutSandbox,
+    ...config,
+    sandbox: undefined,
     services: ["core"],
     env: { core: { OIDC_CLIENT_ID: "replace-me" } },
   };
@@ -179,22 +170,6 @@ const FLY: QmConfig = { ...config, target: "fly", appPrefix: "acme", region: "sj
 const CORE_SECRETS =
   "CAPABILITY_SECRET\nCONNECTOR_SECRET_KEY\nCORE_SIGNING_SECRET\nPORTAL_IDENTITY_SECRET\nSKILL_SIGNING_SECRET\nFLY_API_TOKEN\n";
 
-function setEnv(t: TestContext, name: string, value: string | undefined): void {
-  const prior = process.env[name];
-  if (value === undefined) delete process.env[name];
-  else process.env[name] = value;
-  t.after(() => {
-    if (prior === undefined) delete process.env[name];
-    else process.env[name] = prior;
-  });
-}
-
-function tempDir(t: TestContext): string {
-  const dir = mkdtempSync(join(tmpdir(), "qm-doctor-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
-
 function flyDir(t: TestContext, secretsByApp: Record<string, string>): string {
   const dir = tempDir(t);
   const fly = fakeFly(
@@ -252,30 +227,26 @@ test("Fly doctor reports apps that are not created yet as pending, not missing s
   assert.ok(!lines.some((line) => line.includes("missing")), `printed: ${lines.join(" | ")}`);
 });
 
-test("doctor reads the deployment's slack-app-manifest.yml scopes, falling back to the template", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-doctor-manifest-"));
-  try {
-    const templateScopes = requiredSlackScopes();
-    assert.ok(templateScopes.includes("chat:write"), "template scopes parse");
-    assert.deepEqual(requiredSlackScopes(dir), templateScopes, "no deployment manifest → template");
-    writeFileSync(
-      join(dir, "slack-app-manifest.yml"),
-      [
-        "display_information:",
-        "  name: acme Agent",
-        "oauth_config:",
-        "  scopes:",
-        "    bot:",
-        "      - chat:write",
-        "      - custom:scope",
-        "settings:",
-        "  socket_mode_enabled: true",
-      ].join("\n"),
-    );
-    assert.deepEqual(requiredSlackScopes(dir), ["chat:write", "custom:scope"], "deployment manifest wins");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test("doctor reads the deployment's slack-app-manifest.yml scopes, falling back to the template", (t) => {
+  const dir = tempDir(t);
+  const templateScopes = requiredSlackScopes();
+  assert.ok(templateScopes.includes("chat:write"), "template scopes parse");
+  assert.deepEqual(requiredSlackScopes(dir), templateScopes, "no deployment manifest → template");
+  writeFileSync(
+    join(dir, "slack-app-manifest.yml"),
+    [
+      "display_information:",
+      "  name: acme Agent",
+      "oauth_config:",
+      "  scopes:",
+      "    bot:",
+      "      - chat:write",
+      "      - custom:scope",
+      "settings:",
+      "  socket_mode_enabled: true",
+    ].join("\n"),
+  );
+  assert.deepEqual(requiredSlackScopes(dir), ["chat:write", "custom:scope"], "deployment manifest wins");
 });
 
 test("requiredSlackScopes warns when the deployment manifest lags the template's scopes, and stays quiet on a superset", (t) => {
@@ -318,16 +289,12 @@ test("slackManifestBotScopes reads JSON and YAML manifests, block or flow lists,
   assert.deepEqual(slackManifestBotScopes(yaml), ["chat:write", "users:read", "channels:history"]);
 });
 
-test("requiredSlackScopes throws when a manifest exists but zero scopes parse", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-doctor-zeroscope-"));
-  try {
-    writeFileSync(join(dir, "slack-app-manifest.yml"), "display_information:\n  name: acme Agent\n");
-    assert.throws(() => requiredSlackScopes(dir), /no bot scopes parse/);
-    writeFileSync(join(dir, "slack-app-manifest.yml"), "oauth_config: [unclosed\n");
-    assert.throws(() => requiredSlackScopes(dir), /slack-app-manifest\.yml is not a valid Slack manifest/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test("requiredSlackScopes throws when a manifest exists but zero scopes parse", (t) => {
+  const dir = tempDir(t);
+  writeFileSync(join(dir, "slack-app-manifest.yml"), "display_information:\n  name: acme Agent\n");
+  assert.throws(() => requiredSlackScopes(dir), /no bot scopes parse/);
+  writeFileSync(join(dir, "slack-app-manifest.yml"), "oauth_config: [unclosed\n");
+  assert.throws(() => requiredSlackScopes(dir), /slack-app-manifest\.yml is not a valid Slack manifest/);
 });
 
 const SLACK_TOKENS = new Map([
@@ -336,13 +303,18 @@ const SLACK_TOKENS = new Map([
 ]);
 
 function slackConfig(): QmConfig {
-  const { sandbox: _sandbox, ...rest } = config;
-  void _sandbox;
-  return { ...rest, services: ["core", "slack"], env: { core: SIGN_IN } };
+  return { ...config, sandbox: undefined, services: ["core", "slack"], env: { core: SIGN_IN } };
 }
 
-function manifestDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "qm-doctor-fetch-"));
+const slackOk = (): Response => new Response(JSON.stringify({ ok: true }), { status: 200 });
+
+function stubSlack(t: TestContext, reply: (url: string, init?: RequestInit) => Response): string {
+  setEnv(t, "SLACK_BOT_TOKEN", undefined);
+  setEnv(t, "SLACK_APP_TOKEN", undefined);
+  t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) =>
+    reply(String(input), init),
+  );
+  const dir = tempDir(t);
   writeFileSync(
     join(dir, "slack-app-manifest.yml"),
     "oauth_config:\n  scopes:\n    bot:\n      - chat:write\n      - users:read\n",
@@ -350,27 +322,12 @@ function manifestDir(): string {
   return dir;
 }
 
-async function withStubbedSlack<T>(responses: { auth: Response; socket?: Response }, fn: () => Promise<T>): Promise<T> {
-  const priorFetch = globalThis.fetch;
-  const priorBot = process.env.SLACK_BOT_TOKEN;
-  const priorApp = process.env.SLACK_APP_TOKEN;
-  delete process.env.SLACK_BOT_TOKEN;
-  delete process.env.SLACK_APP_TOKEN;
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    const url = String(input);
+function withStubbedSlack(t: TestContext, responses: { auth: Response; socket?: Response }): string {
+  return stubSlack(t, (url) => {
     if (url === "https://slack.com/api/auth.test") return responses.auth;
-    if (url === "https://slack.com/api/apps.connections.open") {
-      return responses.socket ?? new Response(JSON.stringify({ ok: true }), { status: 200 });
-    }
+    if (url === "https://slack.com/api/apps.connections.open") return responses.socket ?? slackOk();
     throw new Error(`unexpected fetch ${url}`);
-  }) as typeof fetch;
-  try {
-    return await fn();
-  } finally {
-    globalThis.fetch = priorFetch;
-    if (priorBot !== undefined) process.env.SLACK_BOT_TOKEN = priorBot;
-    if (priorApp !== undefined) process.env.SLACK_APP_TOKEN = priorApp;
-  }
+  });
 }
 
 const authOk = (scopes?: string): Response =>
@@ -379,158 +336,77 @@ const authOk = (scopes?: string): Response =>
     headers: scopes === undefined ? {} : { "x-oauth-scopes": scopes },
   });
 
-test("slackCheck passes when granted scopes are a superset of the manifest's", async () => {
-  const dir = manifestDir();
-  try {
-    await withStubbedSlack({ auth: authOk("chat:write, users:read, extra:scope") }, () =>
-      doctorCommon(slackConfig(), SLACK_TOKENS, { configDir: dir }),
-    );
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+const rejected = (): Response => new Response(JSON.stringify({ ok: false, error: "invalid_auth" }), { status: 200 });
+
+test("slackCheck passes when granted scopes are a superset of the manifest's", async (t) => {
+  const dir = withStubbedSlack(t, { auth: authOk("chat:write, users:read, extra:scope") });
+  await doctorCommon(slackConfig(), SLACK_TOKENS, { configDir: dir });
 });
 
-test("Slack doctor validates deployment-file tokens before conflicting ambient tokens", async () => {
-  const dir = manifestDir();
-  const priorFetch = globalThis.fetch;
-  const priorBot = process.env.SLACK_BOT_TOKEN;
-  const priorApp = process.env.SLACK_APP_TOKEN;
+test("Slack doctor validates deployment-file tokens before conflicting ambient tokens", async (t) => {
+  const seen: string[] = [];
+  const dir = stubSlack(t, (url, init) => {
+    seen.push(new Headers(init?.headers).get("authorization") ?? "");
+    return url.endsWith("/auth.test") ? authOk("chat:write, users:read") : slackOk();
+  });
   process.env.SLACK_BOT_TOKEN = "xoxb-ambient";
   process.env.SLACK_APP_TOKEN = "xapp-ambient";
-  const seen: string[] = [];
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    seen.push(new Headers(init?.headers).get("authorization") ?? "");
-    const url = String(input);
-    return url.endsWith("/auth.test")
-      ? authOk("chat:write, users:read")
-      : new Response(JSON.stringify({ ok: true }), { status: 200 });
-  }) as typeof fetch;
-  try {
-    await doctorCommon(slackConfig(), SLACK_TOKENS, { configDir: dir });
-    assert.deepEqual(seen, ["Bearer xoxb-test", "Bearer xapp-test"]);
-  } finally {
-    globalThis.fetch = priorFetch;
-    if (priorBot === undefined) delete process.env.SLACK_BOT_TOKEN;
-    else process.env.SLACK_BOT_TOKEN = priorBot;
-    if (priorApp === undefined) delete process.env.SLACK_APP_TOKEN;
-    else process.env.SLACK_APP_TOKEN = priorApp;
-    rmSync(dir, { recursive: true, force: true });
-  }
+  await doctorCommon(slackConfig(), SLACK_TOKENS, { configDir: dir });
+  assert.deepEqual(seen, ["Bearer xoxb-test", "Bearer xapp-test"]);
 });
 
-test("Slack doctor validates the bot through its configured API while Socket Mode stays on Slack", async () => {
-  const dir = manifestDir();
-  const priorFetch = globalThis.fetch;
+test("Slack doctor validates the bot through its configured API while Socket Mode stays on Slack", async (t) => {
   const seen: string[] = [];
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    const url = String(input);
+  const dir = stubSlack(t, (url) => {
     seen.push(url);
-    return url.endsWith("/auth.test")
-      ? authOk("chat:write, users:read")
-      : new Response(JSON.stringify({ ok: true }), { status: 200 });
-  }) as typeof fetch;
-  try {
-    await doctorCommon(
-      slackConfig(),
-      new Map([...SLACK_TOKENS, ["SLACK_API_URL", "https://slack-twin.example/api/"]]),
-      { configDir: dir },
-    );
-    assert.deepEqual(seen, ["https://slack-twin.example/api/auth.test", "https://slack.com/api/apps.connections.open"]);
-  } finally {
-    globalThis.fetch = priorFetch;
-    rmSync(dir, { recursive: true, force: true });
-  }
+    return url.endsWith("/auth.test") ? authOk("chat:write, users:read") : slackOk();
+  });
+  await doctorCommon(slackConfig(), new Map([...SLACK_TOKENS, ["SLACK_API_URL", "https://slack-twin.example/api/"]]), {
+    configDir: dir,
+  });
+  assert.deepEqual(seen, ["https://slack-twin.example/api/auth.test", "https://slack.com/api/apps.connections.open"]);
 });
 
-test("Slack doctor does not require a Socket Mode token for HTTP events", async () => {
-  const dir = manifestDir();
+test("Slack doctor does not require a Socket Mode token for HTTP events", async (t) => {
+  const dir = withStubbedSlack(t, { auth: authOk("chat:write, users:read") });
   const httpConfig = { ...slackConfig(), env: { core: SIGN_IN, slack: { SLACK_EVENTS_MODE: "http" } } };
-  try {
-    await withStubbedSlack({ auth: authOk("chat:write, users:read") }, () =>
-      doctorCommon(httpConfig, new Map([["SLACK_BOT_TOKEN", "xoxb-test"]]), { configDir: dir }),
-    );
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  await doctorCommon(httpConfig, new Map([["SLACK_BOT_TOKEN", "xoxb-test"]]), { configDir: dir });
 });
 
-test("slackCheck fails naming each manifest scope the token lacks", async () => {
-  const dir = manifestDir();
-  try {
-    await withStubbedSlack({ auth: authOk("chat:write") }, () =>
-      assert.rejects(doctorCommon(slackConfig(), SLACK_TOKENS, { configDir: dir }), /missing scopes: users:read/),
-    );
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test("slackCheck fails naming each manifest scope the token lacks", async (t) => {
+  const dir = withStubbedSlack(t, { auth: authOk("chat:write") });
+  await assert.rejects(doctorCommon(slackConfig(), SLACK_TOKENS, { configDir: dir }), /missing scopes: users:read/);
 });
 
-test("slackCheck surfaces a rejected bot token with Slack's error code", async () => {
-  const dir = manifestDir();
-  try {
-    await withStubbedSlack(
-      { auth: new Response(JSON.stringify({ ok: false, error: "invalid_auth" }), { status: 200 }) },
-      () =>
-        assert.rejects(
-          doctorCommon(slackConfig(), SLACK_TOKENS, { configDir: dir }),
-          /bot token rejected \(invalid_auth\)/,
-        ),
-    );
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test("slackCheck surfaces a rejected bot token with Slack's error code", async (t) => {
+  const dir = withStubbedSlack(t, { auth: rejected() });
+  await assert.rejects(
+    doctorCommon(slackConfig(), SLACK_TOKENS, { configDir: dir }),
+    /bot token rejected \(invalid_auth\)/,
+  );
 });
 
-test("slackCheck treats a missing x-oauth-scopes header as zero granted scopes, not a pass", async () => {
-  const dir = manifestDir();
-  try {
-    await withStubbedSlack({ auth: authOk() }, () =>
-      assert.rejects(
-        doctorCommon(slackConfig(), SLACK_TOKENS, { configDir: dir }),
-        /missing scopes: chat:write, users:read/,
-      ),
-    );
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test("slackCheck treats a missing x-oauth-scopes header as zero granted scopes, not a pass", async (t) => {
+  const dir = withStubbedSlack(t, { auth: authOk() });
+  await assert.rejects(
+    doctorCommon(slackConfig(), SLACK_TOKENS, { configDir: dir }),
+    /missing scopes: chat:write, users:read/,
+  );
 });
 
-test("slackCheck rejects a bad Socket Mode app token even when the bot token passes", async () => {
-  const dir = manifestDir();
-  try {
-    await withStubbedSlack(
-      {
-        auth: authOk("chat:write, users:read"),
-        socket: new Response(JSON.stringify({ ok: false, error: "invalid_auth" }), { status: 200 }),
-      },
-      () =>
-        assert.rejects(
-          doctorCommon(slackConfig(), SLACK_TOKENS, { configDir: dir }),
-          /app token rejected \(invalid_auth\)/,
-        ),
-    );
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test("slackCheck rejects a bad Socket Mode app token even when the bot token passes", async (t) => {
+  const dir = withStubbedSlack(t, { auth: authOk("chat:write, users:read"), socket: rejected() });
+  await assert.rejects(
+    doctorCommon(slackConfig(), SLACK_TOKENS, { configDir: dir }),
+    /app token rejected \(invalid_auth\)/,
+  );
 });
 
 test("doctor treats a missing sandbox block as info (no Fly checks), not a failure", async (t) => {
-  const { sandbox: _sandbox, ...rest } = config;
-  void _sandbox;
-  const noSandbox: QmConfig = { ...rest, env: { core: SIGN_IN } };
+  const noSandbox: QmConfig = { ...config, sandbox: undefined, env: { core: SIGN_IN } };
   setEnv(t, "FLY_BIN", "/nonexistent/fly-should-never-run");
   const lines = consoleLines(t);
-  await doctorCommon(
-    noSandbox,
-    new Map([
-      ["PUBLIC_API_URL", "https://acme.example.com"],
-      ["CAPABILITY_SECRET", "capability-value"],
-      ["CONNECTOR_SECRET_KEY", "connector-value".repeat(3)],
-      ["CORE_SIGNING_SECRET", "source-value".repeat(4)],
-      ["PORTAL_IDENTITY_SECRET", "identity-value"],
-      ["SKILL_SIGNING_SECRET", "skill-value".repeat(4)],
-    ]),
-  );
+  await doctorCommon(noSandbox, REQUIRED);
   assert.ok(
     lines.some((line) => line.includes("sandbox: not configured")),
     `printed: ${lines.join(" | ")}`,

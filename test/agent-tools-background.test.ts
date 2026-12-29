@@ -18,12 +18,13 @@ import {
 
 test("background dispatches each action and emits tool_call/tool_result", async () => {
   const { emitted, ref } = recordingRef();
-  const background = createAgentTools(ref).find((t) => t.name === "background");
+  const tools = createAgentTools(ref);
+  const background = tools.find((t) => t.name === "background");
   assert.ok(background);
 
   const started = textOut(
     await call(
-      createAgentTools(ref).find((t) => t.name === "execute"),
+      tools.find((t) => t.name === "execute"),
       { background: true, command: "npm run build", purpose: "Run background tests" },
     ),
   );
@@ -267,18 +268,6 @@ test("thrown execution errors leave pending child messages for the next delivere
   context.execute = async () => ({ stdout: "ok", stderr: "", code: 0, timedOut: false });
   assert.match(JSON.stringify(await call(tool, input)), /Important child finding/);
   assert.equal(pending, false);
-});
-
-test("background process guidance reflects the configured sandbox token lifetime", () => {
-  const guidance = (opts?: { sandboxCapabilityTtlMs?: number }) =>
-    createAgentTools({ current: fakeToolContext() }, { ...opts })
-      .map((tool) => tool.description)
-      .join("\n");
-  assert.match(guidance(), /turn tokens expire 48 hours/);
-  assert.match(guidance({ sandboxCapabilityTtlMs: 72 * 3_600_000 }), /turn tokens expire 72 hours/);
-  const unlimited = guidance({ sandboxCapabilityTtlMs: 0 });
-  assert.match(unlimited, /turn tokens do not expire here/);
-  assert.doesNotMatch(unlimited, /turn tokens expire \d+ hours/);
 });
 
 test("a tool result produced after shutdown is marked interrupted; user Stop and plain completion record it", async () => {

@@ -31,6 +31,13 @@ const putPolicy = (base: string, b: unknown) =>
     body: JSON.stringify(b),
   });
 
+const postTurn = (base: string, b: unknown) =>
+  fetch(`${base}/v1/turns`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(b),
+  });
+
 test("a pending approval survives a surface restart: GET /v1/approvals/:id returns a replayable request", async () => {
   const srv = start();
   try {
@@ -43,11 +50,7 @@ test("a pending approval survives a surface restart: GET /v1/approvals/:id retur
       conversation: { kind: "dm", threadRef: "dm:U1:t-approval-recovery" },
       text: `!run ${command}`,
     };
-    const first = await fetch(`${srv.base}/v1/turns`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(turn),
-    });
+    const first = await postTurn(srv.base, turn);
     const firstBody = (await first.json()) as {
       status: string;
       pendingApprovals?: { requestId: string; command: string }[];
@@ -87,11 +90,7 @@ test("a pending approval survives a surface restart: GET /v1/approvals/:id retur
     assert.equal(record.request?.text, `!run ${command}`);
     assert.equal(record.request?.approval, undefined);
 
-    const approved = await fetch(`${srv.base}/v1/turns`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ ...record.request, approval: { requestId, approved: true } }),
-    });
+    const approved = await postTurn(srv.base, { ...record.request, approval: { requestId, approved: true } });
     const approvedBody = (await approved.json()) as { status: string };
     assert.equal(approvedBody.status, "ok");
 
@@ -101,6 +100,32 @@ test("a pending approval survives a surface restart: GET /v1/approvals/:id retur
       `${srv.base}/v1/approvals/pending?threadRef=${encodeURIComponent(turn.conversation.threadRef)}`,
     );
     assert.equal(((await pendingGone.json()) as { pending?: unknown }).pending, null);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("a subagent approval already carded to the person's home DM is listed there once", async () => {
+  const srv = start();
+  try {
+    const { sessions, approvals } = srv.built;
+    const home = await sessions.getOrCreateByThread("web:U2:direct", "dm", personalScope("U2"));
+    const child = await sessions.getOrCreateByThread("agent:main:subagent:homed", "dm", personalScope("U2"));
+    await sessions.setParentSession(child.id, home.id);
+    for (const { id } of [home, child]) await sessions.addParticipant(id, "U2");
+    const request = {
+      surface: "monitor",
+      actor: { externalId: "U2" },
+      conversation: { kind: "dm" as const, threadRef: home.threadRef },
+      text: "deploy",
+    };
+    await approvals.put("homed", { sessionId: child.id, command: "deploy", cardTo: "U2", createdAt: 1, request });
+    const listed = await fetch(`${srv.base}/v1/sessions/${home.id}/approvals?viewer=U2`);
+    const body = (await listed.json()) as { approvals: { requestId: string; subagent?: string }[] };
+    assert.deepEqual(
+      body.approvals.map((a) => [a.requestId, a.subagent ?? null]),
+      [["homed", null]],
+    );
   } finally {
     await srv.close();
   }
@@ -117,11 +142,7 @@ test("GET /v1/sessions/:id/approvals lists the commands the session is still pau
       conversation: { kind: "dm", threadRef: "dm:U2:t-approvals-list" },
       text: `!run ${command}`,
     };
-    const first = await fetch(`${srv.base}/v1/turns`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(turn),
-    });
+    const first = await postTurn(srv.base, turn);
     const firstBody = (await first.json()) as {
       status: string;
       sessionId: string;
@@ -190,15 +211,11 @@ test("no command rules ship by default; an admin-configured rule gates the same 
   try {
     await selectDefaultSandbox(srv.built, "U3", personalScope("U3"));
     const turn = (threadRef: string) =>
-      fetch(`${srv.base}/v1/turns`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          surface: "slack",
-          actor: { externalId: "U3", displayName: "Carol" },
-          conversation: { kind: "dm", threadRef },
-          text: "!run rm -rf build",
-        }),
+      postTurn(srv.base, {
+        surface: "slack",
+        actor: { externalId: "U3", displayName: "Carol" },
+        conversation: { kind: "dm", threadRef },
+        text: "!run rm -rf build",
       }).then((r) => r.json() as Promise<{ status: string; pendingApprovals?: { reason: string }[] }>);
 
     const unconfigured = await turn("dm:U3:t-default");

@@ -86,7 +86,7 @@ describe("deployment view with saved edits", () => {
 
   it("shows a publisher the saved edits and the last publish failure", async () => {
     assert.deepEqual(await get("owner"), {
-      savedEdits: { savedAt: 5, publishFailure: "build failed" },
+      savedEdits: { commit: "c", savedAt: 5, publishFailure: "build failed" },
       served: { version: 1, live: 1 },
     });
   });

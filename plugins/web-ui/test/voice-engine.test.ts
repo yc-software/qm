@@ -213,7 +213,7 @@ test("a voice call hands a spoken request to the open conversation and speaks th
   peer.channel.deliver({ type: "session.delegation.created", offset_ms: 600, delegation: { id: "d1" } });
   await until(() => peer.channel.sent.some((event) => event.content === "Sent the note."));
   const turn = media.calls.find((entry) => entry.path === "/api/turn")!.body as Record<string, unknown>;
-  assert.equal(turn.text, P.request + "Email the team" + P.spokenNote);
+  assert.deepEqual([turn.text, turn.spoken], ["Email the team", true]);
   assert.equal(turn.threadRef, "web:dana:t1");
   assert.equal(turn.scopeId, "personal:dana");
   assert.equal(turn.fastMode, true);

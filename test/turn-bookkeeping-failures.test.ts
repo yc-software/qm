@@ -11,7 +11,7 @@ import type { Agent } from "../src/agent/agent.ts";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDockerDeployProvider } from "../src/deploy/docker-deploy-provider.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { scopeId, type Conversation, type Principal } from "../src/types.ts";
 import type { AgentTurnResult } from "../src/agent/agent.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
@@ -23,6 +23,7 @@ import { createPostgresMemoryService } from "../src/memory/postgres-memory-servi
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { testConfigStore, testDatabaseUrl, testDeployBackings, testMap } from "./support/test-database.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
+import type { InputExtra } from "./support/turn-extra.ts";
 
 const ORG = "default-org";
 const actor: Principal = { id: "U1", type: "internal" };
@@ -74,7 +75,7 @@ function buildScenario(turnResult?: Partial<AgentTurnResult>) {
     auditLog,
     acl,
   });
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const orchestrator = createOrchestrator({
     ...orchestratorTestDeps(),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
@@ -90,7 +91,7 @@ function buildScenario(turnResult?: Partial<AgentTurnResult>) {
     acl,
     deliveries,
   });
-  const input = (text: string, extra: Partial<OrchestratorInput> = {}): OrchestratorInput => ({
+  const input = (text: string, extra: InputExtra = {}): OrchestratorInput => ({
     surface: "slack",
     actor,
     conversation,

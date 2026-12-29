@@ -33,7 +33,6 @@ export function speakerLayout(
   return {
     groupLayout: typed && !surface.inbox && !surface.sideChat && !surface.readOnly,
     labelSpeakers:
-      surface.sideChat ||
       surface.slackMirror ||
       typed ||
       names.size > 1 ||

@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { createExecFileOps, posixJoin, workspacePathOf } from "../src/sandbox/exec-file-ops.ts";
+import { createServer } from "node:net";
+import { once } from "node:events";
+import { createExecByteFiles, createExecFileOps, posixJoin, workspacePathOf } from "../src/sandbox/exec-file-ops.ts";
 
 const exec = promisify(execFile);
 
@@ -88,7 +90,7 @@ test("concurrent imports keep separate archives through extraction and cleanup",
   }
 });
 
-test("listDir lists nothing for a missing directory but surfaces a failed listing", async () => {
+test("listDir and removeDir tolerate a missing directory, removeDir spares the root, and a failed listing surfaces", async () => {
   const rootDir = await mkdtemp(join(tmpdir(), "qm-list-"));
   let failing = false;
   const ops = createExecFileOps({
@@ -107,9 +109,26 @@ test("listDir lists nothing for a missing directory but surfaces a failed listin
     await writeFile(join(rootDir, "d/f"), "x");
     assert.deepEqual(await ops.listDir({ id: "test", rootDir }, "d"), ["d/f"]);
     assert.deepEqual(await ops.listDir({ id: "test", rootDir }, "missing"), []);
+    await writeFile(join(rootDir, "keep"), "k");
+    for (const dir of ["d", "d", ""]) await ops.removeDir({ id: "test", rootDir }, dir);
+    assert.deepEqual(await readdir(rootDir), ["keep"]);
     failing = true;
     await assert.rejects(ops.listDir({ id: "test", rootDir }, "d"), /test listDir failed \(exit 124\): timed out/);
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }
+});
+
+test("a byte read whose size probe cannot open the file reports the shell's stderr", async (t) => {
+  const socket = join(await mkdtemp(join(tmpdir(), "qm-read-")), "socket");
+  const server = createServer().listen(socket);
+  t.after(() => server.close());
+  await once(server, "listening");
+  const files = createExecByteFiles("test", (_id, script) =>
+    exec("sh", ["-c", script]).then(
+      (r) => ({ ...r, code: 0 }),
+      (e: { code: number; stdout: string; stderr: string }) => e,
+    ),
+  );
+  await assert.rejects(files.readAbsBytes("test", socket), /failed \(1\): .*No such device or address/);
 });

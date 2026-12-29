@@ -1,30 +1,30 @@
-import { settingsSection as titledSection } from "./settings-layout";
+import { settingsChoice, settingsSection as titledSection } from "./settings-layout";
 import "./onboarding-welcome";
 import "./slack-account";
 import "./model-connect";
 import {
   alwaysSteer,
-  botRouting,
   fetchUiState,
+  onChatPrefsChange,
   pinLatestPrompt,
   putUiState,
   setAlwaysSteer,
-  setBotRouting,
   setPinLatestPrompt,
 } from "./core-bridge";
-import { api, withBase } from "./core-fetch";
+import { api, desktopDownloadUrl, withBase } from "./core-fetch";
+import { approvalGrantRows, loadApprovalGrants } from "./approval-grants";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Download, LogOut, Monitor, Moon, Sun, type IconNode } from "lucide";
 import { icon } from "./icons";
 import { appState, can, signOut } from "./shell";
-import { isPlainLeftClick, UI_BASE } from "./deep-link";
+import { hashTarget, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { brandName, fieldSelect } from "./ui";
 import { reportHandledError } from "./browser-errors";
 import { modKey } from "./composer-input";
 import { notificationsSettingsRow, onNotificationStateChange } from "./notifications";
 import { ADMIN_SECTIONS, OWNER_VIEWS, VIEW_TITLE, adminMounter, settingsRoute } from "./admin/sections";
 import { sessionsState, setGroupByActivity, setWebOnly } from "./sessions";
-import { errMessage, swallowAs } from "../../chassis/src/errors";
+import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { importTheme, themeTokens, type Palette } from "./theme-import";
 import { answerEmbedder, hasEmbedder, tellEmbedder } from "./embedder";
 import {
@@ -47,12 +47,12 @@ const THEME_OPTIONS: Array<{ value: ThemeChoice; label: string; glyph: IconNode 
 let settingsHost: HTMLElement | null = null;
 let themeImportError: string | null = null;
 
-function storeCustomTheme(palette: Palette | null): void {
+function storeThemeKey(key: string, value: string | null): void {
   try {
-    if (palette) localStorage.setItem(CUSTOM_THEME_KEY, JSON.stringify(palette));
-    else localStorage.removeItem(CUSTOM_THEME_KEY);
-  } catch {
-    void 0;
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch (e) {
+    swallow(`web-ui: save ${key}`, e);
   }
 }
 
@@ -76,24 +76,19 @@ export function applyTheme(): void {
 
 function setTheme(choice: ThemeChoice): void {
   themeImportError = null;
-  try {
-    if (choice === "system") localStorage.removeItem(THEME_KEY);
-    else localStorage.setItem(THEME_KEY, choice);
-  } catch {
-    void 0;
-  }
+  storeThemeKey(THEME_KEY, choice === "system" ? null : choice);
   applyTheme();
   drawSettings();
 }
 
 function installCustomTheme(palette: Palette): void {
-  storeCustomTheme(palette);
+  storeThemeKey(CUSTOM_THEME_KEY, JSON.stringify(palette));
   setTheme("custom");
 }
 
 function removeCustomTheme(): void {
   const wasActive = storedTheme() === "custom";
-  storeCustomTheme(null);
+  storeThemeKey(CUSTOM_THEME_KEY, null);
   setTheme(wasActive ? "system" : storedTheme());
 }
 
@@ -130,25 +125,6 @@ function themeSwatches(palette: Palette): TemplateResult {
   `;
 }
 
-function themeOption(
-  value: ThemeChoice,
-  current: ThemeChoice,
-  label: string,
-  glyph: TemplateResult | SVGElement,
-): TemplateResult {
-  return html`
-    <button
-      class="settings-choice-option ${current === value ? "selected" : ""}"
-      type="button"
-      role="radio"
-      aria-checked=${current === value ? "true" : "false"}
-      @click=${() => setTheme(value)}
-    >
-      ${glyph}<span>${label}</span>
-    </button>
-  `;
-}
-
 function themeRow(): TemplateResult {
   const current = storedTheme();
   const custom = storedCustomTheme();
@@ -162,10 +138,15 @@ function themeRow(): TemplateResult {
         <div class="settings-row-note">${note}</div>
       </div>
       <div class="settings-theme-controls">
-        <div class="settings-choice" role="radiogroup" aria-label="Theme">
-          ${THEME_OPTIONS.map((option) => themeOption(option.value, current, option.label, icon(option.glyph, 15)))}
-          ${custom ? themeOption("custom", current, custom.name, themeSwatches(custom)) : nothing}
-        </div>
+        ${settingsChoice(
+          "Theme",
+          [
+            ...THEME_OPTIONS.map((option) => ({ ...option, glyph: icon(option.glyph, 15) })),
+            ...(custom ? [{ value: "custom" as ThemeChoice, label: custom.name, glyph: themeSwatches(custom) }] : []),
+          ],
+          current,
+          setTheme,
+        )}
         <div class="settings-theme-import">
           <input
             class="theme-file-input"
@@ -206,12 +187,12 @@ function themeRow(): TemplateResult {
 
 const OPEN_NEW_CHAT_KEY = "open-new-chat";
 let openNewChat = false;
-let openNewChatTouched = false;
+let openNewChatChosenAt = 0;
 
 export async function loadOpenNewChat(timeoutMs = 2000): Promise<boolean> {
   const fetched = fetchUiState(OPEN_NEW_CHAT_KEY).then(
     (rec) => {
-      if (!openNewChatTouched) {
+      if (rec.updatedAt >= openNewChatChosenAt) {
         openNewChat = rec.value === true;
         drawSettings();
       }
@@ -231,43 +212,12 @@ export async function loadOpenNewChat(timeoutMs = 2000): Promise<boolean> {
 }
 
 function setOpenNewChat(value: boolean): void {
-  openNewChatTouched = true;
+  openNewChatChosenAt = Date.now();
   openNewChat = value;
   drawSettings();
-  void putUiState(OPEN_NEW_CHAT_KEY, value, Date.now()).catch(
+  void putUiState(OPEN_NEW_CHAT_KEY, value, openNewChatChosenAt).catch(
     swallowAs("web-ui: save open-new-chat setting", undefined),
   );
-}
-
-const OPEN_OPTIONS: Array<{ newChat: boolean; label: string }> = [
-  { newChat: false, label: "Last session" },
-  { newChat: true, label: "New chat" },
-];
-
-function openBehaviorRow(): TemplateResult {
-  return html`
-    <div class="settings-row">
-      <div class="settings-row-copy">
-        <div class="settings-row-title">When QM opens</div>
-        <div class="settings-row-note">Reopen the conversations you had open last time, or start on a new chat.</div>
-      </div>
-      <div class="settings-choice" role="radiogroup" aria-label="When QM opens">
-        ${OPEN_OPTIONS.map(
-          (option) => html`
-            <button
-              class="settings-choice-option ${openNewChat === option.newChat ? "selected" : ""}"
-              type="button"
-              role="radio"
-              aria-checked=${openNewChat === option.newChat ? "true" : "false"}
-              @click=${() => setOpenNewChat(option.newChat)}
-            >
-              <span>${option.label}</span>
-            </button>
-          `,
-        )}
-      </div>
-    </div>
-  `;
 }
 
 function choiceRow(
@@ -283,26 +233,25 @@ function choiceRow(
         <div class="settings-row-title">${title}</div>
         <div class="settings-row-note">${note}</div>
       </div>
-      <div class="settings-choice" role="radiogroup" aria-label=${title}>
-        ${options.map(
-          (option) => html`
-            <button
-              class="settings-choice-option ${current === option.value ? "selected" : ""}"
-              type="button"
-              role="radio"
-              aria-checked=${current === option.value ? "true" : "false"}
-              @click=${() => {
-                choose(option.value);
-                drawSettings();
-              }}
-            >
-              <span>${option.label}</span>
-            </button>
-          `,
-        )}
-      </div>
+      ${settingsChoice(title, options, current, (value) => {
+        choose(value);
+        drawSettings();
+      })}
     </div>
   `;
+}
+
+function openBehaviorRow(): TemplateResult {
+  return choiceRow(
+    "When QM opens",
+    "Reopen the conversations you had open last time, or start on a new chat.",
+    [
+      { value: false, label: "Last session" },
+      { value: true, label: "New chat" },
+    ],
+    openNewChat,
+    setOpenNewChat,
+  );
 }
 
 function pinPromptRow(): TemplateResult {
@@ -331,51 +280,19 @@ function sendWhileWorkingRow(): TemplateResult {
   );
 }
 
-function botRoutingRow(): TemplateResult {
-  return choiceRow(
-    "Suggest a bot as I type",
-    `In a new chat, picks the bot your message is for and shows it next to Send. Click its X to send to ${brandName()} instead. Either way, you can pick a bot there yourself.`,
-    [
-      { value: true, label: "On" },
-      { value: false, label: "Off" },
-    ],
-    botRouting(),
-    setBotRouting,
-  );
-}
-
-const SURFACE_OPTIONS: Array<{ webOnly: boolean; label: string }> = [
-  { webOnly: false, label: "All conversations" },
-  { webOnly: true, label: "Web only" },
+const SURFACE_OPTIONS = [
+  { value: false, label: "All conversations" },
+  { value: true, label: "Web only" },
 ];
 
 function sidebarSurfaceRow(): TemplateResult {
-  return html`
-    <div class="settings-row">
-      <div class="settings-row-copy">
-        <div class="settings-row-title">Sidebar conversations</div>
-        <div class="settings-row-note">Web only hides the Slack channels and DMs the agent also works in.</div>
-      </div>
-      <div class="settings-choice" role="radiogroup" aria-label="Sidebar conversations">
-        ${SURFACE_OPTIONS.map(
-          (option) => html`
-            <button
-              class="settings-choice-option ${sessionsState.webOnly === option.webOnly ? "selected" : ""}"
-              type="button"
-              role="radio"
-              aria-checked=${sessionsState.webOnly === option.webOnly ? "true" : "false"}
-              @click=${() => {
-                setWebOnly(option.webOnly);
-                drawSettings();
-              }}
-            >
-              <span>${option.label}</span>
-            </button>
-          `,
-        )}
-      </div>
-    </div>
-  `;
+  return choiceRow(
+    "Sidebar conversations",
+    "Web only hides the Slack channels and DMs the agent also works in.",
+    SURFACE_OPTIONS,
+    sessionsState.webOnly,
+    setWebOnly,
+  );
 }
 
 function sidebarGroupingRow(): TemplateResult {
@@ -474,12 +391,7 @@ function desktopRow(): TemplateResult {
         <div class="settings-row-title">Desktop app</div>
         <div class="settings-row-note">QM for Mac. Requires Apple Silicon and macOS 13 or later.</div>
       </div>
-      <a
-        class="btn settings-row-action"
-        href=${withBase("/api/desktop/download")}
-        target="_blank"
-        rel="noreferrer noopener"
-      >
+      <a class="btn settings-row-action" href=${desktopDownloadUrl()} target="_blank" rel="noreferrer noopener">
         ${icon(Download, 15)}<span>Download for Mac</span>
       </a>
     </div>
@@ -508,7 +420,8 @@ const SETTINGS_BASE = `${UI_BASE}/settings`;
 let adminHost: HTMLElement | null = null;
 let adminView = "";
 
-const PERSONAL_SECTIONS = ["general", "my-spend"];
+const PERSONAL_SECTIONS = ["general", "connections", "my-spend"];
+const LOCAL_SECTIONS = new Set(["general", "connections"]);
 const NAV_VIEWS = new Set([...PERSONAL_SECTIONS, ...ADMIN_SECTIONS.flatMap((group) => group.views)]);
 
 function settingsSection(): string {
@@ -579,7 +492,10 @@ function settingsNav(section: string): TemplateResult {
       ${(can("admin") ? ADMIN_SECTIONS : ADMIN_SECTIONS.slice(0, can("owner") ? 1 : 0)).map(
         (group) => html`
           <div class="settings-nav-label">${group.label}</div>
-          ${group.views.map((view) => navItem(view, section))}
+          ${group.views
+            .filter((view) => can("admin") || OWNER_VIEWS.has(view))
+            .filter((view) => view !== "connectors" || !appState.me?.appConnections)
+            .map((view) => navItem(view, section))}
         `,
       )}
     </nav>
@@ -592,36 +508,45 @@ function generalPane(): TemplateResult {
       ${titledSection("Plan", html`<qm-model-connect></qm-model-connect>`)}
       ${titledSection("Desktop", html`${notificationsSettingsRow()} ${desktopRow()}`)}
       ${titledSection("Appearance", themeRow())}
-      ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()} ${botRoutingRow()}`)}
+      ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()}`)}
       ${can("voice") ? titledSection("Voice", voiceRow()) : nothing}
       ${titledSection("Sidebar", html`${sidebarSurfaceRow()} ${sidebarGroupingRow()}`)}
-      ${titledSection(
-        "Connections",
-        html`<div class="settings-connections">
-          <div class="settings-slack-account">
-            <qm-slack-account .user=${`${appState.me?.org}:${appState.me?.user}`}></qm-slack-account>
-          </div>
-          <qm-onboarding-welcome
-            .me=${appState.me}
-            .setupOnly=${true}
-            .widget=${"apps"}
-            .returnKey=${"settings"}
-            .base=${withBase("")}
-          ></qm-onboarding-welcome>
-        </div>`,
-        { card: false },
-      )}
+      ${titledSection("Approvals", approvalGrantRows(drawSettings), { id: "approvals" })}
       ${titledSection("Account", accountRow())}
     </div>
   `;
 }
 
+function connectionsPane(): TemplateResult {
+  return html`
+    <div class="settings-general">
+      <div class="settings-connections">
+        <div class="settings-slack-account">
+          <qm-slack-account .user=${`${appState.me?.org}:${appState.me?.user}`}></qm-slack-account>
+        </div>
+        <qm-onboarding-welcome
+          .me=${appState.me}
+          .setupOnly=${true}
+          .widget=${"apps"}
+          .returnKey=${"settings"}
+          .base=${withBase("")}
+        ></qm-onboarding-welcome>
+      </div>
+    </div>
+  `;
+}
+
+function localPane(section: string): TemplateResult | HTMLElement | typeof nothing {
+  if (section === "general") return generalPane();
+  if (section === "connections") return connectionsPane();
+  return adminHost ?? nothing;
+}
+
 function settingsPane(): TemplateResult {
   const section = settingsSection();
-  const general = section === "general";
   const titled = NAV_VIEWS.has(section) && !settingsRoute(SETTINGS_BASE).session;
   return html`
-    <h1 class="settings-page-title">Settings</h1>
+    <h1 class="sr-only">Settings</h1>
     <div class="settings-layout with-nav">
       <div class="settings-side">
         ${settingsNav(section)}
@@ -635,8 +560,7 @@ function settingsPane(): TemplateResult {
         }
       </div>
       <div class="settings-content" @click=${followSettingsLink}>
-        ${titled ? html`<h2 class="settings-page-head">${VIEW_TITLE[section]}</h2>` : nothing}
-        ${general ? generalPane() : (adminHost ?? nothing)}
+        ${titled ? html`<h2 class="settings-page-head">${VIEW_TITLE[section]}</h2>` : nothing} ${localPane(section)}
       </div>
     </div>
   `;
@@ -653,10 +577,22 @@ function drawSettings(): void {
 }
 
 onNotificationStateChange(drawSettings);
+onChatPrefsChange(drawSettings);
+window.addEventListener("ui-state-changed", (event) => {
+  const key = (event as CustomEvent<string>).detail;
+  if (key === OPEN_NEW_CHAT_KEY) void loadOpenNewChat();
+  if (key === "live-voice" && voiceSetting.requested) void loadVoiceSetting();
+});
+
+function revealLinkedSection(): void {
+  const id = hashTarget(location.hash);
+  if (id) document.getElementById(id)?.scrollIntoView({ block: "start" });
+}
 
 export function renderSettings(): void {
   const section = settingsSection();
   if (section !== settingsRoute(SETTINGS_BASE).view) history.replaceState(null, "", SETTINGS_BASE);
   drawSettings();
-  if (section !== "general") void mountAdmin();
+  if (section === "general") void loadApprovalGrants(drawSettings).then(revealLinkedSection);
+  if (!LOCAL_SECTIONS.has(section)) void mountAdmin();
 }

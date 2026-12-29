@@ -1,7 +1,7 @@
 import type { AuditEvent } from "../../audit/audit-log.ts";
-import { orgId } from "../../config.ts";
-import { createSpendLimits, spendLimitRefusal } from "../../ratelimit/spend-limits.ts";
+import { createSpendLimits, spendLimitRefusal, type SpendLimitStatus } from "../../ratelimit/spend-limits.ts";
 import { personKey } from "../../directory/person.ts";
+import { conversationScope } from "../../resolution/resolution-service.ts";
 import { createCanWriteScope, rosterAdmits, rosterAudience } from "../../resolution/scope-membership.ts";
 import { withAmbientWakes } from "../../resolution/ambient-wake.ts";
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
@@ -13,7 +13,6 @@ import type { Tenant } from "../../tenants/context.ts";
 
 export class ProjectRosterChanged extends Error {}
 
-type SpendLimitStatus = Awaited<ReturnType<ReturnType<typeof createSpendLimits>["status"]>>;
 type Actor = OrchestratorInput["actor"];
 type Conversation = OrchestratorInput["conversation"];
 
@@ -106,7 +105,7 @@ export async function sharedChatInput(
   const roster = await deps.managedGroups?.roster(ref);
   if (!roster) return input;
   const rehomed = sharedChatRequest(ref, ref, roster, await rosterAudience(deps, roster.members, input.actor));
-  if (input.runId && input.runLeaseToken) await deps.runs?.rehome(tenant, input.runId, input.runLeaseToken, rehomed);
+  if (input.runId && input.runLeaseToken) await deps.runs.rehome(tenant, input.runId, input.runLeaseToken, rehomed);
   return { ...input, ...rehomed };
 }
 
@@ -122,7 +121,10 @@ export async function admitAudienceAndBudget(
     const externalAllowed =
       external ||
       (surface?.capabilities.externalParticipants &&
-        (await deps.config.getExternalSlackParticipantsDurable(toScopeId("org", orgId()))));
+        (await deps.config.outsiderAccess(
+          conversationScope(conversation, actor.id),
+          conversation.audience.filter((p) => !deps.identity.isInternal(p)).map((p) => p.outsiderKey),
+        )) === "allowed");
     if (!externalAllowed) {
       return {
         status: "refused",

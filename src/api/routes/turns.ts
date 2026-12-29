@@ -6,8 +6,12 @@ import { LINKED_CHAT_QUEUE_ONLY } from "../linked-web-session.ts";
 import { isTerminal } from "../../runs/run-store.ts";
 import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
-import { isClientSurface, SURFACE_BRIEFING_STATE_MAX } from "../../../plugins/chassis/src/client-surface.ts";
-import { type ApiCtx, type Route } from "./route.ts";
+import {
+  isClientSurface,
+  SURFACE_BRIEFING_STATE_MAX,
+  surfaceClient,
+} from "../../../plugins/chassis/src/client-surface.ts";
+import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 
 function renderSurfaceBriefing(surface: SurfaceBriefing): string {
   return [
@@ -115,17 +119,18 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
     cronScript: _cronScript,
     infrequentCron: _infrequentCron,
     redeliveryKey: _redeliveryKey,
+    typedOn: _typedOn,
     ...safeBody
   } = body;
   if (typeof safeBody.idempotencyKey === "string" && safeBody.idempotencyKey.startsWith("slack:"))
     return { error: "idempotencyKey must not use the reserved slack: prefix" };
-  const { clientTools: rawClientTools, surfaceBriefing: rawSurfaceBriefing, ...rest } = safeBody;
+  const { clientTools: rawClientTools, surfaceBriefing: rawSurfaceBriefing, clientSurface, ...rest } = safeBody;
   if (!z.enum(["steer", "queue"]).optional().safeParse(rest.midTurn).success)
     return { error: "midTurn must be steer or queue" };
   if (rest.desktopClientId !== undefined && !z.uuid().safeParse(rest.desktopClientId).success)
     return { error: "desktopClientId must be a UUID" };
-  if (rest.clientSurface !== undefined && !isClientSurface(rest.clientSurface))
-    return { error: "clientSurface must be browser, desktop or ios" };
+  if (clientSurface !== undefined && !isClientSurface(clientSurface))
+    return { error: "clientSurface must be browser, desktop, ios or embedded" };
   let clientTools: ClientToolDeclaration[] | undefined;
   if (rawClientTools !== undefined) {
     const parsed = clientToolsSchema.safeParse(rawClientTools);
@@ -142,6 +147,7 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
   return {
     request: {
       ...rest,
+      ...surfaceClient(rest.surface, clientSurface),
       ...(rest.gatewayContext ? { gatewayContext: callerGateway } : {}),
       ...(conversationHeader ? { conversationHeader } : {}),
       ...(clientTools?.length ? { clientTools } : {}),
@@ -151,7 +157,7 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
 
 export async function postTurn(
   ctx: ApiCtx,
-  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin"> = {},
+  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin" | "typedOn"> = {},
 ): Promise<void> {
   const { res, app, url, body } = ctx;
   if (!isTurnRequest(body)) {
@@ -174,8 +180,9 @@ async function getApproval(ctx: ApiCtx): Promise<void> {
   const { res, app, actor } = ctx;
   const id = ctx.params.id!;
   if (!id || id.includes("/")) return sendJson(res, 404, { error: "not_found" });
-  const record = await app.getApproval(id, actor?.p);
-  if (!record) return sendJson(res, 404, { error: "not_found" });
+  const stored = await app.getApproval(id, actor?.p);
+  if (!stored) return sendJson(res, 404, { error: "not_found" });
+  const { batch: _batch, call: _call, ...record } = stored;
   if (!record.request?.linkedWebContinuation) return sendJson(res, 200, record);
   const { linkedWebContinuation: _linkedWebContinuation, ...request } = record.request;
   return sendJson(res, 200, { ...record, request });
@@ -209,7 +216,7 @@ export async function postRunSignal(ctx: ApiCtx): Promise<void> {
     const parsed = clientResultSchema.safeParse(body);
     if (!parsed.success)
       return sendJson(res, 400, { error: "bad_request", message: zodMessage("client_result", parsed.error) });
-    const outcome = await app.signalRun(id, { kind, ...parsed.data }, actor?.p);
+    const outcome = await app.signalRun(tenantOf(ctx), id, { kind, ...parsed.data }, actor?.p);
     if (outcome.accepted) return sendJson(res, 200, outcome);
     if (outcome.reason === "not_found") return sendJson(res, 404, { error: "not_found" });
     return sendJson(res, 409, outcome);
@@ -232,6 +239,7 @@ export async function postRunSignal(ctx: ApiCtx): Promise<void> {
     request = sanitized.request;
   }
   const outcome = await app.signalRun(
+    tenantOf(ctx),
     id,
     {
       kind,

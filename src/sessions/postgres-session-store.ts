@@ -20,7 +20,7 @@ import { createSessionMeetings } from "./session-meetings.ts";
 import { createLlmCaptures } from "./llm-captures.ts";
 import { createSessionSearch } from "./session-search.ts";
 import { createSessionItems, lockSession } from "./session-items.ts";
-import { createSessionAdminReads } from "./session-admin-reads.ts";
+import { createSessionAdminReads, distinctKeys } from "./session-admin-reads.ts";
 import { createSessionParticipants, LISTED_SIDE_CHAT, participantSessionsSql } from "./session-participants.ts";
 import { LIST_COLUMNS, rowToParticipantSession, rowToSession } from "./session-rows.ts";
 import { cronIdOf, sessionOrigin } from "./session-store.ts";
@@ -51,6 +51,10 @@ async function purgeSessionRows(
     tenantId,
     sessionIds,
   ]);
+  await client.query("DELETE FROM approval_grants WHERE tenant_id = $1 AND session_id = ANY($2::text[])", [
+    tenantId,
+    sessionIds,
+  ]);
   if (!threadRefs.length) return;
   const goneRuns = await client.query<{ id: string }>(
     "DELETE FROM runs WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND status NOT IN ('pending', 'running') RETURNING id",
@@ -75,23 +79,31 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
   }): Promise<Session[]> {
     if (!ids.length && !threadRefs.length) return [];
     return (
-      await q("SELECT * FROM sessions WHERE id = ANY($1::text[]) OR thread_ref = ANY($2::text[])", [ids, threadRefs])
+      await q(
+        `SELECT * FROM sessions WHERE tenant_id = ${TENANT} AND (id = ANY($1::text[]) OR thread_ref = ANY($2::text[]))`,
+        [ids, threadRefs],
+      )
     ).map(rowToSession);
   }
 
   const descendantsOf = async (rootIds: readonly string[]): Promise<SessionDescendant[]> => {
     if (!rootIds.length) return [];
     const rows = await q(
-      `WITH RECURSIVE tree(id, root_id, thread_ref) AS (
-         SELECT id, parent_session_id, thread_ref FROM sessions WHERE parent_session_id = ANY($1::text[])
+      `WITH RECURSIVE tree(id, root_id, thread_ref, parent_id) AS (
+         SELECT id, parent_session_id, thread_ref, parent_session_id FROM sessions WHERE parent_session_id = ANY($1::text[])
          UNION
-         SELECT c.id, t.root_id, c.thread_ref FROM tree t
+         SELECT c.id, t.root_id, c.thread_ref, t.id FROM tree t
            CROSS JOIN LATERAL (SELECT id, thread_ref FROM sessions WHERE parent_session_id = t.id OFFSET 0) c
        )
-       SELECT id, root_id, thread_ref FROM tree`,
+       SELECT id, root_id, thread_ref, parent_id FROM tree`,
       [[...rootIds]],
     );
-    return rows.map((r) => ({ id: r.id as string, rootId: r.root_id as string, threadRef: r.thread_ref as string }));
+    return rows.map((r) => ({
+      id: r.id as string,
+      rootId: r.root_id as string,
+      threadRef: r.thread_ref as string,
+      parentId: r.parent_id as string,
+    }));
   };
 
   const db = createPgPool(connectionString);
@@ -100,7 +112,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
 
   async function deleteSessions(
     sessionIds: readonly string[],
-    opts?: { scopeId?: ScopeId },
+    opts?: { scopeId?: ScopeId; emptyOnly?: boolean },
   ): Promise<{ outcome: "deleted" | "in_flight" | "not_found"; deleted: number }> {
     const sorted = [...new Set(sessionIds)].sort();
     if (!sorted.length) return { outcome: "not_found", deleted: 0 };
@@ -122,12 +134,13 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       const threadRefs = found.rows.map((r) => r.thread_ref);
       await lockThreadsRuns(client, tenantId, threadRefs);
       const busy = await client.query<{ busy: boolean }>(
-        "SELECT EXISTS (SELECT 1 FROM runs WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND status IN ('pending', 'running')) AS busy",
-        [tenantId, threadRefs],
+        `SELECT EXISTS (SELECT 1 FROM runs WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND status IN ('pending', 'running'))
+             OR EXISTS (SELECT 1 FROM items WHERE tenant_id = $1 AND session_id = ANY($3::text[])) AS busy`,
+        [tenantId, threadRefs, opts?.emptyOnly ? foundIds : []],
       );
       if (busy.rows[0]?.busy) return { outcome: "in_flight", deleted: 0 };
-      await client.query("DELETE FROM sessions WHERE tenant_id = $1 AND id = ANY($2::text[])", [tenantId, foundIds]);
       await purgeSessionRows(client, tenantId, foundIds, threadRefs);
+      await client.query("DELETE FROM sessions WHERE tenant_id = $1 AND id = ANY($2::text[])", [tenantId, foundIds]);
       return { outcome: "deleted", deleted: foundIds.length };
     });
   }
@@ -439,31 +452,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     },
 
     async deleteSessionIfEmpty(sessionId): Promise<boolean> {
-      return withPgTransaction(await pool(), async (client) => {
-        await lockSession(client, sessionId);
-        const found = await client.query<{ tenant_id: string; thread_ref: string }>(
-          `SELECT tenant_id, thread_ref FROM sessions WHERE tenant_id = ${TENANT} AND id = $1 FOR UPDATE`,
-          [sessionId],
-        );
-        if (!found.rows.length) return false;
-        const { tenant_id: tenantId, thread_ref: threadRef } = found.rows[0]!;
-        await lockThreadsRuns(client, tenantId, [threadRef]);
-        const gone = await client.query<{ id: string }>(
-          `DELETE FROM sessions
-            WHERE tenant_id = $1
-              AND id = $2
-              AND NOT EXISTS (SELECT 1 FROM items WHERE tenant_id = $1 AND session_id = $2)
-              AND NOT EXISTS (
-                SELECT 1 FROM runs
-                 WHERE tenant_id = $1 AND session_id = $3 AND status IN ('pending', 'running')
-              )
-           RETURNING id`,
-          [tenantId, sessionId, threadRef],
-        );
-        if (gone.rowCount === 0) return false;
-        await purgeSessionRows(client, tenantId, [sessionId], [threadRef]);
-        return true;
-      });
+      return (await deleteSessions([sessionId], { emptyOnly: true })).outcome === "deleted";
     },
 
     async descendantsOf(rootIds): Promise<SessionDescendant[]> {
@@ -478,8 +467,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return (rows[0]?.origin as SessionOrigin | undefined) ?? "conversation";
     },
 
-    async listDescendantsForParticipant(rootId, principalId, limit): Promise<Session[]> {
-      const ids = (await descendantsOf([rootId])).map((d) => d.id).slice(0, Math.max(0, Math.floor(limit)));
+    async listDescendantsForParticipant(principalId, ids): Promise<Session[]> {
       if (!ids.length) return [];
       const rows = await q(
         participantSessionsSql(" AND s.id = ANY($2::text[])", LIST_COLUMNS, "$3") + " ORDER BY s.created_at, s.id",
@@ -490,14 +478,14 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
 
     async sameScopeAncestors(threadRefs) {
       const rows = await q(
-        `WITH RECURSIVE up(leaf_scope, id, scope_id, parent_id, depth, path) AS (
-           SELECT l.scope_id, p.id, p.scope_id, p.parent_session_id, 1, ARRAY[l.id, p.id]
-             FROM sessions l JOIN sessions p ON p.id = l.parent_session_id AND p.id <> l.id WHERE l.thread_ref = ANY($1::text[])
+        `WITH RECURSIVE up(leaf_scope, tenant_id, id, scope_id, parent_id, depth, path) AS (
+           SELECT l.scope_id, p.tenant_id, p.id, p.scope_id, p.parent_session_id, 1, ARRAY[l.id, p.id]
+             FROM sessions l JOIN sessions p ON p.tenant_id = l.tenant_id AND p.id = l.parent_session_id AND p.id <> l.id WHERE l.thread_ref = ANY($1::text[])
            UNION ALL
-           SELECT u.leaf_scope, p.id, p.scope_id, p.parent_session_id, u.depth + 1, u.path || p.id FROM up u
-             CROSS JOIN LATERAL (SELECT * FROM sessions WHERE id = u.parent_id OFFSET 0) p WHERE NOT p.id = ANY(u.path)
-         ), hits AS (SELECT id, min(depth) AS depth FROM up WHERE scope_id = leaf_scope GROUP BY id)
-         SELECT s.* FROM hits JOIN sessions s ON s.id = hits.id ORDER BY hits.depth, s.id`,
+           SELECT u.leaf_scope, p.tenant_id, p.id, p.scope_id, p.parent_session_id, u.depth + 1, u.path || p.id FROM up u
+             CROSS JOIN LATERAL (SELECT * FROM sessions WHERE tenant_id = u.tenant_id AND id = u.parent_id OFFSET 0) p WHERE NOT p.id = ANY(u.path)
+         ), hits AS (SELECT tenant_id, id, min(depth) AS depth FROM up WHERE scope_id = leaf_scope GROUP BY tenant_id, id)
+         SELECT s.* FROM hits JOIN sessions s ON s.tenant_id = hits.tenant_id AND s.id = hits.id ORDER BY hits.depth, s.id`,
         [[...threadRefs]],
       );
       return rows.map(rowToSession);
@@ -596,7 +584,10 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     },
 
     async distinctScopes(): Promise<DistinctScope[]> {
-      const rows = await q("SELECT scope_id, MAX(channel_name) AS channel_name FROM sessions GROUP BY scope_id");
+      const rows = await q(`${distinctKeys("sessions")}
+        SELECT id AS scope_id, (SELECT channel_name FROM sessions
+          WHERE tenant_id = (SELECT ${TENANT}) AND scope_id = keys.id AND channel_name IS NOT NULL
+          ORDER BY channel_name DESC LIMIT 1) AS channel_name FROM keys`);
       return rows.map((r) => ({
         scopeId: r.scope_id as ScopeId,
         ...(r.channel_name != null ? { channelName: r.channel_name as string } : {}),

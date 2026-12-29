@@ -28,11 +28,8 @@ done
 migrate() {
   local label=$1 dir=$2 url=$3
   echo "::group::migrate with $label"
-  local log
-  log=$(mktemp)
   local status=0
-  (cd "$dir" && env -i PATH="$PATH" HOME="$HOME" DATABASE_URL="$url" "${secrets[@]}" node src/migrate-main.ts) >"$log" 2>&1 || status=$?
-  cat "$log"
+  (cd "$dir" && env -i PATH="$PATH" HOME="$HOME" DATABASE_URL="$url" "${secrets[@]}" node src/migrate-main.ts) 2>&1 || status=$?
   echo "::endgroup::"
   if [ "$status" -ne 0 ]; then
     echo "::error::migrating with $label exited with status $status; see the log above" >&2

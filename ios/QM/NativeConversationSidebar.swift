@@ -80,12 +80,7 @@ struct NativeConversationRow: View {
 
   var body: some View {
     HStack(spacing: 8) {
-      if conversation.working == true {
-        NativeWave()
-          .frame(width: 19, height: 12)
-          .foregroundStyle(.blue)
-          .accessibilityHidden(true)
-      }
+      if conversation.working == true { NativeWorkingMark() }
       if conversation.surface == "slack" {
         Image("Service-slack")
           .resizable().renderingMode(.template).scaledToFit()

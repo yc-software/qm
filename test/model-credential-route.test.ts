@@ -60,12 +60,14 @@ test("admin model credentials are encrypted, write-only, live, and removable", a
         { provider: "openrouter", configured: false, source: "absent" },
       ],
       models: [
+        { id: "claude-opus-5-6", name: "Claude Opus 5.6", provider: "anthropic" },
         { id: "claude-opus-5-5", name: "Claude Opus 5.5", provider: "anthropic" },
         { id: "claude-fable-5-2", name: "Claude Fable 5.2", provider: "anthropic" },
         { id: "claude-fable-5-1", name: "Claude Fable 5.1", provider: "anthropic" },
         { id: "claude-fable-5", name: "Claude Fable 5", provider: "anthropic" },
         { id: "claude-opus-5", name: "Claude Opus 5", provider: "anthropic" },
         { id: "claude-opus-4-8", name: "Claude Opus 4.8", provider: "anthropic" },
+        { id: "claude-sonnet-5-6", name: "Claude Sonnet 5.6", provider: "anthropic" },
         { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: "anthropic" },
         { id: "claude-sonnet-5", name: "Claude Sonnet 5", provider: "anthropic" },
         { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", provider: "anthropic" },
@@ -145,9 +147,9 @@ test("model gateway credentials stay separate and advertise only routed models",
   const partialAvailability = await partial.modelCredentials.availability();
   assert.equal(partialAvailability.anthropic, false);
   assert.equal(modelServiceable("claude-opus-5", partialAvailability), true);
-  assert.equal(modelServiceable("claude-sonnet-4-5", partialAvailability), false);
+  assert.equal(modelServiceable("claude-sonnet-4-6", partialAvailability), false);
   await partial.modelCredentials.set("anthropic", "admin-anthropic-key", "admin-alice");
-  assert.equal(modelServiceable("claude-sonnet-4-5", await partial.modelCredentials.availability()), true);
+  assert.equal(modelServiceable("claude-sonnet-4-6", await partial.modelCredentials.availability()), true);
 
   const openrouter = buildApp(
     testConfig({
@@ -230,6 +232,24 @@ test("OpenRouter validation uses an authenticated endpoint", async () => {
     assert.equal(response.status, 400);
     assert.equal(requested, "https://openrouter.ai/api/v1/key");
     assert.equal(await srv.built.modelCredentials.resolve("openrouter"), null);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("a provider outage during key validation is reported as an outage, not a rejected key", async () => {
+  const srv = start({}, async () => new Response(null, { status: 503 }));
+  try {
+    const response = await fetch(`${srv.base}/v1/admin/model-providers/openai`, {
+      method: "PUT",
+      headers: ADMIN,
+      body: JSON.stringify({ apiKey: "sk-test" }),
+    });
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), {
+      error: "key_validation_failed",
+      message: "openai could not validate this API key",
+    });
   } finally {
     await srv.close();
   }

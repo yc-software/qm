@@ -6,7 +6,7 @@ import { GovernanceState, load, states } from "../../src/admin/governance-state.
 
 test("governance posture saves refresh only the saved card", () => {
   load({ securityPosture: "auto", sharingPosture: "isolated" }, "org:test");
-  states.get("sharing-posture")!.change("sharing-posture", "open");
+  states.get("sharing-posture")!.change("posture", "open");
   load({ securityPosture: "strict", sharingPosture: "isolated" }, "org:test", "security-posture");
   assert.equal(states.get("sharing-posture")!.draft.posture, "open");
   assert.equal(states.get("sharing-posture")!.dirty, true);
@@ -16,7 +16,7 @@ test("the org ambient reply policy collects exactly the toggled value", () => {
   const state = new GovernanceState("org-ambient");
   state.load({ on: true });
   for (const on of [false, true]) {
-    state.change("governance-org-ambient", on);
+    state.change("on", on);
     assert.deepEqual(state.collect(), { on });
   }
 });
@@ -68,6 +68,10 @@ test("credential edits carry the loaded revision and preserve injection settings
   const state = new CredentialState();
   state.begin({ slug: "test", name: "Test", host: "example.com", updatedAt: 42 });
   assert.equal(state.collect().expectedUpdatedAt, 42);
+  const injection = { scheme: "", actor: true, audience: "personal" };
+  state.begin({ slug: "raw", name: "Raw", host: "example.com", updatedAt: 43, injection });
+  state.draft.name = "Renamed";
+  assert.deepEqual(state.collect().injection, injection);
   const fixed = new CredentialState();
   fixed.begin({
     slug: "versioned",

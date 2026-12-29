@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -13,6 +12,9 @@ import {
   type SuperserveSession,
   type SuperserveUpdate,
 } from "../../src/sandbox/superserve-client.ts";
+import { hostScript, runOnHost } from "./host-shell.ts";
+
+const GUEST_HOME = /(?<![A-Za-z0-9._/-])\/root(?![A-Za-z0-9._-])/g;
 
 interface FakeRecord {
   id: string;
@@ -78,11 +80,11 @@ export function installFakeSuperserve(): FakeSuperserve {
     }
   };
 
-  const remap = (r: FakeRecord, script: string): string =>
-    script
-      .replace(/\btimeout (?:-k \d+ )?\d+ /g, "")
-      .replace(/(^|[^A-Za-z0-9._/-])\/tmp\//g, `$1${r.home}/tmp/`)
-      .replace(/(^|[^A-Za-z0-9._/-])\/root(?=\/|$|[^A-Za-z0-9._/-])/g, `$1${r.home}`);
+  const remove = (r: FakeRecord): void => {
+    r.expired = true;
+    r.status = "deleted";
+    rmSync(r.home, { recursive: true, force: true });
+  };
 
   const hostPath = (r: FakeRecord, absPath: string): string => {
     if (absPath.startsWith("/tmp/")) return join(r.home, "tmp", absPath.slice(5));
@@ -99,17 +101,8 @@ export function installFakeSuperserve(): FakeSuperserve {
       alive(r);
       calls.push(`run:${r.id}`);
       execScripts.push(command);
-      mkdirSync(join(r.home, "tmp"), { recursive: true });
-      const spawned = spawnSync("sh", ["-c", remap(r, command)], {
-        encoding: "buffer",
-        maxBuffer: 128 * 1024 * 1024,
-        env: { ...process.env, COPYFILE_DISABLE: "1" },
-      });
-      return {
-        stdout: (spawned.stdout ?? Buffer.alloc(0)).toString("utf8"),
-        stderr: (spawned.stderr ?? Buffer.alloc(0)).toString("utf8"),
-        exitCode: spawned.status ?? (spawned.signal ? 137 : -1),
-      };
+      const run = runOnHost(r.home, hostScript(command, r.home, GUEST_HOME));
+      return { stdout: run.stdout.toString("utf8"), stderr: run.stderr.toString("utf8"), exitCode: run.exitCode };
     },
     async readFileBytes(absPath): Promise<Uint8Array | null> {
       alive(r);
@@ -146,9 +139,7 @@ export function installFakeSuperserve(): FakeSuperserve {
         throw failure;
       }
       calls.push(`kill:${r.id}`);
-      r.expired = true;
-      r.status = "deleted";
-      rmSync(r.home, { recursive: true, force: true });
+      remove(r);
     },
   });
 
@@ -219,10 +210,7 @@ export function installFakeSuperserve(): FakeSuperserve {
     async kill(sandboxId): Promise<void> {
       calls.push(`kill:${sandboxId}`);
       const r = records.get(sandboxId);
-      if (!r) return;
-      r.expired = true;
-      r.status = "deleted";
-      rmSync(r.home, { recursive: true, force: true });
+      if (r) remove(r);
     },
   };
 
@@ -244,11 +232,7 @@ export function installFakeSuperserve(): FakeSuperserve {
     },
     expire: (name) => {
       const r = byName(name);
-      if (r) {
-        r.expired = true;
-        r.status = "deleted";
-        rmSync(r.home, { recursive: true, force: true });
-      }
+      if (r) remove(r);
     },
     execScripts: () => [...execScripts],
     calls: () => [...calls],

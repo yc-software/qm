@@ -1,0 +1,90 @@
+.layout.bot-layout .split-canvas.single-pane > .split-dock .dockview-theme-qm {
+  --dv-tabs-and-actions-container-height: 52px;
+}
+.dockview-theme-qm .dv-left-actions-container:not(:has(.pane-bot)) {
+  display: none;
+}
+.dv-tabs-and-actions-container:has(.pane-bot) > :is(.dv-scrollable, .dv-right-actions-container) {
+  flex: 1 1 0;
+}
+.dv-tabs-and-actions-container:has(.pane-bot) > .dv-scrollable {
+  min-width: 56px;
+}
+.dv-tabs-and-actions-container:has(.pane-bot) > .dv-right-actions-container {
+  justify-content: flex-end;
+}
+.dv-tabs-and-actions-container:has(.pane-bot) > .dv-void-container {
+  display: none;
+}
+.dv-tabs-and-actions-container:has(.pane-bot) > .dv-left-actions-container {
+  --drop-strip-gap: 8px;
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 34px;
+  margin-left: calc(var(--drop-strip-gap) * -1);
+  padding: 0 12px;
+}
+.dv-left-actions-container > span:has(.pane-bot) {
+  display: flex;
+  min-width: 0;
+}
+.pane-bot {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 248px;
+  height: 34px;
+  padding: 0 10px 0 2px;
+  border: 0;
+  border-radius: 17px;
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+  color: var(--foreground);
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+.pane-bot:hover {
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+.pane-bot:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.pane-bot .bot-avatar-tile {
+  background: none;
+  box-shadow: none;
+}
+.split-canvas.session-dragging .pane-bot {
+  visibility: hidden;
+}
+.pane-bot-name {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  font-size: var(--font-13-5);
+  font-weight: 600;
+  line-height: 18px;
+}
+.pane-bot-name > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pane-bot-name > svg {
+  flex: none;
+  margin-right: -3px;
+  color: var(--muted-foreground);
+}
+@container pane-group (max-width: 460px) {
+  .pane-bot {
+    padding: 0 2px;
+  }
+  .pane-bot-name {
+    display: none;
+  }
+}

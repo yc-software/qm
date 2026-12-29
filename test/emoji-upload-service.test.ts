@@ -18,7 +18,6 @@ import {
 import { testMap } from "./support/test-database.ts";
 
 const ACTOR = "U_ACTOR";
-const FALLBACK = "U_FALLBACK";
 const WORKSPACE = "acme.slack.com";
 const TOKEN = "xoxc-1234-abcd";
 
@@ -90,18 +89,6 @@ function buildDeps(
   };
 }
 
-async function withFallback<T>(value: string | undefined, fn: () => Promise<T>): Promise<T> {
-  const prev = process.env.SLACK_EMOJI_FALLBACK_PRINCIPAL;
-  if (value === undefined) delete process.env.SLACK_EMOJI_FALLBACK_PRINCIPAL;
-  else process.env.SLACK_EMOJI_FALLBACK_PRINCIPAL = value;
-  try {
-    return await fn();
-  } finally {
-    if (prev === undefined) delete process.env.SLACK_EMOJI_FALLBACK_PRINCIPAL;
-    else process.env.SLACK_EMOJI_FALLBACK_PRINCIPAL = prev;
-  }
-}
-
 const REQ = { name: "partyparrot", imageBase64: PNG_B64 };
 
 test("isValidEmojiName accepts the Slack charset and rejects spaces/caps/punctuation", () => {
@@ -145,200 +132,142 @@ test("slackCookieHeader keeps every *.slack.com cookie, drops others, requires a
 });
 
 test("successful upload: mints a token from the cookie, POSTs emoji.add with mode/name/token/image", async () => {
-  await withFallback(undefined, async () => {
-    const store = await sessionStoreWith(ACTOR);
-    const fake = fakeFetch({ add: { ok: true } });
-    const res = await runEmojiUpload(buildDeps(store, fake.impl), REQ);
-    assert.deepEqual(res, { ok: true, name: "partyparrot", workspace: WORKSPACE });
-    assert.equal(fake.calls[0]!.url, `https://${WORKSPACE}/`);
-    assert.match(fake.calls[0]!.cookie, /^d=d-U_ACTOR; d-s=ds-U_ACTOR$/);
-    const add = fake.calls[1]!;
-    assert.equal(add.url, `https://${WORKSPACE}/api/emoji.add`);
-    assert.deepEqual(
-      fake.calls.map((call) => call.redirect),
-      ["manual", "manual"],
-    );
-    assert.equal(add.body!.get("mode"), "data");
-    assert.equal(add.body!.get("name"), "partyparrot");
-    assert.equal(add.body!.get("token"), TOKEN);
-    const img = add.body!.get("image") as File;
-    assert.equal(img.name, "partyparrot.png");
-    assert.equal(img.type, "image/png");
-  });
+  const store = await sessionStoreWith(ACTOR);
+  const fake = fakeFetch({ add: { ok: true } });
+  const res = await runEmojiUpload(buildDeps(store, fake.impl), REQ);
+  assert.deepEqual(res, { ok: true, name: "partyparrot", workspace: WORKSPACE });
+  assert.equal(fake.calls[0]!.url, `https://${WORKSPACE}/`);
+  assert.match(fake.calls[0]!.cookie, /^d=d-U_ACTOR; d-s=ds-U_ACTOR$/);
+  const add = fake.calls[1]!;
+  assert.equal(add.url, `https://${WORKSPACE}/api/emoji.add`);
+  assert.deepEqual(
+    fake.calls.map((call) => call.redirect),
+    ["manual", "manual"],
+  );
+  assert.equal(add.body!.get("mode"), "data");
+  assert.equal(add.body!.get("name"), "partyparrot");
+  assert.equal(add.body!.get("token"), TOKEN);
+  const img = add.body!.get("image") as File;
+  assert.equal(img.name, "partyparrot.png");
+  assert.equal(img.type, "image/png");
 });
 
 test("a signed-in page served with a 403 still yields its token", async () => {
-  await withFallback(undefined, async () => {
-    const store = await sessionStoreWith(ACTOR);
-    const fake = fakeFetch({ pageStatus: 403 });
-    const res = await runEmojiUpload(buildDeps(store, fake.impl), REQ);
-    assert.deepEqual(res, { ok: true, name: "partyparrot", workspace: WORKSPACE });
-  });
+  const store = await sessionStoreWith(ACTOR);
+  const fake = fakeFetch({ pageStatus: 403 });
+  const res = await runEmojiUpload(buildDeps(store, fake.impl), REQ);
+  assert.deepEqual(res, { ok: true, name: "partyparrot", workspace: WORKSPACE });
 });
 
 test("a GIF image is sent with a .gif filename and image/gif type", async () => {
-  await withFallback(undefined, async () => {
-    const fake = fakeFetch({ add: { ok: true } });
-    const res = await runEmojiUpload(buildDeps(await sessionStoreWith(ACTOR), fake.impl), {
-      name: "wave",
-      imageBase64: GIF_B64,
-    });
-    assert.equal(res.ok, true);
-    const img = fake.calls[1]!.body!.get("image") as File;
-    assert.equal(img.name, "wave.gif");
-    assert.equal(img.type, "image/gif");
+  const fake = fakeFetch({ add: { ok: true } });
+  const res = await runEmojiUpload(buildDeps(await sessionStoreWith(ACTOR), fake.impl), {
+    name: "wave",
+    imageBase64: GIF_B64,
   });
+  assert.equal(res.ok, true);
+  const img = fake.calls[1]!.body!.get("image") as File;
+  assert.equal(img.name, "wave.gif");
+  assert.equal(img.type, "image/gif");
 });
 
 test("an explicit workspace overrides the connector workspace", async () => {
-  await withFallback(undefined, async () => {
-    const fake = fakeFetch({ add: { ok: true } });
-    const res = await runEmojiUpload(buildDeps(await sessionStoreWith(ACTOR), fake.impl), {
-      ...REQ,
-      workspace: "https://other.slack.com/",
-    });
-    assert.deepEqual(res, { ok: true, name: "partyparrot", workspace: "other.slack.com" });
-    assert.equal(fake.calls[0]!.url, "https://other.slack.com/");
-    assert.equal(fake.calls[1]!.url, "https://other.slack.com/api/emoji.add");
+  const fake = fakeFetch({ add: { ok: true } });
+  const res = await runEmojiUpload(buildDeps(await sessionStoreWith(ACTOR), fake.impl), {
+    ...REQ,
+    workspace: "https://other.slack.com/",
   });
+  assert.deepEqual(res, { ok: true, name: "partyparrot", workspace: "other.slack.com" });
+  assert.equal(fake.calls[0]!.url, "https://other.slack.com/");
+  assert.equal(fake.calls[1]!.url, "https://other.slack.com/api/emoji.add");
 });
 
-test("principal selection (a): actor has a session → uploads under the ACTOR's cookie", async () => {
-  await withFallback(FALLBACK, async () => {
-    const store = await sessionStoreWith(ACTOR, FALLBACK);
-    const fake = fakeFetch({ add: { ok: true } });
-    const res = await runEmojiUpload(buildDeps(store, fake.impl), REQ);
-    assert.equal(res.ok, true);
-    assert.match(fake.calls[0]!.cookie, /d=d-U_ACTOR/);
-    assert.doesNotMatch(fake.calls[0]!.cookie, /FALLBACK/);
-  });
-});
-
-test("principal selection (b): actor has no session but fallback seeded → uploads under the FALLBACK", async () => {
-  await withFallback(FALLBACK, async () => {
-    const store = await sessionStoreWith(FALLBACK);
-    const fake = fakeFetch({ add: { ok: true } });
-    const res = await runEmojiUpload(buildDeps(store, fake.impl), REQ);
-    assert.equal(res.ok, true);
-    assert.match(fake.calls[0]!.cookie, /d=d-U_FALLBACK/);
-  });
-});
-
-test("principal selection (c): neither actor nor fallback → clear unavailable error, no network call", async () => {
-  await withFallback(FALLBACK, async () => {
-    const fake = fakeFetch({ add: { ok: true } });
-    const res = await runEmojiUpload(buildDeps(sessionStore(), fake.impl), REQ);
-    assert.equal(res.ok, false);
-    assert.match((res as { error: string }).error, /no saved Slack session for you/i);
-    assert.equal(fake.calls.length, 0);
-  });
-});
-
-test("no fallback configured + actor has no session → unavailable (does not borrow anyone)", async () => {
-  await withFallback(undefined, async () => {
-    const fake = fakeFetch({ add: { ok: true } });
-    const res = await runEmojiUpload(buildDeps(await sessionStoreWith(FALLBACK), fake.impl), REQ);
-    assert.equal(res.ok, false);
-    assert.equal(fake.calls.length, 0);
-  });
+test("an actor with no saved session gets a clear error and never borrows another principal's session", async () => {
+  const fake = fakeFetch({ add: { ok: true } });
+  const res = await runEmojiUpload(buildDeps(await sessionStoreWith("U_OTHER"), fake.impl), REQ);
+  assert.equal(res.ok, false);
+  assert.match((res as { error: string }).error, /no saved Slack session for you/i);
+  assert.equal(fake.calls.length, 0);
 });
 
 test("no workspace flag and no connector workspace → clear error, no network call", async () => {
-  await withFallback(undefined, async () => {
-    const fake = fakeFetch({ add: { ok: true } });
-    const res = await runEmojiUpload(buildDeps(await sessionStoreWith(ACTOR), fake.impl, null), REQ);
-    assert.equal(res.ok, false);
-    assert.match((res as { error: string }).error, /no connected Slack workspace/i);
-    assert.equal(fake.calls.length, 0);
-  });
+  const fake = fakeFetch({ add: { ok: true } });
+  const res = await runEmojiUpload(buildDeps(await sessionStoreWith(ACTOR), fake.impl, null), REQ);
+  assert.equal(res.ok, false);
+  assert.match((res as { error: string }).error, /no connected Slack workspace/i);
+  assert.equal(fake.calls.length, 0);
 });
 
 test("a stored session that can't mint a token (signed out) → session-expired, no emoji.add", async () => {
-  await withFallback(undefined, async () => {
-    const fake = fakeFetch({ token: null });
-    const res = await runEmojiUpload(buildDeps(await sessionStoreWith(ACTOR), fake.impl), REQ);
-    assert.equal(res.ok, false);
-    assert.equal(
-      (res as { error: string }).error,
-      `${EMOJI_UPLOAD_SESSION_EXPIRED} (${WORKSPACE} answered HTTP 200 without a session token.)`,
-    );
-    assert.equal(fake.calls.length, 1, "minted (and failed) but never called emoji.add");
-  });
+  const fake = fakeFetch({ token: null });
+  const res = await runEmojiUpload(buildDeps(await sessionStoreWith(ACTOR), fake.impl), REQ);
+  assert.equal(res.ok, false);
+  assert.equal(
+    (res as { error: string }).error,
+    `${EMOJI_UPLOAD_SESSION_EXPIRED} (${WORKSPACE} answered HTTP 200 without a session token.)`,
+  );
+  assert.equal(fake.calls.length, 1, "minted (and failed) but never called emoji.add");
 });
 
 test("a stored session with no d cookie → session-expired before any network call", async () => {
-  await withFallback(undefined, async () => {
-    const store = sessionStore();
-    await store.put(ACTOR, JSON.stringify({ cookies: [{ name: "d-s", value: "x", domain: ".slack.com" }] }));
-    const fake = fakeFetch({ add: { ok: true } });
-    const res = await runEmojiUpload(buildDeps(store, fake.impl), REQ);
-    assert.equal(res.ok, false);
-    assert.equal((res as { error: string }).error, EMOJI_UPLOAD_SESSION_EXPIRED);
-    assert.equal(fake.calls.length, 0);
-  });
+  const store = sessionStore();
+  await store.put(ACTOR, JSON.stringify({ cookies: [{ name: "d-s", value: "x", domain: ".slack.com" }] }));
+  const fake = fakeFetch({ add: { ok: true } });
+  const res = await runEmojiUpload(buildDeps(store, fake.impl), REQ);
+  assert.equal(res.ok, false);
+  assert.equal((res as { error: string }).error, EMOJI_UPLOAD_SESSION_EXPIRED);
+  assert.equal(fake.calls.length, 0);
 });
 
 test("Slack auth error from emoji.add maps to session-expired", async () => {
-  await withFallback(undefined, async () => {
-    const fake = fakeFetch({ add: { ok: false, error: "token_expired" } });
-    const res = await runEmojiUpload(buildDeps(await sessionStoreWith(ACTOR), fake.impl), REQ);
-    assert.equal(res.ok, false);
-    assert.equal((res as { error: string }).error, EMOJI_UPLOAD_SESSION_EXPIRED);
-  });
+  const fake = fakeFetch({ add: { ok: false, error: "token_expired" } });
+  const res = await runEmojiUpload(buildDeps(await sessionStoreWith(ACTOR), fake.impl), REQ);
+  assert.equal(res.ok, false);
+  assert.equal((res as { error: string }).error, EMOJI_UPLOAD_SESSION_EXPIRED);
 });
 
 test("error_name_taken is treated as success — the emoji already exists and is ready to use", async () => {
-  await withFallback(undefined, async () => {
-    const fake = fakeFetch({ add: { ok: false, error: "error_name_taken" } });
-    const res = await runEmojiUpload(buildDeps(await sessionStoreWith(ACTOR), fake.impl), REQ);
-    assert.deepEqual(res, { ok: true, name: "partyparrot", workspace: WORKSPACE });
-  });
+  const fake = fakeFetch({ add: { ok: false, error: "error_name_taken" } });
+  const res = await runEmojiUpload(buildDeps(await sessionStoreWith(ACTOR), fake.impl), REQ);
+  assert.deepEqual(res, { ok: true, name: "partyparrot", workspace: WORKSPACE });
 });
 
 test("a too-large image error is surfaced with sizing guidance", async () => {
-  await withFallback(undefined, async () => {
-    const fake = fakeFetch({ add: { ok: false, error: "resized_but_still_too_large" } });
-    const res = await runEmojiUpload(buildDeps(await sessionStoreWith(ACTOR), fake.impl), REQ);
-    assert.equal(res.ok, false);
-    assert.match((res as { error: string }).error, /too large|128/i);
-  });
+  const fake = fakeFetch({ add: { ok: false, error: "resized_but_still_too_large" } });
+  const res = await runEmojiUpload(buildDeps(await sessionStoreWith(ACTOR), fake.impl), REQ);
+  assert.equal(res.ok, false);
+  assert.match((res as { error: string }).error, /too large|128/i);
 });
 
 test("an invalid emoji name is rejected before any session lookup or network call", async () => {
-  await withFallback(FALLBACK, async () => {
-    const fake = fakeFetch({ add: { ok: true } });
-    const res = await runEmojiUpload(buildDeps(await sessionStoreWith(ACTOR), fake.impl), {
-      name: "Bad Name",
-      imageBase64: PNG_B64,
-    });
-    assert.equal(res.ok, false);
-    assert.match((res as { error: string }).error, /isn't a valid emoji name/);
-    assert.equal(fake.calls.length, 0);
+  const fake = fakeFetch({ add: { ok: true } });
+  const res = await runEmojiUpload(buildDeps(await sessionStoreWith(ACTOR), fake.impl), {
+    name: "Bad Name",
+    imageBase64: PNG_B64,
   });
+  assert.equal(res.ok, false);
+  assert.match((res as { error: string }).error, /isn't a valid emoji name/);
+  assert.equal(fake.calls.length, 0);
 });
 
 test("an empty / non-base64 image is rejected before any network call", async () => {
-  await withFallback(undefined, async () => {
-    const fake = fakeFetch({ add: { ok: true } });
-    const res = await runEmojiUpload(buildDeps(await sessionStoreWith(ACTOR), fake.impl), {
-      name: "x",
-      imageBase64: "",
-    });
-    assert.equal(res.ok, false);
-    assert.match((res as { error: string }).error, /base64/i);
-    assert.equal(fake.calls.length, 0);
+  const fake = fakeFetch({ add: { ok: true } });
+  const res = await runEmojiUpload(buildDeps(await sessionStoreWith(ACTOR), fake.impl), {
+    name: "x",
+    imageBase64: "",
   });
+  assert.equal(res.ok, false);
+  assert.match((res as { error: string }).error, /base64/i);
+  assert.equal(fake.calls.length, 0);
 });
 
 test("a network failure while minting the token is surfaced as a real result, not a throw", async () => {
-  await withFallback(undefined, async () => {
-    const impl = (async () => {
-      throw new Error("ECONNREFUSED");
-    }) as unknown as typeof fetch;
-    const res = await runEmojiUpload(buildDeps(await sessionStoreWith(ACTOR), impl), REQ);
-    assert.equal(res.ok, false);
-    assert.match((res as { error: string }).error, /couldn't reach|ECONNREFUSED/i);
-  });
+  const impl = (async () => {
+    throw new Error("ECONNREFUSED");
+  }) as unknown as typeof fetch;
+  const res = await runEmojiUpload(buildDeps(await sessionStoreWith(ACTOR), impl), REQ);
+  assert.equal(res.ok, false);
+  assert.match((res as { error: string }).error, /couldn't reach|ECONNREFUSED/i);
 });
 
 test("saveSlackSession checks the cookies against the workspace, then stores only the Slack ones for the caller", async () => {

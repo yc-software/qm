@@ -10,13 +10,13 @@ import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 type Uploads = NonNullable<ApiCtx["deps"]["fileUploads"]>;
 type Upload = NonNullable<Awaited<ReturnType<Uploads["get"]>>>;
 
-const uploadScope = (capability: ApiCtx["capability"], actorId: string): ScopeId | null | undefined => {
+export const uploadScope = (capability: ApiCtx["capability"], actorId: string): ScopeId | null | undefined => {
   if (!capability) return undefined;
   const { inOwnPrivate, roomScope } = selfReadAudience(capability, actorId);
   return inOwnPrivate ? capability.scopeId : (roomScope ?? null);
 };
 
-const scopeAuthorized = ({ app, capability }: ApiCtx, actorId: string, scope: ScopeId): Promise<boolean> =>
+export const scopeAuthorized = ({ app, capability }: ApiCtx, actorId: string, scope: ScopeId): Promise<boolean> =>
   capability ? app.authorizesAudienceScope(capability, scope) : app.belongsToScope(actorId, scope);
 
 const visible = async (ctx: ApiCtx, actorId: string, upload: Upload) => {

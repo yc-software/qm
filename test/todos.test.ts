@@ -3,7 +3,7 @@ import test from "node:test";
 import { createTodoService, type TodoProfile } from "../src/suggestions/todos.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import { createScheduler } from "../src/cron/scheduler.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { personalScope, scopeId } from "../src/types.ts";
@@ -30,7 +30,7 @@ function fixture() {
     ...singleProcessDeps(),
     now: () => time,
     crons,
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     idempotency: createIdempotencyStore(testMap()),
     run: async (request) => {

@@ -1,16 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { actionApproved } from "../src/api/action-approval.ts";
-import { APPROVED_ACTION_HEADER, API_ACTION_TOOL } from "../src/api/contract.ts";
+import { runApprovedToolCall } from "../src/agent/turn-support.ts";
+import type { ToolContextRef } from "../src/agent/agent-tools.ts";
+import { API_ACTION_TOOL } from "../src/api/contract.ts";
 import type { ApiCtx } from "../src/api/routes/route.ts";
 import type { Item } from "../src/sessions/items.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
 import { testMap } from "./support/test-database.ts";
+import { approvedRequest } from "./support/signed-off-action.ts";
 
 const PATH = "/v1/admin/scopes/org/model";
 const BODY = { modelId: "m1" };
 
-function harness(items: Item[] = [], headers: Record<string, string> = {}, body: unknown = BODY) {
+function harness(items: Item[] = [], approvedId?: string, body: unknown = BODY, headers = {}) {
   const approvals = testMap<PendingApprovalRecord>();
   const sent: Array<{ status: number; body: unknown }> = [];
   const res = {
@@ -24,7 +27,7 @@ function harness(items: Item[] = [], headers: Record<string, string> = {}, body:
     },
   };
   const ctx = {
-    req: { headers },
+    req: approvedRequest(approvedId, headers),
     res,
     method: "PUT",
     url: new URL(`http://core${PATH}`),
@@ -82,15 +85,28 @@ test("an agent request without an approval raises one card for that exact reques
 
 test("the approved request runs once and only for the exact approved body", async () => {
   const action = { method: "PUT", path: PATH, body: BODY };
-  const ok = harness(decided("A1", action), { [APPROVED_ACTION_HEADER]: "A1" });
+  const ok = harness(decided("A1", action), "A1");
   assert.equal(await actionApproved(ok.ctx, { summary: "x" }), true);
-  const other = harness(decided("A1", action), { [APPROVED_ACTION_HEADER]: "A1" }, { modelId: "m2" });
+  const other = harness(decided("A1", action), "A1", { modelId: "m2" });
   assert.equal(await actionApproved(other.ctx, { summary: "x" }), false);
   assert.equal(other.sent[0]?.status, 403);
-  const replayed = harness(decided("A1", action, true), { [APPROVED_ACTION_HEADER]: "A1" });
+  const replayed = harness(decided("A1", action, true), "A1");
   assert.equal(await actionApproved(replayed.ctx, { summary: "x" }), false);
-  const forged = harness([], { [APPROVED_ACTION_HEADER]: "A1" });
+  const forged = harness([], "A1");
   assert.equal(await actionApproved(forged.ctx, { summary: "x" }), false);
+  const overNetwork = harness(decided("A1", action), undefined, BODY, { "x-approved-action": "A1" });
+  assert.equal(await actionApproved(overNetwork.ctx, { summary: "x" }), false);
+  assert.equal(overNetwork.sent[0]?.status, 202, "a caller cannot assert an approval over the wire");
+});
+
+test("an approved replay answered with a fresh approval card is reported as an error", async () => {
+  const selfApi = async () => ({ status: 202, body: { error: "approval_required" } });
+  const emitted: Item[] = [];
+  const emit = async (item: Item) => (emitted.push({ ...item, turnId: "r1" } as Item), emitted.at(-1));
+  const ref = { current: { selfApi }, emit } as unknown as ToolContextRef;
+  const input = { method: "PUT", path: PATH, body: BODY };
+  const ran = await runApprovedToolCall({ tool: API_ACTION_TOOL, input, requestId: "A1", callId: "c1" }, ref, [], {});
+  assert.ok(ran.isError && ran.text.includes("approval_required"), ran.text);
 });
 
 test("requests not made by an agent pass straight through", async () => {

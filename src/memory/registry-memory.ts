@@ -127,7 +127,7 @@ export function createRegistryMemoryService(opts: {
         );
       },
       read: async (scopeId) => (await serve()).service.read(scopeId),
-      readNotebook: async (scopeId) => readMemoryNotebook((await serve()).service, scopeId),
+      readNotebook: async (scopeId, hint) => readMemoryNotebook((await serve()).service, scopeId, hint),
       brains: async (scopeIds, reader) => (await (await serve()).service.brains?.(scopeIds, reader)) ?? [],
       async lookup(scopeId, tool, args, by, context) {
         const { service } = await serve();

@@ -1,3 +1,4 @@
+import { messageSource } from "../../../plugins/chassis/src/client-surface.ts";
 import { randomUUID } from "node:crypto";
 import type { AgentTurnInput, TurnLlmRequestRecord } from "../../agent/agent.ts";
 import { reportFailure } from "../../util/errors.ts";
@@ -13,7 +14,6 @@ import { unscreenedNotice } from "../../security/security-posture.ts";
 import type { ConversationKind, IncomingAttachment } from "../../types.ts";
 import {
   attachmentMetadata,
-  inboundIssueList,
   inboundIssuesNote,
   inboundManifest,
   safeAttachmentName,
@@ -71,20 +71,15 @@ export function intakeOf(
   return {
     received,
     manifest: inboundManifest(received.metas, message.sharer, received.shortened),
-    issues: inboundIssueList({
-      tooMany: received.tooMany,
-      unavailable: received.unavailable,
-      unsaved: received.unsaved,
-      blocked: received.blocked,
-      surfaceNotes: [
-        ...(message.notes ?? []),
-        ...(posture.strictReadOnly
-          ? (message.attachments ?? []).map(
-              (attachment) => `${safeAttachmentName(attachment.name)} — unavailable in Strict posture`,
-            )
-          : []),
-      ],
-    }),
+    issues: [
+      ...received.issues,
+      ...(message.notes ?? []).map((note) => note.trim()).filter(Boolean),
+      ...(posture.strictReadOnly
+        ? (message.attachments ?? []).map(
+            (attachment) => `${safeAttachmentName(attachment.name)} — unavailable in Strict posture`,
+          )
+        : []),
+    ],
     unscreened:
       posture.enforceScreen &&
       (received.unscreened.length > 0 || received.metas.some((meta) => !isScreenableTextAttachment(meta.mimetype))),
@@ -181,6 +176,7 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
           fromSession: false,
         };
     speaker.origin = withMessageId(speaker.origin, speaker.fromSession);
+    const source = request ? messageSource(request) : undefined;
     const authorName = samePerson(author, actor.id)
       ? speaker.name?.trim() || nameOf(author)?.trim()
       : speakerName(speaker, nameOf);
@@ -188,6 +184,7 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
       author,
       ...(speaker.origin.kind !== "automation" && !speaker.fromSession ? { speakerId: author } : {}),
       ...(authorName ? { authorName } : {}),
+      ...(source ? { source } : {}),
     };
     let said =
       request?.sessionSenderId && request.text.trim()
@@ -222,7 +219,7 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
           text: screen
             ? "A mid-turn message was withheld by the security screen."
             : "A mid-turn message was withheld because the security screen could not check it.",
-          author,
+          ...by,
           authorName: speakerName(speaker, nameOf),
           withheld: true,
         };

@@ -10,7 +10,7 @@ import type { AddressInfo } from "node:net";
 import { createHmac } from "node:crypto";
 import { Webhook as StandardWebhook } from "standardwebhooks";
 import { createInsecureTestServer, createServer } from "../src/api/server.ts";
-import { signRequest } from "../src/auth/source-auth.ts";
+import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
@@ -42,22 +42,13 @@ function start(
   };
 }
 
-function sign(method: string, pathWithQuery: string, body: string): Record<string, string> {
-  const ts = Math.floor(Date.now() / 1000);
-  return {
-    "content-type": "application/json",
-    "x-timestamp": String(ts),
-    "x-signature": signRequest(SECRET, ts, `${method}\n${pathWithQuery}\n${body}`),
-  };
-}
-
 const githubSig = (rawBody: string) => "sha256=" + createHmac("sha256", HOOK_SECRET).update(rawBody).digest("hex");
 
 const regBody = () => JSON.stringify({ action: "triage", verification: { scheme: "github", secret: HOOK_SECRET } });
 
 async function asU1(method: string, path: string, body: string): Promise<Record<string, string>> {
   const identity = await mintPortalIdentity({ p: "U1", exp: Date.now() + 60_000 }, SECRET);
-  return { ...sign(method, path, body), [PORTAL_IDENTITY_HEADER]: identity };
+  return { ...signedHeaders(SECRET, method, path, body), [PORTAL_IDENTITY_HEADER]: identity };
 }
 
 test("register → list elides the secret; the inbound URL is returned", async () => {
@@ -78,7 +69,7 @@ test("register → list elides the secret; the inbound URL is returned", async (
     assert.equal(webhook.verification.secret, HOOK_SECRET);
 
     const listPath = "/v1/webhooks?viewer=U1";
-    const listed = await fetch(`${srv.base}${listPath}`, { headers: sign("GET", listPath, "") });
+    const listed = await fetch(`${srv.base}${listPath}`, { headers: signedHeaders(SECRET, "GET", listPath, "") });
     const { webhooks } = (await listed.json()) as { webhooks: Array<{ verification: { secret: string } }> };
     assert.equal(webhooks[0]?.verification.secret, "***");
   } finally {
@@ -122,7 +113,7 @@ test("registration stamps the signed-in person as owner and creator, whatever th
     assert.deepEqual([webhook.ownerScopeId, webhook.owner, webhook.createdBy], [personalScope("U1"), "U1", "U1"]);
     const unsigned = await fetch(`${srv.base}/v1/webhooks`, {
       method: "POST",
-      headers: sign("POST", "/v1/webhooks", body),
+      headers: signedHeaders(SECRET, "POST", "/v1/webhooks", body),
       body,
     });
     assert.equal(unsigned.status, 401);
@@ -273,7 +264,7 @@ test("signed webhook history enforces viewer permissions and links to an owner-r
       ["", 404],
     ] as const) {
       const path = `/v1/webhooks/${webhook.id}/events${suffix}`;
-      const res = await fetch(`${srv.base}${path}`, { headers: sign("GET", path, "") });
+      const res = await fetch(`${srv.base}${path}`, { headers: signedHeaders(SECRET, "GET", path, "") });
       assert.equal(res.status, status);
       if (status === 200) assert.deepEqual(await res.json(), { events: [] });
     }
@@ -288,7 +279,9 @@ test("signed webhook history enforces viewer permissions and links to an owner-r
     const historyPath = `/v1/webhooks/${webhook.id}/events?viewer=U1`;
     let events: Array<{ sessionId?: string; payload: string }> = [];
     await settle(async () => {
-      const history = await fetch(`${srv.base}${historyPath}`, { headers: sign("GET", historyPath, "") });
+      const history = await fetch(`${srv.base}${historyPath}`, {
+        headers: signedHeaders(SECRET, "GET", historyPath, ""),
+      });
       ({ events } = (await history.json()) as { events: typeof events });
       return Boolean(events[0]?.sessionId);
     });
@@ -298,14 +291,17 @@ test("signed webhook history enforces viewer permissions and links to an owner-r
     const sessionPath = `/v1/sessions/${events[0]!.sessionId}?viewer=U1`;
     let worklog = "";
     await settle(async () => {
-      const res = await fetch(`${srv.base}${sessionPath}`, { headers: sign("GET", sessionPath, "") });
+      const res = await fetch(`${srv.base}${sessionPath}`, { headers: signedHeaders(SECRET, "GET", sessionPath, "") });
       assert.equal(res.status, 200);
       worklog = JSON.stringify(await res.json());
       return /agent message for worklog/.test(worklog);
     });
     assert.match(worklog, /agent message for worklog/);
     const otherPath = `/v1/sessions/${events[0]!.sessionId}?viewer=U2`;
-    assert.equal((await fetch(`${srv.base}${otherPath}`, { headers: sign("GET", otherPath, "") })).status, 404);
+    assert.equal(
+      (await fetch(`${srv.base}${otherPath}`, { headers: signedHeaders(SECRET, "GET", otherPath, "") })).status,
+      404,
+    );
   } finally {
     await srv.close();
   }
@@ -328,7 +324,7 @@ test("a flagged webhook delivery surfaces an approval card to its owner and keep
       (await srv.built.deliveries.pending("principal")).find((d) => d.destination.commandApprovalId);
     await settle(async () => Boolean(await card()));
     const path = `/v1/webhooks/${webhook.id}/events?viewer=U1`;
-    const history = await fetch(`${srv.base}${path}`, { headers: sign("GET", path, "") });
+    const history = await fetch(`${srv.base}${path}`, { headers: signedHeaders(SECRET, "GET", path, "") });
     const [event] = ((await history.json()) as { events: Array<{ sessionId?: string }> }).events;
     const screens = event?.sessionId ? await srv.built.sessions.listLlmRequests(event.sessionId) : [];
     assert.equal((await card())?.destination.target, "U1");

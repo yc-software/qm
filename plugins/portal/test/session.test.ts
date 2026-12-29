@@ -1,9 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { seal, open, safeEqual } from "../../chassis/src/sealed.ts";
 import {
   deriveKey,
-  seal,
-  open,
   openSession,
   openImpersonation,
   openTmp,
@@ -11,7 +10,6 @@ import {
   sessionCookieHeaders,
   clearCookie,
   readCookie,
-  safeEqual,
   sanitizeReturnTo,
   type SessionClaims,
   type ImpersonationClaims,
