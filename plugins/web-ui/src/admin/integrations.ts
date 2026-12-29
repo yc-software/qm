@@ -56,20 +56,19 @@ async function save(s: SlackSetting) {
   const view = page;
   const body = s.collect();
   if (s.key === "external-slack-participants") {
-    const before = !!JSON.parse(s.baseline).on;
-    const name = (on: boolean) => (on ? "External audiences enabled" : "Internal only");
+    const before = JSON.parse(s.baseline).on;
+    const choice = (on: boolean | null) => audienceChoices.find(({ value }) => value === on)!;
+    const proposed = choice(body.on);
     const confirmed = await reviewChange({
-      title: body.on ? "Allow external Slack audiences?" : "Return Slack to internal-only?",
+      title: proposed.title,
       subtitle: "This organization-wide audience boundary applies to future Slack turns.",
       facts: [
         ["Scope", "Organization · " + view.org],
-        ["Current", name(before)],
-        ["Proposed", name(!!body.on)],
+        ["Current", choice(before).label],
+        ["Proposed", proposed.label],
       ],
-      warning: body.on
-        ? "Agent replies and anything read in a mixed Slack room can be visible to guests or Slack Connect participants. External users still cannot drive the agent."
-        : "Mixed-audience Slack rooms will stop receiving agent replies after this change.",
-      confirmLabel: body.on ? "Allow external audiences" : "Require internal audiences",
+      warning: proposed.warning,
+      confirmLabel: proposed.label,
       danger: !!body.on,
     });
     if (!confirmed || !view.current()) return;
@@ -99,6 +98,29 @@ function slackSections() {
   return configured ? [workspaceSection(), audienceSection(), appearanceSection()] : connectSection();
 }
 
+const audienceChoices: { value: boolean | null; label: string; title: string; warning: string }[] = [
+  {
+    value: false,
+    label: "Internal only",
+    title: "Return Slack to internal-only?",
+    warning:
+      "Mixed-audience Slack rooms will stop receiving agent replies after this change, including rooms an owner or admin trusted.",
+  },
+  {
+    value: null,
+    label: "Ask in each room",
+    title: "Ask before answering in mixed Slack rooms?",
+    warning:
+      "The agent answers in a mixed Slack room only once the outside people there are trusted. An owner or admin can do that from the room. External users still cannot drive the agent.",
+  },
+  {
+    value: true,
+    label: "Allow mixed rooms",
+    title: "Allow external Slack audiences?",
+    warning:
+      "Agent replies and anything read in a mixed Slack room can be visible to guests or Slack Connect participants. External users still cannot drive the agent.",
+  },
+];
 function audienceSection() {
   const s = states.get("external-slack-participants")!;
   return savedSection(
@@ -111,20 +133,12 @@ function audienceSection() {
       <div class="settings-row-copy">
         <div class="settings-row-title">External Slack audience</div>
         <div class="settings-row-note">
-          Org-wide, default off. When on, internal members may chat with the agent in Slack rooms whose audience
-          includes an external user (Connect member or guest). Its replies, and anything it reads there, are visible to
-          those externals. Externals themselves still can't interact.
+          Whether internal members may chat with the agent in Slack rooms that include an external user (Connect member
+          or guest). By default it asks: an owner or admin can trust the people in a room from Slack. Its replies, and
+          anything it reads there, are visible to those externals. Externals themselves still can't interact.
         </div>
       </div>
-      ${settingsChoice(
-        "External Slack audience",
-        [
-          { value: false, label: "Internal only" },
-          { value: true, label: "Allow mixed rooms" },
-        ],
-        !!s.draft.on,
-        (on) => s.change({ on }),
-      )}
+      ${settingsChoice("External Slack audience", audienceChoices, s.draft.on, (on) => s.change({ on }))}
     </div>`,
   );
 }

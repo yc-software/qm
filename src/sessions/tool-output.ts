@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import type { DurableByteStore } from "../files/durable-byte-store.ts";
+import { createInstallSetting } from "../persistence/install-setting.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
-import { headSlice, tailSlice } from "../util/text.ts";
+import { tailSlice } from "../util/text.ts";
+import { headSlice } from "../../plugins/chassis/src/text.ts";
 import { collectBytes } from "../util/bytes.ts";
 import { swallowAs } from "../util/errors.ts";
 import { CHARS_PER_TOKEN } from "../util/tokens.ts";
@@ -10,7 +12,6 @@ import { currentTenant } from "../tenants/context.ts";
 const TOOL_OUTPUT_SETTING = "tool_result_inline_tokens";
 export const DEFAULT_INLINE_TOKENS = 4096;
 export const TOOL_OUTPUT_RETENTION_DAYS = 30;
-const SETTING_CACHE_MS = 30_000;
 const TOOL_OUTPUT_PATH = "tool-output/";
 const DIGEST_DIR = "md5/";
 export const UNPARKED_NOTE =
@@ -127,15 +128,9 @@ export function createPostgresToolOutputStore(opts: {
   now?: () => number;
 }): ToolOutputStore {
   const now = opts.now ?? (() => Date.now());
-  let setting: { value: number; at: number } | null = null;
   const tenantBytes = (id: string): DurableByteStore => opts.bytesFor(`${TOOL_OUTPUT_PATH}${id}/`);
   return {
-    async inlineTokens() {
-      if (setting && now() - setting.at < SETTING_CACHE_MS) return setting.value;
-      const rows = await opts.pool.q("SELECT value FROM qm_settings WHERE key = $1", [TOOL_OUTPUT_SETTING]);
-      setting = { value: inlineTokensFrom(rows[0]?.value), at: now() };
-      return setting.value;
-    },
+    inlineTokens: createInstallSetting(opts.pool, TOOL_OUTPUT_SETTING, inlineTokensFrom, now),
     async save(text) {
       const id = currentTenant();
       const put = await tenantBytes(id).put(Buffer.from(text, "utf8"));

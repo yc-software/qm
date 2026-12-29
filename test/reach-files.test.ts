@@ -199,6 +199,13 @@ describe("POST /v1/reach with files", () => {
     );
     assert.equal(res.status, 200);
     assert.deepEqual(await readDelivered(((await res.json()) as any).deliveryId), ["only-here.md:second box\n"]);
+    const access = built.sandboxResources.access;
+    built.sandboxResources.access = async (...args) => ({ ...(await access(...args)), internalOnly: true });
+    const body = { text: "named", recipient: "Alice", files: ["only-here.md"], sandbox_id: extra.id };
+    const send = async (actAsActor: boolean) =>
+      (await post(base, "/v1/reach", body, { "x-agent-capability": await capDm("U-carol", { actAsActor }) })).status;
+    assert.deepEqual([await send(true), await send(false)], [200, 403]);
+    built.sandboxResources.access = access;
   });
 
   it("refuses an unauthorized, unknown, or retired sandbox_id instead of falling back to the default", async () => {

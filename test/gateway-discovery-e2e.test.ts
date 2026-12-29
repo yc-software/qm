@@ -270,6 +270,11 @@ for (const protocol of ["openai", "anthropic", "unknown"] as const)
     });
     assert.equal(result.status, "ok");
     assert.match(result.reply ?? "", /Discovered model replied/);
+    const spend = await built.sessions.spendRollup({ from: 0, to: Date.now() + 1 });
+    assert.deepEqual(
+      spend.map((r) => [r.provider, r.billing]),
+      [[protocol, "model_gateway"]],
+    );
     assert.ok(
       requests.some(
         (r) =>

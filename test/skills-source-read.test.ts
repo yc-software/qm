@@ -220,6 +220,8 @@ test("a body read avoids sandbox work and a file request materializes that skill
     [...files.keys()].some((path) => path.includes("/unrelated/")),
     false,
   );
+  resolution.skill!.signature = "new content";
+  assert.notEqual((await turn.useSkill("source-helper", "SKILL.md")).dir, loaded.dir);
 });
 
 test("pack assets run from the skills root and stay across turns", async (t) => {

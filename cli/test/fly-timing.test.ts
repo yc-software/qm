@@ -1,24 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { fakeFly, repoRoot } from "./fly-fixture.ts";
 
-const cliDir = join(dirname(fileURLToPath(import.meta.url)), "..");
-const repoRoot = join(cliDir, "..");
-const bin = join(cliDir, "bin", "qm.ts");
+const bin = join(repoRoot, "cli", "bin", "qm.ts");
 
-function fakeFlyBin(dir: string): string {
-  const binPath = join(dir, "fake-fly.cjs");
-  writeFileSync(
-    binPath,
-    `#!/usr/bin/env node
-const fs = require("node:fs");
-const args = process.argv.slice(2);
-const cmd = args.join(" ");
-if (process.env.FAKE_FLY_LOG) fs.appendFileSync(process.env.FAKE_FLY_LOG, JSON.stringify(args) + "\\n");
+const FAKE_FLY = `const args = process.argv.slice(2);
 if (args[0] === "apps" && args[1] === "create") {
   console.log("created");
 } else if (args[0] === "apps" && args[1] === "list") {
@@ -50,40 +40,27 @@ if (args[0] === "apps" && args[1] === "create") {
 } else if (args[0] === "deploy") {
   console.log("deployed");
 } else {
-  console.error("unexpected fake fly command: " + cmd);
+  console.error("unexpected fake fly command: " + a);
   process.exit(42);
-}
-`,
-  );
-  chmodSync(binPath, 0o755);
-  return binPath;
-}
+}`;
 
 const acmeStack = join(repoRoot, "deploy", "stacks", "acme", "qm.config.jsonc");
 
 function up(args: string[], env: Record<string, string> = {}, config = acmeStack) {
   const dir = mkdtempSync(join(tmpdir(), "qm-fly-up-"));
-  const log = join(dir, "fly.log");
   const summary = join(dir, "summary.md");
+  const fake = fakeFly(dir, FAKE_FLY);
   const result = spawnSync(process.execPath, [bin, "up", "--config", config, "--only", "core", ...args], {
     encoding: "utf8",
     cwd: repoRoot,
-    env: {
-      ...process.env,
-      FLY_BIN: fakeFlyBin(dir),
-      FLY_API_TOKEN: "",
-      FAKE_FLY_LOG: log,
-      GITHUB_STEP_SUMMARY: summary,
-      ...env,
-    },
+    env: { ...process.env, FLY_API_TOKEN: "", GITHUB_STEP_SUMMARY: summary, ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  const commands = existsSync(log)
-    ? readFileSync(log, "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line) as string[])
-    : [];
+  fake.restore();
+  const commands = readFileSync(fake.log, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.split(" "));
   return { ...result, commands, summary: existsSync(summary) ? readFileSync(summary, "utf8") : "" };
 }
 

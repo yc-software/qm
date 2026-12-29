@@ -10,12 +10,12 @@ import {
   type EmailTransport,
   type ModelProvider,
   type Target,
-  type QmConfig,
 } from "../config.ts";
 import { die, note, ok, warn } from "../log.ts";
 import { assertNodeEngine } from "../preflight.ts";
 import { cliPackageName, cliVersion } from "../manifest.ts";
-import { computedSecrets, mintLocalSecret, renderEnvExample } from "../secrets.ts";
+import { renderEnvExample } from "../secrets.ts";
+import { templatePath } from "../util.ts";
 import { renderSlackManifests, usesSlackOidc } from "../slack-manifests.ts";
 import { hostingProvider } from "../backends/registry.ts";
 
@@ -110,8 +110,7 @@ function writeIfAbsent(dir: string, segments: string[], content: string, mode?: 
     return;
   }
   mkdirSync(dirname(abs), { recursive: true });
-  if (mode === undefined) writeFileSync(abs, content);
-  else writeFileSync(abs, content, { mode });
+  writeFileSync(abs, content, { mode });
   if (mode !== undefined) chmodSync(abs, mode);
   ok(`wrote ${rel}`);
 }
@@ -148,30 +147,6 @@ function ensureGitignore(dir: string, rules: readonly string[]): void {
 
 function envPathIsTracked(dir: string): boolean {
   return spawnSync("git", ["-C", dir, "ls-files", "--error-unmatch", "--", ".env"], { stdio: "ignore" }).status === 0;
-}
-
-function initialEnv(config: QmConfig): string {
-  const generated = new Map(
-    computedSecrets(config).flatMap((secret) => {
-      const value = mintLocalSecret(secret);
-      return value ? [[secret.name, value] as const] : [];
-    }),
-  );
-  return renderEnvExample(config)
-    .replace(
-      "# Secret values for this deployment. This file holds names only; copy it to .env and fill in",
-      "# Secret values for this deployment. Local signing keys were generated; fill in the blanks",
-    )
-    .replace(/^([A-Z][A-Z0-9_]*)=$/gm, (line, name: string) => {
-      const value = generated.get(name);
-      return value ? `${name}=${value}` : line;
-    });
-}
-
-function template(rel: string): string {
-  const source = new URL(`../../templates/${rel}`, import.meta.url);
-  const packaged = new URL(`../../../templates/${rel}`, import.meta.url);
-  return readFileSync(existsSync(source) ? source : packaged, "utf8");
 }
 
 function packageContent(dir: string, orgId: string): string {
@@ -258,7 +233,7 @@ function scaffoldDeploymentSkill(dir: string): void {
       segments[segments.length - 1] === "deployment.md"
         ? "deployment/deployment.md"
         : `deployment/${segments.slice(3).join("/")}`;
-    writeIfAbsent(dir, segments, template(source));
+    writeIfAbsent(dir, segments, readFileSync(templatePath(source), "utf8"));
   }
 }
 
@@ -301,7 +276,7 @@ export function runInit(opts: {
   writePackage(dir, preparedPackage);
   writeIfAbsent(dir, [".env.example"], renderEnvExample(config));
   ensureGitignore(dir, provider.scaffold.ignores);
-  writeIfAbsent(dir, [".env"], initialEnv(config), 0o600);
+  writeIfAbsent(dir, [".env"], renderEnvExample(config, true), 0o600);
   writeIfAbsent(dir, ["AGENTS.md"], AGENTS_TEMPLATE + provider.scaffold.agentsAppendix);
   scaffoldDeploymentSkill(dir);
   const manifests = renderSlackManifests(config);

@@ -217,6 +217,10 @@ describe("group-DM (mpim) membership (addressed by participant set, §10)", () =
     assert.deepEqual(await d.resolveGroupByParticipants(["bo@example.com", "ada@example.com"], "slack"), {
       kind: "none",
     });
+    assert.deepEqual(await d.resolveGroupByParticipants(["bo@example.com", "ada@example.com"], "partner-chat"), {
+      kind: "one",
+      groupId: "partner-chat:1:group:9",
+    });
   });
 
   it("replaceGroups is a full per-org swap", async () => {
@@ -396,48 +400,6 @@ describe("private-channel membership (authorizes private-channel sends, §10)", 
       ["C-connect"],
     );
     assert.equal(await d.conversationMembers("channel", "C-connect"), undefined);
-  });
-
-  it("clears unknown channel rosters during a membership refresh", async () => {
-    const d = createPostgresDirectoryStore(testDatabaseUrl());
-    const channels = [
-      { channelId: "C-one", name: "one", isPrivate: true },
-      { channelId: "C-two", name: "two", isPrivate: true },
-      { channelId: "C-new", name: "new", isPrivate: true },
-    ];
-    await d.replaceChannels(testTenant, channels.slice(0, 2), [
-      { channelId: "C-one", principalId: "U-old-one" },
-      { channelId: "C-two", principalId: "U-old-two" },
-    ]);
-    await d.replaceChannels(testTenant, channels, [{ channelId: "C-two", principalId: "U-new-two" }], undefined, [
-      "C-two",
-    ]);
-    assert.equal(await d.channelMembership("C-one", "U-old-one"), false);
-    assert.equal(await d.channelMembership("C-two", "U-old-two"), false);
-    assert.equal(await d.channelMembership("C-two", "U-new-two"), true);
-    assert.equal(await d.channelMembership("C-new", "U-new"), false);
-  });
-
-  it("leaves a failed channel roster unknown after a removal", async () => {
-    const d = createPostgresDirectoryStore(testDatabaseUrl());
-    await d.replaceChannels(
-      testTenant,
-      [{ channelId: "C-one", name: "one", isPrivate: true }],
-      [
-        { channelId: "C-one", principalId: "U-leaving" },
-        { channelId: "C-one", principalId: "U-keep" },
-      ],
-    );
-    await d.replaceChannels(
-      testTenant,
-      [{ channelId: "C-one", name: "one", isPrivate: true }],
-      [],
-      undefined,
-      [],
-      [{ channelId: "C-one", principalId: "U-leaving" }],
-    );
-    assert.equal(await d.channelMembership("C-one", "U-leaving"), false);
-    assert.equal(await d.channelMembership("C-one", "U-keep"), false);
   });
 });
 

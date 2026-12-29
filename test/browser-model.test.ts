@@ -140,7 +140,7 @@ test("company browser inference runs on the session route through the gateway", 
   const limited = await post(body);
   assert.equal(limited.status, 502);
   const limitedText = await limited.text();
-  assert.match(limitedText, /billed to the shared model gateway/);
+  assert.match(limitedText, /billed to: Shared gateway/);
   assert.ok(!limitedText.includes(key));
   await built.config.setSecurityPosture(personalScope("U1"), "strict");
   assert.equal((await post(body)).status, 403);

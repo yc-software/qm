@@ -6,7 +6,7 @@ import type { SessionStateBus } from "../runs/session-state-bus.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { ScopeId } from "../types.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
-import { headSlice } from "../util/text.ts";
+import { headSlice } from "../../plugins/chassis/src/text.ts";
 import { stripTurnBoilerplate } from "./orchestrator/turn-helpers.ts";
 import { TitleRejected } from "./turn-error.ts";
 

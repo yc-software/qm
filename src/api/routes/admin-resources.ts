@@ -28,6 +28,8 @@ import { isDeploymentDefault } from "../../credentials/deployment-credentials.ts
 import {
   isValidCredentialSlug,
   isValidServiceCredentialEnvKey,
+  sameServiceCredentialDestination,
+  serviceCredentialSecretError,
   isValidBrokerHost,
   isValidBrokerMethod,
   isValidBrokerPathPrefix,
@@ -394,12 +396,28 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     kind: "boolean",
     target: "org",
     label:
-      "Supports external Slack participants: internal members may chat with the agent in Slack rooms whose audience includes an external user (Connect member or guest). Externals themselves still can't interact.",
+      'Supports external Slack participants: internal members may chat with the agent in Slack rooms whose audience includes an external user (Connect member or guest). Externals themselves still can\'t interact. on: true allows every room, on: false none, and on: null lets an owner or admin trust the people in one room from Slack; send { on: false, room: "channel:<id>" | "group:<id>" } to undo that.',
     readKey: "externalSlackParticipants",
     get: (deps, scope) => deps.config.getExternalSlackParticipantsDurable(scope),
-    apply: orgBoolean("the external-Slack-participants toggle is org-wide", (deps, scope, on) =>
-      deps.config.setExternalSlackParticipants(scope, on),
-    ),
+    async apply(ctx, actor, scope) {
+      const bad = orgOnly(scope, "the external-Slack-participants toggle is org-wide");
+      if (bad) return bad;
+      const { on, room } = (ctx.body ?? {}) as { on?: unknown; room?: unknown };
+      if (room === undefined) {
+        await ctx.deps.config.setExternalSlackParticipants(scope, on === null ? null : !!on);
+        return { ok: true };
+      }
+      if (on !== false || typeof room !== "string" || !channelContainer(room))
+        return { error: "room takes a channel:<id> or group:<id> scope with on: false" };
+      await ctx.deps.config.setExternalSlackParticipants(room, false);
+      audit(ctx, {
+        principalId: actor.id,
+        action: "external-slack-participants.untrust",
+        resource: "external-slack-participants",
+        scopeLabel: room,
+      });
+      return { ok: true };
+    },
   },
   {
     id: "channel-header-pin-default",
@@ -636,6 +654,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         markUrl?: unknown;
         selfLabel?: unknown;
         orgName?: unknown;
+        greeting?: unknown;
         supportSlackUrl?: unknown;
       };
       const accentInput = typeof body.accent === "string" ? body.accent.trim() : "";
@@ -839,9 +858,16 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
           code: "version_required",
         };
       }
-      if (!existing && typeof b.expectedUpdatedAt === "number") return conflict();
+      if (typeof b.expectedUpdatedAt === "number" && existing?.updatedAt !== b.expectedUpdatedAt) return conflict();
       const grantsBefore = await deps.acl.grantsFor(tenant, scope, ref);
       const secretBefore = existing ? await deps.serviceCreds.getServiceCredentialSecret(scope, slug) : null;
+      if (
+        existing &&
+        (existing.hasSecret !== !!secretBefore ||
+          (secretBefore && !sameServiceCredentialDestination(existing, secretBefore)))
+      ) {
+        return conflict();
+      }
       const desiredGrants = (desired: string[]): Grant[] => {
         const desiredSet = new Set(desired);
         const replacement = grantsBefore.filter((grant) => desiredSet.has(grant.granteeScopeId));
@@ -968,10 +994,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
           });
       };
       if (b.delete === true) {
-        if (
-          !existing ||
-          !(await deps.serviceCreds.deleteServiceCredentialIfCurrent(scope, slug, b.expectedUpdatedAt as number))
-        )
+        if (!existing || !(await deps.serviceCreds.deleteServiceCredentialIfCurrent(scope, slug, existing.updatedAt)))
           return conflict();
         deletedCredential = true;
         try {
@@ -1011,7 +1034,8 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         return { error: "broker delivery requires { host } (a bare hostname)" };
       }
       if (delivery === "env" && host) return { error: "a pinned host only applies to broker delivery" };
-      if (!existing && (typeof b.secret !== "string" || !b.secret)) {
+      const secret = typeof b.secret === "string" ? b.secret.trim() : undefined;
+      if (!existing && !secret) {
         return { error: "a new credential requires a secret" };
       }
       const methods = Array.isArray(b.allowedMethods)
@@ -1062,7 +1086,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         delivery,
         ...(delivery === "env" ? { envKey } : {}),
         host: delivery === "env" ? "" : host,
-        ...(typeof b.secret === "string" && b.secret ? { secret: b.secret } : {}),
+        ...(secret ? { secret } : {}),
         ...(delivery === "broker" && effectiveInjection && Object.keys(effectiveInjection).length
           ? { injection: effectiveInjection }
           : {}),
@@ -1073,11 +1097,9 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         updatedBy: actor.id,
       };
       if (existing) {
-        mutationVersion = await deps.serviceCreds.setServiceCredentialIfCurrent(
-          scope,
-          input,
-          b.expectedUpdatedAt as number,
-        );
+        const error = serviceCredentialSecretError(existing, input, !!secret);
+        if (error) return { error };
+        mutationVersion = await deps.serviceCreds.setServiceCredentialIfCurrent(scope, input, existing.updatedAt);
         if (mutationVersion === null) return conflict();
       } else {
         mutationVersion = await deps.serviceCreds.setServiceCredentialIfAbsent(scope, input);

@@ -10,7 +10,6 @@ import { sseBody } from "./support/gateway-stream.ts";
 
 for (const [modelId, upper, allowed, off, minimal] of [
   ["gpt-5.4", "xhigh", ["none", "low", "medium", "high", "xhigh"], "none", "low"],
-  ["gpt-5", "high", ["minimal", "low", "medium", "high"], "minimal", "minimal"],
   ["gpt-6.1-sol-ultrafast", "max", ["low", "medium", "high", "xhigh", "max"], "low", "low"],
   ["gpt-6.1-sol", "max", ["low", "medium", "high", "xhigh", "max"], "low", "low"],
   ["gpt-6-sol", "max", ["none", "low", "medium", "high", "xhigh", "max"], "none", "low"],

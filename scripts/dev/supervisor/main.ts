@@ -37,7 +37,7 @@ import { CHILD_ORDER, EXIT } from "../lib/types.ts";
 
 const HEALTH_INTERVAL_MS = 10_000;
 const HEALTH_FAIL_THRESHOLD = 3;
-const CANARY_INTERVAL_MS = Number(process.env.DEV_INSTANCE_CANARY_INTERVAL_MS || 10 * 60_000);
+const CANARY_INTERVAL_MS = 10 * 60_000;
 const IDLE_HOURS = (() => {
   const raw = process.env.DEV_INSTANCE_IDLE_HOURS;
   if (raw === undefined || raw === "") return 24;
@@ -223,7 +223,7 @@ async function verifySlack(spec: BootSpec): Promise<{ ok: boolean; result: Parti
     phase(
       "canary",
       "warn",
-      "delivery unverified -- set CANARY_CHANNEL in the slot env (or DEV_INSTANCE_CANARY_CHANNEL) to prove event delivery at boot",
+      "delivery unverified -- set CANARY_CHANNEL in the slot env to prove event delivery at boot",
     );
     return { ok: true, result: { canary: null, numConnections: health.numConnections ?? null } };
   }
@@ -564,7 +564,7 @@ function startLoops(): void {
   }, HEALTH_INTERVAL_MS);
   health.unref();
 
-  if (CANARY_INTERVAL_MS > 0 && slackOn(readBootSpec())) {
+  if (slackOn(readBootSpec())) {
     const canary = setInterval(async () => {
       if (!canaryChannel) await resolveCanaryChannel(readBootSpec());
       if (!canaryChannel) return;
@@ -597,10 +597,8 @@ async function teardown(reason: string): Promise<void> {
     const child = children.get(name);
     if (child) await child.stop();
   }
-  for (const aux of ["tunnel.pid"]) {
-    const pid = readPidFile(lock, aux);
-    if (pid) await killTree(pid, 3000);
-  }
+  const tunnelPid = readPidFile(lock, "tunnel.pid");
+  if (tunnelPid) await killTree(tunnelPid, 3000);
   if (specInputs?.sandbox.backend === "local") await destroyLocalDevSandboxes(log);
 }
 
@@ -702,9 +700,7 @@ async function reload(body: Record<string, unknown>): Promise<Record<string, unk
   const callerEnv = (body.callerEnv as Record<string, string> | undefined) ?? spec.callerEnv;
   const force = body.force === true;
   const dryRun = body.dryRun === true;
-  const freshCanary = slackOn(spec)
-    ? slotTokens(slot, store).canaryChannel || callerEnv.DEV_INSTANCE_CANARY_CHANNEL || spec.canaryChannel || ""
-    : "";
+  const freshCanary = slackOn(spec) ? slotTokens(slot, store).canaryChannel || spec.canaryChannel || "" : "";
   const newSpec: BootSpec = { ...spec, callerEnv, canaryChannel: freshCanary };
   if (dryRun) {
     const assembled = await assembleEnv({
@@ -713,11 +709,9 @@ async function reload(body: Record<string, unknown>): Promise<Record<string, unk
       log,
     });
     const dryEnvSha = computeEnvSha(assembled.env);
-    const allHealthy =
-      children.size === CHILD_ORDER.length && [...children.values()].every((c) => c.state === "healthy");
     return {
       ok: true,
-      noop: dryEnvSha === currentEnvSha && allHealthy,
+      noop: dryEnvSha === currentEnvSha && allChildrenHealthy(),
       envSha: dryEnvSha,
       gitSha: gitHead(worktree),
       bootId,
@@ -727,11 +721,7 @@ async function reload(body: Record<string, unknown>): Promise<Record<string, unk
   const inputs = await prepare(newSpec);
   const newEnvSha = computeEnvSha(inputs.baseEnv);
   const newGitSha = gitHead(worktree);
-  const noopEligible =
-    newEnvSha === currentEnvSha &&
-    children.size === CHILD_ORDER.length &&
-    [...children.values()].every((c) => c.state === "healthy");
-  if (!force && noopEligible) {
+  if (!force && newEnvSha === currentEnvSha && allChildrenHealthy()) {
     await discardTunnel(inputs.tunnelPid);
     return {
       ok: true,
@@ -826,10 +816,12 @@ function bootState(): "booting" | "live" | "degraded" | "down" {
   return bootResult?.ok ? liveOrDegraded() : "down";
 }
 
+function allChildrenHealthy(): boolean {
+  return children.size === CHILD_ORDER.length && [...children.values()].every((c) => c.state === "healthy");
+}
+
 function liveOrDegraded(): "live" | "degraded" {
-  const allHealthy = children.size > 0 && [...children.values()].every((c) => c.state === "healthy");
-  const conns = lastSlackHealth?.numConnections ?? 1;
-  return allHealthy && conns <= 1 ? "live" : "degraded";
+  return allChildrenHealthy() && (lastSlackHealth?.numConnections ?? 1) <= 1 ? "live" : "degraded";
 }
 
 process.on("SIGTERM", () => void shutdownSelf(true));

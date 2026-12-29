@@ -5,6 +5,7 @@ import {
   startChatGPTLogin,
   startClaudeLogin,
 } from "../../model/subscription-oauth.ts";
+import { gatewaySource } from "../../model/model-route.ts";
 import { errMessage } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
 import { providerKeyRejection } from "./admin/model-providers.ts";
@@ -26,17 +27,19 @@ function connectProvider(raw: unknown): ModelProvider | null {
 }
 
 export async function modelAuthStatus(deps: ApiCtx["deps"], principal: string) {
-  const [required, connections, individualModelAuth, account] = await Promise.all([
+  const [required, connections, individualModelAuth, account, gateway] = await Promise.all([
     deps.config.getIndividualModelAuthDurable(),
     deps.userModelCredentials.connections(principal),
     deps.config.getIndividualModelAuthDurable(principal),
     deps.config.getModelAccountDurable(principal),
+    deps.modelRoutes?.companyGateway(),
   ]);
   return {
     individualModelAuth: individualModelAuth ?? false,
     required: required ?? false,
     account: account ?? "company",
     connections: connections ?? [],
+    ...(gateway ? { companySource: gatewaySource(gateway) } : {}),
   };
 }
 

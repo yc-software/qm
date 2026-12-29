@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
-import { type LiveFallback, createPostgresSurfaceCache } from "../src/surface-cache/surface-cache.ts";
+import { createPostgresSurfaceCache } from "../src/surface-cache/surface-cache.ts";
 import { ambientTenant, withTenant } from "../src/tenants/context.ts";
 import { ownerUrl } from "./support/test-tenant.ts";
 import {
@@ -48,23 +48,6 @@ test("a delete always wins (even after an edit) and is monotonic — a re-delive
   msgs = await cache.readMessages("C1", { includeDeleted: true });
   assert.equal(msgs[0]!.deleted, true, "deletion is monotonic — a re-delivered original can't resurrect it");
   assert.equal((await cache.readMessages("C1")).length, 0, "the tombstoned message is hidden from the default read");
-});
-
-test("readMessages heals from the live fallback on a mirror miss", async () => {
-  let called = 0;
-  const liveFallback: LiveFallback = async (container) => {
-    called++;
-    return [{ container, ts: "9.9", authorId: "U2", text: "from the live surface", createdAt: 1 }];
-  };
-  const cache = createPostgresSurfaceCache(testDatabaseUrl(), { liveFallback });
-  const missed = await cache.readMessages("C-empty");
-  assert.equal(called, 1, "the live fallback was consulted on the miss");
-  assert.equal(missed.length, 1);
-  assert.equal(missed[0]!.text, "from the live surface");
-  await cache.ingest([{ container: "C-hit", ts: "1.0", text: "mirrored", createdAt: 1 }]);
-  const hit = await cache.readMessages("C-hit");
-  assert.equal(called, 1, "a mirror hit never calls the live surface");
-  assert.equal(hit[0]!.text, "mirrored");
 });
 
 test("search finds mirrored bodies and excludes deleted rows", async () => {

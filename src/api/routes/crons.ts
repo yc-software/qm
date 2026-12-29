@@ -12,7 +12,7 @@ import { errMessage } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
 import { notifyOwnerOfCronEdit } from "../../triggers/edit-notice.ts";
-import { administersCron, cronTaskRewrite, retiresCron } from "../control-service.ts";
+import { administersCron, cronTaskRewrite, retiresCron } from "../cron-administration.ts";
 import { CRON_PATCH_NOTHING_TO_CHANGE } from "../control-service.ts";
 import { tenantOf, withActor, withInternalAudience, type ApiCtx, type Route } from "./route.ts";
 
@@ -26,6 +26,7 @@ function isCreateCron(b: unknown): b is CreateCronInput {
   return (
     isObj(b) &&
     isCronRuntime(b.runtime) &&
+    b.connectorSource === undefined &&
     b.watchCreatedAt === undefined &&
     b.distinctFromWatchIds === undefined &&
     b.watchKey === undefined &&
@@ -449,7 +450,7 @@ async function patchCronAsPerson(ctx: ApiCtx, cron: Cron, body: unknown): Promis
     return sendJson(res, 400, { error: "bad_request", message: PERSON_CRON_PATCH_BAD_REQUEST });
   const schedule = body.schedule !== undefined ? userScheduleFromBody(body.schedule)! : undefined;
   const editor = url.searchParams.get("principalId")!;
-  const rewrite = body.task !== undefined ? await cronTaskRewrite(app, cron, editor) : {};
+  const rewrite = body.task !== undefined ? await cronTaskRewrite(app, cron, { actorId: editor }) : {};
   const patch: CronPatch = {
     ...rewrite,
     ...(body.runtime !== undefined ? { runtime: body.runtime } : {}),

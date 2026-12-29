@@ -1,5 +1,6 @@
 use crate::protocol::Rect;
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 const EDGE: f64 = 1.0;
 
@@ -383,8 +384,8 @@ fn fit(items: &[Item], depth: usize, anchor: u32, budget: usize, out: &mut Vec<(
             hi = mid - 1;
         }
     }
-    for (it, give) in items.iter().zip(allowance(lo)) {
-        if size(it, depth) <= give {
+    for ((it, give), size) in items.iter().zip(allowance(lo)).zip(sizes) {
+        if size <= give {
             emit(it, depth, out);
         } else {
             out.push((it.key, it.line(depth)));
@@ -409,24 +410,14 @@ pub struct Locator {
 const COLLECTIONS: &[&str] = &["AXRow", "AXOutlineRow", "AXCell", "AXList", "AXTable", "AXOutline", "AXBrowser", "AXGrid"];
 
 impl Locator {
-    pub const ROOT: Locator = Locator { hash: 0xcbf2_9ce4_8422_2325, rebindable: true };
+    pub const ROOT: Locator = Locator { hash: 0, rebindable: true };
 
     pub fn child(self, p: &Props) -> Locator {
-        let mut h = self.hash;
-        let mut eat = |s: &str| {
-            for b in s.bytes().chain([0xff]) {
-                h ^= b as u64;
-                h = h.wrapping_mul(0x0100_0000_01b3);
-            }
-        };
-        eat(&p.role);
-        eat(p.subrole.as_deref().unwrap_or(""));
-        eat(p.identifier.as_deref().unwrap_or(""));
-        eat(p.name().unwrap_or(""));
-        if p.name().is_none() && p.identifier.is_none() {
-            eat(p.description.as_deref().unwrap_or(""));
-        }
-        Locator { hash: h, rebindable: self.rebindable && !COLLECTIONS.contains(&p.role.as_str()) }
+        let mut h = DefaultHasher::new();
+        let description = p.description.as_deref().filter(|_| p.name().is_none() && p.identifier.is_none());
+        let subrole = p.subrole.as_deref().unwrap_or_default();
+        (self.hash, &p.role, subrole, p.identifier.as_deref().unwrap_or_default(), p.name().unwrap_or_default(), description).hash(&mut h);
+        Locator { hash: h.finish(), rebindable: self.rebindable && !COLLECTIONS.contains(&p.role.as_str()) }
     }
 }
 
@@ -463,7 +454,6 @@ pub fn path_locator<T: PartialEq>(
 }
 
 const PARK_OBSERVATIONS: u32 = 30;
-const MAX_PARKED: usize = 5000;
 
 struct Entry<T> {
     id: u32,
@@ -567,10 +557,7 @@ impl<T: PartialEq + Clone> Ids<T> {
             }
         }
         for mut e in old {
-            if next.known.len() >= MAX_PARKED {
-                break;
-            }
-            if self.taken.contains(&e.id) || !seen.insert(e.id) || e.idle >= PARK_OBSERVATIONS {
+            if !seen.insert(e.id) || e.idle >= PARK_OBSERVATIONS {
                 continue;
             }
             e.idle += 1;

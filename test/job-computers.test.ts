@@ -25,8 +25,10 @@ function fixture() {
     jobOnly: true,
   }));
   const processes = createPostgresProcessRegistry(testDatabaseUrl());
+  const provisions: string[] = [];
   const sandbox = {
     async provision(_owner: unknown, opts?: { sandboxId?: string }) {
+      provisions.push(opts!.sandboxId!);
       return { id: opts!.sandboxId!, rootDir: "/workspace", resourceId: opts!.sandboxId! };
     },
     async teardown() {},
@@ -40,12 +42,6 @@ function fixture() {
     },
   } as unknown as ProcessSandbox;
   let now = Date.now();
-  const provisions: string[] = [];
-  const origProvision = sandbox.provision.bind(sandbox);
-  sandbox.provision = async (owner, opts) => {
-    provisions.push(opts!.sandboxId!);
-    return origProvision(owner, opts);
-  };
   const failDestroy = new Set<string>();
   const destroyAttempts: string[] = [];
   const sweep = createJobComputerSweep({

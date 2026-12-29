@@ -110,6 +110,23 @@ export interface PublishedApp {
   versions: AppVersion[];
 }
 
+export function ownsAppInScope(
+  app: Pick<PublishedApp, "createdInScope" | "ownerScopeId">,
+  actorId: string,
+  scope: ScopeId,
+) {
+  return app.createdInScope === scope && app.ownerScopeId === scopeId("personal", actorId);
+}
+
+export function appSummary({
+  id,
+  name,
+  currentVersion,
+  status,
+}: Pick<PublishedApp, "id" | "name" | "currentVersion" | "status">) {
+  return { id, name, currentVersion, status };
+}
+
 export function isPersonalOwnerScope(ownerScopeId: ScopeId): boolean {
   const { kind, ref } = parseScopeId(ownerScopeId);
   return kind === "personal" && ref.length > 0;
@@ -177,6 +194,7 @@ export interface DeployStore {
   get(id: string): Promise<PublishedApp | null>;
   getByName(name: string): Promise<PublishedApp | null>;
   list(): Promise<PublishedApp[]>;
+  listOwnedAppsInScope(actorId: string, scope: ScopeId): Promise<ReturnType<typeof appSummary>[]>;
   claimTenants(): Promise<ClaimedRow[]>;
   setCurrentVersion(id: string, version: number): Promise<void>;
   setVersionImage(id: string, version: number, image: string): Promise<void>;
@@ -407,6 +425,17 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     },
     claimTenants() {
       return backingMap.claimTenants();
+    },
+    async listOwnedAppsInScope(actorId, scope) {
+      const apps = await backingMap.select({
+        where: {
+          field: "createdInScope",
+          anyOfFold: [scope],
+          and: { field: "ownerScopeId", anyOfFold: [scopeId("personal", actorId)] },
+        },
+        omit: ["versions"],
+      });
+      return apps.filter((app) => ownsAppInScope(app, actorId, scope)).map(appSummary);
     },
     async list() {
       const [ds, accessAt] = await Promise.all([backingMap.all(), access.readAll()]);
