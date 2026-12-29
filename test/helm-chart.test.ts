@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { parseAllDocuments } from "yaml";
 
 const chart = fileURLToPath(new URL("../deploy/helm", import.meta.url));
 const helm = process.env.HELM_BIN || "helm";
@@ -67,19 +68,9 @@ function render(values: object = {}, explicitImages = true): Resource[] {
       { encoding: "utf8" },
     );
     assert.equal(result.status, 0, result.stderr);
-    writeFileSync(join(dir, "Chart.yaml"), "apiVersion: v2\nname: parser\nversion: 0.1.0\n");
-    writeFileSync(join(dir, "rendered.yaml"), result.stdout);
-    mkdirSync(join(dir, "templates"));
-    writeFileSync(
-      join(dir, "templates", "parse.yaml"),
-      '{{- range splitList "\\n---\\n" (.Files.Get "rendered.yaml") }}\n---\n{{ . | fromYaml | toJson }}\n{{- end }}\n',
-    );
-    const parsed = spawnSync(helm, ["template", "parser", dir], { encoding: "utf8" });
-    assert.equal(parsed.status, 0, parsed.stderr);
-    return parsed.stdout
-      .split("\n")
-      .filter((line) => line.startsWith("{"))
-      .map((line) => JSON.parse(line) as Resource);
+    return parseAllDocuments(result.stdout)
+      .map((doc) => doc.toJS() as Resource | null)
+      .filter((resource) => resource !== null);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

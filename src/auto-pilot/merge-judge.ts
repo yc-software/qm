@@ -7,6 +7,7 @@ import type { chatBefore } from "./merge-chat.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
 import type { Run } from "../runs/run-store.ts";
 import type { Tenant } from "../tenants/context.ts";
+import { typedText } from "../core/turn-origin.ts";
 import { errorCategory } from "../util/errors.ts";
 import { untrustedText } from "../util/text.ts";
 
@@ -26,7 +27,7 @@ export function describeMerge(target: MergeTarget): string {
   return `${pullRef(target)} at ${target.sha}`;
 }
 
-export type Chat = Exclude<Awaited<ReturnType<typeof chatBefore>>, { why: string }>;
+export type Chat = Exclude<Awaited<ReturnType<typeof chatBefore>>, { why: string }> & { askedAt: number };
 export type Recorded = Exclude<Awaited<ReturnType<MergeQuestionStore["matches"]>>, string | null>;
 
 export function chatJudge(
@@ -50,7 +51,8 @@ export function chatJudge(
     questionAge: hours(proposal?.at ?? replied.createdAt),
     opened,
   };
-  return (pending: string) => judgeMergeConsent(ask, target, chat.text, chat.reply.text ?? "", context, pending);
+  const reply = typedText(replied.request);
+  return (pending: string, before = chat.text) => judgeMergeConsent(ask, target, before, reply, context, pending);
 }
 
 async function judgeMergeConsent(
@@ -144,7 +146,7 @@ async function judgeMergeConsent(
         const { reason } = decision;
         return {
           consent: false,
-          reason: "a later message may withdraw or change the approval",
+          reason: "another message may withdraw or change the approval",
           withdrawal: { reason: typeof reason === "string" ? reason : "", model: judged.model },
         };
       }

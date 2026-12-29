@@ -48,6 +48,7 @@ An MCP server here is a remote tool server that an org admin registers (the prod
 
 ## Already here, don't rebuild
 
+- Surrogate-safe one-line preview ending in `…`: `plugins/chassis/src/text.ts#snippet`.
 - An MCP client with session open and close, pagination, abort handling and one error type: `src/mcp/mcp-client.ts#createMcpClient`. `src/mcp/mcp-client.ts#McpCallError` carries `status`, `code`, `warnings`, `result` and `unsent` (the session never opened, so the operation was not sent).
 - Several tool calls on one MCP session: `callTools`. `callTool` opens a session per call and reports `toolsChanged` when the server announces a new tool list.
 - Rejecting a server by name or version right after connect: the `checkServer` option (`src/mcp/mcp-client.ts#checkServer`).

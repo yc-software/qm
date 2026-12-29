@@ -7,7 +7,7 @@ import { compareRevisions } from "./revision-evidence.ts";
 import { chatJudge, describeMerge, type Chat, type Recorded } from "./merge-judge.ts";
 import type { AskReviewer } from "./service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
-import { chatBefore, followUps, followUpTimeline, type ChatSignals } from "./merge-chat.ts";
+import { chatBefore, followUps, holdViews, unverifiedSender, type ChatSignals } from "./merge-chat.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
 import { delegatedAuthorization, sessionTreeRoot } from "../sessions/session-syscalls.ts";
@@ -115,23 +115,24 @@ export async function chatMergeConsent(
     };
     const concerns = new Set(basis.concerns);
     const followUpHold = async (update: FollowUps) => {
-      const pending = await judge(await followUpTimeline(deps.sessions, chat.reply, update));
-      if (pending.consent === true) return;
-      if (!pending.withdrawal) return refuse(pending.reason);
-      const reason = `a later message may have withdrawn or changed this approval: ${pending.withdrawal.reason}`;
-      await deps.questions.withdraw(tenant, replied.id, recorded, { ...pending.withdrawal, reason });
-      return spent();
+      for (const view of await holdViews(deps.sessions, chat, update)) {
+        const { consent, withdrawal, reason: unread } = await judge(view.pending, view.chat);
+        if (consent === true) continue;
+        if (!withdrawal) return refuse(unread);
+        const reason = `another message may have withdrawn or changed this approval: ${withdrawal.reason}`;
+        await deps.questions.withdraw(tenant, replied.id, recorded, { ...withdrawal, reason });
+        return spent();
+      }
     };
-    if (initial.evidence.length > 1) {
-      const held = await followUpHold(initial);
-      if (held) return held;
-    }
+    const held = await followUpHold(initial);
+    if (held) return held;
     if (direct && !(await direct.save())) return refuse(`conflicting request for ${describeMerge(target)}`);
     const deadline = claims.exp || run.leaseExpiresAt!;
     const moved = recorded.sha !== target.sha || recorded.from !== target.from;
     if (opened || (moved && (!deps.questionOnly || concerns.size))) {
       if (!deps.changesAt) return refuse("cannot compare the reviewed revisions");
-      const said = initial.evidence.slice(0, opened ? undefined : 1).map(({ text }) => text);
+      const own = initial.evidence.filter(({ from }) => from === "person");
+      const said = own.slice(0, opened ? undefined : 1).map(({ text }) => text);
       const work = [chat.text, ...said].join("\n");
       const result = await compareRevisions(deps.changesAt, opened ? undefined : recorded, target, ask, work, deadline);
       if (result !== true) {
@@ -165,7 +166,12 @@ export async function chatMergeConsent(
         for (const prior of verified) {
           while (i < latest.evidence.length && latest.evidence[i]!.id !== prior.id) i++;
           const current = latest.evidence[i++];
-          if (!current || current.text !== prior.text || (prior.confirmed && !current.confirmed))
+          if (
+            !current ||
+            current.text !== prior.text ||
+            current.from !== prior.from ||
+            (prior.confirmed && !current.confirmed)
+          )
             return refuse("the recorded approval changed");
         }
         if (Date.now() >= deadline) break;
@@ -179,6 +185,8 @@ export async function chatMergeConsent(
             latest.inputs,
             latest.lastUserItem,
             latest.completed,
+            chat.askedAt,
+            latest.boundary,
           );
           if (claim === "expired") return refuse("the merge question or lease expired or changed before submission");
           if (claim === "claimed") return true;
@@ -236,15 +244,16 @@ export async function chatMergeConsent(
   if (!replied) return refuse("the original turn no longer answers the person's own message");
   if (!validContinuation(run, replied)) return askAgain("the original reply is no longer valid for this continuation");
   const source = run.sessionId === replied.sessionId ? run : replied;
-  const chat = await chatBefore(deps.sessions, replied);
-  if (chat.why) return askAgain(chat.why, source);
+  const before = await chatBefore(deps.sessions, replied);
+  if (before.why !== undefined) return askAgain(before.why, source);
+  const asker = before.questionRunId ? await deps.runs.get(before.questionRunId) : null;
+  const chat = { ...before, askedAt: asker?.createdAt ?? before.everyone[0]?.at ?? replied.createdAt };
   const matches = (id: string) => deps.questions.matches(tenant, question(id, replied.sessionId), replied.createdAt);
   let questionId = chat.questionRunId;
   let proposal = questionId ? await matches(questionId) : null;
   if (proposal === null && chat.questionRunId) {
-    const handback = await deps.runs.get(chat.questionRunId);
-    if (handback?.sessionId === replied.sessionId && handback.request.actor.id === claims.actorId) {
-      const parent = await delegatedAuthorization(handback.request, deps);
+    if (asker?.sessionId === replied.sessionId && asker.request.actor.id === claims.actorId) {
+      const parent = await delegatedAuthorization(asker.request, deps);
       if (parent?.chatReplyRunId && !parent.readOnly) {
         questionId = parent.chatReplyRunId;
         proposal = await matches(questionId);
@@ -257,6 +266,8 @@ export async function chatMergeConsent(
     return refuse("a continuation cannot prepare another question for this reply");
   const upFront = matched ? undefined : (first ?? (await fromOpened()));
   if (upFront && !("why" in upFront)) return upFront;
+  if (await unverifiedSender(tenant, deps.signals, chat.unnamed))
+    return askAgain("an earlier message has no verified sender", source);
   const delegated = !matched && run.sessionId !== replied.sessionId && !!run.request.delegatingRunId;
   if (delegated && !(await brokerChatRun(deps, run, replyId)))
     return refuse("the delegated request does not trace to the person");

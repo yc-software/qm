@@ -90,7 +90,7 @@ test("an archive is saved once, linked in the thread, and deleted when its reten
 
 test("a release notice from the computer's provider saves its logs; anyone else is refused", async () => {
   const { files, deliveries, service, sweep } = archives(0);
-  writeFileSync(join(root, "app.log"), "booted\nERROR password=hunter2hunter2 failed\n");
+  writeFileSync(join(root, "app.log"), "booted\nERROR password=hunter2hunter2 secret_key=topsecretvalue failed\n");
   assert.equal(await service.releaseNotice("box-1", "Bearer wrong", { reason: "idle" }), "unauthorized");
   assert.equal(await service.releaseNotice("box-2", "Bearer wrong", { reason: "idle" }), "unauthorized");
   assert.equal(await service.releaseNotice("box-2", "Bearer ok", { reason: "idle" }), "not_found");
@@ -98,7 +98,7 @@ test("a release notice from the computer's provider saves its logs; anyone else 
   const saved = await service.releaseNotice("box-1", "Bearer ok", { reason: "idle" });
   assert.ok(typeof saved === "object");
   const report = await text((await files.open(saved.report.id))!.stream);
-  assert.ok(report.includes("ERROR password=[redacted] failed"), report);
+  assert.ok(report.includes("ERROR password=[redacted] secret_key=[redacted] failed"), report);
   assert.ok(saved.logs);
   assert.equal(await sweep(), 0);
   assert.equal((await deliveries.pending("slack")).length, 0);

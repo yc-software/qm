@@ -19,7 +19,8 @@ An org admin has full authority over the whole system. Their own tools work on a
 state with no owner hand-off: the ordinary cron, webhook, loop, skill, app and sharing calls
 accept an admin on any person's or scope's artifact by id (a cron task an admin rewrites keeps
 its owner, so it still runs with the owner's credentials). Ordinary lists still show only the
-admin's own; find others' ids with `/v1/admin/crons`, `/v1/admin/apps` or `/v1/admin/skills`. To use another person's linked
+admin's own; find others' ids with `/v1/admin/crons`, `/v1/admin/apps` or `/v1/admin/skills`. For inbox watches use
+`/v1/admin/watchers?scope=`. To use another person's linked
 credential, grant it to this conversation with
 `POST /v1/admin/keychain/grants {"credentialId","purpose","scope"?}`
 (ids from `GET /v1/admin/keychain`; scope defaults to this conversation), then name its

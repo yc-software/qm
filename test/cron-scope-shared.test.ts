@@ -474,7 +474,7 @@ describe("notifyOwnerOfCronEdit: the one chokepoint both edit paths share", () =
     assert.equal(enqueued[0]!.destination.target, "U-owner");
     assert.match(enqueued[0]!.idempotencyKey, /^cron-edit-notice:cron_x:/);
     assert.match(enqueued[0]!.text, /^Heads up: Casey /, "names the editor, not 'someone'");
-    assert.match(enqueued[0]!.text, /<https:\/\/x\/admin\/\?cron=cron_x\|Digest>/, "links the cron in admin");
+    assert.match(enqueued[0]!.text, /\[Digest\]\(https:\/\/x\/admin\/\?cron=cron_x\)/, "links the cron in admin");
   });
 
   it("describes a task edit from the before and after definitions, and falls back when the summary fails", async () => {
@@ -494,10 +494,10 @@ describe("notifyOwnerOfCronEdit: the one chokepoint both edit paths share", () =
       ["count signups", "count refunds"],
     );
     assert.ok(
-      enqueued[0]!.text.endsWith("Digest> cron. It now counts refunds &lt;!channel&gt; instead of signups."),
+      enqueued[0]!.text.endsWith("cron_x) cron. It now counts refunds &lt;!channel&gt; instead of signups."),
       enqueued[0]!.text,
     );
-    assert.ok(enqueued[1]!.text.endsWith("Digest> cron to do something different."), enqueued[1]!.text);
+    assert.ok(enqueued[1]!.text.endsWith("cron_x) cron to do something different."), enqueued[1]!.text);
   });
 
   it("does NOT notify on a cross-surface self-edit (email owner ↔ Slack-id editor, same person)", async () => {

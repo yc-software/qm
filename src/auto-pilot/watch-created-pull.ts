@@ -109,6 +109,7 @@ async function watchScope(
   if (upFront && "why" in upFront)
     swallow(`auto-pilot: no up-front merge request run=${run.id}`, upFront.unread ? "unread" : "not approved");
   signal.throwIfAborted();
+  if (prior.evidence.some(({ from }) => from !== "person")) throw new WatchError("a different person replied");
   const messages = prior.evidence.map(({ text, confirmed }) => ({ text, confirmed }));
   const result = await ask(
     WATCH_SCOPE,

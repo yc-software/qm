@@ -27,6 +27,7 @@ import {
   THINKING_LEVELS,
   modelServiceable,
   resolveModel,
+  sendsServiceTier,
   type ModelProviderAvailability,
 } from "../model/pi-models.ts";
 import { builtInModelCatalog, selectableCatalog, selectableModelCatalog } from "../model/model-catalog.ts";
@@ -135,7 +136,14 @@ export async function userRuntimeConfigBody(
 ) {
   const access = await personalRuntimeAccess(ctx, actorId, account);
   if (!access) return runtimeConfigBody(ctx, scope);
-  const snapshot = withPersonalSources(await runtimeConfigBody(ctx, scope, access.authorize), access.route);
+  const personal = withPersonalSources(await runtimeConfigBody(ctx, scope, access.authorize), access.route);
+  const snapshot = {
+    ...personal,
+    fastModeModelIds: personal.fastModeModelIds.filter((id) => {
+      const routed = access.route(id);
+      return routed?.kind !== "apikey" || sendsServiceTier(routed.provider, false);
+    }),
+  };
   const route = access.route(snapshot.effective.modelId);
   if (!route?.model || !snapshot.models.includes(route.model)) return snapshot;
   const { unavailableReason: _, ...available } = snapshot;
@@ -144,7 +152,7 @@ export async function userRuntimeConfigBody(
     effective: effectiveChoice({
       ...snapshot.effective,
       modelId: route.model,
-      fastMode: snapshot.effective.fastMode === true && fastModeModelIds().includes(route.model),
+      fastMode: snapshot.effective.fastMode === true && snapshot.fastModeModelIds.includes(route.model),
     }),
   };
 }
@@ -219,6 +227,10 @@ export async function runtimeConfigBody(
   }
   const billing = (id: string) =>
     modelBilling(!!managedKeys.modelIds?.has(companyModelId(id, managedKeys)), !!authorizeChoice);
+  const sendsTier = (id: string) => {
+    const served = companyModelId(id, managedKeys);
+    return sendsServiceTier(resolveModel(served)?.provider, !!managedKeys.modelIds?.has(served));
+  };
   const catalog = Object.entries(modelCatalogFor(new Set(models)));
   const payers = authorizeChoice
     ? undefined
@@ -243,7 +255,7 @@ export async function runtimeConfigBody(
         }
       : {}),
     upgradeAvailable: Boolean(scopeOverride && scopeOverride.orgRevision !== orgDefault.revision),
-    fastModeModelIds: fastModeModelIds(),
+    fastModeModelIds: fastModeModelIds().filter(sendsTier),
     interactiveFastMode: await config.getInteractiveFastModeDurable(),
   };
 }

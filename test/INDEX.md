@@ -22,7 +22,7 @@ What test files call:
 - `test/support/build-app.ts#buildApp`: the usual wired core (see Lookalikes). `test/support/test-config.ts#testConfig` is its usual config; `test/support/test-server.ts#startTestServer` serves it without auth on a free port.
 - `test/support/mock-agent.ts#createMockAgent`: a full `Agent` driven by `!command` turn text. `test/support/mock-agent.ts#mockHeldTurns` reads or releases a turn parked by `!hold <name>`.
 - `test/support/test-database.ts#testDatabaseUrl`, `test/support/test-database.ts#testMap`: a new database, or a new durable-map table, per call.
-- Tenant binding: `test/support/tenant-test.ts#tenantTest` (a test bound to `TEST_TENANT`), `test/support/unbound-test.ts` (`node:test` registrars that run with no tenant bound), `test/support/two-tenants.ts#describeTwoTenants`.
+- Tenant binding: `test/support/tenant-test.ts#tenantTest` (a test bound to `TEST_TENANT`), `test/support/unbound-test.ts` (`node:test` registrars that run with no tenant bound), `test/support/two-tenants.ts#describeTwoTenants`. Database URLs: `test/support/test-tenant.ts#boundUrl` adds the role and test-tenant bindings; `test/support/test-tenant.ts#appUrl` is `boundUrl` with the app role and no tenant.
 - Sandbox fakes: `import "./support/auto-fake-sprites.ts"` (side effect) and the `installFake…` functions listed under Files.
 - `test/support/model-overlay-server.ts`: a script, forked by `test/model-overlay-postgres.test.ts#model-overlay-server.ts`; it boots the production `buildApp` and reports its URL with `process.send`.
 - Bench data: `npm run bench:compaction` and `npm run bench:memory` (`scripts/compaction-bench.ts#compaction-bench/cases`, `scripts/memory-bench.ts#memory-bench/conversations`) read the JSON cases; `test/compaction-bench.test.ts` and `test/memory-bench.test.ts` load the same directories.
@@ -95,6 +95,7 @@ Live runner:
 
 ## Already here, don't rebuild
 
+- Surrogate-safe cuts in test text: `plugins/chassis/src/text.ts#headSlice` for the head, `src/util/text.ts#tailSlice` for the tail.
 - Mock agent vocabulary: the `!command` branches in `test/support/mock-agent.ts#runTurn` (for example `!run`, `!boom`, `!hold <name>`, `!sysprompt`, `!post`). Anything else replies `You said: ` followed by the input and environment text.
 - Mock side models (`judge`, `screenSecurity`, `summarizeApproval`, `generateTitle`) in `test/support/mock-agent.ts` react to trigger text in their input, such as `!security-risk`.
 - Reading the assembled system prompt outside a whole app: `test/support/prompt-modes.ts#sysprompt`.
@@ -187,7 +188,7 @@ Live runner:
 | `test/support/live-run.ts`                         | Run-store helpers. Exports `testRuns`, `startedBy`, `holdThread`, `liveRun`, `liveRunStore`, `liveRunClaims`, `liveRunBinding`.                                                                                                                                  |
 | `test/support/loop-services.ts`                    | `LoopServiceDeps` on Postgres stores with a stub fire service. Exports `loopServices`, `fakeFire`.                                                                                                                                                               |
 | `test/support/materialize-grant.ts`                | Prepares and commits a keychain materialization in one call. Exports `materializeGrant`.                                                                                                                                                                         |
-| `test/support/mcp-test-server.ts`                  | Real MCP server over Streamable HTTP with auth options. Exports `startMcpTestServer`, `loopbackFetch`, `routedTo`, `closedPort`.                                                                                                                                 |
+| `test/support/mcp-test-server.ts`                  | Real MCP server over Streamable HTTP with auth options and the skills extension. Exports `startMcpTestServer`, `loopbackFetch`, `routedTo`, `closedPort`.                                                                                                        |
 | `test/support/memory-registry.ts`                  | A memory registry store with no record. Exports `emptyMemoryRegistry`.                                                                                                                                                                                           |
 | `test/support/memory-stub.ts`                      | A `MemoryService` that recalls and captures nothing, with overrides. Exports `memoryStub`.                                                                                                                                                                       |
 | `test/support/mock-agent.ts`                       | Scripted `Agent` driven by `!commands`. Exports `createMockAgent`, `mockHeldTurns`.                                                                                                                                                                              |

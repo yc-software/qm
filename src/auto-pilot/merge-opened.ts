@@ -60,7 +60,7 @@ export async function upFrontRequest(
   const asked = { actor: replied.request.actor, threadRef };
   const earlier = () => ownWordsBefore(tenant, deps.signals, before.items, asked);
   const { text, dropped, stopped } = await earlier();
-  const chat = { ...before, text };
+  const chat = { ...before, text, askedAt: text ? before.items[0]!.createdAt : replied.createdAt };
   const judge = chatJudge(tenant, questions, deps.ask, target, chat, replied, null, true);
   const { consent, reason, unread } = await judge("");
   const stoppedSince = async () => !stopped && (await earlier()).stopped !== undefined;

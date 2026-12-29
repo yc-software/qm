@@ -163,7 +163,11 @@ test("a company ChatGPT subscription serves OpenAI models that have a subscripti
   assert.equal(modelServiceable("codex/gpt-5.6-sol", subscription), true);
   assert.equal(modelServiceable("gpt-6-astra-ultrafast", subscription), false);
   assert.equal(modelServiceable("claude-opus-4-8", subscription), false);
-  assert.equal(modelServiceable("gpt-6-astra-ultrafast", apiKey), true);
+  assert.equal(modelServiceable("gpt-6-astra-ultrafast", apiKey), false);
+  assert.equal(
+    modelServiceable("gpt-6-astra-ultrafast", { ...apiKey, modelIds: new Set(["gpt-6-astra-ultrafast"]) }),
+    true,
+  );
   assert.equal(modelServiceable("codex/gpt-5.6-sol", apiKey), false);
   assert.equal(modelServiceable("codex/gpt-5.6-sol", { ...apiKey, modelIds: new Set(["codex/gpt-5.6-sol"]) }), true);
 });

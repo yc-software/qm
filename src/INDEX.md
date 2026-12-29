@@ -92,6 +92,7 @@ Feature flags, teams and the rest
 
 ## Already here, don't rebuild
 
+- Surrogate-safe cuts shared with the web UI: `plugins/chassis/src/text.ts#headSlice`, `plugins/chassis/src/text.ts#snippet`. Core-only text helpers are in `src/util/INDEX.md`.
 - Periodic background work: inside `buildApp`, `createSweeper` is a wrapper that runs each tick through `admittedWork`, so ticks are refused while background work is paused (`src/wiring.ts#const createSweeper`, `src/util/admitted-work.ts#WorkAdmissionClosed`). Most periodic jobs are listed once in `src/wiring.ts#const periodicWorkers`, which `src/wiring.ts#startBackground` starts and `src/wiring.ts#stopBackground` stops; the run worker, run-preemption sweeper, monitor poller and skill sync engine are started and stopped by name in those two functions.
 - A chat host that speaks the generic-chat protocol: `src/wiring.ts#function chatRuntime` gives the partner surface, Ando, Teams and Discord the same turns, inbound handler and delivery relay.
 - Run-at-most-once by key with a renewed lease: `src/idempotency/idempotency-store.ts#createIdempotencyStore`.
@@ -103,7 +104,8 @@ Feature flags, teams and the rest
 - Lookalikes in `buildApp`, where the wrapped one is what `Core` and the orchestrator receive: `runs` (announces `working` on enqueue) over `runStore.runs`; `crons` (notifies the scheduler on change) over `cronsBase`; `runActivity` over `activityStore`; `modelCredentials` over `directModelCredentials`; `memory` (strategy) over `baseMemory` (registry and tidy) over `semanticMemory.memory` over `notebookMemory` (`src/wiring.ts#const runs: RunStore`, `src/wiring.ts#const crons: CronStore`, `src/wiring.ts#const baseMemory`).
 - `keychain`, `serviceCreds` and `connectorTokens` are three views of one `createKeychain` store: `serviceCreds` adds deployment broker credentials, `connectorTokens` adds an operator-token fallback (`src/wiring.ts#withDeploymentCredentials`, `src/wiring.ts#withOperatorTokenFallback`).
 - Test wrappers of `buildApp` and how they differ: `test/INDEX.md` (Lookalikes).
-- The scheduler receives `surfaceCache` in `src/wiring.ts#const scheduler = createScheduler` to verify guest chat membership at fire time.
+- The scheduler receives `surfaceCache` in `src/wiring.ts#const scheduler = createScheduler` to verify guest chat membership at fire time. The cache is built with only `claimMemoryOnIngest` (`src/wiring.ts#createPostgresSurfaceCache(databaseUrl`); a mirror miss returns no rows rather than reading a surface live.
+- `createWatchers` receives `isOrgAdmin`, so an org admin can own a watch in a group they are not in (`src/wiring.ts#createWatchers`; rules in `src/triggers/INDEX.md`).
 - Two `ControlService` instances over the same `App`: one for agent tools (`src/wiring.ts#orchestratorDeps.control`), one for HTTP routes (`src/api/server.ts#createControlService(app, deps.scheduler)`).
 - Three things named org scope: `src/config.ts#export function orgScope` (reads `process.env`), the `orgScope` constant in `buildApp` (from `config.orgId`), and the one inside `createFeatureFlagStore` (calls `orgId()`).
 

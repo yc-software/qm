@@ -55,7 +55,7 @@ export function surfaceReplyAction(ctx: {
 }): (result: AgentTurnResult) => "nudge" | { post: string } | undefined {
   return (result) => {
     if (!ctx.surfaceTools || ctx.postedSoFar() || result.stopped || result.silent) return;
-    if (!ctx.addressed && (ctx.sessionTurn || !spokenByPerson(ctx.origin))) return;
+    if (!ctx.addressed && !ctx.sessionTurn && !spokenByPerson(ctx.origin)) return;
     const text = stripAckPrefix(result.reply, ctx.ackText()).trim();
     if (ctx.addressed && text) return { post: text };
     if (!result.pendingApprovals?.length && (text || (ctx.addressed && !ctx.isPollFire))) return "nudge";

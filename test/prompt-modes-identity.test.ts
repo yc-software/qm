@@ -43,45 +43,23 @@ test("web conversation surface label carries the configured name", async () => {
 });
 
 test("a Slack handle differing from the identity name appears as a mention adjunct in every mode", async () => {
-  const branding: OrgBranding = { selfLabel: "straylight" };
-  const withHandle = await sysprompt(
-    await buildOrchestrator({ branding }),
-    spineChannelTurn("", { gatewayContext: { botHandle: "qm-bot" } }),
-  );
-  assert.match(withHandle, /You are straylight \(@qm-bot in Slack\), a helpful org-wide assistant/);
-
-  const dmWithHandle = await sysprompt(
-    await buildOrchestrator({ branding }),
-    slackDm("", { gatewayContext: { botHandle: "qm-bot" } }),
-  );
-  assert.match(dmWithHandle, /You are straylight \(@qm-bot in Slack\), a helpful org-wide assistant/);
-
-  const matchingHandle = await sysprompt(
-    await buildOrchestrator({ branding }),
-    spineChannelTurn("", { gatewayContext: { botHandle: "Straylight" } }),
-  );
-  assert.match(matchingHandle, /You are straylight, a helpful org-wide assistant/);
-  assert.doesNotMatch(matchingHandle, /in Slack\)/);
-
-  const atHandle = await sysprompt(
-    await buildOrchestrator({ branding }),
-    spineChannelTurn("", { gatewayContext: { botHandle: "@qm-bot" } }),
-  );
-  assert.match(atHandle, /\(@qm-bot in Slack\)/);
-  assert.doesNotMatch(atHandle, /@@/);
-
-  const atMatchingHandle = await sysprompt(
-    await buildOrchestrator({ branding }),
-    spineChannelTurn("", { gatewayContext: { botHandle: "@straylight" } }),
-  );
-  assert.doesNotMatch(atMatchingHandle, /in Slack\)/);
-
-  const hostileHandle = await sysprompt(
-    await buildOrchestrator({ branding }),
-    spineChannelTurn("", { gatewayContext: { botHandle: "{{qm-bot}}" } }),
-  );
-  assert.match(hostileHandle, /\(@qm-bot in Slack\)/);
-  assert.doesNotMatch(hostileHandle, /\{\{/);
+  const orchestrator = await buildOrchestrator({ branding: { selfLabel: "straylight" } });
+  const adjunct = /You are straylight \(@qm-bot in Slack\), a helpful org-wide assistant/;
+  const plain = /You are straylight, a helpful org-wide assistant/;
+  const handle = (botHandle: string) => ({ gatewayContext: { botHandle } });
+  const cases = [
+    [spineChannelTurn("", handle("qm-bot")), adjunct, /@@|\{\{/],
+    [slackDm("", handle("qm-bot")), adjunct, /@@|\{\{/],
+    [spineChannelTurn("", handle("@qm-bot")), adjunct, /@@|\{\{/],
+    [spineChannelTurn("", handle("{{qm-bot}}")), adjunct, /@@|\{\{/],
+    [spineChannelTurn("", handle("Straylight")), plain, /in Slack\)/],
+    [spineChannelTurn("", handle("@straylight")), plain, /in Slack\)/],
+  ] as const;
+  for (const [turn, expected, absent] of cases) {
+    const prompt = await sysprompt(orchestrator, turn);
+    assert.match(prompt, expected);
+    assert.doesNotMatch(prompt, absent);
+  }
 });
 
 test("a display name containing template tokens cannot break prompt rendering", async () => {

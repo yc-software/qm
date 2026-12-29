@@ -4810,6 +4810,8 @@ CREATE INDEX watch_receipts_pending ON public.watch_receipts USING btree (tenant
 
 CREATE INDEX watch_receipts_run ON public.watch_receipts USING btree (tenant_id, run_key) WHERE (run_key IS NOT NULL);
 
+CREATE INDEX watch_receipts_watch_run ON public.watch_receipts USING btree (tenant_id, watch_id, run_key) WHERE (run_key IS NOT NULL);
+
 CREATE INDEX watchers_due ON public.watchers USING btree ((((json ->> 'nextCheckAt'::text))::bigint)) WHERE ((json ->> 'enabled'::text) = 'true'::text);
 
 CREATE INDEX watchers_owner ON public.watchers USING btree (tenant_id, lower((json ->> 'ownerScopeId'::text)));
@@ -6233,3 +6235,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0074-h
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0075-channel-membership', 'db54774700ac4b838bf30bcc7b6d3776ca4bb059c33ea6480949d8446775cb1b');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0076-tenant-for-slack-app', '379e8de6dd697cbafa6056bbd38eb912e7120a1450bc625581931cdcd5d50045');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0077-session-archive-expiries', 'ab982fb4dd0c0b46569e8b80d14f2f84ef772d003ad492fcef979876cd390442');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0078-watcher-destination-backfill', '52df68917fe19e68f66be57cf68e9e19d019cfa4477e7f2c78e2f040289136d0');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0079-watch-receipts-health-index', '30a8f94757c2b7876b958c587ee61456d88e73b92b24bfc9d4d1d40979118641');
