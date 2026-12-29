@@ -50,10 +50,18 @@ function failure(text: string): CallToolResult {
   return { isError: true, content: [{ type: "text", text }] };
 }
 
-function apiResult({ status, body }: SelfApiResponse): CallToolResult {
-  const failed = status !== 200 || (body as { successful?: unknown }).successful === false;
-  return { ...result(body), isError: failed };
+function apiResult({ status, requestId, body }: SelfApiResponse): CallToolResult {
+  if (status !== 200) return { ...result({ status, requestId, body }), isError: true };
+  return { ...result(body), isError: (body as { successful?: unknown }).successful === false };
 }
+
+const reported =
+  <Input>(name: string, run: (input: Input) => Promise<CallToolResult>) =>
+  (input: Input): Promise<CallToolResult> =>
+    run(input).catch((error: unknown) => {
+      reportFailure(`mcp: ${name}`, error);
+      return failure(errMessage(error));
+    });
 
 async function serve(base: BaseCtx): Promise<void> {
   const { req, res, deps, app } = base;
@@ -87,14 +95,14 @@ async function serve(base: BaseCtx): Promise<void> {
       description: "List the MCP connector tools available to you. For Composio apps use list_composio_connections.",
       annotations: read,
     },
-    async () => {
+    reported("list_connectors", async () => {
       const tools = await deps.mcpToolService.toolDefsFor(actorId, scopeId);
       return result({
         tools: tools
           .filter((tool) => !tool.signIn)
           .map(({ name, serverName, description, inputSchema }) => ({ name, serverName, description, inputSchema })),
       });
-    },
+    }),
   );
   server.registerTool(
     "call_connector",
@@ -104,19 +112,17 @@ async function serve(base: BaseCtx): Promise<void> {
       inputSchema: { name: z.string(), arguments: args },
       annotations: { destructiveHint: true },
     },
-    async ({ name, arguments: input }) => {
-      try {
+    reported(
+      "call_connector",
+      async ({ name, arguments: input }: { name: string; arguments: Record<string, unknown> }) => {
         const tools = await deps.mcpToolService.toolDefsFor(actorId, scopeId);
         if (!tools.some((tool) => tool.name === name && !tool.signIn)) return failure("Unknown connector tool");
         if (await deps.mcpToolService.needsApproval(name, input, actorId, scopeId))
           return failure("This tool needs approval, so run it in QM.");
         const text = await deps.mcpToolService.call(name, input, actorId, undefined, scopeId);
         return { content: [{ type: "text", text }] };
-      } catch (error) {
-        reportFailure("mcp: connector call", error);
-        return failure(errMessage(error));
-      }
-    },
+      },
+    ),
   );
   const key = base.capabilityKeys?.[0];
   if (deps.apiBaseUrl && key) {
@@ -129,7 +135,9 @@ async function serve(base: BaseCtx): Promise<void> {
         inputSchema: { cursor: z.string().default("") },
         annotations: read,
       },
-      (query) => api("GET", `/v1/composio/connections?${new URLSearchParams(query)}`).then(apiResult),
+      reported("list_composio_connections", (query: { cursor: string }) =>
+        api("GET", `/v1/composio/connections?${new URLSearchParams(query)}`).then(apiResult),
+      ),
     );
     server.registerTool(
       "list_composio_tools",
@@ -138,7 +146,9 @@ async function serve(base: BaseCtx): Promise<void> {
         inputSchema: { toolkit: z.string(), query: z.string().default(""), cursor: z.string().default("") },
         annotations: read,
       },
-      (query) => api("GET", `/v1/composio/tools?${new URLSearchParams(query)}`).then(apiResult),
+      reported("list_composio_tools", (query: { toolkit: string; query: string; cursor: string }) =>
+        api("GET", `/v1/composio/tools?${new URLSearchParams(query)}`).then(apiResult),
+      ),
     );
     server.registerTool(
       "call_composio_tool",
@@ -148,13 +158,13 @@ async function serve(base: BaseCtx): Promise<void> {
         inputSchema: { accountId: z.string(), tool: z.string(), version: z.string(), arguments: args },
         annotations: { destructiveHint: true },
       },
-      (input) => api("POST", "/v1/composio/execute", input).then(apiResult),
+      reported("call_composio_tool", (input: unknown) => api("POST", "/v1/composio/execute", input).then(apiResult)),
     );
   }
   server.registerTool(
     "list_crons",
     { description: "List your scheduled tasks and those shared with you.", annotations: read },
-    async () => {
+    reported("list_crons", async () => {
       const { owned, visible } = await app.listCronsForViewer(actorId);
       return result({
         crons: [...owned, ...visible].map(
@@ -170,12 +180,12 @@ async function serve(base: BaseCtx): Promise<void> {
           }),
         ),
       });
-    },
+    }),
   );
   server.registerTool(
     "list_web_apps",
     { description: "List your visible web apps and their URLs.", annotations: read },
-    async () => {
+    reported("list_web_apps", async () => {
       const apps = await app.listAppsForViewer(tenantOf(base), { actorId });
       return result({
         apps: apps.map(({ id, name, displayName, webUrl, status, permission }) => ({
@@ -187,7 +197,7 @@ async function serve(base: BaseCtx): Promise<void> {
           permission,
         })),
       });
-    },
+    }),
   );
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
