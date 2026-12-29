@@ -327,24 +327,16 @@ test("goalView renders a goal record's status and floor", () => {
     objective: "work for a while",
     status: "active" as const,
     floor: { minMs: 1_800_000, minTurns: 3 },
-    tokensUsed: 0,
+    tokensUsed: 7,
+    capTokens: 90,
+    pauseReason: "a key",
+    governor: { verdict: "pause" as const, reasons: "stuck" },
     createdAt: 10,
     updatedAt: 20,
   };
-  assert.deepEqual(goalView(record), {
-    objective: "work for a while",
-    status: "active",
-    floor: "30m, 3 turns",
-    createdAt: 10,
-    updatedAt: 20,
-  });
   const { floor: _floor, ...bare } = record;
-  assert.deepEqual(goalView({ ...bare, status: "paused" }), {
-    objective: "work for a while",
-    status: "paused",
-    createdAt: 10,
-    updatedAt: 20,
-  });
+  assert.deepEqual(goalView(record), { ...bare, floor: "30m, 3 turns" });
+  assert.deepEqual(goalView({ ...bare, status: "paused" }), { ...bare, status: "paused" });
 });
 
 test("monitor wakes persist engagement after the reply gate", async () => {

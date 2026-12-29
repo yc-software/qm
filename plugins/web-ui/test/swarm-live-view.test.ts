@@ -93,7 +93,10 @@ test("swarm worker read-only view streams live activity, goal progress, swarm st
     assert.equal(document.querySelector(".fork-btn"), null);
     const goalEl = document.querySelector(".goal-strip");
     assert.match(goalEl?.textContent ?? "", /Verify candidates/);
-    assert.equal(goalEl?.querySelector("button"), null);
+    assert.deepEqual(
+      [...goalEl!.querySelectorAll("button")].map((button) => button.className),
+      ["goal-strip-toggle"],
+    );
     await until(() => Boolean(document.querySelector(".swarm-activity")), "swarm strip");
 
     phase = "idle";
