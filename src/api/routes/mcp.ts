@@ -98,9 +98,12 @@ async function serve(base: BaseCtx): Promise<void> {
     reported("list_connectors", async () => {
       const tools = await deps.mcpToolService.toolDefsFor(actorId, scopeId);
       return result({
-        tools: tools
-          .filter((tool) => !tool.signIn)
-          .map(({ name, serverName, description, inputSchema }) => ({ name, serverName, description, inputSchema })),
+        tools: tools.map(({ name, serverName, description, inputSchema }) => ({
+          name,
+          serverName,
+          description,
+          inputSchema,
+        })),
       });
     }),
   );
@@ -116,7 +119,7 @@ async function serve(base: BaseCtx): Promise<void> {
       "call_connector",
       async ({ name, arguments: input }: { name: string; arguments: Record<string, unknown> }) => {
         const tools = await deps.mcpToolService.toolDefsFor(actorId, scopeId);
-        if (!tools.some((tool) => tool.name === name && !tool.signIn)) return failure("Unknown connector tool");
+        if (!tools.some((tool) => tool.name === name)) return failure("Unknown connector tool");
         if (await deps.mcpToolService.needsApproval(name, input, actorId, scopeId))
           return failure("This tool needs approval, so run it in QM.");
         const text = await deps.mcpToolService.call(name, input, actorId, undefined, scopeId);
