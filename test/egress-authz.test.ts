@@ -309,13 +309,31 @@ test("DNS failure => fail closed (403)", async (t) => {
   assert.equal(await check(port, "nx.example.com:443", await egressToken({ allowedHosts: [] })), 403);
 });
 
-test("relay sink: batches decisions into a signed POST to core's /v1/egress-audit", async () => {
+function relaySink(coreUrl: string, status = () => 200) {
   const calls: Array<{ url: string; body: any; headers: Record<string, string> }> = [];
   const fakeFetch = (async (url: any, init: any) => {
     calls.push({ url: String(url), body: JSON.parse(init.body), headers: init.headers });
-    return new Response(JSON.stringify({ accepted: 1, rejected: 0 }), { status: 200 });
+    return new Response("{}", { status: status() });
   }) as typeof fetch;
-  const sink = createRelayAuditSink("http://core.example:4000/", SOURCE_SECRET, fakeFetch);
+  return { calls, sink: createRelayAuditSink(coreUrl, SOURCE_SECRET, fakeFetch) };
+}
+
+function signedOver(call: { body: any; headers: Record<string, string> }, path: string) {
+  return verifySignature(
+    SOURCE_SECRET,
+    {
+      signature: call.headers["x-signature"]!,
+      timestamp: Number(call.headers["x-timestamp"]),
+      body: `POST\n${path}\n${JSON.stringify(call.body)}`,
+    },
+    Date.now(),
+    5 * 60_000,
+  ).ok;
+}
+
+test("relay sink: batches decisions, with their tenant, into a signed POST to core's /v1/egress-audit", async () => {
+  const tenant = randomUUID();
+  const { calls, sink } = relaySink("http://core.example:4000/");
   sink.record({
     source: "proxy",
     host: "api.github.com",
@@ -323,6 +341,7 @@ test("relay sink: batches decisions into a signed POST to core's /v1/egress-audi
     verdict: "ok",
     scopeLabel: scopeId("personal", "U1"),
     principalId: "U1",
+    tenant,
   });
   sink.record({
     source: "proxy",
@@ -337,23 +356,13 @@ test("relay sink: batches decisions into a signed POST to core's /v1/egress-audi
   assert.equal(calls.length, 1, "one batched POST");
   assert.equal(calls[0]!.url, "http://core.example:4000/v1/egress-audit");
   assert.deepEqual(
-    calls[0]!.body.records.map((r: any) => [r.host, r.verdict]),
+    calls[0]!.body.records.map((r: any) => [r.host, r.verdict, r.tenant]),
     [
-      ["api.github.com", "ok"],
-      ["pastebin.com", "denied"],
+      ["api.github.com", "ok", tenant],
+      ["pastebin.com", "denied", undefined],
     ],
   );
-  const v = verifySignature(
-    SOURCE_SECRET,
-    {
-      signature: calls[0]!.headers["x-signature"]!,
-      timestamp: Number(calls[0]!.headers["x-timestamp"]),
-      body: `POST\n/v1/egress-audit\n${JSON.stringify(calls[0]!.body)}`,
-    },
-    Date.now(),
-    5 * 60_000,
-  );
-  assert.equal(v.ok, true, "the POST is source-signed over the canonical payload");
+  assert.equal(signedOver(calls[0]!, "/v1/egress-audit"), true, "the POST is source-signed over the canonical payload");
   assert.equal(typeof calls[0]!.body.nonce, "string", "each relay carries a nonce");
 
   await sink.flush();
@@ -361,37 +370,20 @@ test("relay sink: batches decisions into a signed POST to core's /v1/egress-audi
 });
 
 test("relay sink: signs over the real request path when CORE_API_URL carries a prefix", async () => {
-  const calls: Array<{ url: string; body: any; headers: Record<string, string> }> = [];
-  const fakeFetch = (async (url: any, init: any) => {
-    calls.push({ url: String(url), body: JSON.parse(init.body), headers: init.headers });
-    return new Response("{}", { status: 200 });
-  }) as typeof fetch;
-  const sink = createRelayAuditSink("http://alb.example/core", SOURCE_SECRET, fakeFetch);
+  const { calls, sink } = relaySink("http://alb.example/core");
   sink.record({ source: "proxy", host: "a.com", allowed: true, verdict: "ok", scopeLabel: scopeId("personal", "U1") });
   await sink.flush();
   assert.equal(calls[0]!.url, "http://alb.example/core/v1/egress-audit");
-  const v = verifySignature(
-    SOURCE_SECRET,
-    {
-      signature: calls[0]!.headers["x-signature"]!,
-      timestamp: Number(calls[0]!.headers["x-timestamp"]),
-      body: `POST\n/core/v1/egress-audit\n${JSON.stringify(calls[0]!.body)}`,
-    },
-    Date.now(),
-    5 * 60_000,
+  assert.equal(
+    signedOver(calls[0]!, "/core/v1/egress-audit"),
+    true,
+    "the signature covers the path core will actually see",
   );
-  assert.equal(v.ok, true, "the signature covers the path core will actually see");
 });
 
 test("relay sink: a batch is only dequeued once core acknowledges it", async () => {
   let fail = true;
-  const calls: any[] = [];
-  const fakeFetch = (async (_url: any, init: any) => {
-    calls.push(JSON.parse(init.body));
-    if (fail) return new Response("nope", { status: 503 });
-    return new Response("{}", { status: 200 });
-  }) as typeof fetch;
-  const sink = createRelayAuditSink("http://core.example:4000", SOURCE_SECRET, fakeFetch);
+  const { calls, sink } = relaySink("http://core.example:4000", () => (fail ? 503 : 200));
   sink.record({
     source: "proxy",
     host: "a.com",
@@ -406,7 +398,7 @@ test("relay sink: a batch is only dequeued once core acknowledges it", async () 
   await sink.flush();
   assert.equal(calls.length, 2, "the batch is retried");
   assert.deepEqual(
-    calls[1].records.map((r: any) => r.host),
+    calls[1]!.body.records.map((r: any) => r.host),
     ["a.com"],
     "the same record is re-sent",
   );
@@ -440,26 +432,6 @@ test("the proxy never takes a tenant from a token it could not verify", (t) =>
     assert.equal(await check(port, "example.com:443", forged), 403);
     assert.equal(records.at(-1)?.tenant, undefined);
   }));
-
-test("relay sink: forwards each decision's tenant to core", async () => {
-  const tenant = randomUUID();
-  const bodies: any[] = [];
-  const fakeFetch = (async (_url: any, init: any) => {
-    bodies.push(JSON.parse(init.body));
-    return new Response("{}", { status: 200 });
-  }) as typeof fetch;
-  const sink = createRelayAuditSink("http://core.example:4000", SOURCE_SECRET, fakeFetch);
-  sink.record({
-    source: "proxy",
-    host: "a.example",
-    allowed: true,
-    verdict: "ok",
-    scopeLabel: scopeId("personal", "U1"),
-    tenant,
-  });
-  await sink.flush();
-  assert.equal(bodies[0].records[0].tenant, tenant);
-});
 
 test("egress authz enforces CORE_ORG_ID when set and allows tokens when no org env is set", async (t) => {
   const prevOrg = process.env.ORG_ID;

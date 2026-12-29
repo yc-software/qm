@@ -1345,8 +1345,6 @@ test("native Slack connection status and linking work without a Composio credent
 });
 
 test("native Slack OAuth links a Slack identity with a different email, and reports why it could not", async () => {
-  const { createPrincipalLinkService } = await import("../src/identity/principal-links.ts");
-  const { installPrincipalLinks, canonicalPerson } = await import("../src/directory/person.ts");
   const callback = connectorRoutes.find((r) => "path" in r && r.path === "/v1/connectors/oauth/:provider/callback")!;
   for (const [scenario, expected] of [
     ["linked", "connected"],
