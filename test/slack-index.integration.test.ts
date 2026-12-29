@@ -1158,13 +1158,10 @@ for (const identityEmail of ["0", "1"] as const) {
     await f.app.emitMessage({ ...dm, ts: "102.11", bot_id: "BAPP" });
     await f.app.emitMessage({ ...dm, ts: "102.12", app_id: "AAPP" });
     await f.app.emitMessage({ ...dm, ts: "102.13", subtype: "bot_message" });
-    await f.app.emitEvent("app_mention", {
-      channel: "C1",
-      user: "U1",
-      text: "<@UBOT> hi",
-      ts: "102.14",
-      bot_profile: {},
-    });
+    await f.app.emitMessage({ ...dm, ts: "102.131", user: undefined, bot_id: "BUNKNOWN" });
+    assert.equal(f.client.posts.length, 0);
+    const mention = { channel: "C1", user: "U1", text: "<@UBOT> hi", ts: "102.14" };
+    await f.app.emitEvent("app_mention", { ...mention, bot_profile: {} });
     assert.equal(f.core.turns.length, 0);
     await f.app.emitMessage({ ...dm, ts: "102.15" });
     assert.deepEqual(f.core.turns[0].origin, { kind: "human", messageTs: "102.15" });
