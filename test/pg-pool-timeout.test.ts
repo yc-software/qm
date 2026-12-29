@@ -3,6 +3,7 @@ import { createServer, connect, type AddressInfo, type Socket } from "node:net";
 import { test } from "node:test";
 import pg from "pg";
 import { configurePgPooling, createPgPool } from "../src/persistence/pg-pool.ts";
+import { settle } from "./support/settle.ts";
 
 const url = process.env.DATABASE_URL;
 const skip = url ? false : "set DATABASE_URL (a Postgres) to run the query timeout tests";
@@ -89,14 +90,6 @@ test("a backend terminated mid-query rejects and the pool replaces the connectio
   }
 });
 
-async function until(check: () => Promise<boolean>, what: string): Promise<void> {
-  const deadline = Date.now() + 5000;
-  while (!(await check())) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-}
-
 async function activity(observer: pg.Client, text: string, values: unknown[]) {
   await observer.query("SELECT pg_stat_clear_snapshot()");
   return observer.query(text, values);
@@ -104,7 +97,7 @@ async function activity(observer: pg.Client, text: string, values: unknown[]) {
 
 async function lockWaiter(observer: pg.Client, prefix: string): Promise<number> {
   let pid = 0;
-  await until(async () => {
+  await settle(async () => {
     const { rows } = await activity(
       observer,
       "SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND starts_with(query, $1)",
@@ -112,7 +105,7 @@ async function lockWaiter(observer: pg.Client, prefix: string): Promise<number> 
     );
     pid = rows[0]?.pid ?? 0;
     return pid !== 0;
-  }, `a backend running ${prefix} to wait on the lock`);
+  });
   return pid;
 }
 
@@ -146,11 +139,10 @@ test("an abort before COMMIT is sent rolls back even when the cancel cannot reac
     proxy.close();
     controller.abort();
     await assert.rejects(writing, { name: "AbortError" });
-    await until(async () => (await store.pool()).totalCount === 0, "the pool to drop the connection");
+    await settle(async () => (await store.pool()).totalCount === 0);
     await locker.query("ROLLBACK");
-    await until(
+    await settle(
       async () => (await activity(locker, "SELECT 1 FROM pg_stat_activity WHERE pid = $1", [pid])).rowCount === 0,
-      "the aborted backend to exit",
     );
     assert.equal((await locker.query("SELECT count(*)::int AS n FROM aborted_rows")).rows[0].n, 0);
   } finally {
@@ -199,9 +191,8 @@ test(
       const pid = await lockWaiter(locker, "SELECT * FROM locked_rows");
       controller.abort();
       await assert.rejects(reading, { name: "AbortError" });
-      await until(
+      await settle(
         async () => (await activity(locker, "SELECT 1 FROM pg_stat_activity WHERE pid = $1", [pid])).rowCount === 0,
-        "the aborted backend to exit",
       );
     } finally {
       await locker.end();
