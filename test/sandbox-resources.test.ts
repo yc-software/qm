@@ -159,6 +159,28 @@ test("blank sandbox identities coexist and default changes never copy files or r
   assert.equal(a.resourceId, first.id);
 });
 
+test("a computer keeps the thread it was made from for QM's own posts, out of the agent's list", async () => {
+  const { resources, records } = fixture();
+  const origin = { type: "slack", target: "C1:1.1" };
+  const none = undefined;
+  const made = await resources.create(
+    "alice",
+    "personal:alice",
+    "local",
+    "feature",
+    none,
+    none,
+    none,
+    none,
+    none,
+    none,
+    origin,
+  );
+  assert.deepEqual((await records.get(made.id))?.origin, origin);
+  const listed = (await resources.list("alice", "personal:alice")).sandboxes.find((s) => s.id === made.id);
+  assert.equal(listed?.origin, undefined);
+});
+
 test("a tenant sharing the deployment cannot create a computer on a provider that cannot keep tenants apart", async () => {
   const { options, backend, provisioned } = fixture();
   const resources = createSandboxResources({

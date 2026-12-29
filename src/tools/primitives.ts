@@ -42,7 +42,7 @@ import type {
   Principal,
   ScopeId,
 } from "../types.ts";
-import { isRecallRoom, parseScopeId, scopeId } from "../types.ts";
+import { isRecallRoom, parseScopeId, scopeId, type Destination } from "../types.ts";
 import { type PublishAudienceKind } from "../resolution/publish-audience.ts";
 import type { TriggerBot } from "../surface-cache/channel-policy-store.ts";
 import type { SessionSyscalls } from "../sessions/session-syscalls.ts";
@@ -546,6 +546,7 @@ export interface ToolContextDeps {
   accessSandboxResource?: (id: string) => Promise<SandboxAccessPlan>;
   usableSandboxResources?: (records: readonly SandboxResource[]) => Promise<SandboxResource[]>;
   memberTurn?: MemberTurn;
+  computerOrigin?: Destination;
   defaultComputer?: () => Promise<SandboxResource | undefined>;
   boundSandboxId?: string;
   workdir?: string;
@@ -927,6 +928,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
               undefined,
               !deps.botActor,
               deps.memberTurn && (input.persona ? { ...deps.memberTurn, actsAsMember: false } : deps.memberTurn),
+              deps.computerOrigin,
             );
             await deps.provisionResource(record.id);
             return record;
