@@ -636,6 +636,14 @@ test("a submission claim checks the transcript, queue, lease and question in the
   assert.equal(await claim(fresh), "changed");
   missed = await unread();
   assert.partialDeepStrictEqual(missed.inputs[0], { runId: objection, kind: "steer", ts: "late" });
+  for (const runId of [undefined, run.id]) {
+    const ts = `moved to ${runId}`;
+    await signals.send(objection, { kind: "steer", ts, request: { ...run.request, ...typed } as never });
+    const { id } = (await signals.pending(objection)).at(-1)!;
+    await signals.acknowledge(objection, id, { kind: "replayed", ...(runId ? { runId } : {}) });
+    assert.equal((await unread()).inputs.filter((input) => input.ts === ts).length, runId ? 0 : 1);
+  }
+  missed = await unread();
   assert.equal(await claim(fresh, { ...live, leaseToken: "superseded" }), "expired");
   assert.deepEqual((await Promise.all([claim(fresh), claim(fresh)])).sort(), ["claimed", "used"]);
   await append(randomUUID(), "wait");
@@ -662,8 +670,9 @@ test("a message with no verified sender blocks a merge however it arrived, in on
   const conversation = { kind: "channel" as const, threadRef, audience: [] };
   const person = { origin: { kind: "human" as const } };
   const session = { origin: { kind: "automation" as const }, sessionSenderId: "worker" };
-  const check = async (sent: (typeof person | typeof session)[], steered = sent) => {
-    const turn = async (source: typeof person | typeof session) =>
+  const batch = { origin: { kind: "automation" as const, mixedAmbientBatch: true as const } };
+  const check = async (sent: (typeof person | typeof session | typeof batch)[], steered = sent) => {
+    const turn = async (source: (typeof sent)[number]) =>
       (await runs.enqueue({ sessionId: threadRef, request: { actor, conversation, text: "hi", ...source } })).run.id;
     const question = await turn(person);
     await sessions.appendMany({ sessionId, turnId: question }, [
@@ -694,6 +703,7 @@ test("a message with no verified sender blocks a merge however it arrived, in on
   assert.deepEqual(await check([session]), [false, 1]);
   assert.deepEqual(await check(Array(30).fill(session)), [false, 1]);
   assert.deepEqual(await check([session, person], [session]), [true, 1]);
+  assert.deepEqual(await check([session, batch], [session]), [true, 1]);
   assert.deepEqual(await check([session], [session, person]), [true, 1]);
 });
 

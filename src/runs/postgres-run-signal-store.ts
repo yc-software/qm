@@ -26,7 +26,7 @@ const chatInputs = (turns: string, signaled = "ARRAY(SELECT id FROM active)") =>
                   CASE WHEN consumed_at IS NOT NULL AND replay_outcome->>'kind'='replayed' THEN replay_outcome->>'runId' END AS "replayedTo"
            FROM run_signals WHERE tenant_id=$1 AND kind <> 'client_result'
              AND run_id=ANY(${signaled})
-             AND NOT ((kind='abort' OR COALESCE(replay_outcome->>'kind'='replayed',false))
+             AND NOT ((kind='abort' OR COALESCE(replay_outcome->>'kind'='replayed' AND replay_outcome->>'runId'<>'',false))
                       AND run_id=ANY(ARRAY(SELECT id FROM active WHERE status='earlier')))
            UNION ALL
            SELECT seq, id, status, CASE WHEN status='done' THEN req->>'text' ELSE COALESCE(req->>'displayText',req->>'text') END, NULL, status IN ('pending','running'), req, req->'origin', true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL FROM active

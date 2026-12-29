@@ -16,6 +16,7 @@ type Said = { from: keyof typeof LABEL; text: string; at: number };
 const quote = (said: Said[]) => said.map(({ from, text }) => `${LABEL[from]}: ${text}`).join("\n\n");
 const storedText = ({ text, body }: Item, { envelopeWrapped }: { envelopeWrapped?: boolean }) =>
   typedText({ envelopeWrapped, text, displayText: typeof body.display === "string" ? body.display : "" });
+const mixed = ({ origin }: Pick<ChatInput, "origin">) => origin?.kind === "automation" && !!origin.mixedAmbientBatch;
 const personal = (input: Parameters<typeof runStarter>[0] & Pick<ChatInput, "botActor">) =>
   !(input.botActor && input.origin?.kind !== "ambient") && (!input.origin || runStarter(input, false) === "person");
 const spoke = (item: Item): boolean => isUserItem(item) && !isHidden(item) && !isOverheard(item);
@@ -102,7 +103,7 @@ export async function unverifiedSender(tenant: Tenant, signals: Pick<ChatSignals
   );
   return unnamed.some((item) => {
     const source = item.kind === "SteeringMessage" ? ["steer", messageTs(item)] : ["done", null];
-    return sent.get(JSON.stringify([item.turnId, ...source]))?.some(personal) ?? true;
+    return sent.get(JSON.stringify([item.turnId, ...source]))?.some((input) => mixed(input) || personal(input)) ?? true;
   });
 }
 
@@ -255,8 +256,7 @@ export async function followUps(
       index++;
     }
     if (input.isApproval || isSessionTurn(input)) continue;
-    if (origin?.kind === "automation" && origin.mixedAmbientBatch)
-      return { why: "an ambient batch contains both bot and personal messages" };
+    if (mixed(input)) return { why: "an ambient batch contains both bot and personal messages" };
     if (!personal(input)) continue;
     if (kind === "running") return { why: "another personal turn is running in this conversation" };
     if (!input.actorId) return { why: "a later message has no verified sender" };
