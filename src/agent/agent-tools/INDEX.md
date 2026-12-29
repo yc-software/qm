@@ -98,7 +98,7 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
 | File                                  | What it is                                                                                                                                                           |
 | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `src/agent/agent-tools/app-files.ts`  | `appFileTools`: `app_files` list, read, edit, write, delete over the side-by-side app's saved source (`src/tools/app-files.ts#AppFiles`).                            |
-| `src/agent/agent-tools/auto-pilot.ts` | `autoPilotTools`: `auto_pilot` review, waive and policy (a repository's merge policy text); renders verdict, findings, waivers, approval policy and tier.            |
+| `src/agent/agent-tools/auto-pilot.ts` | `autoPilotTools`: `auto_pilot` review, waive and policy (a repository's merge policy text); renders verdict, findings, waivers, approval policy, tier and reason.    |
 | `src/agent/agent-tools/card.ts`       | `cardTool`, `checkCard`: the web `card` tool and its precheck of app catalog and Slack install or link state.                                                        |
 | `src/agent/agent-tools/client.ts`     | `pageClientTools`: one tool per page-declared client tool; waits for the page's result through `tc.awaitClientResult`.                                               |
 | `src/agent/agent-tools/code.ts`       | `codeTools`: `code` read, edit, write, grep, find as shell scripts; repository guide attach and edit checkpoints.                                                    |
