@@ -11,19 +11,28 @@ const CHANNEL = "run_signals";
 
 const STOP_REASONS = PERSON_STOPS.map((reason) => `'${reason}'`).join(", ");
 
-export const CHAT_INPUTS = `WITH RECURSIVE stopped AS (
-           SELECT s.id AS stop, w.id, w.request::jsonb->>'delegatingRunId' AS source
-           FROM runs asked
+export const CHAT_INPUTS = `WITH RECURSIVE asked AS (
+           SELECT r.id, r.session_id, r.created_at, s.id AS root, s.scope_id FROM runs r
+           JOIN sessions s ON s.tenant_id=$1 AND s.thread_ref=r.session_id WHERE r.tenant_id=$1 AND r.id=($2::text[])[1]
+         ), stopped AS (
+           SELECT s.id AS stop, r.created_at, NULL AS resumed, CASE WHEN own.id=root
+                    OR (own.parent_session_id=root AND s.payload->>'reason'='${ANCESTOR_STOP}') THEN asked.id ELSE r.id END AS source
+           FROM asked
            JOIN run_signals s ON s.tenant_id=$1 AND s.kind='abort' AND s.created_at >= asked.created_at
              AND s.payload->>'reason' IN (${STOP_REASONS}) AND s.payload->'botRunsOnly' IS DISTINCT FROM 'true'
            JOIN runs r ON r.tenant_id=$1 AND r.id=s.run_id
-           LEFT JOIN sessions child ON child.tenant_id=$1 AND child.thread_ref=r.session_id AND s.payload->>'reason'='${ANCESTOR_STOP}'
-           LEFT JOIN sessions stopped_parent ON stopped_parent.tenant_id=$1 AND stopped_parent.id=child.parent_session_id
-           JOIN runs w ON w.tenant_id=$1 AND w.session_id IN (r.session_id, stopped_parent.thread_ref) AND w.created_at >= asked.created_at
-           WHERE asked.tenant_id=$1 AND asked.id=($2::text[])[1]
+           JOIN sessions own ON own.tenant_id=$1 AND own.thread_ref=r.session_id
+             AND (own.scope_id=asked.scope_id OR asked.scope_id LIKE 'group:web:%')
            UNION
-           SELECT t.stop, r.id, r.request::jsonb->>'delegatingRunId'
-           FROM stopped t JOIN runs r ON r.tenant_id=$1 AND r.id=t.source
+           SELECT t.stop, r.created_at, r.resumed, r.source FROM stopped t CROSS JOIN asked CROSS JOIN LATERAL (
+             SELECT created_at, CASE WHEN req->'delegatingRunId' IS NULL AND session_id<>asked.session_id THEN session_id END AS resumed,
+                    COALESCE(req->>'delegatingRunId', CASE WHEN session_id=asked.session_id
+                      AND (req->'approval' IS NOT NULL OR req->'origin'->>'kind' IS DISTINCT FROM 'human') THEN asked.id END) AS source
+             FROM (SELECT session_id, created_at, request::jsonb AS req FROM runs WHERE tenant_id=$1 AND id=t.source AND id<>asked.id OFFSET 0) w
+             UNION ALL
+             SELECT DISTINCT t.created_at, NULL, request::jsonb->>'delegatingRunId' FROM runs
+             WHERE tenant_id=$1 AND session_id=t.resumed AND created_at BETWEEN asked.created_at AND t.created_at
+           ) r
          ), active AS (
            SELECT id, seq, status, request::jsonb AS req, created_at
            FROM runs WHERE tenant_id=$1 AND session_id=ANY($3::text[]) AND status IN ('pending','running')
@@ -42,7 +51,7 @@ export const CHAT_INPUTS = `WITH RECURSIVE stopped AS (
                   CASE WHEN consumed_at IS NOT NULL AND replay_outcome->>'kind'='replayed' THEN replay_outcome->>'runId' END AS "replayedTo"
            FROM run_signals WHERE tenant_id=$1 AND kind <> 'client_result'
              AND (run_id=ANY($2::text[] || ARRAY(SELECT id FROM active))
-               OR id IN (SELECT stop FROM stopped WHERE stopped.id=($2::text[])[1]))
+               OR id IN (SELECT stop FROM stopped WHERE source=($2::text[])[1]))
            UNION ALL
            SELECT seq, id, status, CASE WHEN status='done' OR id=ANY($2::text[]) THEN req->>'text' ELSE COALESCE(req->>'displayText',req->>'text') END, NULL, status<>'done', req, req->'origin', true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL FROM active
          )

@@ -29,6 +29,18 @@ type Asked = { actor: { id: string }; threadRef: string };
 export const hasFiles = ({ body: { attachments } }: Item) =>
   attachments != null && (!Array.isArray(attachments) || attachments.length > 0);
 
+function stopIn(inputs: ChatInput[]): { why: string; stopped?: true } | undefined {
+  for (const { kind, runId, scope, reason, botRunsOnly } of inputs) {
+    if (kind !== "abort") continue;
+    const target = inputs.find((i) => i.runId === runId && (i.kind === "pending" || i.kind === "running"));
+    if (botRunsOnly === true && target?.botActor === true) continue;
+    const automated = target?.origin && runStarter(target, false) !== "person";
+    if (automated && scope === "run" && reason === PARENT_INTERRUPT) continue;
+    if (PERSON_STOPS.includes(reason ?? "")) return { why: `the work was stopped ${reason}`, stopped: true };
+    return { why: "the run was stopped" };
+  }
+}
+
 export async function ownWordsBefore(
   tenant: Tenant,
   signals: ChatSignals,
@@ -43,7 +55,7 @@ export async function ownWordsBefore(
   if (!said.every((item) => samePerson(typedBy(item), actor.id))) return drop("someone else also spoke");
   if (said.some(hasFiles)) return drop("one has attachments");
   const since = await signals.chatSignals(tenant, [first, first], [threadRef, threadRef]);
-  if (since.some(({ kind }) => kind === "abort")) return drop("work was stopped after them");
+  if (stopIn(since)) return drop("work was stopped after them");
   const lines = visibleMessages(items).map(({ role, text }) => [role === "assistant" ? "QM" : "person", text]);
   return { text: JSON.stringify(lines) };
 }
@@ -189,6 +201,8 @@ export async function followUps(
   if (byTurn.has(null) || byTurn.size !== turns.length) return { why: "a later turn has ambiguous messages" };
   const completed = Object.fromEntries(turns.map((item) => [item.turnId, item.seq]));
   const inputs = await signals.chatSignals(tenant, runIds, threadRefs, completed);
+  const stop = stopIn(inputs);
+  if (stop) return stop;
   const replies: (Reply & { queue: bigint | null })[] = [];
   let index = 0;
   let lastRecordedAt = 0;
@@ -198,19 +212,7 @@ export async function followUps(
     const { runId, ts, origin, replayedTo } = input;
     const kind = input.kind === "running" && runId === run.id ? "done" : input.kind;
     const target = active.get(runId);
-    if (kind === "abort") {
-      if (input.botRunsOnly === true && target?.botActor === true) continue;
-      if (
-        target?.origin &&
-        runStarter(target, false) !== "person" &&
-        input.scope === "run" &&
-        input.reason === PARENT_INTERRUPT
-      )
-        continue;
-      if (PERSON_STOPS.includes(input.reason ?? ""))
-        return { why: `the work was stopped ${input.reason}`, stopped: true };
-      return { why: "the run was stopped" };
-    }
+    if (kind === "abort") continue;
     if (kind === "unknown") return { why: "unverified steering receipt" };
     const item = kind === "done" ? byTurn.get(runId) : recorded[index];
     const saved = item && (kind === "done" || (ts && messageTs(item) === ts));

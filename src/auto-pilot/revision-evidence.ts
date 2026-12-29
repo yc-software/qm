@@ -67,7 +67,7 @@ export async function compareRevisions(
   try {
     const { routine, reason } = endingJson(scope.answer, "routine");
     if (routine === true) return true;
-    if (routine !== false) return { hold: unreadable };
+    if (routine !== false && !from) return { hold: unreadable };
     const why = typeof reason === "string" && reason.trim() ? reason : "the revision may change scope";
     return { why, model: scope.model };
   } catch {

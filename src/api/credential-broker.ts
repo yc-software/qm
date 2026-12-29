@@ -535,6 +535,7 @@ export async function brokerCredentialCall(opts: {
       const { error, message } = current.refusal;
       return { ...deny(refusalStatus(current), error, message, rec.host), json: current.refusal };
     }
+    if (current !== true && opts.approvedMerge) return deny(403, "auto_pilot_merge_held", current.absent, rec.host);
   }
   if (merge && cronId) {
     let mode: WatchWrite = "direct";

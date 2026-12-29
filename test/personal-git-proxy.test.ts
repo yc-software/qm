@@ -661,7 +661,7 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
       };
       return { run, call, finish: () => built.runs.complete(run.id, lease, { status: "ok", reply: "done" }) };
     };
-    const queue = (said: string, extra: object = {}, inThread = threadRef) => {
+    const queue = (said: string, extra: object = {}, inThread: string = threadRef) => {
       const conversation = { kind: "dm" as const, threadRef: inThread, audience: [actor] };
       const request = { actor, surface: "web", origin: { kind: "human" as const }, conversation, text: said, ...extra };
       return built.runs.enqueue({ sessionId: inThread, request });
@@ -677,8 +677,8 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
       return act(run, lease, inThread);
     };
     if (earlier) await (await start(earlier)).finish();
-    const delegate = async (source: Run) => {
-      const child = await built.sessions.getOrCreateByThread(`agent:main:subagent:${randomUUID()}`, "dm", scope);
+    const delegate = async (source: Run, childRef = `agent:main:subagent:${randomUUID()}`) => {
+      const child = await built.sessions.getOrCreateByThread(childRef, "dm", scope);
       await built.sessions.setParentSession(child.id, session.id);
       await built.sessions.setSpawnMeta(child.id, { ...source.request, surface: "web" });
       const origin = { sessionSenderId: session.id, delegatingRunId: source.id };
@@ -772,12 +772,18 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
       assert.equal(await attempt((kicked) => kicked.say("hold off")), 409);
       assert.equal(await attempt(stop), 403);
       assert.equal(await attempt(async ({ run, delegate }) => stop((await delegate(run)).run)), 403);
-      const unrelated = async ({ start, delegate }: Awaited<ReturnType<typeof kickoff>>) => {
+      const unrelated = async ({ run, start, delegate }: Awaited<ReturnType<typeof kickoff>>) => {
+        const { child } = await delegate(run);
         const other = await start("research something else");
         await other.finish();
-        await stop((await delegate(other.run)).run);
+        await stop((await delegate(other.run, child.threadRef)).run);
       };
-      assert.equal(await attempt(unrelated), 200, "stopping other work leaves the approval");
+      const background = async ({ run, queue, delegate }: Awaited<ReturnType<typeof kickoff>>) => {
+        const { child } = await delegate(run);
+        await stop((await queue("Job done", { origin: { kind: "automation" } }, child.threadRef)).run);
+      };
+      assert.equal(await attempt(background), 403, "a background wake continues the work its session was given");
+      assert.equal(await attempt(unrelated), 200, "stopping other work in a reused session leaves the approval");
       within = false;
       assert.equal(await attempt(), 403);
       within = true;
@@ -792,6 +798,8 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   drafted = false;
   const clarified = await kickoff("Use the second option", "needs-human", request);
   assert.equal(enrolled, true, "enrollment reads the earlier messages the merge will read");
+  const { run: chore } = await clarified.queue("Tidy up", { origin: { kind: "automation" } });
+  await built.signals.send(chore.id, { kind: "abort", reason: PARENT_INTERRUPT, scope: "run" });
   assert.equal(await clarified.watch(), "merged");
   const late = await kickoff(request);
   claiming = () => late.say("thanks");
@@ -802,7 +810,8 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   claiming = () => built.signals.send(halted.id, { kind: "abort", reason: USER_STOP });
   assert.match(await halted.watch(), /stopped by user/);
   claiming = undefined;
-  await testPgPool().query("DELETE FROM run_signals WHERE run_id = $1", [halted.id]);
+  const forget = "DELETE FROM run_signals WHERE tenant_id = $1 AND run_id = $2";
+  await testPgPool().forTenant(testTenant).q(forget, [testTenant.id, halted.id]);
   assert.match(await halted.watch(), /stopped by user/, "a Stop during submission is remembered");
   const unclear = await kickoff("Build it and maybe merge", "low-risk");
   assert.match(await unclear.watch(), /needs clarification/, "an unclear request is not treated as no request");
@@ -1239,7 +1248,10 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
       if (request.text === "ship it after review") superseded = true;
       if (prompt.includes("<revisions>"))
         return {
-          answer: JSON.stringify({ routine: !prompt.includes("charge customer"), reason: "would charge customer" }),
+          answer: JSON.stringify({
+            routine: prompt.includes("charge customer") ? "unclear" : true,
+            reason: "would charge customer",
+          }),
           model: "m",
         };
       if (prompt.includes("would charge customer"))
