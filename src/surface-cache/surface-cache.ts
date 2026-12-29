@@ -8,7 +8,6 @@ import { fold } from "../identity/user-tenancy.ts";
 import type {
   CachedMessage,
   ContainerState,
-  LiveFallback,
   IngestEvent,
   RecalledRoomMessage,
   RecallRoomMessagesInput,
@@ -22,7 +21,6 @@ export type {
   CachedMessage,
   ContainerSummary,
   IngestEvent,
-  LiveFallback,
   ReadMessagesOpts,
   SearchOpts,
   SurfaceCache,
@@ -119,13 +117,12 @@ const PASSIVE_MEMORY_PREDICATE = [
 
 export function createPostgresSurfaceCache(
   connectionString: string,
-  opts: { liveFallback?: LiveFallback; claimMemoryOnIngest?: boolean } = {},
+  opts: { claimMemoryOnIngest?: boolean } = {},
 ): SurfaceCache {
   const orgId = configOrgId();
   const pg = createPgPool(connectionString);
   const { q, pool, close } = pg;
 
-  const liveFallback = opts.liveFallback;
   const claimMemoryOnIngest = opts.claimMemoryOnIngest === true;
 
   function rowToMessage(r: Record<string, unknown>): CachedMessage {
@@ -554,10 +551,6 @@ export function createPostgresSurfaceCache(
       );
       const hit = rows.map(rowToMessage);
       if (!opts.oldestFirst) hit.reverse();
-      if (hit.length === 0 && liveFallback && !opts.noFallback && !opts.before) {
-        const live = await liveFallback(container, opts);
-        if (live) return live;
-      }
       return hit;
     },
 
