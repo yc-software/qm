@@ -7,6 +7,7 @@ export const MARKDOWN_SANITIZE_CONFIG: Config = {
   USE_PROFILES: { html: true, mathMl: true, svg: true },
   ADD_TAGS: ["annotation", "semantics"],
   ADD_ATTR: ["target", "encoding"],
+  FORBID_ATTR: ["srcset"],
 };
 
 export const SHARED_MARKDOWN_SANITIZE_CONFIG: Config = {
@@ -14,6 +15,25 @@ export const SHARED_MARKDOWN_SANITIZE_CONFIG: Config = {
   FORBID_TAGS: ["img", "video", "audio", "source", "iframe", "object", "embed", "style", "form"],
   FORBID_ATTR: ["href", "xlink:href", "src", "srcset", "poster", "style", "action"],
 };
+
+const LOADING_ATTRS = ["src", "poster", "href", "xlink:href"];
+
+function loadsFromPage(url: string, page: string): boolean {
+  try {
+    const { protocol, origin } = new URL(url, page);
+    return protocol === "data:" || origin === new URL(page).origin;
+  } catch {
+    return false;
+  }
+}
+
+export function dropOffsiteLoads(node: Element, page: string): void {
+  if (node.localName === "a") return;
+  for (const name of LOADING_ATTRS) {
+    const url = node.getAttribute(name);
+    if (url !== null && !loadsFromPage(url, page)) node.removeAttribute(name);
+  }
+}
 
 const SANDBOX_WORKSPACE_LINK = /\shref=(["'])sandbox:\/home\/sprite\/workspace\/([^"']+)\1/gi;
 
@@ -43,6 +63,7 @@ export function installMarkdownSanitizer(options: { shared?: boolean } = {}): vo
   installed = true;
   DOMPurify.addHook("afterSanitizeAttributes", (node) => {
     if (node.tagName === "A") markLink(node);
+    dropOffsiteLoads(node, node.ownerDocument.baseURI);
   });
   marked.use({
     walkTokens(token) {

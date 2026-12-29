@@ -5,12 +5,14 @@ import katex from "katex";
 import { JSDOM } from "jsdom";
 import createDOMPurify from "dompurify";
 import {
+  dropOffsiteLoads,
   MARKDOWN_SANITIZE_CONFIG,
   rewriteSandboxFileLinks,
   SHARED_MARKDOWN_SANITIZE_CONFIG,
 } from "../src/markdown-sanitize.ts";
 
 const DOMPurify = createDOMPurify(new JSDOM("").window as unknown as Window & typeof globalThis);
+DOMPurify.addHook("afterSanitizeAttributes", (node) => dropOffsiteLoads(node, "https://qm.test/chat"));
 const sanitize = (html: string): string => DOMPurify.sanitize(html, MARKDOWN_SANITIZE_CONFIG) as string;
 
 const renderer = new marked.Renderer();
@@ -44,6 +46,17 @@ test("preserves ordinary links (target=_blank), code fences, and inline PNG imag
   assert.match(link, /target="_blank"/);
   assert.match(render("```js\nconst x = 1;\n```"), /<(pre|code)/);
   assert.match(render("![i](data:image/png;base64,iVBORw0KGgo=)"), /data:image\/png/);
+});
+
+test("rendered markdown loads nothing from other hosts but keeps first-party media and links", () => {
+  const out = render(
+    "![a](https://evil.test/p?d=1) ![b](//evil.test/q) ![c](/api/files/f1/content) [d](https://evil.test/l)",
+  );
+  assert.equal(out.split("evil.test").length, 2, out);
+  assert.ok(out.includes('src="/api/files/f1/content"') && out.includes('href="https://evil.test/l"'), out);
+  assert.ok(
+    !sanitize('<svg><image href="https://evil.test/i"/></svg><img srcset="https://evil.test/s">').includes("evil"),
+  );
 });
 
 test("preserves KaTeX math output (visible render + MathML annotation)", () => {
