@@ -6,8 +6,6 @@ A file artifact (a "Files record") is a row in `file_artifacts`: id, owner scope
 
 ## Entry points
 
-- `src/files/file-artifact-store.ts#fileMimeType` parses MIME metadata for storage and delivery, using `application/octet-stream` if parsing fails.
-
 - `src/files/postgres-file-artifact-store.ts#createPostgresFileArtifactStore`: built once at `src/wiring.ts#createPostgresFileArtifactStore(databaseUrl, durableBytes("", "docstore"))` and passed around as `files`. The byte store is `src/wiring.ts#const durableBytes`; when it is S3 and when local disk is in `src/INDEX.md`.
 - `src/files/direct-file-upload.ts#createDirectFileUploads`: built at `src/wiring.ts#const fileUploads` under the same S3 condition, otherwise `undefined`. Its HTTP surface is `src/api/routes/file-uploads.ts#fileUploadRoutes` (`/v1/files/upload-client` and `/v1/files/uploads…`).
 - Timers, every 60 s: the upload sweep (`src/files/direct-file-upload.ts#async sweep`, first run at start) and `reclaimBlobs` (`src/wiring.ts#fileEditBlobSweeper`). Both start in `src/wiring.ts#startBackground` (background work gate: see `src/INDEX.md`, `BACKGROUND_WORK_ENABLED`).
@@ -104,5 +102,5 @@ A file artifact (a "Files record") is a row in `file_artifacts`: id, owner scope
 - `loadAuthorizedArtifacts` puts an id in `failed` only when loading or the `authorize` callback throws. An artifact that is missing, disabled or not authorized is simply absent from both results.
 - A cache hit in `cachedArtifactData` returns without calling `load`, so the open-time checks in `load` do not run again; both callers authorize before and re-check after.
 - `reclaimBlobs` expects each claimed id as `<blob key> <claim token>` separated by one space (`src/files/postgres-file-artifact-store.ts#id.indexOf(" ")`).
-- An unparsable mimetype is stored as `application/octet-stream` (`src/files/postgres-file-artifact-store.ts#storedMimetype`).
+- Storage and delivery parse MIME metadata with `src/files/file-artifact-store.ts#fileMimeType`, falling back to `application/octet-stream` if parsing fails.
 - `put` on the local store names the temp file `<key>.part` for edit keys; `delete` of an edit key also removes that `.part` file (`src/files/durable-byte-store.ts#if (isEditBlobKey(blobKey)) await rm`).
