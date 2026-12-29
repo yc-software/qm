@@ -53,6 +53,7 @@ function setup(overrides: Parameters<typeof buildApp>[1] = {}, maxAttempts?: num
     testConfig({
       dataDir: mkdtempSync(join(tmpdir(), "personas-")),
       signingSecret: "test-secret",
+      ...(overrides.slackEnvTenant ? { slack: { botToken: "xoxb-base" } } : {}),
       ...(maxAttempts ? { maxAttempts } : {}),
       apiBaseUrl: "https://core.example.com",
     }),
@@ -606,8 +607,15 @@ test("a Slack channel can only be given read access to a persona", async () => {
   );
 });
 
-test("what a persona conversation posts carries the persona, so Slack can name it", async () => {
-  const { built, personas, sysprompt } = setup();
+test("what a persona conversation posts carries the persona, so Slack can name it", async (t) => {
+  let baseLookups = 0;
+  const slack = t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, "https://slack.com/api/auth.test");
+    if (new Headers(init.headers).get("authorization") === "Bearer xoxb-base") baseLookups++;
+    return Response.json({ ok: true, team_id: "T1", app_id: "A1" });
+  });
+  const { built, personas, sysprompt } = setup({ slackEnvTenant: () => TEST_TENANT });
+  slack.mock.restore();
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   let captured: ProvisionOptions | undefined;
   const provision = built.sandbox.provision.bind(built.sandbox);
@@ -685,7 +693,13 @@ test("what a persona conversation posts carries the persona, so Slack can name i
   assert.deepEqual(card?.destination.persona, worn, "its approval card is the persona's too");
   assert.equal(card?.destination.account, undefined, "a persona with no app of its own names none");
 
-  built.slackInstallation.hasPersonaApp = async (id, source) => id === ada.id && source?.tenant.id === TEST_TENANT;
+  await built.slackInstallation.attachHttpApp({
+    personaId: ada.id,
+    botToken: "xoxb-persona",
+    signingSecret: "test-signature",
+    updatedBy: ALICE,
+    workspace: { tenant: testTenant, envBotToken: "xoxb-base" },
+  });
   const app = { id: `persona:${ada.id}` };
   const wornWithApp = { ...worn, app: app.id };
   const named = (d: { destination?: Destination } | undefined) => [d?.destination?.persona, d?.destination?.account];
@@ -726,6 +740,7 @@ test("what a persona conversation posts carries the persona, so Slack can name i
   });
   const cards = (await built.deliveries.pending("principal")).filter((d) => d.destination.commandApprovalId);
   assert.deepEqual(named(cards.at(-1)), [wornWithApp, app], "and so does its approval card");
+  assert.equal(baseLookups, 1);
 });
 
 test("a persona pinned in a channel is worn by every conversation there until it's unpinned", async () => {
