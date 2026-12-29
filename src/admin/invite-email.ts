@@ -16,6 +16,18 @@ export const INVITE_TTL_MS = INVITE_TTL_HOURS * 60 * 60 * 1000;
 export const INVITE_EMAIL_NOT_CONFIGURED =
   "invitation emails are not configured — set RESEND_API_KEY and AUTH_EMAIL_FROM on core (the same Resend key and verified sender the sign-in broker uses)";
 
+function deliveryFailure(error: unknown): string {
+  if (error instanceof ResendError) return error.message;
+  const cause = error instanceof Error ? (error.cause ?? error) : error;
+  if (cause && typeof cause === "object" && "code" in cause) {
+    const code = ["ENOTFOUND", "EAI_AGAIN", "CERT_HAS_EXPIRED", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET"].find(
+      (name) => name === cause.code,
+    );
+    if (code) return code;
+  }
+  return errorCategory(cause instanceof Error ? cause : error);
+}
+
 export async function sendInvitation(
   tenant: Tenant,
   a: {
@@ -48,10 +60,9 @@ export async function sendInvitation(
   });
   try {
     const receipt = await a.mailer.send({ to: email, ...message });
-    if (!receipt?.trim()) return "Invitation email acceptance unconfirmed: missing message ID";
+    if (!receipt?.trim()) return "Invitation email acceptance unconfirmed: unreadable response or missing message ID";
   } catch (e) {
-    const reason = e instanceof ResendError ? e.message : errorCategory(e instanceof Error ? (e.cause ?? e) : e);
-    return `Invitation email delivery failed: ${reason}`;
+    return `Invitation email delivery failed: ${deliveryFailure(e)}`;
   }
   try {
     if (!(await a.receipts.record(tenant, jti, exp))) return "Invitation link activation failed: duplicate receipt";

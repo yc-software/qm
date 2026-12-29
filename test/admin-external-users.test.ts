@@ -435,6 +435,7 @@ test("an invitation needs provider acceptance and a durable receipt", async (t) 
         token = invitationToken(message.text);
         pendingStatus = (await redeem()).status;
         if (receipt === "offline") throw Object.assign(new Error(message.text), { code: "ECONNRESET" });
+        if (receipt === "dns") throw new TypeError(message.text, { cause: { code: "ENOTFOUND" } });
         return receipt;
       },
     },
@@ -456,6 +457,11 @@ test("an invitation needs provider acceptance and a durable receipt", async (t) 
   const offline = (await (await send()).json()) as any;
   assert.equal(offline.emailProblem, "Invitation email delivery failed: Error ECONNRESET");
   assert.equal((await redeem()).status, 400);
+  receipt = "dns";
+  assert.partialDeepStrictEqual(await (await send()).json(), {
+    emailSent: false,
+    emailProblem: "Invitation email delivery failed: ENOTFOUND",
+  });
   receipt = "msg-1";
   t.mock.method(s.built.invitationReceipts, "record", async () => {
     throw Object.assign(new Error("write failed"), { code: "ECONNRESET" });
