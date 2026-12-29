@@ -1,10 +1,37 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createPgPool, concurrentIndexName, pgMigrationChecksum } from "../src/persistence/pg-pool.ts";
 
 test("createPgPool is lazy: building it neither connects nor throws (no DB needed)", async () => {
   const pg = createPgPool("postgres://does-not-exist:0/none");
   await assert.doesNotReject(pg.close());
+});
+
+test("importing pg-pool does NOT pull `pg` into the runtime import graph (zero-dep seam)", () => {
+  const poolUrl = new URL("../src/persistence/pg-pool.ts", import.meta.url).href;
+  const loader =
+    "data:text/javascript," +
+    encodeURIComponent(
+      `export async function resolve(specifier, ctx, next) {
+         if (specifier === "pg" || specifier.endsWith("/pg")) {
+           throw new Error("FORBIDDEN: pg was loaded eagerly");
+         }
+         return next(specifier, ctx);
+       }`,
+    );
+  const script = `
+    import { register } from "node:module";
+    register(${JSON.stringify(loader)});
+    const { createPgPool } = await import(${JSON.stringify(poolUrl)});
+    const p = createPgPool("postgres://x/y", [{ id: "test/invalid/0001", statements: ["SELECT 1"] }]);
+    await p.close();
+    console.log("OK");
+  `;
+  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+    encoding: "utf8",
+  });
+  assert.match(out, /OK/);
 });
 
 test("migration checksums are stable and sensitive to statement changes", () => {
