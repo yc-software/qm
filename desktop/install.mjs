@@ -28,20 +28,44 @@ export async function takeInstallHandoff(directory) {
   }
 }
 
+export function workspaceOrigin(url) {
+  return instanceUrl(new URL(url).origin);
+}
+
+export function rememberWorkspace(workspaces, url) {
+  const origin = workspaceOrigin(url);
+  return workspaces.includes(origin) ? workspaces : [...workspaces, origin];
+}
+
 export async function readInstance(file) {
   const saved = JSON.parse(await readFile(file, "utf8"));
+  const url = instanceUrl(saved.url);
+  const workspaces = (Array.isArray(saved.workspaces) ? saved.workspaces : []).reduce((list, entry) => {
+    try {
+      return rememberWorkspace(list, entry);
+    } catch {
+      return list;
+    }
+  }, []);
   return {
-    url: instanceUrl(saved.url),
+    url,
+    workspaces: rememberWorkspace(workspaces, url),
     ...(typeof saved.pendingCompany === "string" && saved.pendingCompany
       ? { pendingCompany: saved.pendingCompany }
       : {}),
   };
 }
 
-export async function saveInstance(file, url, pendingCompany) {
-  await writeFile(`${file}.tmp`, JSON.stringify({ url, ...(pendingCompany ? { pendingCompany } : {}) }), {
-    mode: 0o600,
-  });
+export async function saveInstance(file, url, pendingCompany, workspaces = []) {
+  await writeFile(
+    `${file}.tmp`,
+    JSON.stringify({
+      url,
+      workspaces: rememberWorkspace(workspaces, url),
+      ...(pendingCompany ? { pendingCompany } : {}),
+    }),
+    { mode: 0o600 },
+  );
   await rename(`${file}.tmp`, file);
 }
 

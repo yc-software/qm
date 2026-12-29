@@ -67,7 +67,13 @@ test(
     const requests = [];
     const errors = [];
     let flushes = 0;
+    let cleared = 0;
+    const asked = [];
+    const dialogAnswers = [];
     const session = {
+      clearStorageData: async () => {
+        cleared++;
+      },
       setPermissionRequestHandler(handler) {
         this.requestPermission = handler;
       },
@@ -137,7 +143,7 @@ test(
         Menu: {
           buildFromTemplate: (template) =>
             Object.assign(template, {
-              popup: ({ window }) => (contextMenu = { template, window }),
+              popup: (options) => (contextMenu = { template, window: options?.window, options }),
             }),
           getApplicationMenu: () => ({ getMenuItemById: (id) => menu[0].submenu.find((item) => item.id === id) }),
           setApplicationMenu: (template) => {
@@ -154,7 +160,11 @@ test(
         safeStorage: {},
         systemPreferences: { getMediaAccessStatus: () => "denied", askForMediaAccess: async () => false },
         screen: {},
-        dialog: { showErrorBox: (...args) => errors.push(args), showMessageBox: async (...args) => errors.push(args) },
+        dialog: {
+          showErrorBox: (...args) => errors.push(args),
+          showMessageBox: async (...args) =>
+            dialogAnswers.length ? (asked.push(args[0].message), dialogAnswers.shift()) : errors.push(args),
+        },
       },
     });
     const original = process.env.QM_DESKTOP_URL;
@@ -354,6 +364,71 @@ test(
       assert.equal(active.enabled, false, "prepared windows remain quiescent until restart");
       assert.equal(JSON.parse(await readFile(path.join(directory, "instance.json"), "utf8")).url, active.url);
       resumeUpdate();
+      const workspaceFrame = { url: active.url, origin: "https://new.example" };
+      active.webContents.mainFrame = workspaceFrame;
+      const accountMenu = async () => {
+        contextMenu = undefined;
+        const opening = handlers.get("qm:account-menu")(
+          { sender: active.webContents, senderFrame: workspaceFrame },
+          { x: 12.4, y: 300 },
+        );
+        for (const { url, resolve } of requests.splice(2))
+          resolve(
+            url === "https://new.example/me"
+              ? {
+                  ok: true,
+                  status: 200,
+                  json: async () => ({ companyName: "New Co", user: "U1", displayName: " Ada " }),
+                }
+              : { ok: false, status: 401 },
+          );
+        assert.equal(await opening, undefined, "the page learns nothing about other workspaces");
+        return contextMenu;
+      };
+      const shown = await accountMenu();
+      assert.deepEqual(shown.options, { window: active, x: 12, y: 300 });
+      const item = (label) => shown.template.find((entry) => entry.label === label);
+      assert.deepEqual(
+        shown.template
+          .filter((entry) => entry.type === "checkbox")
+          .map(({ label, sublabel, checked }) => [label, sublabel, checked]),
+        [
+          ["old.example", "old.example · Signed out", false],
+          ["New Co", "Ada · new.example", true],
+        ],
+      );
+      const pageSent = [];
+      active.webContents.send = (...args) => pageSent.push(args);
+      item("Sign Out").click();
+      assert.deepEqual(pageSent, [["qm:sign-out"]]);
+      recording = true;
+      dialogAnswers.push({ response: 0 });
+      await item("old.example").click();
+      await tick();
+      assert.deepEqual(asked, ["Can't switch workspaces yet"]);
+      recording = false;
+      assert.equal(windows.at(-1), active, "a refused switch leaves the workspace open");
+      dialogAnswers.push({ response: 1 }, { response: 0 });
+      const remove = item("Remove Workspace").submenu[0];
+      await remove.click();
+      await tick();
+      assert.equal(cleared, 0, "cancelling keeps the workspace");
+      remove.click();
+      await tick();
+      assert.deepEqual(
+        requests.splice(2).map(({ url, resolve }) => (resolve({ ok: true, status: 200 }), url)),
+        ["https://old.example/signout"],
+      );
+      const savedWorkspaces = async () =>
+        JSON.parse(await readFile(path.join(directory, "instance.json"), "utf8")).workspaces;
+      for (let i = 0; i < 200 && (await savedWorkspaces()).length > 1; i++) await tick();
+      assert.equal(cleared, 1);
+      assert.deepEqual(await savedWorkspaces(), ["https://new.example/"]);
+      const after = await accountMenu();
+      assert.deepEqual(
+        after.template.map((entry) => entry.label ?? entry.type),
+        ["New Co", "separator", "Add Workspace…", "separator", "Sign Out"],
+      );
       const closeOnMac = (window) => {
         let kept = false;
         Object.defineProperty(process, "platform", { value: "darwin" });
@@ -401,6 +476,18 @@ test(
       await tick();
       assert.equal(requests.length, 2);
       assert.deepEqual(errors, []);
+      const appItem = (label) => menu[0].submenu.find((entry) => entry.label === label);
+      appItem("Change Instance…").click(appItem("Change Instance…"));
+      const setupAgain = windows.at(-1);
+      const fromSetupAgain = { sender: setupAgain.webContents, senderFrame: { url: setupAgain.url } };
+      assert.equal(handlers.get("qm:current-instance")(fromSetupAgain).url, "https://new.example/");
+      contextMenu = undefined;
+      appItem("Switch Workspace…").click();
+      for (const { resolve } of requests.splice(2)) resolve({ ok: false, status: 401 });
+      while (!contextMenu) await tick();
+      contextMenu.template.find((entry) => entry.label === "Add Workspace…").click();
+      assert.equal(windows.at(-1), setupAgain);
+      assert.equal(handlers.get("qm:current-instance")(fromSetupAgain).url, "", "adding asks for a new address");
       updater.emit("before-quit-for-update");
       assert.equal(closeOnMac(active), false);
     } finally {

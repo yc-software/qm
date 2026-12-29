@@ -137,6 +137,7 @@ test("an expired install token for a named company asks to continue and signs in
     assert.equal(path.basename(new URL(setup.url).pathname), "setup.html");
     assert.deepEqual(JSON.parse(await readFile(path.join(directory, "instance.json"), "utf8")), {
       url: "https://qm.example/",
+      workspaces: ["https://qm.example/"],
       pendingCompany: "42",
     });
     const fromSetup = { sender: setup.webContents, senderFrame: { url: setup.url } };
@@ -156,6 +157,7 @@ test("an expired install token for a named company asks to continue and signs in
     assert.equal(windows.at(-1).url, "https://qm.example/");
     assert.deepEqual(JSON.parse(await readFile(path.join(directory, "instance.json"), "utf8")), {
       url: "https://qm.example/",
+      workspaces: ["https://qm.example/"],
     });
   });
 });

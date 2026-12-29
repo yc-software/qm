@@ -27,7 +27,15 @@ import {
   permissionNames,
 } from "./permissions.mjs";
 import { createLogin, loginCallback } from "./login.mjs";
-import { readInstance, redeem, redeemInstall, saveInstance, takeInstallHandoff } from "./install.mjs";
+import {
+  readInstance,
+  redeem,
+  redeemInstall,
+  rememberWorkspace,
+  saveInstance,
+  takeInstallHandoff,
+  workspaceOrigin,
+} from "./install.mjs";
 import { startUpdates } from "./updates.mjs";
 import {
   configureMeetings,
@@ -51,6 +59,9 @@ let quitting = false;
 const workspaceWindows = new Set();
 let setupWindow;
 let target;
+let savedUrl;
+let workspaces = [];
+const workspaceDetails = new Map();
 let pendingCompany;
 let pendingLogin;
 let loginStatus = "";
@@ -85,8 +96,14 @@ function openExternal(url) {
   }
 }
 
-function showSetup() {
-  if (setupWindow) return setupWindow.show();
+function showSetup(adding = false) {
+  if (setupWindow) {
+    if (setupWindow.adding !== adding) {
+      setupWindow.adding = adding;
+      void setupWindow.loadURL(setupUrl);
+    }
+    return setupWindow.show();
+  }
   setupWindow = new BrowserWindow({
     title: "Welcome to QM",
     width: 1040,
@@ -104,6 +121,7 @@ function showSetup() {
   });
   setupWindow.webContents.on("will-navigate", (event) => event.preventDefault());
   setupWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  setupWindow.adding = adding;
   setupWindow.on("closed", () => {
     setupWindow = undefined;
     pendingLogin?.controller.abort();
@@ -158,7 +176,155 @@ function instanceConfig() {
 }
 
 function persistInstance(url) {
-  return saveInstance(instanceConfig(), url, pendingCompany);
+  savedUrl = url;
+  workspaces = rememberWorkspace(workspaces, url);
+  return saveInstance(instanceConfig(), url, pendingCompany, workspaces);
+}
+
+async function pagesReady() {
+  for (const page of workspaceWindows) {
+    if (page.isDestroyed()) continue;
+    const ready = await page.webContents.executeJavaScript(`(() => {
+      const event = new CustomEvent("qm:prepare-update", { cancelable: true, detail: { ready: false } });
+      return window.dispatchEvent(event) && event.detail.ready;
+    })()`);
+    if (!ready) return false;
+  }
+  return true;
+}
+
+async function savePages() {
+  for (const page of workspaceWindows) {
+    if (page.isDestroyed()) continue;
+    await page.webContents.executeJavaScript('window.dispatchEvent(new Event("pagehide"))');
+    page.webContents.session.flushStorageData();
+    await page.webContents.session.cookies.flushStore();
+  }
+}
+
+async function switchWorkspace(url) {
+  if (isRecording()) throw new Error("Stop the meeting recording before switching workspaces.");
+  if (liveWindow.active()) throw new Error("End Live Control before switching workspaces.");
+  if (!(await pagesReady())) throw new Error("QM is still saving your work. Try again in a moment.");
+  await savePages();
+  pendingCompany = undefined;
+  await persistInstance(url);
+  target = url;
+  for (const page of workspaceWindows) if (page !== mainWindow && !page.isDestroyed()) page.destroy();
+  void showInstance(url);
+}
+
+function currentOrigin() {
+  return target ? workspaceOrigin(target) : undefined;
+}
+
+function listedWorkspaces() {
+  return target ? rememberWorkspace(workspaces, target) : workspaces;
+}
+
+async function describeWorkspace(origin) {
+  const text = (value) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+  try {
+    const response = await instanceSession(origin).fetch(new URL("/me", origin).href, {
+      redirect: "error",
+      credentials: "include",
+      headers: { origin, "x-qm-client": "desktop" },
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (response.status === 401 || response.status === 403) return { status: "signed-out" };
+    if (!response.ok) return { status: "unreachable" };
+    const me = await response.json();
+    return { status: "signed-in", name: text(me.companyName), user: text(me.displayName) ?? text(me.user) };
+  } catch {
+    return { status: "unreachable" };
+  }
+}
+
+function refreshWorkspaceDetails() {
+  return Promise.all(
+    listedWorkspaces().map(async (origin) => workspaceDetails.set(origin, await describeWorkspace(origin))),
+  );
+}
+
+function workspaceLabels(origin) {
+  const host = new URL(origin).host;
+  const details = workspaceDetails.get(origin);
+  const note = { "signed-out": "Signed out", unreachable: "Can't reach" }[details?.status];
+  return {
+    label: details?.name ?? host,
+    sublabel: [details?.user, host, note].filter(Boolean).join(" · "),
+  };
+}
+
+async function chooseWorkspace(origin) {
+  if (origin === currentOrigin()) return;
+  try {
+    await switchWorkspace(origin);
+  } catch (error) {
+    await dialog.showMessageBox({ type: "info", message: "Can't switch workspaces yet", detail: error.message });
+  }
+}
+
+async function removeWorkspace(origin) {
+  const { label } = workspaceLabels(origin);
+  const { response } = await dialog.showMessageBox({
+    type: "warning",
+    message: `Remove ${label} from this Mac?`,
+    detail: "QM signs you out of it here. You can add it again any time.",
+    buttons: ["Remove", "Cancel"],
+    defaultId: 1,
+    cancelId: 1,
+  });
+  if (response !== 0 || !workspaces.includes(origin) || origin === currentOrigin()) return;
+  if (pendingLogin && workspaceOrigin(pendingLogin.instance) === origin) {
+    pendingLogin.controller.abort();
+    pendingLogin = undefined;
+  }
+  const session = instanceSession(origin);
+  await session
+    .fetch(new URL("/signout", origin).href, {
+      method: "POST",
+      redirect: "error",
+      credentials: "include",
+      headers: { origin, "x-qm-client": "desktop" },
+      signal: AbortSignal.timeout(5_000),
+    })
+    .catch(() => undefined);
+  await session.clearStorageData();
+  workspaceDetails.delete(origin);
+  workspaces = workspaces.filter((entry) => entry !== origin);
+  await saveInstance(instanceConfig(), savedUrl, pendingCompany, workspaces);
+}
+
+async function workspaceMenu(signOut) {
+  const refreshed = refreshWorkspaceDetails();
+  if (listedWorkspaces().some((origin) => !workspaceDetails.has(origin)))
+    await Promise.race([refreshed, new Promise((resolve) => setTimeout(resolve, 700))]);
+  const current = currentOrigin();
+  const saved = savedUrl && workspaceOrigin(savedUrl);
+  const removable = workspaces.filter((origin) => origin !== current && origin !== saved);
+  return Menu.buildFromTemplate([
+    ...listedWorkspaces().map((origin) => ({
+      ...workspaceLabels(origin),
+      type: "checkbox",
+      checked: origin === current,
+      click: () => void chooseWorkspace(origin),
+    })),
+    { type: "separator" },
+    { label: "Add Workspace…", click: () => showSetup(true) },
+    ...(removable.length
+      ? [
+          {
+            label: "Remove Workspace",
+            submenu: removable.map((origin) => ({
+              label: workspaceLabels(origin).label,
+              click: () => void removeWorkspace(origin),
+            })),
+          },
+        ]
+      : []),
+    ...(signOut ? [{ type: "separator" }, { label: "Sign Out", click: signOut }] : []),
+  ]);
 }
 
 async function companySignedIn(url) {
@@ -485,7 +651,8 @@ async function start() {
   registerComputerPermissions();
   app.setAsDefaultProtocolClient("qm-desktop");
   try {
-    ({ url: target, pendingCompany } = await readInstance(instanceConfig()));
+    ({ url: target, pendingCompany, workspaces } = await readInstance(instanceConfig()));
+    savedUrl = target;
   } catch (error) {
     if (error.code !== "ENOENT") dialog.showErrorBox("QM settings could not be read", error.message);
   }
@@ -506,17 +673,6 @@ async function start() {
   const redeemed = handoff?.token !== undefined && (await redeemInstall(instanceSession(handoff.url), handoff));
   if (redeemed) await companySignedIn(handoff.url);
   const signedIn = redeemed || (!pendingCompany && (!handoff || handoff.url === known));
-  const pagesReady = async () => {
-    for (const page of workspaceWindows) {
-      if (page.isDestroyed()) continue;
-      const ready = await page.webContents.executeJavaScript(`(() => {
-        const event = new CustomEvent("qm:prepare-update", { cancelable: true, detail: { ready: false } });
-        return window.dispatchEvent(event) && event.detail.ready;
-      })()`);
-      if (!ready) return false;
-    }
-    return true;
-  };
   let locked = false;
   const lockWindows = (value) => {
     if (locked === value) return;
@@ -529,12 +685,7 @@ async function start() {
       if (!(await pagesReady())) return false;
       lockWindows(true);
       if (!(await pagesReady())) return false;
-      for (const page of workspaceWindows) {
-        if (page.isDestroyed()) continue;
-        await page.webContents.executeJavaScript('window.dispatchEvent(new Event("pagehide"))');
-        page.webContents.session.flushStorageData();
-        await page.webContents.session.cookies.flushStore();
-      }
+      await savePages();
       if (target) {
         const current = mainWindow?.webContents.getURL();
         await persistInstance(loginDestination(target, target, current));
@@ -617,7 +768,17 @@ async function start() {
   });
   ipcMain.handle("qm:current-instance", (event) => {
     assertSetup(event);
-    return { url: target ?? "", status: loginStatus };
+    return { url: setupWindow.adding ? "" : (target ?? ""), status: loginStatus };
+  });
+  ipcMain.handle("qm:account-menu", async (event, point) => {
+    assertWorkspace(event);
+    const page = mainWindow;
+    const at = (value) => (Number.isFinite(value) ? Math.round(value) : undefined);
+    const menu = await workspaceMenu(() => {
+      if (!page.isDestroyed()) page.webContents.send("qm:sign-out");
+    });
+    if (page.isDestroyed()) return;
+    menu.popup({ window: page, x: at(point?.x), y: at(point?.y) });
   });
   ipcMain.handle("qm:continue", (event) => {
     assertSetup(event);
@@ -628,11 +789,7 @@ async function start() {
   ipcMain.handle("qm:connect", async (event, value) => {
     assertSetup(event);
     try {
-      const url = instanceUrl(value);
-      pendingCompany = undefined;
-      await persistInstance(url);
-      target = url;
-      void showInstance(url);
+      await switchWorkspace(instanceUrl(value));
       setupWindow.close();
       return { ok: true };
     } catch (error) {
@@ -663,7 +820,12 @@ async function start() {
               void liveWindow.open(stopComputer).catch((error) => dialog.showErrorBox("Live Control", error.message));
             },
           },
-          { label: "Change Instance…", accelerator: "CmdOrCtrl+,", click: showSetup },
+          {
+            label: "Switch Workspace…",
+            accelerator: "CmdOrCtrl+Shift+O",
+            click: () => void workspaceMenu().then((menu) => menu.popup()),
+          },
+          { label: "Change Instance…", accelerator: "CmdOrCtrl+,", click: () => showSetup() },
           {
             label: "Open in Browser",
             click: () => {

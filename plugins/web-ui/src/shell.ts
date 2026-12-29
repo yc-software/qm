@@ -46,6 +46,7 @@ import { appEditThreadRef } from "../../chassis/src/app-edit";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { brandMark, brandName, closeFormMenus, toggleFormMenu } from "./ui";
 import { desktopHistoryNav } from "./desktop-history";
+import { openDesktopAccountMenu } from "./desktop-workspaces";
 import { beginNavigation, cancelNavigation, endNavigation, navigationInFlight } from "./url-history";
 import { icon } from "./icons";
 import { isPhone, markDesktopEmbed, onPhoneChange, trackVisualViewport } from "./viewport";
@@ -161,6 +162,7 @@ watchSystemTheme();
 
 function toggleUserMenu(e: Event): void {
   e.stopPropagation();
+  if (openDesktopAccountMenu(e.currentTarget as Element)) return;
   userMenuOpen = !userMenuOpen;
   renderSidebarFooter();
 }
@@ -1518,6 +1520,7 @@ export async function boot(): Promise<void> {
   }
 }
 
+window.addEventListener("qm:sign-out", () => void signOut());
 window.addEventListener("qm:new-session", () => {
   if (!appState.me) return;
   hideTooltip();

@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("qmDesktop", {
   platform: process.platform,
   openBrowser: (url) => ipcRenderer.invoke("qm:open-browser", url),
+  accountMenu: (point) => ipcRenderer.invoke("qm:account-menu", { x: point?.x, y: point?.y }),
   computer: {
     call: (args, clientId, deadline) => ipcRenderer.invoke("qm:computer-call", args, clientId, deadline),
     stop: (clientId) => ipcRenderer.invoke("qm:computer-stop", clientId),
@@ -124,6 +125,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if (document.querySelector('dialog[open], [aria-modal="true"]:not(.sidebar)')) return;
     window.dispatchEvent(new CustomEvent("qm:cycle-tab", { detail: step }));
   });
+  ipcRenderer.on("qm:sign-out", () => window.dispatchEvent(new CustomEvent("qm:sign-out")));
   ipcRenderer.on("qm:new-session", () => {
     if (document.querySelector('dialog[open], [aria-modal="true"]:not(.sidebar)')) return;
     window.dispatchEvent(new CustomEvent("qm:new-session"));
