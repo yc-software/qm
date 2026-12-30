@@ -1051,7 +1051,8 @@ export function createKeychain(deps: {
     });
   }
 
-  function joinRefresh<T>(inflight: Map<string, Promise<T>>, key: string, start: () => Promise<T>): Promise<T> {
+  function joinRefresh<T>(inflight: Map<string, Promise<T>>, id: string, start: () => Promise<T>): Promise<T> {
+    const key = `${currentTenant()}\0${id}`;
     const running = inflight.get(key);
     if (running) return running;
     const started = start().finally(() => inflight.delete(key));
@@ -1062,8 +1063,7 @@ export function createKeychain(deps: {
   async function connectorTokenForRecord(rec: KeychainCredential): Promise<string | null> {
     const refresh = deps.refreshConnector;
     if (refresh && rec.refresh?.refreshTokenEnc && rec.host && refreshDue(rec)) {
-      const refreshKey = `${currentTenant()}\0${rec.id}`;
-      return joinRefresh(inflightRefreshes, refreshKey, () =>
+      return joinRefresh(inflightRefreshes, rec.id, () =>
         refreshAndStore(rec.id, rec.host!, refresh).catch((e) => {
           console.error(`[keychain] connector token refresh could not run for ${rec.host}: ${errMessage(e)}`);
           return unexpiredAccessToken(rec);
@@ -1374,7 +1374,7 @@ export function createKeychain(deps: {
 
     async refreshFiles(materialized, expiresAt, refresh) {
       if (!refreshDue({ expiresAt: expiresAt(materialized.files) })) return materialized.files;
-      return joinRefresh(inflightFileRefreshes, `${currentTenant()}\0${materialized.credentialId}`, () =>
+      return joinRefresh(inflightFileRefreshes, materialized.credentialId, () =>
         withStoredFiles(materialized, async (current, stored) => {
           if (!refreshDue({ expiresAt: expiresAt(stored) })) return stored;
           const next = checkedFiles(await refresh(stored, now()));
