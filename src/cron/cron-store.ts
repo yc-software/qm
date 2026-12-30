@@ -180,7 +180,6 @@ function applyCronEdit(before: Cron, fields: Partial<Cron>, expected: CronPatch[
 
 function cronFields(patch: CronPatch): Partial<Cron> {
   const fields: Partial<Cron> = {};
-  if (patch.webhookOrigin) fields.webhookOrigin = true;
   if (patch.runtime !== undefined) fields.runtime = patch.runtime;
   if (patch.title !== undefined) fields.title = normalizeTitle(patch.title);
   if (patch.action !== undefined) fields.action = patch.action ?? undefined;
@@ -200,6 +199,9 @@ function cronFields(patch: CronPatch): Partial<Cron> {
   if (patch.forkedAt !== undefined) fields.forkedAt = patch.forkedAt;
   if (patch.sharedFrom === null) fields.sharedFrom = undefined;
   if (patch.fullAutonomy !== undefined) fields.fullAutonomy = patch.fullAutonomy ?? undefined;
+  const onlyDisables =
+    fields.enabled === false && Object.keys(fields).every((key) => key === "enabled" || key === "archived");
+  if (patch.webhookOrigin && !onlyDisables) fields.webhookOrigin = true;
   return fields;
 }
 
@@ -351,11 +353,10 @@ export function createCronStore(
     },
     delete: (id) => backing.delete(id),
     async setEnabled(id, enabled, webhookOrigin) {
-      await backing.merge(id, {
-        enabled,
-        ...(enabled ? { archived: false } : {}),
-        ...(enabled && webhookOrigin ? { webhookOrigin } : {}),
-      });
+      await backing.merge(
+        id,
+        cronFields({ enabled, ...(enabled ? { archived: false } : {}), ...(webhookOrigin ? { webhookOrigin } : {}) }),
+      );
     },
     async setDestination(id, destination) {
       await backing.update(id, (before) => validateEdit(before, { destination }));
