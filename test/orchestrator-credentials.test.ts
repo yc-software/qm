@@ -557,7 +557,7 @@ test("an OpenAI deployment provisions managed browser access without its provide
   assert.ok(!Object.values(captured.opts?.env ?? {}).includes("openai-org-key"));
   const claims = await verifyCapabilityToken(captured.opts!.env!.BROWSE_LAB_MODEL_TOKEN!, TEST_CAPABILITY_SECRET);
   assert.equal(claims?.browserModel, "gpt-5.6-sol");
-  assert.equal(claims?.modelAccount, "company");
+  assert.equal(claims?.browserAccount, "company");
 });
 
 test("turn timezone rides the prompt and control-plane capability token", async () => {
