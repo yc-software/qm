@@ -40,7 +40,7 @@ function mergeRequest(method: string, url: URL, body: string | undefined): Merge
     };
   if (!github) {
     if (m === "GET" || endpoint === "graphql") return null;
-    const refused = gitlabHold(url, body);
+    const refused = gitlabHold(m, url, body);
     return refused ? { refused } : null;
   }
   if (m === "POST" && segs.length >= 4 && segs.at(-1) === "merges" && segs.slice(0, -3).includes("repos"))

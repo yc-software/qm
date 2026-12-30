@@ -1,3 +1,4 @@
+import { segments } from "../src/auto-pilot/broker-request.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
@@ -753,7 +754,7 @@ test("an armed turn merges through the broker only the head core cleared", async
       base({
         claims: { ...claims([slug]), ...(armed ? { autoPilot: true as const } : {}) },
         body: { credential: slug, method, url, ...(body ? { body } : {}) },
-        reader: reader({ slug, host: new URL(url).hostname, allowedMethods: ["GET", "POST", "PUT"] }),
+        reader: reader({ slug, host: new URL(url).hostname, allowedMethods: ["GET", "POST", "PUT", "DELETE"] }),
         fetchImpl: cap.fetch,
         reviews,
         audit: (e) => audited.push(e.detail),
@@ -804,7 +805,7 @@ test("an armed turn merges through the broker only the head core cleared", async
     ["POST", `${gitlab}/deploy_keys.json`, "{}"],
     ["POST", "https://gitlab.com/api/v4/user/keys", "{}"],
     ["POST", "https://gitlab.com/api/v4/mcp", '{"method":"tools/call","params":{"name":"accept_merge_request"}}'],
-    ["DELETE", "https://gitlab.com/api/v4/groups/1/service_accounts/2/personal_access_tokens/3", undefined],
+    ["POST", "https://gitlab.com/api/v4/groups/1/service_accounts/2/personal_access_tokens/3/rotate", undefined],
     ["POST", "https://gitlab.com/api/graphql", "query=%6Dutation"],
   ] as const)
     assert.deepEqual(await call("gitlab", method, url, body), held, `${url} ${body}`);
@@ -814,6 +815,8 @@ test("an armed turn merges through the broker only the head core cleared", async
     ok,
   );
   assert.match(audited.at(-3)!, /^auto_pilot_merge_held: .* may only read GitHub and GitLab through GraphQL/);
+  assert.deepEqual(await call("gitlab", "DELETE", `${gitlab}/access_tokens/3`, undefined), ok);
+  assert.deepEqual(segments(`/x/%${"25".repeat(6)}6Derge`), ["x", "merge"]);
   for (const name of ["MONKEYS", "repository"])
     assert.deepEqual(await call("gitlab", "PUT", `${gitlab}/variables/${name}`, '{"description":"/merge"}'), ok);
   assert.deepEqual(await call("github", "POST", "https://api.github.com/graphql?a=b", "{ viewer { login } }"), ok);

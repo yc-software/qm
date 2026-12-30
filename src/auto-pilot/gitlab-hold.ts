@@ -44,10 +44,10 @@ function gitlabResource(path: string[]): string[] {
   return segments(path.join("/")).map((segment) => segment.split(".")[0]!);
 }
 
-export function gitlabHold(url: URL, body: string | undefined): string | undefined {
+export function gitlabHold(method: string, url: URL, body: string | undefined): string | undefined {
   const path = gitlabResource(url.pathname.split("/").filter(Boolean).slice(2));
   const resource = path[0] ?? "";
-  if (resource.endsWith("_tokens") || resource.endsWith("keys"))
+  if (method !== "DELETE" && (resource.endsWith("_tokens") || resource.endsWith("keys")))
     return "an access token or key made here would let this computer merge without QM";
   if (resource === "mcp") return "GitLab's MCP server has its own merge tool; make GitLab writes with the REST API";
   const comment =

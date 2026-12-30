@@ -1,6 +1,6 @@
 export function segments(pathname: string): string[] {
   let path = pathname;
-  for (let i = 0; i < 4; i++) {
+  for (;;) {
     let decoded: string;
     try {
       decoded = decodeURIComponent(path);

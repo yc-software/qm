@@ -852,6 +852,7 @@ export function createKeychain(deps: {
   const oauthId = (host: string, principalId: string, accountType?: string) =>
     credId(principalId, host.toLowerCase(), oauthSlot(accountType));
   const inflightRefreshes = new Map<string, Promise<string | null>>();
+  const inflightFileRefreshes = new Map<string, Promise<CredentialFile[]>>();
 
   const sameVersion = (a: KeychainCredential, b: KeychainCredential) =>
     a.updatedAt === b.updatedAt && a.fingerprint === b.fingerprint;
@@ -1050,20 +1051,24 @@ export function createKeychain(deps: {
     });
   }
 
+  function joinRefresh<T>(inflight: Map<string, Promise<T>>, key: string, start: () => Promise<T>): Promise<T> {
+    const running = inflight.get(key);
+    if (running) return running;
+    const started = start().finally(() => inflight.delete(key));
+    inflight.set(key, started);
+    return started;
+  }
+
   async function connectorTokenForRecord(rec: KeychainCredential): Promise<string | null> {
     const refresh = deps.refreshConnector;
     if (refresh && rec.refresh?.refreshTokenEnc && rec.host && refreshDue(rec)) {
       const refreshKey = `${currentTenant()}\0${rec.id}`;
-      let pending = inflightRefreshes.get(refreshKey);
-      if (!pending) {
-        pending = refreshAndStore(rec.id, rec.host, refresh).catch((e) => {
+      return joinRefresh(inflightRefreshes, refreshKey, () =>
+        refreshAndStore(rec.id, rec.host!, refresh).catch((e) => {
           console.error(`[keychain] connector token refresh could not run for ${rec.host}: ${errMessage(e)}`);
           return unexpiredAccessToken(rec);
-        });
-        inflightRefreshes.set(refreshKey, pending);
-        void pending.finally(() => inflightRefreshes.delete(refreshKey));
-      }
-      return pending;
+        }),
+      );
     }
     return unexpiredAccessToken(rec);
   }
@@ -1369,12 +1374,14 @@ export function createKeychain(deps: {
 
     async refreshFiles(materialized, expiresAt, refresh) {
       if (!refreshDue({ expiresAt: expiresAt(materialized.files) })) return materialized.files;
-      return withStoredFiles(materialized, async (current, stored) => {
-        if (!refreshDue({ expiresAt: expiresAt(stored) })) return stored;
-        const next = checkedFiles(await refresh(stored, now()));
-        await storeFiles(current, next);
-        return next;
-      });
+      return joinRefresh(inflightFileRefreshes, `${currentTenant()}\0${materialized.credentialId}`, () =>
+        withStoredFiles(materialized, async (current, stored) => {
+          if (!refreshDue({ expiresAt: expiresAt(stored) })) return stored;
+          const next = checkedFiles(await refresh(stored, now()));
+          await storeFiles(current, next);
+          return next;
+        }),
+      );
     },
 
     async writebackBaseline(source, fileHashes) {

@@ -1606,7 +1606,7 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
     brokerFetch: async (url: string, init: { method: string; headers: Record<string, string> }) => {
       fetched.push(`${init.method} ${url} ${init.headers.Authorization}`);
       const renewing = url.endsWith("/oauth/token");
-      if (renewing && !oauthStatus) throw new Error("socket hang up");
+      if (renewing && !oauthStatus) throw new TypeError("fetch failed", { cause: new Error("socket hang up") });
       return { status: renewing ? oauthStatus : 200, text: async () => JSON.stringify(renewing ? oauth : {}) };
     },
   } as unknown as ServerDeps;
@@ -1648,7 +1648,8 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   ] as const) {
     oauthStatus = status;
     oauth = status === 400 ? { error: "invalid_grant" } : {};
-    assert.equal(await broker("GET", gitlabUser, undefined, glab, glabClaims), answer);
+    const both = [1, 2].map(() => broker("GET", gitlabUser, undefined, glab, glabClaims));
+    assert.deepEqual(await Promise.all(both), [answer, answer]);
     assert.match(denied.pop() ?? "", why);
   }
   oauth = { access_token: "new-access", refresh_token: "new-refresh", expires_in: 7200 };
