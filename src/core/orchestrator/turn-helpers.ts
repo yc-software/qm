@@ -3,6 +3,7 @@ import type {
   CommandApprovalGrant,
   Destination,
   EgressPolicy,
+  OverheardMessage,
   Principal,
   ScopeId,
   TurnRequest,
@@ -158,35 +159,31 @@ export function renderNextPromptTranscript(items: Item[]): string | undefined {
   return `<conversation>\n${lines.join("\n\n")}\n</conversation>`;
 }
 
-export async function recentPrincipalDeliveryNote(
+export async function postsFromOtherConversations(
   deliveries: DeliveryStore,
   threadRef: string,
   since = 0,
-): Promise<string> {
-  const recent = (await deliveries.listByRecipientThread(threadRef, { limit: 5 })).filter(
-    (d) => (d.deliveredAt ?? d.createdAt) > since,
-  );
-  if (!recent.length) return "";
-  const lines = recent.map((d) => {
+): Promise<OverheardMessage[]> {
+  const posts = await deliveries.listByRecipientThread(threadRef);
+  return posts.flatMap((d) => {
+    const at = d.deliveredAt ?? d.createdAt;
+    if (at <= since) return [];
     const { onBehalfOf, target } = d.destination;
-    const from = onBehalfOf && !samePerson(onBehalfOf, target) ? ` from ${onBehalfOf}` : "";
     const p = d.provenance;
     const title = p?.sourceTitle?.trim();
-    const meta = [
-      p?.trigger,
-      p?.sourceId ? `id=${p.sourceId}` : undefined,
-      title ? `title=${JSON.stringify(title)}` : undefined,
-      p?.sourceSessionId ? `session=${p.sourceSessionId}` : undefined,
-      p?.fireKey ? `fire=${p.fireKey}` : undefined,
-    ].filter(Boolean);
-    const tag = meta.length ? ` [${meta.join(" ")}]` : "";
-    const text = d.text.trim().replace(/\s+/g, " ");
-    return `- ${new Date(d.deliveredAt ?? d.createdAt).toISOString()}${tag}${from}: ${text}`;
+    const name = [
+      p?.trigger ?? "another conversation",
+      p?.sourceId ? `id=${p.sourceId}` : "",
+      title ? `title=${JSON.stringify(title)}` : "",
+      p?.sourceSessionId ? `session=${p.sourceSessionId}` : "",
+      p?.fireKey ? `fire=${p.fireKey}` : "",
+      onBehalfOf && !samePerson(onBehalfOf, target) ? `for ${onBehalfOf}` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const files = d.attachments?.map((file) => file.name);
+    return [{ ts: d.messageTs ?? String(at / 1000), role: "self", name, text: d.text, ...(files ? { files } : {}) }];
   });
-  return [
-    "Since the user's previous message, you posted these here from other conversations. The user may be answering the latest of them:",
-    ...lines,
-  ].join("\n");
 }
 
 function principalAssertion(p: Principal): ActorAssertion {
