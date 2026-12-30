@@ -80,7 +80,6 @@ export async function listSlackMirrorMessages(ctx: ApiCtx): Promise<void> {
   const raw = await app.readSurfaceMessages(container, {
     limit: limit + 1,
     includeDeleted: true,
-    noFallback: true,
     ...(before ? { before } : {}),
   });
   const hasMore = raw.length > limit;

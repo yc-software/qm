@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { createMergeQuestionStore } from "./auto-pilot/merge-questions.ts";
 import type { ReviewRecord } from "./auto-pilot/review.ts";
 import { assertReviewFits } from "./auto-pilot/service.ts";
@@ -46,6 +47,7 @@ import { loadConnectorSdk } from "./sandbox/connector-sdk.ts";
 import { createFlyTunnelManager, parseFlyWireguardPeers } from "./deploy/fly-tunnel-manager.ts";
 import type { FlyPeerClaim } from "./deploy/fly-peer-claims.ts";
 import { createPostgresNotifyBus } from "./persistence/postgres-notify-bus.ts";
+import { createInstallSetting } from "./persistence/install-setting.ts";
 import { emitRunReasoning, emitRunText, reasoningKey, type RunStreamEvent } from "./runs/run-stream-events.ts";
 import { createPostgresResourceSearch } from "./search/resource-search.ts";
 import { createSessionMailbox, type SessionMessage } from "./sessions/session-mailbox.ts";
@@ -92,6 +94,7 @@ import { createAwsRoleBroker, type AwsRoleBroker } from "./auth/aws-role-broker.
 import type { SessionShare, SessionShareStore } from "./sessions/session-share.ts";
 import { createModelOverlayStore } from "./model/model-overlay-store.ts";
 import { mkdirSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import type { StagedEnvelope } from "./slack/envelope-staging.ts";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
@@ -391,6 +394,12 @@ import { claimBarredBotJobs, createJobComputerSweep } from "./processes/job-comp
 import { createMonitorStore } from "./monitors/monitor-store.ts";
 import { createMonitorPoller } from "./monitors/monitor-poller.ts";
 import { createHarnessSessions, type HarnessSession, type HarnessSessions } from "./harness/harness-sessions.ts";
+import {
+  createSessionArchives,
+  sweepExpiredArchives,
+  type ArchiveExpiry,
+  type SessionArchives,
+} from "./harness/session-archive.ts";
 import { createSkillSyncEngine } from "./skills/skill-sync-engine.ts";
 import { supportsProcessSessions, type SandboxHandle } from "./sandbox/sandbox.ts";
 import { finishProcessCredentials } from "./credentials/execute-files.ts";
@@ -548,6 +557,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   loopIngress: LoopIngressService;
   watchers: ReturnType<typeof createWatchers>;
   harness: HarnessSessions;
+  sessionArchives?: SessionArchives;
   gmailPubSub?: Config["gmailPubSub"];
   composioWebhookSecret?: string;
   budget: BudgetTracker | undefined;
@@ -759,6 +769,9 @@ export function buildApp(
     defaultSharingPosture: config.sharingPosture,
     connectorSecretKey,
     secrets: secretStore,
+    trustedOutsiders: createInstallSetting(pgArtifactMap.pool, "trusted_slack_outsiders", (value) =>
+      z.array(z.string()).parse(value ?? []),
+    ),
   });
   const skillPacks = createSkillPackStore({ backing: artifactMap<SkillPack>("skill_packs") });
   const skillBundles = createSkillBundleStore({ backing: artifactMap<SkillBundle>("skill_bundles") });
@@ -1269,6 +1282,9 @@ export function buildApp(
         throw new Error("stop this sandbox's background jobs before retiring it");
       if ((await harnessStore.entries()).some(([, session]) => session.enabled && session.sandboxId === record.id))
         throw new Error("stop the Claude Code session running on this sandbox before retiring it");
+      await sessionArchives
+        ?.beforeRetire(record)
+        .catch((error) => reportFailure("session archive: before retire", error, record.id));
     },
     provisionOptions: async (scopeId) => {
       const secret = config.capabilitySecret ?? config.signingSecret;
@@ -1325,16 +1341,14 @@ export function buildApp(
     lock: advisoryLock,
     refreshConnector: (() => {
       const base = makeRefresh({ resolveClient });
+      const subscriptions = new Map([
+        ["auth.openai.com", refreshChatGPTTokens],
+        ["claude.ai", refreshClaudeTokens],
+      ]);
       return async (host: string, token: OAuthToken, ctx?: { accountType?: string; clientRef?: string }) => {
-        if (token.refreshToken && host === "auth.openai.com") {
-          const fresh = await refreshChatGPTTokens(token.refreshToken);
-          return oauthTokenFromUserTokens(fresh);
-        }
-        if (token.refreshToken && host === "claude.ai") {
-          const fresh = await refreshClaudeTokens(token.refreshToken);
-          return oauthTokenFromUserTokens(fresh);
-        }
-        return base(host, token, ctx);
+        const subscription = subscriptions.get(host);
+        if (!subscription || !token.refreshToken) return base(host, token, ctx);
+        return oauthTokenFromUserTokens(await subscription(token.refreshToken));
       };
     })(),
   });
@@ -2027,16 +2041,10 @@ export function buildApp(
   const monitors = createMonitorStore(artifactMap<Monitor>("monitors", ["ownerScopeId"]));
   const loopStore = createLoopStore(artifactMap<Loop>("loops"));
   const loopItemsMap = artifactMap<LoopItem>("loop_items", ["loopId"]);
-  const loopOwnerCache = new Map<string, string>();
   const publishLoopEvent = (event: import("./loops/ledger-events.ts").LedgerEvent): void => {
     void (async () => {
       const tenantId = boundTenant() ?? bootTenant();
-      const cacheKey = `${tenantId ?? ""}\0${event.loopId}`;
-      let owner = loopOwnerCache.get(cacheKey);
-      if (owner === undefined) {
-        owner = (await loopStore.get(event.loopId))?.owner ?? "";
-        loopOwnerCache.set(cacheKey, owner);
-      }
+      const owner = (await loopStore.get(event.loopId))?.owner;
       if (owner) ledgerEventBus.emit({ ...event, owner, ...(tenantId ? { tenantId } : {}) });
     })().catch(reportFailureAs("loops: publish ledger event", undefined, event.loopId));
   };
@@ -2169,9 +2177,9 @@ export function buildApp(
     modelRoutes,
   };
   const personalAuthorization = async () => {
-    const { actorId, personalKeys } = currentModelRequestContext();
+    const { actorId, modelAccount, personalKeys } = currentModelRequestContext();
     return personalKeys && actorId
-      ? (await personalRuntimeAccess({ deps: runtimeDeps }, actorId))?.authorize
+      ? (await personalRuntimeAccess({ deps: runtimeDeps }, actorId, modelAccount))?.authorize
       : undefined;
   };
   const sessionMailbox = createSessionMailbox(artifactMap<SessionMessage>("session_mailbox", ["recipientId", "wake"]));
@@ -2456,36 +2464,8 @@ export function buildApp(
         lastReapAt = Date.now();
       });
   };
-  const liveFallback = async (
-    container: string,
-    opts?: { limit?: number; surface?: string },
-  ): Promise<Array<{
-    container: string;
-    ts: string;
-    authorId?: string;
-    authorName?: string;
-    text: string;
-    createdAt: number;
-  }> | null> => {
-    const puller = orchestratorDeps.surfaceContext;
-    if (!puller || (opts?.surface ?? "slack") !== "slack") return null;
-    const result = await puller.pull("slack", {
-      conversationTarget: container,
-      ...(opts?.limit !== undefined ? { count: opts.limit } : {}),
-    });
-    if (!result) return null;
-    return (result.messages as Array<Record<string, unknown>>).map((m) => ({
-      container,
-      ts: String(m.ts ?? ""),
-      ...(m.authorId ? { authorId: String(m.authorId) } : {}),
-      ...((m.author ?? m.authorName) ? { authorName: String(m.author ?? m.authorName) } : {}),
-      text: String(m.text ?? ""),
-      createdAt: Date.now(),
-    }));
-  };
   const passiveMemoryEnabled = config.memoryCapture !== "off" && config.memoryStrategy !== "agent-only";
   const surfaceCache: SurfaceCache = createPostgresSurfaceCache(databaseUrl, {
-    liveFallback,
     claimMemoryOnIngest: !passiveMemoryEnabled,
   });
   const channelPolicy: ChannelPolicyStore = createPostgresChannelPolicyStore(databaseUrl);
@@ -2503,6 +2483,7 @@ export function buildApp(
     advisoryLock,
     monitors,
     featureFlags,
+    harness: { list: (scopeId: string) => harness.list(scopeId) },
   };
   const appDeps: AppDeps = {
     ...(config.genericChat?.webContinuation ? { linkedWebContinuation: { issuer: config.genericChat.issuer } } : {}),
@@ -2620,10 +2601,13 @@ export function buildApp(
     runtimeError: (scope, runtime) => availableRuntimeError({ deps: runtimeDeps }, scope, runtime),
     connector: watchConnectors({ directory, keychain, identity, acl, serviceCreds, auditLog }, config),
     active: (owner) => activePrincipal({ identity }, owner),
+    isOrgAdmin,
     lock: advisoryLock,
     app,
   });
   const slackCore = createSlackCoreClient({
+    admin,
+    auditLog,
     enqueueCheck: jobQueue.enqueueCheck,
     shutdown: () => turnWaitShutdown.signal,
     identity,
@@ -2871,8 +2855,38 @@ export function buildApp(
     trigger: triggerDeps,
     deliveries,
     commandBus: createPostgresNotifyBus<{ id: string }>(databaseUrl, "qm_harness_command", "harness commands"),
+    eventBus: createPostgresNotifyBus<{ id: string }>(databaseUrl, "qm_harness_event", "harness events"),
+    busy: async (threadRef) => (await runs.inFlightForThread(threadRef)).length > 0,
+    bridgeSource: () => readFile(join(config.skillsSeedDir, "harness/scripts/bridge.mjs"), "utf8"),
   });
+  const archiveExpiries = artifactMap<ArchiveExpiry>("session_archive_expiries");
+  const sessionArchives =
+    config.sessionArchiveRetentionDays === undefined
+      ? undefined
+      : createSessionArchives({
+          files,
+          deliveries,
+          expiries: archiveExpiries,
+          retentionDays: config.sessionArchiveRetentionDays,
+          webUrl: config.publicWebUrl ?? config.publicUrl,
+          sandbox,
+          computers: sandboxResources,
+          backends: sandboxBackends,
+          liveHarnessSessions: (scopeId) => harness.list(scopeId),
+          collectorSource: () => readFile(join(config.skillsSeedDir, "harness/scripts/collect-logs.mjs"), "utf8"),
+        });
+  const sessionArchiveSweeper = createSweeper(
+    () =>
+      claimThenBind(archiveExpiries.claimTenants, () =>
+        sweepExpiredArchives({ files, expiries: archiveExpiries }, Date.now()),
+      ),
+    60 * 60_000,
+    { label: "session archive retention", immediate: true },
+  );
   orchestratorDeps.harness = harness;
+  runs.onTerminal((run) => {
+    void harness.threadFreed(run.sessionId).catch(swallowAs("harness: deliver on turn end", undefined));
+  });
   const harnessWakeSweeper = createSweeper(
     () =>
       advisoryLock.tryWithLock("harness-wake-redrive", () =>
@@ -2967,6 +2981,7 @@ export function buildApp(
   const managedCronServices = () => [memoryTidy, suggestedActivities, todos];
   const scheduler = createScheduler({
     admittedWork,
+    surfaceCache,
     skipFire: async (cron) => {
       for (const service of managedCronServices()) {
         const reason = await service.skipFire(cron);
@@ -3255,6 +3270,7 @@ export function buildApp(
     passiveChannelCaptureSweeper,
     blobSweeper,
     composioReturnSweeper,
+    sessionArchiveSweeper,
     approvalExpirySweeper,
     fileUploads,
     fileEditBlobSweeper,
@@ -3428,6 +3444,7 @@ export function buildApp(
     loopIngress,
     watchers,
     harness,
+    ...(sessionArchives ? { sessionArchives } : {}),
     gmailPubSub: config.gmailPubSub,
     composioWebhookSecret: config.composioWebhookSecret,
     credentialUsage,

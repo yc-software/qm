@@ -59,7 +59,7 @@ function agent(run: (hooks: any) => Promise<unknown>) {
     serializer: createConversationSerializer({
       ids,
       directory,
-      externalParticipantsEnabled: async () => false,
+      outsiderAccess: async () => "blocked" as const,
       readHistory: async () => {
         throw new Error("history unavailable");
       },

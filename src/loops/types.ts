@@ -175,7 +175,6 @@ export interface LoopOutput {
   shipFireKey?: string;
   shipResult?: LoopShipResult;
   supersedesOutputIds?: string[];
-  supersededByOutputIds?: string[];
 }
 
 export interface ShipGrant {

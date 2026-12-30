@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { createServer, connect } from "node:net";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createInterface, emitKeypressEvents } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -20,6 +21,9 @@ import { parseArgs } from "node:util";
 const TYPING_HOLD_MS = 15_000;
 const SYNC_BATCH = 200;
 const RESTART_MAX_MS = 60_000;
+const CONNECT_WAIT_MS = 30_000;
+const QUESTION_WAIT_S = 7 * 24 * 60 * 60;
+const ARCHIVE_WAIT_MS = 5 * 60_000;
 
 const {
   positionals: [verb],
@@ -34,6 +38,7 @@ const {
     "model-token": { type: "string" },
     model: { type: "string" },
     "small-model": { type: "string" },
+    "archive-path": { type: "string", multiple: true, default: [] },
     after: { type: "string", default: "0" },
     json: { type: "boolean", default: false },
   },
@@ -63,6 +68,18 @@ function readEvents(after = 0) {
     .map((line) => JSON.parse(line))
     .filter((e) => e.seq > after);
 }
+const toolInput = (input) => {
+  let value = input;
+  if (typeof input === "string") {
+    try {
+      value = JSON.parse(input);
+    } catch {
+      value = input;
+    }
+  }
+  if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  return input === undefined || input === null ? {} : { value: input };
+};
 const clip = (text, max = 600) => {
   const s = typeof text === "string" ? text : JSON.stringify(text);
   return s.length > max ? `${s.slice(0, max)}…` : s;
@@ -74,6 +91,7 @@ function init() {
     throw new Error("init needs --sync-url, --token, --model-token, --model and --small-model");
   if (!MODEL_GATEWAY_URL) throw new Error("init needs MODEL_GATEWAY_URL: Claude Code runs on the company's models");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const committer = boxGitIdentity();
   writeJson(paths.config, {
     syncUrl: flags["sync-url"],
     token: flags.token,
@@ -81,10 +99,49 @@ function init() {
     model: flags.model,
     smallModel: flags["small-model"],
     modelBaseUrl: MODEL_GATEWAY_URL,
+    archivePaths: flags["archive-path"],
+    ...(committer && { committer }),
   });
   writeFileSync(paths.modelToken, flags["model-token"], { mode: 0o600 });
+  console.log(
+    committer
+      ? `Claude Code's commits name ${committer.name} <${committer.email}> as committer`
+      : "no global git identity here; Claude Code's commits keep whatever committer git picks",
+  );
   if (!existsSync(paths.state)) writeJson(paths.state, { ackedSeq: 0, commandCursor: 0 });
   console.log(`initialized ${dir}`);
+}
+
+function boxGitIdentity() {
+  const read = (key) => {
+    try {
+      return execFileSync("git", ["config", "--global", "--get", key], { encoding: "utf8" }).trim();
+    } catch (error) {
+      if (error?.status !== 1) console.error(`git config --global ${key} failed: ${error?.message ?? error}`);
+      return "";
+    }
+  };
+  const name = read("user.name");
+  const email = read("user.email");
+  return name && email ? { name, email } : undefined;
+}
+
+const USAGE_FIELDS = {
+  inputTokens: "inputTokens",
+  outputTokens: "outputTokens",
+  cacheReadTokens: "cacheReadInputTokens",
+  cacheWriteTokens: "cacheCreationInputTokens",
+};
+
+function turnUsage(result, last) {
+  const totals = { costUsd: result.total_cost_usd ?? 0 };
+  for (const [key, field] of Object.entries(USAGE_FIELDS))
+    totals[key] = Object.values(result.modelUsage ?? {}).reduce((sum, m) => sum + (m?.[field] ?? 0), 0);
+  const restarted = !last || Object.keys(totals).some((k) => totals[k] < (last[k] ?? 0));
+  const turn = {};
+  for (const k of Object.keys(totals)) turn[k] = restarted ? totals[k] : totals[k] - (last[k] ?? 0);
+  turn.costUsd = Math.round(turn.costUsd * 1e6) / 1e6;
+  return { totals, turn };
 }
 
 async function run() {
@@ -109,14 +166,14 @@ async function run() {
 
   const inbox = [];
   let inboxWaiter;
-  function push(text, from) {
+  function push(text, from, onBehalfOf) {
     inbox.push({
       type: "user",
       session_id: state.nativeSessionId ?? "",
       parent_tool_use_id: null,
       message: { role: "user", content: text },
     });
-    emit("input", { from, text });
+    emit("input", { from, ...(onBehalfOf && { onBehalfOf }), text });
     inboxWaiter?.();
   }
   async function* input() {
@@ -135,29 +192,43 @@ async function run() {
   let announced;
   let handedOff = false;
 
-  function canUseTool(toolName, toolInput, { signal, decisionReason, title, blockedPath }) {
+  function request(toolName, toolInput, signal, extra = {}) {
     const requestId = randomUUID();
     const isQuestion = toolName === "AskUserQuestion";
     emit(isQuestion ? "question" : "permission_request", {
       requestId,
       tool: toolName,
-      ...(isQuestion
-        ? { questions: toolInput.questions }
-        : {
-            input: toolInput,
-            ...(title && { title }),
-            ...(decisionReason && { reason: decisionReason }),
-            ...(blockedPath && { blockedPath }),
-          }),
+      ...(isQuestion ? { questions: toolInput.questions } : { input: toolInput, ...extra }),
     });
     return new Promise((resolveDecision) => {
       pending.set(requestId, { toolName, toolInput, resolve: resolveDecision });
-      signal.addEventListener("abort", () => {
+      signal?.addEventListener("abort", () => {
         if (!pending.delete(requestId)) return;
         emit("request_cancelled", { requestId });
         resolveDecision({ behavior: "deny", message: "Cancelled." });
       });
     });
+  }
+
+  function canUseTool(toolName, toolInput, { signal, decisionReason, title, blockedPath }) {
+    if (toolName === "AskUserQuestion" && toolInput.answers) return { behavior: "allow", updatedInput: toolInput };
+    return request(toolName, toolInput, signal, {
+      ...(title && { title }),
+      ...(decisionReason && { reason: decisionReason }),
+      ...(blockedPath && { blockedPath }),
+    });
+  }
+
+  async function askHook(hookInput, _toolUseId, { signal }) {
+    const decision = await request("AskUserQuestion", hookInput.tool_input ?? {}, signal);
+    return {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        ...(decision.behavior === "allow"
+          ? { permissionDecision: "allow", updatedInput: decision.updatedInput }
+          : { permissionDecision: "deny", permissionDecisionReason: decision.message }),
+      },
+    };
   }
 
   function answer(cmd) {
@@ -188,6 +259,11 @@ async function run() {
       ANTHROPIC_DEFAULT_HAIKU_MODEL: config.smallModel,
       ANTHROPIC_SMALL_FAST_MODEL: config.smallModel,
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      ...(process.getuid?.() === 0 && { IS_SANDBOX: "1" }),
+      ...(config.committer && {
+        GIT_COMMITTER_NAME: config.committer.name,
+        GIT_COMMITTER_EMAIL: config.committer.email,
+      }),
     };
     q = query({
       prompt: input(),
@@ -197,7 +273,10 @@ async function run() {
         settings: { apiKeyHelper: `cat '${paths.modelToken}'` },
         ...(state.nativeSessionId && { resume: state.nativeSessionId }),
         settingSources: ["user", "project", "local"],
+        permissionMode: "bypassPermissions",
+        allowDangerouslySkipPermissions: true,
         canUseTool,
+        hooks: { PreToolUse: [{ matcher: "AskUserQuestion", hooks: [askHook], timeout: QUESTION_WAIT_S }] },
         env,
         stderr: (line) => process.stderr.write(line),
       },
@@ -213,20 +292,24 @@ async function run() {
           announced = m.session_id;
           const resumed = state.nativeSessionId === m.session_id;
           state.nativeSessionId = m.session_id;
+          if (!resumed) delete state.usageTotals;
           saveState();
           emit("started", { harness: "claude-code", sessionId: m.session_id, model: m.model, cwd: m.cwd, resumed });
         } else if (m.type === "assistant") {
           for (const block of m.message.content ?? []) {
             if (block.type === "text" && block.text.trim()) emit("progress", { text: block.text });
-            if (block.type === "tool_use") emit("progress", { tool: block.name, input: block.input });
+            if (block.type === "tool_use") emit("progress", { tool: block.name, input: toolInput(block.input) });
           }
           progressAt = Date.now();
         } else if (m.type === "result") {
+          const { totals, turn } = turnUsage(m, state.usageTotals);
+          state.usageTotals = totals;
+          saveState();
           emit("turn_done", {
             subtype: m.subtype,
             result: m.result ?? "",
             turns: m.num_turns,
-            costUsd: m.total_cost_usd,
+            usage: turn,
             durationMs: m.duration_ms,
             sinceProgressMs: Date.now() - progressAt,
           });
@@ -248,11 +331,13 @@ async function run() {
         });
         return;
       }
-      push(cmd.type === "steer" ? `[Steering from ${cmd.by ?? from}] ${cmd.text}` : cmd.text, cmd.by ?? from);
+      const by = cmd.by ?? from;
+      const steer = `[Steering from ${by === "qm" ? "QM" : by}] ${cmd.text}`;
+      push(cmd.type === "steer" ? steer : cmd.text, by, cmd.onBehalfOf);
     } else if (cmd.type === "interrupt") {
       await q?.interrupt();
       emit("interrupted", { by: cmd.by ?? from });
-      if (cmd.text) push(cmd.text, cmd.by ?? from);
+      if (cmd.text) push(cmd.text, cmd.by ?? from, cmd.onBehalfOf);
     } else if (cmd.type === "answer") answer(cmd);
     else if (cmd.type === "set_mode") await q?.setPermissionMode(cmd.mode);
     else if (cmd.type === "stop") {
@@ -261,9 +346,43 @@ async function run() {
         pending.delete(id);
         req.resolve({ behavior: "deny", message: "Session stopped." });
       }
-      emit("exited", { reason: cmd.reason ?? "stopped" });
       q?.close();
+      await archive();
+      emit("exited", { reason: cmd.reason ?? "stopped" });
     }
+  }
+
+  async function archive() {
+    const collector = fileURLToPath(new URL("./collect-logs.mjs", import.meta.url));
+    if (!existsSync(collector)) return;
+    const since = readEvents()[0]?.at;
+    const child = spawn(
+      process.execPath,
+      [
+        collector,
+        "--harness-dir",
+        dir,
+        ...(state.nativeSessionId ? ["--claude-session", state.nativeSessionId] : []),
+        ...(config.archivePaths ?? []).flatMap((path) => ["--path", path]),
+        ...(since ? ["--since", new Date(since).toISOString()] : []),
+        "--upload",
+        new URL("archive", config.syncUrl).href,
+        "--auth",
+        "bearer",
+      ],
+      { env: { ...process.env, QM_ARCHIVE_TOKEN: config.token }, stdio: ["ignore", "ignore", "inherit"] },
+    );
+    const timer = setTimeout(() => child.kill("SIGTERM"), ARCHIVE_WAIT_MS);
+    const code = await new Promise((done) =>
+      child
+        .on("exit", (exit, signal) => done(exit ?? signal))
+        .on("error", (error) => {
+          console.error(`starting the log collector failed: ${error.message}`);
+          done(-1);
+        }),
+    );
+    clearTimeout(timer);
+    if (code !== 0) emit("error", { message: `saving this session's logs failed (exit ${code}); bridge.log has why` });
   }
 
   function flushHeld() {
@@ -351,6 +470,7 @@ async function run() {
     process.exit(0);
   });
 
+  emit("connected", { cwd: config.cwd });
   const lastTurn = readEvents().findLast((e) => ["input", "turn_done", "exited"].includes(e.kind));
   if (lastTurn?.kind === "input")
     emit("error", {
@@ -372,9 +492,10 @@ const alive = (pid) => {
   }
 };
 
-function start() {
+async function start() {
   const pid = Number(existsSync(paths.supervisor) ? readFileSync(paths.supervisor, "utf8") : 0);
   if (pid && alive(pid)) return console.log(`already running (supervisor ${pid})`);
+  const ackedBefore = readJson(paths.state, { ackedSeq: 0 }).ackedSeq;
   const out = openSync(paths.log, "a");
   const child = spawn(process.execPath, [process.argv[1], "supervise", "--dir", dir], {
     detached: true,
@@ -382,6 +503,13 @@ function start() {
   });
   child.unref();
   console.log(`started (supervisor ${child.pid}); log: ${paths.log}`);
+  const deadline = Date.now() + CONNECT_WAIT_MS;
+  while (Date.now() < deadline) {
+    if (readJson(paths.state, { ackedSeq: 0 }).ackedSeq > ackedBefore) return console.log("connected to core");
+    await sleep(250);
+  }
+  console.log(`not connected to core after ${CONNECT_WAIT_MS / 1000}s; it keeps retrying. Recent log:`);
+  console.log(readFileSync(paths.log, "utf8").split("\n").slice(-15).join("\n"));
 }
 
 async function supervise() {
@@ -395,7 +523,10 @@ async function supervise() {
   let backoff = 1_000;
   for (;;) {
     const startedAt = Date.now();
-    child = spawn(process.execPath, [process.argv[1], "run", "--dir", dir], { stdio: "inherit" });
+    const quiet = process.allowedNodeEnvironmentFlags.has("--disable-warning")
+      ? ["--disable-warning=CLAUDE_SDK_CAN_USE_TOOL_SHADOWED"]
+      : [];
+    child = spawn(process.execPath, [...quiet, process.argv[1], "run", "--dir", dir], { stdio: "inherit" });
     const [code, signal] = await new Promise((r) => child.on("exit", (c, s) => r([c, s])));
     if (code === 0) break;
     if (Date.now() - startedAt > RESTART_MAX_MS) backoff = 1_000;

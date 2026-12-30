@@ -308,11 +308,6 @@
 .bot-row:focus-within .bot-row-chat {
   opacity: 1;
 }
-@media (hover: none) {
-  .bot-row > .bot-row-chat {
-    opacity: 1;
-  }
-}
 @media (max-width: 760px) {
   .bot-row {
     grid-template-columns: auto minmax(0, 1fr) auto;
@@ -683,19 +678,6 @@ button.bot-head-description:focus-visible svg {
   background: color-mix(in srgb, var(--destructive) 9%, transparent);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .bot-row,
-  .bot-avatar-tile,
-  button.bot-head-description {
-    transition: none;
-  }
-  .bot-avatar[data-state="working"] .bot-presence::after,
-  .bot-avatar[data-state="working"] .bot-face-eyes,
-  .bot-row[data-state="working"]::after {
-    animation: none;
-  }
-}
-
 .new-bot-form .new-bot-hint {
   min-height: 1.4em;
   margin-top: -4px;
@@ -784,11 +766,6 @@ button.bot-head-description:focus-visible svg {
 .bot-cover.is-editable:hover .bot-cover-hint,
 .bot-cover.is-open .bot-cover-hint {
   opacity: 1;
-}
-@media (hover: none) {
-  .bot-cover.is-editable .bot-cover-hint {
-    opacity: 0.9;
-  }
 }
 .bot-color-popover {
   position: absolute;
@@ -1211,11 +1188,6 @@ textarea.bot-inline-instructions:focus {
   color: var(--foreground);
 }
 
-@media (hover: none) {
-  .bot-pick-cta {
-    opacity: 1;
-  }
-}
 .menu-option-desc {
   display: block;
   margin-top: 1px;
@@ -1502,8 +1474,13 @@ textarea.bot-inline-instructions:focus {
   }
 }
 @media (hover: none) {
+  .bot-row > .bot-row-chat,
+  .bot-pick-cta,
   .new-bot-channel-picked .persona-item-remove {
     opacity: 1;
+  }
+  .bot-cover.is-editable .bot-cover-hint {
+    opacity: 0.9;
   }
   .route-bot-x {
     top: -8px;
@@ -1516,10 +1493,16 @@ textarea.bot-inline-instructions:focus {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .route-bot .bot-avatar {
-    animation: none;
-  }
+  .bot-row,
+  .bot-avatar-tile,
+  button.bot-head-description,
   .new-bot-quick-chip {
     transition: none;
+  }
+  .bot-avatar[data-state="working"] .bot-presence::after,
+  .bot-avatar[data-state="working"] .bot-face-eyes,
+  .bot-row[data-state="working"]::after,
+  .route-bot .bot-avatar {
+    animation: none;
   }
 }

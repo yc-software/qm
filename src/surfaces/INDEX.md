@@ -10,7 +10,7 @@ HTTP (routes are declared under `src/api/routes`; the handlers are here):
 
 - `POST /v1/surfaces/ando/events` (`src/api/routes/generic-chat-events.ts#/v1/surfaces/ando/events`) → `handle` of `src/surfaces/ando/inbound.ts#createAndoInbound`.
 - `POST /v1/surfaces/teams/activities` (`src/api/routes/generic-chat-events.ts#/v1/surfaces/teams/activities`) → `handle` of `src/surfaces/teams/inbound.ts#createTeamsInbound`.
-- `POST /slack/events/app/:target` (`src/api/routes/slack-events.ts#handleSlackAppEvents`) → `src/surfaces/slack-installation.ts#async handleHttpEvent`. `target` is `base` or a persona id.
+- `POST /slack/events/app/:target` (`src/api/routes/slack-events.ts#handleSlackAppEvents`) → `src/surfaces/slack-installation.ts#async handleHttpEvent`. `target` is `base` or a persona id. This route and `GET /v1/slack/oauth/callback` (target before the first dot of `state`) take their tenant from the target through the `slack_app` key (`src/api/routes/slack-events.ts#slack_app`); `base` names a tenant only while exactly one tenant has a base row, so with several an unmanaged base app can neither finish OAuth nor receive events.
 - `POST` and `DELETE /v1/slack/managed/installation`, `POST /v1/slack/managed/events` (`src/api/routes/admin.ts#/v1/slack/managed/installation`; the tenant is chosen in `src/api/routes/admin/slack-relay.ts#managedSlackRequest` and `src/api/routes/admin/slack-relay.ts#managedSlackEvent`) → `src/surfaces/slack-managed.ts#async handle(`.
 - `GET /v1/slack/oauth/callback` (`src/api/routes/admin/slack-installation.ts#slackOAuthCallback`) → `src/surfaces/slack-installation.ts#async completeOAuth`.
 - Admin Slack routes (`src/api/routes/admin/slack-installation.ts#putSlackInstallation` and its neighbours) call the store's `set`, `attachHttpApp`, `createApp`, `deleteApp` and config-token methods, and the managed client's `start`. `putSlackInstallation` runs `src/surfaces/slack-installation.ts#validateSlackInstallation` before `set`; given a signing secret and no app token it calls `attachHttpApp` instead.
@@ -42,6 +42,8 @@ Text the model reads that is defined here: `src/surfaces/slack/adapter.ts#SLACK_
 
 ## Can and can't
 
+- A turn origin can carry a host-selected connector and source ids for either audience (`src/surfaces/contract.ts#TurnSurfaceOrigin`). The connector selection does not change the audience.
+
 Surface tools (`src/surfaces/surface-tools.ts`):
 
 - Exist only when the turn is not strict read-only, `input.surfaceTools` is set and there is a default destination (`src/surfaces/surface-tools.ts#surfaceToolsActive`).
@@ -49,10 +51,11 @@ Surface tools (`src/surfaces/surface-tools.ts`):
 - Can `reach` another channel, person or group DM: exactly one selector, and at most 5 successful reaches per turn (`src/surfaces/surface-tools.ts#crossConversationPosts >= 5`). It lets the resolver open a new group DM only when the post has text or files (`src/surfaces/surface-tools.ts#mayOpenGroup`) and the turn may read the surface.
 - Can react, edit and delete. React is refused on a `principal` destination (`src/surfaces/surface-tools.ts#d.destination.type === "principal"`). Edit works on a `group` destination, on a Slack destination, and on another registered surface only when this turn runs live on it (`src/surfaces/registry.ts#editableIn`). React and delete are refused where the turn is text-only.
 - Reading (`readThread`, `whatsNew`, `search`) is off when the Slack account has an external policy, or when the audience is not all-internal and the destination's audience scope differs from the turn's scope (`src/surfaces/surface-tools.ts#externalAccount`, `src/surfaces/surface-tools.ts#crossScopeReadBlocked`). `readThread` and `whatsNew` pull the current conversation through one helper (`src/surfaces/surface-tools.ts#pullHere`).
-- `search` reads the stored mirror when the home surface is mirrored; otherwise it pulls this conversation live, or errors when `source: "mirror"` was asked for. `source: "slack"` is a live search as the person: refused on a bot actor's turn, needs an all-internal room, and reports when the person has no connected Slack login (`src/surfaces/surface-tools.ts#liveAudience?.internalRoom`, `src/surfaces/surface-tools.ts#result.liveSearch === "unconnected"`). Caps: 200 messages per read, 10 hits by default and 40 at most, 200-character snippets (`src/surfaces/surface-tools.ts#SURFACE_SEARCH_MAX`, `src/surfaces/surface-tools.ts#SURFACE_READ_MAX`).
+- Live reads of the current conversation send `ownRoom`, true only when the destination's audience scope is the turn's scope, so a room's trust never covers a read made from elsewhere (`src/surfaces/surface-tools.ts#const ownRoom`).
+- `search` reads the stored mirror when the home surface is mirrored; otherwise it pulls this conversation live, or errors when `source: "mirror"` was asked for. `source: "slack"` is a live search as the person: refused on a bot actor's turn, needs an all-internal room, and reports when the person has no connected Slack login, with where to connect it (`src/surfaces/surface-tools.ts#liveAudience?.internalRoom`, `src/surfaces/surface-tools.ts#result.liveSearch === "unconnected"`). Caps: 200 messages per read, 10 hits by default and 40 at most, 200-character snippets (`src/surfaces/surface-tools.ts#SURFACE_SEARCH_MAX`, `src/surfaces/surface-tools.ts#SURFACE_READ_MAX`).
 - Standing orders are per channel: none in a DM, and a bot actor's turn can't set them (`src/surfaces/surface-tools.ts#cannot change this channel's guidance`). Each set is audited as `src/surfaces/surface-tools.ts#surface.policy.set`.
 - A Slack or group post whose `<@id>` mentions are not in the conversation roster still goes out; the result carries a note (`src/surfaces/surface-tools.ts#unknownMentions`). When the directory lookup for the roster fails, the failure is logged and no note is added (`src/surfaces/surface-tools.ts#surface: mention roster`).
-- For a Slack or group post or edit, the tool waits up to 1 s for the delivery to settle so it can return the message `ts` or the failure (`src/surfaces/surface-tools.ts#DELIVERY_SETTLE_WAIT_MS`).
+- For a Slack or group post or edit, the tool waits up to 1 s for the delivery to settle so it can return the message `ts` or the failure (`src/surfaces/surface-tools.ts#DELIVERY_SETTLE_WAIT_MS`); a failed settle read is reported with its full error and returns no `ts` (`src/surfaces/surface-tools.ts#surface delivery settle check`).
 
 Turn driver and flow:
 
@@ -74,6 +77,7 @@ Desktop calls, canvas, UI state:
 
 - Which turns may drive the desktop is decided in core (see `src/core/INDEX.md`, Can and can't); any other turn gets `src/surfaces/desktop-calls.ts#DESKTOP_PERSON_ONLY_TEXT`.
 - A call needs `code`, or `list: true` (`src/surfaces/desktop-calls.ts#DESKTOP_CODE_REQUIRED_TEXT`). The first desktop app to claim it runs it. A call pinned to the turn's client window is not given to another client; a call pinned to a machine (named in the call, or the proven Mac the turn was typed on) refuses other machines (`src/surfaces/desktop-calls.ts#call.clientId !== clientId`, `src/surfaces/desktop-calls.ts#it is for machine`); only the claimer's result is accepted (`src/surfaces/desktop-calls.ts#call?.claimedBy !== clientId`). A `list` call waits 2 s and returns every app that answered (`src/surfaces/desktop-calls.ts#LIST_WAIT_MS`).
+- When no desktop app answers, `src/surfaces/desktop-calls.ts#noDesktop` returns the note that decides whether the agent suggests the app and with what sentence. Whether it already did, or was turned down, is left to the model to read from the conversation; nothing records it.
 - A Mac gets a stable installation id only when the instance has a portal URL and a replay store to verify its possession proof (`src/surfaces/desktop-calls.ts#no public URL or replay store`).
 - A canvas (html, css, js, flags) must serialize to at most 65,536 bytes (`src/surfaces/ui-canvas.ts#UiCanvasTooLargeError`, `src/surfaces/ui-state.ts#UI_STATE_MAX_BYTES`). `storeUiState` refuses a write older than the stored `updatedAt` (`src/surfaces/ui-state.ts#refusedAt`).
 - Per-person settings are declared with their types in `src/surfaces/user-settings.ts#USER_SETTINGS` and stored as UI state under their key. What `PUT /v1/ui-state` accepts for them is in `src/api/routes/INDEX.md`.
@@ -131,7 +135,7 @@ Teams:
   - `src/core/attachments.ts` is a different module (agent-side files: materializing inbound attachments, `src/core/attachments.ts#materializeInbound`, and collecting outbound files, called from `src/surfaces/surface-tools.ts#collectNamedOutbound`) that owns `src/core/attachments.ts#MAX_ATTACHMENT_BYTES` and `src/core/attachments.ts#MAX_INBOUND_FILES`; `src/surfaces/attachments.ts` imports both as its inbound caps. The browser has a separate size cap, `plugins/web-ui/src/core-bridge.ts#MAX_ATTACHMENT_BYTES`.
   - `src/surfaces/slack/adapter.ts` is only the Slack `Surface` object; the Slack plugin lives in `src/slack`.
   - Two Slack manifests: this code reads `cli/templates/slack-manifest.json`; the test-only copy is described in `src/slack/INDEX.md`.
-  - The reach directory adapter built inline in `src/surfaces/surface-tools.ts#resolveReachTarget(` repeats `src/api/app-helpers.ts#const reachDir`; target resolution itself is `src/reach/reach.ts#resolveReachTarget`.
+  - `src/surfaces/surface-tools.ts#reachDirectory` shares the API adapter for `src/reach/reach.ts#resolveReachTarget`. Only a turn with a context puller can request `src/reach/reach.ts#refreshRoster`; without it, unconfirmed channels stay blocked.
 
 ## Files
 
@@ -139,7 +143,7 @@ Teams:
 | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `src/surfaces/contract.ts`           | The `Surface` contract types and small helpers.                                                                                                                 |
 | `src/surfaces/registry.ts`           | `createSurfaceRegistry` (unique kinds), `turnCapabilities`, `editableIn`, `surfaceToolPrompt`, `threadTargetIn`, constant `SLACK`.                              |
-| `src/surfaces/slack/adapter.ts`      | The Slack `Surface`: capabilities, prompt hints, `post`, `threadTarget`. Exports `createSlackSurface`, `slackSurfaceOrigin`.                                    |
+| `src/surfaces/slack/adapter.ts`      | The Slack `Surface`: capabilities, prompt hints, `post`, mirror-only `threadTarget`. Exports `createSlackSurface`, `slackSurfaceOrigin`.                        |
 | `src/surfaces/turn-driver.ts`        | `runSurfaceTurn` and the `SurfaceTransport` and `SurfaceTurn` interfaces. Exports `HANDOFF_INSTRUCTION`, `statusPlaceholderKey`.                                |
 | `src/surfaces/turn-flow.ts`          | `createTurnFlow`: submit, wait, ack, in-flight pins, and small turn helpers.                                                                                    |
 | `src/surfaces/turn-presenters.ts`    | Ack presenter (delayed reaction, first-block ack) and goal-notice presenter.                                                                                    |

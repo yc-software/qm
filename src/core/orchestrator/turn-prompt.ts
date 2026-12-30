@@ -16,7 +16,8 @@ import { isolationBrief } from "../../sessions/child-isolation.ts";
 import { firedByWakeTrigger } from "../../triggers/run-trigger.ts";
 import type { ScopeId, Session } from "../../types.ts";
 import { isAgentReply, isNarration, isShownReply, typedBy, type Item, type NewItem } from "../../sessions/items.ts";
-import { singleLine, snippet } from "../../util/text.ts";
+import { singleLine } from "../../util/text.ts";
+import { snippet } from "../../../plugins/chassis/src/text.ts";
 import { conversationWebUrl } from "../../util/conversation-links.ts";
 import { adminStatusFromGrants } from "../../admin/admin-service.ts";
 import { swallowAs } from "../../util/errors.ts";
@@ -333,6 +334,7 @@ export async function addConversationBlocks(turn: {
   credentialDescriptions: CredentialCatalog["credentialDescriptions"];
   scopeKeychainGrants: () => Promise<Parameters<typeof renderKeychainManifest>[0]["scopeGrants"]>;
   rosterMembers: DirectoryMember[] | undefined;
+  outsiders: boolean;
   keychain: ConversationKeychain | undefined;
   keychainNames: ReadonlyArray<{ id: string }>;
   screenedCredentials?: ReadonlyMap<string, { service: string; label: string }>;
@@ -349,12 +351,13 @@ export async function addConversationBlocks(turn: {
     credentialDescriptions,
     scopeKeychainGrants,
     rosterMembers,
+    outsiders,
     keychain,
     keychainNames,
     screenedCredentials,
     control,
   } = turn;
-  const rosterBlock = rosterMembers && renderConversationRoster(rosterMembers);
+  const rosterBlock = rosterMembers && renderConversationRoster(rosterMembers, outsiders);
   if (rosterBlock) turnContextBlocks["Who's in this conversation"] = rosterBlock;
   if (!keychain || !(deps.keychain || credentialDescriptions.length)) return { manifestEntries: [] };
   const named = new Set([actor, ...keychainNames].map(({ id }) => personKey(id)));

@@ -20,19 +20,16 @@ const STATE_BY_STATUS: Record<LoopItem["status"], LedgerState> = {
   failed: "failed",
 };
 
-const LEDGER_STATES: readonly LedgerState[] = ["pending", "processed", "held", "actioned", "dismissed", "failed"];
-
 export function ledgerState(item: Pick<LoopItem, "status">): LedgerState {
   return STATE_BY_STATUS[item.status];
 }
 
 export function isLedgerState(value: unknown): value is LedgerState {
-  return typeof value === "string" && (LEDGER_STATES as readonly string[]).includes(value);
+  return Object.values(STATE_BY_STATUS).some((state) => state === value);
 }
 
 export function isResolved(item: Pick<LoopItem, "status">): boolean {
-  const state = ledgerState(item);
-  return state === "actioned" || state === "dismissed";
+  return item.status === "shipped" || item.status === "skipped";
 }
 
 export function prioritizes(loop: Pick<Loop, "triage">): boolean {
@@ -78,8 +75,7 @@ export interface LedgerItemView {
   updatedAt: number;
 }
 
-export function agentSourcePayload(payload: LoopSourcePayload, source?: string): LoopSourcePayload {
-  if (source !== "slack") return payload;
+export function agentSourcePayload(payload: LoopSourcePayload): LoopSourcePayload {
   const result = { ...payload };
   for (const key of ["participants", "context"]) {
     if (Array.isArray(result[key]))
@@ -94,29 +90,28 @@ export function agentSourcePayload(payload: LoopSourcePayload, source?: string):
 }
 
 export function ledgerItemView(item: LoopItem, loop: Pick<Loop, "triage">, forAgent = false): LedgerItemView {
-  const triage = visibleTriage(loop, item.triage);
   return {
     id: item.id,
     loopId: item.loopId,
     dedupeKey: item.sourceKey,
     state: ledgerState(item),
-    sourcePayload: forAgent ? agentSourcePayload(item.sourcePayload ?? {}, item.source) : (item.sourcePayload ?? {}),
+    source: item.source,
+    summary: item.sourceSummary,
+    sourcePayload: forAgent ? agentSourcePayload(item.sourcePayload ?? {}) : (item.sourcePayload ?? {}),
+    sourceAt: item.sourceAt,
+    proposal: item.proposal,
     thread: item.thread ?? [],
     attempts: item.attempts,
+    parkedReason: item.parkedReason,
+    guidance: item.guidance,
+    actedAt: item.actedAt,
+    actionKind: item.actionKind,
+    actionResult: item.actionResult,
+    triage: visibleTriage(loop, item.triage),
+    verdict: item.verdict,
     outputIds: item.outputIds,
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
-    ...(item.source !== undefined ? { source: item.source } : {}),
-    ...(item.sourceSummary !== undefined ? { summary: item.sourceSummary } : {}),
-    ...(item.sourceAt !== undefined ? { sourceAt: item.sourceAt } : {}),
-    ...(item.proposal !== undefined ? { proposal: item.proposal } : {}),
-    ...(item.parkedReason !== undefined ? { parkedReason: item.parkedReason } : {}),
-    ...(item.guidance !== undefined ? { guidance: item.guidance } : {}),
-    ...(item.actedAt !== undefined ? { actedAt: item.actedAt } : {}),
-    ...(item.actionKind !== undefined ? { actionKind: item.actionKind } : {}),
-    ...(item.actionResult !== undefined ? { actionResult: item.actionResult } : {}),
-    ...(triage ? { triage } : {}),
-    ...(item.verdict ? { verdict: item.verdict } : {}),
   };
 }
 

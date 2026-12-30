@@ -546,7 +546,7 @@ function settingsPane(): TemplateResult {
   const section = settingsSection();
   const titled = NAV_VIEWS.has(section) && !settingsRoute(SETTINGS_BASE).session;
   return html`
-    <h1 class="settings-page-title">Settings</h1>
+    <h1 class="sr-only">Settings</h1>
     <div class="settings-layout with-nav">
       <div class="settings-side">
         ${settingsNav(section)}

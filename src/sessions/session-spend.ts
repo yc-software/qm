@@ -2,6 +2,7 @@ import { type PgPool, withPgTransaction } from "../persistence/pg-pool.ts";
 import { jsonbStringify } from "../util/text.ts";
 import { reportFailure } from "../util/errors.ts";
 import { claimRows, claimThenBind } from "../tenants/claim.ts";
+import type { ModelBilling } from "../model/model-route.ts";
 import type { ScopeId } from "../types.ts";
 import type { SessionOrigin, SessionStore, SpendRow } from "./session-store.ts";
 import { ancestry, SPEND_INDEXABLE } from "./session-schema.ts";
@@ -16,23 +17,26 @@ const spendSql = `WITH RECURSIVE ${ancestry(`s.parent_session_id IS NOT NULL AND
          SELECT (r.created_at / 86400000)::bigint AS day, s.scope_id,
               COALESCE(o.origin, s.origin) AS origin,
               COALESCE(o.cron_id, s.origin_id) AS cron_id, r.model,
+              r.transport_json::json ->> 'billing' AS billing, r.transport_json::json ->> 'provider' AS provider,
               COUNT(*) AS calls,
               COALESCE(SUM(cost_usd), 0)::text AS cost_usd,
               COALESCE(SUM(input), 0) AS input,
               COALESCE(SUM(output), 0) AS output,
               COALESCE(SUM(cache_read), 0) AS cache_read,
               COALESCE(SUM(cache_write), 0) AS cache_write
-         FROM (SELECT created_at, session_id, model,
-                      (spend_usage_json(usage_json) ->> 'costUsd')::double precision AS cost_usd,
-                      (spend_usage_json(usage_json) ->> 'input')::bigint AS input,
-                      (spend_usage_json(usage_json) ->> 'output')::bigint AS output,
-                      (spend_usage_json(usage_json) ->> 'cacheRead')::bigint AS cache_read,
-                      (spend_usage_json(usage_json) ->> 'cacheWrite')::bigint AS cache_write
-                 FROM session_llm_requests
-                WHERE created_at >= $1 AND created_at < $2 AND usage_json IS NOT NULL
-                  AND ${SPEND_INDEXABLE}
+         FROM (SELECT created_at, session_id, model, transport_json,
+                      (usage ->> 'costUsd')::double precision AS cost_usd,
+                      (usage ->> 'input')::bigint AS input,
+                      (usage ->> 'output')::bigint AS output,
+                      (usage ->> 'cacheRead')::bigint AS cache_read,
+                      (usage ->> 'cacheWrite')::bigint AS cache_write
+                 FROM (SELECT created_at, session_id, model, transport_json, usage_json::jsonb AS usage
+                         FROM session_llm_requests
+                        WHERE created_at >= $1 AND created_at < $2 AND usage_json IS NOT NULL
+                          AND ${SPEND_INDEXABLE}
+                       OFFSET 0) parsed
                UNION ALL
-               SELECT created_at, session_id, model,
+               SELECT created_at, session_id, model, transport_json,
                       (usage_json::jsonb ->> 'costUsd')::double precision AS cost_usd,
                       (usage_json::jsonb ->> 'input')::bigint AS input,
                       (usage_json::jsonb ->> 'output')::bigint AS output,
@@ -45,9 +49,10 @@ const spendSql = `WITH RECURSIVE ${ancestry(`s.parent_session_id IS NOT NULL AND
                OFFSET 0) r
          JOIN sessions s ON s.id = r.session_id
          LEFT JOIN origins o ON o.session_id = s.id
-        GROUP BY day, s.scope_id, COALESCE(o.origin, s.origin), COALESCE(o.cron_id, s.origin_id), r.model
+        GROUP BY day, s.scope_id, COALESCE(o.origin, s.origin), COALESCE(o.cron_id, s.origin_id), r.model,
+                 billing, provider
        )
-       SELECT * FROM rollup ORDER BY day, scope_id, origin, cron_id, model`;
+       SELECT * FROM rollup ORDER BY day, scope_id, origin, cron_id, model, billing, provider`;
 
 function rowToSpendRow(r: Record<string, unknown>): SpendRow {
   return {
@@ -56,6 +61,8 @@ function rowToSpendRow(r: Record<string, unknown>): SpendRow {
     scopeId: r.scope_id as ScopeId,
     origin: r.origin as SessionOrigin,
     cronId: (r.cron_id as string | null) ?? null,
+    billing: (r.billing as ModelBilling | null) ?? null,
+    provider: (r.provider as string | null) ?? null,
     calls: Number(r.calls),
     costUsd: Number(r.cost_usd),
     input: Number(r.input),

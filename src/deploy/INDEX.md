@@ -7,6 +7,7 @@ A published app is a set of files plus an entrypoint command that must listen on
 ## Entry points
 
 - `src/deploy/deploy-service.ts#createDeployService`: built once in `src/wiring.ts#createDeployService({`. The API layer reaches it through delegating methods in `src/api/app-published-apps.ts#createAppMethods`.
+- `src/deploy/deploy-store.ts#listOwnedAppsInScope` selects summaries for one owner and creation scope without version histories. Management uses `src/deploy/deploy-store.ts#ownsAppInScope` for the same check.
 - `src/deploy/deploy-service.ts#deployOrUpdate`: create, update, rename (`renameFrom`) or roll back (`rollbackTo`) by app name; the model's publish path.
 - `deploy` and `redeploy` on the same service: create and update with no `expected` check; used by `src/deploy/seeded-apps.ts#ensureSeededApp` and exposed through `createAppMethods`.
 - `src/deploy/deploy-service.ts#pushGit`: wraps one `git-receive-pack` run, then publishes the commit at `refs/heads/current`. Called by `src/api/app-published-apps.ts#runAppGitPush` for `src/api/routes/apps.ts#serveAppGit`.
@@ -19,7 +20,7 @@ A published app is a set of files plus an entrypoint command that must listen on
 - `src/deploy/seeded-apps.ts#ensureSeededApp`: installs or updates a built-in app (`calendar`, `todos`) from `apps-seed/`; reached from `src/api/routes/seeded-apps.ts#/v1/seeded-apps/:seed`.
 - `src/deploy/app-shell.ts#appShellHtml`: wrapper page the gateway serves to people who can manage the app (`src/api/routes/apps.ts#appShellHtml(`).
 - `src/deploy/access-token.ts#verifyDeployGitAccess` is called by `serveAppGit`; `mintDeployGitAccess` by `src/api/app-published-apps.ts#mintGitUrl` and `src/deploy/render-deploy-artifacts.ts#prepare`.
-- `src/deploy/viewer-session.ts#portalSession` and `portalSessionFrom`: open the portal session cookie for the gateway (`src/api/routes/apps.ts#portalSessionFrom`).
+- `src/deploy/viewer-session.ts#portalSession` and `portalSessionFrom`: verify the gateway's session cookie and classify the viewer as `portal`, `guest` or `app-member`. Only the selected host's key verifies a member handoff, which must carry a tenant and `appOnly`; a portal-key session with `appOnly` is a guest (`src/api/routes/apps.ts#portalSessionFrom`, `plugins/portal/src/session.ts#appSessionKey`).
 - `src/deploy/app-credentials.ts#appCredentialGrants`: used by `src/api/routes/credentials.ts#appBorrows` and by the `appEnv` hook in wiring. `src/deploy/deploy-store.ts#lentConnectors`: used by `src/api/connector-broker.ts#brokerConnectorCall`.
 - `src/deploy/docker-deploy-provider.ts#dockerDaemonFailure`: startup probe when the provider is docker (`src/start.ts#dockerDaemonFailure`). `src/deploy/page-views.ts#createPostgresAppPageViewLog`: built in wiring only when an apps domain is set (`src/wiring.ts#createPostgresAppPageViewLog(databaseUrl)`); `record` is called from `src/api/routes/apps.ts#recordPageView`.
 

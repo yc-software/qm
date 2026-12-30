@@ -55,21 +55,12 @@ test("sandbox manages the box out-of-band instead of running a command", async (
   assert.match(err.content[0]!.text!, /does not support restarting/);
 });
 
-test("sandbox advertises available management actions", async () => {
+test("a bot's sandbox tool refuses to change the default", async () => {
   const ref: ToolContextRef = {
     current: fakeToolContext(),
     emit: async () => undefined,
     scopeLabel: personalScope("U1"),
   };
-  const tools = createAgentTools(ref);
-  const sandbox = tools.find((t) => t.name === "sandbox")!;
-  const properties = (sandbox.parameters as { properties: Record<string, { enum?: string[] }> }).properties;
-  assert.deepEqual(properties.action!.enum, ["status", "restart", "list", "create", "set_default", "retire"]);
-  assert.ok(tools.some((t) => t.name === "execute"));
-  assert.ok(tools.some((t) => t.name === "background"));
-  const execute = tools.find((t) => t.name === "execute")!;
-  assert.equal("computer" in (execute.parameters as { properties: object }).properties, false);
-  assert.equal("to" in (execute.parameters as { properties: object }).properties, false);
   const botSandbox = createAgentTools(ref, { botActor: true }).find((t) => t.name === "sandbox")!;
   assert.match(
     textOut(await call(botSandbox, { action: "set_default", sandbox_id: "sb-1", purpose: "p" })),
@@ -110,7 +101,7 @@ test("sandbox management preserves approval handling", async () => {
     current: {
       ...fakeToolContext(),
       async restartComputer() {
-        throw new NeedsApproval("restart", "restart requested", "approval");
+        throw new NeedsApproval("restart", "restart requested");
       },
     },
     pendingApprovals: [],
@@ -451,9 +442,9 @@ test("execute and process approvals preserve intent and action identity", async 
     const entries: Array<Record<string, unknown>> = [];
     const tc = fakeToolContext();
     tc.execute = tc.backgroundStart = async () => {
-      throw new NeedsApproval("danger", "Review this", "approval", undefined, "sandbox:synthetic", {
-        session: false,
-        always: false,
+      throw new NeedsApproval("danger", "Review this", {
+        approvalKey: "sandbox:synthetic",
+        grantModes: { session: false, always: false },
       });
     };
     const ref: ToolContextRef = {

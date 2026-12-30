@@ -19,7 +19,8 @@ An org admin has full authority over the whole system. Their own tools work on a
 state with no owner hand-off: the ordinary cron, webhook, loop, skill, app and sharing calls
 accept an admin on any person's or scope's artifact by id (a cron task an admin rewrites keeps
 its owner, so it still runs with the owner's credentials). Ordinary lists still show only the
-admin's own; find others' ids with `/v1/admin/crons`, `/v1/admin/apps` or `/v1/admin/skills`. To use another person's linked
+admin's own; find others' ids with `/v1/admin/crons`, `/v1/admin/apps` or `/v1/admin/skills`. For inbox watches use
+`/v1/admin/watchers?scope=`. To use another person's linked
 credential, grant it to this conversation with
 `POST /v1/admin/keychain/grants {"credentialId","purpose","scope"?}`
 (ids from `GET /v1/admin/keychain`; scope defaults to this conversation), then name its
@@ -215,6 +216,18 @@ when. The invitation email needs Resend configured on core (`RESEND_API_KEY` +
 `emailSent:false`, tell the admin why (`emailProblem`); the `signInUrl` you get is the
 plain portal address, so once email works, re-invite with `"resendInvite":true` to send them a sign-in link. To give an external an admin role, invite them as a member, then grant
 the role (see [Admin grants](#admin-grants-promote--revoke)).
+
+## Outside people in Slack rooms
+
+While `external-slack-participants` is unset for the organization, the agent refuses in a Slack
+room with outsiders until an owner or org admin presses Trust on the refusal. That covers only
+the people it named. An installation may also list people it trusts in every room
+(`trusted_slack_outsiders`), so a room can work without anyone pressing Trust; turning the
+room off as below overrides that too. To undo it, call the `admin` tool's
+`configure` with the org scope, resource `external-slack-participants` and value
+`{"on":false,"room":"channel:<id>"}` (`group:<id>` for a group DM). It needs no computer. For the whole organization,
+`{"on":true}` allows every room, `{"on":false}` allows none and removes the button, and
+`{"on":null}` goes back to asking. Trust lets the agent answer members there; it is not an invitation and gives outsiders no sign-in.
 
 ## Admin grants (promote / revoke)
 

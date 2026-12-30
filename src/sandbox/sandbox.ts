@@ -72,9 +72,17 @@ export interface AgentComputerProfile {
   suspendsAfterIdleMs?: number;
   actsAsCreator?: boolean;
   internalOnly?: boolean;
+  liveLimit?: LiveComputerLimit;
   egressEnforcement?: EgressEnforcement;
   spec?: AgentComputerSpec;
   sizesMemory?: boolean;
+}
+
+export interface LiveComputerLimit {
+  group: string;
+  perScope?: number;
+  total?: number;
+  idleMs?: number;
 }
 
 export type ImageFor = (scopeId: string) => Promise<string | undefined>;
@@ -233,6 +241,12 @@ export interface Sandbox {
   teardown(handle: SandboxHandle, opts?: TeardownOptions): Promise<void>;
   destroyScope?(scopeId: string): Promise<void>;
   reapDeepIdle?(idleMs: number, devIdleMs?: number): Promise<{ reaped: number }>;
+  releaseNotices?: ReleaseNotices;
+}
+
+export interface ReleaseNotices {
+  authorized(authorization: string | undefined): boolean;
+  logPaths: readonly string[];
 }
 
 export class CapabilityUnsupportedError extends Error {

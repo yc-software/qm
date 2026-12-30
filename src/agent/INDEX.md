@@ -27,6 +27,8 @@ Example: a person writes while a turn is running. The run signal poll calls `src
 
 ## Can and can't
 
+In an opted-in guest chat, `src/agent/agent-tools.ts#ref.current?.manageApp` adds the operations in `src/tools/primitives.ts#APP_MANAGEMENT_ACTIONS` to apps. Only apps offer sharing in those guest turns, keyed on `manageApp` being present (`src/agent/agent-tools.ts#const sharing`). Their share action omits `move` (`src/agent/agent-tools/control.ts#function sharingTool`); other descriptions and schemas are the same as in other chats.
+
 Tools the model gets (`src/agent/agent-tools.ts#createAgentTools`, decided once per turn):
 
 - Can't use `cron`, `webhook`, `admin`, skill `save`/`edit`/`share`, files `share` or apps `share` unless the config has both `signingSecret` and `apiBaseUrl` (`src/agent/agent-tools.ts#controlTools: Boolean(config.signingSecret && config.apiBaseUrl)`). Skill `save`/`edit` also need `ref.current.selfApi`. `guidance` needs `controlTools` or `surfaceTools`.
@@ -53,7 +55,7 @@ Requests to the provider (the `onPayload` hook in `src/agent/agent-run.ts#create
 - Inline images and documents are replaced by placeholder text, oldest first, when the request JSON exceeds 9,000,000 bytes on the model gateway or `MAX_LLM_REQUEST_BYTES` otherwise (`src/agent/provider-payload.ts#trimPayloadToByteBudget`, `src/core/attachments.ts#MAX_LLM_REQUEST_BYTES`).
 - `src/agent/provider-payload.ts#guardOutputBudget` acts only when the request's output cap is under 1,024 tokens: it raises the cap, or throws `prompt is too long` when fewer than 1,024 tokens remain after a 4,096-token margin.
 - A document is sent as a native file block only for the API, provider and file-type combinations in `src/agent/document-inputs.ts#nativeDocumentFormat`; otherwise as extracted text. Extracted text is capped per turn at 100,000 characters, and further at the number of tokens left in the context window after the prompt and an 8,192-token reserve, applied as a character count (`src/agent/document-inputs.ts#createTurnDocumentInputs`, `src/core/documents.ts#fitDocumentText`). With documents attached, a payload with no message list or no user message throws.
-- Captured requests keep only system and developer instructions from the message list, with binary redacted, up to 2,000,000 characters (`src/agent/provider-payload.ts#sanitizeLlmPayload`). Capture needs `captureRequests` (`src/config.ts#PI_CAPTURE_REQUESTS`, default on) and `turn.recordLlmRequest`.
+- Captured requests keep only system and developer instructions from the message list, with binary redacted, up to 2,000,000 characters (`src/agent/provider-payload.ts#sanitizeLlmPayload`). Capture needs `captureRequests` (`src/config.ts#PI_CAPTURE_REQUESTS`, default on) and `turn.recordLlmRequest`. Each records its provider and payer; the payer comes from the gateway lookup for the model being sent, on the route the turn started with, so a fallback is recorded as it was routed (`src/agent/agent-run.ts#const billing = modelBilling(`).
 
 Replay (`src/agent/replay.ts#reconstructMessagesFromHistory`):
 
@@ -66,7 +68,7 @@ Goals (`src/agent/goal.ts#enforceGoal`):
 
 - After each OK round the model is re-prompted while the goal is `active`. Enforcement stops on user stop, runtime handoff, approval pause, pending approvals, a failed round, or cancel (`src/agent/agent-run.ts#blocked: () =>`), on a swarm hold (`src/agent/goal.ts#goalInboxHeld`), and when a round does not end OK within the wall clock.
 - A spent token cap sends one wind-down prompt and then stops, unless a goal inbox message arrives (`src/agent/goal.ts#capNoticeSent`).
-- The governor (a judge call over recent work) runs every 3 rounds or 30 minutes, only when `govern` is supplied, the goal is active and its cap is not spent. It can't pause a goal unless its previous verdict was `step_back` (`src/agent/goal.ts#applyGovernorVerdict`), and can't complete a goal at a checkpoint (`src/agent/goal.ts#governGoal` turns `complete` into `continue` unless the trigger is `completion`).
+- The governor (a judge call over recent work) runs every 3 rounds or 30 minutes, only when `govern` is supplied, the goal is active and its cap is not spent. It can't pause a goal unless its previous verdict was `step_back` (`src/agent/goal.ts#applyGovernorVerdict`), and can't complete a goal at a checkpoint (`src/agent/goal.ts#governGoal` turns `complete` into `continue` unless the trigger is `completion`); `enforceGoal` applies the checkpoint verdict as returned (`src/agent/goal.ts#if (verdict) applyGovernorVerdict`).
 - A user stop pauses an active goal (`src/agent/turn-settle.ts#settleTurnGoal`). An objective must be non-empty after trimming and has no length limit (`src/agent/goal.ts#createGoalRecord`). A `minUsd` floor is waived when any call in the turn had no price data (`src/agent/goal.ts#grindState`).
 
 Compaction (`src/agent/context-compaction.ts#planCompaction`):
@@ -79,7 +81,8 @@ Runtime:
 
 - `src/agent/runtime-choice.ts#resolveRuntimeChoice` order: a stored purpose runtime (cron, subagent, …) merged with explicit request fields; otherwise the requested model, then the session's own model if the scope setting has not changed since, then the scope setting, the org setting, the fallback. A requested model that is not approved, or a chosen model with an unavailable reason, throws `NonRetryableTurnError`; a stored scope model that is only unsupported falls back to the org setting (`src/agent/runtime-choice.ts#effectiveChatSetting`).
 - The `runtime` service (`src/agent/runtime-control.ts#createRuntimeService`) refuses org scopes, another person's personal scope, and claims that fail `authorizesCapabilityScope` (`forbidden`). `set` also requires `personAuthority` and not `botActor` (`src/api/artifact-share.ts#carriesPersonAuthority`; error `authority_required`). With `individualAuth` and a personal model account (not `company`), the snapshot labels each model the person's own credentials serve with a personal source (`src/api/runtime-config.ts#withPersonalSources`). `lifetime: "scope"` saves the choice with `setRuntimeSelection`; the default `task` only hands off.
-- Effort `adaptive` or `default` throws when the model does not support it (`src/agent/turn-effort.ts#applyReasoningMode`). Fast mode is dropped silently for models outside `fastModeModelIds()` (`src/agent/runtime-choice.ts#normalizeRuntimeChoice`), except that an explicit request for it on top of a stored purpose runtime throws (`src/agent/runtime-choice.ts#fast mode is not supported by`).
+- The `runtime` service resolves personal access with the account of the running turn, not the person's saved account (`src/agent/runtime-control.ts#currentModelRequestContext().modelAccount`).
+- Effort `adaptive` or `default` throws when the model does not support it (`src/agent/turn-effort.ts#applyReasoningMode`). Fast mode is dropped silently for models outside `fastModeModelIds()` (`src/agent/runtime-choice.ts#normalizeRuntimeChoice`), except that an explicit request for it on top of a stored purpose runtime throws (`src/agent/runtime-choice.ts#fast mode is not supported by`). On a direct call with a customer's own OpenAI key, a chosen fast mode is not requested, because that call never sends `service_tier`; the turn's model and the provider fallback model both apply this (`src/agent/agent-run.ts#sendsServiceTier(route.model.provider`, `src/agent/agent-run.ts#sendsServiceTier(fallback.model.provider`).
 - Automated turns that are not cron or loop fires default to effort `xhigh` and fast mode off; infrequent cron fires get only fast mode off (`src/agent/runtime-choice.ts#turnModelOptions`, `src/core/turn-options.ts#turnRuntimePurpose`). Cron-purpose turns get `xhigh` and fast mode off in `resolveRuntimeChoice` unless a purpose runtime is stored.
 
 Utilities (`src/agent/agent-run.ts#createAgent`):
@@ -99,6 +102,7 @@ Utilities (`src/agent/agent-run.ts#createAgent`):
 
 ## Already here, don't rebuild
 
+- Surrogate-safe cuts: `plugins/chassis/src/text.ts#headSlice` for the head, `src/util/text.ts#tailSlice` for the tail.
 - One model call with no tools: `Agent.oneShot` or `Agent.judge` (utility route), or the exported `oneShot` (Entry points) when you have a route.
 - Items to provider messages: `src/agent/replay.ts#reconstructMessagesFromHistory`. Items to a plain text transcript: `src/agent/context-compaction.ts#compactTranscript`.
 - Token estimates for items, cached: `src/agent/context-compaction.ts#estimateHistoryTokens`.

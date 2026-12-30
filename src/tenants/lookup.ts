@@ -3,6 +3,7 @@ import { type Tenant, withTenant } from "./context.ts";
 
 export type TenantKey =
   | "slack_team"
+  | "slack_app"
   | "webhook"
   | "loop_ingress"
   | "oauth_flow"
@@ -13,7 +14,8 @@ export type TenantKey =
   | "slack_bridge"
   | "app_host"
   | "ando_workspace"
-  | "teams_tenant";
+  | "teams_tenant"
+  | "sandbox";
 
 export interface TenantLookup {
   tenantFor(key: TenantKey, value: string | undefined): Promise<string | undefined>;

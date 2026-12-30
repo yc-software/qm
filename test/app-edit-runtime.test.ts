@@ -15,7 +15,7 @@ import { stopAtEnd, testCore } from "./support/build-app.ts";
 
 const ADMIN = { "content-type": "application/json", "x-admin-actor": "admin-alice@default-org" };
 type Runtime = { modelId: string; effortLevel?: string; fastMode?: boolean };
-type Body = { effective: Runtime; appEditRuntime?: Runtime };
+type Body = { effective: Runtime; appEditRuntime?: Runtime; fastModeModelIds: string[] };
 
 function start(overrides: Parameters<typeof testConfig>[0]) {
   const config = testConfig({ dataDir: mkdtempSync(join(tmpdir(), "app-edit-runtime-")), ...overrides });
@@ -45,35 +45,25 @@ async function setAppEditRuntime(base: string, body: unknown): Promise<number> {
   return res.status;
 }
 
-test("app edit chats default to Sol Ultrafast, the org setting replaces it, and clearing it restores the default", async () => {
+test("an own OpenAI key is offered neither Sol Ultrafast for app edits nor fast mode, and the org setting still applies", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
   const srv = start({ openaiApiKey: "deployment-openai-key", anthropicApiKey: "deployment-anthropic-key" });
   try {
     const before = await runtimeConfig(srv.base);
-    assert.deepEqual(before.appEditRuntime, { modelId: "gpt-6.1-sol-ultrafast" });
-    assert.notEqual(before.effective.modelId, "gpt-6.1-sol-ultrafast");
-    assert.equal(await setAppEditRuntime(srv.base, { modelId: "gpt-6.1-sol", effortLevel: "high" }), 200);
-    const set = await runtimeConfig(srv.base);
-    assert.deepEqual(set.appEditRuntime, { modelId: "gpt-6.1-sol", effortLevel: "high" });
-    assert.deepEqual(set.effective, before.effective);
-    assert.equal(await setAppEditRuntime(srv.base, { inherit: true }), 200);
-    assert.deepEqual((await runtimeConfig(srv.base)).appEditRuntime, { modelId: "gpt-6.1-sol-ultrafast" });
-  } finally {
-    await srv.close();
-  }
-});
-
-test("a deployment that does not offer Sol Ultrafast falls back to the conversation runtime and logs why", async (t) => {
-  const warn = t.mock.method(console, "warn", () => {});
-  const srv = start({ anthropicApiKey: "deployment-anthropic-key" });
-  try {
-    const body = await runtimeConfig(srv.base);
-    assert.equal(body.appEditRuntime, undefined);
-    assert.ok(body.effective.modelId.startsWith("claude-"));
+    assert.equal(before.appEditRuntime, undefined);
+    assert.ok(before.fastModeModelIds.includes("claude-opus-5-5"));
+    assert.ok(!before.fastModeModelIds.includes("gpt-6.1-sol"));
     const logged = warn.mock.calls.find((call) => String(call.arguments[0]).includes("app edit runtime unavailable"));
     assert.deepEqual(logged?.arguments[1], {
       modelId: "gpt-6.1-sol-ultrafast",
       reason: "not offered to this person on this deployment",
     });
+    assert.equal(await setAppEditRuntime(srv.base, { modelId: "gpt-6.1-sol", effortLevel: "high" }), 200);
+    const set = await runtimeConfig(srv.base);
+    assert.deepEqual(set.appEditRuntime, { modelId: "gpt-6.1-sol", effortLevel: "high" });
+    assert.deepEqual(set.effective, before.effective);
+    assert.equal(await setAppEditRuntime(srv.base, { inherit: true }), 200);
+    assert.equal((await runtimeConfig(srv.base)).appEditRuntime, undefined);
   } finally {
     await srv.close();
   }

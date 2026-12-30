@@ -8,6 +8,8 @@ Turn flags (`external`, `strictReadOnly`, `enforceScreen`, `personAuthorityTurn`
 
 ## Entry points
 
+- `src/core/orchestrator/types.ts#SurfaceContextPuller` accepts an explicit tenant for coalescing channel roster refreshes; it is not part of the surface query payload.
+
 In the order `handleTurn` calls them, unless another caller is named.
 
 - Admission: `src/core/orchestrator/admit.ts#sharedChatInput` (re-homes a DM request for a shared chat onto its group), `src/core/orchestrator/admit.ts#admitSubagentSession`, `src/core/orchestrator/admit.ts#createManagedRoster` (roster-version check and write guard for managed groups), `src/core/orchestrator/admit.ts#admitSharedChat`, `src/core/orchestrator/admit.ts#admitAudienceAndBudget`, `src/core/orchestrator/admit.ts#checkSpendLimit`. Each check yields a refusal `TurnResult` or lets the turn pass.
@@ -70,9 +72,10 @@ Sandboxes and tools:
 - Can: use the default computer, a disposable scratch computer, a named sandbox resource, also one owned by another scope when `src/sandbox/sandbox-resources.ts#createTurnSandboxAccess` allows it, or a job computer (`src/core/orchestrator/sandboxes.ts#createTurnSandboxes`).
 - First default computer and bot actors: `src/sandbox/INDEX.md` (Can and can't). Which existing computers a bot may use is `src/sandbox/sandbox-resources.ts#botMayUseComputers`.
 - Can't: use a default computer owned by another scope on an external turn (`src/core/orchestrator/sandboxes.ts#openScoped`).
+- The turn's member facts (`MemberTurn`: a non-bot internal actor, an all-internal audience, not a webhook) are built once by `createTurnSandboxAccess` and returned from `createTurnSandboxes` as `memberTurn`, for `sandbox create` (`src/core/orchestrator/sandboxes.ts#memberTurn`).
 - A resource in another scope gets only `AGENT_API_URL` and, under `reviewGate`, the review-gate variables and `AUTO_PILOT_REVIEW_TOKEN`; it never gets `AGENT_API_TOKEN` or the turn's other env. Its egress token is minted for that resource's policy (`src/core/orchestrator/sandboxes.ts#crossScopeEnv`).
 - Scratch computers are destroyed when the turn's pool is released, with three tries; a failure is audited, recorded and rethrown from `reclaimBox` (`src/core/orchestrator/sandboxes.ts#releasePool`).
-- On an external turn the tool context is a deny-by-default proxy. Allowed: `attach`, `history`, `historyOpen`, connector tools when the turn has them, `execute` on the default computer or an authorized `sandboxId`, `sandboxResources`, and `computerStatus` without an id. Scratch execution is denied and `scratchAvailable` reads `false` (`src/core/orchestrator/external-tools.ts#allowed`, `src/core/orchestrator/external-tools.ts#scratchAvailable`).
+- On an external turn the tool context is a deny-by-default proxy. Allowed: `attach`, `history`, `historyOpen`, connector tools when the turn has them, workspace file reads and writes, skill discovery and reading, background processes without monitors, apps and crons when guest actions are enabled (`src/core/orchestrator/external-tools.ts#allowGuestActions`), `execute` on the default computer or an authorized `sandboxId`, `sandboxResources`, and `computerStatus` without an id. Scratch execution is denied and `scratchAvailable` reads `false` (`src/core/orchestrator/external-tools.ts#allowed`, `src/core/orchestrator/external-tools.ts#scratchAvailable`).
 - Background jobs require `deps.processes` and a sandbox that supports process sessions; job watches also require `deps.monitors` (`src/core/orchestrator/turn-tools.ts#supportsProcessSessions`).
 - Attach is counted across the turn against `src/core/attachments.ts#MAX_OUTBOUND_FILES` (per-call limits: `src/core/INDEX.md`). Text-only and no-files surfaces refuse, and a `strictReadOnly` turn has no `attach` at all (`src/core/orchestrator.ts#attachStaging.attach`).
 - Files registered in a turn are owned by the actor's personal scope, or by the conversation scope when external, and are read-granted to the default publish audience plus the conversation scope for a group or DM (`src/core/orchestrator/turn-tools.ts#fileOwnerScopeId`).
@@ -82,8 +85,10 @@ Model, history, replies:
 
 - A turn on a personal model account does not fall back to company access: with no usable personal credential it throws a non-retryable error (`src/core/orchestrator/turn-runtime.ts#loadRuntimeAuth`, awaited at `src/core/orchestrator.ts#initialRuntimeAuth`). Without `deps.userModelCredentials` every turn uses company access.
 - Pre-turn compaction starts above 90% of the history budget, background compaction above 70% (`src/agent/context-compaction.ts#COMPACT_HARD_FRACTION`, `src/agent/context-compaction.ts#COMPACT_SOFT_FRACTION`). The budget comes from `deps.agent.contextTokenBudget`, else at most 120,000 tokens (`src/core/orchestrator/compaction.ts#MAX_CONTEXT_TOKENS`). Managed-group scopes are never summarized by a model call (`src/core/orchestrator/compaction.ts#summarizerFor`).
+- A surface-tools turn that ends with unposted text gets one nudge to post or decline if a person spoke or another session woke it, such as a finished helper; addressed text is posted directly (`src/core/orchestrator/reply-check.ts#function surfaceReplyAction`).
 - Interim replies are not enqueued on web, in `strictReadOnly`, or without a destination. On a surface-tools turn they go out only if the turn was addressed and nothing is posted yet (`src/core/orchestrator/reply-check.ts#interimReplyDelivery`).
 - Next-prompt suggestions require `deps.agent.suggestNextPrompt` and a transcript whose last visible entry is an assistant reply (`src/core/orchestrator/turn-helpers.ts#renderNextPromptTranscript`). On the person's own main chat only items after the last clear are read (`src/core/orchestrator/next-prompt.ts#sinceClear`).
+- Admission refuses a conversation with outsiders unless the request already runs as external, or the surface supports outside participants and `outsiderAccess` answers `allowed` for that room and those people (`src/core/orchestrator/admit.ts#deps.config.outsiderAccess`). An admitted room's roster block tells the agent that outsiders read what it posts (`src/core/orchestrator/prompt-blocks.ts#export function renderConversationRoster`, passed by `src/core/orchestrator/turn-prompt.ts#renderConversationRoster(rosterMembers, outsiders)`). `outsiderKey` survives the turn's round trip to an assertion (`src/core/orchestrator/turn-helpers.ts#p.outsiderKey`).
 
 ## State
 
@@ -100,8 +105,9 @@ Model, history, replies:
 
 ## Already here, don't rebuild
 
+- Surrogate-safe cuts: `plugins/chassis/src/text.ts#headSlice`, and `plugins/chassis/src/text.ts#snippet` for a one-line preview ending in `…`.
 - Idempotent delivery keys for one turn: `src/core/orchestrator/turn-helpers.ts#turnPostKeys`. Counting which surface posts a partial turn already made: `src/core/orchestrator/turn-helpers.ts#surfaceEnqueues`.
-- Turning an input back into a storable `TurnRequest`: `src/core/orchestrator/turn-helpers.ts#replayableRequest`.
+- Turning an input back into a storable `TurnRequest`: `src/core/orchestrator/turn-helpers.ts#replayableRequest`. It keeps `modelAccount`, so a replay stays on the account the message was sent on.
 - Screening long text in chunks with a single combined verdict: `src/core/orchestrator/security-screen.ts#screenChunks`.
 - Keeping the system prompt stable and sending only the difference: `src/core/orchestrator/prompt-snapshot.ts#systemPromptSnapshot`.
 - "Say it only when it changed since it was last shown": `src/core/orchestrator/prompt-blocks.ts#membershipEvent`, `src/core/orchestrator/prompt-blocks.ts#guidanceUpdateEvent`, `src/core/orchestrator/prompt-blocks.ts#clientSurfaceEvent`, `src/core/orchestrator/prompt-blocks.ts#conversationHeaderEvent`, `src/core/orchestrator/app-source.ts#appSourceShown`. All but the header use `src/agent/context-snapshot.ts#retainedSnapshot`.
@@ -173,7 +179,7 @@ Model, history, replies:
 - An eager `provision(true)` does not count as use; such a computer is torn down with `homeUnchanged` (`src/core/orchestrator/sandboxes.ts#scopedUsed`).
 - `src/core/orchestrator/capability-tokens.ts#mintControlPlaneTokens` writes into the caller's `connectorEnv` and adds the "Model access" block to `turnContextBlocks`. `src/core/orchestrator/sandboxes.ts#createTurnSandboxes` also writes `REVIEW_GATE_ENV` into `connectorEnv`.
 - `src/core/orchestrator/model-budget.ts#handleModelBudgetCap` returns text and also sends the admin notices. `suggest` in `src/core/orchestrator/next-prompt.ts#loadProfile` also starts a background profile rebuild.
-- A new property on the tool context reads as `undefined`, or throws when called, on external turns until it is added to `src/core/orchestrator/external-tools.ts#allowed`.
+- A new property on the tool context reads as `undefined`, or throws when called, on external turns until it is added to `src/core/orchestrator/external-tools.ts#allowed`. The names there are typed as `keyof ToolContext`, so a renamed or misspelled one fails typecheck.
 - The heading "Crons scheduled here" also lists webhooks and job watches (`src/core/orchestrator/prompt-blocks.ts#renderStandingObligations`).
 - Skill gating (`src/core/orchestrator/turn-helpers.ts#filterAvailableSkills`) is a fixed table keyed by skill name, whatever scope the skill came from: `src/core/orchestrator/turn-helpers.ts#GATED_SKILLS`.
 - `src/core/orchestrator/prompt-snapshot.ts#promptChanges` has no production caller: only `test/environment-events.test.ts` and `test/system-prompt-order.test.ts` import it.

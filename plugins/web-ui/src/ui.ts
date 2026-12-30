@@ -4,7 +4,9 @@ import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
 import { tip } from "./tooltip.ts";
 import { Check, ChevronDown, Download, type IconNode } from "lucide";
-import { icon, iconElement } from "./icons.ts";
+import { icon } from "./icons.ts";
+import { reportHandledError } from "./browser-errors.ts";
+import { snippet } from "../../chassis/src/text.ts";
 
 export function brandName(): string {
   if (typeof document === "undefined") return "QM";
@@ -217,7 +219,7 @@ export function menuSelect(props: {
 export function initials(s: string): string {
   const base = (s.split("@")[0] || s).trim();
   const parts = base.split(/[.\-_ ]+/).filter(Boolean);
-  const two = parts.length >= 2 ? (parts[0]?.[0] ?? "") + (parts[1]?.[0] ?? "") : base.slice(0, 2);
+  const two = (parts.length >= 2 ? parts.slice(0, 2).map((part) => [...part][0]) : [...base].slice(0, 2)).join("");
   return (two || "?").toUpperCase();
 }
 
@@ -296,8 +298,8 @@ const copyFeedback = new WeakMap<HTMLButtonElement, ReturnType<typeof setTimeout
 export async function copyText(text: string, btn?: HTMLButtonElement): Promise<void> {
   try {
     await navigator.clipboard.writeText(text);
-  } catch {
-    return;
+  } catch (error) {
+    return reportHandledError("web:copy_text", error);
   }
   if (!btn) return;
   clearTimeout(copyFeedback.get(btn));
@@ -309,8 +311,7 @@ export async function copyText(text: string, btn?: HTMLButtonElement): Promise<v
 }
 
 export function actionSnippet(action: string): string {
-  const s = action.trim().replace(/\s+/g, " ");
-  return s.length > 48 ? `${s.slice(0, 47)}…` : s || "(no action)";
+  return snippet(action, 48) || "(no action)";
 }
 
 export function closeFormMenus(): boolean {
@@ -361,24 +362,6 @@ export function toggleFormMenu(e: Event): void {
   if (!menu) return;
   menu.hidden = !open;
   if (open) placeMenuPopover(menu);
-}
-
-export function setFormMenuValue(control: HTMLElement | null, value: string, labelText: string): void {
-  if (!control) return;
-  const input = control.querySelector<HTMLInputElement>('input[type="hidden"]');
-  if (input) input.value = value;
-  const label = control.querySelector<HTMLElement>(".menu-label");
-  if (label) label.textContent = labelText;
-  control.querySelectorAll<HTMLButtonElement>(".menu-option").forEach((option) => {
-    const active = option.dataset.value === value;
-    option.classList.toggle("active", active);
-    option.setAttribute("aria-checked", active ? "true" : "false");
-    option.querySelector("svg")?.remove();
-  });
-  const activeOption = Array.from(control.querySelectorAll<HTMLButtonElement>(".menu-option")).find((option) =>
-    option.classList.contains("active"),
-  );
-  if (activeOption) activeOption.append(iconElement(Check, 15));
 }
 
 export function fileLabel(name: string, size?: number): TemplateResult {

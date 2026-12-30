@@ -13,7 +13,7 @@ import type {
 } from "../types.ts";
 import { slackAppOf, wornOn } from "../types.ts";
 import {
-  openGroupViaSurface,
+  reachDirectory,
   reachEnqueue,
   throughItsPoster,
   resolveReachTarget,
@@ -48,7 +48,7 @@ import {
   type TriggerBot,
 } from "../surface-cache/channel-policy-store.ts";
 import { isoFromTs } from "../util/message-tag.ts";
-import { errMessage, swallowAs } from "../util/errors.ts";
+import { errMessage, reportFailure, swallowAs } from "../util/errors.ts";
 import { adminSessionUrl } from "../util/admin-links.ts";
 import {
   itemsForRun,
@@ -91,7 +91,7 @@ async function waitForDeliverySettle(deliveries: Pick<DeliveryStore, "get">, id:
     try {
       d = await deliveries.get(id);
     } catch (err) {
-      console.error("%s", "[surface] delivery settle check failed:", (err as Error).message);
+      reportFailure("surface delivery settle check", err);
       return null;
     }
     if (d && (d.deliveredAt !== null || d.failedReason !== undefined)) return d;
@@ -386,7 +386,8 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
     currentDestination.type === SLACK && deps.externalSlackPolicies?.[currentDestination.account?.id ?? "default"],
   );
   const internalAudience = ctx.internalAudience === true;
-  const crossScopeReadBlocked = !internalAudience && currentDestination.audienceScopeId !== scopeId;
+  const ownRoom = currentDestination.audienceScopeId === scopeId;
+  const crossScopeReadBlocked = !internalAudience && !ownRoom;
   const readBlockedMessage = crossScopeReadBlocked
     ? "reading another conversation requires an all-internal audience"
     : undefined;
@@ -444,22 +445,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       return { ok: true, destination: { ...currentDestination, target: conversation.channelRef } };
     }
     const r: ReachResolution = await resolveReachTarget(
-      {
-        resolveRecipient: (q) => deps.directory.resolve(q),
-        resolveChannel: (q) => deps.directory.resolveChannel(q),
-        channelMember: (c, p) => deps.directory.channelMember(c, p),
-        resolveGroup: (parts) => deps.directory.resolveGroupByParticipants(parts, SLACK),
-        groupMember: (g, p) => deps.directory.groupMember(g, p),
-        directoryMember: (p) => deps.directory.get(p),
-        ...(surfaceContext
-          ? {
-              openGroup: (parts: readonly string[]) =>
-                openGroupViaSurface((query) => surfaceContext.pull(SLACK, query), parts),
-              registerGroup: (g: string, parts: readonly string[]) =>
-                deps.directory.upsertGroup(tenant, g, parts, SLACK),
-            }
-          : {}),
-      },
+      reachDirectory(deps.directory, surfaceContext, tenant),
       {
         ...(target.channel !== undefined ? { channel: target.channel } : {}),
         ...(target.recipient !== undefined ? { recipient: target.recipient } : {}),
@@ -524,6 +510,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
     if (!target) return { ok: false as const, message: nothingHere };
     const result = await surfaceContext.pull(input.surface ?? "unknown", {
       conversationTarget: target,
+      ownRoom,
       viewer: actor.id,
       ...rateLimitRecipient,
       ...(count !== undefined ? { count } : {}),
@@ -769,15 +756,12 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
           return {
             ok: false,
             message:
-              "[live search runs as the asking person's own Slack login, and this turn has no connected one. " +
-              "Reading this conversation's history needs no personal login, so read it before concluding anything is missing; " +
-              "only if the message is elsewhere, and a person asked, point them at " +
+              "[live search needs the asking person's own Slack login and this turn has no connected one; " +
+              "this conversation's history is still readable. They can connect Slack at " +
               (deps.publicWebUrl
                 ? `${deps.publicWebUrl.replace(/\/$/, "")}/connect/slack/self-connect`
                 : "the web UI's Connectors page") +
-              " to connect their Slack (signing in there identifies them; no link needs minting) " +
-              "instead of concluding the message doesn't exist; " +
-              "on an autonomous turn just say what you couldn't search]",
+              "]",
           };
         if (result.note && !result.messages?.length) return { ok: false, message: result.note };
         return withCoverage({
@@ -817,6 +801,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       if (!dest.target) return { ok: false, message: "this conversation has nothing to search" };
       const result = await surfaceContext.pull(input.surface ?? "unknown", {
         conversationTarget: dest.target,
+        ownRoom,
         viewer: actor.id,
         ...rateLimitRecipient,
         count: SURFACE_READ_MAX,

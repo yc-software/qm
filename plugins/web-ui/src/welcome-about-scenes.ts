@@ -134,7 +134,7 @@ function swap(before: TemplateResult | string, after: TemplateResult | string, a
 
 function slackMessage(who: Who, time: string, body: TemplateResult, at?: number): TemplateResult {
   return html`<div class="sl-msg ${timed({ at })}" style=${timing({ at })}>
-    ${avatar(who, 30)}
+    ${avatar(who, 34)}
     <div class="sl-b">
       <div class="sl-h">
         <b>${nameOf(who)}</b>${who === "qm" ? html`<i class="sl-app">APP</i>` : nothing}<time>${time}</time>

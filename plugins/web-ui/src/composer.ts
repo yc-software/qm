@@ -8,7 +8,7 @@ import { slackHint, slackInput, type SlackSkin } from "./composer-slack";
 import { reportHandledError } from "./browser-errors.ts";
 import { appEditSlug } from "../../chassis/src/app-edit";
 import { runtimeConfigKey, loadRuntimeConfig, saveRuntimeConfig, subscribeRuntimeConfig } from "./runtime-config-store";
-import { getRuntimeConfig, type RuntimeConfig } from "./runtime-config-cache.ts";
+import { getRuntimeConfig, type ModelAccount, type RuntimeConfig } from "./runtime-config-cache.ts";
 import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
 import { createFileDragState } from "./file-drag";
 import type { Attachment } from "@earendil-works/pi-web-ui";
@@ -61,7 +61,9 @@ import {
   defaultEffortForModel,
   defaultModelValue,
   getModelOptions,
-  migrateStoredModelValue,
+  modelOptionAccount,
+  modelOptionFor,
+  modelPickValue,
   type EffortLevel,
   type ModelOption,
   type ModelOptionValue,
@@ -108,21 +110,16 @@ import { sendToNewChat } from "./bot-chat";
 
 export type ComposerMenu = "effort" | "model" | "settings" | "loadout";
 
-const LEGACY_MODEL_STORAGE_KEY = "web-ui:model";
 const THREAD_PICKS_STORAGE_KEY = "web-ui:model-picks";
-const THREAD_PICKS_CAP = 50;
 function loadThreadPicks(): Map<string, ModelOptionValue> {
   try {
     const raw: unknown = JSON.parse(localStorage.getItem(THREAD_PICKS_STORAGE_KEY) ?? "[]");
-    if (Array.isArray(raw)) {
-      const pairs = raw.filter(
-        (p): p is [string, string] => Array.isArray(p) && typeof p[0] === "string" && typeof p[1] === "string",
+    if (Array.isArray(raw))
+      return new Map(
+        raw.filter(
+          (p): p is [string, string] => Array.isArray(p) && typeof p[0] === "string" && typeof p[1] === "string",
+        ),
       );
-      const migrated = pairs.map(([ref, value]): [string, string] => [ref, migrateStoredModelValue(value)]);
-      if (migrated.some(([, value], index) => value !== pairs[index]![1]))
-        persistPreference(THREAD_PICKS_STORAGE_KEY, JSON.stringify(migrated));
-      return new Map(migrated.slice(-THREAD_PICKS_CAP));
-    }
   } catch (error) {
     reportHandledError("web:thread_picks", error);
   }
@@ -143,9 +140,7 @@ if (typeof window !== "undefined") {
 
 export function rememberThreadPick(threadRef: string, value: ModelOptionValue): void {
   const merged = loadThreadPicks();
-  merged.delete(threadRef);
   merged.set(threadRef, value);
-  while (merged.size > THREAD_PICKS_CAP) merged.delete(merged.keys().next().value as string);
   threadModelPicks = merged;
   persistPreference(THREAD_PICKS_STORAGE_KEY, JSON.stringify([...merged]));
 }
@@ -161,15 +156,11 @@ function carryModelPick(fromThreadRef: string | null, toThreadRef: string): void
   if (pick) rememberThreadPick(toThreadRef, pick);
 }
 
-function modelOptionFor(value: ModelOptionValue, scopeKey?: string | null): ModelOption | undefined {
-  return getModelOptions(scopeKey).find((option) => option.value === value);
-}
-
 function persistPreference(key: string, value: string): void {
   try {
     localStorage.setItem(key, value);
-  } catch {
-    void 0;
+  } catch (error) {
+    reportHandledError("web:save_preference", error);
   }
 }
 
@@ -210,18 +201,11 @@ function slashQuery(draft: string): string | null {
   return m ? (m[2] ?? "") : null;
 }
 
-export function resyncModelSelection(): void {
-  try {
-    localStorage.removeItem(LEGACY_MODEL_STORAGE_KEY);
-  } catch {
-    void 0;
-  }
-}
-
 export interface ComposerSubmission {
   model: string;
   thinkingLevel?: string;
   fastMode?: boolean;
+  modelAccount?: ModelAccount;
   attachments?: CoreAttachment[];
 }
 
@@ -432,7 +416,9 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     return composerState.fastMode === true;
   }
 
-  const composerTextarea = () => ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input");
+  const formId = `composer-${crypto.randomUUID()}`;
+  const form = () => ctx.chat.state.host?.querySelector<HTMLElement>(`#${formId}`) ?? null;
+  const composerTextarea = () => form()?.querySelector<HTMLTextAreaElement>(".composer-input");
 
   function focusComposerAt(cursor?: number): void {
     requestAnimationFrame(() => {
@@ -458,7 +444,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     focus: () => focusComposerAt(),
     restingHeight: () => {
       const rows = [".composer-input", ".composer-toolbar"].flatMap((part) => {
-        const row = ctx.chat.state.host?.querySelector(part)?.getBoundingClientRect();
+        const row = form()?.querySelector(part)?.getBoundingClientRect();
         return row ? [row] : [];
       });
       if (!rows.length) return 0;
@@ -470,6 +456,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         threadRef: ctx.chat.state.threadRef!,
         scopeId: ctx.chat.state.scopeId,
         sessionId: () => ctx.chat.state.sessionId,
+        modelAccount: pickedAccount,
         onChange,
       }),
   });
@@ -509,6 +496,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   function currentModelOption(): ModelOption | undefined {
     const picked = ctx.chat.state.threadRef ? threadModelPicks.get(ctx.chat.state.threadRef) : undefined;
     return modelOptionFor(picked ?? defaultModelId(), scopeKey());
+  }
+
+  function pickedAccount(): ModelAccount | undefined {
+    const selected = currentModelOption();
+    return selected && !followsDefault() ? modelOptionAccount(selected, scopeKey()) : undefined;
   }
 
   function followsDefault(): boolean {
@@ -573,7 +565,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const pick = threadRef ? threadModelPicks.get(threadRef) : undefined;
     const picked = pick ? modelOptionFor(pick, scopeKey()) : undefined;
     if (!threadRef || !previous || !picked) return;
-    if (picked.model.id !== previous.modelId) return;
+    if (picked.value !== previous.modelId) return;
     forgetThreadPick(threadRef);
     effortOverride = undefined;
     fastModeOverride = undefined;
@@ -589,7 +581,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         (option) => presetModelId(option.value) === presetModelId(selected!.value),
       );
       if (preferred && preferred.value !== selected.value) {
-        rememberThreadPick(threadRef, preferred.value);
+        rememberThreadPick(threadRef, modelPickValue(preferred, scopeKey()));
         selected = preferred;
       }
     }
@@ -643,7 +635,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         if (current && settings) {
           if (effortSelectionRevision === effortRevision) effortOverride = settings.effort;
           if (fastSelectionRevision === fastRevision) fastModeOverride = settings.fast;
-          if (ctx.chat.state.threadRef) rememberThreadPick(ctx.chat.state.threadRef, current.value);
+          if (ctx.chat.state.threadRef)
+            rememberThreadPick(ctx.chat.state.threadRef, modelPickValue(current, scopeKey()));
           rememberActiveTweaks(current);
         } else if (
           !change.keep &&
@@ -731,10 +724,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
             ariaLabel: "Replacement model",
             value: "",
             options: html`<option value="" selected>Select a model…</option>
-              ${getModelOptions(scopeKey()).map((option) => html`<option value=${option.value}>${option.label}</option>`)}`,
+              ${getModelOptions(scopeKey()).map((option) => html`<option value=${option.value}>${option.label}${option.source ? ` · ${option.source}` : ""}</option>`)}`,
             onChange: async (value) => {
               const option = modelOptionFor(value, scopeKey());
               if (!option) return;
+              if (option.account) return selectModel(value, agent);
               await changeScopeRuntime({ modelId: option.model.id }, agent);
               if (getRuntimeConfig(scopeKey())?.effective.modelId === option.model.id) selectModel(value, agent);
             },
@@ -789,6 +783,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
     return html`
       <form
+        id=${formId}
         class="composer-wrap ${compact ? "compact" : ""} ${docked.length ? "has-approval" : ""} ${voice.active() ? "voice-active" : ""}"
         @submit=${(e: Event) => submitComposer(e, agent)}
         @keydown=${(e: KeyboardEvent) => composerShortcut(e, agent, inputBlocked)}
@@ -1293,7 +1288,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   let loadout = loadLoadout(loadoutKey);
   const modelPicker = createModelPicker<Agent>({
-    host: () => ctx.chat.state.host,
+    host: form,
     redraw: () => ctx.chat.drawActiveChat(),
     scopeKey,
     state: composerState,
@@ -1344,7 +1339,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       );
       if (other) loadout.push({ value: other.value, effort: defaultEffortForModel(other.model), fast: false });
     }
-    return reconcileLoadout(loadout, getModelOptions(scopeKey()), active).map((entry) =>
+    const saved = loadout.map((entry) => ({
+      ...entry,
+      value: modelOptionFor(entry.value, scopeKey())?.value ?? entry.value,
+    }));
+    return reconcileLoadout(saved, getModelOptions(scopeKey()), active).map((entry) =>
       normalizeLoadoutEntry(entry, modelOptionFor(entry.value, scopeKey())!),
     );
   }
@@ -1550,7 +1549,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     slashActiveIndex = 0;
     const armed = !options.slack && slashQuery(composerState.draft) !== null;
     if (armed && skillsCache === null && !skillsLoading) void loadSkills(agent);
-    const popoverShown = Boolean(ctx.chat.state.host?.querySelector(".slash-popover"));
+    const popoverShown = Boolean(form()?.querySelector(".slash-popover"));
     if (
       armed ||
       popoverShown ||
@@ -1585,7 +1584,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function syncComposerControls(agent: Agent): void {
     if (!ctx.chat.state.host || agent !== ctx.chat.state.agent) return;
-    const send = ctx.chat.state.host.querySelector<HTMLButtonElement>(".send-btn");
+    const send = form()?.querySelector<HTMLButtonElement>(".send-btn");
     if (send) send.disabled = !composerCanSend();
   }
 
@@ -1598,7 +1597,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       input.style.overflowY = "hidden";
       input.scrollTop = 0;
     }
-    const send = ctx.chat.state.host.querySelector<HTMLButtonElement>(".send-btn");
+    const send = form()?.querySelector<HTMLButtonElement>(".send-btn");
     if (send) send.disabled = true;
   }
 
@@ -1980,6 +1979,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     if (!started) return sendPromptNow(agent, flipSteer, fromKey);
     clearActiveDraft();
     void refreshSessions();
+    carryModelPick(ctx.chat.state.threadRef, started.threadRef);
     await sendInStartedChat(started, draft, attachments);
   }
 
@@ -1990,6 +1990,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       model: selected.model.id,
       thinkingLevel: composerState.effortLevel,
       fastMode: modelSupportsFastMode(scopeKey(), selected.model.id) && effectiveFastMode(),
+      modelAccount: modelOptionAccount(selected, scopeKey()),
     };
   }
 
@@ -2030,7 +2031,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   async function fireAway(agent: Agent, draft: string): Promise<void> {
-    const sendButton = (): HTMLElement | null => ctx.chat.state.host?.querySelector<HTMLElement>(".send-btn") ?? null;
+    const sendButton = (): HTMLElement | null => form()?.querySelector<HTMLElement>(".send-btn") ?? null;
     const chip = sentFrom(sendButton());
     clearComposerDom(agent);
     await nextPaint();
@@ -2299,7 +2300,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function pickFiles(): void {
     if (ctx.chat.state.resolvingApprovals.size > 0) return;
-    ctx.chat.state.host?.querySelector<HTMLInputElement>(".file-input")?.click();
+    form()?.querySelector<HTMLInputElement>(".file-input")?.click();
   }
 
   const stagedSources = new Map<string, string>();
@@ -2381,7 +2382,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     if (!option) return;
     ++modelSelectionRevision;
     const previousDefaultEffort = defaultEffortForModel(currentModelOption()?.model);
-    if (ctx.chat.state.threadRef) rememberThreadPick(ctx.chat.state.threadRef, option.value);
+    if (ctx.chat.state.threadRef) rememberThreadPick(ctx.chat.state.threadRef, modelPickValue(option, scopeKey()));
     agent.state.model = option.model;
     if (composerState.effortLevel === previousDefaultEffort) {
       composerState.effortLevel = defaultEffortForModel(option.model);
@@ -2527,6 +2528,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     resizeComposer,
     currentModelOption,
     followsDefault,
+    pickedAccount,
     followScopeDefault,
     carryModelPick,
     refreshRuntimeSelection,

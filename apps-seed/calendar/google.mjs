@@ -2,11 +2,10 @@ const CALENDAR_API = "https://www.googleapis.com/calendar/v3";
 const REPLIES = ["accepted", "declined", "tentative"];
 
 export class CalendarError extends Error {
-  constructor(status, code, message, extra = {}, cause = undefined) {
+  constructor(status, code, message, cause = undefined) {
     super(message, cause === undefined ? undefined : { cause });
     this.status = status;
     this.code = code;
-    this.extra = extra;
   }
 }
 
@@ -28,49 +27,32 @@ export function brokerClient({ apiUrl, token, fetchImpl = fetch }) {
     try {
       envelope = JSON.parse(raw);
     } catch (error) {
-      throw new CalendarError(
-        502,
-        "calendar_unavailable",
-        `broker ${resp.status}`,
-        {},
-        { broker: resp.status, raw, error: String(error) },
-      );
+      throw new CalendarError(502, "calendar_unavailable", `broker ${resp.status}`, {
+        broker: resp.status,
+        raw,
+        error: String(error),
+      });
     }
     if (!resp.ok) {
       if (envelope.error === "connector_unavailable" || envelope.error === "connector_not_lent")
         throw new CalendarError(409, "not_connected", "Connect your Google account to see your calendar.");
-      throw new CalendarError(
-        502,
-        "calendar_unavailable",
-        envelope.message ?? `broker ${resp.status}`,
-        {},
-        {
-          broker: resp.status,
-          envelope,
-        },
-      );
+      throw new CalendarError(502, "calendar_unavailable", envelope.message ?? `broker ${resp.status}`, {
+        broker: resp.status,
+        envelope,
+      });
     }
     const google = { method, path, status: envelope.status, body: envelope.body };
     if (typeof envelope.status !== "number")
-      throw new CalendarError(
-        502,
-        "calendar_unavailable",
-        "The broker sent no Google status.",
-        {},
-        { broker: resp.status, raw },
-      );
+      throw new CalendarError(502, "calendar_unavailable", "The broker sent no Google status.", {
+        broker: resp.status,
+        raw,
+      });
     if (envelope.status === 401 || envelope.status === 403)
-      throw new CalendarError(
-        409,
-        "calendar_unavailable",
-        "Reconnect Google to use your calendar.",
-        { reconnect: true },
-        google,
-      );
+      throw new CalendarError(409, "reconnect_required", "Reconnect Google to use your calendar.", google);
     if (envelope.status === 404)
-      throw new CalendarError(404, "calendar_unavailable", "That event no longer exists.", {}, google);
+      throw new CalendarError(404, "calendar_unavailable", "That event no longer exists.", google);
     if (envelope.status < 200 || envelope.status >= 300)
-      throw new CalendarError(502, "calendar_unavailable", `Google Calendar answered ${envelope.status}.`, {}, google);
+      throw new CalendarError(502, "calendar_unavailable", `Google Calendar answered ${envelope.status}.`, google);
     return envelope.body ? JSON.parse(envelope.body) : {};
   };
 }
@@ -150,14 +132,9 @@ export async function listEvents(google, timeMin, timeMax) {
 export async function respond(google, calendarId, eventId, responseStatus) {
   if (!REPLIES.includes(responseStatus))
     throw new CalendarError(400, "bad_request", "responseStatus must be accepted, declined or tentative.");
-  const cal = encodeURIComponent(calendarId);
-  const path = `/calendars/${cal}/events/${encodeURIComponent(eventId)}`;
-  const [entry, current, colors] = await Promise.all([
-    google("GET", `/users/me/calendarList/${cal}`),
-    google("GET", path),
-    google("GET", "/colors"),
-  ]);
+  const path = `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`;
+  const current = await google("GET", path);
   const attendees = (current.attendees ?? []).map((a) => (a.self ? { ...a, responseStatus } : a));
-  const updated = await google("PATCH", `${path}?sendUpdates=all`, { attendees });
-  return toEvent(updated, toCalendar(entry), colors);
+  const updated = toEvent(await google("PATCH", `${path}?sendUpdates=all`, { attendees }), { id: calendarId }, {});
+  return { attendees: updated.attendees, selfResponse: updated.selfResponse };
 }

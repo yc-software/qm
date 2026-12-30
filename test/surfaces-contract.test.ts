@@ -36,11 +36,15 @@ test("slack adapter principals carry the classified slack identity", () => {
   const cases: [SlackIdentityMode, SlackUser | undefined, object][] = [
     ["slack-id", ada, { externalId: "U1", isExternalGuest: false, displayName: "ada" }],
     ["email", ada, { externalId: "ada@example.com", isExternalGuest: false, displayName: "ada" }],
-    ["slack-id", guest, { externalId: "U2", isExternalGuest: true, displayName: "U2" }],
-    ["email", guest, { externalId: "guest@example.com", isExternalGuest: true, displayName: "U2" }],
+    ["slack-id", guest, { externalId: "U2", isExternalGuest: true, displayName: "U2", outsiderKey: "T1:U2" }],
+    [
+      "email",
+      guest,
+      { externalId: "guest@example.com", isExternalGuest: true, displayName: "U2", outsiderKey: "T1:U2" },
+    ],
     ["email", bot, { externalId: "B1", isExternalGuest: false, isBot: true, displayName: "Helper Bot" }],
     ["slack-id", noEmail, { externalId: "U6", isExternalGuest: false, displayName: "U6" }],
-    ["email", noEmail, { externalId: "U6", isExternalGuest: true, displayName: "U6" }],
+    ["email", noEmail, { externalId: "U6", isExternalGuest: true, displayName: "U6", outsiderKey: "T1:U6" }],
     ["email", undefined, { externalId: "", isExternalGuest: true }],
   ];
   const surface = slackSurface();

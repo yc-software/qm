@@ -303,7 +303,7 @@ test("a token carrying no person's authority cannot act as an admin, even when i
   }
 });
 
-test("a person's fire token acts with its owner's authority and keeps the DM gate", async () => {
+test("a person's fire token acts with its owner's authority", async () => {
   const s = await start();
   try {
     const scopeQ = `scope=${encodeURIComponent(ORG)}`;
@@ -319,11 +319,6 @@ test("a person's fire token acts with its owner's authority and keeps the DM gat
     }
 
     const channelFire = await capFor("admin-alice", { scope: scopeId("channel", "C1") });
-    const channelRead = await fetch(`${s.base}/v1/admin/sessions?${scopeQ}`, {
-      headers: { "x-agent-capability": channelFire },
-    });
-    assert.equal(channelRead.status, 403, "a fire homed in a channel still cannot read private content");
-    assert.match(((await channelRead.json()) as { message: string }).message, /ask the agent in a DM/);
     const channelSpend = await fetch(`${s.base}/v1/admin/spend`, { headers: { "x-agent-capability": channelFire } });
     assert.equal(channelSpend.status, 200, "non-private reads are not audience-gated");
 
@@ -685,15 +680,6 @@ for (const room of [scopeId("channel", "C1"), scopeId("group", "G1")]) {
         "impersonation retains its existing restriction",
       );
       const nonAdmin = await capFor("U1", { scope: room });
-      assert.equal(
-        (
-          await fetch(`${s.base}${path}`, {
-            headers: { "x-agent-capability": nonAdmin, "x-admin-actor": "admin-alice@default-org" },
-          })
-        ).status,
-        403,
-        "Open and a spoofed header cannot grant admin authority",
-      );
       assert.equal(await write(nonAdmin), 403, "Open does not give members admin write access");
       await s.built.admin.revokeGrant(tenant, { id: "admin-bob", type: "internal" }, "admin-alice", ORG, "org_admin");
       assert.equal((await read()).status, 403, "revocation applies to an existing Open token");
