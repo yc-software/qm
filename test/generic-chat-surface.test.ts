@@ -958,6 +958,9 @@ test("a chat with any member neither the deployment nor the host vouches for, or
     assert.equal((await deliver(denied, observed)).body.ignored, "unvouched_participants");
     const stale = { ...vouched, event_id: "ev-stale-sync", message: { ...vouched.message, id: "1046" } };
     assert.equal((await deliver(stale, observed - 1)).body.ignored, "stale_roster");
+    const mixed = event({ protocol: 2, eventId: "ev-stale-mixed", messageId: "1047" });
+    mixed.chat.members.push(founder, { id: "10", name: "Guest" });
+    assert.equal((await deliver(mixed, observed - 1)).body.ignored, "stale_roster");
     assert.equal(
       await withTenant(TEST_TENANT, () => built.identity.deactivationSource(founder.email)),
       "directory-sync",
