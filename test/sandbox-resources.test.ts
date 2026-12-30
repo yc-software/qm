@@ -10,6 +10,7 @@ import {
   createSandboxResources,
   capabilityComputerRefusal,
   createTurnSandboxAccess,
+  preferredBackend,
   type SandboxResource,
   type SandboxResources,
   type SandboxDefault,
@@ -179,6 +180,21 @@ test("a computer keeps the thread it was made from for QM's own posts, out of th
   assert.deepEqual((await records.get(made.id))?.origin, origin);
   const listed = (await resources.list("alice", "personal:alice")).sandboxes.find((s) => s.id === made.id);
   assert.equal(listed?.origin, undefined);
+});
+
+test("a closed backend takes no new computers, and its existing ones keep working", async () => {
+  const { options, resources, backend } = fixture();
+  const kept = await resources.create("alice", "personal:alice", "local");
+  await resources.setDefault("alice", "personal:alice", kept.id);
+  const closed = createSandboxResources({
+    ...options,
+    backends: { local: backend, aws: backend },
+    defaultBackend: "aws",
+    closedBackends: ["local"],
+  });
+  await assert.rejects(closed.create("alice", "personal:alice", "local"), /takes no new computers/);
+  assert.equal((await closed.status("alice", kept.id)).guestResponsive, true);
+  assert.equal(await preferredBackend(closed, "personal:alice"), "aws");
 });
 
 test("a tenant sharing the deployment cannot create a computer on a provider that cannot keep tenants apart", async () => {
