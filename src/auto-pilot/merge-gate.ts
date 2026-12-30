@@ -12,7 +12,6 @@ import {
 import { compareBase, readPull, type ForgeRequest } from "./github-merge.ts";
 import { cleared, mergeable, type ReviewStore } from "./review.ts";
 import { isCommit } from "../util/git.ts";
-import { pullRef } from "./pull-watch.ts";
 
 type Pull = Omit<MergeTarget, "sha">;
 type Merge = { heads: string[]; pull: Pull; ready: boolean } | { refused: string };
