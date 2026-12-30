@@ -24,7 +24,7 @@ export function runOnHost(
   const r = spawnSync("sh", ["-c", script], {
     encoding: "buffer",
     maxBuffer: 128 * 1024 * 1024,
-    env: { ...process.env, ...opts.env, COPYFILE_DISABLE: "1" },
+    env: { ...process.env, GIT_HTTP_PROXY_AUTHMETHOD: undefined, ...opts.env, COPYFILE_DISABLE: "1" },
     input: opts.input,
   });
   return {
