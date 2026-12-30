@@ -44,6 +44,7 @@ Missing services:
 
 - Memory methods return `null` when the turn has no memory service or no access for the operation. Deleting provider fact ids (the ones containing `:`) needs a sign-off: `memoryDelete` passes `signOffForget` as `approve`, and `src/memory/provider-router.ts#context?.approve` calls it.
 - Cron, webhook, soul and share methods return `CONTROL_UNAVAILABLE` without a control service and claims (`src/tools/primitives.ts#controlOp`). Surface methods return `{ ok: false }` without a surface (`src/tools/primitives.ts#surfaceOp`), and `attach` does the same without `deps.attach`.
+- `attach` results and surface `post` results describe files with the same `PostedFileMeta` shape (`src/tools/primitives.ts#files: PostedFileMeta[]`).
 - `backgroundStart`, `backgroundPoll`, `backgroundStop` and `backgroundWrite` throw without a background broker; `backgroundList` returns `[]` (`src/tools/primitives.ts#BACKGROUND_UNAVAILABLE_MESSAGE`). `backgroundWatch` and `backgroundUnwatch` throw without a monitor broker (`src/tools/primitives.ts#WATCH_UNAVAILABLE_MESSAGE`). `callMcpTool` throws without an MCP service.
 
 Sign-off, admin and self-API:
