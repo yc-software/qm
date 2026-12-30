@@ -564,6 +564,13 @@ test("a cron keeps full autonomy mode only while its instructions come from a fu
     null,
     "a browser edit clears it",
   );
+  const { copy } = await built.app.shareCron(cron.id, "U2", "U1");
+  assert.equal(copy.fullAutonomy, undefined);
+  await control.patchCron(copy.id, { action: "y" }, { ...claims("U2"), fullAutonomy: true });
+  assert.equal((await built.app.getCron(copy.id))?.fullAutonomy, true);
+  await control.patchCron(cron.id, { action: "from U1" }, claims("U1"));
+  const rewritten = await built.app.getCron(copy.id);
+  assert.deepEqual([rewritten?.action, rewritten?.fullAutonomy], ["from U1", undefined]);
 });
 
 test("recipient AND channel together is rejected", async () => {

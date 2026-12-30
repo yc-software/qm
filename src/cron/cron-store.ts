@@ -330,6 +330,7 @@ export function createCronStore(
               else Object.assign(next, { [key]: sourceNext[key] });
             }
             if (next.message !== undefined || !next.action?.trim()) delete next.runtime;
+            delete next.fullAutonomy;
             assertCronRuntime(next);
             return next;
           },
