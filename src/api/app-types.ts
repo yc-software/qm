@@ -802,7 +802,6 @@ export interface App {
   personMatcher(actorId: string): Promise<(id: string) => Promise<boolean>>;
   cronAdminUrl(cron: Cron): string | undefined;
   channelName(channelId: string): Promise<string | undefined>;
-  ambientJudge?(systemPrompt: string, prompt: string): Promise<string | undefined>;
   summarizeCronEdit?(change: string, signal?: AbortSignal): Promise<string | undefined>;
   directoryMembers(): Promise<DirectoryMember[]>;
   directoryChannels(): Promise<DirectoryChannel[]>;

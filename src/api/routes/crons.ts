@@ -88,19 +88,20 @@ async function gateSourceCron(
   return null;
 }
 
-async function gateSourceCronRead(ctx: ApiCtx, id: string): Promise<Cron | null> {
-  const { res, app, url } = ctx;
-  const cron = await app.getCron(id);
-  if (!cron) {
-    sendJson(res, 404, { error: "not_found" });
-    return null;
-  }
-  const principalId = url.searchParams.get("principalId");
-  if (principalId && (await administersCron(app, cron, { actorId: principalId }))) return cron;
-  if (principalId && (await app.listCronsForViewer(principalId)).visible.some((candidate) => candidate.id === id))
-    return cron;
-  sendJson(res, 404, { error: "not_found" });
-  return null;
+async function viewsCron(app: ApiCtx["app"], cron: Cron, actor: { actorId: string }): Promise<boolean> {
+  if (await administersCron(app, cron, actor)) return true;
+  return (await app.listCronsForViewer(actor.actorId)).visible.some((candidate) => candidate.id === cron.id);
+}
+
+const CRON_PATCH_STRINGS = ["title", "action", "task", "text", "message"] as const;
+const CRON_PATCH_BOOLEANS = ["enabled", "archived", "unfurlLinks", "session"] as const;
+
+function managedFieldError(body: unknown, watchedHeadShaMessage: string): string | undefined {
+  if (!isObj(body)) return undefined;
+  if (body.script !== undefined) return CRON_SCRIPT_TOOL_ONLY;
+  if (body.directMergeClaimed !== undefined) return "directMergeClaimed is broker-managed";
+  if (body.watchedHeadSha !== undefined) return watchedHeadShaMessage;
+  return undefined;
 }
 
 function isCronPatch(b: unknown): b is {
@@ -117,34 +118,13 @@ function isCronPatch(b: unknown): b is {
   session?: boolean;
 } {
   if (!isObj(b) || !isCronRuntime(b.runtime)) return false;
-  if (!hasCronPatchFields(b)) return true;
-  if (b.title !== undefined && typeof b.title !== "string") return false;
-  if (b.action !== undefined && typeof b.action !== "string") return false;
-  if (b.task !== undefined && typeof b.task !== "string") return false;
-  if (b.text !== undefined && typeof b.text !== "string") return false;
-  if (b.message !== undefined && typeof b.message !== "string") return false;
-  if (b.enabled !== undefined && typeof b.enabled !== "boolean") return false;
-  if (b.archived !== undefined && typeof b.archived !== "boolean") return false;
-  if (b.unfurlLinks !== undefined && typeof b.unfurlLinks !== "boolean") return false;
-  if (b.schedule !== undefined && userScheduleFromBody(b.schedule) === null) return false;
-  if (b.session !== undefined && typeof b.session !== "boolean") return false;
-  return true;
+  if (CRON_PATCH_STRINGS.some((k) => b[k] !== undefined && typeof b[k] !== "string")) return false;
+  if (CRON_PATCH_BOOLEANS.some((k) => b[k] !== undefined && typeof b[k] !== "boolean")) return false;
+  return b.schedule === undefined || userScheduleFromBody(b.schedule) !== null;
 }
 
 function hasCronPatchFields(b: Record<string, unknown>): boolean {
-  return (
-    b.runtime !== undefined ||
-    b.title !== undefined ||
-    b.action !== undefined ||
-    b.task !== undefined ||
-    b.text !== undefined ||
-    b.message !== undefined ||
-    b.schedule !== undefined ||
-    b.enabled !== undefined ||
-    b.archived !== undefined ||
-    b.unfurlLinks !== undefined ||
-    b.session !== undefined
-  );
+  return [...CRON_PATCH_STRINGS, ...CRON_PATCH_BOOLEANS, "runtime", "schedule"].some((k) => b[k] !== undefined);
 }
 
 const CRON_ERROR_STATUS: Record<string, number> = {
@@ -167,12 +147,8 @@ const CRON_ERROR_STATUS: Record<string, number> = {
 
 async function createCron(ctx: ApiCtx): Promise<void> {
   const { res, app, body, capability } = ctx;
-  if (isObj(body) && body.script !== undefined)
-    return sendJson(res, 400, { error: "bad_request", message: CRON_SCRIPT_TOOL_ONLY });
-  if (isObj(body) && body.directMergeClaimed !== undefined)
-    return sendJson(res, 400, { error: "bad_request", message: "directMergeClaimed is broker-managed" });
-  if (isObj(body) && body.watchedHeadSha !== undefined)
-    return sendJson(res, 400, { error: "bad_request", message: "watchedHeadSha is managed by automatic enrollment" });
+  const managed = managedFieldError(body, "watchedHeadSha is managed by automatic enrollment");
+  if (managed) return sendJson(res, 400, { error: "bad_request", message: managed });
   const watchKey = isObj(body) ? body.watchKey : undefined;
   const watchSubmitSha = isObj(body) ? body.watchSubmitSha : undefined;
   if (watchSubmitSha !== undefined && !isCommit(watchSubmitSha))
@@ -361,12 +337,8 @@ const CRON_PATCH_BAD_REQUEST =
 async function cronById(ctx: ApiCtx): Promise<void> {
   const { res, app, url, pathname, method, body, capability } = ctx;
   const id = decodeURIComponent(pathname.slice("/v1/crons/".length));
-  if (method === "PATCH" && isObj(body) && body.directMergeClaimed !== undefined)
-    return sendJson(res, 400, { error: "bad_request", message: "directMergeClaimed is broker-managed" });
-  if (method === "PATCH" && isObj(body) && body.watchedHeadSha !== undefined)
-    return sendJson(res, 400, { error: "bad_request", message: "watchedHeadSha cannot be edited" });
-  if (method === "PATCH" && isObj(body) && body.script !== undefined)
-    return sendJson(res, 400, { error: "bad_request", message: CRON_SCRIPT_TOOL_ONLY });
+  const managed = method === "PATCH" ? managedFieldError(body, "watchedHeadSha cannot be edited") : undefined;
+  if (managed) return sendJson(res, 400, { error: "bad_request", message: managed });
   if (capability) {
     if (method === "GET") {
       const r = await ctx.deps.control.getCron(id, capability);
@@ -408,7 +380,7 @@ async function cronById(ctx: ApiCtx): Promise<void> {
       : sendJson(res, CRON_ERROR_STATUS[r.code] ?? 400, { error: r.code, message: r.message });
   }
   if (method === "GET") {
-    const cron = await gateSourceCronRead(ctx, id);
+    const cron = await gateSourceCron(ctx, id, viewsCron);
     if (!cron) return;
     return sendJson(res, 200, { cron });
   }

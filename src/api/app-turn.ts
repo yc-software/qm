@@ -538,7 +538,7 @@ export function createTurnMethods(
         ...(req.cronScriptTrial && origin.kind === "automation" ? { cronScriptTrial: true } : {}),
         ...(req.infrequentCron && origin.kind === "automation" ? { infrequentCron: true } : {}),
         ...(req.personaId &&
-        ((origin.kind === "automation" && ["cron", "webhook", "loop"].includes(req.surface)) ||
+        ((origin.kind === "automation" && AUTOMATION_SESSION_SURFACES.has(req.surface)) ||
           (req.surface === "slack" && req.surfaceOrigin?.author.account === personaSlackAccount(req.personaId)))
           ? { personaId: req.personaId }
           : {}),

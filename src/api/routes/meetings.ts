@@ -71,12 +71,17 @@ function positiveInt(raw: unknown): number | undefined {
   return Number.isSafeInteger(at) && at > 0 ? at : undefined;
 }
 
-async function recordingPerson(ctx: ApiCtx, id: unknown): Promise<{ user: string; id: string } | undefined> {
+async function enabledUser(ctx: ApiCtx): Promise<string | undefined> {
   const user = await meetingUser(ctx);
-  if (!user) {
-    sendJson(ctx.res, 404, { error: "meetings_disabled", message: MEETINGS_DISABLED });
-    return undefined;
-  }
+  if (!user) sendJson(ctx.res, 404, { error: "meetings_disabled", message: MEETINGS_DISABLED });
+  return user;
+}
+
+const attendee = (a: { name?: string | undefined; email: string }) => ({ name: a.name ?? a.email, email: a.email });
+
+async function recordingPerson(ctx: ApiCtx, id: unknown): Promise<{ user: string; id: string } | undefined> {
+  const user = await enabledUser(ctx);
+  if (!user) return undefined;
   if (typeof id === "string" && isUuid(id)) return { user, id: id.toLowerCase() };
   sendJson(ctx.res, 400, { error: "bad_request", message: "The meeting id must be a UUID." });
   return undefined;
@@ -423,11 +428,7 @@ async function meetingView(ctx: ApiCtx, opened: Opened, transcript: Promise<Item
       calendar.calendar === "found"
         ? {
             title: calendar.event.title,
-            attendees: calendar.event.attendees.map((a) => ({
-              name: a.name ?? a.email,
-              email: a.email,
-              member: Boolean(a.self || a.member),
-            })),
+            attendees: calendar.event.attendees.map((a) => ({ ...attendee(a), member: Boolean(a.self || a.member) })),
           }
         : null,
     brief: !briefs || started?.result?.status === "silent" ? null : (started?.result?.reply ?? null),
@@ -464,8 +465,8 @@ async function saveNotes(ctx: ApiCtx): Promise<void> {
 }
 
 async function agenda(ctx: ApiCtx): Promise<void> {
-  const user = await meetingUser(ctx);
-  if (!user) return sendJson(ctx.res, 404, { error: "meetings_disabled", message: MEETINGS_DISABLED });
+  const user = await enabledUser(ctx);
+  if (!user) return;
   const now = Date.now();
   try {
     return sendJson(
@@ -489,8 +490,8 @@ const route = (method: string, path: string, handle: Route<ApiCtx>["handle"]): R
 });
 
 async function eventNow(ctx: ApiCtx): Promise<void> {
-  const user = await meetingUser(ctx);
-  if (!user) return sendJson(ctx.res, 404, { error: "meetings_disabled", message: MEETINGS_DISABLED });
+  const user = await enabledUser(ctx);
+  if (!user) return;
   const { match, next } = await calendarNow(ctx, user, Date.now());
   const event = match.calendar === "found" ? match.event : undefined;
   return sendJson(ctx.res, 200, { title: event?.title ?? null, id: event?.id ?? null, next });
@@ -514,8 +515,8 @@ function instant(raw: string | null): number | null | undefined {
 
 async function searchMeetings(ctx: ApiCtx): Promise<void> {
   if (!agentReader(ctx)) return;
-  const user = await meetingUser(ctx);
-  if (!user) return sendJson(ctx.res, 404, { error: "meetings_disabled", message: MEETINGS_DISABLED });
+  const user = await enabledUser(ctx);
+  if (!user) return;
   const params = ctx.url.searchParams;
   const limit = pageSize(params.get("limit"), MEETINGS_PER_SEARCH);
   const from = instant(params.get("from"));
@@ -552,7 +553,7 @@ async function searchMeetings(ctx: ApiCtx): Promise<void> {
         app: meeting.app ?? null,
         startedAt: meeting.startedAt,
         endedAt: meeting.endedAt ?? null,
-        attendees: event?.attendees.map((a) => ({ name: a.name ?? a.email, email: a.email })) ?? [],
+        attendees: event?.attendees.map(attendee) ?? [],
         matches: matches.map(heardLine),
       };
     }),
@@ -561,8 +562,8 @@ async function searchMeetings(ctx: ApiCtx): Promise<void> {
 }
 
 async function sharedMeetings(ctx: ApiCtx): Promise<void> {
-  const user = await meetingUser(ctx);
-  if (!user) return sendJson(ctx.res, 404, { error: "meetings_disabled", message: MEETINGS_DISABLED });
+  const user = await enabledUser(ctx);
+  if (!user) return;
   const shared = (await ctx.app.sharedRefsForViewer(tenantOf(ctx), "meeting", user))
     .filter((ref) => ref.ownerScopeId !== personalScope(user))
     .map((ref) => parseRef(ref.id).id);
