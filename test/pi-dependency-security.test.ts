@@ -31,7 +31,7 @@ const advisoryFixes = {
   "brace-expansion": "5.0.12",
   "fast-uri": "3.1.9",
   "follow-redirects": "1.16.2",
-  glob: "14.0.6",
+  glob: "14.0.9",
   hono: "4.13.18",
   minimatch: "11.0.1",
   "proxy-addr": "2.0.8",
@@ -39,6 +39,7 @@ const advisoryFixes = {
   semver: "7.8.6",
   "smol-toml": "1.9.0",
   undici: "8.12.4",
+  ws: "8.23.2",
 };
 
 test("the root lockfile carries the releases that fix production dependency advisories", () => {
