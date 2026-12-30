@@ -38,7 +38,6 @@ import {
   type ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import { CONFIG_DEFAULTS, type Config } from "../config.ts";
-import { currentModelRequestContext } from "../model/request-context.ts";
 import type { ConversationTurn, StopScope } from "../types.ts";
 import type { Item } from "../sessions/items.ts";
 import type { LlmCallUsage } from "../sessions/session-store.ts";
@@ -53,6 +52,7 @@ import {
   resolveModel,
   contextTokenBudgetForModel,
   modelHasPrices,
+  sendsServiceTier,
 } from "../model/pi-models.ts";
 import {
   modelGatewayRequest,
@@ -322,7 +322,7 @@ export function createAgent(opts?: AgentOptions): Agent {
   const baseModelId = routes.baseModelId;
   const servable = routes.servable;
   const sessionRoute = routes.session;
-  const utilityRoute = (modelId?: string) => routes.utility(modelId, currentModelRequestContext().personalKeys);
+  const utilityRoute = routes.utility;
   const fallbackRoute = routes.fallback;
   const tempDirPrefix = opts?.tempDirPrefix ?? "pi";
   const captureRequests = opts?.captureRequests ?? true;
@@ -446,7 +446,11 @@ export function createAgent(opts?: AgentOptions): Agent {
     async runTurn(dispatched: AgentTurnInput): Promise<AgentTurnResult> {
       const route = dispatched.modelRoute ?? (await sessionRoute(dispatched));
       const desiredModelId = route.modelId;
-      const wantFast = wantsFastMode(dispatched.runtime?.fastMode, desiredModelId);
+      const wantFast = wantsFastMode(
+        dispatched.runtime?.fastMode,
+        desiredModelId,
+        sendsServiceTier(route.model.provider, route.billing === "model_gateway"),
+      );
       const ref = turnToolRef(dispatched);
       let activeSteps: StepRecorder | undefined;
       const tools = recordingTools(createTurnTools(ref, dispatched), () => activeSteps);
@@ -751,7 +755,11 @@ export function createAgent(opts?: AgentOptions): Agent {
             `[pi] provider ${failure.code} — retrying on fallback model ${fromId} -> ${fallback.modelId} session=${turn.session.id}: ${failure.message}`,
           );
           try {
-            const wantFast = wantsFastMode(fallback.runtime.fastMode ?? turn.runtime?.fastMode, fallback.modelId);
+            const wantFast = wantsFastMode(
+              fallback.runtime.fastMode ?? turn.runtime?.fastMode,
+              fallback.modelId,
+              sendsServiceTier(fallback.model.provider, fallback.billing === "model_gateway"),
+            );
             await entry.agentSession.setModel(
               withRequestHeaders(fallback.model, fallback.billing !== "model_gateway", wantFast),
             );

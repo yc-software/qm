@@ -36,6 +36,7 @@ import type {
   LiveComputerLimit,
 } from "./sandbox.ts";
 import type { SandboxImages } from "./sandbox-settings.ts";
+import type { Destination } from "../types.ts";
 import { JOB_COMPUTER_SCOPE_PREFIX } from "./home-snapshot.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import type { LoadSample } from "./load-probe.ts";
@@ -64,6 +65,7 @@ export interface SandboxResource {
   personUsed?: true;
   actsAsCreator?: true;
   internalOnly?: true;
+  origin?: Destination;
 }
 
 export interface SandboxAccessPlan {
@@ -86,6 +88,8 @@ interface SandboxProviderProfile {
   images?: string[];
   actions: string[];
 }
+
+type OpenedComputer = Pick<SandboxResource, "id" | "backend">;
 
 export interface SandboxResources {
   profiles(): SandboxProviderProfile[];
@@ -111,6 +115,7 @@ export interface SandboxResources {
     swarmId?: string,
     personUsed?: boolean,
     turn?: MemberTurn,
+    origin?: Destination,
   ): Promise<SandboxResource>;
   eachJobComputer(work: (computer: SandboxResource) => Promise<void>): Promise<void>;
   retireJobComputer(id: string, seenState: SandboxResource["state"]): Promise<void>;
@@ -123,7 +128,7 @@ export interface SandboxResources {
   createdBy(backingScopeId: string): Promise<string | undefined>;
   retire(actorId: string, id: string): Promise<void>;
   notePersonUse(id: string): Promise<SandboxResource>;
-  use<T>(id: string, action: () => Promise<T>, lock?: "shared" | "exclusive"): Promise<T>;
+  use<T>(computer: OpenedComputer, action: () => Promise<T>, lock?: "shared" | "exclusive"): Promise<T>;
   hold(id: string, runId: string): Promise<void>;
   recordLoad(id: string, sample: LoadSample): Promise<void>;
   load(id: string): Promise<LoadSample | null>;
@@ -208,7 +213,10 @@ export function capabilityComputerRefusal(
 }
 
 export async function preferredBackend(resources: SandboxResources, scopeId: ScopeId): Promise<string> {
-  return (await resources.resolve(scopeId))?.backend ?? (await resources.defaultBackend());
+  const current = (await resources.resolve(scopeId))?.backend;
+  const profile = resources.profiles().find(({ name }) => name === current);
+  const closed = profile && !profile.actions.includes("create");
+  return current && !closed ? current : resources.defaultBackend();
 }
 
 export function botMayUseComputers(
@@ -293,6 +301,7 @@ export function createSandboxResources(opts: {
   backends: SandboxBackends;
   defaultBackend: SandboxBackendName;
   images?: SandboxImages;
+  closedBackends?: SandboxBackendName[];
   provisionOptions?: (scopeId: string) => Promise<ProvisionOptions>;
   beforeDefaultChange?: (scopeId: string) => Promise<void>;
   beforeRetire?: (record: SandboxResource) => Promise<void>;
@@ -309,10 +318,11 @@ export function createSandboxResources(opts: {
     });
     await state.done;
   };
-  const actionsFor = (backend: Sandbox | undefined): string[] => {
+  const closed = new Set<string>(opts.closedBackends);
+  const actionsFor = (backend: Sandbox | undefined, name: string): string[] => {
     if (!backend) return [];
     return [
-      "create",
+      ...(closed.has(name) ? [] : ["create"]),
       ...(backend.computerStatus ? ["status"] : []),
       ...(backend.restartComputer ? ["restart"] : []),
       ...(backend.destroyScope ? ["retire"] : []),
@@ -353,10 +363,16 @@ export function createSandboxResources(opts: {
       throw error;
     }
   };
-  const use = async <T>(id: string, action: () => Promise<T>, lock?: "shared" | "exclusive"): Promise<T> => {
+  const use = async <T>(
+    { id, backend }: OpenedComputer,
+    action: () => Promise<T>,
+    lock?: "shared" | "exclusive",
+  ): Promise<T> => {
     const guarded = async (): Promise<T> => {
       const current = await get(id);
       if (current.state === "retired") throw new Error("sandbox has been retired");
+      if (current.backend !== backend)
+        throw new Error(`sandbox ${id} moved from ${backend} to ${current.backend}; open it again to use it`);
       return action();
     };
     if (!lock) return guarded();
@@ -372,7 +388,7 @@ export function createSandboxResources(opts: {
         ...(backend.profile.egressEnforcement ? { egressEnforcement: backend.profile.egressEnforcement } : {}),
         ...(backend.profile.sizesMemory ? { sizesMemory: true } : {}),
         ...(offered(name).length ? { images: offered(name) } : {}),
-        actions: actionsFor(backend),
+        actions: actionsFor(backend, name),
       }));
   const images = opts.images ?? {};
   const refOn = (image: string, backend: string): string | undefined =>
@@ -447,7 +463,8 @@ export function createSandboxResources(opts: {
           withSpeakerMembership(opts.canUseScope, { ...turn, verified: await turn.isCurrent() })(actorId, scopeId),
       }),
     async defaultBackend() {
-      const { backend } = await tenantSandboxChoice({ backend: opts.defaultBackend, scopeBackends: {} });
+      const choice = await tenantSandboxChoice({ backend: opts.defaultBackend, scopeBackends: {} });
+      const backend = closed.has(choice.backend) ? opts.defaultBackend : choice.backend;
       if (!opts.backends[backend])
         throw new Error(`sandbox backend unavailable: ${backend}; this deployment does not run it`);
       return backend;
@@ -522,7 +539,7 @@ export function createSandboxResources(opts: {
       const record = await agentRecord(actorId, id);
       const backend = provider(record.backend);
       if (!backend?.computerStatus) throw new Error(`sandbox status unavailable: ${record.backend}`);
-      return use(id, () => backend.computerStatus!(record.backingScopeId));
+      return use(record, () => backend.computerStatus!(record.backingScopeId));
     },
     async restart(actorId, id, memoryGb) {
       await initialize();
@@ -532,7 +549,7 @@ export function createSandboxResources(opts: {
       if (!backend?.restartComputer) throw new Error(`sandbox restart unavailable: ${record.backend}`);
       checkMemory(backend, memoryGb);
       await use(
-        id,
+        record,
         async () => {
           await backend.restartComputer!(record.backingScopeId, memoryGb ?? record.memoryGb);
           if (memoryGb !== undefined) await opts.records.update(id, (current) => ({ ...current, memoryGb }));
@@ -555,12 +572,12 @@ export function createSandboxResources(opts: {
         if (record.jobOnly || !(await canUse(record.ownerScopeId))) continue;
         const backend = opts.backends[record.backend];
         const mayUse = !actsAsAnother(record, actorId) && tenantMayUse(record.backend);
-        let availableActions = actionsFor(backend).filter(
+        let availableActions = actionsFor(backend, record.backend).filter(
           (action) => action !== "create" && (action === "retire" || mayUse),
         );
         if (record.state === "retired")
           availableActions = (record.cleanupPending || record.error) && backend?.destroyScope ? ["retire"] : [];
-        sandboxes.push({ ...record, holders: undefined, availableActions });
+        sandboxes.push({ ...record, holders: undefined, origin: undefined, availableActions });
       }
       return {
         sandboxes,
@@ -569,7 +586,7 @@ export function createSandboxResources(opts: {
         providers: profiles(),
       };
     },
-    async create(actorId, scopeId, backend, name, reservationId, jobOnly, machine, swarmId, personUsed, turn) {
+    async create(actorId, scopeId, backend, name, reservationId, jobOnly, machine, swarmId, personUsed, turn, origin) {
       await initialize();
       await authorize(actorId, scopeId);
       const sandbox = provider(backend);
@@ -608,6 +625,7 @@ export function createSandboxResources(opts: {
         ...(personUsed ? { personUsed } : {}),
         ...(actsAsCreator ? { actsAsCreator } : {}),
         ...(internalOnly ? { internalOnly } : {}),
+        ...(origin ? { origin } : {}),
       };
       return opts.lock.withLock(`sandbox-resource:${id}`, async () => {
         const existing = await opts.records.get(id);
@@ -621,6 +639,10 @@ export function createSandboxResources(opts: {
           if (existing.state === "ready") return existing;
           if (existing.state === "retired") throw new Error("sandbox reservation is retired");
         }
+        if (!existing && closed.has(backend))
+          throw new Error(
+            `${backend} takes no new computers here; existing ones keep working. Choose another provider`,
+          );
         if (existing)
           await opts.records.update(id, (current) => ({
             ...current,

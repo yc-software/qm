@@ -53,6 +53,12 @@ const route = (): DecisionRule =>
     },
   });
 
+const slugCredential = async (slug: string) => ({
+  host: slug === "dec" ? "dec.example" : "ts.example",
+  enabled: true,
+  headers: { Authorization: `Bearer ${slug}-key` },
+});
+
 const fixed = (p: Record<string, number> | Error, calls: string[][] = []): DecisionBackend => ({
   async choose({ questions }) {
     calls.push(Object.keys(questions));
@@ -145,11 +151,7 @@ test("runHook: highest-probability option decides; observe rules never act; erro
   const caused = new Error("fetch failed", { cause: new Error("getaddrinfo ENOTFOUND gateway") });
   const malformed = createDecisionBackend({
     providers: () => [{ id: "oa", protocol: "decisions", baseUrl: "https://dec.example/v1", credential: "dec" }],
-    credential: async (slug: string) => ({
-      host: slug === "dec" ? "dec.example" : "ts.example",
-      enabled: true,
-      headers: { Authorization: `Bearer ${slug}-key` },
-    }),
+    credential: slugCredential,
     fetch: async () =>
       new Response(
         JSON.stringify({
@@ -179,6 +181,18 @@ test("runHook: highest-probability option decides; observe rules never act; erro
   );
   assert.deepEqual(calls, [["injection", "secrets"], ["other"]], "rules sharing a model share one request");
   assert.equal(batched.results.length, 3);
+  const likeliest = await runHook(
+    tenant,
+    [injection({ id: "a", model: { provider: "oa", model: "m" } }), injection({ id: "b" })],
+    "turn_end",
+    "x",
+    {
+      choose: async (input) =>
+        fixed(input.model.model === "m" ? { yes: 0.4, no: 0.6 } : { yes: 0.9, no: 0.1 }).choose(input),
+    },
+    signal,
+  );
+  assert.equal(likeliest.decisive?.ruleId, "b");
   const failClosed = await runHook(
     tenant,
     [injection({ onError: "yes" })],
@@ -299,11 +313,7 @@ test("decisions protocol calls the Decisions API and reads its probability array
   });
   const backend = createDecisionBackend({
     providers: () => [{ id: "oa", protocol: "decisions", baseUrl: "https://dec.example/v1", credential: "dec" }],
-    credential: async (slug: string) => ({
-      host: slug === "dec" ? "dec.example" : "ts.example",
-      enabled: true,
-      headers: { Authorization: `Bearer ${slug}-key` },
-    }),
+    credential: slugCredential,
     fetch: fetchImpl,
   });
   assert.deepEqual(await ask(backend, { provider: "oa", model: "decision-model" }), { yes: 0.9, no: 0.1 });
@@ -326,11 +336,7 @@ test("systemone protocol posts to /systemone", async () => {
   const { calls, fetchImpl } = capture({ answers: { decision: { type: "choice", probabilities: { yes: 3, no: 1 } } } });
   const backend = createDecisionBackend({
     providers: () => [{ id: "ts", protocol: "systemone", baseUrl: "https://ts.example/v1", credential: "ts" }],
-    credential: async (slug: string) => ({
-      host: slug === "dec" ? "dec.example" : "ts.example",
-      enabled: true,
-      headers: { Authorization: `Bearer ${slug}-key` },
-    }),
+    credential: slugCredential,
     fetch: fetchImpl,
   });
   assert.deepEqual(await ask(backend, { provider: "ts", model: "choice-model" }), { yes: 0.75, no: 0.25 });
@@ -412,23 +418,6 @@ test("each hook point only accepts its own actions; use_runtime carries a runtim
         ada: { description: "b", action: "use_persona", persona: "p1" },
       }),
   );
-});
-
-test("hook points follow the likeliest enforced verdict and errored rules fall back to onError", async () => {
-  const signal = new AbortController().signal;
-  const check = (id: string, model: string) => injection({ id, model: { provider: PROVIDERS[0]!.id, model } });
-  const backend: DecisionBackend = {
-    async choose({ questions, model }) {
-      if (model.model === "down") throw new Error("down");
-      const p = model.model === "a" ? { no: 0.6, yes: 0.4 } : { no: 0.1, yes: 0.9 };
-      return Object.fromEntries(Object.keys(questions).map((k) => [k, p]));
-    },
-  };
-  const both = await runHook(tenant, [check("a", "a"), check("b", "b")], "turn_end", "{}", backend, signal);
-  assert.equal(both.decisive?.ruleId, "b");
-  assert.equal(both.decisive?.action, "prod");
-  const failing = await runHook(tenant, [check("x", "down")], "turn_end", "{}", backend, signal);
-  assert.equal(failing.decisive?.action, "keep", "a failed classifier falls back to its onError option");
 });
 
 test("the decisions resource checks the model catalog and lets an admin's agent enforce", async () => {

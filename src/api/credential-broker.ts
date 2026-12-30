@@ -1,10 +1,10 @@
 import type { WatchWrite } from "../cron/watch.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { isComposioHost, KeychainError } from "../credentials/keychain.ts";
+import { isComposioHost, GitLabLoginError, KeychainError } from "../credentials/keychain.ts";
 import { errMessage, errorCategory, swallow } from "../util/errors.ts";
 import { PrivateNetworkAddressError, publicFetch } from "../util/network.ts";
 import { createExactSecretValueMasker } from "../security/secret-masking.ts";
-import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
+import { maskSecretLiterals, redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 import {
   ACTOR_HEADERS,
   attestableActor,
@@ -18,9 +18,9 @@ import type { ScopeId } from "../types.ts";
 import type { CredentialUsageSink } from "../admin/credential-usage-sink.ts";
 import type { DecryptedServiceCredential, ServiceCredentialReader } from "../credentials/keychain.ts";
 import { credentialInjectionError, credentialRequestHeaders } from "../credentials/credential-injection.ts";
+import { isGitLab } from "../auto-pilot/gitlab-hold.ts";
 import {
   autoPilotMergeCheck,
-  isGitLab,
   mergeStatus,
   pullStatusRead,
   type ChangesAt,
@@ -125,11 +125,11 @@ export const UPSTREAM_UNREACHABLE: BrokerResult = {
   json: { error: "upstream_unreachable", message: "the credential's host could not be reached" },
 };
 
-export function brokerAuditError(err: unknown, secret: string): string {
+export function brokerAuditError(err: unknown, secret: string, redact = redactSecrets): string {
   const trimmed = secret.trim();
   const variants = [secret, trimmed].flatMap((value) => (value ? [value, JSON.stringify(value).slice(1, -1)] : []));
   const mask = createExactSecretValueMasker(variants);
-  return redactSecrets(mask(errMessage(err)));
+  return redact(mask(errMessage(err)));
 }
 
 function brokerHostMatches(parsed: URL, pinnedHost: string): boolean {
@@ -280,7 +280,8 @@ export async function grantedCredential(
   } catch (error) {
     if (!(error instanceof KeychainError)) throw error;
     const code = "credential_unavailable";
-    return { status: error.status, code, message: error.message, host: "", detail: `${code}: ${error.message}` };
+    const detail = error instanceof GitLabLoginError ? `${code}: ${error.message}` : undefined;
+    return { status: error.status, code, message: error.message, host: "", detail };
   }
   if (!rec || !rec.enabled || rec.delivery === "env")
     return {
@@ -381,6 +382,7 @@ export async function brokerCredentialCall(opts: {
   recordPullRead?: (verify: () => Promise<ReviewedTarget | undefined>) => Promise<void>;
   approvalRevision?: (repo: string) => Promise<string>;
   approvedMerge?: ConsentCheck;
+  fullAutonomy?: () => Promise<boolean>;
 }): Promise<BrokerResult> {
   const { tenant, claims, body, orgScopeId, reader, fetchImpl } = opts;
   const slug = typeof body.credential === "string" ? body.credential : "";
@@ -508,11 +510,13 @@ export async function brokerCredentialCall(opts: {
           github,
           opts.approvedMerge ? true : undefined,
           opts.approvalRevision,
+          opts.fullAutonomy,
         )
       : null;
   if (typeof merge === "string") {
-    const why = `auto_pilot_merge_held: ${brokerAuditError(merge, rec.secret)}`;
-    return deny(403, "auto_pilot_merge_held", merge, rec.host, why);
+    const code = "auto_pilot_merge_held";
+    const why = isGitLab(parsed) ? `${code}: ${brokerAuditError(merge, rec.secret, maskSecretLiterals)}` : undefined;
+    return deny(403, code, merge, rec.host, why);
   }
   if (!merge && opts.approvedMerge)
     return deny(403, "auto_pilot_merge_held", "Only a reviewed GitHub pull request can use consent.", rec.host);
@@ -540,6 +544,7 @@ export async function brokerCredentialCall(opts: {
   }
   let result: BrokerResult;
   let action = opts.approvedMerge ? "credential.broker.merge_consent" : undefined;
+  if (merge?.fullAutonomy) action ??= "credential.broker.full_autonomy_merge";
   if (merge?.readyPullId) {
     action = "credential.broker.ready";
     result = await markReady(github, merge.readyPullId, merge.target.sha);

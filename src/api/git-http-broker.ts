@@ -13,7 +13,7 @@ import {
   grantedCredential,
   UPSTREAM_UNREACHABLE,
 } from "./credential-broker.ts";
-import { isGitLab } from "../auto-pilot/merge-gate.ts";
+import { isGitLab } from "../auto-pilot/gitlab-hold.ts";
 import { sendJson } from "./http.ts";
 import { relayStream } from "../../plugins/chassis/src/http.ts";
 import { tenantOf, type BaseCtx } from "./routes/route.ts";

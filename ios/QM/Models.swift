@@ -41,6 +41,7 @@ struct Conversation: Codable, Identifiable, Hashable {
   var pinned: Bool?
   var archived: Bool?
   var localOnly: Bool?
+  var newChatMode: NewChatMode? = nil
   var parentSessionId: String?
   var status: Status?
   var color: String?
@@ -68,13 +69,14 @@ struct Conversation: Codable, Identifiable, Hashable {
     var paused: Bool { status == "paused" }
   }
 
-  static func draft(user: String, scopeId: String? = nil, channelName: String? = nil)
-    -> Conversation
-  {
+  static func draft(
+    user: String, scopeId: String? = nil, channelName: String? = nil, mode: NewChatMode? = nil
+  ) -> Conversation {
     let id = UUID().uuidString.lowercased()
     return Conversation(
       id: id, scopeId: scopeId ?? "personal:\(user)", threadRef: "web:\(user):\(id)",
-      surface: "web", channelName: channelName, localOnly: true)
+      surface: "web", channelName: channelName, localOnly: true,
+      newChatMode: mode)
   }
 
   var isShared: Bool { [.group, .channel].contains(ScopeKind(scopeId: scopeId)) }
@@ -314,6 +316,7 @@ struct RunResult: Decodable {
   let pendingApprovals: [Approval]?
   var refusalKind: String? = nil
   var stopped: Bool? = nil
+  var sessionId: String? = nil
 }
 
 struct ActiveRun: Decodable { let runId: String? }

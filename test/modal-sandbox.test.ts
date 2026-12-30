@@ -35,11 +35,7 @@ function make(extra: Record<string, unknown> = {}): Sandbox {
 
 type Checkpoint = Awaited<ReturnType<ModalSession["snapshotHome"]>>;
 
-function checkpointing(around: (snapshot: () => Promise<Checkpoint>) => Promise<Checkpoint>): ModalClient {
-  const wrap = (session: ModalSession): ModalSession => ({
-    ...session,
-    snapshotHome: () => around(() => session.snapshotHome()),
-  });
+function wrapClient(wrap: (session: ModalSession) => ModalSession): ModalClient {
   return {
     ...fake.client,
     create: async (options) => wrap(await fake.client.create(options)),
@@ -47,8 +43,12 @@ function checkpointing(around: (snapshot: () => Promise<Checkpoint>) => Promise<
   };
 }
 
+function checkpointing(around: (snapshot: () => Promise<Checkpoint>) => Promise<Checkpoint>): ModalClient {
+  return wrapClient((session) => ({ ...session, snapshotHome: () => around(() => session.snapshotHome()) }));
+}
+
 function gatedCommands(marker: string, gate: Promise<void>, onEnter: () => void): ModalClient {
-  const wrap = (session: ModalSession): ModalSession => ({
+  return wrapClient((session) => ({
     ...session,
     runCommand: async (command, runOpts) => {
       if (command.includes(marker)) {
@@ -57,12 +57,7 @@ function gatedCommands(marker: string, gate: Promise<void>, onEnter: () => void)
       }
       return session.runCommand(command, runOpts);
     },
-  });
-  return {
-    ...fake.client,
-    create: async (options) => wrap(await fake.client.create(options)),
-    fromId: async (id) => wrap(await fake.client.fromId(id)),
-  };
+  }));
 }
 
 async function seedPortableHome(s: Sandbox, files: Record<string, string | Uint8Array>): Promise<void> {
@@ -196,13 +191,7 @@ test("a create race with another core instance adopts the winner instead of erro
     },
   };
   await make().provision(scope);
-  const s = createModalSandbox({
-    snapshots: testSnapshotStore(),
-    store: testMap(),
-    ...singleProcessDeps(),
-    client: racing,
-    namePrefix: "qmt",
-  });
+  const s = make({ client: racing });
   const h = await s.provision(scope);
   assert.equal(h.coldStart, false);
   assert.equal(fake.createdCount(scopeName()), 1);

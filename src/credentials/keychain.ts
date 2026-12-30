@@ -421,6 +421,8 @@ export class KeychainError extends Error {
   }
 }
 
+export class GitLabLoginError extends KeychainError {}
+
 interface GrantListFilter {
   ownerId?: string;
   audienceScopeId?: ScopeId;
@@ -437,7 +439,8 @@ export interface Keychain extends ServiceCredentialStore, ConnectorTokenStore {
   ): Promise<CredentialFileSave>;
   refreshFiles(
     materialized: Extract<MaterializedCred, { kind: "file" }>,
-    refresh: (stored: CredentialFile[]) => Promise<CredentialFile[] | undefined>,
+    expiresAt: (files: CredentialFile[]) => number | undefined,
+    refresh: (stored: CredentialFile[], now: number) => Promise<CredentialFile[]>,
   ): Promise<CredentialFile[]>;
   writebackBaseline(
     source: FileCredentialSource,
@@ -960,8 +963,8 @@ export function createKeychain(deps: {
     return msg.length > 500 ? `${msg.slice(0, 497)}...` : msg;
   }
 
-  const refreshDue = (rec: KeychainCredential) =>
-    rec.expiresAt !== undefined && now() >= rec.expiresAt - oauthRefreshMargin;
+  const refreshDue = ({ expiresAt }: { expiresAt?: number }) =>
+    expiresAt !== undefined && now() >= expiresAt - oauthRefreshMargin;
   const accessTokenOf = (rec: KeychainCredential) => tryDecrypt(rec, (r) => secrets.get(r.secretEnc));
   const unexpiredAccessToken = async (rec: KeychainCredential) =>
     oauthExpired(rec, now(), oauthSkew) ? null : accessTokenOf(rec);
@@ -1364,11 +1367,11 @@ export function createKeychain(deps: {
       });
     },
 
-    async refreshFiles(materialized, refresh) {
+    async refreshFiles(materialized, expiresAt, refresh) {
+      if (!refreshDue({ expiresAt: expiresAt(materialized.files) })) return materialized.files;
       return withStoredFiles(materialized, async (current, stored) => {
-        const fresh = await refresh(stored);
-        if (!fresh) return stored;
-        const next = checkedFiles(fresh);
+        if (!refreshDue({ expiresAt: expiresAt(stored) })) return stored;
+        const next = checkedFiles(await refresh(stored, now()));
         await storeFiles(current, next);
         return next;
       });
@@ -1910,7 +1913,7 @@ function credentialLine(c: KeychainCredentialMeta, now: number): CredentialLine 
   const git = personalGitRemote(c);
   return {
     label: visibleCredentialLabel(c) ?? c.service,
-    use: git ? `${use}; git proxy ${git.host}` : use,
+    use: git ? `${use}; git proxy ${git.host} (github-gitlab skill), never a token in a remote URL` : use,
     expired: c.kind !== "file" && typeof c.expiresAt === "number" && c.expiresAt < now,
   };
 }
@@ -2109,7 +2112,7 @@ export function renderKeychainManifest(
     }
   const lines = [
     "## Credentials",
-    "Select handles in execute.credentials. Send tokens yourself (connectors as `Authorization: Bearer`); proxy handles via the use-shared-credential skill, and `git proxy` ones via the github-gitlab skill, never a token in a remote URL.",
+    "Select handles in execute.credentials. Send tokens yourself (connectors as `Authorization: Bearer`); proxy handles via the use-shared-credential skill.",
   ];
   const manifestEntries: KeychainManifestEntry[] = [];
   const owners = [...groups.keys()].sort(

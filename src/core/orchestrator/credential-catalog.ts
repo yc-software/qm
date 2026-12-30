@@ -16,7 +16,12 @@ import {
   type MaterializedCred,
   type PublicServiceCredential,
 } from "../../credentials/keychain.ts";
-import { carriesGitToken, isGitCredential, personalGitRemote } from "../../credentials/personal-git.ts";
+import {
+  carriesGitToken,
+  couldBeGitLabLogin,
+  credentialUse,
+  personalGitRemote,
+} from "../../credentials/personal-git.ts";
 import { parseRef } from "../../acl/resource-ref.ts";
 import { samePerson } from "../../directory/person.ts";
 import { entitledOrgWide, entitledScopes } from "../../resolution/context-filter.ts";
@@ -59,9 +64,12 @@ type ServiceCredGrants = Map<string, ScopeId | undefined>;
 const gitTokenRefusal = (handle: string) =>
   `auto-pilot keeps raw GitHub and GitLab tokens off this computer, and ${handle} holds one. Use your own github or gitlab token, or gh or glab login, instead: core adds it to each request through the git proxy and the credential broker (the auto-pilot skill's approve.md).`;
 
+const unstatedUseRefusal = (handle: string) =>
+  `auto-pilot keeps raw GitHub and GitLab tokens off this computer, and ${handle} could be a GitLab login: nothing saved with it says which host it is for. Ask its owner to save it again with that host, or for an organization credential to have it delivered through the broker.`;
+
 export function withoutGitTokens(credential: CommandCredential): CommandCredential {
   const { resolve } = credential;
-  if (credential.gitToken) {
+  if (credential.use === "git") {
     const { env: _env, ...rest } = credential;
     return {
       ...rest,
@@ -80,6 +88,8 @@ export function withoutGitTokens(credential: CommandCredential): CommandCredenti
         ...(resolved.files?.files ?? []).map((file) => Buffer.from(file.contentBase64, "base64").toString("utf8")),
       ];
       if (raw.some(carriesGitToken)) throw new Error(gitTokenRefusal(credential.handle));
+      if (credential.use !== "other" && raw.some(couldBeGitLabLogin))
+        throw new Error(unstatedUseRefusal(credential.handle));
       return resolved;
     },
   };
@@ -232,7 +242,7 @@ export async function registerKeychainCredentials(
       {
         handle: credentialHandle(credential),
         grantScope,
-        gitToken: isGitCredential(credential),
+        use: credentialUse(credential),
         ...(credential.kind === "file" ? { scratchOnly: true } : {}),
         resolve: async () => {
           const prepared = await keychain.prepareMaterialize(grant.id, grantScope, actor.id);
@@ -255,7 +265,7 @@ export async function registerKeychainCredentials(
     addCredential(
       {
         handle: credentialHandle(credential),
-        gitToken: !gitBroker && isGitCredential(credential),
+        use: gitBroker ? "other" : credentialUse(credential),
         ...(credential.kind === "file" && !(gitBroker && catalog.reviewGate) ? { scratchOnly: true } : {}),
         resolve: async () => {
           await authorizeOwnerCredentials();
@@ -302,7 +312,7 @@ export async function registerConnectorCredentials(
         addCredential(
           {
             handle: connectorHandle(host, accountType),
-            gitToken: isGitCredential({ host }),
+            use: credentialUse({ host }),
             resolve: async () => {
               await authorizeOwnerCredentials();
               const token = await tokens.connectorAccessToken(host, actor.id, accountType);
@@ -419,7 +429,7 @@ export async function registerServiceCredentials(
         {
           handle: credential.slug,
           ...lent,
-          gitToken: isGitCredential({ service: credential.slug, host: credential.host }),
+          use: credentialUse({ service: credential.slug, host: credential.host }),
           resolve: async () => {
             await authorizeServiceCredential(credential.slug);
             const current = await deps.serviceCreds!.getServiceCredentialSecret(resolution.orgScopeId, credential.slug);
@@ -465,6 +475,7 @@ export function registerBrokeredTools(catalog: CredentialCatalog): void {
       addCredentialToCatalog(
         {
           handle: `broker_${tool.service}`,
+          use: "other",
           resolve: async () => {
             let aws;
             try {

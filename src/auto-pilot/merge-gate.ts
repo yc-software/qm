@@ -1,37 +1,16 @@
+import { GITHUB, gitRemoteAt } from "../credentials/git-remotes.ts";
 import { swallow } from "../util/errors.ts";
+import { json, segments } from "./broker-request.ts";
+import { gitlabHold, isGitLab } from "./gitlab-hold.ts";
 import { compareBase, readPull, type GitHubRequest } from "./github-merge.ts";
-import { mergeable, type ReviewStore } from "./review.ts";
+import { cleared, mergeable, type ReviewStore } from "./review.ts";
 import { isCommit } from "../util/git.ts";
 
 type Pull = Omit<MergeTarget, "sha">;
 type Merge = { heads: string[]; pull: Pull; ready: boolean } | { refused: string };
 
-function segments(pathname: string): string[] {
-  let path = pathname;
-  for (let i = 0; i < 4; i++) {
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(path);
-    } catch {
-      break;
-    }
-    if (decoded === path) break;
-    path = decoded;
-  }
-  return path.toLowerCase().split("/").filter(Boolean);
-}
-
 const endsWith = (segs: string[], under: string, kind: string) =>
   segs.length >= 4 && segs.at(-1) === "merge" && segs.at(-3) === kind && segs.slice(0, -3).includes(under);
-
-function json(body: string | undefined): Record<string, unknown> | undefined {
-  try {
-    const value: unknown = JSON.parse(body ?? "");
-    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 function bodyField(body: string | undefined, key: string): unknown[] {
   const parsed = json(body);
@@ -47,69 +26,12 @@ function graphqlWrite(url: URL, body: string | undefined): boolean {
   }
 }
 
-const onHost = (url: URL, host: string) => url.hostname === host || url.hostname.endsWith(`.${host}`);
-
-export const isGitLab = (url: URL) => onHost(url, "gitlab.com");
-
-const HELD_QUICK_ACTIONS = ["/merge", "/approve", "/submit_review", "/tag"];
-
-const QUICK_ACTION_FIELDS = ["body", "note", "description", "merge_requests_template"];
-
-function heldQuickAction(value: unknown, runs = false): boolean {
-  if (typeof value === "string")
-    return (
-      runs &&
-      value
-        .replaceAll("\r", "")
-        .split("\n")
-        .some((line) => HELD_QUICK_ACTIONS.includes(line.trim().toLowerCase().split(/\s/)[0]!))
-    );
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    Object.entries(value).some(([key, field]) => heldQuickAction(field, runs || QUICK_ACTION_FIELDS.includes(key)))
-  );
-}
-
-const GITLAB_PARENT_SEGMENTS = new Map([
-  ["projects", 2],
-  ["groups", 2],
-  ["users", 2],
-  ["service_accounts", 2],
-  ["user", 1],
-  ["manage", 1],
-]);
-
-function gitlabResource(path: string[]): string[] {
-  const [parent = "", ...rest] = path;
-  const skip = GITLAB_PARENT_SEGMENTS.get(segments(parent)[0] ?? "");
-  if (skip) return gitlabResource(rest.slice(skip - 1));
-  return segments(path.join("/")).map((segment) => segment.split(".")[0]!);
-}
-
-function gitlabHold(url: URL, body: string | undefined): string | undefined {
-  const path = gitlabResource(url.pathname.split("/").filter(Boolean).slice(2));
-  const resource = path[0] ?? "";
-  if (resource.endsWith("_tokens") || resource.endsWith("keys"))
-    return "an access token or key made here would let this computer merge without QM";
-  if (resource === "mcp") return "GitLab's MCP server has its own merge tool; make GitLab writes with the REST API";
-  const comment = path[1] === "commits" && ["comments", "discussions", "notes"].includes(path.at(-1)!);
-  if (resource === "repository" && !comment)
-    return "code leaves this computer only by git push, past the review gate, never by writing commits through the API";
-  const parsed = body ? json(body) : {};
-  if (url.search || !parsed) return "put a GitLab write's parameters in one JSON object body, not in the URL or a form";
-  if (heldQuickAction(parsed)) return `a note may not carry the quick actions ${HELD_QUICK_ACTIONS.join(", ")}`;
-  const action = resource === "merge_requests" ? path.at(-1) : undefined;
-  if (action === "approve" || "reviewer_state" in parsed) return "an approval is a person's to give";
-  if (resource === "merge_trains" || action === "merge")
-    return "auto-pilot merges only GitHub pull requests without a human";
-}
-
 function mergeRequest(method: string, url: URL, body: string | undefined): Merge | null {
   const segs = segments(url.pathname);
   const m = method.toUpperCase();
-  const github = onHost(url, "github.com");
-  if (!github && !isGitLab(url)) return null;
+  const remote = gitRemoteAt(url.hostname);
+  if (!remote) return null;
+  const github = remote === GITHUB;
   const endpoint = github ? segs.at(-1) : segs.at(-1)?.split(".")[0];
   if (m === "POST" && endpoint === "graphql" && graphqlWrite(url, body))
     return {
@@ -244,10 +166,16 @@ export async function mergeStatus(url: URL, sha: unknown, github: GitHubRequest)
   };
 }
 
-export async function reviewedHead({ owner, repo, sha }: MergeTarget, reviews: Pick<ReviewStore, "get"> | undefined) {
+export async function reviewedHead(
+  { owner, repo, sha }: MergeTarget,
+  reviews: Pick<ReviewStore, "get"> | undefined,
+  fullAutonomy = false,
+) {
   if (!reviews) return "auto-pilot holds this merge: QM keeps no review records here.";
   const record = await reviews.get(sha);
-  if (!record || record.verdict !== "accept")
+  if (fullAutonomy && (!record || !cleared(record)))
+    return `auto-pilot holds this merge: commit ${sha} has no QM review with every finding fixed or waived. Review it with auto_pilot, settle what it finds, and merge again.`;
+  if (!record || (!fullAutonomy && record.verdict !== "accept"))
     return `auto-pilot holds this merge: commit ${sha} has no clean accept with a low-risk tier from QM. Leave the pull request open for a human.`;
   const subject = record.subject;
   if (subject.kind !== "commit")
@@ -316,6 +244,7 @@ type MergeCheck =
   | {
       target: ReviewedTarget;
       needsConsent: boolean;
+      fullAutonomy?: boolean;
       queuePullId?: string;
       readyPullId?: string;
       changesAt?: ChangesAt;
@@ -329,6 +258,7 @@ export async function autoPilotMergeCheck(
   github: GitHubRequest,
   requireConsent?: true,
   approvalRevision?: (repo: string) => Promise<string>,
+  isFullAutonomy?: () => Promise<boolean>,
 ): Promise<MergeCheck | null> {
   const merge = mergeRequest(method, url, body);
   if (merge && "refused" in merge) return `auto-pilot holds this merge: ${merge.refused}.`;
@@ -337,7 +267,8 @@ export async function autoPilotMergeCheck(
   if (heads.length !== 1 || !isCommit(heads[0]!))
     return "auto-pilot holds this merge: name the full commit QM reviewed as sha, once.";
   const head = heads[0]!;
-  const review = await reviewedHead({ ...merge.pull, sha: head }, reviews);
+  const fullAutonomy = (await isFullAutonomy?.()) === true;
+  const review = await reviewedHead({ ...merge.pull, sha: head }, reviews, fullAutonomy);
   if (typeof review === "string") return review;
   const { record, subject, slug } = review;
   const { owner, repo, number } = merge.pull;
@@ -355,8 +286,8 @@ export async function autoPilotMergeCheck(
   const compared = await reviewedBase(github, pr.baseRefOid, target, slug);
   if (typeof compared === "string") return compared;
   if (merge.ready) return { target, needsConsent: false, readyPullId: pr.id };
-  const needsConsent = requireConsent === true || !mergeable(record);
-  if (!needsConsent) {
+  const needsConsent = requireConsent === true || (!fullAutonomy && !mergeable(record));
+  if (!needsConsent && !fullAutonomy) {
     try {
       if (!record.approvalRevision || record.approvalRevision !== (await approvalRevision?.(subject.repo)))
         return "Auto-pilot approval policy changed or is missing. Review the current head again before merging.";
@@ -368,6 +299,7 @@ export async function autoPilotMergeCheck(
   return {
     target,
     needsConsent,
+    fullAutonomy,
     async changesAt({ sha, from }) {
       if (!isCommit(sha) || !isCommit(from)) return { why: "invalid revision for comparison" };
       const diff =

@@ -9,12 +9,13 @@ import { api } from "./core-fetch";
 import { canReconfigureCron } from "../../chassis/src/cron";
 import { errMessage } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
+import { headSlice } from "../../chassis/src/text.ts";
 import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
 import { contextsState, ensureContexts, scopeChip } from "./contexts";
 import { appState } from "./shell";
 import { startNewChat } from "./sessions";
-import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
+import { deepLinkPath, syncViewUrl, isPlainLeftClick, UI_BASE } from "./deep-link";
 import {
   type CronTimingView,
   cronNextFire,
@@ -123,10 +124,7 @@ export function openCronById(id: string): void {
 
 function syncCronUrl(cronId: string | null, push = false): void {
   if (appState.currentView !== "crons") return;
-  const next = deepLinkPath(UI_BASE, "crons", null, null, cronId);
-  if (`${location.pathname}${location.search}` === next) return;
-  if (push) history.pushState(null, "", next);
-  else history.replaceState(null, "", next);
+  syncViewUrl("crons", cronId, push);
 }
 
 function findCron(id: string | null): CronView | undefined {
@@ -182,7 +180,7 @@ function cleanCronText(text: string): string {
 function clipWords(text: string, max = 64): string {
   const clean = cleanCronText(text);
   if (clean.length <= max) return clean;
-  const cut = clean.slice(0, max);
+  const cut = headSlice(clean, max);
   const wordCut = cut.replace(/\s+\S*$/, "");
   return `${(wordCut.length >= max * 0.55 ? wordCut : cut).trim()}…`;
 }

@@ -1,0 +1,65 @@
+import { GITLAB, gitRemoteAt } from "../credentials/git-remotes.ts";
+import { json, segments } from "./broker-request.ts";
+
+export const isGitLab = (url: URL) => gitRemoteAt(url.hostname) === GITLAB;
+
+const HELD_QUICK_ACTIONS = ["/merge", "/approve", "/submit_review", "/tag"];
+
+const QUICK_ACTION_RESOURCES = ["merge_requests", "issues", "epics", "work_items"];
+
+const quickActionFields = (resource: string, comment: boolean): string[] => [
+  "merge_requests_template",
+  ...(comment || QUICK_ACTION_RESOURCES.includes(resource) ? ["body", "note", "description"] : []),
+];
+
+function heldQuickAction(value: unknown, fields: string[], runs = false): boolean {
+  if (typeof value === "string")
+    return (
+      runs &&
+      value
+        .replaceAll("\r", "")
+        .split("\n")
+        .some((line) => HELD_QUICK_ACTIONS.includes(line.trim().toLowerCase().split(/\s/)[0]!))
+    );
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Object.entries(value).some(([key, field]) => heldQuickAction(field, fields, runs || fields.includes(key)))
+  );
+}
+
+const GITLAB_PARENT_SEGMENTS = new Map([
+  ["projects", 2],
+  ["groups", 2],
+  ["users", 2],
+  ["service_accounts", 2],
+  ["user", 1],
+  ["manage", 1],
+]);
+
+function gitlabResource(path: string[]): string[] {
+  const [parent = "", ...rest] = path;
+  const skip = GITLAB_PARENT_SEGMENTS.get(segments(parent)[0] ?? "");
+  if (skip) return gitlabResource(rest.slice(skip - 1));
+  return segments(path.join("/")).map((segment) => segment.split(".")[0]!);
+}
+
+export function gitlabHold(url: URL, body: string | undefined): string | undefined {
+  const path = gitlabResource(url.pathname.split("/").filter(Boolean).slice(2));
+  const resource = path[0] ?? "";
+  if (resource.endsWith("_tokens") || resource.endsWith("keys"))
+    return "an access token or key made here would let this computer merge without QM";
+  if (resource === "mcp") return "GitLab's MCP server has its own merge tool; make GitLab writes with the REST API";
+  const comment =
+    resource === "repository" && path[1] === "commits" && ["comments", "discussions", "notes"].includes(path.at(-1)!);
+  if (resource === "repository" && !comment)
+    return "code leaves this computer only by git push, past the review gate, never by writing commits through the API";
+  const parsed = body ? json(body) : {};
+  if (url.search || !parsed) return "put a GitLab write's parameters in one JSON object body, not in the URL or a form";
+  if (heldQuickAction(parsed, quickActionFields(resource, comment)))
+    return `a note may not carry the quick actions ${HELD_QUICK_ACTIONS.join(", ")}`;
+  const action = resource === "merge_requests" ? path.at(-1) : undefined;
+  if (action === "approve" || "reviewer_state" in parsed) return "an approval is a person's to give";
+  if (resource === "merge_trains" || action === "merge")
+    return "auto-pilot merges only GitHub pull requests without a human";
+}

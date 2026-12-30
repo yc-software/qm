@@ -8,8 +8,8 @@ import { fold } from "../identity/user-tenancy.ts";
 import type {
   CachedMessage,
   ContainerState,
-  LiveFallback,
   IngestEvent,
+  PassiveMemoryCursor,
   RecalledRoomMessage,
   RecallRoomMessagesInput,
   SurfaceCache,
@@ -22,7 +22,6 @@ export type {
   CachedMessage,
   ContainerSummary,
   IngestEvent,
-  LiveFallback,
   ReadMessagesOpts,
   SearchOpts,
   SurfaceCache,
@@ -33,6 +32,7 @@ const DEFAULT_READ_LIMIT = 100;
 const MAX_READ_LIMIT = 500;
 const DEFAULT_SEARCH_LIMIT = 50;
 const DEFAULT_THREADS_LIMIT = 50;
+const PASSIVE_MEMORY_BATCH_LIMIT = 50;
 
 function normalizeEvent(event: IngestEvent): IngestEvent {
   return JSON.parse(jsonbStringify(event)) as IngestEvent;
@@ -116,15 +116,38 @@ const PASSIVE_MEMORY_PREDICATE = [
   "length(btrim(text)) > 0",
 ].join(" AND ");
 
+function pendingMemoryBatch(columns: string): string {
+  return `FROM unnest($3::text[], $4::text[], $5::text[]) AS r(surface, account, container)
+    CROSS JOIN LATERAL (
+      SELECT ${columns}
+      FROM channel_messages
+      WHERE tenant_id = $1 AND org_id = $2
+        AND surface = r.surface AND account = r.account AND container = r.container
+        AND ${PASSIVE_MEMORY_PREDICATE}
+      ORDER BY ts ASC
+      LIMIT $6
+    ) m`;
+}
+
+function pendingMemoryArgs(tenant: Tenant, orgId: string, rooms: readonly PassiveMemoryCursor[]): unknown[] {
+  return [
+    tenant.id,
+    orgId,
+    rooms.map((r) => r.surface),
+    rooms.map((r) => r.account),
+    rooms.map((r) => r.container),
+    PASSIVE_MEMORY_BATCH_LIMIT,
+  ];
+}
+
 export function createPostgresSurfaceCache(
   connectionString: string,
-  opts: { liveFallback?: LiveFallback; claimMemoryOnIngest?: boolean } = {},
+  opts: { claimMemoryOnIngest?: boolean } = {},
 ): SurfaceCache {
   const orgId = configOrgId();
   const pg = createPgPool(connectionString);
   const { q, pool, close } = pg;
 
-  const liveFallback = opts.liveFallback;
   const claimMemoryOnIngest = opts.claimMemoryOnIngest === true;
 
   function rowToMessage(r: Record<string, unknown>): CachedMessage {
@@ -393,25 +416,9 @@ export function createPostgresSurfaceCache(
                 r.account AS batch_account,
                 r.container AS batch_container,
                 ${ALIASED_MESSAGE_COLUMNS}
-         FROM unnest($3::text[], $4::text[], $5::text[]) AS r(surface, account, container)
-         CROSS JOIN LATERAL (
-           SELECT ${MESSAGE_COLUMNS}
-           FROM channel_messages
-           WHERE tenant_id = $1 AND org_id = $2
-             AND surface = r.surface AND account = r.account AND container = r.container
-             AND ${PASSIVE_MEMORY_PREDICATE}
-           ORDER BY ts ASC
-           LIMIT $6
-         ) m
+         ${pendingMemoryBatch(MESSAGE_COLUMNS)}
          ORDER BY r.surface ASC, r.account ASC, r.container ASC, m.ts ASC`,
-        [
-          tenant.id,
-          orgId,
-          rooms.map((r) => r.surface),
-          rooms.map((r) => r.account),
-          rooms.map((r) => r.container),
-          DEFAULT_SEARCH_LIMIT,
-        ],
+        pendingMemoryArgs(tenant, orgId, rooms),
       );
       for (const r of rows) {
         const key = `${r.batch_surface as string}\0${r.batch_account as string}\0${r.batch_container as string}`;
@@ -430,16 +437,7 @@ export function createPostgresSurfaceCache(
       await pg.forTenant(tenant).q(
         `WITH batch AS (
            SELECT r.surface, r.account, r.container, m.ts
-           FROM unnest($3::text[], $4::text[], $5::text[]) AS r(surface, account, container)
-           CROSS JOIN LATERAL (
-             SELECT ts
-             FROM channel_messages
-             WHERE tenant_id = $1 AND org_id = $2
-               AND surface = r.surface AND account = r.account AND container = r.container
-               AND ${PASSIVE_MEMORY_PREDICATE}
-             ORDER BY ts ASC
-             LIMIT $6
-           ) m
+           ${pendingMemoryBatch("ts")}
          )
          UPDATE channel_messages m
          SET memory_claimed = TRUE
@@ -449,14 +447,7 @@ export function createPostgresSurfaceCache(
            AND m.account = b.account
            AND m.container = b.container
            AND m.ts = b.ts`,
-        [
-          tenant.id,
-          orgId,
-          rooms.map((r) => r.surface),
-          rooms.map((r) => r.account),
-          rooms.map((r) => r.container),
-          DEFAULT_SEARCH_LIMIT,
-        ],
+        pendingMemoryArgs(tenant, orgId, rooms),
       );
     },
 
@@ -553,10 +544,6 @@ export function createPostgresSurfaceCache(
       );
       const hit = rows.map(rowToMessage);
       if (!opts.oldestFirst) hit.reverse();
-      if (hit.length === 0 && liveFallback && !opts.noFallback && !opts.before) {
-        const live = await liveFallback(container, opts);
-        if (live) return live;
-      }
       return hit;
     },
 

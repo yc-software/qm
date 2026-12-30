@@ -17,11 +17,11 @@ async function fileSha256(file: Blob): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export async function uploadFile(file: File, scope: string | null): Promise<void> {
+export async function uploadFile(file: File, scope: string | null, url = withBase("/api/files/upload")): Promise<void> {
   const q = new URLSearchParams();
   if (scope) q.set("scope", scope);
   q.set("name", file.name || "file");
-  await sendFile("POST", withBase("/api/files/upload"), q, file);
+  await sendFile("POST", url, q, file);
 }
 
 export async function saveFileText(

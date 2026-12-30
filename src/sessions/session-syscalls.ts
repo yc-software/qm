@@ -9,7 +9,8 @@ import { hasAllPeople, ownPrivateConversation, personKey, samePerson } from "../
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import { sleep } from "../util/async.ts";
-import { pgTextSafe, snippet } from "../util/text.ts";
+import { pgTextSafe } from "../util/text.ts";
+import { snippet } from "../../plugins/chassis/src/text.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { randomUUID } from "node:crypto";
@@ -85,9 +86,17 @@ export async function delegatedAuthorization(
   request: OrchestratorInput,
   deps: { runs: Pick<RunStore, "get">; sessions: Pick<SessionStore, "get" | "getByThread"> },
 ): Promise<
-  { origin: OrchestratorInput["origin"]; readOnly: boolean; chatReplyRunId?: string; fromChild?: true } | undefined
+  | {
+      origin: OrchestratorInput["origin"];
+      startedBy: Session[];
+      readOnly: boolean;
+      chatReplyRunId?: string;
+      fromChild?: true;
+    }
+  | undefined
 > {
   const seen = new Set<string>();
+  const startedBy: Session[] = [];
   let readOnly = false;
   let fromChild = false;
   let current = request;
@@ -121,6 +130,7 @@ export async function delegatedAuthorization(
       source.sessionId === sender.threadRef;
     if (!delegated && !continued && !started) return;
     if (current === request) fromChild = continued;
+    startedBy.push(continued ? child : sender);
     const parent = source.request;
     readOnly ||= !!(current.readOnly || parent.readOnly || child.spawnMeta?.readOnly || sender.spawnMeta?.readOnly);
     const audience = new Set([parent.actor.id, ...parent.conversation.audience.map((person) => person.id)]);
@@ -149,6 +159,7 @@ export async function delegatedAuthorization(
     )
       return {
         origin: parent.origin,
+        startedBy,
         readOnly,
         ...(fromChild ? { fromChild } : {}),
         ...(answersPersonInChat(parent, parent.conversation.kind) ? { chatReplyRunId: source.id } : {}),

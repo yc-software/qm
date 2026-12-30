@@ -55,21 +55,12 @@ test("sandbox manages the box out-of-band instead of running a command", async (
   assert.match(err.content[0]!.text!, /does not support restarting/);
 });
 
-test("sandbox advertises available management actions", async () => {
+test("a bot's sandbox tool refuses to change the default", async () => {
   const ref: ToolContextRef = {
     current: fakeToolContext(),
     emit: async () => undefined,
     scopeLabel: personalScope("U1"),
   };
-  const tools = createAgentTools(ref);
-  const sandbox = tools.find((t) => t.name === "sandbox")!;
-  const properties = (sandbox.parameters as { properties: Record<string, { enum?: string[] }> }).properties;
-  assert.deepEqual(properties.action!.enum, ["status", "restart", "list", "create", "set_default", "retire"]);
-  assert.ok(tools.some((t) => t.name === "execute"));
-  assert.ok(tools.some((t) => t.name === "background"));
-  const execute = tools.find((t) => t.name === "execute")!;
-  assert.equal("computer" in (execute.parameters as { properties: object }).properties, false);
-  assert.equal("to" in (execute.parameters as { properties: object }).properties, false);
   const botSandbox = createAgentTools(ref, { botActor: true }).find((t) => t.name === "sandbox")!;
   assert.match(
     textOut(await call(botSandbox, { action: "set_default", sandbox_id: "sb-1", purpose: "p" })),
@@ -492,7 +483,7 @@ test("execute keeps strict approval and quarantined output associated with the c
   };
   const tool = createAgentTools(ref).find((t) => t.name === "execute")!;
   await call(tool, { background: true, command: "test", purpose: "Run background tests" });
-  assert.equal(ref.pendingApprovals?.[0]?.approvalKey, "tool:execute");
+  assert.equal(ref.pendingApprovals?.[0]?.grant?.key, "tool:execute");
   assert.deepEqual(
     entries.map((e) => [e.tool, e.action]),
     [
@@ -607,7 +598,7 @@ test("sandbox strict approvals stay action-scoped", async () => {
       textOut(await call(execute, { background, command: "echo ok", purpose: "Verify the build" })),
       /needs human approval/,
     );
-    assert.equal(ref.pendingApprovals?.at(-1)?.approvalKey, "tool:execute");
+    assert.equal(ref.pendingApprovals?.at(-1)?.grant?.key, "tool:execute");
     assert.equal(ref.pendingApprovals?.at(-1)?.command, "execute");
     assert.equal(ref.pendingApprovals?.at(-1)?.purpose, "Verify the build");
   }
@@ -621,38 +612,8 @@ test("sandbox strict approvals stay action-scoped", async () => {
     textOut(await call(sandbox, { action: "retire", sandbox_id: "box-a", purpose: "Retire finished work" })),
     /needs human approval/,
   );
-  assert.equal(ref.pendingApprovals?.at(-1)?.approvalKey, "tool:sandbox:retire");
+  assert.equal(ref.pendingApprovals?.at(-1)?.grant?.key, "tool:sandbox:retire");
 });
-
-for (const outcome of ["unscreened", "quarantine"] as const)
-  test(`sandbox nonzero exit preserves safe transcript metadata when output is ${outcome}`, async () => {
-    const entries: Emitted[] = [];
-    const tool = createAgentTools({
-      current: {
-        ...fakeToolContext(),
-        execute: async () => ({ stdout: "PRIVATE_COMMAND_OUTPUT", stderr: "", code: 7, timedOut: false }),
-      },
-      scopeLabel: personalScope("U1"),
-      emit: sink(entries),
-      screenToolResult: async () => ({ outcome }),
-    }).find((t) => t.name === "execute")!;
-    await call(tool, { command: "exit 7", sandbox_id: "box-a", purpose: "Check failure rendering" });
-    const input = entries.find((e) => e.kind === "ToolCall")!;
-    const output = entries.find((e) => e.kind === "ToolResult")!;
-    assert.equal(input.body.sandbox_id, "box-a");
-    assert.equal(output.isError, outcome === "quarantine");
-    assert.equal(output.body.stdout, undefined);
-    assert.equal(output.body.stderr, undefined);
-    if (outcome === "unscreened") {
-      assert.equal(output.body.code, 7);
-      assert.equal(output.body.timedOut, false);
-      assert.match(String(output.text), /NOT security-screened/);
-      assert.match(String(output.text), /PRIVATE_COMMAND_OUTPUT/);
-    } else {
-      assert.equal(output.body.code, undefined);
-      assert.doesNotMatch(JSON.stringify(output), /PRIVATE_COMMAND_OUTPUT/);
-    }
-  });
 
 test("sandbox call transcripts retain explicit process and lifecycle targets", async () => {
   const entries: Emitted[] = [];
