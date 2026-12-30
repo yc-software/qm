@@ -150,6 +150,7 @@ export async function putAdminCronDestination(ctx: ApiCtx): Promise<void> {
   await notifyOwnerOfCronEdit(app, {
     cron,
     editorId: actor.id,
+    ...(ctx.capability?.personaScope ? { personaScope: ctx.capability.personaScope } : {}),
     changeSummary: ["destination"],
   });
   audit(ctx, {
