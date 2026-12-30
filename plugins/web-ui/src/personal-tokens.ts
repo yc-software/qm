@@ -2,6 +2,7 @@ import { LitElement, html, nothing } from "lit";
 import { errMessage } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
 import { api } from "./core-fetch";
+import { settingsSection } from "./settings-layout";
 
 const PATH = "/api/personal-tokens";
 const DAY_MS = 86_400_000;
@@ -59,51 +60,60 @@ class PersonalTokens extends LitElement {
   }
 
   protected render() {
-    return html`
-      <form class="settings-row" @submit=${this.create}>
-        <div class="settings-row-copy">
-          <div class="settings-row-title">Start QM from a script</div>
-          <div class="settings-row-note">
-            Use it with <code>qm chat</code> or the QM API to start, read and continue your sessions. If you’re an
-            admin, it can only read them.
-          </div>
-          <label class="project-name-field"
-            ><span>Name</span><input name="name" required placeholder="Laptop scripts"
-          /></label>
-          <label class="project-name-field"
-            ><span>Expires</span><input name="expiry" type="date" required min=${dayFromNow(1)} value=${dayFromNow(30)}
-          /></label>
-        </div>
-        <button class="btn settings-row-action" ?disabled=${this.busy}>Create token</button>
-      </form>
-      ${
-        this.issued
-          ? html`<label class="settings-row project-name-field"
-              ><span>Copy this token now. It won’t be shown again.</span
-              ><input readonly .value=${this.issued} @focus=${(e: Event) => (e.target as HTMLInputElement).select()}
-            /></label>`
-          : nothing
-      }
-      ${this.tokens.map(
-        ({ id, name, expiresAt }) =>
-          html`<div class="settings-row">
-            <div class="settings-row-copy">
-              <div class="settings-row-title">${name}</div>
-              <div class="settings-row-note">Expires ${new Date(expiresAt).toLocaleDateString()}</div>
+    return settingsSection(
+      "Personal tokens",
+      html`
+        <form class="settings-row" @submit=${this.create}>
+          <div class="settings-row-copy">
+            <div class="settings-row-title">Start QM from a script</div>
+            <div class="settings-row-note">
+              Use it with <code>qm chat</code> or the QM API to start, read and continue your sessions. If you’re an
+              admin, it can only read them.
             </div>
-            <button
-              class="btn settings-row-action"
-              type="button"
-              aria-label=${`Revoke ${name}`}
-              ?disabled=${this.busy}
-              @click=${() => this.change(() => api(`${PATH}/${id}`, { method: "DELETE" }))}
-            >
-              Revoke
-            </button>
-          </div>`,
-      )}
-      ${this.error ? html`<p class="settings-row-error" role="alert">${this.error}</p>` : nothing}
-    `;
+            <label class="project-name-field"
+              ><span>Name</span><input name="name" required placeholder="Laptop scripts"
+            /></label>
+            <label class="project-name-field"
+              ><span>Expires</span
+              ><input name="expiry" type="date" required min=${dayFromNow(1)} value=${dayFromNow(30)}
+            /></label>
+          </div>
+          <button class="btn settings-row-action" ?disabled=${this.busy}>Create token</button>
+        </form>
+        ${
+          this.issued
+            ? html`<div class="settings-row">
+                <label class="settings-row-copy project-name-field"
+                  ><span>Copy this token now. It won’t be shown again.</span
+                  ><input
+                    readonly
+                    .value=${this.issued}
+                    @focus=${(e: Event) => (e.target as HTMLInputElement).select()}
+                /></label>
+              </div>`
+            : nothing
+        }
+        ${this.tokens.map(
+          ({ id, name, expiresAt }) =>
+            html`<div class="settings-row">
+              <div class="settings-row-copy">
+                <div class="settings-row-title">${name}</div>
+                <div class="settings-row-note">Expires ${new Date(expiresAt).toLocaleDateString()}</div>
+              </div>
+              <button
+                class="btn settings-row-action"
+                type="button"
+                aria-label=${`Revoke ${name}`}
+                ?disabled=${this.busy}
+                @click=${() => this.change(() => api(`${PATH}/${id}`, { method: "DELETE" }))}
+              >
+                Revoke
+              </button>
+            </div>`,
+        )}
+        ${this.error ? html`<p class="settings-row-error" role="alert">${this.error}</p>` : nothing}
+      `,
+    );
   }
 }
 

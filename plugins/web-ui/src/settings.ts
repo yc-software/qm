@@ -565,7 +565,7 @@ function generalPane(): TemplateResult {
       ${can("auto-pilot") ? titledSection("Auto-pilot", fullAutonomyRow()) : nothing}
       ${titledSection("Approvals", approvalGrantRows(drawSettings), { id: "approvals" })}
       ${titledSection("Account", accountRow())}
-      ${titledSection("Personal tokens", html`<qm-personal-tokens></qm-personal-tokens>`)}
+      <qm-personal-tokens></qm-personal-tokens>
     </div>
   `;
 }
