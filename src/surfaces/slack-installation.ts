@@ -331,8 +331,8 @@ export function createSlackInstallationStore(
     });
     const retryAfter = Number(res.headers.get("retry-after"));
     const data = (await res.json().catch((cause: unknown) => {
-      if (res.status !== 429 || method !== "auth.test") throw cause;
-      throw Object.assign(new Error("auth.test: ratelimited", { cause }), { code: "ratelimited", retryAfter });
+      if (res.status !== 429) throw cause;
+      throw Object.assign(new Error(`${method}: ratelimited`, { cause }), { code: "ratelimited", retryAfter });
     })) as SlackApiResult;
     if (!res.ok || !data.ok)
       throw Object.assign(new Error(formatSlackError(method, data)), { code: data.error, retryAfter });
@@ -386,15 +386,12 @@ export function createSlackInstallationStore(
     };
   };
 
+  const configAuthorizes = (rec: StoredSlackConfigToken, workspace?: SlackWorkspace | null) =>
+    workspace === undefined ||
+    Boolean(workspace && matchesWorkspace(rec.personaWorkspace, workspace.teamId, workspace.enterpriseId));
   const getStoredConfigToken = async (workspace?: SlackWorkspace | null): Promise<StoredSlackConfigToken | null> => {
     const rec = await map.get(configTokenKey);
-    if (rec?.kind !== "config-token") return null;
-    if (
-      workspace !== undefined &&
-      (!workspace || !matchesWorkspace(rec.personaWorkspace, workspace.teamId, workspace.enterpriseId))
-    )
-      return null;
-    return rec;
+    return rec?.kind === "config-token" && configAuthorizes(rec, workspace) ? rec : null;
   };
 
   const resolveConfigAccessToken = async (
@@ -884,8 +881,13 @@ export function createSlackInstallationStore(
         : { record: await map.get(orgId), reason: undefined };
       if (reason) console.warn(`[slack] persona=${input.personaId} icon sync skipped: ${reason}`);
       if (!isInstallationRecord(rec) || rec.disabled || !rec.appId) return null;
-      const stored = await getStoredConfigToken(rec.personaWorkspace);
+      const stored = await getStoredConfigToken();
       if (!stored) return null;
+      if (!configAuthorizes(stored, rec.personaWorkspace))
+        return {
+          ok: false,
+          error: "Slack app icon not set. Ask an org admin to save a configuration token for this workspace.",
+        };
       const accessToken = savedConfigAccessToken(stored, input.updatedBy);
       const error = await applyAppIcon(accessToken, rec.appId, input.iconUrl);
       return error ? { ok: false, error } : { ok: true };
@@ -910,27 +912,27 @@ export function createSlackInstallationStore(
       ) {
         throw new Error("OAuth state mismatch or no pending Slack app install found.");
       }
-      try {
-        if (personaId && (!rec.personaWorkspace || rec.personaId !== personaId))
-          throw new Error("Re-create the persona app for this workspace.");
-        const exchanged = await callSlack(
-          "oauth.v2.access",
-          undefined,
-          new URLSearchParams({
-            client_id: rec.clientId,
-            client_secret: await secrets.get(rec.clientSecretEnc),
-            code: input.code,
-            redirect_uri: redirectUri,
-          }).toString(),
-          true,
-        );
-        const botToken = exchanged.access_token;
-        if (!botToken || !botToken.startsWith("xoxb-")) {
-          throw new Error("Slack OAuth did not return a bot token (xoxb-).");
-        }
-        const teamObj = typeof exchanged.team === "object" && exchanged.team ? exchanged.team : undefined;
-        const teamId = teamObj?.id ?? exchanged.team_id;
-        if (personaId) {
+      if (personaId && (!rec.personaWorkspace || rec.personaId !== personaId))
+        throw new Error("Re-create the persona app for this workspace.");
+      const exchanged = await callSlack(
+        "oauth.v2.access",
+        undefined,
+        new URLSearchParams({
+          client_id: rec.clientId,
+          client_secret: await secrets.get(rec.clientSecretEnc),
+          code: input.code,
+          redirect_uri: redirectUri,
+        }).toString(),
+        true,
+      );
+      const botToken = exchanged.access_token;
+      if (!botToken || !botToken.startsWith("xoxb-")) {
+        throw new Error("Slack OAuth did not return a bot token (xoxb-).");
+      }
+      const teamObj = typeof exchanged.team === "object" && exchanged.team ? exchanged.team : undefined;
+      const teamId = teamObj?.id ?? exchanged.team_id;
+      if (personaId) {
+        try {
           const workspace = await requireWorkspace(input.workspace);
           const auth = await callSlack("auth.test", botToken);
           const enterpriseId = exchanged.enterprise?.id ?? exchanged.enterprise_id ?? auth.enterprise_id;
@@ -944,34 +946,33 @@ export function createSlackInstallationStore(
             throw new Error("Slack OAuth exchange disagrees with the bot's verified workspace.");
           if (!matchesWorkspace(rec.personaWorkspace, teamId, enterpriseId))
             throw new Error("Slack workspace changed since the app was created.");
+        } catch (error) {
+          reportFailure("slack-installation: verify persona OAuth workspace", error, `persona=${personaId}`);
+          throw error;
         }
-        const teamName = teamObj?.name ?? (typeof exchanged.team === "string" ? exchanged.team : undefined);
-        const updatedAt = Date.now();
-        const botTokenEnc = await secrets.put(secretName("bot", personaId), botToken);
-        const updated: ActiveSlackInstallation = {
-          ...rec,
-          pending: false,
-          botTokenEnc,
-          ...(teamId ? { teamId } : {}),
-          ...(teamName ? { teamName } : {}),
-          updatedAt,
-          version: `${updatedAt}:${crypto.randomUUID()}`,
-        };
-        delete updated.oauthState;
-        await map.put(storageKey, updated);
-        await deleteDroppedInstallSecrets(rec, updated);
-        notifySet();
-        return {
-          ...(personaId ? { personaId } : {}),
-          ...(rec.appId ? { appId: rec.appId } : {}),
-          ...(teamId ? { teamId } : {}),
-          ...(teamName ? { teamName } : {}),
-        };
-      } catch (error) {
-        if (personaId)
-          reportFailure("slack-installation: complete workspace-bound persona OAuth", error, `persona=${personaId}`);
-        throw error;
       }
+      const teamName = teamObj?.name ?? (typeof exchanged.team === "string" ? exchanged.team : undefined);
+      const updatedAt = Date.now();
+      const botTokenEnc = await secrets.put(secretName("bot", personaId), botToken);
+      const updated: ActiveSlackInstallation = {
+        ...rec,
+        pending: false,
+        botTokenEnc,
+        ...(teamId ? { teamId } : {}),
+        ...(teamName ? { teamName } : {}),
+        updatedAt,
+        version: `${updatedAt}:${crypto.randomUUID()}`,
+      };
+      delete updated.oauthState;
+      await map.put(storageKey, updated);
+      await deleteDroppedInstallSecrets(rec, updated);
+      notifySet();
+      return {
+        ...(personaId ? { personaId } : {}),
+        ...(rec.appId ? { appId: rec.appId } : {}),
+        ...(teamId ? { teamId } : {}),
+        ...(teamName ? { teamName } : {}),
+      };
     },
 
     async attachHttpApp(input) {

@@ -85,9 +85,7 @@ export function createWorkspacePolicy(
     ready?: SlackWorkspace;
     retryAt?: number;
   }>(() => ({}));
-  async function resolve(base: Base | null, fallback: string) {
-    const token = base?.botTokenEnc ? await readToken(base.botTokenEnc) : fallback;
-    if (!token) return undefined;
+  async function resolve(base: Base | null, token: string) {
     const auth = await authenticate(token);
     if (!auth.team_id) throw new Error("Slack auth.test returned no workspace for the organization.");
     if (base?.teamId && base.teamId !== auth.team_id)
@@ -118,8 +116,13 @@ export function createWorkspacePolicy(
       return "unverified";
     }
     if (cache.version === version && cache.result) return cache.result;
-    const nextRequestAt = Date.now() + SLACK_WEB_API_REQUEST_SPACING_MS;
-    const result = resolve(base, fallback);
+    let nextRequestAt: number | undefined;
+    const credential = base?.botTokenEnc ? readToken(base.botTokenEnc) : Promise.resolve(fallback);
+    const result = credential.then((token) => {
+      if (!token) return undefined;
+      nextRequestAt = Date.now() + SLACK_WEB_API_REQUEST_SPACING_MS;
+      return resolve(base, token);
+    });
     cache.version = version;
     delete cache.ready;
     cache.result = result;
@@ -129,9 +132,12 @@ export function createWorkspacePolicy(
       return workspace;
     } catch (error) {
       if (cache.result === result) {
-        const seconds = isObj(error) && typeof error.retryAfter === "number" ? error.retryAfter : 0;
-        cache.retryAt =
-          seconds > 0 && Number.isSafeInteger(seconds * 1000) ? Date.now() + seconds * 1000 : nextRequestAt;
+        if (nextRequestAt === undefined) delete cache.result;
+        else {
+          const seconds = isObj(error) && typeof error.retryAfter === "number" ? error.retryAfter : 0;
+          cache.retryAt =
+            seconds > 0 && Number.isSafeInteger(seconds * 1000) ? Date.now() + seconds * 1000 : nextRequestAt;
+        }
       }
       throw error;
     }

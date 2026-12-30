@@ -7,6 +7,7 @@ import type { App as BoltApp } from "@slack/bolt";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { createSlackInstallationStore, type StoredSlackInstallation } from "../src/surfaces/slack-installation.ts";
 import { buildSlackAppManifest } from "../src/surfaces/slack-manifest.ts";
+import { createEncryptedSecretStore } from "../src/credentials/secret-store.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { tenantMap } from "./support/tenant-map.ts";
 
@@ -307,6 +308,8 @@ describe("unified slackInstallationStore provisioning", () => {
       await assert.rejects(create(), /configuration token/i);
       assert.equal(manifestCalls(), 2);
       await map.put(key, { ...legacy, personaWorkspace: { teamId: "T0TEAM", enterpriseId: "E1" } });
+      const mismatch = await setIcon("bosun");
+      assert.ok(mismatch && !mismatch.ok && mismatch.error.includes("workspace"));
       await worker.listPersonaApps(workspace);
       const grid = (team: string, id: string, top?: string) =>
         JSON.stringify({
@@ -415,6 +418,24 @@ describe("unified slackInstallationStore provisioning", () => {
       assert.equal(await store.hasPersonaApp(manual.personaId, workspace), true);
       assert.equal(await store.hasPersonaApp(manual.personaId, { ...workspace }), true);
       assert.equal(baseLookups, 2);
+      const vault = createSlackInstallationStore("org-1", map, "test-key", {
+        secrets: (key) => {
+          const real = createEncryptedSecretStore(key);
+          let down = true;
+          return {
+            ...real,
+            async get(ref) {
+              if (!down) return real.get(ref);
+              down = false;
+              throw new Error("secret store unavailable");
+            },
+          };
+        },
+        fetchImpl: async () => Response.json({ ok: true, team_id: "T0BYO" }),
+      });
+      await vault.set({ botToken: "xoxb-stored", teamId: "T0BYO", updatedBy: "admin" });
+      await assert.rejects(vault.hasPersonaApp(manual.personaId, workspace), /secret store unavailable/);
+      assert.equal(await vault.hasPersonaApp(manual.personaId, workspace), true);
       await store.set({ botToken: "xoxb-down", teamId: "T0BYO", updatedBy: "admin" });
       await assert.rejects(store.hasPersonaApp(manual.personaId, workspace), /unavailable/);
       await assert.rejects(statusFor(), /unavailable/);
