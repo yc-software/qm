@@ -63,6 +63,7 @@ Credentials and tokens:
 - `broker_<service>` AWS role credentials exist only for internal actors, for tools with a configured broker, and never on external or `strictReadOnly` turns (`src/core/orchestrator/credential-catalog.ts#registerBrokeredTools`).
 - Every token this directory writes into `connectorEnv` (`AGENT_API_TOKEN` and the rest) requires `!strictReadOnly`, `deps.signingSecret` and `deps.apiBaseUrl` (`src/core/orchestrator/capability-tokens.ts#mintControlPlaneTokens`).
 - `MODEL_GATEWAY_TOKEN` is minted only for an all-internal audience, a posture other than `strict`, and a session on the company model account (`src/core/orchestrator/capability-tokens.ts#MODEL_GATEWAY_TOKEN`).
+- Every turn token carries the session's model account as `modelAccount`, `company` when the turn has no personal account (`src/core/orchestrator/capability-tokens.ts#modelAccount: turn.sessionAuth?.account`).
 - Ephemeral sessions get no `AGENT_OAUTH_CONSENT_TOKEN` and a read-only memory claim (`src/core/orchestrator/capability-tokens.ts#AGENT_OAUTH_CONSENT_TOKEN`).
 - Sandbox token lifetime: `src/auth/INDEX.md` (Can and can't); applied in `src/core/orchestrator/capability-tokens.ts#sandboxTokenExpiry`.
 - When the control token would not fit core's HTTP header limit, the member lists are dropped from the claims of every token and a warning is logged (`src/core/orchestrator/capability-tokens.ts#withoutRoster`).
