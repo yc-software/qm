@@ -220,14 +220,7 @@ export interface CommandCredential {
   }>;
 }
 
-interface AttachedFileMeta {
-  name: string;
-  mimetype: string;
-  sizeBytes: number;
-  artifactId?: string;
-}
-
-export type AttachResult = { ok: true; files: AttachedFileMeta[]; staged: number } | { ok: false; message: string };
+export type AttachResult = { ok: true; files: PostedFileMeta[]; staged: number } | { ok: false; message: string };
 
 export type AttachFiles = (files: readonly OutboundFile[], sandboxId?: string) => Promise<AttachResult>;
 

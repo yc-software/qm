@@ -63,6 +63,7 @@ Credentials and tokens:
 - `broker_<service>` AWS role credentials exist only for internal actors, for tools with a configured broker, and never on external or `strictReadOnly` turns (`src/core/orchestrator/credential-catalog.ts#registerBrokeredTools`).
 - Every token this directory writes into `connectorEnv` (`AGENT_API_TOKEN` and the rest) requires `!strictReadOnly`, `deps.signingSecret` and `deps.apiBaseUrl` (`src/core/orchestrator/capability-tokens.ts#mintControlPlaneTokens`).
 - `MODEL_GATEWAY_TOKEN` is minted only for an all-internal audience, a posture other than `strict`, and a session on the company model account (`src/core/orchestrator/capability-tokens.ts#MODEL_GATEWAY_TOKEN`).
+- Every turn token carries the session's model account as `modelAccount`, `company` when the turn has no personal account (`src/core/orchestrator/capability-tokens.ts#modelAccount: turn.sessionAuth?.account`).
 - Ephemeral sessions get no `AGENT_OAUTH_CONSENT_TOKEN` and a read-only memory claim (`src/core/orchestrator/capability-tokens.ts#AGENT_OAUTH_CONSENT_TOKEN`).
 - Sandbox token lifetime: `src/auth/INDEX.md` (Can and can't); applied in `src/core/orchestrator/capability-tokens.ts#sandboxTokenExpiry`.
 - When the control token would not fit core's HTTP header limit, the member lists are dropped from the claims of every token and a warning is logged (`src/core/orchestrator/capability-tokens.ts#withoutRoster`).
@@ -107,6 +108,7 @@ Model, history, replies:
 
 - Surrogate-safe cuts: `plugins/chassis/src/text.ts#headSlice`, and `plugins/chassis/src/text.ts#snippet` for a one-line preview ending in `…`.
 - Idempotent delivery keys for one turn: `src/core/orchestrator/turn-helpers.ts#turnPostKeys`. Counting which surface posts a partial turn already made: `src/core/orchestrator/turn-helpers.ts#surfaceEnqueues`.
+- Posts other conversations made to this DM since the user's last message: `src/core/orchestrator/turn-helpers.ts#postsFromOtherConversations`. The turn imports them into its history as overheard messages from the agent, `name` saying where each came from, through the same dedupe as other overheard messages (`src/core/orchestrator.ts#selectOverheardToImport(unseen`).
 - Turning an input back into a storable `TurnRequest`: `src/core/orchestrator/turn-helpers.ts#replayableRequest`. It keeps `modelAccount`, so a replay stays on the account the message was sent on.
 - Screening long text in chunks with a single combined verdict: `src/core/orchestrator/security-screen.ts#screenChunks`.
 - Keeping the system prompt stable and sending only the difference: `src/core/orchestrator/prompt-snapshot.ts#systemPromptSnapshot`.
@@ -116,7 +118,7 @@ Model, history, replies:
 - Short text for a cron schedule (not exported), a local-time line, a sandbox load line: `src/core/orchestrator/prompt-blocks.ts#shortCron`, `src/core/orchestrator/prompt-blocks.ts#currentTimeBlock`, `src/core/orchestrator/prompt-blocks.ts#sandboxLoadLine`.
 - Lookalikes:
   - `compactContextIfNeeded` summarizes with a model call before the turn and falls back to `compactRecent` when the summary fails or there is nothing to summarize; `compactRecent` makes no model call and keeps recent items plus the last saved summary; `scheduleBackgroundCompaction` summarizes after the turn (`src/core/orchestrator/compaction.ts#createCompaction`).
-  - `authorizeCommand` consumes a command or approval-key use; `authorizeToolCall` consumes a `tool:<name>` use and is asked only when tool approvals are `"all"`; `authorizeGatedCall` checks a per-call key, then a standing tool grant (`src/core/orchestrator/approvals.ts#authorizeGatedCall`, `src/core/orchestrator.ts#toolApprovalGate`).
+  - `authorizeCommand` consumes a command or approval-key use; `authorizeToolCall` accepts only standing `tool:<name>` grants when tool approvals are `"all"`; `authorizeGatedCall` consumes a per-call key for Strict or declared approvals, then checks a standing grant if offered (`src/core/orchestrator/approvals.ts#authorizeGatedCall`, `src/core/orchestrator.ts#toolApprovalGate`).
   - `src/core/orchestrator/approvals.ts#applyTurnApprovals` handles a decision that arrives as a new request; `src/core/orchestrator/approvals.ts#resolveLiveApproval` handles a click while the run is live.
   - `src/core/orchestrator/security-screen.ts#screenInboundInput` screens at turn start; `src/core/orchestrator.ts#screenSecuritySteer` screens mid-turn and swarm messages.
   - `provision` is the default computer, `provisionScratch` the disposable one, `provisionResource` a named one, `provisionJobComputer` and `provisionJobSandbox` are for background jobs (`src/core/orchestrator/sandboxes.ts#provisionJobSandbox`).

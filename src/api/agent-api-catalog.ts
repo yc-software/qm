@@ -1078,6 +1078,12 @@ const FAMILIES: AgentApiFamily[] = [
       },
       {
         method: "GET",
+        path: "/v1/admin/watchers?scope=",
+        summary:
+          "every watch in a scope; POST takes the /v1/watchers body to start your own on a group's standing grant (/v1/admin/keychain), or pauses anyone's with source, owner, instruction:null (DM or effective Open sharing)",
+      },
+      {
+        method: "GET",
         path: "/v1/admin/audit|errors|egress?scope=",
         summary:
           "observability: audit log, error telemetry, outbound-destination log (logs: DM or effective Open sharing)",

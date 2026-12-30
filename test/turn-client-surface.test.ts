@@ -51,10 +51,12 @@ async function postTurn(fields: Record<string, unknown>, threadRef: string): Pro
 }
 
 test("a web turn keeps the client surface it came from on its run", async () => {
-  const response = await postTurn({ clientSurface: "ios" }, "web:alice:client-surface-ios");
+  const claimed = { clientSurface: "ios", typedOn: { desktopApp: false } };
+  const response = await postTurn(claimed, "web:alice:client-surface-ios");
   assert.equal(response.status, 202);
   const { runId } = (await response.json()) as { runId: string };
-  assert.equal((await built.runs.get(runId))?.request.clientSurface, "ios");
+  const { clientSurface, typedOn } = (await built.runs.get(runId))!.request;
+  assert.deepEqual([clientSurface, typedOn], ["ios", undefined]);
 });
 
 test("a steer that missed its run replays with the client that run came from", async () => {

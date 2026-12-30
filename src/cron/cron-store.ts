@@ -106,7 +106,11 @@ export interface CronStore {
   delete(id: string): Promise<void>;
   setEnabled(id: string, enabled: boolean): Promise<void>;
   setDestination(id: string, destination: Destination | undefined): Promise<void>;
-  beginFire(id: string, entry: CronFireLogEntry, opts?: { exclusive?: boolean }): Promise<BeginFireResult>;
+  beginFire(
+    id: string,
+    entry: CronFireLogEntry,
+    opts?: { exclusive?: boolean; unlessFiredSince?: number },
+  ): Promise<BeginFireResult>;
   sweepStrandedFires(now: number): Promise<number>;
   runningFires(now: number): Promise<CronFireRecord[]>;
   pruneFires(now: number): Promise<number>;
@@ -275,9 +279,8 @@ export function createCronStore(
           `SELECT json - ARRAY['action','script','message','destination','lastFireNote','title','runtime','watchSubmitSha','watchedHeadSha','directMergeClaimed'] AS watch
          FROM crons
          WHERE tenant_id = $1 AND lower(json->>'ownerScopeId') = lower($2) AND json->>'ownerScopeId' = $2
-           AND json->>'owner' = $3 AND json->>'sessionRef' = ANY($4::text[]) AND json->'enabled' = 'true'::jsonb
-           AND json->'archived' IS DISTINCT FROM 'true'::jsonb AND json ? 'watchKey'
-           AND jsonb_typeof(json->'nextFireAt') = 'number' AND json->'createdAt' >= to_jsonb($5::bigint)`,
+           AND json->>'owner' = $3 AND json->>'sessionRef' = ANY($4::text[]) AND json ? 'watchKey'
+           AND json->'createdAt' >= to_jsonb($5::bigint)`,
           [tenant.id, ownerScopeId, owner, sessionRefs, since],
         );
         return rows.map((row) => row.watch).filter(reusableWatch);
@@ -339,7 +342,7 @@ export function createCronStore(
     },
     async beginFire(id, entry, opts) {
       if ((await backing.get(id)) === null) return { begun: false };
-      if (opts?.exclusive) return fires.beginExclusive(id, entry, staleRunningMs);
+      if (opts?.exclusive) return fires.beginExclusive(id, entry, staleRunningMs, opts.unlessFiredSince);
       await fires.record(id, entry);
       return { begun: true };
     },

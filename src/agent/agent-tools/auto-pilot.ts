@@ -27,8 +27,7 @@ function described(record: ReviewRecord, repoGuardrails?: number): string {
       : `Push or publish review: blocked by ${open} open finding(s). Only the person can waive a finding.`;
   const tier = record.tier && [
     ...(record.approvalRevision ? [`Approval policy: ${record.approvalRevision}.`] : []),
-    `Tier: ${record.tier.label}${record.tier.decision ? `, tier reviewer: ${record.tier.decision}` : ""}${record.tier.reason ? ` (${record.tier.reason})` : ""}.`,
-    ...record.tier.reasons.map((reason) => `- ${reason}`),
+    `Tier: ${record.tier.decision}${record.tier.reason ? ` (${record.tier.reason})` : ""}.`,
     mergeable(record) ? "Human merge approval: not required by QM." : "Human merge approval: required by QM.",
   ];
   return [head, ...lines, next, ...(tier ?? [])].join("\n");

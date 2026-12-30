@@ -8,7 +8,6 @@ import type { IngestEvent } from "../surface-cache/surface-cache.ts";
 import type { BotIdentity, Directory } from "./directory.ts";
 import { botIdentityArgs } from "./delivery.ts";
 import { slackBotName, slackCustomBotName, type SlackMessageEvent } from "./payloads.ts";
-import { MAX_NAME_LOOKUPS } from "./conversation-view.ts";
 import type { ConversationKind } from "../types.ts";
 
 export interface Mirror {
@@ -117,7 +116,7 @@ export function createMirror(deps: {
     const mentionIds = new Set(mentionedUserIds(text));
     const names = new Map<string, string>();
     await Promise.all(
-      [...mentionIds].slice(0, MAX_NAME_LOOKUPS).map(async (id) => {
+      [...mentionIds].map(async (id) => {
         try {
           const dn = (await directory.classifyUserCached(client, id)).actor.displayName;
           if (dn) names.set(id, dn);

@@ -3,9 +3,9 @@ import { approvalMemory, HOLD_REVIEW, readApprovalPolicy } from "../src/auto-pil
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { cleared, findingText, mergeable, TIER_REVIEWER_PROMPT, type ReviewRecord } from "../src/auto-pilot/review.ts";
 import { assertReviewFits, createAutoPilot } from "../src/auto-pilot/service.ts";
 import { createAgentTools } from "../src/agent/agent-tools.ts";
@@ -126,9 +126,6 @@ test("core reviews HEAD against the base branch's guardrails and this repo's fac
   assert.ok(prompt.includes("-export const a = 1") && prompt.includes('<document name="checkout: src/a.ts">'));
   assert.equal(records.get(head)?.verdict, "accept");
   assert.equal(cleared(records.get(head)!), true);
-  assert.equal(records.get(head)?.tier?.label, "needs-human");
-  assert.equal(prompts.length, 1);
-  assert.equal(mergeable(records.get(head)!), false);
 });
 
 test("a clean app change goes to the tier reviewer with the org's approval policy and other notebooks' holds, and may merge only on its low-risk answer", async () => {
@@ -137,7 +134,7 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
     "sh",
     [
       "-c",
-      "git checkout -q main && git checkout -qb feature && echo 'export const a = 3' >src/a.ts && git add -A && git -c user.name=A -c user.email=a@x commit -qm app",
+      `git checkout -q main && mkdir -p .github bin lib/src && echo 'jobs: .github/jobs.json' >.github/ci.yml && echo '{"run":"npm run check"}' >.github/jobs.json && echo 'node src/a.ts' >bin/check.sh && echo 'CI runs src/a.ts' >INDEX.md && echo 'lib/src/a.ts' >other.txt && touch lib/src/a.ts && ln -s /etc/hosts moved && echo '{"scripts":{"check":"sh bin/check.sh"}}' >package.json && git add -A && git -c user.name=A -c user.email=a@x commit -qm ci && git checkout -qb feature && echo 'export const a = 3' >src/a.ts && echo 'export * from "./src/a.ts"' >new.ts && ln -s /etc/hosts hosts && git mv moved lib/moved && git update-index --add --cacheinfo 160000,${"a".repeat(40)},vendor && git config diff.ignoreSubmodules all && git add new.ts hosts src && git -c user.name=A -c user.email=a@x commit -qm app`,
     ],
     { cwd: dir },
   );
@@ -153,12 +150,23 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
   const { autoPilot, records, prompts, turn, limits } = pilot(dir, ACCEPT, [], approval);
   await autoPilot.review({ dir, base: "main" });
   assert.deepEqual(records.get(head)?.tier, {
-    label: "review",
-    reasons: ["src/a.ts"],
     decision: "low-risk",
     reason: "copy",
   });
-  assert.ok(prompts[1]!.includes("+export const a = 3"));
+  const tierInput = JSON.parse(prompts[1]!);
+  assert.match(tierInput.change.body, /\+export const a = 3/);
+  assert.deepEqual(tierInput.modes.split("\n"), [
+    "000000 120000 hosts",
+    "000000 120000 lib/moved",
+    "120000 000000 moved",
+    "000000 100644 new.ts",
+    "100644 100644 src/a.ts",
+    "000000 160000 vendor",
+  ]);
+  assert.equal(
+    tierInput.references,
+    'INDEX.md\n1:CI runs src/a.ts\nbin/check.sh\n1:node src/a.ts\npackage.json\n1:{"scripts":{"check":"sh bin/check.sh"}}\n.github/jobs.json\n1:{"run":"npm run check"}\n.github/ci.yml\n1:jobs: .github/jobs.json\nnew.ts imports src/a.ts\n',
+  );
   assert.equal(approvalMemory({ read: ["personal:U1"] }, "personal:U1"), undefined);
   assert.deepEqual(approvalMemory({ read: ["personal:U1", "org:demo", "team:extra", "org:demo"] }, "personal:U1"), {
     read: ["personal:U1", "org:demo"],
@@ -196,13 +204,42 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
     assert.equal(record.verdict, "accept");
     assert.equal(record.tier?.decision, "needs-human");
   }
+  for (const [reply, why, step = "", git = ""] of [
+    [async () => Promise.reject(new Error("flagged by the provider")), /flagged by the provider/],
+    [async () => ({ answer: "I cannot help with this.", model: "reviewer-model" }), /I cannot help with this/],
+    [async () => ({ answer: '{"label": "safe"}', model: "reviewer-model" }), /"label": "safe"/],
+    [
+      async () => ({ answer: ACCEPT, model: "" }),
+      /disk failure/,
+      " cat-file ",
+      "git() { echo disk failure >&2; return 128; }\n",
+    ],
+    [
+      async () => ({ answer: ACCEPT, model: "" }),
+      /disk failure/,
+      " grep ",
+      "git() { echo error: disk failure >&2; }\n",
+    ],
+  ] as const) {
+    const refused = createAutoPilot({
+      ...turn,
+      ask: async (system, prompt) => (system === TIER_REVIEWER_PROMPT ? reply() : turn.ask(system, prompt)),
+      run: async () => {
+        const run = await turn.run();
+        return (command) => run(step && command.includes(step) ? git + command : command);
+      },
+    });
+    const { tier } = (await refused.review({ dir, base: "main" })).record;
+    assert.equal(tier?.decision, "needs-human");
+    assert.match(tier!.reason!, why);
+  }
   approval.length = 0;
   limits.held = false;
   limits.guidance = "Use plain English.";
   assert.equal(mergeable((await autoPilot.review({ dir, base: "main" })).record), true);
   const evidence = JSON.parse(prompts.at(-1)!);
   assert.equal(evidence.change, undefined);
-  assert.match(evidence.files[0], /src\/a.ts/);
+  assert.deepEqual(evidence.files, ["hosts", "lib/moved", "moved", "new.ts", "src/a.ts", "vendor"]);
   const unread = createAutoPilot({
     ...turn,
     approvalPolicy: async () => {
@@ -210,10 +247,55 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
     },
   });
   await unread.review({ dir, base: "main" });
-  assert.deepEqual(records.get(head)?.tier?.reasons, [
-    "QM could not read this repo's auto-approval policy: memory_provider_timeout",
-  ]);
+  assert.deepEqual(records.get(head)?.tier, {
+    decision: "needs-human",
+    reason: "QM could not read this repo's auto-approval policy: memory_provider_timeout",
+  });
   assert.equal(mergeable(records.get(head)!), false);
+});
+
+test("the tier reviewer sees a changed file's callers through imports, skills and package commands, and what could not be resolved", async () => {
+  const { dir, sh } = checkout();
+  const files = {
+    ".github/agent.test.yml": "prompt: skills/audit/SKILL.md",
+    ".github/all.yml": "run: node src/ent*.ts",
+    "skills/audit/SKILL.md": "Read steps.md before every release.",
+    "skills/audit/steps.md": "Run `node src/entry.ts`.",
+    "src/entry.ts": 'import "./middle/index.js";',
+    "src/middle/index.ts": 'export * from "../a.js";',
+    ".github/steps/audit.sh": "node src/entry.ts",
+    "all.sh": 'sh "$ROOT"/steps/*.sh',
+    "src/plugins.ts": "await import(`./${name}.ts`);",
+    "lib/a.ts": "export const other = 1;",
+    "lib/entry.ts": 'import "./a.js";',
+    "tools/package.json": '{"scripts":{"audit":"node ../src/entry.ts","nightly":"npm run audit"}}',
+    "broken/package.json": "{",
+    "nightly.sh": "npm run nightly",
+  };
+  sh("git checkout -q main");
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(dir, dirname(path)), { recursive: true });
+    writeFileSync(join(dir, path), `${text}\n`);
+  }
+  sh("git add -A && git commit -qm callers && git checkout -qb feature && echo 'export const a = 3' >src/a.ts");
+  sh("git commit -qam app");
+  const { autoPilot, prompts } = pilot(dir, ACCEPT);
+  await autoPilot.review({ dir, base: "main" });
+  const { references, unresolved } = JSON.parse(prompts[1]!);
+  for (const step of [
+    "src/middle/index.ts imports src/a.ts\n",
+    "src/entry.ts imports src/middle/index.ts\n",
+    `skills/audit/steps.md\n1:${files["skills/audit/steps.md"]}\n`,
+    `skills/audit/SKILL.md\n1:${files["skills/audit/SKILL.md"]}\n`,
+    `.github/agent.test.yml\n1:${files[".github/agent.test.yml"]}\n`,
+    `tools/package.json\n1:${files["tools/package.json"]}\n`,
+    `nightly.sh\n1:${files["nightly.sh"]}\n`,
+  ])
+    assert.ok(references.includes(step), `${step} in ${references}`);
+  assert.ok(!references.includes("lib/entry.ts"));
+  for (const path of ["src/plugins.ts", ".github/all.yml", "all.sh"] as const)
+    assert.ok(unresolved.includes(`${path}\n1:${files[path]}\n`), path);
+  assert.match(unresolved, /broken\/package\.json is not readable JSON/);
 });
 
 test("a base that already holds HEAD is refused, and the record keeps the commit the reviewed diff started at", async () => {

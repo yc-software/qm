@@ -223,7 +223,7 @@ import {
   itemsForRun,
   resolveTurnDelivery,
   filterAvailableSkills,
-  recentPrincipalDeliveryNote,
+  postsFromOtherConversations,
   renderTitleTranscript,
   replayableRequest,
   stripAckPrefix,
@@ -1426,6 +1426,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           reportFailure("orchestrator: persist LLM request snapshot", err);
         }
       };
+      const recordModelCall = (rec: { inputTokens: number }): void => {
+        void deps.budget?.record(tenant, actor.id, estimateCostUsd(rec.inputTokens));
+      };
       const swarmGoalTurn =
         !!swarmBinding &&
         swarmBinding.rootSessionId !== session.id &&
@@ -1906,9 +1909,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 ? { reactionGuidance: effectiveGatewayContext.reactionGuidance }
                 : {}),
               history: detectHistory,
-              recordModelCall: (rec) => {
-                void deps.budget?.record(tenant, actor.id, estimateCostUsd(rec.inputTokens));
-              },
+              recordModelCall,
               recordLlmRequest: recordSessionLlmRequest,
             })
             .catch((e: unknown): DetectResult => {
@@ -2330,10 +2331,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         } = await takeIn(said, fileRegistration);
 
         const importedOverheard: OverheardEntryPayload[] = [];
-        if (importsOverheard) {
+        const posts = await postsFromOtherConversations(
+          deps.deliveries,
+          session.threadRef,
+          lastUserTimestamp((await turnWindow()).items),
+        );
+        const unseen = [...(importsOverheard ? input.overheard! : []), ...posts];
+        if (unseen.length) {
           const toImport = await transcripts
             .forRender(session.id)
-            .then((read) => selectOverheardToImport(input.overheard!, recordedMessageTimestamps(read.items)))
+            .then((read) => selectOverheardToImport(unseen, recordedMessageTimestamps(read.items)))
             .catch(swallowAs("orchestrator: overheard catch-up import", [] as OverheardEntryPayload[]));
           historyAppended ||= toImport.length > 0;
           let importedEntries: Item[] = [];
@@ -2457,7 +2464,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           input.text,
         );
         const lastUserAt = lastUserTimestamp(visibleHistory);
-        const principalDelivered = await recentPrincipalDeliveryNote(deps.deliveries, session.threadRef, lastUserAt);
         const speakerLine = (speaker: Speaker, said: string) =>
           senderLine({ conversationKind: conversation.kind, ownerId: actor.id }, speaker, nameOf, said);
         const sender = syntheticInput
@@ -2547,7 +2553,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             clientSurfaceText,
             sandboxLoad,
             manifest,
-            principalDelivered,
             unscreenedNote,
             conversationHeaderText,
             ...turnEvents,
@@ -2722,6 +2727,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           );
           if (error) throw new NonRetryableTurnError(error);
         }
+        const guardTurn = {
+          tenant,
+          actorId: actor.id,
+          scopeLabel: scopeId,
+          sessionId: session.id,
+          ...(input.runId ? { runId: input.runId } : {}),
+          cancel: turnAbort.signal,
+        };
         const replyCheck = await (automatedTurn || sessionTurn ? undefined : deps.replyCheck)?.({
           surfaceName,
           ...(runtimePurpose ? { runtimePurpose } : {}),
@@ -2732,14 +2745,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               : undefined,
           ),
           input: baseText,
-          turn: {
-            tenant,
-            actorId: actor.id,
-            scopeLabel: scopeId,
-            sessionId: session.id,
-            ...(input.runId ? { runId: input.runId } : {}),
-            cancel: turnAbort.signal,
-          },
+          turn: guardTurn,
         }).catch(swallowAs("orchestrator: reply check setup", undefined));
         const checkReply = replyCheck?.enforce ? replyCheck.check : undefined;
         const replyAction = surfaceReplyAction({
@@ -2752,16 +2758,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           isPollFire,
         });
         let primarySegment = true;
-        const steer = await (reviewGate ? deps.steer : undefined)?.(
-          {
-            tenant,
-            actorId: actor.id,
-            scopeLabel: scopeId,
-            sessionId: session.id,
-            ...(input.runId ? { runId: input.runId } : {}),
-            cancel: turnAbort.signal,
-          },
-          async () => skillGuardrails(await visibleSkillsForTurn()),
+        const steer = await (reviewGate ? deps.steer : undefined)?.(guardTurn, async () =>
+          skillGuardrails(await visibleSkillsForTurn()),
         ).catch(swallowAs("orchestrator: steering setup", undefined));
         const runAgentSegment = async (
           agentInput: string,
@@ -3176,9 +3174,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 }
               }
             },
-            recordModelCall: (rec) => {
-              void deps.budget?.record(tenant, actor.id, estimateCostUsd(rec.inputTokens));
-            },
+            recordModelCall,
             recordLlmRequest: recordSessionLlmRequest,
           });
           const turnResult = await turnRun.finally(() => dispatchTrace?.end());

@@ -55,10 +55,15 @@ async function client(t: TestContext, appOnly = false) {
       headers: { "x-agent-capability": await mint(extra), "content-type": "application/json" },
       body: JSON.stringify(body),
     });
-  const approve = async (body: unknown, extra = {}, status = 201) => {
-    assert.equal((await call(body, extra)).status, 202);
-    const action = { method: "POST", path, body };
-    const result = await sendApproved(b.inProcessApi, await mint(extra), action, sign.approve(claims, action));
+  const approve = async (body: unknown, extra = {}, status = 201, url = path) => {
+    assert.equal((await call(body, extra, url)).status, 202);
+    const action = { method: "POST", path: url, body };
+    const result = await sendApproved(
+      b.inProcessApi,
+      await mint(extra),
+      action,
+      sign.approve({ ...claims, ...extra }, action),
+    );
     assert.equal(result.status, status, await result.text());
   };
   const fires = async () =>
@@ -458,6 +463,68 @@ test("a standing grant wakes its delegate in that group only and stops on revoca
   });
   assert.equal(queued.status, "refused");
   assert.match(queued.reason ?? "", /standing grant/);
+});
+
+test("an org admin outside a group runs a watch there on its standing grant and pauses anyone's", async (t) => {
+  const { b, call, approve } = await client(t);
+  const admin = { actorId: "admin-alice", scopeId: "personal:admin-alice", audienceScopeId: "personal:admin-alice" };
+  const scope = "group:G1";
+  const url = `/v1/admin/watchers?scope=${encodeURIComponent(scope)}`;
+  const people = ["bob", "admin-alice"];
+  await storeMembers(
+    b.directory,
+    people.map((principalId) => ({ principalId, displayName: principalId, type: "internal", slackId: principalId })),
+  );
+  await b.directory.upsertGroup(testTenant, "G1", ["bob"], "slack");
+  const host = "gmail.googleapis.com";
+  await b.keychain!.setConnectorToken(host, "bob", { accessToken: "delegated" });
+  const grant = await b.keychain!.grantConnectorToScope({
+    host,
+    principalId: "bob",
+    audienceScopeId: scope,
+    purpose: "Mail",
+  });
+  const source = { kind: "gmail" as const, email: "bob@example.test", grantId: grant!.id };
+  const body = { source, instruction: "Flag invoices" };
+  const original = fetch;
+  let historyId = "1";
+  t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+    const { hostname, pathname } = new URL(String(input));
+    if (hostname !== host) return original(input, init);
+    if (pathname.endsWith("profile")) return Response.json({ emailAddress: source.email, historyId });
+    const message = { id: historyId, threadId: "t", labelIds: ["INBOX"] };
+    return Response.json({ historyId, history: [{ messagesAdded: [{ message }] }] });
+  });
+  assert.equal((await call(body, {}, url)).status, 403);
+  await approve(body, admin, 201, url);
+  type Watch = { id: string; owner: string; enabled: boolean; lastError?: string };
+  const watches = async () => ((await (await call(undefined, admin, url)).json()) as { watches: Watch[] }).watches;
+  const watch = (await watches())[0]!;
+  assert.equal(watch.owner, "admin-alice");
+  const check = () => b.watchers.run({ tenantId: testTenant.id, id: watch.id });
+  historyId = "2";
+  await check();
+  const [run] = await b.runs.list({ limit: 10 });
+  assert.equal(run?.request.actor.id, "admin-alice");
+  assert.equal(run.request.conversation.channelRef, "G1");
+  const isAdmin = t.mock.method(b.admin, "adminStatusOf", async () => ({ isAdmin: false, role: null }));
+  historyId = "3";
+  await check();
+  assert.match((await watches())[0]!.lastError ?? "", /membership/);
+  isAdmin.mock.restore();
+  await b.watchers.save(testTenant, "bob", body, scope);
+  assert.equal((await call({ ...body, owner: "bob" }, admin, url)).status, 403);
+  assert.equal((await call({ ...setup, instruction: null, owner: "bob" })).status, 403);
+  await approve({ source, instruction: null, owner: "bob" }, admin, 201, url);
+  assert.deepEqual((await watches()).map((w) => [w.owner, w.enabled]).sort(), [
+    ["admin-alice", true],
+    ["bob", false],
+  ]);
+  const events = await b.auditLog.tail(testTenant, { limit: 5, scopeLabel: scope, action: "watch.pause" });
+  assert.deepEqual(
+    events.map((e) => e.principalId),
+    ["admin-alice"],
+  );
 });
 
 test("a signed app delivery triggers a history batch on the approved account without direct push", async (t) => {
