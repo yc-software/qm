@@ -142,6 +142,7 @@ const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port
 Object.assign(process.env, {
   NODE_ENV: "test",
   PUBLIC_WEB_URL: origin,
+  PORTAL_APPS_DOMAIN: "apps.test",
   PORTAL_SESSION_SECRET: secret,
   PORTAL_IDENTITY_SECRET: identitySecret,
   CORE_ORG_ID: "acme",
@@ -601,6 +602,9 @@ test("a signed-in download names the company's workspace in its install token, o
     };
   };
   try {
+    const app = "https://alpha-dash.apps.test/auth/desktop?company=43";
+    const resume = await get(`/auth/trusted/login?returnTo=${encodeURIComponent(app)}`);
+    assert.equal(resume.headers.get("location"), app);
     assert.deepEqual(await installFor("/api/desktop/download?company=43"), { company: "43", tenant: beta });
     assert.deepEqual(await installFor("/api/desktop/download?company=42"), { company: "42", tenant: alpha });
     assert.deepEqual(await installFor("/api/desktop/download"), { company: null, tenant: alpha });

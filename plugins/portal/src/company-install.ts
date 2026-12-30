@@ -26,7 +26,9 @@ const REFRESHED = "company_signin";
 export function createCompanyInstall(deps: CompanyInstallDeps) {
   function requestedCompany(target: string): string | undefined {
     const url = new URL(target, deps.publicUrl);
-    return (COMPANY_TARGETS.has(url.pathname) && url.searchParams.get("company")) || undefined;
+    return (
+      (url.origin === deps.origin && COMPANY_TARGETS.has(url.pathname) && url.searchParams.get("company")) || undefined
+    );
   }
 
   function trustedSubject(session: SessionClaims | null): string | undefined {
