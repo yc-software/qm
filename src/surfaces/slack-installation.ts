@@ -1075,16 +1075,16 @@ export function createSlackInstallationStore(
       }
       if (!active) return sendJson(res, 503, { error: "slack_app_not_ready" });
       if (target !== BASE_TARGET) {
-        const reject = (error: string, status = 403) => {
-          if (active.lastRejection !== error) console.warn(`[slack] persona=${target} rejected event: ${error}`);
-          active.lastRejection = error;
+        const reject = (error: string, status = 403, reason = error) => {
+          if (active.lastRejection !== reason) console.warn(`[slack] persona=${target} rejected event: ${reason}`);
+          active.lastRejection = reason;
           return sendJson(res, status, { error });
         };
         const { record, reason } = await personaRecord(target, source, "event");
         if (!isActiveConnected(record))
           return reject(reason ?? "unbound_persona", reason === "workspace_unverified" ? 503 : 403);
         const error = workspaceEventError(record, active.version, payload);
-        if (error) return reject(error, error === "stale_receiver" ? 503 : 403);
+        if (error) return error === "stale_receiver" ? reject(error, 503) : reject("invalid_workspace", 403, error);
         delete active.lastRejection;
       }
       const retryNumHeader = req.headers["x-slack-retry-num"];

@@ -274,18 +274,6 @@ export function createPersonaService(deps: {
     };
   }
 
-  async function consultationIds(
-    context: Extract<PersonaAccessContext, { via: readonly string[] }>,
-    ids: readonly string[],
-  ) {
-    let sources = context.scopes;
-    for (const id of context.via) {
-      if (!(await store.readableIds(context.tenant, [id], sources)).length) return [];
-      sources = [personaScope(id)];
-    }
-    return store.readableIds(context.tenant, ids, sources);
-  }
-
   function allowedOwnPersonaId(principalId: string, onlyScopes?: readonly ScopeId[]): string | undefined {
     const id = ownPersonaId(principalId);
     return id && (!onlyScopes || onlyScopes.includes(personaScope(id))) ? id : undefined;
@@ -572,22 +560,30 @@ export function createPersonaService(deps: {
       return wornPersona(persona, await slackAccount(personaId, grant.tenant));
     },
     async readableScopes(ids, actorId, contextScope, context) {
-      const readable =
+      const readable = await store.readableIds(
+        context.tenant,
+        ids,
         "via" in context
-          ? await consultationIds(context, ids)
-          : await store.readableIds(
-              context.tenant,
-              ids,
-              (await granteeScopes(actorId, contextScope, context.tenant, ids)).grantees,
-              ownPersonaId(actorId),
-            );
+          ? { via: context.via, scopes: context.scopes }
+          : {
+              scopes: (await granteeScopes(actorId, contextScope, context.tenant, ids)).grantees,
+              own: ownPersonaId(actorId),
+            },
+      );
       return new Set(readable.map(personaScope));
     },
     async forTurn(personaId, actorId, contextScope, context) {
       const consultation = "via" in context ? context : undefined;
       if (consultation) {
         if (!personaId) return "This consultation no longer has a target bot.";
-        if (!(await consultationIds(consultation, [personaId])).length)
+        if (
+          !(
+            await store.readableIds(consultation.tenant, [personaId], {
+              via: consultation.via,
+              scopes: consultation.scopes,
+            })
+          ).length
+        )
           return "This conversation no longer has access to the bot.";
       }
       const own = personaId !== undefined && actsAsScope(actorId, personaScope(personaId));

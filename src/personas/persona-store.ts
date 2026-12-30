@@ -87,7 +87,13 @@ export interface PersonaStore {
   replaceAccess(id: string, access: ReadonlyArray<PersonaAccessEntry>, by: string): Promise<void>;
   pinnedIn(scopes: readonly ScopeId[]): Promise<Map<ScopeId, string>>;
   sharedGrantees(tenant: Tenant, ids?: readonly string[]): Promise<ScopeId[]>;
-  readableIds(tenant: Tenant, ids: readonly string[], grantees: readonly ScopeId[], own?: string): Promise<string[]>;
+  readableIds(
+    tenant: Tenant,
+    ids: readonly string[],
+    access:
+      | { scopes: readonly ScopeId[]; via?: readonly string[]; own?: never }
+      | { scopes: readonly ScopeId[]; own?: string; via?: never },
+  ): Promise<string[]>;
   roles(grantees: readonly ScopeId[], id?: string): Promise<Map<string, PersonaRole>>;
   listFor(grantees: readonly ScopeId[]): Promise<Array<Persona & { role: PersonaRole }>>;
   summariesFor(tenant: Tenant, grantees: readonly ScopeId[]): Promise<PersonaSummary[]>;
@@ -352,12 +358,18 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
       );
       return new Map(rows.map((r) => [r.grantee_scope_id as ScopeId, r.persona_id as string]));
     },
-    async readableIds(tenant, ids, grantees, own) {
+    async readableIds(tenant, ids, { scopes, via = [], own }) {
+      const relays = via.map((id) => scopeId("persona", id));
       const rows = await pg.forTenant(tenant).q(
         `SELECT p.id FROM personas p WHERE p.tenant_id = $1 AND p.id = ANY($2)
+          AND NOT EXISTS (
+            SELECT 1 FROM unnest($5::text[]) WITH ORDINALITY AS hop(id, n)
+            WHERE NOT EXISTS (SELECT 1 FROM persona_access a
+              WHERE a.tenant_id = $1 AND a.persona_id = hop.id AND ${USE_ROLES}
+                AND a.grantee_scope_id = ANY(CASE WHEN hop.n = 1 THEN $6::text[] ELSE ARRAY[($7::text[])[hop.n - 1]] END)))
           AND (p.id = $3 OR EXISTS (SELECT 1 FROM persona_access a
             WHERE a.tenant_id = $1 AND a.persona_id = p.id AND a.grantee_scope_id = ANY($4) AND ${USE_ROLES}))`,
-        [tenant.id, ids, own ?? null, grantees],
+        [tenant.id, ids, own ?? null, relays.length ? relays.slice(-1) : scopes, via, scopes, relays],
       );
       return rows.map((row) => row.id as string);
     },

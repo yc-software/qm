@@ -128,7 +128,12 @@ test("sharing a bot with another bot does not share it with that bot's users", a
     const direct = await personas.forTurn(a.id, ALICE, room, { ...fromA, via: [], scopes });
     assert.equal(typeof direct === "object", visible);
   }
+  const c = ok(await personas.create(BOB, { name: "Final", access: [{ scopeId: `persona:${b.id}`, role: "read" }] }));
+  const fromB = { ...fromA, via: [a.id, b.id] };
+  assert.equal(typeof (await personas.forTurn(c.id, ALICE, chat, fromB)), "object");
+  assert.equal(typeof (await personas.forTurn(c.id, ALICE, chat, fromA)), "string");
   ok(await personas.setAccess(BOB, b.id, [{ scopeId: `personal:${BOB}`, role: "owner" }]));
+  assert.equal(typeof (await personas.forTurn(c.id, ALICE, chat, fromB)), "string");
   assert.equal(typeof (await personas.forTurn(b.id, ALICE, chat, fromA)), "string");
   ok(await personas.setAccess(BOB, b.id, [{ scopeId: `persona:${a.id}`, role: "owner" }]));
 });

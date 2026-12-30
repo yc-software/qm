@@ -38,21 +38,22 @@ export function workspaceEventError(
   if (record.version !== version) return "stale_receiver";
   const nestedTeam = isObj(payload.team) ? payload.team : undefined;
   const team = payload.team_id ?? nestedTeam?.id;
-  if (nestedTeam?.id != null && nestedTeam.id !== team) return "invalid_workspace";
+  if (nestedTeam?.id != null && nestedTeam.id !== team) return "conflicting_team";
   const installed = isObj(payload.view) ? payload.view.app_installed_team_id : undefined;
-  if (installed != null && installed !== team) return "invalid_workspace";
+  if (installed != null && installed !== team) return "view_team_mismatch";
   const nestedEnterprise = isObj(payload.enterprise) ? payload.enterprise.id : undefined;
   let enterprise: unknown = payload.enterprise_id ?? nestedEnterprise ?? nestedTeam?.enterprise_id;
-  if (nestedEnterprise != null && nestedEnterprise !== enterprise) return "invalid_workspace";
-  if (nestedTeam?.enterprise_id != null && nestedTeam.enterprise_id !== enterprise) return "invalid_workspace";
+  if (nestedEnterprise != null && nestedEnterprise !== enterprise) return "conflicting_enterprise";
+  if (nestedTeam?.enterprise_id != null && nestedTeam.enterprise_id !== enterprise) return "team_enterprise_mismatch";
   if (payload.type === "event_callback" && payload.authorizations !== undefined) {
     const authorization: unknown = Array.isArray(payload.authorizations) ? payload.authorizations[0] : undefined;
-    if (!isObj(authorization) || (authorization.team_id !== null && authorization.team_id !== team))
-      return "invalid_workspace";
-    if (enterprise != null && authorization.enterprise_id !== enterprise) return "invalid_workspace";
+    if (!isObj(authorization)) return "invalid_authorization";
+    if (authorization.team_id !== null && authorization.team_id !== team) return "authorization_team_mismatch";
+    if (enterprise != null && authorization.enterprise_id !== enterprise) return "authorization_enterprise_mismatch";
     enterprise = authorization.enterprise_id;
   }
-  if (!matchesWorkspace(record.personaWorkspace, team, enterprise)) return "invalid_workspace";
+  if (!matchesWorkspace(record.personaWorkspace, team, enterprise))
+    return record.personaWorkspace?.teamId === team ? "bound_enterprise_mismatch" : "bound_team_mismatch";
 }
 
 type Installation = Exclude<StoredSlackInstallation, { kind: "config-token" }>;
