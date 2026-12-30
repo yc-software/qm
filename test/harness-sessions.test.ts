@@ -186,6 +186,8 @@ test("news that arrives while the conversation is busy wakes it once when it fre
   await sync(s.id, [{ seq: 5, kind: "turn_done" }]);
   await harness.command(s.id, { type: "send", text: "more", by: "U1" }, "last");
   await sync(s.id, [{ seq: 6, kind: "turn_done" }]);
+  await harness.sweep();
+  assert.equal(calls.length, 1);
   thread.busy = false;
   await harness.threadFreed("thread-1");
   await harness.threadFreed("thread-1");
