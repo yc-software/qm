@@ -162,16 +162,12 @@ export function proxyToApp(req: IncomingMessage, res: ServerResponse, t: AppTarg
       { p: t.principal, ...(t.tenant ? { t: t.tenant } : {}), exp: Date.now() + IDENTITY_TTL_MS },
       t.identitySecret,
     );
-  const headers = safeForwardHeaders(req, base);
-  delete headers["content-type"];
-  const ct = req.headers["content-type"];
-  if (typeof ct === "string") headers["content-type"] = ct;
   relay(req, res, {
     protocol: core.protocol,
     hostname: core.hostname,
     port: requestPort(core),
     path: corePath,
-    headers,
+    headers: safeForwardHeaders(req, base),
   });
 }
 
@@ -205,8 +201,6 @@ export function proxyToUpstream(
     headers,
   });
 }
-
-export const FORWARD_BROKER_HEADERS = ["accept", "accept-language", "user-agent", "content-type"];
 
 export const INTERNAL_HEADERS = [
   "x-signature",

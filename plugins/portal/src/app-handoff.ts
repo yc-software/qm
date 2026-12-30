@@ -4,7 +4,7 @@ import { signedHeaders, withSourceAuthNonce } from "../../chassis/src/core-clien
 import { isTenantId } from "../../chassis/src/tenant.ts";
 import { open, safeEqual, seal } from "../../chassis/src/sealed.ts";
 import { pkceChallenge, pkcePair } from "./oidc.ts";
-import { clearCookie, handoffCookiePrefix, readCookie, setCookie } from "./session.ts";
+import { clearCookie, handoffCookiePrefix, readCookie, sanitizeReturnTo, setCookie } from "./session.ts";
 
 interface AppTarget {
   tenant: string;
@@ -49,10 +49,6 @@ const HANDOFF_TTL_S = 60;
 
 function hostName(value: string | undefined): string {
   return (value ?? "").toLowerCase().split(":")[0]!;
-}
-
-function hostReturnTo(value: string | null): string {
-  return value && value.startsWith("/") && !value.startsWith("//") && !/[\\\x00-\x1f]/.test(value) ? value : "/";
 }
 
 function redirect(res: ServerResponse, location: string): void {
@@ -162,7 +158,7 @@ export function createAppHandoff(deps: AppHandoffDeps) {
         if (failure) invalid(res, failure);
         else {
           deps.signInApp(res, claims);
-          redirect(res, hostReturnTo(claims.returnTo));
+          redirect(res, sanitizeReturnTo(claims.returnTo, shared.origin));
         }
       }
       return true;
@@ -190,7 +186,7 @@ export function createAppHandoff(deps: AppHandoffDeps) {
         k: "prepare",
         t: app.tenant,
         host: app.host,
-        returnTo: hostReturnTo(`${back.pathname}${back.search}`),
+        returnTo: sanitizeReturnTo(`${back.pathname}${back.search}`, shared.origin),
         jti: bind(res),
         exp: Math.floor(Date.now() / 1000) + HANDOFF_TTL_S,
       });

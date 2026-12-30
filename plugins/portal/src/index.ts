@@ -102,7 +102,7 @@ import {
   FORWARD_AGENT_API_HEADERS,
   FORWARD_APP_GIT_HEADERS,
   FORWARD_DEPLOYMENT_LAYER_HEADERS,
-  FORWARD_BROKER_HEADERS,
+  FORWARD_OAUTH_HEADERS,
   INTERNAL_HEADERS,
 } from "./proxy.ts";
 import { signedHeaders, withSourceAuthNonce } from "../../chassis/src/core-client.ts";
@@ -958,7 +958,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       req,
       res,
       { baseUrl: AUTH_BROKER_UPSTREAM, path: brokerPath, search: url.search, forwardCookies: true },
-      FORWARD_BROKER_HEADERS,
+      FORWARD_OAUTH_HEADERS,
       {
         "x-qm-client-ip": clientIpOf(req),
         cookie: (req.headers.cookie ?? "")
@@ -1242,6 +1242,16 @@ function withoutInternalHeaders(req: IncomingMessage): IncomingMessage {
   return req;
 }
 
+async function readForm(req: IncomingMessage, res: ServerResponse, limit: number): Promise<URLSearchParams | null> {
+  try {
+    return new URLSearchParams(await readBody(req, limit));
+  } catch (error) {
+    if (!(error instanceof PayloadTooLargeError)) throw error;
+    json(res, 413, { error: "payload_too_large" });
+    return null;
+  }
+}
+
 async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
   res.setHeader("cache-control", "no-store");
   if (!SESSION_SECRET || SESSION_SECRET.trim().length < 32 || !CORE_SIGNING_SECRET) {
@@ -1251,13 +1261,8 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
     if (req.method !== "POST") return json(res, 405, { error: "method_not_allowed" });
     if ((req.headers.origin !== undefined || req.headers["sec-fetch-site"] !== undefined) && !sameOriginRequest(req))
       return json(res, 403, { error: "forbidden" });
-    let body: URLSearchParams;
-    try {
-      body = new URLSearchParams(await readBody(req, 12288));
-    } catch (error) {
-      if (error instanceof PayloadTooLargeError) return json(res, 413, { error: "payload_too_large" });
-      throw error;
-    }
+    const body = await readForm(req, res, 12288);
+    if (!body) return;
     const install = body.get("install");
     const claims =
       install === null
@@ -1314,13 +1319,9 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
   const existing = await companyInstall.companySession(res, signedIn, url);
   if (!existing) return;
   if (req.method === "POST") {
-    let confirm: string;
-    try {
-      confirm = new URLSearchParams(await readBody(req, 8192)).get("confirm") ?? "";
-    } catch (error) {
-      if (error instanceof PayloadTooLargeError) return json(res, 413, { error: "payload_too_large" });
-      throw error;
-    }
+    const form = await readForm(req, res, 8192);
+    if (!form) return;
+    const confirm = form.get("confirm") ?? "";
     const confirmStatus = openDesktopConfirm(confirm, existing, SESSION_SECRET, ORIGIN, challenge, state);
     if (confirmStatus === "expired")
       return sendHtml(
@@ -1401,13 +1402,9 @@ async function inviteLogin(req: IncomingMessage, res: ServerResponse): Promise<v
     );
   if (req.method !== "POST") return json(res, 405, { error: "method_not_allowed" });
   if (!sameOriginRequest(req)) return json(res, 403, { error: "forbidden" });
-  let token: string;
-  try {
-    token = new URLSearchParams(await readBody(req, 8192)).get("token") ?? "";
-  } catch (error) {
-    if (error instanceof PayloadTooLargeError) return json(res, 413, { error: "payload_too_large" });
-    throw error;
-  }
+  const form = await readForm(req, res, 8192);
+  if (!form) return;
+  const token = form.get("token") ?? "";
   if (!token || token.length > 4096) return sendHtml(res, 400, signInErrorHtml("This invitation is invalid."));
   const path = withSourceAuthNonce("/v1/auth/invitations/redeem", CORE_SIGNING_SECRET);
   const body = JSON.stringify({ token });
@@ -1462,13 +1459,9 @@ async function adminLogin(req: IncomingMessage, res: ServerResponse): Promise<vo
   }
   if (req.method !== "POST") return json(res, 405, { error: "method_not_allowed" });
   if (!sameOriginRequest(req)) return json(res, 403, { error: "forbidden" });
-  let token: string;
-  try {
-    token = new URLSearchParams(await readBody(req, 8192)).get("token") ?? "";
-  } catch (error) {
-    if (error instanceof PayloadTooLargeError) return json(res, 413, { error: "payload_too_large" });
-    throw error;
-  }
+  const form = await readForm(req, res, 8192);
+  if (!form) return;
+  const token = form.get("token") ?? "";
   const claims = openAdminLogin(token, SESSION_SECRET, ORIGIN);
   const fail = () =>
     sendHtml(
