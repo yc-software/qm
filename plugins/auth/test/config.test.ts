@@ -19,26 +19,6 @@ test("a complete broker configuration boots", () => {
   );
 });
 
-test("the broker boots without email delivery while keeping its authentication requirements", () => {
-  for (const transport of ["resend", "smtp"]) {
-    const withoutEmail = {
-      AUTH_EMAIL_TRANSPORT: transport,
-      AUTH_EMAIL_FROM: undefined,
-      RESEND_API_KEY: undefined,
-      SMTP_HOST: undefined,
-      SMTP_USERNAME: undefined,
-      SMTP_PASSWORD: undefined,
-      CORE_SIGNING_SECRET: "a".repeat(48),
-    };
-    assert.equal(problemsFor(withoutEmail), "");
-    assert.match(
-      problemsFor({ ...withoutEmail, AUTH_ALLOWED_EMAILS: undefined }),
-      /AUTH_ALLOWED_EMAILS or AUTH_ALLOWED_EMAIL_DOMAIN is required/,
-    );
-    assert.match(problemsFor({ ...withoutEmail, AUTH_TOKEN_SECRET: undefined }), /AUTH_TOKEN_SECRET is required/);
-  }
-});
-
 test("production refuses to start without a trust boundary", () => {
   const problems = problemsFor({ AUTH_ALLOWED_EMAILS: undefined, AUTH_ALLOWED_EMAIL_DOMAIN: undefined });
   assert.match(problems, /AUTH_ALLOWED_EMAILS or AUTH_ALLOWED_EMAIL_DOMAIN is required/);

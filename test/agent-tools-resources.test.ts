@@ -162,7 +162,7 @@ test("a files read approval cannot authorize writes or sharing", async () => {
   ]) {
     ref.pausedOnApproval = false;
     assert.match(textOut(await call(files, params)), /needs human approval/);
-    assert.equal(ref.pendingApprovals!.at(-1)!.approvalKey, `tool:files:${params.action}`);
+    assert.equal(ref.pendingApprovals!.at(-1)!.grant?.key, `tool:files:${params.action}`);
   }
 });
 

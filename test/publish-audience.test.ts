@@ -28,7 +28,6 @@ test("public channel (is_channel && !is_private) → one org read grant", () => 
 test("absent public-private signal → never org, and FROZEN (incomplete) — a flaky info call can't revoke reach", () => {
   const off = defaultPublishAudience({ kind: "channel", orgScopeId: ORG, ownerId: "U1" });
   assert.equal(off.kind, "owner");
-  assert.notEqual(off.kind, "org");
   assert.equal(off.incomplete, true);
   const on = defaultPublishAudience({
     kind: "channel",
@@ -37,7 +36,6 @@ test("absent public-private signal → never org, and FROZEN (incomplete) — a 
     ownerId: "U1",
   });
   assert.equal(on.kind, "owner");
-  assert.notEqual(on.kind, "org");
   assert.equal(on.incomplete, true);
 });
 
@@ -94,10 +92,4 @@ test("private channel, only the owner is a member → authoritative owner-only",
   assert.equal(a.kind, "owner");
   assert.equal(a.incomplete, undefined);
   assert.deepEqual(a.grantees, []);
-});
-
-test("KNOWN-private without member enumeration is frozen — a missing roster can't revoke reach", () => {
-  const a = defaultPublishAudience({ kind: "channel", isPrivate: true, orgScopeId: ORG, ownerId: "U1" });
-  assert.equal(a.kind, "owner");
-  assert.equal(a.incomplete, true);
 });

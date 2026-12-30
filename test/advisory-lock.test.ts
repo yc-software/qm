@@ -60,18 +60,13 @@ test("pg mutex: DIFFERENT keys run concurrently (independent locks)", { skip }, 
   const pgA = createPgPool(URL!);
   const pgB = createPgPool(URL!);
   try {
-    const lockA = createPostgresAdvisoryLock(pgA, { pollMs: 20 });
-    const lockB = createPostgresAdvisoryLock(pgB, { pollMs: 20 });
-    let active = 0;
-    let maxActive = 0;
-    const body = async () => {
-      active++;
-      maxActive = Math.max(maxActive, active);
-      await sleep(80);
-      active--;
-    };
-    await Promise.all([lockA.withLock("deploy:one", body), lockB.withLock("deploy:two", body)]);
-    assert.equal(maxActive, 2, "different keys did not block each other (ran concurrently)");
+    const lockA = createPostgresAdvisoryLock(pgA);
+    const lockB = createPostgresAdvisoryLock(pgB, { timeoutMs: 0 });
+    const acquired = await lockA.withLock("deploy:one", async () => {
+      assert.equal(await lockB.tryWithLock("deploy:one", async () => true), null);
+      return lockB.withLock("deploy:two", async () => true);
+    });
+    assert.equal(acquired, true, "the second key was acquired while the first was held");
   } finally {
     await pgA.close();
     await pgB.close();

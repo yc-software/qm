@@ -5,6 +5,8 @@ import { browserEnv } from "./browser-env.ts";
 test("chat preference rows persist to per-user ui-state", async (t) => {
   const saved: Array<{ key: string; value: unknown }> = [];
   const stored = new Map<string, unknown>();
+  let autonomy = false;
+  let autonomyFails = false;
   let holdReads: Promise<void> = Promise.resolve();
   let serverStamp = 1;
   const { dom, vite, close } = await browserEnv({
@@ -22,6 +24,11 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
         await holdReads;
         const key = url.searchParams.get("key")!;
         return Response.json({ value: stored.get(key) ?? null, updatedAt: stored.has(key) ? serverStamp : 0 });
+      }
+      if (url.pathname.endsWith("/api/full-autonomy")) {
+        if (autonomyFails) return Response.json({ message: "down" }, { status: 500 });
+        if (init?.method === "PUT") autonomy = JSON.parse(String(init.body)).on;
+        return Response.json({ on: autonomy });
       }
       return Response.json(url.pathname.endsWith("/api/approval-grants") ? { grants: [], sessions: [] } : {});
     },
@@ -86,6 +93,30 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
       appState.me = { user: "alice", personalScope: "personal:alice", org: "acme" };
       renderSettings();
     });
+
+    await t.test(
+      "only people with Auto-pilot see the full autonomy switch, and a failed change keeps the saved state",
+      async () => {
+        const button = () => document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Full autonomy"]');
+        const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+        renderSettings();
+        assert.equal(button(), null);
+        appState.me = { ...appState.me, permissions: ["auto-pilot"] };
+        renderSettings();
+        await settle();
+        assert.equal(button()!.getAttribute("aria-checked"), "false");
+        button()!.click();
+        await settle();
+        assert.equal(button()!.getAttribute("aria-checked"), "true");
+        autonomyFails = true;
+        button()!.click();
+        await settle();
+        assert.equal(button()!.getAttribute("aria-checked"), "true", "a refused change keeps the saved state");
+        assert.match(document.querySelector(".settings-row-error")!.textContent!, /Could not change/);
+        appState.me = { user: "alice", personalScope: "personal:alice", org: "acme" };
+        renderSettings();
+      },
+    );
 
     await t.test("the server value loads at boot unless the user already chose this session", async () => {
       stored.set("pin-latest-prompt", false);
