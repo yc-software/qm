@@ -60,7 +60,7 @@ Repo-level tooling: the files at the root plus the small top-level folders `.cla
 - Two `deploy-qm` skills. The one here serves an agent working in this checkout. `cli/templates/deployment` holds the copy that `qm init` writes into a deployment directory (`cli/src/commands/init.ts#scaffoldDeploymentSkill`), with its own `SKILL.md` wording and the full reference files. A change to the deploy procedure goes there.
 - Two `.env.example` files. The root one is for running core from this checkout; `qm init` writes a generated one into each deployment directory (`cli/src/commands/init.ts#renderEnvExample`).
 - Syncing a fork from upstream and sending a change upstream have written procedures: `.codex/skills/update-qm/SKILL.md` (merge, never rebase; `--repo` on every `gh` call) and `.codex/skills/upstream-pr/SKILL.md` (clean branch from upstream, four leak scans over every outgoing commit).
-- Pins for transitive dependencies go in `package.json#"overrides"`; `test/pi-dependency-security.test.ts#lockedVersions` asserts the lockfile versions that result.
+- Pins for transitive dependencies go in `package.json#"overrides"`; `test/pi-dependency-security.test.ts#advisoryFixes` holds the advisory floor each locked version must meet.
 
 ## Files
 
@@ -134,7 +134,7 @@ Repo-level tooling: the files at the root plus the small top-level folders `.cla
 - Node versions differ between sandbox images: the Dockerfiles here use 24.24.0, `superserve/templates/qm-agent.ts#NODE_VERSION` is 24.22.1. `.node-version` feeds no Dockerfile.
 - The onboarding skill shows an image by URL from this repository's `main` branch (`plugins/onboarding/skills/onboarding/SKILL.md#slack-app-config-token-setup.gif`). The same file is a `.gitignore` exception (`.gitignore#slack-app-config-token-setup.gif`) and is copied into the web UI build (`deploy/core/Dockerfile#slack-app-config-token-setup.gif`).
 - The onboarding marker wording is shared by the skill text and `src/onboarding/onboarding.ts#markerRe`. If only one of them changes, `detectOnboardingStatus` returns `not_started`.
-- `package.json#"@earendil-works/pi-ai"` and `@earendil-works/pi-coding-agent` are pinned to one exact npm release. `test/pi-dependency-security.test.ts#piPackages` repeats that version in both registry URLs and requires a single locked pi-ai version, so a version bump must change that test too.
+- `package.json#"@earendil-works/pi-ai"` and `@earendil-works/pi-coding-agent` are pinned to one exact npm release.
 - `local/Dockerfile#qm-sandbox-base:dev` is the default base. That tag exists only after `fly/Dockerfile` has been built locally under that name; `npm run sandbox:local:build` does both.
 - Root devDependency `package.json#"esbuild"` has no importer in root code. `plugins/web-ui/test/admin/fixture.ts` and `plugins/web-ui/test/admin/onboarding-view.test.ts` import it, and `plugins/web-ui/package.json` does not declare it.
 - Two tests scan every tracked file. `test/qm-brand.test.ts#tracked files use only QM branding` rejects a banned product name and tokens that start with its two-letter short form, in paths and in contents. `test/skills-seed.test.ts#Apache-licensed material must not be vendored` rejects any file that contains the Apache licence name.
