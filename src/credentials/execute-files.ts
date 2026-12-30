@@ -8,7 +8,6 @@ import { homeRelativePath } from "./paths.ts";
 import { builtInCredentialPaths, type CredentialPathSpec } from "./resident-paths.ts";
 import {
   credentialFileHashes,
-  fileCredentialEnvironment,
   KeychainError,
   MAX_CREDENTIAL_BYTES,
   MAX_CREDENTIAL_FILES,
@@ -267,4 +266,28 @@ async function finishExecutionFiles(
     await settle?.(retry);
     if (!retry.length) await removeDirectory(sandbox, handle, directory);
   });
+}
+
+export function fileCredentialEnvironment(files: CredentialFile[], home: string): Record<string, string> {
+  const env: Record<string, string> = { HOME: home };
+  const pointers = new Map<string, [string, boolean?]>([
+    [".aws/credentials", ["AWS_SHARED_CREDENTIALS_FILE"]],
+    [".aws/config", ["AWS_CONFIG_FILE"]],
+    [".kube/config", ["KUBECONFIG"]],
+    [".config/gh/hosts.yml", ["GH_CONFIG_DIR", true]],
+    [".config/glab-cli/config.yml", ["GLAB_CONFIG_DIR", true]],
+    [".config/glab/config.yml", ["GLAB_CONFIG_DIR", true]],
+    ["Library/Application Support/glab-cli/config.yml", ["GLAB_CONFIG_DIR", true]],
+    [".docker/config.json", ["DOCKER_CONFIG", true]],
+    [".npmrc", ["NPM_CONFIG_USERCONFIG"]],
+    [".netrc", ["NETRC"]],
+  ]);
+  for (const file of files) {
+    const rel = homeRelativePath(file.path);
+    const [key, directory] = pointers.get(rel) ?? [];
+    if (key && !(key in env)) env[key] = `${home}/${directory ? rel.slice(0, rel.lastIndexOf("/")) : rel}`;
+    if (/^\.ssh\/[^/]*(id_|key)[^/]*$/.test(rel) && !env.GIT_SSH_COMMAND)
+      env.GIT_SSH_COMMAND = `ssh -i ${shq(`${home}/${rel}`)} -o IdentitiesOnly=yes`;
+  }
+  return env;
 }

@@ -18,7 +18,6 @@ import { canonicalPerson, personIds, personKey, samePerson } from "../directory/
 import { cronIdOf } from "../sessions/session-store.ts";
 import { hashId } from "../util/crypto.ts";
 import { mergeCredentialFiles, type CredentialFileMerge } from "./file-merge.ts";
-import { shq } from "../util/shell.ts";
 import { homeRelativePath } from "./paths.ts";
 import { connectorEnvKey } from "./connector-token.ts";
 import { connectorHostLabel } from "../connectors/oauth.ts";
@@ -384,7 +383,6 @@ interface ApproveAskInput {
 }
 
 interface AskListFilter {
-  requesterId?: string;
   ownerId?: string;
   requesterScopeId?: ScopeId;
 }
@@ -1472,7 +1470,8 @@ export function createKeychain(deps: {
         throw new KeychainError(403, "personal requests require the credential owner's own conversation");
       }
       const task = askTask({ ...input, credentialId: cred.id });
-      for (const rec of (await deps.asks.all()).reverse().sort((a, b) => b.createdAt - a.createdAt)) {
+      const sameCredential = await deps.asks.select({ where: { field: "credentialId", anyOfFold: [cred.id] } });
+      for (const rec of sameCredential.reverse().sort((a, b) => b.createdAt - a.createdAt)) {
         const a = await freshAsk(rec, t);
         if (askTask(a) !== task) continue;
         if (a.status === "pending") return { ask: a, existing: true };
@@ -1510,14 +1509,14 @@ export function createKeychain(deps: {
       return rec ? freshAsk(rec, now()) : null;
     },
 
-    async listAsks(filter) {
+    async listAsks({ ownerId, requesterScopeId: scope }) {
       const t = now();
       const out: KeychainAsk[] = [];
-      for (const rec of await deps.asks.all()) {
+      const byScope = scope ? { field: "requesterScopeId" as const, anyOfFold: [scope] } : undefined;
+      for (const rec of await deps.asks.select({ where: ownerId ? byOwners([ownerId]) : byScope })) {
         const a = await freshAsk(rec, t);
-        if (filter.requesterId !== undefined && !samePerson(a.requesterId, filter.requesterId)) continue;
-        if (filter.ownerId !== undefined && !samePerson(a.ownerId, filter.ownerId)) continue;
-        if (filter.requesterScopeId !== undefined && a.requesterScopeId !== filter.requesterScopeId) continue;
+        if (ownerId !== undefined && !samePerson(a.ownerId, ownerId)) continue;
+        if (scope !== undefined && a.requesterScopeId !== scope) continue;
         out.push(a);
       }
       return out.sort((x, y) => x.createdAt - y.createdAt);
@@ -1753,29 +1752,6 @@ export function createKeychain(deps: {
       );
     },
   };
-}
-
-export function fileCredentialEnvironment(files: CredentialFile[], home: string): Record<string, string> {
-  const env: Record<string, string> = { HOME: home };
-  const pointers: Array<[RegExp, string, boolean?]> = [
-    [/^\.aws\/credentials$/, "AWS_SHARED_CREDENTIALS_FILE"],
-    [/^\.aws\/config$/, "AWS_CONFIG_FILE"],
-    [/^\.kube\/config$/, "KUBECONFIG"],
-    [/^\.config\/gh\/hosts\.yml$/, "GH_CONFIG_DIR", true],
-    [/^(?:\.config\/(?:glab-cli|glab)|Library\/Application Support\/glab-cli)\/config\.yml$/, "GLAB_CONFIG_DIR", true],
-    [/^\.docker\/config\.json$/, "DOCKER_CONFIG", true],
-    [/^\.npmrc$/, "NPM_CONFIG_USERCONFIG"],
-    [/^\.netrc$/, "NETRC"],
-  ];
-  for (const file of files) {
-    const rel = homeRelativePath(file.path);
-    for (const [pattern, key, directory] of pointers) {
-      if (pattern.test(rel) && !(key in env)) env[key] = `${home}/${directory ? rel.replace(/\/[^/]*$/, "") : rel}`;
-    }
-    if (/^\.ssh\/[^/]*(id_|key)[^/]*$/.test(rel) && !env.GIT_SSH_COMMAND)
-      env.GIT_SSH_COMMAND = `ssh -i ${shq(`${home}/${rel}`)} -o IdentitiesOnly=yes`;
-  }
-  return env;
 }
 
 const ASK_PLACES: Partial<Record<ScopeKind, string>> = {
