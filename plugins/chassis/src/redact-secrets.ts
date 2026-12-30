@@ -53,7 +53,7 @@ export function maskSecretLiterals(value: string): string {
       "$1$2[redacted]$2",
     )
     .replace(
-      /(["']?(?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|apikey|client[_-]?secret|credential|credentials|password|passphrase|secret|token|authorization|proxy-authorization|cookie|set-cookie)["']?\s*[:=]\s*)(?!(?:["'$]|\[))[^,\r\n}\]]+/gi,
+      /(["']?(?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|apikey|client[_-]?secret|credential|credentials|password|passphrase|secret|token|authorization|proxy-authorization|cookie|set-cookie)["']?\s*[:=]\s*)(?![\s"'$[])[^,\r\n}\]"']+/gi,
       "$1[redacted]",
     )
     .replace(/\b(?:Basic|Digest)\s+(?!\$)\S+/gi, "[redacted]")

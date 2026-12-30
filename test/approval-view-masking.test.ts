@@ -12,13 +12,13 @@ test("an approval card masks token-shaped values and shows env refs, uuids and l
   const view = approvalView("cmd_1", {
     sessionId: "s1",
     createdAt: 0,
-    command: `git push https://x:${token}@github.com/a/b.git && GH_TOKEN=$GH_TOKEN gh run view ${id} --password hunter2`,
+    command: `git push https://x:${token}@github.com/a/b.git && GH_TOKEN=$GH_TOKEN gh run view ${id} --password hunter2 && curl -H "x-api-key: $KEY" -H 'Authorization: Bearer ${token}' -X DELETE https://api.github.com/repos/a/b`,
     summary: `Push using ${token}`,
     call: { tool: "sandbox", input: { sandbox_id: uuid, run: id, header: `Authorization: Bearer ${token}` } },
   });
   assert.equal(
     view.command,
-    `git push https://x:[redacted]@github.com/a/b.git && GH_TOKEN=$GH_TOKEN gh run view ${id} --password <redacted>`,
+    `git push https://x:[redacted]@github.com/a/b.git && GH_TOKEN=$GH_TOKEN gh run view ${id} --password <redacted> && curl -H "x-api-key: $KEY" -H 'Authorization: [redacted]' -X DELETE https://api.github.com/repos/a/b`,
   );
   assert.equal(view.summary, "Push using [redacted]");
   assert.deepEqual(view.call?.input, { sandbox_id: uuid, run: id, header: "Authorization: [redacted]" });
