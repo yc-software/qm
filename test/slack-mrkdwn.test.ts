@@ -38,7 +38,7 @@ test("toSlackMrkdwn: strikethrough ~~x~~ → ~x~", () => {
 
 test("toSlackMrkdwn: links [text](url) → <url|text>, images too", () => {
   assert.equal(toSlackMrkdwn("see [GitHub](https://github.com)"), "see <https://github.com|GitHub>");
-  assert.equal(toSlackMrkdwn("[plain](https://x.io)"), "<https://x.io|plain>");
+  assert.equal(toSlackMrkdwn("[**plain** text](https://x.io)"), "<https://x.io|plain text>");
   assert.equal(toSlackMrkdwn("![alt](https://x.io/a.png)"), "<https://x.io/a.png|alt>");
   assert.equal(toSlackMrkdwn("[`git restore`](https://x.io/r)"), "<https://x.io/r|`git restore`>");
   assert.equal(toSlackMrkdwn("[Foo](https://x.io/Foo_(bar))"), "<https://x.io/Foo_(bar)|Foo>");
