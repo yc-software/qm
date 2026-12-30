@@ -83,35 +83,26 @@ if [ "$QM_TEST_FAIL" = 1 ]; then printf 'AccessDenied\\n' >&2; exit 42; fi
   assert.equal(failed.stdout, "");
 });
 
-test("Render up retains MinIO until its upgrade is explicit", async (t) => {
+test("Render up retains the MinIO commit and source until its upgrade is explicit", async (t) => {
   const { d, c } = await deployedRender(t);
   const services = d.saved().services;
   d.setCommit("c".repeat(40));
+  d.ctx.config.render!.source = { repo: "https://github.com/acme/qm-next", branch: "release" };
   await d.backend.up({ dryRun: false });
   assert.deepEqual(d.saved().services, services);
   assert.equal(c.deploys.get("srv-acme-core")!.commit!.id, "c".repeat(40));
+  assert.equal(c.services.get("srv-acme-core")!.repo, "https://github.com/acme/qm-next");
   assert.equal(c.deploys.get("srv-acme-minio")!.commit!.id, "a".repeat(40));
+  assert.equal(c.services.get("srv-acme-minio")!.repo, "https://github.com/acme/qm");
+  assert.equal(c.services.get("srv-acme-minio")!.branch, "main");
   const provider = hostingProvider("render");
   await d.backend.up(provider.upOptions(d.ctx, { "upgrade-minio": true }, false));
   assert.equal(c.deploys.get("srv-acme-minio")!.commit!.id, "c".repeat(40));
+  assert.equal(c.services.get("srv-acme-minio")!.repo, "https://github.com/acme/qm-next");
+  assert.equal(c.services.get("srv-acme-minio")!.branch, "release");
   d.setCommit("d".repeat(40));
   await d.backend.up({ dryRun: false });
   assert.equal(c.deploys.get("srv-acme-core")!.commit!.id, "d".repeat(40));
-  assert.equal(c.deploys.get("srv-acme-minio")!.commit!.id, "c".repeat(40));
-});
-
-test("Render retains the MinIO source when the QM repository and branch change", async (t) => {
-  const { d, c } = await deployedRender(t);
-  d.setCommit("c".repeat(40));
-  d.ctx.config.render!.source = { repo: "https://github.com/acme/qm-next", branch: "release" };
-  await d.backend.up({ dryRun: false });
-  assert.equal(c.services.get("srv-acme-minio")!.repo, "https://github.com/acme/qm");
-  assert.equal(c.services.get("srv-acme-minio")!.branch, "main");
-  assert.equal(c.services.get("srv-acme-core")!.repo, "https://github.com/acme/qm-next");
-  assert.equal(c.deploys.get("srv-acme-minio")!.commit!.id, "a".repeat(40));
-  await d.backend.up({ dryRun: false, upgradeMinio: true });
-  assert.equal(c.services.get("srv-acme-minio")!.repo, "https://github.com/acme/qm-next");
-  assert.equal(c.services.get("srv-acme-minio")!.branch, "release");
   assert.equal(c.deploys.get("srv-acme-minio")!.commit!.id, "c".repeat(40));
 });
 

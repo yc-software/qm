@@ -290,10 +290,15 @@ test("an app uses a connection standing-granted to its home, while the grant las
   await kc.createGrant({ ...grant!, mode: "once" });
   assert.equal((await h.broker(get("gmail.googleapis.com"))).status, 200);
   assert.ok(h.audits.at(-1)!.detail!.endsWith(`grant:${grant!.id}`));
+  await kc.setConnectorToken("gmail.googleapis.com", PUBLISHER, { accessToken: "own" });
+  const own = await kc.grantConnectorToScope({ ...grant!, host: "gmail.googleapis.com", principalId: PUBLISHER });
+  const named = { ...get("gmail.googleapis.com"), grantId: grant!.id };
+  await h.broker({ ...named, grantId: own!.id });
+  assert.equal(h.upstream.at(-1)!.headers.authorization, "Bearer own");
   kc.prepareMaterialize = async (id, ...rest) =>
     prepareMaterialize(id, ...rest).finally(() => kc.revokeGrant(CO_MANAGER, id));
-  assert.equal((await h.broker(get("gmail.googleapis.com"))).json.error, "connector_unavailable");
-  assert.equal((await h.broker(get("gmail.googleapis.com"))).json.error, "connector_not_lent");
+  assert.equal((await h.broker(named)).json.error, "connector_unavailable");
+  assert.equal((await h.broker(named)).json.error, "connector_not_lent");
 });
 
 test("public apps cannot borrow connectors", async (t) => {

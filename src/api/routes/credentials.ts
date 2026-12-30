@@ -9,6 +9,7 @@ import { personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { brokerConnectorCall } from "../connector-broker.ts";
 import { watchCreatedPull, watchFailure } from "../../auto-pilot/watch-created-pull.ts";
 import { watchSubmissionHold } from "../../auto-pilot/watch-submission.ts";
+import { fullAutonomyCall } from "../../auto-pilot/full-autonomy.ts";
 import { sendJson } from "../http.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { orgId as configOrgId } from "../../config.ts";
@@ -89,6 +90,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
         : {}),
       ...(deps.autoPilotReviews ? { reviews: deps.autoPilotReviews } : {}),
       ...(approvedMerge ? { approvedMerge } : {}),
+      fullAutonomy: () => fullAutonomyCall(deps, capability),
     });
   const result = await call();
   if (capability && upstreamStatus(result) === 201) {

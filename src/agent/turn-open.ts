@@ -27,6 +27,7 @@ export function turnToolRef(dispatched: AgentTurnInput): TurnSession["ref"] {
     scopeLabel: dispatched.scopeLabel,
     orgScopeId: dispatched.orgScopeId,
     toolApprovalGate: dispatched.toolApprovalGate,
+    refreshApprovals: dispatched.refreshApprovals,
     shutdown: dispatched.shutdown,
   };
 }

@@ -261,9 +261,10 @@ test("execute stores its output once and replays exactly what the model saw", as
   };
   const [execute] = createAgentTools(ref);
 
-  const live = (await call(execute, { command: "make", purpose: "Run test command" })) as {
+  const live = (await call(execute, { command: "make", sandbox_id: "box-a", purpose: "Run test command" })) as {
     content: Array<{ type: string; text: string }>;
   };
+  assert.equal(emitted.find((e) => e.kind === "ToolCall")!.body.sandbox_id, "box-a");
   const stored = emitted.find((e) => e.kind === "ToolResult")!;
   const { stdout, stderr, code, timedOut } = stored.body;
   assert.deepEqual(
