@@ -49,7 +49,7 @@ test("Pi and MCP security overrides are materialized by the root lockfile", () =
 
   assert.deepEqual(lockedVersions(packages, "brace-expansion"), ["5.0.12"]);
   assert.deepEqual(lockedVersions(packages, "fast-uri").sort(), ["3.1.9", "4.2.3"]);
-  assert.deepEqual(lockedVersions(packages, "hono"), ["4.13.18"]);
+  assert.deepEqual(lockedVersions(packages, "hono"), ["4.13.26"]);
   assert.deepEqual(lockedVersions(packages, "protobufjs"), ["7.6.6"]);
   assert.deepEqual(lockedVersions(packages, "undici"), ["8.12.4"]);
   assert.equal(
@@ -86,7 +86,7 @@ const advisoryFixes = {
   "@modelcontextprotocol/sdk": "1.31.0",
   "follow-redirects": "1.16.2",
   glob: "14.0.6",
-  minimatch: "11.0.1",
+  minimatch: "11.0.10",
   "proxy-addr": "2.0.8",
   semver: "7.8.6",
   "smol-toml": "1.9.0",
