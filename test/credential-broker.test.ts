@@ -802,6 +802,7 @@ test("an armed turn merges through the broker only the head core cleared", async
     ["POST", `${gitlab}/merge_requests/2/approve`, "{}"],
     ["POST", `${gitlab}/repository/commits`, "{}"],
     ["PUT", `${gitlab}/merge_requests/2/rebase`, "{}"],
+    ["POST", `${gitlab}/merge_requests/2/notes`, '{"body":"/rebase"}'],
     ["PUT", "https://gitlab.com/api/v4/suggestions/5/apply", "{}"],
     ["PUT", "https://gitlab.com/api/v4/suggestions/batch_apply", '{"ids":[5]}'],
     ["POST", `${gitlab}/releases`, '{"tag_name":"v1","ref":"main"}'],
