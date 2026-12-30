@@ -40,6 +40,7 @@ test("concurrent watch handoffs reuse the first task without changing its deadli
     "x".repeat(257),
     `gitlab.com/${"g/".repeat(127)}r`,
     `gitlab.com/${"?".repeat(257)}/r!7`,
+    `gitlab.com/${"g/".repeat(127)}rr!7`,
   ])
     await assert.rejects(store.create({ ...watch, watchKey }), /watchKey/);
   assert.notEqual((await store.create({ ...watch, sessionRef: "elsewhere" })).id, first.id);
