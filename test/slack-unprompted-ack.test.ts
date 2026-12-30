@@ -65,7 +65,7 @@ function agent(run: (hooks: any) => Promise<unknown>) {
       },
     }),
     ackEmoji: {
-      refreshAckEmoji() {},
+      setCustomEmoji() {},
       ackPickCandidates: () => [],
       requestAckEmoji: async () => undefined,
     },

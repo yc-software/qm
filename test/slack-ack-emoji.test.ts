@@ -43,23 +43,23 @@ test("config store: ack emoji set/get/clear roundtrip, durable read included", a
 });
 
 function pickerFixture(opts?: { candidatesOverride?: () => readonly string[] | null }) {
-  const core = {} as SlackCoreClient;
-  const client = { emoji: { list: async () => ({ emoji: { custom_ok: "https://x/a.png" } }) } };
-  return { picker: createAckEmojiPicker(core, opts), client };
+  return createAckEmojiPicker({} as SlackCoreClient, opts);
 }
 
 test("ackPickCandidates: a live org override fully replaces the stock candidate set", async () => {
   let names: string[] | null = ["custom_thinking", "custom_ok"];
-  const { picker, client } = pickerFixture({ candidatesOverride: () => names });
-  assert.deepEqual(picker.ackPickCandidates(client), ["custom_thinking", "custom_ok"]);
+  const picker = pickerFixture({ candidatesOverride: () => names });
+  assert.deepEqual(picker.ackPickCandidates(), ["custom_thinking", "custom_ok"]);
   names = null;
-  const candidates = picker.ackPickCandidates(client);
+  const candidates = picker.ackPickCandidates();
   for (const name of [...CURATED_ACK_EMOJI, ...DEFAULT_ACK_REACTIONS]) assert.ok(candidates.includes(name));
 });
 
-test("ackPickCandidates: without an override the curated + default sets remain", () => {
-  const { picker, client } = pickerFixture();
-  const candidates = picker.ackPickCandidates(client);
+test("ackPickCandidates: without an override the curated + default sets and non-completion custom emoji remain", () => {
+  const picker = pickerFixture();
+  picker.setCustomEmoji({ custom_ok: "https://x/a.png", ship_it: "https://x/b.png" });
+  const candidates = picker.ackPickCandidates();
+  assert.ok(candidates.includes("custom_ok") && !candidates.includes("ship_it"));
   for (const name of [...CURATED_ACK_EMOJI, ...DEFAULT_ACK_REACTIONS]) assert.ok(candidates.includes(name));
 });
 
