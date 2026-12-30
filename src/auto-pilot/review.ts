@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { DurableMap } from "../persistence/durable-map.ts";
+import type { References } from "./references.ts";
 import { shq } from "../util/shell.ts";
-import type { Tier } from "./tier.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 export const REVIEWER_PROMPT = read("./reviewer.md");
@@ -24,6 +24,11 @@ interface Waiver {
   reason: string;
   by: string;
   at: number;
+}
+
+export interface Tier {
+  decision: "low-risk" | "needs-human";
+  reason: string;
 }
 
 type ReviewSubject = { kind: "commit"; repo: string; base: string | null; from: string | null } | { kind: "content" };
@@ -58,8 +63,13 @@ export interface ReviewSource {
 
 const document = ({ name, body }: Document) => `<document name="${name}">\n${body.trimEnd()}\n</document>`;
 
-export function tierPrompt(repo: string, change: Document, organizationOverrides: string[]) {
-  return JSON.stringify({ repo: repo.toLowerCase(), organizationOverrides, change });
+export function tierPrompt(
+  repo: string,
+  { modes, source }: Checkout,
+  evidence: References,
+  organizationOverrides: string[],
+) {
+  return JSON.stringify({ repo: repo.toLowerCase(), organizationOverrides, modes, change: source.change, ...evidence });
 }
 
 export function reviewPrompt(source: ReviewSource): string {
@@ -109,6 +119,13 @@ export function parseReview(answer: string): Pick<ReviewRecord, "verdict" | "fin
   return { verdict: verdict === "accept" && !findings.length ? "accept" : "request-changes", findings, answer };
 }
 
+export function parseTier(answer: string): Tier {
+  const { label, reason } = endingJson(answer, "label");
+  if (label !== "low-risk" && label !== "needs-human")
+    throw new Error("the reviewer's label is neither low-risk nor needs-human");
+  return { decision: label, reason: str(reason) };
+}
+
 export const findingText = (f: Finding) => `${f.where} ${f.guardrail} (${f.severity}): ${f.why}`;
 
 export function cleared(record: ReviewRecord | null): boolean {
@@ -118,7 +135,7 @@ export function cleared(record: ReviewRecord | null): boolean {
   return record.findings.length > 0 && record.findings.every((f) => waived.has(findingText(f)));
 }
 
-export const mergeable = (record: ReviewRecord | null) =>
+export const mergeable = (record: Pick<ReviewRecord, "verdict" | "tier"> | null) =>
   record?.verdict === "accept" && record.tier?.decision === "low-risk";
 
 function repoName(remote: string, dir: string): string {
@@ -157,7 +174,8 @@ async function ok(run: Run, command: string): Promise<string> {
 
 export interface Checkout {
   sha: string;
-  raw: string;
+  paths: string[];
+  modes: string;
   repo: string;
   base: string | null;
   from: string | null;
@@ -169,6 +187,26 @@ const ascii = (text: string) => {
   for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) < 128) n++;
   return n;
 };
+
+export async function readWhole(run: Run, commands: string[]): Promise<string> {
+  const marker = `--qm-whole-${randomBytes(8).toString("hex")}--`;
+  const output = await ok(
+    run,
+    [
+      `d=$(mktemp -d) || exit`,
+      `trap 'rm -rf "$d"' EXIT`,
+      `{`,
+      ...commands,
+      `} >"$d/out" || exit`,
+      `cat "$d/out" && printf '\\n%s end %s\\n' ${shq(marker)} "$(LC_ALL=C tr -cd '\\000-\\177' <"$d/out" | wc -c)"`,
+    ].join("\n"),
+  );
+  const end = output.lastIndexOf(`\n${marker} end `);
+  const read = output.slice(0, Math.max(end, 0));
+  if (end < 0 || Number(output.slice(end + marker.length + 6).trim()) !== ascii(read))
+    throw new Error("the computer cut the checkout's output short, so it was not reviewed");
+  return read;
+}
 
 export async function readCheckout(run: Run, dir: string, base?: string): Promise<Checkout> {
   const git = `git -C ${shq(dir)} -c core.quotePath=false`;
@@ -188,32 +226,18 @@ export async function readCheckout(run: Run, dir: string, base?: string): Promis
   const each = (list: string, rev: string, label: string) =>
     `${list} | while IFS= read -r p; do printf '\\n%s %s%s\\n' ${shq(marker)} ${shq(label)} "$p"; ${git} show "${rev}:$p" || exit; done || exit`;
   const sections = [
-    section("raw"),
-    `${git} diff --raw -z --find-renames --no-ext-diff --no-textconv ${start} ${sha} || exit`,
+    section("modes"),
+    `${git} diff --raw -z --no-renames --ignore-submodules=none ${start} ${sha} || exit`,
     section(base ? `git diff ${base}...HEAD` : "git diff of every tracked file at HEAD (no base, so the whole tree)"),
-    `${git} diff --find-renames --no-ext-diff --no-textconv ${start} ${sha} || exit`,
+    `${git} diff --find-renames --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --ignore-submodules=none --submodule=short ${start} ${sha} || exit`,
     each(
-      `{ ${git} ls-tree --name-only ${sha} -- AGENTS.md CLAUDE.md && ${git} diff --name-only --diff-filter=d --find-renames ${start} ${sha}; } | sort -u`,
+      `{ ${git} ls-tree --name-only ${sha} -- AGENTS.md CLAUDE.md && ${git} diff --name-only --diff-filter=d --find-renames --ignore-submodules=all ${start} ${sha}; } | sort -u`,
       sha,
       "checkout: ",
     ),
     ...(baseSha ? [each(`${git} ls-tree -r --name-only ${baseSha} -- .auto-pilot`, baseSha, "repo guardrails: ")] : []),
   ];
-  const output = await ok(
-    run,
-    [
-      `f=$(mktemp) || exit`,
-      `trap 'rm -f "$f"' EXIT`,
-      `{`,
-      ...sections,
-      `} >"$f" || exit`,
-      `cat "$f" && printf '\\n%s end %s\\n' ${shq(marker)} "$(LC_ALL=C tr -cd '\\000-\\177' <"$f" | wc -c)"`,
-    ].join("\n"),
-  );
-  const end = output.lastIndexOf(`\n${marker} end `);
-  const read = output.slice(0, Math.max(end, 0));
-  if (end < 0 || Number(output.slice(end + marker.length + 6).trim()) !== ascii(read))
-    throw new Error("the computer cut the checkout's output short, so it was not reviewed");
+  const read = await readWhole(run, sections);
   const [raw, change, ...rest] = read
     .split(`\n${marker} `)
     .slice(1)
@@ -223,9 +247,12 @@ export async function readCheckout(run: Run, dir: string, base?: string): Promis
     });
   if (!change?.body.trim())
     throw new Error(`HEAD changes nothing against ${base ?? "the empty tree"}, so there is nothing to review`);
+  const fields = raw!.body.split("\0").slice(0, -1);
+  const paths = fields.filter((_, i) => i % 2);
   return {
     sha,
-    raw: raw!.body,
+    paths,
+    modes: paths.map((path, i) => `${fields[i * 2]!.slice(1).split(" ").slice(0, 2).join(" ")} ${path}`).join("\n"),
     repo: repoName(origin.stdout, top),
     base: base ?? null,
     from,
