@@ -38,6 +38,7 @@ Nothing runs from here on its own. Other code enters through these exports:
 - Branding values are injected into HTML only when free of CSS-breaking characters, and a mark image only from an `https://` URL (`plugins/chassis/src/branding.ts#CSS_HOSTILE`, `plugins/chassis/src/branding.ts#cssUrlSafe`).
 - App handles are 2 to 61 characters of a DNS label (`plugins/chassis/src/dns-label.ts#APP_HANDLE_MAX`); DNS labels are at most 63.
 - The client surface is `browser`, `desktop`, `ios` or `embedded`: the request's own `x-qm-client` header if valid, else `ios` for a CFNetwork/Darwin user agent, else `browser` (`plugins/chassis/src/client-surface.ts#clientSurfaceOf`, called from `src/api/routes/web-turns.ts#clientSurfaceOf`). The client declares it; nothing here authenticates it.
+- `plugins/chassis/src/portal-identity.ts#encodeTrustedPrincipal` caps the provider subject at 255 characters per [OpenID Connect Core 1.0 §2, `sub`](https://openid.net/specs/openid-connect-core-1_0.html#IDToken). `plugins/chassis/src/portal-identity.ts#isTrustedPrincipalForIssuer` checks the encoded principal against the issuer and the same subject bounds.
 - `plugins/chassis/src/portal-identity.ts#verifyPortalIdentity` rejects a token whose signature, shape or tenant id is wrong or whose `exp`, in epoch milliseconds, has passed.
 - `plugins/chassis/src/websocket-relay.ts#relayWebSocket` passes through three response headers only (`plugins/chassis/src/websocket-relay.ts#PASSED_RESPONSE_HEADERS`) and applies a dial timeout only when the caller gives `timeoutMs`.
 
