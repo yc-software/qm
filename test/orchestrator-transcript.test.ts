@@ -250,8 +250,8 @@ test("a cron-delivered digest lands as a delivery event with origin and joins th
     users.map((item) => item.text),
     [events[0]!.text, reach.text, "cancel it", "thanks"],
   );
-  assert.match(String(users[0]!.body.name), /^cron id=\S+ session=\S+ fire=\S+ for U-carol$/);
-  assert.equal(users[1]!.body.name, "another conversation");
+  assert.match(String(users[0]!.body.name), /^posted here from cron id=\S+ session=\S+ for U-carol$/);
+  assert.equal(users[1]!.body.name, "posted here from another conversation");
   assert.ok(users.slice(0, 2).every((item) => item.body.overheard && item.body.sourceRole === "agent"));
 });
 

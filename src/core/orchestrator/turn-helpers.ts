@@ -159,32 +159,28 @@ export function renderNextPromptTranscript(items: Item[]): string | undefined {
   return `<conversation>\n${lines.join("\n\n")}\n</conversation>`;
 }
 
-const UNSEEN_POSTS = 100;
-
 export async function postsFromOtherConversations(
   deliveries: DeliveryStore,
   threadRef: string,
-  since = 0,
+  since: number | undefined,
 ): Promise<OverheardMessage[]> {
-  const posts = await deliveries.listByRecipientThread(threadRef, { limit: UNSEEN_POSTS });
-  return posts.flatMap((d) => {
-    const at = d.deliveredAt ?? d.createdAt;
-    if (at <= since) return [];
+  const posts = await deliveries.listByRecipientThread(threadRef, { since });
+  return posts.map((d) => {
     const { onBehalfOf, target } = d.destination;
     const p = d.provenance;
     const title = p?.sourceTitle?.trim();
     const name = [
-      p?.trigger ?? "another conversation",
+      `posted here from ${p?.trigger ?? "another conversation"}`,
       p?.sourceId ? `id=${p.sourceId}` : "",
       title ? `title=${JSON.stringify(title)}` : "",
       p?.sourceSessionId ? `session=${p.sourceSessionId}` : "",
-      p?.fireKey ? `fire=${p.fireKey}` : "",
       onBehalfOf && !samePerson(onBehalfOf, target) ? `for ${onBehalfOf}` : "",
     ]
       .filter(Boolean)
       .join(" ");
     const files = d.attachments?.map((file) => file.name);
-    return [{ ts: d.messageTs ?? String(at / 1000), role: "self", name, text: d.text, ...(files ? { files } : {}) }];
+    const ts = d.messageTs ?? String((d.deliveredAt ?? d.createdAt) / 1000);
+    return { ts, role: "self", name, text: d.text, ...(files ? { files } : {}) };
   });
 }
 

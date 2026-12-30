@@ -279,13 +279,13 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
       );
     },
     async listByRecipientThread(recipientThreadRef, opts) {
-      const limit = Math.max(1, opts?.limit ?? 20);
       const rows = await q(
         `SELECT * FROM deliveries
           WHERE recipient_thread_ref = $1 AND destination->>'type' = 'principal'
+            AND COALESCE(delivered_at, created_at) > $3
           ORDER BY created_at DESC, seq DESC
           LIMIT $2`,
-        [recipientThreadRef, limit],
+        [recipientThreadRef, opts?.limit ?? null, opts?.since ?? 0],
       );
       return rows.map(rowToDelivery).reverse();
     },
