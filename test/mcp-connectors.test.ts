@@ -2,10 +2,15 @@ import { tenantTest as test } from "./support/tenant-test.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import assert from "node:assert/strict";
 import { createMcpClient, McpCallError, mcpResultText, toolListings } from "../src/mcp/mcp-client.ts";
-import { createMcpServerStore, isValidMcpServerId, type McpServer } from "../src/mcp/mcp-server-store.ts";
+import {
+  createMcpServerStore,
+  isValidMcpServerId,
+  type McpServer,
+  type StoredMcpServer,
+} from "../src/mcp/mcp-server-store.ts";
 import { createMcpToolService } from "../src/mcp/mcp-tool-service.ts";
 import { createKeychain, type KeychainCredential } from "../src/credentials/keychain.ts";
-import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
+import { deriveConnectorKey, encryptSecret } from "../src/connectors/connector-client-store.ts";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
@@ -13,7 +18,7 @@ import { settle } from "./support/settle.ts";
 import { sleep } from "../src/util/async.ts";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { loopbackFetch, startMcpTestServer } from "./support/mcp-test-server.ts";
-import { testAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-database.ts";
+import { mcpKey, testAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-database.ts";
 import { createPostgresAuditLog } from "../src/admin/postgres-audit-log.ts";
 import { installPrincipalLinks, UnattestableActor } from "../src/directory/person.ts";
 import { personalScope } from "../src/types.ts";
@@ -36,6 +41,33 @@ function server(partial?: Partial<McpServer>): McpServer {
     ...partial,
   };
 }
+
+test("MCP rollback reads sealed credentials without exposing envelopes or overwriting them", async () => {
+  const backing = testMap<StoredMcpServer>();
+  const store = createMcpServerStore(backing, mcpKey);
+  const bearer = server({ auth: "bearer" });
+  const client = server({ id: "oauth", auth: "client-credentials", clientId: "sample" });
+  const token = "v2:not:an:envelope";
+  await store.put({ ...bearer, bearerToken: token });
+  assert.equal((await backing.get(bearer.id))?.bearerToken, token);
+  assert.equal((await store.get(bearer.id))?.bearerToken, token);
+  const sealed = { ...bearer, bearerTokenEnc: encryptSecret(token, mcpKey) };
+  await backing.put(bearer.id, sealed);
+  await backing.put(client.id, { ...client, clientSecretEnc: encryptSecret("example", mcpKey) });
+  assert.deepEqual(await store.get(bearer.id), { ...bearer, bearerToken: token });
+  assert.deepEqual(await store.list(), [
+    { ...bearer, bearerToken: token },
+    { ...client, clientSecret: "example" },
+  ]);
+  await assert.rejects(store.put({ ...bearer, bearerToken: token }), /sealed/);
+  await assert.rejects(store.merge(bearer.id, { bearerToken: "other" }), /sealed/);
+  await store.merge(bearer.id, { enabled: false });
+  assert.deepEqual(await backing.get(bearer.id), { ...sealed, enabled: false });
+  await backing.put(bearer.id, { ...sealed, bearerToken: token });
+  await assert.rejects(store.get(bearer.id), /conflicting/);
+  await backing.put(bearer.id, { ...bearer, bearerTokenEnc: encryptSecret(token, deriveConnectorKey("other")) });
+  await assert.rejects(store.list());
+});
 
 test("mcp client lists every page of tools and calls one over JSON and SSE responses", async (t) => {
   const tools = ["a", "b", "c"].map((name) => ({
@@ -238,7 +270,7 @@ test("server id validation", () => {
 
 test("tool service exposes namespaced tools and calls through", async (t) => {
   const mcp = await startMcpTestServer(t, { description: "CRM records" });
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const service = hourlyService(store);
   await store.put(server({ url: `${mcp.url}/mcp` }));
   await service.refresh();
@@ -261,7 +293,7 @@ test("a call that changes the server's tool list lists the new tools before it r
       return { content: [{ type: "text", text: `ran ${name}` }] };
     },
   });
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const service = hourlyService(store);
   await store.put(server({ url: `${mcp.url}/mcp` }));
   const listed = async () => (await service.toolDefsFor("internal:U1")).map((d) => d.remoteName);
@@ -283,7 +315,7 @@ test("a catalog invoke that changes the server's tool list is searchable before 
       return { content: [{ type: "text", text: `ran ${name}` }] };
     },
   });
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const service = hourlyService(store);
   await store.put(server({ id: "records", name: "Records", url: mcp.url, catalog: true }));
   const search = () => service.call("records", { operation: "search", query: "refund" }, "internal:U1");
@@ -301,7 +333,7 @@ test("destructive annotations mark MCP tools for approval unless the server over
       { name: "plain", inputSchema: { type: "object" } },
     ],
   });
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const service = hourlyService(store);
   const approvals = async (partial: Partial<McpServer>) => {
     await store.put(server({ url: mcp.url, ...partial }));
@@ -323,7 +355,7 @@ test("destructive annotations mark MCP tools for approval unless the server over
 
 test("a catalog server's instructions reach a person's turn from their own listing, and a failed listing is not retried every turn", async (t) => {
   const mcp = await startMcpTestServer(t, { instructions: "Search before invoking." });
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const service = hourlyService(store);
   t.after(() => service.close());
   await store.put(server({ id: "records", name: "Records", url: mcp.url, catalog: true, attestActor: true }));
@@ -355,7 +387,7 @@ test("a catalog server is one tool that searches, describes, and invokes as the 
     ],
     call: (name, args) => ({ content: [{ type: "text", text: `${name} ${JSON.stringify(args)}` }] }),
   });
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const service = hourlyService(store);
   const records = server({ id: "records", name: "Records", url: mcp.url, catalog: true, attestActor: true });
   const asAlice = (args: Record<string, unknown>, approval?: string) =>
@@ -430,7 +462,7 @@ test("an attested connector is offered only to its person in their own private c
   const mcp = await startMcpTestServer(t, {
     tools: [{ name: "find-record", description: "Find a record", inputSchema: { type: "object" } }],
   });
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const service = hourlyService(store);
   await store.put(server({ id: "records", name: "Records", url: mcp.url, catalog: true, attestActor: true }));
   await service.refresh();
@@ -448,8 +480,8 @@ test("an attested connector refuses a call outside its person's own conversation
     tools: [{ name: "find-record", description: "Find a record", inputSchema: { type: "object" } }],
   });
   const shared = testMap<McpServer>();
-  const otherInstance = createMcpServerStore(shared);
-  const store = createMcpServerStore(shared);
+  const otherInstance = createMcpServerStore(shared, mcpKey);
+  const store = createMcpServerStore(shared, mcpKey);
   const audit = createPostgresAuditLog(testDatabaseUrl());
   const service = hourlyService(store, { audit });
   const records = server({ id: "records", name: "Records", url: mcp.url, catalog: true });
@@ -496,7 +528,7 @@ test("attested connectors send one canonical person and never call for an actor 
   const mcp = await startMcpTestServer(t, {
     tools: [{ name: "find-record", description: "Find a record", inputSchema: { type: "object" } }],
   });
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const audit = createPostgresAuditLog(testDatabaseUrl());
   const service = hourlyService(store, { audit });
   await store.put(server({ id: "records", name: "Records", url: mcp.url, catalog: true, attestActor: true }));
@@ -537,7 +569,7 @@ test("attested connectors send one canonical person and never call for an actor 
 
 test("disabled server's tools disappear and calls fail", async (t) => {
   const mcp = await startMcpTestServer(t);
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const service = hourlyService(store);
   await store.put(server({ url: mcp.url }));
   await service.refresh();
@@ -549,7 +581,7 @@ test("disabled server's tools disappear and calls fail", async (t) => {
 });
 
 test("unknown tool call rejects", async () => {
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const service = hourlyService(store);
   await assert.rejects(() => service.call("nope_tool", {}), /unknown MCP tool/);
   service.close();
@@ -569,7 +601,7 @@ test("per-user calls resolve only the caller's fresh token while discovery uses 
   const mcp = await startMcpTestServer(t, {
     call: (_name, args) => ({ content: [{ type: "text", text: String(args.q) }] }),
   });
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const users = tokenStore();
   const host = "accounts.example.com";
   await users.setConnectorToken(host, "internal:alice", { accessToken: "alice-token" });
@@ -629,7 +661,7 @@ test("per-user calls resolve only the caller's fresh token while discovery uses 
 
 test("per-user mode fails closed without a keychain and shared mode preserves existing behavior", async (t) => {
   const mcp = await startMcpTestServer(t, { authorize: (auth) => auth === "Bearer shared-token" });
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const service = createMcpToolService({ fetch: loopbackFetch, servers: store });
   t.after(() => service.close());
   await store.put(
@@ -679,7 +711,7 @@ test("MCP HTTP transport refuses redirects before sending a user token to anothe
 });
 
 test("per-user connectors select an explicit account slot without falling back to another slot", async (t) => {
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const users = tokenStore();
   const host = "accounts.example.com";
   await users.setConnectorToken(host, "internal:alice", { accessToken: "default-token" });
@@ -705,7 +737,7 @@ test("per-user connectors select an explicit account slot without falling back t
 
 test("MCP refresh contains registry failures on change and on a stale read, then recovers", async (t) => {
   const backing = testMap<McpServer>();
-  const store = createMcpServerStore(backing);
+  const store = createMcpServerStore(backing, mcpKey);
   const mcp = await startMcpTestServer(t);
   const list = t.mock.method(store, "list", async () => {
     throw new Error("registry unavailable");
@@ -743,7 +775,7 @@ test("MCP refresh contains registry failures on change and on a stale read, then
 });
 
 test("optional intent and locale parameters are left out of the schema the model sees, required ones are kept", async (t) => {
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const sent: Array<Record<string, unknown>> = [];
   const mcp = await startMcpTestServer(t, {
     tools: [
@@ -791,7 +823,7 @@ test("a connector set to attest in any audience acts as the signed-in person who
   const mcp = await startMcpTestServer(t, {
     tools: [{ name: "find-record", description: "Find a record", inputSchema: { type: "object" } }],
   });
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const service = hourlyService(store);
   const attested = { url: mcp.url, catalog: true, attestActor: true } as const;
   await store.put(server({ id: "records", name: "Records", ...attested, attestAudience: "any" }));
@@ -837,7 +869,7 @@ test("connector apps are connected only when the person's tool list includes the
   const mcp = await startMcpTestServer(t, {
     tools: ["inbox.read", "calendar"].map((name) => ({ name, inputSchema: { type: "object" } })),
   });
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const service = hourlyService(store);
   const app = (toolkit: string) => ({ toolkit, name: toolkit, connectUrl: `https://host.example/${toolkit}` });
   const apps = [app("inbox"), app("calendar"), app("in")];
@@ -867,7 +899,7 @@ test("connector apps are connected only when the person's tool list includes the
 test("organization auth sends the linked organization's bearer on every call and fails closed without one", async (t) => {
   const mcp = await startMcpTestServer(t, { authorize: (auth) => auth === "Bearer org-7000" });
   let org: string | undefined = "7000";
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const organizationBearer = async () => org && `org-${org}`;
   const service = createMcpToolService({ fetch: loopbackFetch, servers: store, organizationBearer });
   t.after(() => service.close());

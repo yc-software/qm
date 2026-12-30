@@ -63,8 +63,9 @@ export async function classifyFacts(
   const prompt = `${SENSITIVITY_PROMPT}\nInput is a JSON array of facts. Output ONLY a JSON array of the same length, each element "ordinary" or "sensitive".`;
   try {
     return parseSensitivityList(
-      await withModelRequestContext(context.actorId ? context : { actorId: author, scopeId }, () =>
-        agent.oneShot!(prompt, JSON.stringify(texts), "memory_classification"),
+      await withModelRequestContext(
+        context.actorId ? context : { actorId: author, scopeId, modelAccount: "company" },
+        () => agent.oneShot!(prompt, JSON.stringify(texts), "memory_classification"),
       ),
       texts.length,
     );

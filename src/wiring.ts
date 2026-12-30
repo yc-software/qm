@@ -229,7 +229,7 @@ import {
   type MemoryRegistryStore,
 } from "./memory/registry.ts";
 import { createPostgresMemoryService } from "./memory/postgres-memory-service.ts";
-import { createMcpServerStore, type McpServer } from "./mcp/mcp-server-store.ts";
+import { createMcpServerStore, type StoredMcpServer } from "./mcp/mcp-server-store.ts";
 import { createMcpToolService, mcpServerAuth } from "./mcp/mcp-tool-service.ts";
 import { createMcpClient } from "./mcp/mcp-client.ts";
 import { createMcpPackFetcher } from "./skills/mcp-pack-fetcher.ts";
@@ -447,7 +447,7 @@ import { createPersonaHandover } from "./personas/persona-handover.ts";
 import { createPersonaService } from "./personas/persona-service.ts";
 import { createPostgresPersonaStore } from "./personas/persona-store.ts";
 import { recordErrorInBinding, withErrorReporting, type ErrorEvent } from "./admin/error-log.ts";
-import { createPostgresReplayDedupe, type ReplayDedupe } from "./auth/replay-dedupe.ts";
+import { createInvitationReceipts, createPostgresReplayDedupe, type ReplayDedupe } from "./auth/replay-dedupe.ts";
 import { emptyDeploymentLayer, loadDeploymentLayer, type BrokeredLayerTool } from "./deployment/load-layer.ts";
 import {
   createDeploymentLayerStore,
@@ -478,6 +478,7 @@ import { createGenericChatApprovals, genericChatApprovalCardRoute } from "./surf
 import { createGenericChatNotices, genericChatRunNotice } from "./surfaces/generic-chat/notices.ts";
 import { GENERIC_CHAT, genericChatOrganizationBearer } from "./surfaces/generic-chat/protocol.ts";
 import { automationDestination } from "./core/turn-origin.ts";
+import { loadPersonalModelAuth } from "./core/individual-auth-routing.ts";
 import { type probeModel, type ProviderKeys } from "./model/model-runtime.ts";
 import type { InProcessApi } from "./tools/self-api.ts";
 
@@ -580,6 +581,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   featureFlags: FeatureFlagStore;
   decisions: DecisionStore;
   replayDedupe: ReplayDedupe;
+  invitationReceipts: ReturnType<typeof createInvitationReceipts>;
   selfServe?: SelfServe;
   brokerSessions?: BrokerSessionStore;
   appPageViews?: AppPageViewLog;
@@ -923,7 +925,10 @@ export function buildApp(
     }),
     (scope) => memoryTidy.ensure(scope),
   );
-  const mcpServers = createMcpServerStore(artifactMap<McpServer>("mcp_servers"));
+  const mcpServers = createMcpServerStore(
+    artifactMap<StoredMcpServer>("mcp_servers"),
+    deriveConnectorKey(connectorSecretKey, "mcp-servers"),
+  );
   const errors = withErrorReporting(createPostgresErrorLog(databaseUrl));
   const recordAmbientError = (event: Omit<ErrorEvent, "ts">, error?: unknown): void =>
     recordErrorInBinding(errors, event, error);
@@ -1540,6 +1545,13 @@ export function buildApp(
     ...(configDefault ? { defaultModelId: configDefault } : {}),
     resolveProviderKeys: resolveCompanyProviderKeys,
     ownProviders: ownModelProviders,
+    personalKeysFor: async (actorId, account) => {
+      const chosen = account ?? (await configStore.getModelAccountDurable(actorId));
+      if (chosen === "company") return undefined;
+      const personal = await loadPersonalModelAuth(userModelCredentials, actorId, chosen, undefined);
+      if (!personal) throw new Error(`${actorId} chose the ${chosen} AI account but has no usable credential for it`);
+      return personal.keys;
+    },
     ...(gatewayTransport ? { modelGateway: gatewayTransport } : {}),
     companyModelId: (id: string) => companyModelId(id, directProviderAvailability),
     resolveFallbackRuntime: () => configStore.getPurposeRuntime("fallback"),
@@ -3465,6 +3477,7 @@ export function buildApp(
     featureFlags,
     decisions,
     replayDedupe,
+    invitationReceipts: createInvitationReceipts(pgArtifactMap.pool),
     selfServe,
     brokerSessions,
     appPageViews,

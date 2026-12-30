@@ -143,7 +143,7 @@ test("admin error diagnostics retain request evidence and redact secrets", async
 
 test("strict approval of an admin read cannot authorize an admin mutation", async () => {
   const calls: string[] = [];
-  const approvals: Array<{ approvalKey?: string }> = [];
+  const approvals: Array<{ grant?: { key: string } }> = [];
   const tool = createAgentTools(
     {
       current: {
@@ -169,7 +169,7 @@ test("strict approval of an admin read cannot authorize an admin mutation", asyn
     {} as never,
   );
   assert.deepEqual(calls, ["whoami"]);
-  assert.equal(approvals[0]?.approvalKey, "tool:admin:delete_memory");
+  assert.equal(approvals[0]?.grant?.key, "tool:admin:delete_memory");
   assert.match((blocked.content[0] as { text: string }).text, /needs human approval/);
 });
 
