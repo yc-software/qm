@@ -108,6 +108,7 @@ describe("unified slackInstallationStore provisioning", () => {
       const map = tenantMap<StoredSlackInstallation>();
       const calls: Array<{ url: string; body?: string }> = [];
       let nextAppNum = 1;
+      let throttleExchange = false;
 
       const fetchImpl: typeof fetch = async (input, init) => {
         const url = String(input);
@@ -158,6 +159,7 @@ describe("unified slackInstallationStore provisioning", () => {
           });
         }
         if (url.endsWith("/oauth.v2.access")) {
+          if (throttleExchange) return new Response("busy", { status: 429, headers: { "retry-after": "7" } });
           return Response.json({
             ok: true,
             access_token: `xoxb-token-${nextAppNum}`,
@@ -234,6 +236,12 @@ describe("unified slackInstallationStore provisioning", () => {
       await map.put(key, unbound);
       await assert.rejects(store.completeOAuth({ code: "unused", state: personaState }), /Re-create/);
       await map.put(key, pending);
+      throttleExchange = true;
+      await assert.rejects(store.completeOAuth({ workspace, code: "throttled", state: personaState }), {
+        code: "ratelimited",
+        retryAfter: 7,
+      });
+      throttleExchange = false;
       await assert.rejects(store.completeOAuth({ workspace, code: "wrong-team", state: personaState }), /workspace/);
       assert.deepEqual(await store.listPersonaApps(workspace), []);
       const personaDone = await store.completeOAuth({ workspace, code: "code-p1", state: personaState });
@@ -326,6 +334,7 @@ describe("unified slackInstallationStore provisioning", () => {
       await map.put(key, { ...legacy, personaWorkspace: { teamId: "T0TEAM", enterpriseId: "E1" } });
       const mismatch = await setIcon("bosun");
       assert.ok(mismatch && !mismatch.ok && mismatch.error.includes("workspace"));
+      assert.deepEqual(await offlineIcon(), mismatch);
       await worker.listPersonaApps(workspace);
       const grid = (team: string, id: string, top?: string) =>
         JSON.stringify({

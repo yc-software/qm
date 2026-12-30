@@ -879,15 +879,17 @@ export function createSlackInstallationStore(
       const stored = await getStoredConfigToken();
       if (!stored) return null;
       const { record: rec, reason } = input.personaId
-        ? await personaRecord(input.personaId, input.workspace, "icon")
+        ? await personaRecord(input.personaId, input.workspace, {
+            allowIcon: (binding) => configAuthorizes(stored, binding),
+          })
         : { record: await map.get(orgId), reason: undefined };
       if (reason) console.warn(`[slack] persona=${input.personaId} icon sync skipped: ${reason}`);
-      if (!isInstallationRecord(rec) || rec.disabled || !rec.appId) return null;
-      if (!configAuthorizes(stored, rec.personaWorkspace))
+      if (reason === "config_workspace_mismatch")
         return {
           ok: false,
           error: "Slack app icon not set. Ask an org admin to save a configuration token for this workspace.",
         };
+      if (!isInstallationRecord(rec) || rec.disabled || !rec.appId) return null;
       const accessToken = savedConfigAccessToken(stored, input.updatedBy);
       const error = await applyAppIcon(accessToken, rec.appId, input.iconUrl);
       return error ? { ok: false, error } : { ok: true };
