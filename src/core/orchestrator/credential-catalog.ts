@@ -13,7 +13,7 @@ import {
   type KeychainManifestInput,
   type CredentialFile,
   type Keychain,
-  type MaterializedCred,
+  type KeychainMaterial,
   type PublicServiceCredential,
 } from "../../credentials/keychain.ts";
 import {
@@ -67,6 +67,9 @@ const gitTokenRefusal = (handle: string) =>
 const unstatedUseRefusal = (handle: string) =>
   `auto-pilot keeps raw GitHub and GitLab tokens off this computer, and ${handle} could be a GitLab login: nothing saved with it says which host it is for. Mint its owner a secret-drop link with that host to save it again, or have an organization credential delivered through the broker.`;
 
+const misnamedRefusal = (handle: string) =>
+  `auto-pilot keeps raw GitHub and GitLab tokens off this computer, and ${handle} is named for one of them but saved for another host. If it really is for that host, its owner can save it again under a name for that host.`;
+
 export function withoutGitTokens(credential: CommandCredential): CommandCredential {
   const { resolve } = credential;
   if (credential.use === "git") {
@@ -87,9 +90,10 @@ export function withoutGitTokens(credential: CommandCredential): CommandCredenti
         ...resolved.env.filter((entry) => entry.key !== "AGENT_CREDENTIAL_TOKEN").map((entry) => entry.value),
         ...(resolved.files?.files ?? []).map((file) => Buffer.from(file.contentBase64, "base64").toString("utf8")),
       ];
-      if (raw.some(carriesGitToken)) throw new Error(gitTokenRefusal(credential.handle));
-      if (credential.use !== "other" && raw.some(couldBeGitLabLogin))
-        throw new Error(unstatedUseRefusal(credential.handle));
+      const use = resolved.use ?? credential.use;
+      if (use === "git" || raw.some(carriesGitToken)) throw new Error(gitTokenRefusal(credential.handle));
+      if (use === "misnamed") throw new Error(misnamedRefusal(credential.handle));
+      if (use !== "other" && raw.some(couldBeGitLabLogin)) throw new Error(unstatedUseRefusal(credential.handle));
       return resolved;
     },
   };
@@ -150,9 +154,11 @@ export async function createCredentialCatalog(turn: CredentialCatalogTurn) {
       resource: "scratch execution",
     });
   };
-  const resolvedCredential = (materialized: MaterializedCred, writeback: boolean) => {
-    if (materialized.kind === "env") return { env: materialized.env };
+  const resolvedCredential = (materialized: KeychainMaterial, writeback: boolean) => {
+    const use = credentialUse(materialized.credential);
+    if (materialized.kind === "env") return { use, env: materialized.env };
     return {
+      use,
       env: [],
       files: {
         files: materialized.files,
@@ -442,7 +448,10 @@ export async function registerServiceCredentials(
             ) {
               throw new Error(`Service credential is no longer available: ${credential.slug}`);
             }
-            return { env: [{ key: credential.envKey!, value: current.secret }] };
+            return {
+              use: credentialUse({ service: current.slug, host: current.host }),
+              env: [{ key: credential.envKey!, value: current.secret }],
+            };
           },
         },
         `${credential.name}; env \`${credential.envKey}\``,

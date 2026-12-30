@@ -4,7 +4,12 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
 import { findingText, type ReviewRecord } from "../src/auto-pilot/review.ts";
-import { brokerCredentialCall, realBrokerFetch, type BrokerFetch } from "../src/api/credential-broker.ts";
+import {
+  callerHeaders,
+  brokerCredentialCall,
+  realBrokerFetch,
+  type BrokerFetch,
+} from "../src/api/credential-broker.ts";
 import { brokerConnectorCall } from "../src/api/connector-broker.ts";
 import type { CapabilityClaims } from "../src/auth/capability-token.ts";
 import type { DecryptedServiceCredential, ServiceCredentialReader } from "../src/credentials/keychain.ts";
@@ -834,6 +839,10 @@ test("an armed turn merges through the broker only the head core cleared", async
     ok,
   );
   assert.deepEqual(await call("linear", "POST", "https://api.linear.app/graphql", '{"query":"mutation { a }"}'), ok);
+  assert.deepEqual(callerHeaders({ "Content-Type": "text/plain", Accept: "text/html" }, true), {
+    "content-type": "application/json",
+    Accept: "text/html",
+  });
 });
 
 const pendingCheck = { ...check(), status: "IN_PROGRESS", conclusion: null };

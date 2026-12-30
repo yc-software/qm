@@ -63,7 +63,7 @@ function heldWrite(method: string, url: URL, body: string | undefined, route: st
   if (resource === "mcp") return "GitLab's MCP server has its own merge tool; make GitLab writes with the REST API";
   const write = resource === "repository" ? repositoryWrite(method, route, body) : undefined;
   if (write === "code")
-    return "code leaves this computer only by git push, past the review gate, never by writing commits through the API";
+    return "branches, tags and commits reach GitLab only by git push, past the review gate, never through the repository API";
   if (resource === "merge_requests" && path.at(-1) === "approve") return APPROVAL_REFUSED;
   if (resource === "merge_trains")
     return "send the merge request's own merge call, and QM adds it to the merge train where the project uses one";

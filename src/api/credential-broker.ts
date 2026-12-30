@@ -94,11 +94,16 @@ const ALLOWED_CALLER_HEADERS = new Set(["accept", "accept-language", "content-ty
 
 const MAX_RESPONSE_BYTES = 5_000_000;
 
-export function callerHeaders(raw: unknown): Record<string, string> {
-  const caller: Record<string, string> = {};
+export function callerHeaders(raw: unknown, asJson = false): Record<string, string> {
+  const caller: Record<string, string> = asJson ? { "content-type": "application/json" } : {};
   if (raw && typeof raw === "object") {
     for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-      if (typeof v === "string" && ALLOWED_CALLER_HEADERS.has(k.toLowerCase())) caller[k] = v;
+      if (
+        typeof v === "string" &&
+        ALLOWED_CALLER_HEADERS.has(k.toLowerCase()) &&
+        !(asJson && k.toLowerCase() === "content-type")
+      )
+        caller[k] = v;
     }
   }
   return caller;
@@ -561,9 +566,7 @@ export async function brokerCredentialCall(opts: {
       method,
       headers: brokerRequestHeaders(
         rec,
-        claims.autoPilot && method !== "GET" && isGitLab(parsed)
-          ? { "content-type": "application/json" }
-          : callerHeaders(body.headers),
+        callerHeaders(body.headers, claims.autoPilot && method !== "GET" && isGitLab(parsed)),
         actor,
       ),
       ...(typeof body.body === "string" ? { body: body.body } : {}),
