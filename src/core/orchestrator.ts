@@ -1426,6 +1426,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           reportFailure("orchestrator: persist LLM request snapshot", err);
         }
       };
+      const recordModelCall = (rec: { inputTokens: number }): void => {
+        void deps.budget?.record(tenant, actor.id, estimateCostUsd(rec.inputTokens));
+      };
       const swarmGoalTurn =
         !!swarmBinding &&
         swarmBinding.rootSessionId !== session.id &&
@@ -1906,9 +1909,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 ? { reactionGuidance: effectiveGatewayContext.reactionGuidance }
                 : {}),
               history: detectHistory,
-              recordModelCall: (rec) => {
-                void deps.budget?.record(tenant, actor.id, estimateCostUsd(rec.inputTokens));
-              },
+              recordModelCall,
               recordLlmRequest: recordSessionLlmRequest,
             })
             .catch((e: unknown): DetectResult => {
@@ -2722,6 +2723,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           );
           if (error) throw new NonRetryableTurnError(error);
         }
+        const guardTurn = {
+          tenant,
+          actorId: actor.id,
+          scopeLabel: scopeId,
+          sessionId: session.id,
+          ...(input.runId ? { runId: input.runId } : {}),
+          cancel: turnAbort.signal,
+        };
         const replyCheck = await (automatedTurn || sessionTurn ? undefined : deps.replyCheck)?.({
           surfaceName,
           ...(runtimePurpose ? { runtimePurpose } : {}),
@@ -2732,14 +2741,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               : undefined,
           ),
           input: baseText,
-          turn: {
-            tenant,
-            actorId: actor.id,
-            scopeLabel: scopeId,
-            sessionId: session.id,
-            ...(input.runId ? { runId: input.runId } : {}),
-            cancel: turnAbort.signal,
-          },
+          turn: guardTurn,
         }).catch(swallowAs("orchestrator: reply check setup", undefined));
         const checkReply = replyCheck?.enforce ? replyCheck.check : undefined;
         const replyAction = surfaceReplyAction({
@@ -2752,16 +2754,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           isPollFire,
         });
         let primarySegment = true;
-        const steer = await (reviewGate ? deps.steer : undefined)?.(
-          {
-            tenant,
-            actorId: actor.id,
-            scopeLabel: scopeId,
-            sessionId: session.id,
-            ...(input.runId ? { runId: input.runId } : {}),
-            cancel: turnAbort.signal,
-          },
-          async () => skillGuardrails(await visibleSkillsForTurn()),
+        const steer = await (reviewGate ? deps.steer : undefined)?.(guardTurn, async () =>
+          skillGuardrails(await visibleSkillsForTurn()),
         ).catch(swallowAs("orchestrator: steering setup", undefined));
         const runAgentSegment = async (
           agentInput: string,
@@ -3176,9 +3170,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 }
               }
             },
-            recordModelCall: (rec) => {
-              void deps.budget?.record(tenant, actor.id, estimateCostUsd(rec.inputTokens));
-            },
+            recordModelCall,
             recordLlmRequest: recordSessionLlmRequest,
           });
           const turnResult = await turnRun.finally(() => dispatchTrace?.end());
