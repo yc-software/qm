@@ -344,6 +344,24 @@ describe("agent → teammate DM: the cron recipient route (§10)", () => {
     assert.equal(d!.destination.onBehalfOf, "U-carol");
   });
 
+  it("POST /v1/reach sends one turn's identical message to the same teammate once, however they are named", async () => {
+    const token = await mintCapabilityToken(
+      {
+        actorId: "U-carol",
+        scopeId: scopeId("personal", "U-carol"),
+        runId: "run-relay",
+        exp: Date.now() + CAPABILITY_TTL_MS,
+      },
+      SECRET,
+    );
+    const send = async (recipient: string) =>
+      ((await (await post("/v1/reach", { text: "link", recipient }, { "x-agent-capability": token })).json()) as any)
+        .deliveryId;
+    const first = await send("Alice");
+    assert.ok(first);
+    assert.equal(await send("U-alice"), first);
+  });
+
   it("POST /v1/reach posts the EXACT text to a public channel immediately (from a personal scope — not withheld)", async () => {
     const res = await post(
       "/v1/reach",
