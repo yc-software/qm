@@ -113,6 +113,8 @@ Sessions and shared chats (`src/api/app-sessions.ts`, `src/api/app-participants.
 
 Files, skills and SOUL (`src/api/app-sessions.ts`, `src/api/app-skills.ts`)
 
+- Registration and reconciliation failures use `src/api/app-skills.ts#recordImportFailure`. The import record has the same shape as a tracked MCP listing limit failure (`src/skills/skill-pack-store.ts#failedImport`).
+
 - A file can be uploaded into a scope the uploader can use; the call passes `maxBytes: MAX_ATTACHMENT_BYTES` to the file store. The file's home is the uploader's personal scope unless the scope is a persona; the creation scope then gets a `read` grant (`src/api/app-sessions.ts#async uploadFileForViewer(`, `src/api/app-sessions.ts#holdsItsFiles`).
 - Can't edit file content unless the editor manages the file's home, the file is not a vision attachment, and `If-Match` is `*` or a strong tag equal to the stored blob (`src/files/file-artifact-store.ts#parseIfMatch`). Identity is re-checked with a forced refresh before the write (`src/api/app-sessions.ts#async editFileForViewer(`, refusals in `src/api/app-types.ts#type FileEditRefusal`).
 - Can't read a resource owned by the actor's own personal scope on own-scope bot work (`src/resolution/context-filter.ts#loadsScopeContext`). Otherwise `src/api/app-sessions.ts#sharedResourceReadable` allows: in the actor's private context, resources owned by or granted to one of the viewer's scopes; in a room, resources owned by the room scope, by the org scope if the room is all-internal, or granted so that they reach the room.

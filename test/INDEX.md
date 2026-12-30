@@ -110,6 +110,7 @@ Live runner:
 - Model wire fakes: `test/support/gateway-stream.ts#replyEvents` (a message of thinking, text and tool-use blocks; `textReplyEvents` and `toolUseEvents` wrap it), `test/support/gateway-stream.ts#gatedSse` (holds the last event until a promise resolves), `test/support/model-verification-upstream.ts#verificationUpstream`.
 - `test/mcp-connectors.test.ts#MCP rollback` uses `test/support/test-database.ts#mcpKey` to check both stored credential formats and protection against replacing sealed rows.
 - MCP server for tests: `test/support/mcp-test-server.ts#startMcpTestServer`.
+- Skill pack budgets: `test/mcp-pack-fetcher.test.ts#the MCP client lists skills` uses a local HTTP server; `test/skill-sync-engine.test.ts#one failing pack` checks which lookup errors change import records.
 - Deploy service without a whole app: `test/support/deploy-service.ts#testDeployService` (stub provider answering on `127.0.0.1`); `test/support/deploy-service.ts#deployGitUrl` mints an app git URL with an access token.
 - Failure injection: each fake under `test/support/fake-*.ts` exposes its own knobs (for example `failNext`); home snapshots: `test/support/snapshot-stores.ts#instrumentedSnapshotStore`.
 - Home snapshot store for a sandbox test: `test/support/snapshot-stores.ts#testSnapshotStore` (a fresh prefix per call). An interrupted job provision whose retry must not be a cold start: `test/support/snapshot-stores.ts#assertJobResume`.
