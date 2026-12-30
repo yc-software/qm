@@ -1025,11 +1025,12 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     async pushGit(id, runReceivePack, actor, change = {}) {
       return withLockedId(id, async (before) => {
         await assertAppActor(before, actor, change);
+        const previous = await deps.deployStore.refOf(id, deployCurrentGitRef);
         const { result, ok } = await runReceivePack();
         if (!ok) return result;
         try {
           const pushed = await deps.deployStore.refOf(id, deployCurrentGitRef);
-          if (!pushed || pushed === (await liveEdits.savedHeadOf(before))?.commit) return result;
+          if (!pushed || pushed === previous || pushed === (await liveEdits.savedHeadOf(before))?.commit) return result;
           const tree = await deps.deployStore.commitTreeOf(id, pushed);
           assertAppSize(
             tree.map((f) => f.size),

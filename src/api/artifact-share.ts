@@ -1,8 +1,3 @@
-import type { CapabilityClaims } from "../auth/capability-token.ts";
-import { selfReadAudience } from "../auth/self-read-audience.ts";
-import { botLimited, type RunStore } from "../runs/run-store.ts";
-import { personSpokeTurn } from "../core/turn-origin.ts";
-import type { DeployGitAccess } from "../deploy/access-token.ts";
 import { canonicalJson } from "../../cli/src/canonical-json.ts";
 import { appTransferPolicy, type DeployAccessErrorCode } from "../deploy/deploy-service.ts";
 import type { App } from "./app.ts";
@@ -56,34 +51,6 @@ export function sharedSkillRefused(homeScope: ScopeId, editor: SkillEditor | und
 
 export function carriesPersonAuthority(c: { personAuthority?: boolean; botActor?: boolean } | undefined): boolean {
   return c?.botActor !== true && c?.personAuthority === true;
-}
-
-export function publisherAuthority(claims: CapabilityClaims | undefined): boolean {
-  return (
-    !!claims &&
-    carriesPersonAuthority(claims) &&
-    !claims.ephemeral &&
-    !claims.deployment &&
-    selfReadAudience(claims, claims.actorId).inOwnPrivate
-  );
-}
-
-export async function activePublisherRun(
-  runs: RunStore,
-  binding: NonNullable<DeployGitAccess["publisherRun"]>,
-  actor: string | undefined,
-): Promise<boolean> {
-  const run = await runs.get(binding.id);
-  return (
-    !!run &&
-    run.status === "running" &&
-    !!run.leaseToken &&
-    (run.leaseExpiresAt ?? 0) > Date.now() &&
-    run.attempts === binding.attempt &&
-    run.request.actor.id === actor &&
-    !botLimited(run) &&
-    personSpokeTurn(run.request, run.request.conversation.kind)
-  );
 }
 
 export const ARTIFACT_TYPES = ["file", "skill", "deploy", "cron", "meeting"] as const;

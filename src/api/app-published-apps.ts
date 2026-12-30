@@ -5,7 +5,7 @@ import { errMessage } from "../util/errors.ts";
 import { DeployAccessError, type Reach } from "../deploy/deploy-service.ts";
 import { mintDeployGitAccess, RENDER_DEPLOY_PRINCIPAL_PREFIX } from "../deploy/access-token.ts";
 import { ensureSeededApp } from "../deploy/seeded-apps.ts";
-import { activePublisherRun, publisherAuthority } from "./artifact-share.ts";
+import { activePublisherRun, publisherAuthority } from "./publisher-authority.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import {
   hydrateCapabilityMembers,

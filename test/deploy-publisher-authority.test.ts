@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { testDeployService } from "./support/deploy-service.ts";
 import { personalScope } from "../src/types.ts";
-import { publisherAuthority } from "../src/api/artifact-share.ts";
+import { publisherAuthority } from "../src/api/publisher-authority.ts";
 import { currentVersionOf } from "../src/deploy/deploy-store.ts";
 
 const actor = "U1";
