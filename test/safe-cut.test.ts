@@ -63,6 +63,11 @@ test("slackSectionBlocks uses safe cuts", () => {
   }
 });
 
+test("long text splits at a line or word boundary, never mid-word", () => {
+  for (const c of safeChunks("one two three four\n".repeat(300), 1_000).slice(0, -1)) assert.ok(c.endsWith("\n"));
+  for (const b of slackSectionBlocks("word ".repeat(999))) assert.ok(JSON.stringify(b).endsWith('word "}}'));
+});
+
 test("safeCutIndex returns full length for short text", () => {
   assert.equal(safeCutIndex("abc", 10), 3);
 });
