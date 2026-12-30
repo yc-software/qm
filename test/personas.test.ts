@@ -127,7 +127,12 @@ test("sharing a bot with another bot does not share it with that bot's users", a
     const direct = await personas.forTurn(a.id, ALICE, room, { ...fromA, via: [], scopes });
     assert.equal(typeof direct === "object", visible);
   }
+  const c = ok(await personas.create(BOB, { name: "Final", access: [{ scopeId: `persona:${b.id}`, role: "read" }] }));
+  const fromB = { ...fromA, via: [a.id, b.id] };
+  assert.equal(typeof (await personas.forTurn(c.id, ALICE, chat, fromB)), "object");
+  assert.equal(typeof (await personas.forTurn(c.id, ALICE, chat, fromA)), "string");
   ok(await personas.setAccess(BOB, b.id, [{ scopeId: `personal:${BOB}`, role: "owner" }]));
+  assert.equal(typeof (await personas.forTurn(c.id, ALICE, chat, fromB)), "string");
   assert.equal(typeof (await personas.forTurn(b.id, ALICE, chat, fromA)), "string");
   ok(await personas.setAccess(BOB, b.id, [{ scopeId: `persona:${a.id}`, role: "owner" }]));
 });
@@ -1606,7 +1611,7 @@ test("persona store read queries ignore non-use roles while access keeps them", 
     assert.deepEqual(await store.listFor([bob, cAsk, gAsk]), []);
     assert.deepEqual(await store.summariesFor(testTenant, [bob, cAsk, gAsk]), []);
     assert.deepEqual(await store.sharedGrantees(testTenant), [cUse]);
-    assert.deepEqual(await store.sharedGrantees(testTenant, p.id), [cUse]);
+    assert.deepEqual(await store.sharedGrantees(testTenant, [p.id]), [cUse]);
     assert.deepEqual(await store.pinnedIn([cAsk, cUse]), new Map([[cUse, p.id]]));
     assert.equal((await store.roles([ada, cAsk], p.id)).get(p.id), "owner");
     assert.equal((await store.roles([writer, bob])).get(p.id), "write");
