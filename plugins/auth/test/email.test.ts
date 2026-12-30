@@ -73,17 +73,17 @@ test("the Resend transport reports the provider's message id and surfaces refusa
     html: "<p>h</p>",
   });
 
-  const refused = resendMailer(
-    cfg.resendApiKey,
-    cfg.emailFrom,
-    (async () =>
-      new Response(JSON.stringify({ message: "domain not verified" }), {
-        status: 403,
-        headers: { "content-type": "application/json" },
-      })) as unknown as typeof fetch,
+  const message = { to: "a@b.test", subject: "s", text: "t", html: "h" };
+  const refused = resendMailer(cfg.resendApiKey, cfg.emailFrom, async () =>
+    Response.json({ name: "validation_error", message: message.text }, { status: 403 }),
   );
-  await assert.rejects(
-    () => refused.send({ to: "a@b.test", subject: "s", text: "t", html: "h" }),
-    /domain not verified/,
-  );
+  await assert.rejects(refused.send(message), { message: "HTTP 403 (validation_error) — see https://resend.com/logs" });
+  const invalid = resendMailer(cfg.resendApiKey, cfg.emailFrom, async () => Response.json(null));
+  await assert.rejects(invalid.send(message), { message: "Invalid Resend response (HTTP 200)" });
+  const unreadable = resendMailer(cfg.resendApiKey, cfg.emailFrom, async () => new Response("not JSON"));
+  assert.equal(await unreadable.send(message), "");
+  for (const body of [{}, { id: "  " }, { id: 123 }]) {
+    const unconfirmed = resendMailer(cfg.resendApiKey, cfg.emailFrom, async () => Response.json(body));
+    assert.equal(await unconfirmed.send(message), "");
+  }
 });

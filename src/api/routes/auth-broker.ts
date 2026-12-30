@@ -1,5 +1,6 @@
 import { externalAppSharingAllowed } from "../../feature-flags.ts";
 import { verifySignedPayload } from "../../auth/signed-token.ts";
+import { INVITE_PURPOSE, INVITE_TTL_MS } from "../../admin/invite-email.ts";
 import { AdminError, trustedSubjectPrincipal } from "../../admin/admin-service.ts";
 import { sendJson } from "../http.ts";
 import { deployRef, encodeRef } from "../../acl/resource-ref.ts";
@@ -334,7 +335,7 @@ async function redeemInvitation(ctx: ApiCtx): Promise<void> {
   const now = Date.now();
   if (
     !isObj(claims) ||
-    claims.purpose !== "invite" ||
+    claims.purpose !== INVITE_PURPOSE ||
     claims.org !== orgScope(deps) ||
     !isTenantId(claims.t) ||
     claims.aud !== trimTrailingSlashes(deps.portalUrl) ||
@@ -346,7 +347,7 @@ async function redeemInvitation(ctx: ApiCtx): Promise<void> {
     claims.iat > now + 5000 ||
     claims.exp <= now ||
     claims.exp <= claims.iat ||
-    claims.exp - claims.iat > 86400000 ||
+    claims.exp - claims.iat > INVITE_TTL_MS ||
     typeof claims.jti !== "string" ||
     !/^[a-f0-9-]{36}$/.test(claims.jti)
   )
@@ -354,7 +355,6 @@ async function redeemInvitation(ctx: ApiCtx): Promise<void> {
   const email = claims.email;
   const inviteId = claims.inviteId;
   const jti = claims.jti;
-  const exp = claims.exp;
   return inTenant(claims.t, async (bound) => {
     await deps.identity.refresh(true);
     const member = deps.identity.externalMember(email);
@@ -366,7 +366,7 @@ async function redeemInvitation(ctx: ApiCtx): Promise<void> {
       deps.identity.classify(email).type !== "internal"
     )
       return sendJson(res, 403, { error: "invitation_revoked" });
-    if (!(await deps.replayDedupe.claim(`invite:${jti}`, exp))) return sendJson(res, 400, { error: "invitation_used" });
+    if (!(await deps.invitationReceipts.consume(bound, jti))) return sendJson(res, 400, { error: "invitation_used" });
     audit(
       { deps, tenant: bound, actor: ctx.actor },
       {
