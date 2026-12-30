@@ -68,6 +68,7 @@ export type ChatInput = Pick<
   replayedTo: string | null;
   botRunsOnly: boolean | null;
   scope: StopScope | null;
+  pressedIn?: string | null;
   reason: string | null;
   text: string | null;
   pending: boolean;

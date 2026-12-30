@@ -642,6 +642,7 @@ export interface OAuthState {
   clientRef?: string;
   codeVerifier?: string;
   consentLinkId?: string;
+  runId?: string;
 }
 
 export function scopesFor(p: OAuthProviderConfig, client: ResolvedClient): string[] {

@@ -11,7 +11,6 @@ import type {
   UnansweredBoundary,
 } from "./run-signal-store.ts";
 import { spokenByPerson } from "../core/turn-origin.ts";
-import { PERSON_STOPS } from "../sessions/session-syscalls.ts";
 import { claimRows } from "../tenants/claim.ts";
 
 const CHANNEL = "run_signals";
@@ -25,16 +24,16 @@ const RECORD_STOP = `, stopped AS (
            JOIN runs r ON r.tenant_id=public.qm_bound_tenant() AND r.id IN (s.req->>'delegatingRunId', s.req->>'continuesRunId')
          ), recorded AS (
            INSERT INTO idempotency (id, json)
-           SELECT key, jsonb_build_object('key',key,'at',$5::bigint,'reason',$4::jsonb->>'reason') FROM (
+           SELECT key, jsonb_build_object('key',key,'at',$5::bigint,'reason',$4::jsonb->>'reason','pressedIn',$4::jsonb->>'pressedIn') FROM (
              SELECT ${stopKey("run", "id")} AS key FROM stopped
              UNION
-             SELECT ${stopKey("chat", "unnest(array_remove(ARRAY[session_id, $4::jsonb->>'pressedIn'], NULL))")} FROM stopped WHERE id=$1
+             SELECT ${stopKey("chat", "unnest(ARRAY[session_id, $4::jsonb->>'pressedIn'])")} FROM stopped WHERE id=$1
            ) keys ORDER BY key
            ON CONFLICT (tenant_id, id) DO UPDATE SET json=EXCLUDED.json
          )`;
 
 const STOPS = `stops AS (
-           SELECT (json->>'at')::bigint AS at, json->>'reason' AS reason FROM idempotency
+           SELECT (json->>'at')::bigint AS at, json->>'reason' AS reason, json->>'pressedIn' AS pressed_in FROM idempotency
            WHERE tenant_id=$1 AND (
              id=ANY(ARRAY(SELECT ${stopKey("run", "asked")} FROM unnest(($2::text[])[1] || ($2::text[])[3:]) asked))
              OR (id=${stopKey("chat", "($3::text[])[1]")} AND (json->>'at')::bigint >=
@@ -53,21 +52,21 @@ const chatInputs = (
                   payload->'request' AS req, payload->'request'->'origin' AS origin,
                   false AS queued, created_at, payload->>'scope' AS scope, payload->>'reason' AS reason, payload->>'queuedRunId' AS "queuedRunId",
                   payload->'botRunsOnly' AS "botRunsOnly", payload->>'queuedSeq' AS "queuedSeq",
-                  CASE WHEN consumed_at IS NOT NULL AND replay_outcome->>'kind'='replayed' THEN replay_outcome->>'runId' END AS "replayedTo"
+                  CASE WHEN consumed_at IS NOT NULL AND replay_outcome->>'kind'='replayed' THEN replay_outcome->>'runId' END AS "replayedTo", payload->>'pressedIn' AS "pressedIn"
            FROM run_signals WHERE tenant_id=$1 AND kind <> 'client_result'
              AND (${signaled})
              AND NOT ((kind='abort' OR COALESCE(replay_outcome->>'kind'='replayed' AND replay_outcome->>'runId'<>'',false))
                       AND run_id=ANY(ARRAY(SELECT id FROM active WHERE status='earlier')))
            UNION ALL
-           SELECT seq, id, status, CASE WHEN status='done' OR id=ANY($2::text[]) THEN req->>'text' ELSE COALESCE(req->>'displayText',req->>'text') END, NULL, status IN ('pending','running'), req, req->'origin', true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL FROM active${
+           SELECT seq, id, status, CASE WHEN status='done' OR id=ANY($2::text[]) THEN req->>'text' ELSE COALESCE(req->>'displayText',req->>'text') END, NULL, status IN ('pending','running'), req, req->'origin', true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL, NULL FROM active${
              stops
                ? `
            UNION ALL
-           SELECT at, 'stop', 'abort', NULL, NULL, false, NULL, NULL, false, at, NULL, reason, NULL, NULL, NULL, NULL FROM stops`
+           SELECT at, 'stop', 'abort', NULL, NULL, false, NULL, NULL, false, at, NULL, reason, NULL, NULL, NULL, NULL, pressed_in FROM stops`
                : ""
            }
          )
-         SELECT id::float8 AS id, queued, run_id AS "runId", kind, text, ts, pending, scope, reason, "queuedRunId", "botRunsOnly", "queuedSeq", "replayedTo", created_at::float8 AS "createdAt", origin, req->>'surface' AS surface,
+         SELECT id::float8 AS id, queued, run_id AS "runId", kind, text, ts, pending, scope, reason, "queuedRunId", "botRunsOnly", "queuedSeq", "replayedTo", "pressedIn", created_at::float8 AS "createdAt", origin, req->>'surface' AS surface,
                 req->'actor'->>(CASE WHEN queued THEN 'id' ELSE 'externalId' END) AS "actorId",
                 req->'conversation'->>'threadRef' AS "threadRef", req->'conversation'->>'kind' AS "conversationKind",
                 req->>'sessionSenderId' AS "sessionSenderId", req->>'delegatingRunId' AS "delegatingRunId",
@@ -139,7 +138,7 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
 
   return {
     async send(runId, signal) {
-      const personStop = signal.kind === "abort" && !signal.botRunsOnly && PERSON_STOPS.includes(signal.reason ?? "");
+      const personStop = signal.kind === "abort" && !signal.botRunsOnly && !!signal.pressedIn;
       const { rows } = await q(
         `WITH RECURSIVE ins AS (
            INSERT INTO run_signals(run_id, kind, text, payload, created_at, dedupe_key) VALUES ($1,$2,$3,$4,$5,$6)

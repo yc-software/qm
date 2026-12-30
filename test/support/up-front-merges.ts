@@ -1,0 +1,263 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import type { TestContext } from "node:test";
+import { fakeRes } from "./route-response.ts";
+import { clearedReview, githubPull } from "./reviewed-pull.ts";
+import { buildApp, signedConfig } from "./orchestrator-app.ts";
+import { testMap } from "./test-database.ts";
+import { testTenant } from "./test-tenant.ts";
+import { createControlService } from "../../src/api/control-service.ts";
+import type { BrokerFetch } from "../../src/api/credential-broker.ts";
+import { credentialRoutes } from "../../src/api/routes/credentials.ts";
+import type { ApiCtx } from "../../src/api/routes/route.ts";
+import { readApprovalPolicy } from "../../src/auto-pilot/approval-policy.ts";
+import type { MergeQuestionStore } from "../../src/auto-pilot/merge-questions.ts";
+import { ReviewTooLarge } from "../../src/auto-pilot/service.ts";
+import { orgScope } from "../../src/config.ts";
+import { credentialHandle } from "../../src/credentials/keychain.ts";
+import { createPgPool } from "../../src/persistence/pg-pool.ts";
+import type { Run } from "../../src/runs/run-store.ts";
+import { createSessionMailbox, type SessionMessage } from "../../src/sessions/session-mailbox.ts";
+import { USER_STOP } from "../../src/sessions/session-syscalls.ts";
+import { wakeOwnParent } from "../../src/sessions/subagent-mail.ts";
+import { scopeId } from "../../src/types.ts";
+
+export const MERGE_REQUEST = "Build it and merge it when green";
+export type Kickoff = Awaited<ReturnType<Awaited<ReturnType<typeof upFrontMerges>>["kickoff"]>>;
+
+export async function upFrontMerges(t: TestContext) {
+  const config = signedConfig();
+  const built = buildApp(config);
+  const db = createPgPool(config.databaseUrl!).forTenant(testTenant);
+  const actor = { id: "U1", type: "internal" as const },
+    scope = scopeId("personal", actor.id),
+    sha = "c".repeat(40),
+    from = "a".repeat(40);
+  const secret = { ownerId: actor.id, service: "github", secret: "ghp-owner-token", envKey: "GITHUB_TOKEN" };
+  const github = credentialHandle(await built.keychain!.save(secret));
+  const review = (await clearedReview(sha, from).get(sha))!;
+  const world: {
+    number: number;
+    within: unknown;
+    readable: boolean;
+    tooLong: number;
+    queued: boolean;
+    judged: number;
+    drafted: boolean;
+    lost: boolean;
+    enrolled?: unknown;
+    aged?: string | undefined;
+    reviewing?: (() => Promise<unknown>) | undefined;
+    claiming?: (() => Promise<unknown>) | undefined;
+  } = {
+    number: 0,
+    within: true,
+    readable: true,
+    tooLong: Infinity,
+    queued: false,
+    judged: 0,
+    drafted: false,
+    lost: false,
+  };
+  let count = 0;
+  let writes = 0;
+  const questions = built.mergeQuestions!;
+  const mergeQuestions: MergeQuestionStore = {
+    ...questions,
+    claim: async (...evidence) => {
+      await world.claiming?.();
+      return questions.claim(...evidence);
+    },
+    link: async (...opening) => {
+      if (world.lost) throw new Error("write failed");
+      return questions.link(...opening);
+    },
+  };
+  const { getItems } = built.sessions;
+  t.mock.method(built.sessions, "getItems", async (...read: Parameters<typeof getItems>) =>
+    (await getItems(...read)).map((item) =>
+      item.turnId === world.aged ? { ...item, createdAt: item.createdAt - 8 * 24 * 60 * 60_000 } : item,
+    ),
+  );
+  const upstream: BrokerFetch = async (url, init) => {
+    if (init.method === "PUT") writes++;
+    if (init.method === "POST" && url.endsWith("/pulls")) {
+      const repo = { full_name: "o/r" };
+      const pull = { number: world.number, state: "open", draft: world.drafted, base: { repo }, head: { repo, sha } };
+      return { status: 201, text: async () => JSON.stringify(pull) };
+    }
+    if (String(init.body).includes("enqueuePullRequest(")) {
+      writes++;
+      const data = { enqueuePullRequest: { mergeQueueEntry: { id: "entry" } } };
+      return { status: 200, text: async () => JSON.stringify({ data }) };
+    }
+    const files = [{ filename: "a.ts", status: "added", patch: "+1" }];
+    const compared = { merge_base_commit: { sha: from }, files };
+    const pull = githubPull(sha, from, world.queued);
+    Object.assign(pull.data.repository.pullRequest, {
+      headRefName: `b${world.number}`,
+      headRepositoryOwner: { login: "O" },
+    });
+    return { status: 200, text: async () => JSON.stringify(url.endsWith("/graphql") ? pull : compared) };
+  };
+  const ask = async (_: string, prompt: string) => {
+    world.judged++;
+    if (!world.readable) return { model: "test", answer: "unclear" };
+    if (prompt.split("Use blue").length > world.tooLong) throw new ReviewTooLarge();
+    let answer: object = { consent: prompt.includes("merge it when green"), requests: [`o/r#${world.number}`] };
+    if (prompt.includes("maybe merge")) answer = { consent: "ask" };
+    if (prompt.includes("<revisions>")) await world.reviewing?.();
+    if (prompt.includes("<revisions>")) answer = { routine: world.within, reason: "adds billing" };
+    else if (prompt.includes("<pending>")) answer = { consent: !prompt.includes("hold off"), reason: "asked to hold" };
+    if (prompt.startsWith("{")) world.enrolled = JSON.parse(prompt).mergeRequested;
+    return { model: "test", answer: prompt.startsWith("{") ? "submit" : JSON.stringify(answer) };
+  };
+  async function kickoff(text: string, tier: "low-risk" | "needs-human" = "needs-human", ...earlier: string[]) {
+    const number = ++count;
+    world.number = number;
+    const audience = { audienceScopeId: scope, internalAudience: true };
+    const claims = { actorId: actor.id, scopeId: scope, personAuthority: true, autoPilot: true, ...audience };
+    const memory = { read: [scope, orgScope()] };
+    const { revision } = await readApprovalPolicy(
+      testTenant,
+      "o/r",
+      claims as never,
+      built.memory,
+      built.config,
+      memory,
+    );
+    const judged = { ...review, approvalRevision: revision, tier: { ...review.tier!, decision: tier } };
+    await built.autoPilotReviews!.put(sha, judged);
+    const threadRef = randomUUID();
+    const session = await built.sessions.getOrCreateByThread(threadRef, "dm", scope, undefined, "web");
+    await built.sessions.addParticipant(session.id, actor.id);
+    const act = (run: Run, lease: string, inThread: string) => {
+      const call = async (body: object, chatReplyRunId?: string) => {
+        const { res, out } = fakeRes();
+        const capability = {
+          ...claims,
+          chatReplyRunId,
+          memory,
+          credentials: [github],
+          threadRef: inThread,
+          runId: run.id,
+          runLeaseToken: lease,
+        };
+        await credentialRoutes[0]!.handle({
+          tenant: testTenant,
+          body: { credential: github, ...body },
+          capability: { ...capability, exp: Date.now() + 60000 },
+          res,
+          req: {},
+          app: built.app,
+          deps: {
+            ...built,
+            mergeQuestions,
+            brokerFetch: upstream,
+            autoPilotAsk: ask,
+            control: createControlService(built.app, built.scheduler),
+          },
+        } as unknown as ApiCtx);
+        return out;
+      };
+      return { run, call, finish: () => built.runs.complete(run.id, lease, { status: "ok", reply: "done" }) };
+    };
+    const queue = (said: string, extra: object = {}, inThread: string = threadRef) => {
+      const conversation = { kind: "dm" as const, threadRef: inThread, audience: [actor] };
+      const request = { actor, surface: "web", origin: { kind: "human" as const }, conversation, text: said, ...extra };
+      return built.runs.enqueue({ sessionId: inThread, request });
+    };
+    const start = async (said: string, extra: object = {}, inThread = threadRef) => {
+      const { run } = await queue(said, extra, inThread);
+      const lease = (await built.runs.claimById(run.id, "test", 60000))!.leaseToken!;
+      const item = { kind: "UserMessage" as const, text: said, body: { speakerId: actor.id } };
+      if (inThread === threadRef) {
+        const saved = await built.sessions.append({ sessionId: session.id, turnId: run.id }, { ...item, ...extra });
+        await built.runs.noteTurnUserSeq(run.id, saved.seq);
+      }
+      return act(run, lease, inThread);
+    };
+    let before: Awaited<ReturnType<typeof start>> | undefined;
+    const past: Run[] = [];
+    for (const said of earlier) {
+      await (before = await start(said)).finish();
+      past.push(before.run);
+      const answer = { kind: "AgentMessage" as const, text: "Done", body: {} };
+      await built.sessions.append({ sessionId: session.id, turnId: before.run.id }, answer);
+    }
+    const delegate = async (source: Run, childRef = `agent:main:subagent:${randomUUID()}`) => {
+      const child = await built.sessions.getOrCreateByThread(childRef, "dm", scope);
+      await built.sessions.setParentSession(child.id, session.id);
+      await built.sessions.setSpawnMeta(child.id, { ...source.request, surface: "web" });
+      const origin = { sessionSenderId: session.id, delegatingRunId: source.id };
+      const conversation = { ...source.request.conversation, threadRef: child.threadRef };
+      const request = { ...source.request, ...origin, origin: { kind: "automation" as const }, conversation };
+      return { child, request, run: (await built.runs.enqueue({ sessionId: child.threadRef, request })).run };
+    };
+    const first = await start(text);
+    const create = { method: "POST", url: "https://api.github.com/repos/o/r/pulls" };
+    const opened = await first.call({ ...create, body: JSON.stringify({ head: `b${number}` }) }, first.run.id);
+    const { watchId } = opened.body as { watchId: string };
+    assert.equal(!watchId, world.drafted || world.lost || world.tooLong < Infinity, JSON.stringify(opened));
+    await first.finish();
+    const put = {
+      method: "PUT",
+      url: `https://api.github.com/repos/o/r/pulls/${number}/merge`,
+      body: JSON.stringify({ sha }),
+    };
+    const submit = async (turn: ReturnType<typeof act>, chatReplyRunId?: string) => {
+      const before = writes;
+      const answered = await turn.call(put, chatReplyRunId);
+      assert.equal(writes, before + (answered.status === 200 ? 1 : 0), "only a merge reaches GitHub");
+      return answered;
+    };
+    return {
+      id: first.run.id,
+      run: first.run,
+      before: before?.run,
+      past,
+      queue,
+      start,
+      say: async (said: string) => (await start(said)).finish(),
+      live: async (said: string) => {
+        const turn = await start(said);
+        return (await submit(turn, turn.run.id)).status;
+      },
+      delegate,
+      wake: async (_said?: string) => {
+        const { child, request, run } = await delegate(first.run);
+        const from = { ...request, runId: run.id };
+        const mail = { ...built, mailbox: createSessionMailbox(testMap<SessionMessage>()), maxAttempts: 3 };
+        await wakeOwnParent(mail, child.id, session, from, { id: child.id, text: "Checks are green" });
+        const [queued] = await built.runs.inFlightForThread(threadRef);
+        const woken = (await built.runs.claimById(queued!.id, "parent", 60000))!;
+        return (await submit(act(woken, woken.leaseToken!, threadRef), first.run.id)).status;
+      },
+      watch: async () => {
+        const fire = await start("Check", { origin: { kind: "automation" } }, `cron:${watchId}:fire:${randomUUID()}`);
+        const { status, body } = await submit(fire);
+        await fire.finish();
+        return status === 200
+          ? "merged"
+          : (body as { reason?: string; message: string }).reason || JSON.stringify(body);
+      },
+    };
+  }
+  const stop = (run: { id: string }) =>
+    built.signals.send(run.id, { kind: "abort", reason: USER_STOP, pressedIn: "pressed" });
+  const stopQueued = async (run: { id: string }) => {
+    await built.app.signalRun(testTenant, run.id, { kind: "abort" }, actor.id);
+    assert.equal(await built.runs.get(run.id), null, "stopping a queued run deletes it");
+  };
+  const worked = async (delegated: Promise<{ child: { threadRef: string }; run: Run }>) => {
+    const { child, run } = await delegated;
+    await db.q("UPDATE runs SET status = 'done', returned_at = 1 WHERE tenant_id = $1 AND id = $2", [
+      testTenant.id,
+      run.id,
+    ]);
+    return { threadRef: child.threadRef, runId: run.id };
+  };
+  const forgetSignals = (run: { id: string }) =>
+    db.q("DELETE FROM run_signals WHERE tenant_id = $1 AND run_id = $2", [testTenant.id, run.id]);
+  return { built, world, kickoff, stop, stopQueued, worked, forgetSignals };
+}

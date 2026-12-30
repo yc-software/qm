@@ -3078,7 +3078,7 @@ export function buildApp(
     reconcile: (id) => app.syncSkillPack(id),
     leaderLease,
   });
-  const connectionWake = createConnectionWake({ ...triggerDeps, runs });
+  const connectionWake = createConnectionWake(triggerDeps);
   const webhookReceiver = createWebhookReceiver({
     webhooks,
     ...triggerDeps,

@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { runTrigger, type TriggerDeps } from "../triggers/run-trigger.ts";
-import type { RunStore } from "../runs/run-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { buildEventWakeEnvelope } from "../wake/wake-envelope.ts";
 import { scopeId } from "../types.ts";
@@ -11,6 +10,7 @@ interface NewConnection {
   connector: string;
   linkId: string;
   sessionId?: string | null;
+  runId?: string;
 }
 
 export type ConnectionWake = (connection: NewConnection) => void;
@@ -38,12 +38,7 @@ function connectionWakeText(connector: string, at = new Date()): string {
   });
 }
 
-export function createConnectionWake(
-  deps: TriggerDeps & {
-    sessions: WakeSessions;
-    runs: Pick<RunStore, "activeForThread" | "lastFinishedForThreads">;
-  },
-): ConnectionWake {
+export function createConnectionWake(deps: TriggerDeps & { sessions: WakeSessions }): ConnectionWake {
   const conversation = async (principal: string, sessionId: string | null): Promise<string> => {
     const home = scopeId("personal", principal);
     const from = sessionId ? await deps.sessions.getForParticipant(sessionId, principal) : null;
@@ -60,14 +55,10 @@ export function createConnectionWake(
     await deps.sessions.addParticipant(created.id, principal);
     return created.threadRef;
   };
-  const latestRun = async (threadRef: string) =>
-    (await deps.runs.activeForThread(threadRef)) ??
-    (await deps.runs.lastFinishedForThreads([threadRef])).get(threadRef);
   return (connection) =>
     void conversation(connection.principal, connection.sessionId ?? null)
-      .then(async (threadRef) => {
-        const continued = await latestRun(threadRef);
-        return runTrigger(deps, {
+      .then((threadRef) =>
+        runTrigger(deps, {
           owner: connection.principal,
           ownerScopeId: scopeId("personal", connection.principal),
           input: connectionWakeText(connection.connector),
@@ -75,9 +66,9 @@ export function createConnectionWake(
           fireKey: `connection:${connection.linkId}`,
           surface: "connection",
           threadRef,
-          ...(continued ? { continuesRunId: continued.id } : {}),
-        });
-      })
+          ...(connection.runId ? { continuesRunId: connection.runId } : {}),
+        }),
+      )
       .then((outcome) => {
         if (outcome.note) console.warn(`[connection-wake] ${connection.connector}: ${outcome.note}`);
       })

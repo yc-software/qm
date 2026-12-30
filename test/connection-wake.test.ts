@@ -5,7 +5,6 @@ import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { personalScope, type Session, type TurnRequest } from "../src/types.ts";
-import type { Run } from "../src/runs/run-store.ts";
 import { testMap } from "./support/test-database.ts";
 
 const known: Record<string, Partial<Session>> = {
@@ -25,11 +24,6 @@ function harness(recent: string[]) {
       turns.push(req);
       arrived();
       return { status: "ok", reply: "ideas" };
-    },
-    runs: {
-      activeForThread: async () => null,
-      lastFinishedForThreads: async ([threadRef]) =>
-        new Map(threadRef === "web:U1:mine" ? [[threadRef, { id: "asked" } as Run]] : []),
     },
     sessions: {
       getForParticipant: async (id: string) => (known[id] ?? null) as Session | null,
@@ -52,7 +46,13 @@ function harness(recent: string[]) {
 
 test("a new connection wakes the person's own web conversation once, never a shared or non-web one", async () => {
   const h = harness(["web:U1:recent"]);
-  const turn = await h.next({ principal: "U1", connector: "gmail", linkId: "composio:ca_1", sessionId: "mine" });
+  const turn = await h.next({
+    principal: "U1",
+    connector: "gmail",
+    linkId: "composio:ca_1",
+    sessionId: "mine",
+    runId: "asked",
+  });
   assert.equal(turn.conversation.threadRef, "web:U1:mine");
   assert.equal(turn.displayText, "Connected gmail");
   assert.equal(turn.continuesRunId, "asked");

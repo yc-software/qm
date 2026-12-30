@@ -261,16 +261,20 @@ export function createTurnMethods(
     const stop = async () => {
       const session = await deps.sessions.getByThread(threadRef);
       if (session && tree) {
-        const stopped = await stopSessionTree(stopDeps, session, reason, botRunsOnly);
+        const stopped = await stopSessionTree(stopDeps, session, reason, botRunsOnly, threadRef);
         await deps.settleTreeWakes?.(session, botRunsOnly);
         return stopped;
       }
-      if (session) return (await stopSessionRuns(stopDeps, session, { reason, scope, botRunsOnly })).length > 0;
+      if (session)
+        return (
+          (await stopSessionRuns(stopDeps, session, { reason, scope, botRunsOnly, pressedIn: threadRef })).length > 0
+        );
       if (!run || run.status === "done" || run.status === "failed" || (botRunsOnly && !run.request.botActor))
         return false;
       await stopDeps.signals.send(run.id, {
         kind: "abort",
         reason,
+        pressedIn: threadRef,
         ...(scope ? { scope } : {}),
         ...(botRunsOnly ? { botRunsOnly: true } : {}),
       });

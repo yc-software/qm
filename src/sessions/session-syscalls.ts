@@ -613,7 +613,6 @@ export const PARENT_INTERRUPT = "by the parent agent";
 export const ANCESTOR_STOP = "because the parent session was stopped";
 export const USER_STOP = "by user";
 export const USER_STOP_ALL = "by user (subagents too)";
-export const PERSON_STOPS: readonly string[] = [USER_STOP, USER_STOP_ALL, ANCESTOR_STOP];
 
 type StopRequest = {
   reason?: string | undefined;
@@ -745,6 +744,7 @@ export async function stopSessionTree(
   root: Session,
   reason?: string,
   botRunsOnly?: boolean,
+  pressedIn?: string,
 ): Promise<boolean> {
   const tree = (await treeSessions(deps.sessions, root)).filter((session) => session.scopeId === root.scopeId);
   const live = await deps.runs.inFlightForThreads(tree.map((session) => session.threadRef));
@@ -754,8 +754,8 @@ export async function stopSessionTree(
   for (const session of tree) {
     const stop: StopRequest =
       session.id === root.id
-        ? { reason, botRunsOnly }
-        : { reason: ANCESTOR_STOP, scope: "ancestor", botRunsOnly, pressedIn: root.threadRef };
+        ? { reason, botRunsOnly, ...(pressedIn ? { pressedIn } : {}) }
+        : { reason: ANCESTOR_STOP, scope: "ancestor", botRunsOnly, ...(pressedIn ? { pressedIn } : {}) };
     if ((await stopSessionRuns(treeDeps, session, stop)).length) stopped = true;
   }
   return stopped;

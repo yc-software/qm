@@ -20,6 +20,7 @@ export const refusalStatus = ({ refusal }: Refusal) => (refusal.error === "conse
 export type ConsentCheck = (
   current: ReviewedTarget,
   pull?: PullEvidence,
+  watch?: { threadRef?: string | undefined },
 ) => Promise<true | Refusal | { absent: string }>;
 type Consent = { consent: ConsentCheck } | Refusal;
 

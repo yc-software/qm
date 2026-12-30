@@ -5,7 +5,7 @@ import type { ChatInput, RunSignalStore, UnansweredBoundary } from "../runs/run-
 import type { Run } from "../runs/run-store.ts";
 import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
 import { visibleMessages } from "../sessions/session-share.ts";
-import { PARENT_INTERRUPT, PERSON_STOPS } from "../sessions/session-syscalls.ts";
+import { PARENT_INTERRUPT } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 
@@ -33,54 +33,45 @@ async function postResults(
   return sessions.getItems(sessionId, { resultsFor, sinceSeq: page[0]!.seq, ...range });
 }
 
-export async function chatUpTo(sessions: Pick<SessionStore, "getItems">, { sessionId, seq }: Item, limit: number) {
-  const items = await sessions.getItems(sessionId, { beforeSeq: seq, limit, messagesOnly: "chat" });
-  const results = await postResults(sessions, sessionId, items, seq);
-  return { items: [...items, ...results].sort((a, b) => a.seq - b.seq), whole: items.length < limit };
+export async function olderChat(
+  sessions: Pick<SessionStore, "getItems">,
+  { sessionId, seq }: Item,
+  read: Item[],
+  limit: number,
+) {
+  const beforeSeq = read[0]?.seq ?? seq;
+  const page = await sessions.getItems(sessionId, { beforeSeq, limit, messagesOnly: "chat" });
+  const results = await postResults(sessions, sessionId, page, seq);
+  return { items: [...page, ...results, ...read].sort((a, b) => a.seq - b.seq), whole: page.length < limit };
 }
-
-type Asked = { actor: { id: string }; threadRef: string };
 
 export const hasFiles = ({ body: { attachments } }: Item) =>
   attachments != null && (!Array.isArray(attachments) || attachments.length > 0);
 
-function stopIn(inputs: ChatInput[]): { why: string; stopped?: true } | undefined {
-  for (const { kind, runId, scope, reason, botRunsOnly } of inputs) {
+export function stopIn(inputs: ChatInput[]): { why: string; stopped?: true } | undefined {
+  for (const { kind, runId, scope, reason, botRunsOnly, pressedIn } of inputs) {
     if (kind !== "abort") continue;
     const target = inputs.find((i) => i.runId === runId && ["pending", "running", "unrecorded"].includes(i.kind));
     if (botRunsOnly === true && target?.botActor === true) continue;
     const automated = target?.origin && runStarter(target, false) !== "person";
     if (automated && scope === "run" && reason === PARENT_INTERRUPT) continue;
-    if (PERSON_STOPS.includes(reason ?? "")) return { why: `the work was stopped ${reason}`, stopped: true };
+    if (pressedIn) return { why: `the work was stopped ${reason}`, stopped: true };
     return { why: "the run was stopped" };
   }
 }
 
-export async function ownWordsBefore(
-  tenant: Tenant,
-  signals: ChatSignals,
-  items: Item[],
-  { actor, threadRef }: Asked,
-): Promise<{ text: string; turns: string[]; dropped?: { why: string; text: string; stopped?: boolean | undefined } }> {
+export function earlierWords(items: Item[], actorId: string): { text: string; turns: string[]; flaw?: string } {
   const said = items.filter(spoke);
   const turns = [...new Set(said.flatMap(({ turnId }) => turnId ?? []))];
   if (!said.length) return { text: "", turns };
   const lines = visibleMessages(items).map(({ role, text, speakerId }) => [
-    role === "assistant" ? "QM" : speaker(samePerson(speakerId, actor.id)),
+    role === "assistant" ? "QM" : speaker(samePerson(speakerId, actorId)),
     text,
   ]);
-  const text = JSON.stringify(lines);
-  const [first, ...rest] = turns;
-  const stopped = first && stopIn(await signals.chatSignals(tenant, [first, first, ...rest], [threadRef, threadRef]));
-  const drop = (why: string) => ({
-    text: "",
-    turns: stopped ? [] : turns,
-    dropped: { why, text, ...(stopped ? { stopped: stopped.stopped === true } : {}) },
-  });
-  if (said.some(({ turnId }) => !turnId)) return drop("one has no recorded turn");
-  if (!said.every((item) => samePerson(typedBy(item), actor.id))) return drop("someone else also spoke");
-  if (said.some(hasFiles)) return drop("one has attachments");
-  return stopped ? drop("work was stopped after them") : { text, turns };
+  const read = { text: JSON.stringify(lines), turns };
+  if (said.some(({ turnId }) => !turnId)) return { ...read, flaw: "one has no recorded turn" };
+  if (!said.every((item) => samePerson(typedBy(item), actorId))) return { ...read, flaw: "someone else also spoke" };
+  return said.some(hasFiles) ? { ...read, flaw: "one has attachments" } : read;
 }
 
 export async function chatBefore(

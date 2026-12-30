@@ -370,7 +370,7 @@ export async function brokerCredentialCall(opts: {
     id: string,
     target: ReviewedTarget,
     mode: WatchWrite,
-    pull?: PullEvidence,
+    approve?: (watch?: { threadRef?: string | undefined }) => ReturnType<ConsentCheck>,
   ) => Promise<true | string>;
   claims: CapabilityClaims;
   body: BrokerRequest;
@@ -429,14 +429,14 @@ export async function brokerCredentialCall(opts: {
   }
   const policyDenial = brokerRequestDenial(rec, method, parsed, body.headers);
   if (policyDenial) return deny(policyDenial.status, policyDenial.code, policyDenial.message, policyDenial.host);
-  let scheduledWrite:
-    { id: string; target: ReviewedTarget; mode: WatchWrite; pull: PullEvidence | undefined } | undefined;
+  let scheduledWrite: { id: string; target: ReviewedTarget; mode: WatchWrite } | undefined;
+  let approve: Parameters<NonNullable<typeof opts.scheduledSubmission>>[3];
   const request = async (url: URL, init: Parameters<BrokerFetch>[1]): Promise<BrokerResult> => {
     const capDenial = await admitBrokerDailyCall(tenant, slug, rec, opts.usage);
     if (capDenial) return deny(capDenial.status, capDenial.code, capDenial.message, capDenial.host);
     if (scheduledWrite && init.method !== "GET") {
-      const { id, target, mode, pull } = scheduledWrite;
-      const decision = await opts.scheduledSubmission?.(id, target, mode, pull);
+      const { id, target, mode } = scheduledWrite;
+      const decision = await opts.scheduledSubmission?.(id, target, mode, approve);
       if (decision !== true)
         return deny(403, "auto_pilot_merge_held", decision ?? "Could not verify the PR watch.", rec.host);
     }
@@ -531,8 +531,10 @@ export async function brokerCredentialCall(opts: {
   }
   const cronId = cronIdOf(claims.threadRef);
   const approval = opts.approvedMerge ?? opts.upFrontApproval;
-  if (approval && merge && !merge.fullAutonomy && !merge.readyPullId && !cronId) {
-    const current = await approval(merge.target, merge.pull);
+  if (approval && merge && !merge.fullAutonomy && !merge.readyPullId)
+    approve = (watch?) => approval(merge.target, merge.pull, watch);
+  if (approve && !cronId) {
+    const current = await approve();
     if (current !== true && "refusal" in current) {
       const { error, message } = current.refusal;
       return { ...deny(refusalStatus(current), error, message, rec.host), json: current.refusal };
@@ -543,7 +545,7 @@ export async function brokerCredentialCall(opts: {
     let mode: WatchWrite = "direct";
     if (merge.readyPullId) mode = "ready";
     else if (merge.queuePullId) mode = "queue";
-    scheduledWrite = { id: cronId, target: merge.target, mode, pull: merge.pull };
+    scheduledWrite = { id: cronId, target: merge.target, mode };
   }
   let result: BrokerResult;
   let action = opts.approvedMerge ? "credential.broker.merge_consent" : undefined;

@@ -623,7 +623,7 @@ export interface ComposioReturn {
   url: string | null;
   toolkit: string;
   expiresAt: number;
-  wake?: { principal: string; accountId: string; sessionId: string | null };
+  wake?: { principal: string; accountId: string; sessionId: string | null; runId?: string };
 }
 
 export function wakeComposioLink(ctx: ApiCtx, saved: ComposioReturn | null): void {
@@ -633,6 +633,7 @@ export function wakeComposioLink(ctx: ApiCtx, saved: ComposioReturn | null): voi
       connector: saved.toolkit,
       linkId: `composio:${saved.wake.accountId}`,
       sessionId: saved.wake.sessionId,
+      ...(saved.wake.runId ? { runId: saved.wake.runId } : {}),
     });
 }
 
@@ -803,6 +804,7 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
         connector: "slack",
         linkId: `composio:${proof.accountId}`,
         sessionId: typeof proof.sessionId === "string" ? proof.sessionId : null,
+        ...(typeof proof.runId === "string" ? { runId: proof.runId } : {}),
       });
     return sendJson(res, 200, { connected: true, user: slack?.user, workspace: slack?.team });
   } catch (error) {

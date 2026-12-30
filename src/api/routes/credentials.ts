@@ -100,12 +100,10 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       orgScopeId: orgScope,
       reader,
       appBorrows: appBorrows(ctx),
-      scheduledSubmission: async (id, target, mode, pull) => {
+      scheduledSubmission: async (id, target, mode, approve) => {
         const watch = await deps.crons.get(id);
-        const approve = () =>
-          approvedMerge?.(target) ?? upFrontApproval(target, pull, { threadRef: watch?.sessionRef });
-        const checked = mode === "ready" ? undefined : approve;
-        const hold = await watchSubmissionHold(watch, deps.sessions, capability!, target, mode, checked);
+        const approved = approve && (() => approve({ threadRef: watch?.sessionRef }));
+        const hold = await watchSubmissionHold(watch, deps.sessions, capability!, target, mode, approved);
         if (hold !== true) return hold;
         return (
           (await deps.crons.admitWatchWrite(watch!, mode)) ||

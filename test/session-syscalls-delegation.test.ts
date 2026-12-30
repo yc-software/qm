@@ -1135,7 +1135,7 @@ test("stopping a session tree tells its root who stopped it and its descendants 
     sent.map((s) => s.signal),
     [
       { kind: "abort", reason: "by the parent agent" },
-      { kind: "abort", reason: ANCESTOR_STOP, pressedIn: "web:root", scope: "ancestor" },
+      { kind: "abort", reason: ANCESTOR_STOP, scope: "ancestor" },
     ],
   );
 });

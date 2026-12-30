@@ -2,7 +2,7 @@ import { SIGNAL_RETENTION_MS } from "../runs/run-signal-store.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import type { Item } from "../sessions/items.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { chatBefore, CHAT_PAGE, chatUpTo, ownWordsBefore, type ChatSignals } from "./merge-chat.ts";
+import { chatBefore, CHAT_PAGE, earlierWords, olderChat, stopIn, type ChatSignals } from "./merge-chat.ts";
 import { personalRequest } from "./merge-context.ts";
 import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
 import { chatJudge } from "./merge-judge.ts";
@@ -76,27 +76,39 @@ export async function upFrontRequest(
     return no("the request that opened this PR is not a plain personal message");
   const spent = await questions.spent(tenant, replied.id, recorded);
   if (spent) return no(spent, { disclosure: spent });
-  const asked = { actor: replied.request.actor, threadRef };
   const decide = async (items: Item[]) => {
-    const { text, turns, dropped } = await ownWordsBefore(tenant, deps.signals, items, asked);
-    const chat = { ...before, text, turns, askedAt: text ? items[0]!.createdAt : replied.createdAt };
-    const judgeOf = (read: typeof chat) => chatJudge(tenant, questions, deps.ask, target, read, replied, null, true);
-    const judge = judgeOf(chat);
-    const { consent, reason, unread } = await judge("");
-    if (consent === true) return { recorded, replied, chat, judge };
-    const why = dropped ? `${reason}; earlier messages were not counted because ${dropped.why}` : reason;
-    if (unread) return no(why, { unread });
-    if (dropped) {
-      const whole = await judgeOf({ ...chat, text: dropped.text })("");
-      if (whole.unread) return no(whole.reason, { unread: true });
-      if (whole.consent) {
-        if (dropped.stopped === undefined) return no(why);
-        const reason = "the work was stopped after this merge was asked for";
-        if (dropped.stopped) await questions.withdraw(tenant, replied.id, recorded, { reason });
-        return no(reason);
-      }
+    const { text: earlier, turns, flaw } = earlierWords(items, replied.request.actor.id);
+    const read = async (text: string, worked = turns) => {
+      const chat = { ...before, text, turns: worked, askedAt: text ? items[0]!.createdAt : replied.createdAt };
+      const judge = chatJudge(tenant, questions, deps.ask, target, chat, replied, null, true);
+      return { ...(await judge("")), approval: { recorded, replied, chat, judge } };
+    };
+    const stop = async () => {
+      const [first, ...rest] = turns;
+      return first && stopIn(await deps.signals.chatSignals(tenant, [first, first, ...rest], [threadRef, threadRef]));
+    };
+    const stopped = async ({ stopped: byPerson }: NonNullable<ReturnType<typeof stopIn>>) => {
+      const reason = "the work was stopped after this merge was asked for";
+      if (byPerson) await questions.withdraw(tenant, replied.id, recorded, { reason });
+      return no(reason);
+    };
+    const asked = await read(flaw ? "" : earlier);
+    if (asked.unread) return no(asked.reason, { unread: true });
+    if (asked.consent === true) {
+      const halt = await stop();
+      if (!halt) return asked.approval;
+      const alone = await read("", []);
+      if (alone.unread) return no(alone.reason, { unread: true });
+      return alone.consent === true ? alone.approval : stopped(halt);
     }
-    return no(why, consent === "ask" ? {} : { absent: true });
+    if (flaw) {
+      const whole = await read(earlier);
+      if (whole.unread) return no(whole.reason, { unread: true });
+      const halt = whole.consent && (await stop());
+      if (halt) return stopped(halt);
+      if (whole.consent) return no(`${asked.reason}; earlier messages were not counted because ${flaw}`);
+    }
+    return no(asked.reason, asked.consent === "ask" ? {} : { absent: true });
   };
   const settle = async (items: Item[]) => {
     const all = await decide(items);
@@ -104,13 +116,15 @@ export async function upFrontRequest(
     if ("why" in all || traceable.length === items.length || !("why" in (await decide(traceable)))) return all;
     return no("this merge was asked for too long ago to tell whether the work was stopped since");
   };
-  for (let span = CHAT_PAGE; ; span *= 4) {
-    const { items, whole } = await chatUpTo(deps.sessions, before.reply, span);
+  let items: Item[] = [];
+  for (let limit = CHAT_PAGE; ; limit *= 4) {
+    const older = await olderChat(deps.sessions, before.reply, items, limit);
+    items = older.items;
     const settled = await settle(items).catch((error: unknown) => {
       if (error instanceof ReviewTooLarge)
         return no("the conversation is too long to check for a merge request", { unread: true });
       throw error;
     });
-    if (whole || !("why" in settled) || !settled.absent) return settled;
+    if (older.whole || !("why" in settled) || !settled.absent) return settled;
   }
 }
