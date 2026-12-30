@@ -223,7 +223,7 @@ import {
   itemsForRun,
   resolveTurnDelivery,
   filterAvailableSkills,
-  recentPrincipalDeliveryNote,
+  postsFromOtherConversations,
   renderTitleTranscript,
   replayableRequest,
   stripAckPrefix,
@@ -2331,10 +2331,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         } = await takeIn(said, fileRegistration);
 
         const importedOverheard: OverheardEntryPayload[] = [];
-        if (importsOverheard) {
+        const posts = await postsFromOtherConversations(
+          deps.deliveries,
+          session.threadRef,
+          lastUserTimestamp((await turnWindow()).items),
+        );
+        const unseen = [...(importsOverheard ? input.overheard! : []), ...posts];
+        if (unseen.length) {
           const toImport = await transcripts
             .forRender(session.id)
-            .then((read) => selectOverheardToImport(input.overheard!, recordedMessageTimestamps(read.items)))
+            .then((read) => selectOverheardToImport(unseen, recordedMessageTimestamps(read.items)))
             .catch(swallowAs("orchestrator: overheard catch-up import", [] as OverheardEntryPayload[]));
           historyAppended ||= toImport.length > 0;
           let importedEntries: Item[] = [];
@@ -2458,7 +2464,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           input.text,
         );
         const lastUserAt = lastUserTimestamp(visibleHistory);
-        const principalDelivered = await recentPrincipalDeliveryNote(deps.deliveries, session.threadRef, lastUserAt);
         const speakerLine = (speaker: Speaker, said: string) =>
           senderLine({ conversationKind: conversation.kind, ownerId: actor.id }, speaker, nameOf, said);
         const sender = syntheticInput
@@ -2548,7 +2553,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             clientSurfaceText,
             sandboxLoad,
             manifest,
-            principalDelivered,
             unscreenedNote,
             conversationHeaderText,
             ...turnEvents,

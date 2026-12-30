@@ -266,6 +266,7 @@ Live runner:
 - `test/support/agent-tools-fixtures.ts#fakeToolContext` answers only fixed inputs; read the fixture before relying on a tool's output.
 - `test/support/single-process.ts#singleProcessDeps` uses a no-op advisory lock and leader lease, while `test/support/orchestrator-deps.ts#testAdvisoryLock` gives session syscalls a real Postgres advisory lock.
 - `test/support/gbrain-contract.ts#qm-memory-provider/v5.json` reads a JSON file outside `test/` at import; every importer fails to load without it.
+- The delivery contract checks that `listByRecipientThread` with `since` leaves out posts delivered at or before it (`test/delivery-store-contract.ts#since: 111`).
 - The delivery contract uses real time: the two expiry functions build stores with `maxAgeMs: 300` and sleep 400 ms several times (`test/delivery-store-contract.ts#exerciseDeliveryExpiry`).
 - Several root test files share one app or server across cases and depend on file order, for example `test/capability-routes.test.ts`, `test/keychain-ask.test.ts`, `test/meeting-routes.test.ts`, `test/session-pins.test.ts`.
 - No workflow runs the live runner (`.github/INDEX.md`), so whoever invokes it sets the variables above.
