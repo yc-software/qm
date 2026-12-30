@@ -109,7 +109,7 @@ export interface CronStore {
   beginFire(
     id: string,
     entry: CronFireLogEntry,
-    opts?: { exclusive: true; unlessFiredSince?: number },
+    opts?: { exclusive?: boolean; unlessFiredSince?: number },
   ): Promise<BeginFireResult>;
   sweepStrandedFires(now: number): Promise<number>;
   runningFires(now: number): Promise<CronFireRecord[]>;
