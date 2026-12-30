@@ -173,12 +173,14 @@ test("news that arrives while the conversation is busy wakes it once when it fre
     { seq: 3, kind: "turn_done" },
   ]);
   await sync(s.id, [{ seq: 4, kind: "question", requestId: "r1", tool: "AskUserQuestion" }]);
+  await harness.command(s.id, { type: "send", text: "next", by: "U1" }, "later");
   await harness.sweep();
   assert.equal(calls.length, 0);
   thread.busy = false;
   await harness.threadFreed("thread-1");
   assert.equal(calls.length, 1);
   assert.match(calls[0]!.text, /turn_done[\s\S]*question/);
+  assert.equal(calls[0]!.continuesRunId, "opening", "a later command does not relabel earlier news");
 
   thread.busy = true;
   await sync(s.id, [{ seq: 5, kind: "answered", requestId: "r1" }]);

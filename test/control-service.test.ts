@@ -103,9 +103,10 @@ test("a later message in the original session holds a scheduled submission even 
       watchKey: "github.com/example/app#42",
       watchSubmitSha: "a".repeat(40),
     },
-    actor,
+    { ...actor, runId: "asking" },
   );
   assert.ok(made.ok, JSON.stringify(made));
+  assert.equal(made.cron.continuesRunId, "asking");
   const allowed = (number = 42, cron = made.cron) =>
     watchSubmissionHold(cron, built.sessions, actor, {
       owner: "Example",
@@ -136,9 +137,10 @@ test("a watch cannot be granted or moved outside its session even by its owner",
   const actor = claims("U1", personalScope("U1"), { threadRef: "web:U1:chat" });
   const made = await control.createCron(
     { action: "Check CI", schedule: { firstFireAt: Date.now() + 60_000 }, watchKey: "example/app#42" },
-    actor,
+    { ...actor, runId: "asking" },
   );
   assert.ok(made.ok, JSON.stringify(made));
+  assert.equal(made.cron.continuesRunId, undefined, "only a pull request watch continues the work that made it");
   for (const move of [false, true]) {
     const result = await control.shareArtifact({ type: "cron", id: made.cron.id, scope: chanScope, move }, actor);
     assert.equal(result.ok ? "shared" : result.code, "forbidden");

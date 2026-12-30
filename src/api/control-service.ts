@@ -644,7 +644,9 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const input: CreateCronInput = {
         ...(enrollment ? { watchCreatedAt: enrollment.watchCreatedAt, watchedHeadSha: enrollment.watchedHeadSha } : {}),
         ...(req.watchKey !== undefined ? { watchKey: req.watchKey } : {}),
-        ...(req.watchKey !== undefined && capability.runId ? { continuesRunId: capability.runId } : {}),
+        ...(req.watchKey !== undefined && isPullKey(req.watchKey) && capability.runId
+          ? { continuesRunId: capability.runId }
+          : {}),
         ...(req.watchSubmitSha !== undefined ? { watchSubmitSha: req.watchSubmitSha } : {}),
         schedule: withDefaultTimezone(req.schedule, capability),
         ...(req.runtime !== undefined ? { runtime: req.runtime } : {}),

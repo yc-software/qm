@@ -102,8 +102,8 @@ export async function chatBefore(
   };
   for (let beforeSeq = reply.seq, span = CHAT_PAGE; ;) {
     const sinceSeq = Math.max(0, beforeSeq - span);
-    const page = await sessions.getItems(sessionId, { sinceSeq, beforeSeq, limit: CHAT_PAGE, messagesOnly: "chat" });
-    const startSeq = page.length === CHAT_PAGE ? page[0]!.seq : sinceSeq;
+    const page = await sessions.getItems(sessionId, { sinceSeq, beforeSeq, limit: span, messagesOnly: "chat" });
+    const startSeq = page.length === span ? page[0]!.seq : sinceSeq;
     let shown = await include(page);
     const questionRunId = shown.findLast((message) => message.role === "assistant")?.turnId;
     if (questionRunId) {
@@ -140,7 +140,7 @@ export async function chatBefore(
     }
     if (!startSeq) return { text: "", everyone: [], unnamed: [], posts: [], sessionId, reply };
     beforeSeq = startSeq;
-    if (!page.length) span *= 2;
+    span *= 4;
   }
 }
 

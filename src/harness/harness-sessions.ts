@@ -47,6 +47,7 @@ interface HarnessWake {
   at: number;
   from: number;
   events: HarnessEvent[];
+  runId?: string;
   firedAt?: number;
 }
 
@@ -174,7 +175,13 @@ function fold(session: HarnessSession, events: HarnessEvent[], at: number): Harn
   }
   if (next.pending.length && next.state !== "exited") next.state = "waiting";
   if (!next.stopRequested && events.some((e) => WAKE_KINDS.has(e.kind))) {
-    next.wakes.push({ seq: next.ackedSeq, at, from: next.sinceWakeFrom, events: next.sinceWake });
+    next.wakes.push({
+      seq: next.ackedSeq,
+      at,
+      from: next.sinceWakeFrom,
+      events: next.sinceWake,
+      ...(session.runId ? { runId: session.runId } : {}),
+    });
     next.sinceWake = [];
     next.sinceWakeFrom = next.ackedSeq + 1;
   }
@@ -233,8 +240,10 @@ function heldEvents(s: HarnessSession): HarnessEvent[] {
 
 function mergeWakes(wakes: HarnessWake[], firedAt: number): HarnessWake {
   const [first] = wakes;
+  const { seq, runId } = wakes.at(-1)!;
   return {
-    seq: wakes.at(-1)!.seq,
+    seq,
+    ...(runId ? { runId } : {}),
     at: first!.at,
     from: first!.from,
     events: wakeTail(wakes.flatMap((w) => w.events)),
@@ -277,7 +286,7 @@ export function createHarnessSessions(deps: {
       fireKey: `harness:${s.id}:${wake.seq}`,
       surface: "monitor",
       threadRef: s.threadRef,
-      ...(s.runId ? { continuesRunId: s.runId } : {}),
+      ...(wake.runId ? { continuesRunId: wake.runId } : {}),
       redrivesHandOff: true,
       ...(s.destination ? { destination: s.destination } : {}),
     });

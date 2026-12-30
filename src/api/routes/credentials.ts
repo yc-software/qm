@@ -7,7 +7,8 @@ import {
 } from "../credential-broker.ts";
 import { personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { brokerConnectorCall } from "../connector-broker.ts";
-import { openPull, watchCreatedPull, watchFailure } from "../../auto-pilot/watch-created-pull.ts";
+import { createdPull, openPull } from "../../auto-pilot/created-pull.ts";
+import { watchCreatedPull, watchFailure } from "../../auto-pilot/watch-created-pull.ts";
 import { watchHold, watchSubmissionHold } from "../../auto-pilot/watch-submission.ts";
 import { swallowAs } from "../../util/errors.ts";
 import { fullAutonomyCall } from "../../auto-pilot/full-autonomy.ts";
@@ -110,7 +111,6 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
           "Watch changed, already attempted, or lacks queue follow-up. Check status; do not retry."
         );
       },
-      upFrontApproval,
       fetchImpl: deps.brokerFetch ?? realBrokerFetch,
       usage: deps.credentialUsage,
       audit,
@@ -119,7 +119,8 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
         ? { recordPullRead: (verify) => recordMergeContext(tenantOf(ctx), questions, deps, capability, verify) }
         : {}),
       ...(deps.autoPilotReviews ? { reviews: deps.autoPilotReviews } : {}),
-      ...(approvedMerge ? { approvedMerge } : {}),
+      approval: approvedMerge ?? upFrontApproval,
+      consented: approvedMerge !== undefined,
       fullAutonomy: () => fullAutonomyCall(deps, capability),
     });
   const opening = capability ? await openPull(tenantOf(ctx), deps, capability, body as BrokerRequest) : undefined;
@@ -128,16 +129,14 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
   if (answered >= 400 && answered < 500)
     await opening?.forget().catch(swallowAs("auto-pilot: PR opening cleanup", undefined));
   if (capability && answered === 201) {
-    const enrollment = await watchCreatedPull(
-      tenantOf(ctx),
-      deps,
-      capability,
-      body as BrokerRequest,
-      result,
-      opening,
-      policyFor,
-      ctx.req && "signal" in ctx.req && ctx.req.signal instanceof AbortSignal ? ctx.req.signal : undefined,
-    ).catch((error: unknown) => watchFailure(error, capability.runId));
+    const disconnect =
+      ctx.req && "signal" in ctx.req && ctx.req.signal instanceof AbortSignal ? ctx.req.signal : undefined;
+    const sent = body as BrokerRequest;
+    const enrollment = await createdPull(deps, capability, sent, result, opening)
+      .then(
+        (created) => created && watchCreatedPull(tenantOf(ctx), deps, capability, sent, created, policyFor, disconnect),
+      )
+      .catch((error: unknown) => watchFailure(error, capability.runId));
     if (enrollment && typeof result.json === "object" && result.json) result.json = { ...result.json, ...enrollment };
   }
   if (!questions || !capability) return sendJson(res, result.status, result.json);
