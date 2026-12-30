@@ -183,9 +183,22 @@ test("news that arrives while the conversation is busy wakes it once when it fre
   assert.equal(calls[0]!.continuesRunId, "opening", "a later command does not relabel earlier news");
 
   thread.busy = true;
-  await sync(s.id, [{ seq: 5, kind: "answered", requestId: "r1" }]);
-  const waited = harness.wait(s.id, undefined, 5_000);
+  await sync(s.id, [{ seq: 5, kind: "turn_done" }]);
+  await harness.command(s.id, { type: "send", text: "more", by: "U1" }, "last");
   await sync(s.id, [{ seq: 6, kind: "turn_done" }]);
+  thread.busy = false;
+  await harness.threadFreed("thread-1");
+  await harness.threadFreed("thread-1");
+  assert.deepEqual(
+    calls.splice(1).map((call) => call.continuesRunId),
+    ["later", "last"],
+    "news from two requests wakes separately",
+  );
+
+  thread.busy = true;
+  await sync(s.id, [{ seq: 7, kind: "answered", requestId: "r1" }]);
+  const waited = harness.wait(s.id, undefined, 5_000);
+  await sync(s.id, [{ seq: 8, kind: "turn_done" }]);
   const { events, timedOut } = (await waited)!;
   assert.deepEqual([events.map((e) => e.kind), timedOut], [["answered", "turn_done"], false]);
   thread.busy = false;

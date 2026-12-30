@@ -302,7 +302,10 @@ export function createHarnessSessions(deps: {
   function claimable(c: HarnessSession, at: number) {
     const unseen = c.wakes.filter((w) => w.seq > (c.seenSeq ?? 0));
     const inFlight = unseen.some((w) => w.firedAt !== undefined && at - w.firedAt < WAKE_REDRIVE_MS);
-    return { unseen, due: unseen.length && !inFlight ? mergeWakes(unseen, at) : undefined };
+    const other = unseen.findIndex((w) => w.runId !== unseen[0]!.runId);
+    const batch = other < 0 ? unseen : unseen.slice(0, other);
+    const due = batch.length && !inFlight ? mergeWakes(batch, at) : undefined;
+    return { unseen, due, later: unseen.slice(batch.length) };
   }
 
   async function deliver(id: string) {
@@ -315,7 +318,7 @@ export function createHarnessSessions(deps: {
     const claimed = await store.update(id, (c) => {
       const next = claimable(c, now());
       due = next.due;
-      return { ...c, wakes: due ? [due] : next.unseen };
+      return { ...c, wakes: due ? [due, ...next.later] : next.unseen };
     });
     if (!claimed) return;
     if (due) await fire(claimed, due);
