@@ -1,5 +1,4 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { LRUCache } from "lru-cache";
 import { signedHeaders, withSourceAuthNonce } from "../../chassis/src/core-client.ts";
 import { isTenantId } from "../../chassis/src/tenant.ts";
 import { open, safeEqual, seal } from "../../chassis/src/sealed.ts";
@@ -61,10 +60,7 @@ function redirect(res: ServerResponse, location: string): void {
 }
 
 export function coreAppHostTenant(coreApiUrl: string, signingSecret: string | undefined) {
-  const cache = new LRUCache<string, { tenant: string | null }>({ max: 1_000, ttl: 60_000 });
   return async (host: string): Promise<string | null> => {
-    const hit = cache.get(host);
-    if (hit) return hit.tenant;
     const path = withSourceAuthNonce(`/v1/auth/broker/host-tenant?host=${encodeURIComponent(host)}`, signingSecret);
     const r = await fetch(`${coreApiUrl}${path}`, {
       headers: signedHeaders(signingSecret, "GET", path),
@@ -72,9 +68,7 @@ export function coreAppHostTenant(coreApiUrl: string, signingSecret: string | un
     });
     if (!r.ok) throw new Error(`host lookup failed: HTTP ${r.status}`);
     const { tenant, app } = (await r.json()) as { tenant?: unknown; app?: unknown };
-    const found = app === true && isTenantId(tenant) ? tenant : null;
-    cache.set(host, { tenant: found });
-    return found;
+    return app === true && isTenantId(tenant) ? tenant : null;
   };
 }
 
