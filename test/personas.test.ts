@@ -53,7 +53,6 @@ function setup(overrides: Parameters<typeof buildApp>[1] = {}, maxAttempts?: num
     testConfig({
       dataDir: mkdtempSync(join(tmpdir(), "personas-")),
       signingSecret: "test-secret",
-      ...(overrides.slackEnvTenant ? { slack: { botToken: "xoxb-base" } } : {}),
       ...(maxAttempts ? { maxAttempts } : {}),
       apiBaseUrl: "https://core.example.com",
     }),
@@ -619,7 +618,9 @@ test("what a persona conversation posts carries the persona, so Slack can name i
     if (new Headers(init.headers).get("authorization") === "Bearer xoxb-base") baseLookups++;
     return Response.json({ ok: true, team_id: "T1", app_id: "A1" });
   });
-  const { built, personas, sysprompt } = setup({ slackEnvTenant: () => TEST_TENANT });
+  const { built, personas, sysprompt } = setup({
+    slackEnv: () => ({ slackEnvTenant: TEST_TENANT, slackEnvBotToken: "xoxb-base" }),
+  });
   slack.mock.restore();
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   let captured: ProvisionOptions | undefined;

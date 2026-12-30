@@ -5,6 +5,8 @@ import { swallowAs } from "../util/errors.ts";
 import { tenantKeyed } from "../tenants/cache.ts";
 import { workspaceFallbackToken, type SlackWorkspaceSource } from "../slack/web-client.ts";
 
+export const SLACK_API_TIMEOUT_MS = 15_000;
+
 export interface SlackWorkspace {
   teamId: string;
   enterpriseId?: string;
@@ -52,6 +54,9 @@ export function workspaceEventError(
     if (enterprise != null && authorization.enterprise_id !== enterprise) return "authorization_enterprise_mismatch";
     enterprise = authorization.enterprise_id;
   }
+  if (payload.context_team_id != null && payload.context_team_id !== team) return "context_team_mismatch";
+  if (payload.context_enterprise_id != null && payload.context_enterprise_id !== enterprise)
+    return "context_enterprise_mismatch";
   if (!matchesWorkspace(record.personaWorkspace, team, enterprise))
     return record.personaWorkspace?.teamId === team ? "bound_enterprise_mismatch" : "bound_team_mismatch";
 }
@@ -77,6 +82,7 @@ export function createWorkspacePolicy(
     version?: string;
     result?: Promise<SlackWorkspace | undefined>;
     ready?: SlackWorkspace;
+    retryAt?: number;
   }>(() => ({}));
   async function resolve(base: Base | null, fallback: string) {
     const token = base?.botTokenEnc ? await readToken(base.botTokenEnc) : fallback;
@@ -99,6 +105,12 @@ export function createWorkspacePolicy(
     if (!base && !fallback) return undefined;
     const cache = cached(source.tenant);
     const version = base?.version ?? "environment";
+    if (cache.version === version && cache.retryAt && cache.retryAt > Date.now())
+      return cachedOnly ? "unverified" : cache.result;
+    if (cache.retryAt) {
+      delete cache.result;
+      delete cache.retryAt;
+    }
     if (cachedOnly) {
       if (cache.version === version && cache.ready) return cache.ready;
       void approvedWorkspace(source, stored).catch(swallowAs("slack: verify workspace after rotation", undefined));
@@ -114,7 +126,7 @@ export function createWorkspacePolicy(
       if (cache.result === result && workspace) cache.ready = workspace;
       return workspace;
     } catch (error) {
-      if (cache.result === result) delete cache.result;
+      if (cache.result === result) cache.retryAt = Date.now() + SLACK_API_TIMEOUT_MS;
       throw error;
     }
   };
@@ -126,16 +138,13 @@ export function createWorkspacePolicy(
         throw new Error("Connect the organization's Slack workspace first.");
       return workspace;
     },
-    async personaRecord(personaId: string, source?: SlackWorkspaceSource, purpose?: "status" | "event" | "delivery") {
+    async personaRecord(personaId: string, source?: SlackWorkspaceSource, purpose?: "status" | "event") {
       const rows = await map.getMany([keyFor(), keyFor(personaId)]);
       const record = rows.find((item) => isInstallationRecord(item) && item.personaId === personaId);
       const base = rows.find((item) => isInstallationRecord(item) && !item.personaId);
       const app = isInstallationRecord(record) && !record.disabled ? record : null;
-      const verification =
-        purpose === "status" || app ? approvedWorkspace(source, base ?? null, purpose === "event") : undefined;
-      const workspace = await (purpose === "delivery"
-        ? verification?.catch(swallowAs("slack: verify persona workspace for delivery", undefined))
-        : verification);
+      const workspace =
+        purpose === "status" || app ? await approvedWorkspace(source, base ?? null, purpose === "event") : undefined;
       const reason = app && personaBindingError(app, workspace);
       return { record: reason ? null : app, reason, inactive: Boolean(reason), workspace };
     },

@@ -4,6 +4,7 @@ import type { Receiver } from "@slack/bolt";
 import { BASE_TARGET, createSlackHttpReceivers } from "./slack-http-receivers.ts";
 import {
   createWorkspacePolicy,
+  SLACK_API_TIMEOUT_MS,
   isActiveConnected,
   isInstallationRecord,
   matchesWorkspace,
@@ -304,7 +305,7 @@ export function createSlackInstallationStore(
       method: "POST",
       headers,
       ...(body !== undefined ? { body: payload } : {}),
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(SLACK_API_TIMEOUT_MS),
     });
     const data = (await res.json()) as SlackApiResult;
     if (!res.ok || !data.ok) throw Object.assign(new Error(formatSlackError(method, data)), { code: data.error });
@@ -774,6 +775,11 @@ export function createSlackInstallationStore(
         Boolean(input.saveOrgConfigToken),
         input.updatedBy,
       );
+      if (binding.personaWorkspace) {
+        const auth = await callSlack("auth.test", accessToken);
+        if (!matchesWorkspace(binding.personaWorkspace, auth.team_id, auth.enterprise_id))
+          throw new Error("The Slack configuration token does not match the organization's workspace.");
+      }
       const manifest = buildSlackAppManifest({
         name: input.name,
         description: input.description,
@@ -878,8 +884,10 @@ export function createSlackInstallationStore(
       const teamId = teamObj?.id ?? exchanged.team_id;
       if (personaId) {
         const workspace = await requireWorkspace(input.workspace);
-        const enterpriseId = exchanged.enterprise?.id ?? exchanged.enterprise_id;
+        const auth = await callSlack("auth.test", botToken);
+        const enterpriseId = exchanged.enterprise?.id ?? exchanged.enterprise_id ?? auth.enterprise_id;
         if (
+          !matchesWorkspace(workspace, auth.team_id, auth.enterprise_id) ||
           !matchesWorkspace(workspace, teamId, enterpriseId) ||
           !matchesWorkspace(rec.personaWorkspace, teamId, enterpriseId)
         )
@@ -979,7 +987,7 @@ export function createSlackInstallationStore(
     },
 
     async hasPersonaApp(personaId, source) {
-      return isActiveConnected((await personaRecord(personaId, source, "delivery")).record);
+      return isActiveConnected((await personaRecord(personaId, source)).record);
     },
 
     ...createSlackHttpReceivers(pendingVerifications, personaRecord, async (personaId) => {

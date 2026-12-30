@@ -69,7 +69,7 @@ export function apiServerDeps(
   tenant: string | undefined,
   reconcile?: () => Promise<void>,
 ) {
-  const slackConfig = config.slack;
+  const slackConfig = slackPluginConfigFromEnv(env);
   const slackApiUrl = env.SLACK_API_URL?.trim() ? normalizeSlackApiUrl(env.SLACK_API_URL.trim()) : undefined;
   let slackEnvironmentState: "absent" | "configured" | "partial" =
     env.SLACK_BOT_TOKEN || env.SLACK_APP_TOKEN ? "partial" : "absent";
@@ -109,7 +109,11 @@ export async function startQm(
   config: Config,
   { env = {}, ...overrides }: Parameters<typeof buildApp>[1] & { env?: NodeJS.ProcessEnv } = {},
 ) {
-  const built = buildApp(config, { ...overrides, slackEnvTenant: () => tenant });
+  const slackConfig = slackPluginConfigFromEnv(env);
+  const built = buildApp(config, {
+    ...overrides,
+    slackEnv: () => ({ slackEnvTenant: tenant, slackEnvBotToken: slackConfig?.botToken }),
+  });
   if (config.databaseUrl) await migrateDatabase(config.databaseUrl);
   if (config.databaseUrl)
     await installCronQueue(config.databaseUrl).catch((error: unknown) => {
@@ -125,7 +129,6 @@ export async function startQm(
     config.backgroundWorkEnabled ? () => slackRuntime.reconcile() : undefined,
   );
   const { managedSlack } = serverDeps;
-  const slackConfig = config.slack;
   const draining = new AbortController();
   const web =
     config.publicPort === undefined

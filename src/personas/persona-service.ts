@@ -130,11 +130,6 @@ export interface PersonaService {
   startOnDefaultModel<S extends Pick<Session, "id" | "runtime" | "scopeId">>(session: S, personaId: string): Promise<S>;
   adopt<S extends Pick<Session, "id" | "runtime" | "scopeId">>(session: S, personaId: string): Promise<S>;
   pinnedIn(scopes: readonly ScopeId[]): Promise<Map<ScopeId, string>>;
-  forDelivery(
-    personaId: string,
-    actorId: string,
-    contextScope: ScopeId,
-  ): Promise<WornPersona | "deleted" | "access denied">;
   readableScopes(
     ids: readonly string[],
     actorId: string,
@@ -145,7 +140,7 @@ export interface PersonaService {
     personaId: string | undefined,
     actorId: string,
     contextScope: ScopeId,
-    context: PersonaAccessContext,
+    context?: PersonaAccessContext,
   ): Promise<PersonaForTurn | string | null>;
 }
 
@@ -552,13 +547,6 @@ export function createPersonaService(deps: {
     startOnDefaultModel,
     adopt,
     pinnedIn: (scopes) => store.pinnedIn(scopes),
-    async forDelivery(personaId, actorId, contextScope) {
-      const persona = await store.get(personaId);
-      if (!persona) return "deleted";
-      const grant = await grantFor(actorId, personaId, contextScope);
-      if (!grant) return "access denied";
-      return wornPersona(persona, await slackAccount(personaId, grant.tenant));
-    },
     async readableScopes(ids, actorId, contextScope, context) {
       const readable = await store.readableIds(
         context.tenant,
@@ -573,7 +561,7 @@ export function createPersonaService(deps: {
       return new Set(readable.map(personaScope));
     },
     async forTurn(personaId, actorId, contextScope, context) {
-      const consultation = "via" in context ? context : undefined;
+      const consultation = context && "via" in context ? context : undefined;
       if (consultation) {
         if (!personaId) return "This consultation no longer has a target bot.";
         if (
@@ -586,7 +574,6 @@ export function createPersonaService(deps: {
         )
           return "This conversation no longer has access to the bot.";
       }
-      const own = personaId !== undefined && actsAsScope(actorId, personaScope(personaId));
       const pinnedHere = isSharedScope(contextScope)
         ? (await store.pinnedIn([contextScope])).get(contextScope)
         : undefined;
@@ -595,33 +582,31 @@ export function createPersonaService(deps: {
       if (!personaId) return PERSONAS_HINT;
       const persona = await store.get(personaId);
       if (!persona) return "This conversation's persona was deleted, so this turn runs without one.";
-      if (!consultation && !own && !(await grantFor(actorId, personaId, contextScope, undefined, context.tenant)))
+      const grant = consultation ?? (await grantFor(actorId, personaId, contextScope, undefined, context?.tenant));
+      if (!grant)
         return `This conversation uses the persona "${persona.name}", but the person who sent this message has no access to it, so this turn runs without it.`;
-      const app = await slackAccount(personaId, context.tenant);
+      const app = await slackAccount(personaId, grant.tenant);
       return { persona, scope: personaScope(personaId), ...(pinned ? { pinned: true } : {}), ...(app ? { app } : {}) };
     },
   };
 }
 
 export async function personaWornBy(
-  deps: { personas?: Pick<PersonaService, "forDelivery">; errors?: Pick<ErrorLog, "record"> },
+  deps: { personas?: Pick<PersonaService, "forTurn">; errors?: Pick<ErrorLog, "record"> },
   personaId: string | undefined,
   actorId: string,
   contextScope: ScopeId,
   what: string,
 ): Promise<WornPersona | undefined> {
-  if (!personaId || !deps.personas) return undefined;
-  const held = await deps.personas.forDelivery(personaId, actorId, contextScope);
-  if (typeof held === "string") {
+  const held = personaId ? await deps.personas?.forTurn(personaId, actorId, contextScope) : null;
+  if (typeof held === "string")
     recordErrorInBinding(deps.errors, {
       category: "persona",
       code: "persona_unavailable",
       message: `${what} goes out without its persona ${personaId}: ${held}`,
       scopeLabel: contextScope,
     });
-    return undefined;
-  }
-  return held;
+  return held && typeof held === "object" ? wornPersona(held.persona, held.app) : undefined;
 }
 
 export function personaPrompt({ persona, scope, pinned }: PersonaForTurn, sharesNotebook: boolean): string {

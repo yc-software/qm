@@ -9,7 +9,9 @@ import { createServer } from "../api/server.ts";
 import { apiServerDeps } from "../start.ts";
 
 const config = loadConfig();
-const built = buildApp(config, { slackEnvTenant: () => tenant });
+const built = buildApp(config, {
+  slackEnv: () => ({ slackEnvTenant: tenant, slackEnvBotToken: config.slack?.botToken }),
+});
 if (config.databaseUrl) await migrateDatabase(config.databaseUrl);
 const tenant = await bindBootTenant(() => readBootTenant(config.databaseUrl!));
 if (tenant) await inBootTenant(tenant, loadTenant);

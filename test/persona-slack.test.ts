@@ -286,6 +286,11 @@ describe("unified slackInstallationStore provisioning", () => {
       const legacy = await map.get(key);
       assert.ok(legacy && legacy.kind !== "config-token" && !legacy.disabled && legacy.personaId === "p-1");
       await rotated.set({ botToken: "xoxb-grid", teamId: "T0TEAM", updatedBy: "admin-1" });
+      await assert.rejects(
+        store.createApp({ workspace, personaId: "p-2", name: "Second", updatedBy: "owner-1" }),
+        /configuration token does not match/,
+      );
+      assert.equal(nextAppNum, 3);
       await map.put(key, { ...legacy, personaWorkspace: { teamId: "T0TEAM", enterpriseId: "E1" } });
       await worker.listPersonaApps(workspace);
       const grid = (team: string, id: string, top?: string) =>
@@ -295,6 +300,15 @@ describe("unified slackInstallationStore provisioning", () => {
           authorizations: [{ team_id: team, enterprise_id: id }],
         });
       assert.equal(await send(grid("T0TEAM", "E1")), 200);
+      const contextEvent = (team: string, enterprise: string) =>
+        JSON.stringify({
+          ...JSON.parse(grid("T0TEAM", "E1")),
+          context_team_id: team,
+          context_enterprise_id: enterprise,
+        });
+      assert.equal(await send(contextEvent("T0TEAM", "E1")), 200);
+      assert.equal(await send(contextEvent("T2", "E1")), 403);
+      assert.equal(await send(contextEvent("T0TEAM", "E2")), 403);
       for (const type of ["view_submission", "view_closed", "block_actions"]) {
         const view = (installed: string) =>
           JSON.stringify({
@@ -330,7 +344,7 @@ describe("unified slackInstallationStore provisioning", () => {
       assert.equal((await store.appStatus("p-1", undefined, workspace)).inactive, undefined);
     }));
 
-  it("only accepts manual apps in the approved workspace and rechecks stored bindings on base rotation", () =>
+  it("only accepts manual apps in the approved workspace and rechecks stored bindings on base rotation", (t) =>
     withTenant("00000000-0000-0000-0000-000000000001", async (tenant) => {
       const workspace = { tenant, envBotToken: "xoxb-base" };
       let baseLookups = 0;
@@ -364,7 +378,11 @@ describe("unified slackInstallationStore provisioning", () => {
       await assert.rejects(store.attachHttpApp(manual), /workspace/);
       const statusFor = () => store.appStatus(manual.personaId, undefined, workspace);
       assert.equal((await store.appStatus(manual.personaId)).workspaceRequired, true);
+      const now = t.mock.method(Date, "now", () => 1_800_000_000_000);
       await assert.rejects(statusFor(), /unavailable/);
+      await assert.rejects(statusFor(), /unavailable/);
+      assert.equal(baseLookups, 1);
+      now.mock.mockImplementation(() => 1_800_000_016_000);
       baseReads = 0;
       const statuses = await Promise.all([statusFor(), statusFor(), store.appStatus("p-3", undefined, workspace)]);
       assert.equal(baseReads, 3);
@@ -375,7 +393,7 @@ describe("unified slackInstallationStore provisioning", () => {
       assert.equal(await store.hasPersonaApp(manual.personaId, { ...workspace }), true);
       assert.equal(baseLookups, 2);
       await store.set({ botToken: "xoxb-down", teamId: "T0BYO", updatedBy: "admin" });
-      assert.equal(await store.hasPersonaApp(manual.personaId, workspace), false);
+      await assert.rejects(store.hasPersonaApp(manual.personaId, workspace), /unavailable/);
       await assert.rejects(statusFor(), /unavailable/);
       await store.set({ botToken: "xoxb-other", teamId: "T2", updatedBy: "admin" });
       await assert.rejects(store.attachHttpApp({ ...manual, workspace }), /workspace/);

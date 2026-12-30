@@ -661,7 +661,7 @@ export function buildApp(
     modelVerificationProbe?: typeof probeModel;
     agent?: Agent;
     canClaimRuns?: () => boolean;
-    slackEnvTenant?: () => string | undefined;
+    slackEnv?: () => { slackEnvTenant?: string; slackEnvBotToken?: string };
   } = {},
 ): Core {
   const admittedWork = createAdmittedWork();
@@ -1993,13 +1993,7 @@ export function buildApp(
         }
       : {}),
     hasApp: (personaId, tenant) =>
-      slackInstallation.hasPersonaApp(
-        personaId,
-        slackWorkspaceSource(
-          { slackEnvTenant: overrides.slackEnvTenant?.(), slackEnvBotToken: config.slack?.botToken },
-          tenant,
-        ),
-      ),
+      slackInstallation.hasPersonaApp(personaId, slackWorkspaceSource(overrides.slackEnv?.() ?? {}, tenant)),
   });
   const personaHandover = createPersonaHandover({
     store: personaStore,
