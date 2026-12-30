@@ -279,9 +279,7 @@ struct NativeCredentialDetail: View {
               .headline)
             Text(grant.purpose)
             Text("\(grant.mode) · \(grant.status)").font(.caption).foregroundStyle(.secondary)
-            if grant.status == "active" {
-              Button("Revoke access", role: .destructive) { revoke = grant }
-            }
+            Button("Revoke access", role: .destructive) { revoke = grant }
           }
         }
       }

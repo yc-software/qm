@@ -331,7 +331,6 @@ async function dispatch(argv: string[]): Promise<void> {
         "fix",
         "sandbox",
         "surface",
-        "no-slack",
         "no-watch",
         "org",
       ]);

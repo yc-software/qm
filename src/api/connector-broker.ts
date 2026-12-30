@@ -1,7 +1,7 @@
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { lentConnectors, type PublishedApp } from "../deploy/deploy-store.ts";
 import { tokenFor, type ConnectorTokenSource } from "../loops/sources/adapter.ts";
-import { KeychainError, turnScopeGrants, type Keychain } from "../credentials/keychain.ts";
+import { KeychainError, standingConnectorGrant, type Keychain } from "../credentials/keychain.ts";
 import { PrivateNetworkAddressError } from "../util/network.ts";
 import {
   brokerAuditError,
@@ -18,6 +18,7 @@ import {
 
 interface ConnectorBrokerRequest extends Omit<BrokerRequest, "credential"> {
   connector?: unknown;
+  grantId?: unknown;
 }
 
 export async function brokerConnectorCall(opts: {
@@ -59,20 +60,13 @@ export async function brokerConnectorCall(opts: {
   const publishedApp = claims.deployment ? await opts.loadApp(claims.deployment) : null;
   if (!publishedApp || publishedApp.id !== claims.deployment)
     return deny(403, "not_entitled", "only a published app can borrow its publisher's connectors");
-  const lent = lentConnectors(publishedApp).includes(host);
+  if (body.grantId !== undefined && typeof body.grantId !== "string")
+    return { status: 400, json: { error: "bad_request", message: "grantId must be a string" } };
+  const lent = body.grantId === undefined && lentConnectors(publishedApp).includes(host);
   const granted =
     lent || publishedApp.public
       ? undefined
-      : (
-          await turnScopeGrants(
-            opts.tokens,
-            publishedApp.ownerScopeId,
-            undefined,
-            false,
-            ({ grant, credential }) =>
-              grant.mode === "standing" && credential.managed === "connector" && credential.host === host,
-          )
-        )[0];
+      : await standingConnectorGrant(opts.tokens, publishedApp.ownerScopeId, host, body.grantId);
   if (!lent && !granted)
     return deny(
       403,
@@ -91,7 +85,7 @@ export async function brokerConnectorCall(opts: {
     else {
       const prepared = await opts.tokens.prepareMaterialize(
         granted.grant.id,
-        granted.grantScope,
+        publishedApp.ownerScopeId,
         publishedApp.createdBy,
       );
       await prepared.commit();

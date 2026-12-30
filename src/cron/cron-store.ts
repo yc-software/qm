@@ -47,6 +47,7 @@ export class WatchConflict extends Error {
 }
 
 export interface CreateCronInput extends CreateTriggerInput {
+  connectorSource?: Cron["connectorSource"];
   watchCreatedAt?: number;
   watchedHeadSha?: string;
   watchKey?: string;
@@ -61,9 +62,11 @@ export interface CreateCronInput extends CreateTriggerInput {
   sessionRef?: string;
   script?: CronScript;
   sharedFrom?: string;
+  fullAutonomy?: true;
 }
 
 export interface CronPatch {
+  expectedAuthority?: Pick<Cron, "owner" | "ownerScopeId">;
   runtime?: Cron["runtime"];
   title?: string;
   action?: string | null;
@@ -77,6 +80,7 @@ export interface CronPatch {
   script?: CronScript | null;
   forkedAt?: number;
   sharedFrom?: null;
+  fullAutonomy?: true | null;
 }
 
 const DEFAULT_FIRE_RUNNING_STALE_MS = 24 * 60 * 60 * 1000;
@@ -104,7 +108,11 @@ export interface CronStore {
   delete(id: string): Promise<void>;
   setEnabled(id: string, enabled: boolean): Promise<void>;
   setDestination(id: string, destination: Destination | undefined): Promise<void>;
-  beginFire(id: string, entry: CronFireLogEntry, opts?: { exclusive?: boolean }): Promise<BeginFireResult>;
+  beginFire(
+    id: string,
+    entry: CronFireLogEntry,
+    opts?: { exclusive?: boolean; unlessFiredSince?: number },
+  ): Promise<BeginFireResult>;
   sweepStrandedFires(now: number): Promise<number>;
   runningFires(now: number): Promise<CronFireRecord[]>;
   pruneFires(now: number): Promise<number>;
@@ -152,6 +160,18 @@ export function isDeferred(cron: Pick<Cron, "deferUntil">, now: number): boolean
   return cron.deferUntil !== undefined && now < cron.deferUntil;
 }
 
+function advanced(cron: Cron, scheduledAt: number, at: number): Cron {
+  const next = advanceNextFireAt(cron.schedule, isCalendarSchedule(cron.schedule) ? scheduledAt : at);
+  const { nextFireAt: _dropped, deferUntil: _cleared, ...rest } = cron;
+  return { ...rest, lastFiredAt: at, ...(next !== undefined ? { nextFireAt: next } : {}) };
+}
+
+function applyCronEdit(before: Cron, fields: Partial<Cron>, expected: CronPatch["expectedAuthority"]) {
+  if (expected && (before.owner !== expected.owner || before.ownerScopeId !== expected.ownerScopeId))
+    throw new Error("cron ownership changed during the edit");
+  return validateEdit(before, fields);
+}
+
 function cronFields(patch: CronPatch): Partial<Cron> {
   const fields: Partial<Cron> = {};
   if (patch.runtime !== undefined) fields.runtime = patch.runtime;
@@ -172,6 +192,7 @@ function cronFields(patch: CronPatch): Partial<Cron> {
   if (patch.script !== undefined) fields.script = patch.script ?? undefined;
   if (patch.forkedAt !== undefined) fields.forkedAt = patch.forkedAt;
   if (patch.sharedFrom === null) fields.sharedFrom = undefined;
+  if (patch.fullAutonomy !== undefined) fields.fullAutonomy = patch.fullAutonomy ?? undefined;
   return fields;
 }
 
@@ -203,6 +224,7 @@ export function createCronStore(
               contentPart(input.action),
               contentPart(input.message),
               contentPart(input.destination),
+              ...(input.connectorSource ? [contentPart(input.connectorSource)] : []),
               contentPart(title),
               ...(input.loopId !== undefined ? [contentPart(input.loopId)] : []),
               ...(input.runtime ? [contentPart(input.runtime)] : []),
@@ -211,6 +233,7 @@ export function createCronStore(
             ]);
       const cron = await createDeduped<Cron>(backing, contentId, (id) => ({
         ...buildTriggerBase(input, id, input.watchCreatedAt ?? now),
+        ...(input.connectorSource ? { connectorSource: input.connectorSource } : {}),
         ...(key !== undefined ? { watchKey: key } : {}),
         ...(input.watchSubmitSha !== undefined ? { watchSubmitSha: input.watchSubmitSha } : {}),
         ...(input.watchedHeadSha !== undefined ? { watchedHeadSha: input.watchedHeadSha } : {}),
@@ -225,6 +248,7 @@ export function createCronStore(
         ...(input.runtime ? { runtime: input.runtime } : {}),
         ...(input.script ? { script: input.script } : {}),
         ...(input.sharedFrom ? { sharedFrom: input.sharedFrom } : {}),
+        ...(input.fullAutonomy ? { fullAutonomy: true as const } : {}),
       }));
       if (key !== undefined) {
         if (
@@ -259,9 +283,8 @@ export function createCronStore(
           `SELECT json - ARRAY['action','script','message','destination','lastFireNote','title','runtime','watchSubmitSha','watchedHeadSha','directMergeClaimed'] AS watch
          FROM crons
          WHERE tenant_id = $1 AND lower(json->>'ownerScopeId') = lower($2) AND json->>'ownerScopeId' = $2
-           AND json->>'owner' = $3 AND json->>'sessionRef' = ANY($4::text[]) AND json->'enabled' = 'true'::jsonb
-           AND json->'archived' IS DISTINCT FROM 'true'::jsonb AND json ? 'watchKey'
-           AND jsonb_typeof(json->'nextFireAt') = 'number' AND json->'createdAt' >= to_jsonb($5::bigint)`,
+           AND json->>'owner' = $3 AND json->>'sessionRef' = ANY($4::text[]) AND json ? 'watchKey'
+           AND json->'createdAt' >= to_jsonb($5::bigint)`,
           [tenant.id, ownerScopeId, owner, sessionRefs, since],
         );
         return rows.map((row) => row.watch).filter(reusableWatch);
@@ -269,7 +292,7 @@ export function createCronStore(
     copiesOf,
     async update(id, patch) {
       const own = cronFields(patch);
-      return backing.update(id, (before) => validateEdit(before, own));
+      return backing.update(id, (before) => applyCronEdit(before, own, patch.expectedAuthority));
     },
     async updateLinked(id, patch, linked) {
       const before = await backing.get(id);
@@ -284,7 +307,7 @@ export function createCronStore(
           id,
           apply: (c) => {
             if (!c) return null;
-            const next = validateEdit(c, own);
+            const next = applyCronEdit(c, own, patch.expectedAuthority);
             sourceNext = next;
             return next;
           },
@@ -307,6 +330,7 @@ export function createCronStore(
               else Object.assign(next, { [key]: sourceNext[key] });
             }
             if (next.message !== undefined || !next.action?.trim()) delete next.runtime;
+            delete next.fullAutonomy;
             assertCronRuntime(next);
             return next;
           },
@@ -323,7 +347,7 @@ export function createCronStore(
     },
     async beginFire(id, entry, opts) {
       if ((await backing.get(id)) === null) return { begun: false };
-      if (opts?.exclusive) return fires.beginExclusive(id, entry, staleRunningMs);
+      if (opts?.exclusive) return fires.beginExclusive(id, entry, staleRunningMs, opts.unlessFiredSince);
       await fires.record(id, entry);
       return { begun: true };
     },
@@ -352,15 +376,8 @@ export function createCronStore(
     async markFired(fired, at, scheduledAt) {
       await backing.update(fired.id, (cron) => {
         if (!isDeepStrictEqual(cron.schedule, fired.schedule)) return cron;
-        const advanceFrom = isCalendarSchedule(cron.schedule) ? (scheduledAt ?? at) : at;
-        const { deferUntil: _cleared, ...rest } = cron;
-        const nextFireAt = advanceNextFireAt(cron.schedule, advanceFrom);
-        return {
-          ...rest,
-          lastFiredAt: at,
-          nextFireAt,
-          ...(cron.watchKey && nextFireAt === undefined ? { enabled: false } : {}),
-        };
+        const next = advanced(cron, scheduledAt ?? at, at);
+        return cron.watchKey && next.nextFireAt === undefined ? { ...next, enabled: false } : next;
       });
     },
     async retireCompleted(fired) {
@@ -391,10 +408,7 @@ export function createCronStore(
         if (recoverNextFireAt(cron.schedule, cron.createdAt, cron.lastFiredAt, cron.nextFireAt) !== scheduledAt)
           return cron;
         claimed = true;
-        const advanceFrom = isCalendarSchedule(cron.schedule) ? scheduledAt : at;
-        const next = advanceNextFireAt(cron.schedule, advanceFrom);
-        const { nextFireAt: _dropped, deferUntil: _cleared, ...rest } = cron;
-        return { ...rest, lastFiredAt: at, ...(next !== undefined ? { nextFireAt: next } : {}) };
+        return advanced(cron, scheduledAt, at);
       };
       await backing.update(id, transform);
       return claimed;

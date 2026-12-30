@@ -13,11 +13,10 @@ import {
   isAbandonedNewChat,
   bumpActivity,
   chatBrowseStatusMatches,
-  clearWorking,
   groupProjectSessions,
   backgroundLabel,
   conversationBackground,
-  markWorking,
+  setWorking,
   recencyGroup,
   rowIndicators,
   recentProjectSeeds,
@@ -312,25 +311,25 @@ test("a first page replaces a pushed working state with server truth", () => {
   assert.equal(out[0]!.working, undefined, "server row (no working flag) supersedes the pushed state");
 });
 
-test("markWorking stamps the matching row only", () => {
+test("setWorking stamps the matching row only", () => {
   const list = [saved("1", "web:u:x"), saved("2", "web:u:y")];
-  const out = markWorking(list, "web:u:y");
+  const out = setWorking(list, "web:u:y", true);
   assert.equal(out.find((s) => s.threadRef === "web:u:y")!.working, true);
   assert.equal(out.find((s) => s.threadRef === "web:u:x")!.working, undefined, "other rows untouched");
 });
 
-test("markWorking is a no-op when no row matches", () => {
+test("setWorking is a no-op when no row matches", () => {
   const list = [saved("1", "web:u:x")];
-  assert.deepEqual(markWorking(list, "web:u:missing"), list);
+  assert.deepEqual(setWorking(list, "web:u:missing", true), list);
 });
 
-test("clearWorking clears only the matching row", () => {
+test("setWorking false clears only the matching row", () => {
   const list = [
     { ...saved("1", "web:u:x"), working: true },
     { ...saved("2", "web:u:y"), working: true },
   ];
   assert.deepEqual(
-    clearWorking(list, "web:u:x").map((s) => s.working),
+    setWorking(list, "web:u:x", false).map((s) => s.working),
     [false, true],
   );
 });
@@ -366,7 +365,7 @@ test("recencyGroup treats a future timestamp (optimistic bump) as Today", () => 
 });
 
 test("a first page replaces an optimistic working stamp with server truth", () => {
-  const prev = markWorking([saved("1", "web:u:x")], "web:u:x");
+  const prev = setWorking([saved("1", "web:u:x")], "web:u:x", true);
   const out = mergeFirstPage(prev, { sessions: [saved("1", "web:u:x")] }, firstPage);
   assert.equal(out[0]!.working, undefined, "server row (no working flag) supersedes the stamp");
 });
@@ -464,10 +463,10 @@ test("rowIndicators: server working flag lights the dot", () => {
 });
 
 test("rowIndicators: the mounted pane's live turn lights its own row even before the server flag lands", () => {
-  const ind = rowIndicators(saved("1", "web:u:x"), "web:u:x");
+  const ind = rowIndicators(saved("1", "web:u:x"), new Set(["web:u:x"]));
   assert.equal(ind.working, true);
   assert.equal(
-    rowIndicators(saved("2", "web:u:other"), "web:u:x").working,
+    rowIndicators(saved("2", "web:u:other"), new Set(["web:u:x"])).working,
     false,
     "only the live thread borrows the client signal",
   );

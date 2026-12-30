@@ -46,6 +46,8 @@ test("bot-first shows each bot's last reply, lists the main chat's work with the
     },
   });
   try {
+    const viewport = Object.assign(new env.dom.window.EventTarget(), { matches: false });
+    Object.defineProperty(window, "matchMedia", { value: () => viewport });
     const shell = await env.vite.ssrLoadModule("/src/shell.ts");
     const sidebar = await env.vite.ssrLoadModule("/src/sessions.ts");
     const { personasState } = await env.vite.ssrLoadModule("/src/shell-state.ts");
@@ -101,6 +103,11 @@ test("bot-first shows each bot's last reply, lists the main chat's work with the
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(panel.hasAttribute("hidden"), false);
     assert.ok(panel.querySelector(".bot-main-chat.current"));
+    document.querySelector<HTMLButtonElement>('.sidebar-toggle[aria-label="Hide bots"]')!.click();
+    viewport.matches = true;
+    viewport.dispatchEvent(Object.assign(new env.dom.window.Event("change"), { matches: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(document.querySelector(".mobile-menu-btn")?.ariaLabel, "Show sidebar");
   } finally {
     await env.close();
   }
@@ -147,16 +154,23 @@ test("the bot stays open while a session loads and after the session in view is 
   }
 });
 
-test("the top bar centers the session's bot, which shows and hides its details", async () => {
+test("the top bar centers the session's bot, which shows and hides its details, where the plus starts a session with it", async () => {
   const main = { ...SESSION, id: "main", threadRef: "web:tester:main:personal", type: "dm", title: "Main chat" };
   const draft = { ...SESSION, id: "draft", threadRef: "web:tester:draft", type: "dm", title: "draft", personaId: "ed" };
   const kid = { ...SESSION, id: "kid", threadRef: "web:tester:kid", type: "dm", title: "kid", parentSessionId: "main" };
+  const fresh = { ...SESSION, id: "fresh", threadRef: "web:tester:fresh", type: "dm", title: "fresh" };
   const h = await harness({
     path: "/",
     permissions: ["bot-first"],
     listSessions: [main, draft, kid],
     session: draft as CoreSession,
-    api: (path) => {
+    api: (path, init) => {
+      if (path === "/api/sessions" && init?.method === "POST") {
+        started.push(JSON.parse(String(init.body)).mainChatBot);
+        const id = `fresh${started.length}`;
+        return Response.json({ session: { ...fresh, id, threadRef: `web:tester:${id}` } });
+      }
+      if (path.endsWith("/persona")) return Response.json({ persona: worn.push([path, String(init?.body)]) && null });
       if (path === "/api/sessions/main/clear") return Response.json({ cleared: (cleared = true) });
       if (cleared && path.startsWith("/api/sessions/main?")) reloaded = true;
       return path === "/api/personas"
@@ -166,6 +180,8 @@ test("the top bar centers the session's bot, which shows and hides its details",
   });
   let cleared = false;
   let reloaded = false;
+  const started: unknown[] = [];
+  const worn: unknown[] = [];
   const action = (label: string) => document.querySelector<HTMLButtonElement>(`#main [aria-label="${label}"]`);
   try {
     h.releaseSessions();
@@ -197,6 +213,20 @@ test("the top bar centers the session's bot, which shows and hides its details",
     centered()!.click();
     await settle(() => !panel.hidden);
     assert.equal(panel.querySelector(".bot-details-name")?.textContent?.trim(), "Editor");
+    const plus = () => panel.querySelector<HTMLButtonElement>('[aria-label^="New session with"]')!;
+    const current = (id: string) => panel.querySelector(`.session-row.active[data-session-id="${id}"]`);
+    plus().click();
+    assert.deepEqual([plus().disabled, panel.querySelector(".bot-main-chat.current")], [true, null]);
+    await settle(() => current("fresh1") !== null);
+    assert.ok(current("fresh1"));
+    assert.equal(centered()?.textContent?.trim(), "Editor");
+    await h.openSession(main as CoreSession);
+    await settle(() => panel.querySelector(".bot-main-chat.current") !== null);
+    plus().click();
+    await settle(() => current("fresh2") !== null);
+    assert.ok(current("fresh2"));
+    assert.deepEqual(started, [undefined, undefined]);
+    assert.deepEqual(worn, [["/api/sessions/fresh1/persona", '{"personaId":"ed"}']]);
   } finally {
     await h.close();
   }
@@ -269,6 +299,39 @@ test("a session dragged from a bot's panel onto another bot moves there, and ont
     ]);
     assert.notEqual(shown(), "Writer");
     assert.ok(panel.querySelector('[data-session-id="draft"]'));
+  } finally {
+    await h.close();
+  }
+});
+
+test("hovering New session in the bots layout offers only Hidden chat and Fire and forget", async () => {
+  const h = await harness({
+    path: "/",
+    listSessions: [],
+    api: (path) =>
+      path === "/me"
+        ? Response.json({ user: "tester", personalScope: "personal:tester", org: "test", permissions: ["bot-first"] })
+        : undefined,
+  });
+  try {
+    h.releaseSessions();
+    await h.boot();
+    const nav = document.querySelector<HTMLElement>(".new-chat-nav")!;
+    const menu = nav.querySelector<HTMLElement>(".menu-popover")!;
+    const hover = (type: string) => nav.dispatchEvent(new window.PointerEvent(type, { pointerType: "mouse" }));
+    hover("pointerenter");
+    assert.equal(menu.hidden, false);
+    const options = [...menu.querySelectorAll<HTMLButtonElement>("button")];
+    assert.deepEqual(
+      options.map((option) => option.textContent?.trim()),
+      ["Hidden chat", "Fire and forget"],
+    );
+    hover("pointerleave");
+    assert.equal(menu.hidden, true);
+    hover("pointerenter");
+    options[0]!.click();
+    assert.equal(menu.hidden, true);
+    await settle(() => /Not saved to history/.test(h.mainText()));
   } finally {
     await h.close();
   }

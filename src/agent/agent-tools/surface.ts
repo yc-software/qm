@@ -4,7 +4,7 @@ import { text, outboundFilesSchema, outboundSandboxSchema, type ToolKit } from "
 import { capResultText } from "./record.ts";
 
 export function surfaceTool(kit: ToolKit) {
-  const { ref, opts, recordCall, recordResult, recordExternalResult } = kit;
+  const { ref, opts, recordCall, recordResult, recordCoreAuthoredResult, recordExternalResult } = kit;
   const surfaceName = opts?.surfaceName ?? "slack";
   const surfaceLabel = opts?.surfacePrompt?.label ?? surfaceName;
   const mentionSyntax = opts?.surfacePrompt?.mentionSyntax;
@@ -163,7 +163,7 @@ export function surfaceTool(kit: ToolKit) {
             r.ok ? `[sent${r.ts ? ` ts=${r.ts}` : ""}]` : `[not sent] ${r.message ?? "delivery failed"}`,
             ...(r.ok ? (r.notes ?? []) : []),
           ].join(" ");
-          return recordResult(
+          return (r.ok ? recordCoreAuthoredResult : recordResult)(
             callId,
             {
               tool: surfaceName,

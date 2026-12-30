@@ -18,6 +18,7 @@ import { currentInstaller, installerBytes } from "../src/api/routes/desktop-down
 import { buildApp, stopAtEnd } from "./support/build-app.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { createAgentTools, type ToolContextRef } from "../src/agent/agent-tools.ts";
+import { fullAutonomyKey } from "../src/auto-pilot/full-autonomy.ts";
 import { runApprovedToolCall } from "../src/agent/turn-support.ts";
 import type { Agent } from "../src/agent/agent.ts";
 import { desktopComputerTool } from "../plugins/chassis/src/desktop-computer.ts";
@@ -26,9 +27,12 @@ import { browserSessionCookie, browserSessionDeps } from "./support/browser-sess
 import { testConfig } from "./support/test-config.ts";
 import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
 import { typedOffDesktop } from "../src/surfaces/turn-flow.ts";
-import type { TurnResult } from "../src/types.ts";
+import { personalScope, type TurnResult } from "../src/types.ts";
 
-const config = testConfig({ signingSecret: "desktop-calls-signing-secret-0123456789" });
+const config = testConfig({
+  signingSecret: "desktop-calls-signing-secret-0123456789",
+  apiBaseUrl: "https://core.example.com",
+});
 const mock = createMockAgent();
 const callsAfter = new Map<string, object[]>();
 const agent: Agent = {
@@ -40,6 +44,7 @@ const agent: Agent = {
       current: input.tools,
       pendingApprovals: [],
       toolApprovalGate: input.toolApprovalGate!,
+      refreshApprovals: input.refreshApprovals,
     };
     const tools = createAgentTools(ref, { clientTools: [desktopComputerTool] });
     const desktop = tools.find((t) => t.name === "desktop");
@@ -343,6 +348,19 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
   assert.equal((await named).reply, "pushed", "naming the granted Mac runs there without a card");
   await built.approvalGrants.deleteMany((await built.approvalGrants.entries()).map(([grant]) => grant));
   assert.deepEqual(await offer(slack([{ machine: macX }])), ["Unsandboxed commands on Laptop", true], "revoked asks");
+
+  const autonomy = (value: boolean) => built.uiState.put(fullAutonomyKey("alice"), { value, updatedAt: Date.now() });
+  await built.featureFlags.setEnabled("auto_pilot", personalScope("alice"), true, "alice");
+  await autonomy(true);
+  const working = slack([{ machine: macX }, { machine: macX }, { machine: macX }]);
+  await runs([studio], laptop);
+  const second = await announced();
+  await autonomy(false);
+  await post(`${second}/claim`, await claimOf(laptop, second));
+  await post(`${second}/result`, { desktopClientId: windowA, result: { content: "pushed" } });
+  const stopped = await working;
+  assert.match(stopped.reply!, /^pushed\npushed\n\[blocked: needs human approval\]/);
+  assert.equal(stopped.pendingApprovals?.length, 1, "turning it off mid-turn makes the next call ask");
 });
 
 test("known Macs stay within the ui-state row bound: the earliest is forgotten and logged", async (t) => {

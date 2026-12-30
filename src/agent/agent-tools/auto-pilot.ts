@@ -1,7 +1,7 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { findingText, mergeable, type ReviewRecord } from "../../auto-pilot/review.ts";
-import type { ReviewOutcome } from "../../auto-pilot/service.ts";
+import { ReviewTooLarge, type ReviewOutcome } from "../../auto-pilot/service.ts";
 import { errMessage } from "../../util/errors.ts";
 import { sandboxSelector, text, type ToolKit } from "./kit.ts";
 
@@ -27,8 +27,7 @@ function described(record: ReviewRecord, repoGuardrails?: number): string {
       : `Push or publish review: blocked by ${open} open finding(s). Only the person can waive a finding.`;
   const tier = record.tier && [
     ...(record.approvalRevision ? [`Approval policy: ${record.approvalRevision}.`] : []),
-    `Tier: ${record.tier.label}${record.tier.decision ? `, tier reviewer: ${record.tier.decision}` : ""}${record.tier.reason ? ` (${record.tier.reason})` : ""}.`,
-    ...record.tier.reasons.map((reason) => `- ${reason}`),
+    `Tier: ${record.tier.decision}${record.tier.reason ? ` (${record.tier.reason})` : ""}.`,
     mergeable(record) ? "Human merge approval: not required by QM." : "Human merge approval: required by QM.",
   ];
   return [head, ...lines, next, ...(tier ?? [])].join("\n");
@@ -72,10 +71,14 @@ export function autoPilotTools(kit: ToolKit) {
         const outcome = await autoPilot.review(request);
         return recordResult(callId, { tool: "auto_pilot", action: "review", ok: true }, text(report(outcome)));
       } catch (error) {
+        const recovery =
+          error instanceof ReviewTooLarge && "base" in request && request.base
+            ? " For PR work, read auto-pilot's stack.md and continue with smaller stacked PRs. Review each against its parent; more commits on one branch won't shrink the diff."
+            : "";
         return recordResult(
           callId,
           { tool: "auto_pilot", action: "review", ok: false },
-          text(`[error] the review did not run, nothing was recorded: ${errMessage(error)}`),
+          text(`[error] the review did not run, nothing was recorded: ${errMessage(error)}${recovery}`),
           true,
         );
       }

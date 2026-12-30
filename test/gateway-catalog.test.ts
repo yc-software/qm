@@ -1,6 +1,5 @@
 import { nativeDocumentFormat } from "../src/agent/document-inputs.ts";
-import { runtimeFallback } from "../src/api/runtime-config.ts";
-import { validateRuntimeChoice, validateWebTurnModelOptions } from "../src/api/runtime-config.ts";
+import { runtimeFallback, validateRuntimeChoice, validateWebTurnModelOptions } from "../src/api/runtime-config.ts";
 import { resolveRuntimeChoice } from "../src/agent/runtime-choice.ts";
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";

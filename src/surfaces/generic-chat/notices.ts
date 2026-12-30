@@ -1,5 +1,5 @@
 import type { DeliveryStore } from "../../delivery/delivery-store.ts";
-import { unfinishedTurnText, userFacingFailureClause } from "../../core/failure-copy.ts";
+import { unfinishedTurnText, userFacingFailureClause } from "../../../plugins/chassis/src/failure-copy.ts";
 import { reachEnqueue } from "../../reach/reach.ts";
 import type { Run } from "../../runs/run-store.ts";
 import type { Destination, TurnResult } from "../../types.ts";

@@ -164,13 +164,6 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.bot-roster-dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--bot-state-color);
-}
 
 .bot-list {
   display: flex;
@@ -315,11 +308,6 @@
 .bot-row:focus-within .bot-row-chat {
   opacity: 1;
 }
-@media (hover: none) {
-  .bot-row > .bot-row-chat {
-    opacity: 1;
-  }
-}
 @media (max-width: 760px) {
   .bot-row {
     grid-template-columns: auto minmax(0, 1fr) auto;
@@ -356,19 +344,24 @@ button.bot-status {
 button.bot-status:hover .bot-status-subject {
   color: var(--foreground);
 }
-.bot-status-mark {
+.bot-status-mark,
+.bot-chat-mark {
   display: inline-flex;
+  color: var(--bot-state-color);
+}
+.bot-status-mark {
   align-items: center;
   justify-content: center;
   width: 14px;
   height: 1.45em;
-  color: var(--bot-state-color);
 }
-.bot-status-mark .working-wave {
+.bot-status-mark .working-wave,
+.bot-chat-mark .working-wave {
   display: block;
   color: inherit;
 }
 .bot-status-dot {
+  flex: none;
   width: 8px;
   height: 8px;
   border-radius: 50%;
@@ -604,14 +597,6 @@ button.bot-head-description:focus-visible svg {
 .bot-chat-row[data-state="waiting"] .bot-chat-meta {
   color: var(--foreground);
 }
-.bot-chat-mark {
-  display: inline-flex;
-  color: var(--bot-state-color);
-}
-.bot-chat-mark .working-wave {
-  display: block;
-  color: inherit;
-}
 .bot-chat-dot {
   flex: none;
   width: 7px;
@@ -638,16 +623,6 @@ button.bot-head-description:focus-visible svg {
 .bot-manage {
   container-type: inline-size;
 }
-.bot-manage-head {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin-bottom: 24px;
-}
-.bot-manage-title {
-  flex: 1;
-  min-width: 0;
-}
 .bot-manage > .action-notice,
 .bot-manage > .persona-action-error {
   margin-bottom: 20px;
@@ -673,9 +648,6 @@ button.bot-head-description:focus-visible svg {
   .bot-manage-grid {
     grid-template-columns: minmax(0, 1fr);
     row-gap: 24px;
-  }
-  .bot-manage-head {
-    flex-wrap: wrap;
   }
 }
 .bot-manage .context-model {
@@ -704,19 +676,6 @@ button.bot-head-description:focus-visible svg {
 }
 .bot-danger .persona-action:hover {
   background: color-mix(in srgb, var(--destructive) 9%, transparent);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .bot-row,
-  .bot-avatar-tile,
-  button.bot-head-description {
-    transition: none;
-  }
-  .bot-avatar[data-state="working"] .bot-presence::after,
-  .bot-avatar[data-state="working"] .bot-face-eyes,
-  .bot-row[data-state="working"]::after {
-    animation: none;
-  }
 }
 
 .new-bot-form .new-bot-hint {
@@ -808,11 +767,6 @@ button.bot-head-description:focus-visible svg {
 .bot-cover.is-open .bot-cover-hint {
   opacity: 1;
 }
-@media (hover: none) {
-  .bot-cover.is-editable .bot-cover-hint {
-    opacity: 0.9;
-  }
-}
 .bot-color-popover {
   position: absolute;
   top: calc(100% + 8px);
@@ -902,57 +856,43 @@ button.bot-head-description:focus-visible svg {
   outline: 2px solid var(--ring, var(--foreground));
   outline-offset: 4px;
 }
-.bot-inline-title {
+.bot-inline-title,
+.bot-inline-desc,
+.bot-inline-instructions {
   display: block;
   width: calc(100% + 16px);
   box-sizing: border-box;
-  margin: 0 -8px 4px;
   padding: 4px 8px;
   border: 0;
   border-radius: 8px;
   background: transparent;
   font: inherit;
+}
+.bot-inline-title {
+  margin: 0 -8px 4px;
   font-size: 28px;
   font-weight: 650;
   letter-spacing: -0.025em;
   line-height: 1.2;
   color: var(--foreground);
 }
-input.bot-inline-title:hover {
-  background: color-mix(in srgb, var(--foreground) 4%, transparent);
-}
-input.bot-inline-title:focus {
-  outline: none;
-  background: color-mix(in srgb, var(--foreground) 5%, transparent);
-  box-shadow: inset 0 0 0 1px var(--border);
-}
 .bot-inline-desc {
-  display: block;
-  width: calc(100% + 16px);
-  box-sizing: border-box;
   margin: 0 -8px 8px;
-  padding: 4px 8px;
-  border: 0;
   border-radius: 7px;
-  background: transparent;
-  font: inherit;
-  font-size: var(--font-15, 15px);
+  font-size: var(--font-15);
   line-height: 1.45;
   color: var(--muted-foreground);
 }
-input.bot-inline-desc:hover {
+input:is(.bot-inline-title, .bot-inline-desc):hover {
   background: color-mix(in srgb, var(--foreground) 4%, transparent);
 }
-input.bot-inline-desc:focus {
+input:is(.bot-inline-title, .bot-inline-desc):focus {
   outline: none;
   background: color-mix(in srgb, var(--foreground) 5%, transparent);
   box-shadow: inset 0 0 0 1px var(--border);
-  color: var(--foreground);
 }
-.bot-notion-meta {
-  font-size: var(--font-12);
-  color: var(--muted-foreground);
-  opacity: 0.8;
+input.bot-inline-desc:focus {
+  color: var(--foreground);
 }
 .bot-notion-body {
   margin: 4px 0 28px;
@@ -977,15 +917,8 @@ input.bot-inline-desc:focus {
   opacity: 0.75;
 }
 .bot-inline-instructions {
-  display: block;
-  width: calc(100% + 16px);
-  box-sizing: border-box;
   margin: 0 -8px;
   padding: 8px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  font: inherit;
   font-size: var(--font-14);
   line-height: 1.6;
   color: var(--foreground);
@@ -1255,11 +1188,6 @@ textarea.bot-inline-instructions:focus {
   color: var(--foreground);
 }
 
-@media (hover: none) {
-  .bot-pick-cta {
-    opacity: 1;
-  }
-}
 .menu-option-desc {
   display: block;
   margin-top: 1px;
@@ -1546,8 +1474,13 @@ textarea.bot-inline-instructions:focus {
   }
 }
 @media (hover: none) {
+  .bot-row > .bot-row-chat,
+  .bot-pick-cta,
   .new-bot-channel-picked .persona-item-remove {
     opacity: 1;
+  }
+  .bot-cover.is-editable .bot-cover-hint {
+    opacity: 0.9;
   }
   .route-bot-x {
     top: -8px;
@@ -1560,10 +1493,16 @@ textarea.bot-inline-instructions:focus {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .route-bot .bot-avatar {
-    animation: none;
-  }
+  .bot-row,
+  .bot-avatar-tile,
+  button.bot-head-description,
   .new-bot-quick-chip {
     transition: none;
+  }
+  .bot-avatar[data-state="working"] .bot-presence::after,
+  .bot-avatar[data-state="working"] .bot-face-eyes,
+  .bot-row[data-state="working"]::after,
+  .route-bot .bot-avatar {
+    animation: none;
   }
 }

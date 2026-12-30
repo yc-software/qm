@@ -275,6 +275,7 @@ test("select a passage, discuss beside the source, reopen, and expand the same s
     assert.match(document.querySelector(".fork-origin-badge")!.textContent!, /Forked from/);
     document.querySelector<HTMLButtonElement>(".fork-origin-toggle")!.click();
     await until(() => document.querySelector(".fork-origin-toggle")?.textContent === "hide");
+    assert.equal(document.querySelector(".fork-origin-badge span:last-child")!.textContent, "· 1 message");
     assert.match(document.querySelector(".message-stack")!.textContent!, /Use durable, then durable shared queue/);
     assert.equal(h.requests.filter((path) => path === "/api/sessions/source/fork").length, 2);
     await h.openSession(source);

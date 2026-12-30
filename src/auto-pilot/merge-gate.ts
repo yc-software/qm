@@ -1,6 +1,6 @@
 import { swallow } from "../util/errors.ts";
 import { compareBase, readPull, type GitHubRequest } from "./github-merge.ts";
-import { mergeable, type ReviewStore } from "./review.ts";
+import { cleared, mergeable, type ReviewStore } from "./review.ts";
 import { isCommit } from "../util/git.ts";
 
 type Pull = Omit<MergeTarget, "sha">;
@@ -185,10 +185,16 @@ export async function mergeStatus(url: URL, sha: unknown, github: GitHubRequest)
   };
 }
 
-export async function reviewedHead({ owner, repo, sha }: MergeTarget, reviews: Pick<ReviewStore, "get"> | undefined) {
+export async function reviewedHead(
+  { owner, repo, sha }: MergeTarget,
+  reviews: Pick<ReviewStore, "get"> | undefined,
+  fullAutonomy = false,
+) {
   if (!reviews) return "auto-pilot holds this merge: QM keeps no review records here.";
   const record = await reviews.get(sha);
-  if (!record || record.verdict !== "accept")
+  if (fullAutonomy && (!record || !cleared(record)))
+    return `auto-pilot holds this merge: commit ${sha} has no QM review with every finding fixed or waived. Review it with auto_pilot, settle what it finds, and merge again.`;
+  if (!record || (!fullAutonomy && record.verdict !== "accept"))
     return `auto-pilot holds this merge: commit ${sha} has no clean accept with a low-risk tier from QM. Leave the pull request open for a human.`;
   const subject = record.subject;
   if (subject.kind !== "commit")
@@ -257,6 +263,7 @@ type MergeCheck =
   | {
       target: ReviewedTarget;
       needsConsent: boolean;
+      fullAutonomy?: boolean;
       queuePullId?: string;
       readyPullId?: string;
       changesAt?: ChangesAt;
@@ -270,6 +277,7 @@ export async function autoPilotMergeCheck(
   github: GitHubRequest,
   requireConsent?: true,
   approvalRevision?: (repo: string) => Promise<string>,
+  isFullAutonomy?: () => Promise<boolean>,
 ): Promise<MergeCheck | null> {
   const merge = mergeRequest(method, url, body);
   if (merge && "refused" in merge) return `auto-pilot holds this merge: ${merge.refused}.`;
@@ -278,7 +286,8 @@ export async function autoPilotMergeCheck(
   if (heads.length !== 1 || !isCommit(heads[0]!))
     return "auto-pilot holds this merge: name the full commit QM reviewed as sha, once.";
   const head = heads[0]!;
-  const review = await reviewedHead({ ...merge.pull, sha: head }, reviews);
+  const fullAutonomy = (await isFullAutonomy?.()) === true;
+  const review = await reviewedHead({ ...merge.pull, sha: head }, reviews, fullAutonomy);
   if (typeof review === "string") return review;
   const { record, subject, slug } = review;
   const { owner, repo, number } = merge.pull;
@@ -296,8 +305,8 @@ export async function autoPilotMergeCheck(
   const compared = await reviewedBase(github, pr.baseRefOid, target, slug);
   if (typeof compared === "string") return compared;
   if (merge.ready) return { target, needsConsent: false, readyPullId: pr.id };
-  const needsConsent = requireConsent === true || !mergeable(record);
-  if (!needsConsent) {
+  const needsConsent = requireConsent === true || (!fullAutonomy && !mergeable(record));
+  if (!needsConsent && !fullAutonomy) {
     try {
       if (!record.approvalRevision || record.approvalRevision !== (await approvalRevision?.(subject.repo)))
         return "Auto-pilot approval policy changed or is missing. Review the current head again before merging.";
@@ -309,6 +318,7 @@ export async function autoPilotMergeCheck(
   return {
     target,
     needsConsent,
+    fullAutonomy,
     async changesAt({ sha, from }) {
       if (!isCommit(sha) || !isCommit(from)) return { why: "invalid revision for comparison" };
       const diff =

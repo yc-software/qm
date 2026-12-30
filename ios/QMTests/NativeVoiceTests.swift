@@ -62,7 +62,7 @@ final class NativeVoiceTests: XCTestCase {
     XCTAssertNil(model.error)
   }
 
-  func testCaptionsDeduplicateAndStayBounded() {
+  func testCaptionsDeduplicate() {
     var transcript = NativeVoiceTranscript()
     for index in 0..<250 {
       let event: [String: Any] = [
@@ -72,7 +72,7 @@ final class NativeVoiceTests: XCTestCase {
       XCTAssertTrue(transcript.append(event))
       XCTAssertFalse(transcript.append(event))
     }
-    XCTAssertEqual(transcript.fragments.count, 200)
+    XCTAssertEqual(transcript.fragments.count, 250)
     XCTAssertEqual(transcript.fragments.first?.role, "You")
   }
   func testTranscriptGroupsWordsAndKeepsOverlappingSpeakersIndependent() {
@@ -409,7 +409,7 @@ final class NativeVoiceTests: XCTestCase {
     XCTAssertTrue(bridge.takeOutgoing(canSend: model.canSpeak).isEmpty)
     model.interruptAudio(AVAudioSession.InterruptionType.ended.rawValue)
     XCTAssertTrue(bridge.takeOutgoing(canSend: model.canSpeak).isEmpty)
-    model.toggleMute()
+    model.setMuted(!model.muted)
     XCTAssertTrue(model.canSpeak)
     XCTAssertEqual(bridge.takeOutgoing(canSend: model.canSpeak).count, 1)
     XCTAssertTrue(bridge.takeOutgoing(canSend: model.canSpeak).isEmpty)

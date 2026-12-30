@@ -156,40 +156,32 @@ export function createMockAgent(): Agent {
         costUsd: 0,
       });
 
-      await turn.recordLlmRequest?.({
-        turnSeq: userEntry.seq,
-        step: 0,
-        model: "mock",
-        promptEnvelope: {
+      const recordRequest = (step: number) =>
+        turn.recordLlmRequest?.({
+          turnSeq: userEntry.seq,
+          step,
           model: "mock",
-          system: turn.systemPrompt,
-          messages: [...mockProviderMessages(turn.history), { role: "user", content: modelPrompt }],
-          ...(turn.images?.length
-            ? { images: turn.images.map((image) => ({ mimeType: image.mimeType, dataBase64: image.dataBase64 })) }
-            : {}),
-          ...(turn.documents?.length
-            ? { documents: turn.documents.map(({ name, mimeType, artifactId }) => ({ name, mimeType, artifactId })) }
-            : {}),
-        },
-        truncated: false,
-        usage: callUsage(0),
-      });
+          promptEnvelope: {
+            model: "mock",
+            system: turn.systemPrompt,
+            messages: [...mockProviderMessages(turn.history), { role: "user", content: modelPrompt }],
+            ...(turn.images?.length
+              ? { images: turn.images.map((image) => ({ mimeType: image.mimeType, dataBase64: image.dataBase64 })) }
+              : {}),
+            ...(turn.documents?.length
+              ? { documents: turn.documents.map(({ name, mimeType, artifactId }) => ({ name, mimeType, artifactId })) }
+              : {}),
+          },
+          truncated: false,
+          usage: callUsage(step),
+        });
+      await recordRequest(0);
 
       let reply: string;
       let muteReply = false;
       let usedTool = false;
       let silent = false;
-      const collected: Array<{
-        command: string;
-        reason: string;
-        kind?: "approval";
-        matched?: string;
-        approvalKey?: string;
-        grantModes?: { session: boolean; always: boolean };
-        summary?: string;
-        call?: { tool: string; input: Record<string, unknown> };
-        grant?: { key: string; covers: string };
-      }> = [];
+      const collected: NonNullable<AgentTurnResult["pendingApprovals"]> = [];
       let pausedOnApproval = false;
       const recordDelivery = (tool: string, r: { ok: boolean; deliveryId?: string }) =>
         record({ kind: "ToolResult", tool, body: { ok: r.ok, ...(r.deliveryId ? { deliveryId: r.deliveryId } : {}) } });
@@ -203,13 +195,15 @@ export function createMockAgent(): Agent {
           ...(e.grantModes ? { grantModes: e.grantModes } : {}),
           ...(e.grant ? { grant: e.grant } : {}),
         });
-      const gateTool = (tool: string): boolean => {
-        if (!turn.toolApprovalGate || turn.toolApprovalGate(tool)) return false;
+      const gateTool = (tool: string, input: Record<string, unknown>): boolean => {
+        const approvalKey = toolCallApprovalKey(tool, input);
+        if (!turn.toolApprovalGate || turn.toolApprovalGate(tool) || turn.toolApprovalGate(tool, approvalKey))
+          return false;
         collected.push({
           command: tool,
           reason: "strict posture: this tool call requires human approval",
           kind: "approval",
-          approvalKey: `tool:${tool}`,
+          approvalKey,
           grant: { key: `tool:${tool}`, covers: `Every ${tool} call` },
         });
         pausedOnApproval = true;
@@ -414,7 +408,7 @@ export function createMockAgent(): Agent {
       } else if (command0.startsWith("!run ") || command0.startsWith("!scratch ")) {
         const tag = command0.startsWith("!scratch ") ? "!scratch " : "!run ";
         const command = cmd.slice(cmd.indexOf(tag) + tag.length);
-        if (gateTool("execute")) {
+        if (gateTool("execute", { command })) {
           await record({ kind: "ToolCall", tool: "execute", body: { command, blocked: "needs_approval" } });
           usedTool = true;
           reply = "";
@@ -460,7 +454,12 @@ export function createMockAgent(): Agent {
       } else if (command0.startsWith("!paused-approval ")) {
         const command = command0.slice("!paused-approval ".length);
         await record({ kind: "ToolCall", tool: "execute", body: { command, blocked: "needs_approval" } });
-        collected.push({ command, reason: "requires approval", grant: { key: command, covers: command } });
+        collected.push({
+          command,
+          completeText: "command",
+          reason: "requires approval",
+          grant: { key: command, covers: command },
+        });
         pausedOnApproval = true;
         usedTool = true;
         reply = `about to run it`;
@@ -556,7 +555,7 @@ export function createMockAgent(): Agent {
           pausedOnApproval = !noted;
           reply = noted ? "waiting on the approval card" : "";
         }
-      } else if (command0.startsWith("!read ") && gateTool("read")) {
+      } else if (command0.startsWith("!read ") && gateTool("read", { path: command0.slice(6).trim() })) {
         usedTool = true;
         reply = "";
       } else if (command0.startsWith("!read ")) {
@@ -626,7 +625,7 @@ export function createMockAgent(): Agent {
         const sp = rest.indexOf(" ");
         const path = sp === -1 ? rest : rest.slice(0, sp);
         const data = sp === -1 ? "" : rest.slice(sp + 1);
-        if (gateTool("write")) {
+        if (gateTool("write", { path, content: data })) {
           usedTool = true;
           reply = "";
         } else {
@@ -789,28 +788,7 @@ export function createMockAgent(): Agent {
       } else {
         reply = `You said: ${modelPrompt}`;
       }
-      if (usedTool) {
-        await turn.recordLlmRequest?.({
-          turnSeq: userEntry.seq,
-          step: 1,
-          model: "mock",
-          promptEnvelope: {
-            model: "mock",
-            system: turn.systemPrompt,
-            messages: [...mockProviderMessages(turn.history), { role: "user", content: modelPrompt }],
-            ...(turn.images?.length
-              ? { images: turn.images.map((image) => ({ mimeType: image.mimeType, dataBase64: image.dataBase64 })) }
-              : {}),
-            ...(turn.documents?.length
-              ? {
-                  documents: turn.documents.map(({ name, mimeType, artifactId }) => ({ name, mimeType, artifactId })),
-                }
-              : {}),
-          },
-          truncated: false,
-          usage: callUsage(1),
-        });
-      }
+      if (usedTool) await recordRequest(1);
       if (turn.images?.length)
         reply += `\n[vision: ${turn.images.length} image(s): ${turn.images.map((i) => i.mimeType).join(", ")}]`;
 

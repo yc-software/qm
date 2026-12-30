@@ -3,10 +3,10 @@ import type { DeployFile } from "../deploy/deploy-service.ts";
 import { errMessage, swallow } from "../util/errors.ts";
 import { countTokensUntilOverBudget } from "../util/tokens.ts";
 import { HOLD_REVIEW, type ApprovalPolicy } from "./approval-policy.ts";
-import { tierOf, protectedPaths, type Tier } from "./tier.ts";
+import { referencesTo, type References } from "./references.ts";
 import {
   cleared,
-  endingJson,
+  parseTier,
   findingText,
   parseReview,
   readCheckout,
@@ -15,10 +15,12 @@ import {
   reviewPrompt,
   tierPrompt,
   TIER_REVIEWER_PROMPT,
+  type Checkout,
   type ReviewRecord,
   type ReviewSource,
   type ReviewStore,
   type Run,
+  type Tier,
 } from "./review.ts";
 
 export type AskReviewer = (
@@ -31,6 +33,7 @@ export interface AutoPilotTurn {
   store: ReviewStore;
   ask: AskReviewer;
   actorId: string;
+  fullAutonomy?: { on: boolean };
   run(sandboxId?: string): Promise<Run>;
   collect(dir: string, sandboxId?: string): Promise<DeployFile[]>;
   ownNotebook(): Promise<string>;
@@ -50,13 +53,15 @@ export interface AutoPilot {
   policy(repo: string): Promise<string>;
   review(request: ReviewRequest): Promise<ReviewOutcome>;
   waive(id: string, waivers: ReadonlyArray<{ finding: string; reason: string }>): Promise<ReviewRecord>;
-  contentReviewed(files: readonly DeployFile[]): Promise<{ id: string; reviewed: boolean }>;
+  contentReviewed(files: readonly DeployFile[], reviewDir?: string): Promise<{ id: string; reviewed: boolean }>;
 }
 
 type ApprovalRules = ApprovalPolicy | { problem: string };
 
 const MEMORY_PAGE = 50;
 const ANSWER_ROOM_TOKENS = 16_000;
+
+export class ReviewTooLarge extends Error {}
 
 export function assertReviewFits(system: string, prompt: string, contextWindow: number | undefined): void {
   if (!contextWindow) return;
@@ -65,8 +70,8 @@ export function assertReviewFits(system: string, prompt: string, contextWindow: 
   const remaining = budget - systemTokens;
   const measured = systemTokens + (remaining < 0 ? 0 : countTokensUntilOverBudget(prompt, remaining));
   if (measured > budget)
-    throw new Error(
-      `the change is too large to review: at least ${measured} tokens, and the reviewer reads at most ${Math.max(0, budget)}. Split it into smaller commits, or leave generated files out of the commit`,
+    throw new ReviewTooLarge(
+      `the change is too large to review: at least ${measured} tokens, and the reviewer reads at most ${Math.max(0, budget)}.`,
     );
 }
 
@@ -77,16 +82,29 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
     return asked;
   }
 
-  async function decide(tier: Tier, change: ReviewSource["change"], rules: ApprovalRules): Promise<Tier> {
-    if (tier.label !== "review") return tier;
+  async function decide(
+    checkout: Checkout,
+    references: () => Promise<References>,
+    rules: ApprovalRules,
+  ): Promise<Tier> {
     if ("problem" in rules)
       return {
-        label: "needs-human",
-        reasons: [`QM could not read this repo's auto-approval policy: ${rules.problem}`],
+        decision: "needs-human",
+        reason: `QM could not read this repo's auto-approval policy: ${rules.problem}`,
       };
-    const prompt = tierPrompt(rules.repo, change, rules.policy);
-    const { label, reason } = endingJson((await ask(TIER_REVIEWER_PROMPT, prompt)).answer, "label");
-    if (label === "low-risk" && (rules.guidance || rules.holds.length)) {
+    let answer = "";
+    let tier: Tier;
+    try {
+      const prompt = tierPrompt(rules.repo, checkout, await references(), rules.policy);
+      ({ answer } = await ask(TIER_REVIEWER_PROMPT, prompt));
+      tier = parseTier(answer);
+    } catch (error) {
+      if (turn.signal?.aborted) throw error;
+      swallow("auto-pilot tier review", error);
+      const problem = [errMessage(error), answer].filter(Boolean).join(": ");
+      return { decision: "needs-human", reason: `The tier review did not finish: ${problem}` };
+    }
+    if (tier.decision === "low-risk" && (rules.guidance || rules.holds.length)) {
       const limits = {
         repo: rules.repo,
         conversationGuidance: rules.guidance,
@@ -95,51 +113,58 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
       try {
         const check = async (input: object): Promise<unknown> =>
           JSON.parse((await ask(HOLD_REVIEW, JSON.stringify(input))).answer).held;
-        const first = await check({ ...limits, files: tier.reasons });
-        if ((first === "diff" ? await check({ ...limits, change }) : first) !== false)
+        const first = await check({ ...limits, files: checkout.paths });
+        if ((first === "diff" ? await check({ ...limits, change: checkout.source.change }) : first) !== false)
           return {
-            ...tier,
             decision: "needs-human",
             reason: "The conversation's merge limits require a person or are unclear.",
           };
       } catch (error) {
         if (turn.signal?.aborted) throw error;
         swallow("auto-pilot standing limits review", error);
-        return { ...tier, decision: "needs-human", reason: "Could not verify the conversation's merge limits." };
+        return { decision: "needs-human", reason: "Could not verify the conversation's merge limits." };
       }
     }
-    return {
-      ...tier,
-      decision: label === "low-risk" ? "low-risk" : "needs-human",
-      ...(typeof reason === "string" ? { reason } : {}),
-    };
+    return tier;
   }
 
   async function judge(
     id: string,
     subject: ReviewRecord["subject"],
     source: ReviewSource,
-    raw?: string,
-    approval?: ApprovalRules,
+    commit?: { checkout: Checkout; approval: ApprovalRules; references: () => Promise<References> },
   ) {
     const asked = await ask(REVIEWER_PROMPT, reviewPrompt(source));
     const review = parseReview(asked.answer);
     const tier =
-      raw !== undefined && approval && review.verdict === "accept"
-        ? await decide(tierOf(raw), source.change, approval)
+      commit && review.verdict === "accept" && !turn.fullAutonomy?.on
+        ? await decide(commit.checkout, commit.references, commit.approval)
         : undefined;
     const record: ReviewRecord = {
       id,
       subject,
       ...review,
       ...(tier ? { tier } : {}),
-      ...(tier && approval && "revision" in approval ? { approvalRevision: approval.revision } : {}),
+      ...(tier && commit && "revision" in commit.approval ? { approvalRevision: commit.approval.revision } : {}),
       model: asked.model,
       by: turn.actorId,
       at: Date.now(),
     };
     await turn.store.put(id, record);
     return record;
+  }
+
+  async function reviewContent(files: readonly DeployFile[], dir: string, id = contentId(files)) {
+    const source: ReviewSource = {
+      change: {
+        name: `app published from ${dir}`,
+        body: `Every file below ships as it is: ${files.map((f) => f.path).join(", ")}`,
+      },
+      material: files.map((f) => ({ name: `app: ${f.path}`, body: Buffer.from(f.data).toString("utf8") })),
+      carried: [],
+      facts: [],
+    };
+    return judge(id, { kind: "content" }, source);
   }
 
   async function guardrailFacts(repo: string): Promise<string[]> {
@@ -156,7 +181,6 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
       return JSON.stringify({
         repo: repo.toLowerCase(),
         revision,
-        protectedPaths,
         defaultPolicy: TIER_REVIEWER_PROMPT,
         organizationOverrides: policy,
         additionalHolds: holds,
@@ -168,18 +192,10 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
     async review(request) {
       if ("publishDir" in request) {
         const files = await turn.collect(request.publishDir, request.sandboxId);
-        const source: ReviewSource = {
-          change: {
-            name: `app published from ${request.publishDir}`,
-            body: `Every file below ships as it is: ${files.map((f) => f.path).join(", ")}`,
-          },
-          material: files.map((f) => ({ name: `app: ${f.path}`, body: Buffer.from(f.data).toString("utf8") })),
-          carried: [],
-          facts: [],
-        };
-        return { record: await judge(contentId(files), { kind: "content" }, source) };
+        return { record: await reviewContent(files, request.publishDir) };
       }
-      const checkout = await readCheckout(await turn.run(request.sandboxId), request.dir, request.base);
+      const run = await turn.run(request.sandboxId);
+      const checkout = await readCheckout(run, request.dir, request.base);
       const [memory, approval] = await Promise.all([
         guardrailFacts(checkout.repo).then(
           (facts) => ({ facts }),
@@ -191,8 +207,7 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
         checkout.sha,
         { kind: "commit", repo: checkout.repo, base: checkout.base, from: checkout.from },
         { ...checkout.source, facts: memory.facts },
-        checkout.raw,
-        approval,
+        { checkout, approval, references: () => referencesTo(run, request.dir, checkout) },
       );
       const count = memory.facts.length + checkout.source.carried.length;
       return { record, repoGuardrails: { count, ...("problem" in memory ? { memoryProblem: memory.problem } : {}) } };
@@ -209,7 +224,13 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
           ...record,
           waivers: [
             ...(record.waivers ?? []),
-            ...waivers.map((w) => ({ finding: w.finding, reason: w.reason.trim(), by: turn.actorId, at: now })),
+            ...waivers.map((w) => ({
+              finding: w.finding,
+              reason: w.reason.trim(),
+              by: turn.actorId,
+              at: now,
+              ...(turn.fullAutonomy?.on ? { fullAutonomy: true as const } : {}),
+            })),
           ],
         };
       });
@@ -217,9 +238,15 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
       return updated;
     },
 
-    async contentReviewed(files) {
+    async contentReviewed(files, reviewDir) {
       const id = contentId(files);
-      return { id, reviewed: cleared(await turn.store.get(id)) };
+      const stored = await turn.store.get(id);
+      const reviewed = cleared(stored);
+      if (reviewDir === undefined || reviewed) return { id, reviewed };
+      const review = stored?.by === turn.actorId ? stored : await reviewContent(files, reviewDir, id);
+      if (!cleared(review))
+        throw new Error("App review requested changes: " + review.findings.map(findingText).join("\n"));
+      return { id, reviewed: true };
     },
   };
 }

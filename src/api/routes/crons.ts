@@ -12,7 +12,7 @@ import { errMessage } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
 import { notifyOwnerOfCronEdit } from "../../triggers/edit-notice.ts";
-import { administersCron, cronTaskRewrite, retiresCron } from "../control-service.ts";
+import { administersCron, administersCronFires, cronTaskRewrite, retiresCron } from "../cron-administration.ts";
 import { CRON_PATCH_NOTHING_TO_CHANGE } from "../control-service.ts";
 import { tenantOf, withActor, withInternalAudience, type ApiCtx, type Route } from "./route.ts";
 
@@ -26,6 +26,7 @@ function isCreateCron(b: unknown): b is CreateCronInput {
   return (
     isObj(b) &&
     isCronRuntime(b.runtime) &&
+    b.connectorSource === undefined &&
     b.watchCreatedAt === undefined &&
     b.distinctFromWatchIds === undefined &&
     b.watchKey === undefined &&
@@ -320,7 +321,7 @@ async function runCronNow(ctx: ApiCtx): Promise<void> {
     if (!r.ok) return sendJson(res, CRON_ERROR_STATUS[r.code] ?? 400, { error: r.code, message: r.message });
     return sendJson(res, 200, { ok: true, fireKey: r.fireKey });
   }
-  const cron = await gateSourceCron(ctx, id);
+  const cron = await gateSourceCron(ctx, id, administersCronFires);
   if (!cron) return;
   if (cron.archived || !cron.enabled)
     return sendJson(res, 400, {
@@ -345,7 +346,7 @@ async function cronRuns(ctx: ApiCtx): Promise<void> {
     if (!r.ok) return sendJson(res, CRON_ERROR_STATUS[r.code] ?? 400, { error: r.code, message: r.message });
     return sendJson(res, 200, { cron: r.cron, runs: r.runs, total: r.total });
   }
-  const cron = await gateSourceCron(ctx, id);
+  const cron = await gateSourceCron(ctx, id, administersCronFires);
   if (!cron) return;
   if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) {
     return sendJson(res, 400, { error: "bad_request", message: "limit must be a positive integer" });
@@ -449,7 +450,7 @@ async function patchCronAsPerson(ctx: ApiCtx, cron: Cron, body: unknown): Promis
     return sendJson(res, 400, { error: "bad_request", message: PERSON_CRON_PATCH_BAD_REQUEST });
   const schedule = body.schedule !== undefined ? userScheduleFromBody(body.schedule)! : undefined;
   const editor = url.searchParams.get("principalId")!;
-  const rewrite = body.task !== undefined ? await cronTaskRewrite(app, cron, editor) : {};
+  const rewrite = body.task !== undefined ? await cronTaskRewrite(app, cron, { actorId: editor }) : {};
   const patch: CronPatch = {
     ...rewrite,
     ...(body.runtime !== undefined ? { runtime: body.runtime } : {}),

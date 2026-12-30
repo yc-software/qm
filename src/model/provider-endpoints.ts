@@ -31,6 +31,7 @@ export function gatewayRoot(url: string): string {
 }
 
 export interface ModelGatewayTransportConfig {
+  name?: string;
   url: string;
   apiKey: string;
   apiKeyHeader: string;
@@ -172,7 +173,7 @@ export function modelGatewayRoute<T extends { id: string; baseUrl: string; api?:
   return {
     model: {
       ...model,
-      compat: { ...model.compat, sendSessionAffinityHeaders: true },
+      compat: { ...model.compat, sendSessionAffinityHeaders: true, allowedFallbackModels: undefined },
       baseUrl: isGatewayModelId(model.id)
         ? `${gatewayRoot(config.url)}${model.api === "anthropic-messages" ? "" : "/v1"}`
         : config.url,

@@ -6,6 +6,14 @@ export function deriveKey(secret: string, label: string): Buffer {
   return createHmac("sha256", secret).update(label).digest();
 }
 
+export function handoffCookiePrefix(secure: boolean): string {
+  return secure ? "__Host-portal_handoff_" : "portal_handoff_";
+}
+
+export function appSessionKey(secret: string, host: string): Buffer {
+  return deriveKey(secret, `portal.app-session.v1:${host}`);
+}
+
 export function sessionLifetime(env: NodeJS.ProcessEnv = process.env): { ttl: number; max: number } {
   const ttl = Number(env.PORTAL_SESSION_TTL_S ?? 604800);
   return { ttl, max: Number(env.PORTAL_SESSION_MAX_TTL_S ?? Math.max(2592000, ttl)) };

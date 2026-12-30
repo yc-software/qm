@@ -8,6 +8,7 @@ interface Canvas {
   panes: () => number;
   tiles: () => number;
   newChat: () => boolean;
+  setGreeting: (greeting: string) => void;
   temporaryChat: () => Conversation;
   tabCounts: () => number[];
   activeTabs: () => number[];
@@ -126,6 +127,7 @@ async function withCanvas(
       },
       tiles: () => document.querySelectorAll(".dv-groupview").length,
       newChat: () => sessions.startNewChat() !== null,
+      setGreeting: (greeting) => (appState.me!.greeting = greeting),
       temporaryChat: () => {
         appState.me!.suggestedActivities = [{ id: "a", title: "A", prompt: "A", icon: "✨" }];
         return sessions.startTemporaryChat();
@@ -279,6 +281,17 @@ test("a drafted first pane survives splitting and closing its neighbor", async (
     );
     assert.ok(canvas.newChat());
     assert.deepEqual([canvas.panes(), canvas.tiles()], [1, 1], "New chat replaces the last pane");
+  });
+});
+
+test("a new chat shows the default greeting until the organization sets one", async () => {
+  await withCanvas(async (canvas) => {
+    const heading = () => document.querySelector(".chat-cta")?.textContent;
+    canvas.newChat();
+    assert.equal(heading(), "What can I help with?");
+    canvas.setGreeting("Welcome back");
+    canvas.newChat();
+    assert.equal(heading(), "Welcome back");
   });
 });
 

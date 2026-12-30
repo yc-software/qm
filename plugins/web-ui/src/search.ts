@@ -21,7 +21,7 @@ import {
 } from "./search-resources";
 import { personasState } from "./shell-state";
 import { icon } from "./icons";
-import { isMac, modKey } from "./composer-input";
+import { imeComposing, isMac, modKey } from "./composer-input";
 import { swallow, swallowAs } from "../../chassis/src/errors.ts";
 import { markedNear, plainText, whenLabel } from "./chat-row";
 import { matchText } from "./search-match";
@@ -97,6 +97,7 @@ let rows: Row[] = [];
 
 export function registerChatSearchHotkey(): void {
   document.addEventListener("keydown", (e) => {
+    if (imeComposing(e)) return;
     if (e.key.toLowerCase() === "k" && (isMac ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey) {
       e.preventDefault();
       if (searchState.open) closeChatSearch();
@@ -391,6 +392,7 @@ async function runResourceSearch(q: string, ctl: AbortController, seq: number): 
 }
 
 function onPaletteKeydown(e: KeyboardEvent): void {
+  if (imeComposing(e)) return;
   if (e.key === "Escape") {
     e.preventDefault();
     closeChatSearch();
@@ -407,6 +409,7 @@ function onPaletteFocus(): void {
 }
 
 function onInputKeydown(e: KeyboardEvent): void {
+  if (imeComposing(e)) return;
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
     if (!rows.length) return;
