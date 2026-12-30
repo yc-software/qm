@@ -1713,12 +1713,11 @@ async function authCallback(req: IncomingMessage, res: ServerResponse, url: URL)
   if (companyInstall.requestedCompany(tmp.returnTo) !== undefined) return sendHtml(res, 403, noCompanyHtml(false));
   return tenantChoice.settle(
     res,
-    { signIn },
+    { signIn, email: verifiedEmail(signIn.userinfo) },
     tmp.returnTo,
     tenants,
     await appHandoff.pin(tmp.returnTo),
     req,
-    verifiedEmail(signIn.userinfo),
   );
 }
 

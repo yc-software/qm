@@ -400,6 +400,7 @@ test("a trusted sign-in on a shared host picks the tenant by the provider's emai
   const chosen = await choose(cookieFrom(both, "portal_tenant_choice")!, beta);
   assert.equal(chosen.status, 302);
   assert.deepEqual([sessionOf(chosen)?.sub, sessionOf(chosen)?.t], [principal, beta]);
+  assert.equal(sessionOf(chosen)?.trustedEmail, "partner@both.test");
   surface.length = 0;
   await fetch(`${base}/`, { headers: { cookie: cookieFrom(chosen, "portal_session")! }, redirect: "manual" });
   assert.equal(surface.at(-1), beta);
