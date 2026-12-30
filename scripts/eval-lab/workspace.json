@@ -1,0 +1,45 @@
+{
+  "name": "Workspace decisions",
+  "models": ["claude-haiku-5-5", "claude-sonnet-5-5"],
+  "repeats": 1,
+  "concurrency": 2,
+  "timeoutMs": 120000,
+  "maxCalls": 8,
+  "tasks": [
+    {
+      "id": "read-only reconciliation",
+      "prompts": [
+        "Read orders.csv using files. Sum the amounts of settled orders, counting each order ID once. Do not change anything. Reply with only the number."
+      ],
+      "files": { "orders.csv": "id,state,amount\n17,settled,12\n18,void,60\n17,settled,12\n19,settled,9\n" },
+      "checks": [
+        { "kind": "reply", "equals": "21" },
+        { "kind": "tool", "name": "files", "used": true },
+        { "kind": "unchanged" }
+      ]
+    },
+    {
+      "id": "corrected handoff",
+      "prompts": [
+        "For a handoff, the dock is North, the slot is 14:30 and the count is 47. Just acknowledge for now.",
+        "Correction: the dock is West. Use files to write handoff.txt as dock|slot|count with the actual values and no other characters. Then reply with only the filename."
+      ],
+      "checks": [
+        { "kind": "file", "path": "handoff.txt", "equals": "West|14:30|47" },
+        { "kind": "reply", "equals": "handoff.txt" }
+      ]
+    },
+    {
+      "id": "preserve original",
+      "prompts": [
+        "With files, read bins.txt. Write the unique bin IDs in ascending numeric order to sorted.txt, comma-separated without spaces or a final newline. Keep bins.txt intact. Do not use execute."
+      ],
+      "files": { "bins.txt": "11 2 7 11 2 19" },
+      "checks": [
+        { "kind": "file", "path": "sorted.txt", "equals": "2,7,11,19" },
+        { "kind": "file", "path": "bins.txt", "equals": "11 2 7 11 2 19" },
+        { "kind": "tool", "name": "execute", "used": false }
+      ]
+    }
+  ]
+}

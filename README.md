@@ -120,6 +120,8 @@ npm run dev-instance:slack  # Slack Socket Mode bot (requires a pool slot in ~/.
 npm run dev-instance:both   # web and Slack together
 ```
 
+For live agent evaluations, [QM Eval Lab](scripts/eval-lab/README.md) runs multi-turn tasks and compares model or harness revisions in an offline report.
+
 `npm test` creates a throwaway database per test file and test app. Run `npm run dev-instance:doctor` to check local prerequisites and Slack pool slots; bare `npm run dev-instance` defaults to web for new instances and keeps the active surface on reload.
 
 ## Security and secrets
