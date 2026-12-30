@@ -401,7 +401,7 @@ test("delegated human origin keeps its identity boundaries", async () => {
     origin: { kind: "human" },
     readOnly: false,
     chatReplyRunId: r.parent.id,
-    threadRef: r.parent.sessionId,
+    startedBy: [(await r.sessions.get(r.room.id))!],
   });
   const parentClaim = await r.runs.claimById(r.parent.id, "parent", 60_000);
   await r.runs.complete(r.parent.id, parentClaim!.leaseToken!, { status: "ok", reply: "done" });
@@ -421,7 +421,7 @@ test("delegated human origin keeps its identity boundaries", async () => {
     origin: r.parent.request.origin,
     readOnly: true,
     chatReplyRunId: r.parent.id,
-    threadRef: r.parent.sessionId,
+    startedBy: [(await r.sessions.get(r.room.id))!],
   });
   await r.sessions.setParentSession(r.child.id, null);
   assert.equal(await delegatedAuthorization(r.run.request, r), undefined);
@@ -1205,7 +1205,13 @@ test("detaching an ancestor revokes a descendant's delegated live authority", as
   assert.ok(opened.ok);
   const nested = (await r.sessions.get(opened.sessionId))!;
   const run = (await r.runs.list({ threadRef: nested.threadRef, limit: 1 }).then(([run]) => run))!;
-  assert.equal((await delegatedAuthorization(run.request, r))?.origin.kind, "human");
+  const authority = await delegatedAuthorization(run.request, r);
+  assert.equal(authority?.origin.kind, "human");
+  assert.deepEqual(
+    authority.startedBy.map(({ id }) => id),
+    [r.child.id, r.room.id],
+    "every session in the chain is named",
+  );
   await r.sessions.setParentSession(r.child.id, null);
   assert.equal(await delegatedAuthorization(run.request, r), undefined);
 });

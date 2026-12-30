@@ -31,8 +31,8 @@ Turn flags that `handleTurn` computes and passes by name to the helpers in `src/
 - `strictReadOnly` (`src/core/orchestrator.ts#const strictReadOnly`): `input.readOnly`, `input.privateSessionMessage`, or the delegated session's `spawnMeta.readOnly`.
 - `enforceScreen` (`src/core/orchestrator.ts#const enforceScreen`): the resolved security policy has `screening: "enforce"`. The other modes are `observe` and `off`.
 - `personAuthorityTurn` (`src/core/orchestrator.ts#const personAuthorityTurn`): the audience is all internal and not external, the actor is not a bot, and either a person spoke (or the delegating origin is not automation) or the turn is a person's automation fire (`src/sessions/session-syscalls.ts#isPersonFire`).
-- `reviewGate` (`src/core/orchestrator.ts#const reviewGate`): `src/auto-pilot/god-mode.ts#export async function autoPilotMode` is not `off` for the actor's personal scope; false unless `deps.signingSecret`, `deps.apiBaseUrl` and `deps.featureFlags` are all set.
-- `godMode` (`src/auto-pilot/god-mode.ts#export async function godModeTurn`): what it needs and does is in `src/auto-pilot/INDEX.md` (Can and can't).
+- `reviewGate` (`src/core/orchestrator.ts#const reviewGate`): `src/auto-pilot/full-autonomy.ts#export async function autoPilotMode` is not `off` for the actor's personal scope; false unless `deps.signingSecret`, `deps.apiBaseUrl` and `deps.featureFlags` are all set.
+- `fullAutonomy` (`src/auto-pilot/full-autonomy.ts#export async function fullAutonomyTurn`): what it needs and does is in `src/auto-pilot/INDEX.md` (Can and can't).
 
 Limits:
 

@@ -60,8 +60,7 @@ function lasts(grant: ApprovalGrant): TemplateResult {
 function summary(grants: ApprovalGrant[]): TemplateResult | string {
   if (state.error) return html`<span class="settings-row-error">${state.error}</span>`;
   if (!state.grants) return "Loading…";
-  if (!grants.length)
-    return "Nothing runs without asking. Choose “This session” or “Always” on an approval card to add one.";
+  if (!grants.length) return "None saved. Choose “This session” or “Always” on an approval card to add one.";
   return "These run without asking. Revoke one and QM asks again.";
 }
 

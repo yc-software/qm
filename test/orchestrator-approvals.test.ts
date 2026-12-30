@@ -10,7 +10,7 @@ import {
   BOT_REQUESTER_REFUSAL,
   undeliverableApprovalNote,
 } from "../src/core/approval-requester.ts";
-import { godModeTurn } from "../src/auto-pilot/god-mode.ts";
+import { fullAutonomyKey, fullAutonomyTurn } from "../src/auto-pilot/full-autonomy.ts";
 import type { Cron } from "../src/triggers/types.ts";
 import { scopeId, type Session } from "../src/types.ts";
 import { withCommandRules } from "./support/command-rules.ts";
@@ -1002,8 +1002,9 @@ test("a turn that PAUSED on an approval keeps a blocking card even when it carri
   assert.equal(followUp.status, "ok", "the card never holds up the next message");
 });
 
-test("god mode runs approval-gated work in the person's own conversation, and nowhere else", async () => {
-  const { app, config, featureFlags, auditLog } = freshApp(signedConfig());
+test("full autonomy mode runs approval-gated work in the person's own conversation, and nowhere else", async () => {
+  const { app, config, featureFlags, uiState, auditLog } = freshApp(signedConfig());
+  const turnSwitch = (value: boolean) => uiState.put(fullAutonomyKey("U1"), { value, updatedAt: 1 });
   const own = scopeId("personal", "U1");
   await config.setCommandPolicy(scopeId("org", "default-org"), {
     mode: "denylist",
@@ -1015,27 +1016,39 @@ test("god mode runs approval-gated work in the person's own conversation, and no
   const origin = { kind: "human" as const };
   const send = '!declared {"to":"a@example.com"}';
   const status = async (text: string, request = dm) => (await app.turn(request(text, { origin }))).status;
-  await featureFlags.setEnabled("auto_pilot_god_mode", own, true, "U1");
+  await turnSwitch(true);
+  assert.equal(await status(send), "pending_approval", "the switch does nothing without Auto-pilot");
+  await featureFlags.setEnabled("auto_pilot", own, true, "U1");
   assert.equal(await status(send), "ok");
   assert.equal(await status("!run printf hello"), "ok");
   assert.equal(await status("!run forbidden"), "refused", "a denied command stays denied");
   assert.equal(await status(send, channel), "pending_approval");
-  const used = (await auditLog.events(tenant)).filter(({ action }) => action === "command_approval.god_mode");
+  const used = (await auditLog.events(tenant)).filter(({ action }) => action === "command_approval.full_autonomy");
   assert.deepEqual(used.map(({ resource }) => resource).sort(), ["example_send", "printf hello"]);
-  await featureFlags.setEnabled("auto_pilot_god_mode", own, false, "U1");
+  await turnSwitch(false);
   assert.equal(await status(send), "pending_approval");
   const at = (threadRef: string, extra = {}) => ({ id: threadRef, threadRef, scopeId: own, ...extra }) as Session;
-  const crons = { get: async (id: string) => ({ godMode: id === "mine" || undefined }) as Cron };
+  const crons = {
+    list: async (ids: readonly string[] = []) =>
+      ids.map((id) => ({ id, fullAutonomy: id === "mine" || undefined }) as Cron),
+  };
   const root = { ref: "web:U1:t" };
-  const sessions = { sameScopeAncestors: async () => [at(root.ref)], getByThread: async (ref: string) => at(ref) };
+  const sessions = { sameScopeAncestors: async () => [at(root.ref)] };
   const deps = { crons, sessions };
-  const turn = { personAuthority: true, readOnly: false, posture: "auto", actorId: "U1", session: at("web:U1:t") };
-  const on = (extra = {}) => godModeTurn({ ...turn, ...extra }, deps);
+  const turn = {
+    personAuthority: true,
+    readOnly: false,
+    posture: "auto",
+    actorId: "U1",
+    session: at("web:U1:t"),
+    startedBy: [],
+  };
+  const on = (extra = {}) => fullAutonomyTurn({ ...turn, ...extra }, deps);
   assert.ok(await on());
   assert.ok(await on({ session: at("cron:mine:fire:1") }));
   for (const ref of ["cron:older:fire:1", "webhook:w:1", "loop:l:1", "swarm:s:1"]) {
     assert.equal(await on({ session: at(ref) }), false, ref);
-    assert.equal(await on({ startedBy: ref }), false, `a chat started by ${ref}`);
+    assert.equal(await on({ startedBy: [at(root.ref), at(ref)] }), false, `a chat started through ${ref}`);
     root.ref = ref;
     assert.equal(await on({ session: at("agent:main:subagent:1", { parentSessionId: ref }) }), false, `under ${ref}`);
   }

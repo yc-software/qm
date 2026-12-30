@@ -67,7 +67,7 @@ export interface Cron extends TriggerBase {
   script?: CronScript;
   sharedFrom?: string;
   forkedAt?: number;
-  godMode?: true;
+  fullAutonomy?: true;
 
   lastFireNote?: CronFireNote;
 }

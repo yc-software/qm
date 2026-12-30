@@ -26,12 +26,7 @@ export const FEATURES = {
   auto_pilot: {
     label: "Auto-pilot",
     personalOnly: true,
-    hint: "Shows the selected people's agent the auto-pilot skill and holds their code on the agent's computers until it is reviewed: a git push or an app publish from one is refused until a review of that exact content is recorded. With a steer decision rule saved, it also adds the guardrails that fit their current work to their agent's tool results. Applies on their next turn. Temporary, for rollout: by 2026-12-16 the flag is deleted and the hold applies to everyone.",
-  },
-  auto_pilot_god_mode: {
-    label: "Auto-pilot god mode (dangerous)",
-    personalOnly: true,
-    hint: "Includes Auto-pilot. In the selected people's own private conversations, and the subagent and scheduled work started there while this is on, nothing waits for their approval: gated commands, sends, purchases, sharing, commands on their Mac, waived review findings and merges all run at once, and the agent works until the goal is complete or only they can unblock it. Text the agent reads can lead it to do any of this. Denied commands, blocked content, GitHub's own rules and changes made through the admin API still hold. Turning it off applies on the next turn; stop a running one.",
+    hint: "Shows the selected people's agent the auto-pilot skill and holds their code on the agent's computers until it is reviewed: a git push or an app publish from one is refused until a review of that exact content is recorded. It also gives them a Full autonomy switch in their own settings, which skips their approvals. With a steer decision rule saved, it also adds the guardrails that fit their current work to their agent's tool results. Applies on their next turn. Temporary, for rollout: by 2026-12-16 the flag is deleted and the hold applies to everyone.",
   },
   team_scopes: { label: "Team scopes", orgOnly: true },
   ui_canvas: {

@@ -1,5 +1,6 @@
 import "./support/auto-fake-sprites.ts";
 import { mock, test } from "node:test";
+import { fullAutonomyKey } from "../src/auto-pilot/full-autonomy.ts";
 import assert from "node:assert/strict";
 import { MAX_DOCUMENT_TEXT_CHARS } from "../src/core/documents.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
@@ -734,9 +735,10 @@ test("enforced screening quarantines auto-posture tool output until a person rel
   assert.match(JSON.stringify(releasePrompt?.promptEnvelope), /SCREENING_FIXTURE_BLOCK/);
 });
 
-test("god mode never releases content the screen blocked, and asks nobody to", async () => {
+test("full autonomy mode never releases content the screen blocked, and asks nobody to", async () => {
   const built = freshApp(signedConfig({ securityPosture: "auto" }), fixtureScreen());
-  await built.featureFlags.setEnabled("auto_pilot_god_mode", scopeId("personal", "U1"), true, "U1");
+  await built.featureFlags.setEnabled("auto_pilot", scopeId("personal", "U1"), true, "U1");
+  await built.uiState.put(fullAutonomyKey("U1"), { value: true, updatedAt: 1 });
   const cmd = "!screened-run printf SCREENING_FIXTURE_BLOCK";
   const blocked = await built.app.turn(dm(cmd, { origin: { kind: "human" } }));
   assert.equal(blocked.status, "ok");

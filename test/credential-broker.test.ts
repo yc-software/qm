@@ -794,19 +794,24 @@ test("an armed turn merges through the broker only the head core cleared", async
 
 const pendingCheck = { ...check(), status: "IN_PROGRESS", conclusion: null };
 
-test("god mode merges a needs-human or waived review, but not open findings, no review or failing checks", async () => {
+test("full autonomy mode merges a needs-human or waived review, but not open findings, no review or failing checks", async () => {
   const [sha, from] = ["a".repeat(40), "c".repeat(40)];
   const accepted = (await clearedReview(sha, from).get(sha))!;
   const finding = { where: "a.ts:1", guardrail: "SC", severity: "high", why: "w", fix: "f" };
   const flagged = { ...accepted, verdict: "request-changes" as const, findings: [finding] };
   const waived = { ...flagged, waivers: [{ finding: findingText(finding), reason: "wrong", by: "U1", at: 0 }] };
-  const merge = async (record: ReviewRecord | null, godMode: boolean, conclusion?: string) => {
+  const merge = async (record: ReviewRecord | null, fullAutonomy: boolean, conclusion?: string) => {
     const pull = githubPull(sha, from);
     if (conclusion) pull.data.repository.pullRequest.statusCheckRollup = rollup(sha, check(conclusion));
     const fetchImpl = captureFetch(JSON.stringify(pull)).fetch;
     return (
       await brokerCredentialCall(
-        base({ ...reviewedMerge(sha, from), reviews: { get: async () => record }, godMode, fetchImpl }),
+        base({
+          ...reviewedMerge(sha, from),
+          reviews: { get: async () => record },
+          fullAutonomy: async () => fullAutonomy,
+          fetchImpl,
+        }),
       )
     ).status;
   };

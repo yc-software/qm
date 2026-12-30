@@ -115,14 +115,15 @@ test("requests not made by an agent pass straight through", async () => {
   assert.equal(await actionApproved({ ...ctx, capability: null }, { summary: "x" }), true);
 });
 
-test("god mode signs off the person's own requests while it is on, but never admin changes", async () => {
-  const signedOff = async (path: string, enabled: boolean, godMode?: true) => {
+test("full autonomy mode signs off the person's own requests while it is on, but never admin changes", async () => {
+  const signedOff = async (path: string, enabled: boolean, fullAutonomy?: true) => {
     const { ctx } = harness();
     const audited: string[] = [];
     Object.assign(ctx, { tenant: testTenant, url: new URL(`http://core${path}`) });
-    Object.assign(ctx.capability!, { godMode });
+    Object.assign(ctx.capability!, { fullAutonomy });
     Object.assign(ctx.deps, {
-      featureFlags: { enabledFor: async () => new Set(enabled ? ["auto_pilot_god_mode"] : []) },
+      featureFlags: { enabled: async () => true },
+      uiState: { get: async () => ({ value: enabled, updatedAt: 1 }) },
       auditLog: { record: (_: unknown, { resource }: { resource: string }) => audited.push(resource) },
     });
     return [await actionApproved(ctx, { summary: "Make it public" }), audited.length];

@@ -104,7 +104,7 @@ import { tenantSettings } from "../tenants/settings.ts";
 import { GENERIC_CHAT } from "../surfaces/generic-chat/protocol.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
 import { deriveTurnOutcome } from "./turn-outcome.ts";
-import { autoPilotMode, GOD_MODE_NOTE, godModeTurn } from "../auto-pilot/god-mode.ts";
+import { autoPilotMode, FULL_AUTONOMY_NOTE, fullAutonomyTurn } from "../auto-pilot/full-autonomy.ts";
 import { applyPromptVars, loadProtocolFile, type PromptVars } from "../resolution/prompt-vars.ts";
 import { cleanBrandingLabel, resolveBranding } from "../resolution/branding.ts";
 import { resolveTurnContext } from "../resolution/turn-context.ts";
@@ -328,7 +328,7 @@ const ACTIVITY_KINDS = new Set<ItemKind>([
 
 const SHARED_CORE_MD = loadProtocolFile("shared-core");
 const AUTO_PILOT_MD = loadProtocolFile("auto-pilot");
-const GOD_MODE_MD = loadProtocolFile("god-mode");
+const FULL_AUTONOMY_MD = loadProtocolFile("full-autonomy");
 const MODE_CONVERSATION_MD = loadProtocolFile("mode-conversation");
 const REPLY_DELIVERY_MD = loadProtocolFile("reply-delivery");
 const MODE_AUTONOMOUS_MD = loadProtocolFile("mode-autonomous");
@@ -1312,7 +1312,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               swallowAs("orchestrator: configured connector providers", []),
             )
           : [],
-        deps.signingSecret && deps.apiBaseUrl && deps.featureFlags ? autoPilotMode(deps.featureFlags, actor.id) : "off",
+        deps.signingSecret && deps.apiBaseUrl && deps.featureFlags
+          ? autoPilotMode({ featureFlags: deps.featureFlags, uiState: deps.uiState }, actor.id)
+          : "off",
       ]);
       const reviewGate = autoPilot !== "off";
       const {
@@ -1414,16 +1416,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : threadSession;
       screenSession.id = session.id;
       const origin = await originOf(session);
-      const godMode =
-        autoPilot === "god" &&
-        (await godModeTurn(
+      const fullAutonomy =
+        autoPilot === "full" &&
+        (await fullAutonomyTurn(
           {
             personAuthority: personAuthorityTurn,
             readOnly: strictReadOnly,
             posture: securityPolicy.posture,
             actorId: actor.id,
             session,
-            startedBy: delegated?.threadRef,
+            startedBy: delegated?.startedBy ?? [],
           },
           deps,
         ));
@@ -1564,7 +1566,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         session,
         resolution,
         audit,
-        godMode,
+        fullAutonomy,
       });
       const credentialCatalog = await createCredentialCatalog({
         tenant,
@@ -1672,7 +1674,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         connectorEnv,
         turnContextBlocks,
         reviewGate,
-        godMode,
+        fullAutonomy,
       });
       const egressTokenForTurn = await egressTokenForPolicy(resolution.egress);
       await tracePhase("turn.credentials", () =>
@@ -2113,7 +2115,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const turnMcpTools = connectorTurn ? context.mcpTools(personAuthority, mcpToolsReady) : undefined;
         const baseTools = createToolContext({
           tenant,
-          ...(reviewGate ? { autoPilot: { ...deps.autoPilot, godMode } } : {}),
+          ...(reviewGate ? { autoPilot: { ...deps.autoPilot, fullAutonomy } } : {}),
           desktopCall: mayDriveDesktop(input)
             ? desktopCallFor(
                 {
@@ -3113,12 +3115,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                     authorizeCommand,
                     audit,
                     quarantineReleaseApprovals,
-                    godMode,
+                    fullAutonomy,
                   }),
                 }
               : {}),
             ...(botRequester ? { approvalUnavailable: BOT_REQUESTER_APPROVAL_NOTE } : {}),
-            ...(godMode ? { approvalUnavailable: GOD_MODE_NOTE } : {}),
+            ...(fullAutonomy ? { approvalUnavailable: FULL_AUTONOMY_NOTE } : {}),
             toolApprovalGate: (tool: string, callKey?: string, grant?: ApprovalGrantOffer) => {
               if (callKey) return authorizeGatedCall(tool, callKey, grant);
               return securityPolicy.toolApprovals !== "all" || authorizeToolCall(tool);
@@ -3127,7 +3129,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               promptSnapshot.frame,
               promptSnapshot.body,
               tools.autoPilot && !strictReadOnly && AUTO_PILOT_MD,
-              godMode && GOD_MODE_MD,
+              fullAutonomy && FULL_AUTONOMY_MD,
             ]
               .filter(Boolean)
               .join("\n\n"),

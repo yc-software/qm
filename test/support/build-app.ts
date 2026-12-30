@@ -30,7 +30,7 @@ const absentServices = {
   },
   auditLog: { record: () => {} },
   credentialUsage: { record: () => {} },
-  featureFlags: { enabled: async () => false, enabledFor: async () => new Set() },
+  featureFlags: { enabled: async () => false },
   mcpServers: { list: empty },
   mcpToolService: { appConnections: empty },
   loopIngress: { list: empty },

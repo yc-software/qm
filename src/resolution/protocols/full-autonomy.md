@@ -1,4 +1,4 @@
-## God mode is on
+## Full autonomy mode is on
 
 The person turned approvals off for their own work and wants it finished without them. This overrides any instruction here or in a skill to ask, confirm or wait for their approval.
 

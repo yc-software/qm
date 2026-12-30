@@ -57,12 +57,12 @@ export async function ownsCron(
 export async function cronTaskRewrite(
   app: Parameters<typeof ownsCron>[0] & Pick<App, "isOrgAdmin">,
   cron: Cron,
-  editor: ActingClaims & Pick<CapabilityClaims, "godMode">,
-): Promise<Pick<CronPatch, "owner" | "script" | "expectedAuthority" | "godMode">> {
+  editor: ActingClaims & Pick<CapabilityClaims, "fullAutonomy">,
+): Promise<Pick<CronPatch, "owner" | "script" | "expectedAuthority" | "fullAutonomy">> {
   const expectedAuthority = { owner: cron.owner, ownerScopeId: cron.ownerScopeId };
   const written = {
     expectedAuthority,
-    ...(cron.godMode === editor.godMode ? {} : { godMode: editor.godMode ?? null }),
+    ...(cron.fullAutonomy === editor.fullAutonomy ? {} : { fullAutonomy: editor.fullAutonomy ?? null }),
   };
   if (actsAsScope(cron.owner, cron.ownerScopeId) || (await ownsCron(app, cron, editor))) return written;
   if (editor.scopeId === undefined && (await asOrgAdmin(app, editor))) return written;

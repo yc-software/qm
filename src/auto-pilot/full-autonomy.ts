@@ -1,0 +1,65 @@
+import type { CapabilityClaims } from "../auth/capability-token.ts";
+import type { CronStore } from "../cron/cron-store.ts";
+import { personKey } from "../directory/person.ts";
+import type { FeatureFlagStore } from "../feature-flags.ts";
+import { cronIdOf, sessionOrigin, type SessionStore } from "../sessions/session-store.ts";
+import { uiStateId, type UiStateStore } from "../surfaces/ui-state.ts";
+import { personalScope, type Session } from "../types.ts";
+
+export const FULL_AUTONOMY_NOTE =
+  "Full autonomy mode asks nobody for approval, and it never releases content the security screen blocked. Continue without that content.";
+
+interface ModeDeps {
+  featureFlags: Pick<FeatureFlagStore, "enabled">;
+  uiState: Pick<UiStateStore, "get">;
+}
+
+export const fullAutonomyKey = (actorId: string): string => uiStateId(personKey(actorId), "auto-pilot:full-autonomy");
+
+export async function autoPilotMode(deps: ModeDeps, actorId: string): Promise<"off" | "reviewed" | "full"> {
+  if (!(await deps.featureFlags.enabled("auto_pilot", personalScope(actorId)))) return "off";
+  return (await deps.uiState.get(fullAutonomyKey(actorId)))?.value === true ? "full" : "reviewed";
+}
+
+export async function fullAutonomyTurn(
+  turn: {
+    personAuthority: boolean;
+    readOnly: boolean;
+    posture: string;
+    actorId: string;
+    session: Session;
+    startedBy: Session[];
+  },
+  deps: {
+    sessions: Pick<SessionStore, "sameScopeAncestors">;
+    crons?: Pick<CronStore, "list">;
+  },
+): Promise<boolean> {
+  if (!turn.personAuthority || turn.readOnly || turn.posture === "strict") return false;
+  const chain = [turn.session, ...turn.startedBy];
+  if (chain.some((session) => session.scopeId !== personalScope(turn.actorId))) return false;
+  const children = chain.filter((session) => session.parentSessionId).map((session) => session.threadRef);
+  const ancestors = children.length ? await deps.sessions.sameScopeAncestors([...new Set(children)]) : [];
+  const known = new Map([...chain, ...ancestors].map((session) => [session.id, session]));
+  const cronIds = new Set<string>();
+  for (const session of chain) {
+    const seen = new Set<string>();
+    let root: Session | undefined = session;
+    while (root?.parentSessionId && !seen.has(root.id)) {
+      seen.add(root.id);
+      root = known.get(root.parentSessionId);
+    }
+    if (!root || root.parentSessionId) return false;
+    const cronId = cronIdOf(root.threadRef);
+    if (cronId) cronIds.add(cronId);
+    else if (sessionOrigin(root.threadRef) !== "conversation") return false;
+  }
+  if (!cronIds.size) return true;
+  const marked = (await deps.crons?.list([...cronIds]))?.filter((cron) => cron.fullAutonomy === true);
+  return marked?.length === cronIds.size;
+}
+
+export const fullAutonomyCall = async (
+  deps: ModeDeps,
+  claims: Pick<CapabilityClaims, "fullAutonomy" | "actorId"> | null | undefined,
+): Promise<boolean> => claims?.fullAutonomy === true && (await autoPilotMode(deps, claims.actorId)) === "full";

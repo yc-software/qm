@@ -670,7 +670,7 @@ export interface ToolResultScreenTurn {
   authorizeCommand: ApprovalLedger["authorizeCommand"];
   audit: InboundScreenTurn["audit"];
   quarantineReleaseApprovals: ApprovalLedger["quarantineReleaseApprovals"];
-  godMode: boolean;
+  fullAutonomy: boolean;
 }
 
 export function createToolResultScreen(turn: ToolResultScreenTurn) {
@@ -683,7 +683,7 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
     authorizeCommand,
     audit,
     quarantineReleaseApprovals,
-    godMode,
+    fullAutonomy,
   } = turn;
   return async ({
     tool,
@@ -736,7 +736,7 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
       });
       if (
         !turnLocal &&
-        !godMode &&
+        !fullAutonomy &&
         input.botActor !== true &&
         !quarantineReleaseApprovals.some(
           (qa) =>

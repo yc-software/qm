@@ -65,7 +65,7 @@ export interface CapabilityTurn {
   connectorEnv: Record<string, string>;
   turnContextBlocks: SystemContextBlocks;
   reviewGate: boolean;
-  godMode: boolean;
+  fullAutonomy: boolean;
 }
 
 export async function mintTurnCapabilities(turn: CapabilityTurn) {
@@ -98,7 +98,7 @@ export async function mintTurnCapabilities(turn: CapabilityTurn) {
     ...(turn.session.ephemeral ? { ephemeral: true as const } : {}),
     ...(input.botActor ? { botActor: true } : {}),
     ...(actAsActor ? { actAsActor: true } : {}),
-    ...(turn.godMode ? { godMode: true as const } : {}),
+    ...(turn.fullAutonomy ? { fullAutonomy: true as const } : {}),
   };
   const tenant = ambientTenant();
   const { actorIsOrgAdmin, actorAdminRole, orgMemoryWritable, controlClaims, scopeAttestation } =
