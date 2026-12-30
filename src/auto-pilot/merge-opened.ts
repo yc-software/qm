@@ -1,20 +1,13 @@
-import { readFileSync } from "node:fs";
 import { SIGNAL_RETENTION_MS } from "../runs/run-signal-store.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import type { Item } from "../sessions/items.ts";
-import { visibleMessages } from "../sessions/session-share.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { errorCategory, swallow } from "../util/errors.ts";
-import { untrustedText } from "../util/text.ts";
-import { chatBefore, chatBetween, everyPage, ownWordsBefore, type ChatSignals } from "./merge-chat.ts";
+import { chatBefore, CHAT_PAGE, chatUpTo, ownWordsBefore, type ChatSignals } from "./merge-chat.ts";
 import { personalRequest } from "./merge-context.ts";
 import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
 import { chatJudge } from "./merge-judge.ts";
-import { openedKey, type MergeQuestionStore } from "./merge-questions.ts";
-import { endingJson } from "./review.ts";
+import { openedKey, type ApprovalRule, type MergeQuestionStore } from "./merge-questions.ts";
 import { ReviewTooLarge, type AskReviewer } from "./service.ts";
-
-const MERGE_NOTES_PROMPT = readFileSync(new URL("./merge-notes.md", import.meta.url), "utf8");
 
 const sameCase = (target: ReviewedTarget) => ({
   ...target,
@@ -24,73 +17,25 @@ const sameCase = (target: ReviewedTarget) => ({
 
 type Repo = Pick<MergeTarget, "owner" | "repo">;
 
-function openingKey({ owner, repo }: Repo, head: string) {
+function openingKey(threadRef: string, { owner, repo }: Repo, head: string) {
   const colon = head.indexOf(":");
   const account = colon < 0 ? owner : head.slice(0, colon);
-  return `chat-pr-opening:${`${owner}/${repo}:${account}`.toLowerCase()}:${head.slice(colon + 1)}`;
+  return `chat-pr-opening:${threadRef}:${`${owner}/${repo}:${account}`.toLowerCase()}:${head.slice(colon + 1)}`;
 }
 
 export type RecordedOpening = Awaited<ReturnType<typeof recordOpening>>;
 
 export async function recordOpening(tenant: Tenant, questions: MergeQuestionStore, run: Run, repo: Repo, head: string) {
   const { id: replyRunId, sessionId: threadRef, request } = run;
-  const key = openingKey(repo, head);
-  const attempt = await questions.open(tenant, key, { threadRef, actorId: request.actor.id, replyRunId });
+  const key = openingKey(threadRef, repo, head);
+  const attempt = await questions.open(tenant, key);
   return {
-    link: (target: ReviewedTarget) => questions.link(tenant, key, sameCase(target), attempt),
+    link: (target: ReviewedTarget) => {
+      const opened = { ...sameCase(target), key: openedKey(threadRef, target), threadRef };
+      return questions.link(tenant, key, attempt, { ...opened, actorId: request.actor.id, replyRunId });
+    },
     forget: () => questions.forget(tenant, key, attempt),
   };
-}
-
-export const holdUnlinkedOpening = (
-  tenant: Tenant,
-  questions: MergeQuestionStore,
-  target: ReviewedTarget,
-  head: string,
-) => questions.holdUnlinked(tenant, openingKey(target, head), sameCase(target));
-
-async function mergeNotes(
-  tenant: Tenant,
-  { questions, sessions, ask }: Pick<UpFrontDeps, "questions" | "sessions" | "ask">,
-  sessionId: string,
-  beforeSeq: number,
-) {
-  let { through, noted } = await questions.notes(tenant, sessionId);
-  const unread =
-    through < beforeSeq
-      ? visibleMessages(await chatBetween(sessions, sessionId, { sinceSeq: through, beforeSeq }))
-      : [];
-  if (!unread.length) return noted.filter((seq) => seq < beforeSeq);
-  const line = ({ seq, role, text }: (typeof unread)[number]) => [seq, role === "assistant" ? "QM" : "person", text];
-  const quoted = (tag: string, lines: unknown[]) => `<${tag}>\n${untrustedText(JSON.stringify(lines))}\n</${tag}>`;
-  const selected = visibleMessages(await chatBetween(sessions, sessionId, { seqs: noted })).map(line);
-  const parts = [unread];
-  for (let part = parts.shift(); part; part = parts.shift()) {
-    const lines = part.map(line);
-    let found: unknown;
-    try {
-      const judged = await ask(MERGE_NOTES_PROMPT, `${quoted("selected", selected)}\n${quoted("chat", lines)}`);
-      found = judged && endingJson(judged.answer, "noted").noted;
-    } catch (error) {
-      if (!(error instanceof ReviewTooLarge) || part.length === 1) {
-        swallow("auto-pilot: unread merge notes", errorCategory(error));
-        return;
-      }
-      const half = Math.ceil(part.length / 2);
-      parts.unshift(part.slice(0, half), part.slice(half));
-      continue;
-    }
-    const seqs = new Set(part.map(({ seq }) => seq));
-    if (!Array.isArray(found) || !found.every((seq) => seqs.has(seq))) {
-      swallow("auto-pilot: unread merge notes", "invalid selection");
-      return;
-    }
-    noted = [...noted, ...found];
-    selected.push(...lines.filter(([seq]) => found.includes(seq)));
-    through = parts[0]?.[0]!.seq ?? beforeSeq;
-    await questions.saveNotes(tenant, sessionId, { through, noted });
-  }
-  return noted.filter((seq) => seq < beforeSeq);
 }
 
 export type NoUpFrontApproval = { why: string; absent?: true; unread?: true; disclosure?: string | undefined };
@@ -101,7 +46,8 @@ type UpFrontDeps = {
   runs: Pick<RunStore, "get">;
   sessions: Parameters<typeof chatBefore>[0];
   ask: AskReviewer;
-  lenient?: boolean | undefined;
+  rule: ApprovalRule;
+  headBranch?: string | undefined;
 };
 
 export async function upFrontRequest(
@@ -112,23 +58,27 @@ export async function upFrontRequest(
   target: ReviewedTarget,
 ) {
   const no = (why: string, more: Omit<NoUpFrontApproval, "why"> = {}): NoUpFrontApproval => ({ why, ...more });
-  const { questions, lenient } = deps;
+  const { questions, rule, headBranch } = deps;
   const key = openedKey(threadRef, target);
   const recorded = await questions.matches(tenant, { ...sameCase(target), key, threadRef }, Date.now());
   if (typeof recorded === "string") return no(recorded);
-  if (!recorded?.replyRunId) return no("no request is recorded as opening this PR", { absent: true });
+  if (!recorded?.replyRunId) {
+    if (headBranch && (await questions.unlinked(tenant, openingKey(threadRef, target, headBranch))))
+      return no("this conversation opened a PR from this branch, but which one was not recorded");
+    return no("no request is recorded as opening this PR", { absent: true });
+  }
   const replied = await deps.runs.get(recorded.replyRunId);
-  if (replied?.sessionId !== threadRef || (!lenient && replied.request.actor.id !== actorId))
+  if (replied?.sessionId !== threadRef || (rule.live && replied.request.actor.id !== actorId))
     return no("the request that opened this PR is unavailable");
   const before = await chatBefore(deps.sessions, replied);
   if (before.why !== undefined) return no(before.why, replied.request.origin.kind === "human" ? {} : { absent: true });
-  if (!lenient && !personalRequest(replied, before.reply))
+  if (rule.live && !personalRequest(replied, before.reply))
     return no("the request that opened this PR is not a plain personal message");
   const spent = await questions.spent(tenant, replied.id, recorded);
   if (spent) return no(spent, { disclosure: spent });
   const asked = { actor: replied.request.actor, threadRef };
-  const decide = async (items: Item[], worked = items) => {
-    const { text, turns, dropped } = await ownWordsBefore(tenant, deps.signals, items, asked, worked);
+  const decide = async (items: Item[]) => {
+    const { text, turns, dropped } = await ownWordsBefore(tenant, deps.signals, items, asked);
     const chat = { ...before, text, turns, askedAt: text ? items[0]!.createdAt : replied.createdAt };
     const judgeOf = (read: typeof chat) => chatJudge(tenant, questions, deps.ask, target, read, replied, null, true);
     const judge = judgeOf(chat);
@@ -148,24 +98,19 @@ export async function upFrontRequest(
     }
     return no(why, consent === "ask" ? {} : { absent: true });
   };
-  const settle = async (items: Item[], worked = items) => {
-    const whole = await decide(items, worked);
+  const settle = async (items: Item[]) => {
+    const all = await decide(items);
     const traceable = items.filter(({ createdAt }) => createdAt > Date.now() - SIGNAL_RETENTION_MS);
-    if ("why" in whole || traceable.length === items.length || !("why" in (await decide(traceable)))) return whole;
+    if ("why" in all || traceable.length === items.length || !("why" in (await decide(traceable)))) return all;
     return no("this merge was asked for too long ago to tell whether the work was stopped since");
   };
-  const recent = await settle(before.items);
-  if (!("why" in recent) || !recent.absent || !before.unreadBefore) return recent;
-  const noted = await mergeNotes(tenant, deps, before.sessionId, before.unreadBefore);
-  if (!noted) return no("QM could not check the older messages for a merge request", { unread: true });
-  const read = new Set(before.items.map(({ seq }) => seq));
-  const seqs = noted.filter((seq) => !read.has(seq));
-  if (!seqs.length) return recent;
-  const older = await chatBetween(deps.sessions, before.sessionId, { seqs });
-  const between = await everyPage(deps.sessions, before.sessionId, {
-    sinceSeq: Math.min(...seqs),
-    beforeSeq: before.unreadBefore,
-    messagesOnly: "user",
-  });
-  return settle([...older, ...before.items], [...between, ...before.items]);
+  for (let span = CHAT_PAGE; ; span *= 4) {
+    const { items, whole } = await chatUpTo(deps.sessions, before.reply, span);
+    const settled = await settle(items).catch((error: unknown) => {
+      if (error instanceof ReviewTooLarge)
+        return no("the conversation is too long to check for a merge request", { unread: true });
+      throw error;
+    });
+    if (whole || !("why" in settled) || !settled.absent) return settled;
+  }
 }

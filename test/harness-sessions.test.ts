@@ -39,6 +39,7 @@ function setup(now = Date.now) {
       ownerScopeId: scopeId("personal", "U1"),
       destination: { type: "slack", target: "D1:1.1", audienceScopeId: scopeId("personal", "U1") },
       threadRef: "thread-1",
+      runId: "opening",
       harness: "claude-code",
       purpose: "fix the flaky test",
     });
@@ -70,6 +71,7 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
   await until(() => calls.length > 0);
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.conversation.threadRef, "thread-1");
+  assert.equal(calls[0]!.continuesRunId, "opening");
   assert.match(calls[0]!.text, /Which test\?/);
 
   const waiting = harness.sync((await harness.get(s.id))!, { events, commandCursor: 0, wait: true });

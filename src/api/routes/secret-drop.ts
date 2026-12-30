@@ -470,6 +470,7 @@ async function mintDrop(ctx: ApiCtx): Promise<void> {
           ...(wantsGrant && capability.scopeVersion ? { scopeVersion: capability.scopeVersion } : {}),
           ...(dest.ok && dest.destination ? { destination: dest.destination } : {}),
           ...(capability.threadRef ? { threadRef: capability.threadRef } : {}),
+          ...(capability.runId ? { runId: capability.runId } : {}),
         }),
     requiresToken: true,
   });
@@ -640,6 +641,7 @@ async function redeemDrop(ctx: ApiCtx): Promise<void> {
         audienceScopeId: drop.audienceScopeId!,
         ...(drop.destination ? { destination: drop.destination } : {}),
         ...(drop.threadRef ? { threadRef: drop.threadRef } : {}),
+        ...(drop.runId ? { runId: drop.runId } : {}),
         ...(grantId ? { grantId } : {}),
         ...(meta.credentialHandle ? { credentialHandle: meta.credentialHandle } : {}),
         granted: !!grantId,

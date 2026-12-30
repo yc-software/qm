@@ -108,7 +108,7 @@ async function watchScope(
   if (!questions) throw new WatchError("Approval records unavailable");
   const upFront = await upFrontRequest(
     tenant,
-    { ...deps, questions, ask: (system, prompt) => ask(system, prompt, signal) },
+    { ...deps, questions, rule: { live: true, spend: true }, ask: (system, prompt) => ask(system, prompt, signal) },
     run.sessionId,
     run.request.actor.id,
     reviewed,

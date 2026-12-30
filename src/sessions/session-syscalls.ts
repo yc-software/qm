@@ -615,7 +615,12 @@ export const USER_STOP = "by user";
 export const USER_STOP_ALL = "by user (subagents too)";
 export const PERSON_STOPS: readonly string[] = [USER_STOP, USER_STOP_ALL, ANCESTOR_STOP];
 
-type StopRequest = { reason?: string | undefined; scope?: StopScope; botRunsOnly?: boolean };
+type StopRequest = {
+  reason?: string | undefined;
+  scope?: StopScope;
+  botRunsOnly?: boolean;
+  pressedIn?: string;
+};
 
 export const sparesDescendants = (scope: StopScope | undefined): boolean => scope === "run" || scope === "session";
 
@@ -676,9 +681,7 @@ export async function stopSessionRuns(
       ...(stop.reason ? { reason: stop.reason } : {}),
       ...(stop.scope ? { scope: stop.scope } : {}),
       ...(stop.botRunsOnly ? { botRunsOnly: true } : {}),
-      ...(run.status === "pending"
-        ? { threadRef: session.threadRef, delegatingRunId: run.request.delegatingRunId }
-        : {}),
+      ...(stop.pressedIn ? { pressedIn: stop.pressedIn } : {}),
     });
     const withdrawn =
       run.status === "pending" && (await deps.runs.withdraw(run.id, { unstartedOnly: sparesDescendants(stop.scope) }));
@@ -750,7 +753,9 @@ export async function stopSessionTree(
   let stopped = false;
   for (const session of tree) {
     const stop: StopRequest =
-      session.id === root.id ? { reason, botRunsOnly } : { reason: ANCESTOR_STOP, scope: "ancestor", botRunsOnly };
+      session.id === root.id
+        ? { reason, botRunsOnly }
+        : { reason: ANCESTOR_STOP, scope: "ancestor", botRunsOnly, pressedIn: root.threadRef };
     if ((await stopSessionRuns(treeDeps, session, stop)).length) stopped = true;
   }
   return stopped;

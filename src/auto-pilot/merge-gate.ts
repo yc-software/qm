@@ -258,6 +258,11 @@ function reviewedChanges(compared: Comparison, base: string, sha: string) {
 export type ReviewedTarget = MergeTarget & { from: string };
 export type ChangesAt = (target: ReviewedTarget) => Promise<ReturnType<typeof reviewedChanges>>;
 
+export interface PullEvidence {
+  changesAt: ChangesAt;
+  headBranch?: string;
+}
+
 export function changesIn(github: GitHubRequest, slug: string, target?: ReviewedTarget, known?: Comparison): ChangesAt {
   return async ({ sha, from }) => {
     if (!isCommit(sha) || !isCommit(from)) return { why: "invalid revision for comparison" };
@@ -271,12 +276,11 @@ type MergeCheck =
   | string
   | {
       target: ReviewedTarget;
-      headBranch?: string;
       needsConsent: boolean;
       fullAutonomy?: boolean;
       queuePullId?: string;
       readyPullId?: string;
-      changesAt?: ChangesAt;
+      pull?: PullEvidence;
     };
 
 export async function autoPilotMergeCheck(
@@ -327,10 +331,12 @@ export async function autoPilotMergeCheck(
   }
   return {
     target,
-    ...(pr.headRepositoryOwner ? { headBranch: `${pr.headRepositoryOwner.login}:${pr.headRefName}` } : {}),
     needsConsent,
     fullAutonomy,
-    changesAt: changesIn(github, slug, target, compared),
+    pull: {
+      changesAt: changesIn(github, slug, target, compared),
+      ...(pr.headRepositoryOwner ? { headBranch: `${pr.headRepositoryOwner.login}:${pr.headRefName}` } : {}),
+    },
     ...(pr.isMergeQueueEnabled ? { queuePullId: pr.id } : {}),
   };
 }

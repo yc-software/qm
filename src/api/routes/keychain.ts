@@ -440,6 +440,7 @@ const createAsk = keychainRoute(async (ctx, kc, capability) => {
     ...(ownerSpoke ? { ownerSpoke } : {}),
     ...(requesterDestination ? { requesterDestination } : {}),
     ...(capability.threadRef ? { requesterThreadRef: capability.threadRef } : {}),
+    ...(capability.runId ? { requesterRunId: capability.runId } : {}),
     purpose: b.purpose,
     ...(b.requestedMode !== undefined ? { requestedMode: b.requestedMode as GrantMode } : {}),
     ...(capability.botActor ? { botActor: true } : {}),

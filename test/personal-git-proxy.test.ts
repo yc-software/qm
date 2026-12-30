@@ -20,8 +20,8 @@ import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { testMap, testPgPool } from "./support/test-database.ts";
 import { deliverSubagentMail, wakeOwnParent } from "../src/sessions/subagent-mail.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
-import { createMergeQuestionStore, mergeClaimKey, openedKey } from "../src/auto-pilot/merge-questions.ts";
 import { ReviewTooLarge } from "../src/auto-pilot/service.ts";
+import { createMergeQuestionStore, mergeClaimKey } from "../src/auto-pilot/merge-questions.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { credentialHandle } from "../src/credentials/keychain.ts";
 import { verifyCapabilityToken, type CapabilityClaims } from "../src/auth/capability-token.ts";
@@ -591,6 +591,7 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   const review = (await clearedReview(sha, from).get(sha))!;
   let within: unknown = true;
   let readable = true;
+  let tooLong = Infinity;
   let queued = false;
   let judged = 0;
   let reviewing: (() => Promise<unknown>) | undefined;
@@ -608,9 +609,7 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
     if (lost) throw new Error("write failed");
     return questions.link(...opening);
   };
-  let noting: string[] = [];
   let aged: string | undefined;
-  let noted = true;
   const { getItems } = built.sessions;
   t.mock.method(built.sessions, "getItems", async (...read: Parameters<typeof getItems>) =>
     (await getItems(...read)).map((item) =>
@@ -643,13 +642,7 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   const ask = async (_: string, prompt: string) => {
     judged++;
     if (!readable) return { model: "test", answer: "unclear" };
-    if (prompt.startsWith("<selected>")) {
-      const lines: [number, string, string][] = JSON.parse(prompt.split("\n").at(-2)!);
-      if (lines.length > 150) throw new ReviewTooLarge();
-      noting.push(...lines.map(([, , said]) => said));
-      const found = lines.filter(([, , said]) => said.includes("merge it")).map(([seq]) => seq);
-      return { model: "test", answer: noted ? JSON.stringify({ noted: found }) : "unclear" };
-    }
+    if (prompt.split("Use blue").length > tooLong) throw new ReviewTooLarge();
     let answer: object = { consent: prompt.includes("merge it when green"), requests: [`o/r#${number}`] };
     if (prompt.includes("maybe merge")) answer = { consent: "ask" };
     if (prompt.includes("<revisions>")) await reviewing?.();
@@ -743,7 +736,7 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
     const create = { method: "POST", url: "https://api.github.com/repos/o/r/pulls" };
     const opened = await first.call({ ...create, body: JSON.stringify({ head: `b${number}` }) }, first.run.id);
     const { watchId } = opened.body as { watchId: string };
-    assert.equal(!watchId, drafted || lost || !noted, JSON.stringify(opened));
+    assert.equal(!watchId, drafted || lost || tooLong < Infinity, JSON.stringify(opened));
     await first.finish();
     const put = {
       method: "PUT",
@@ -799,7 +792,7 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
     const { child, run } = await delegated;
     const returned = "UPDATE runs SET status = 'done', returned_at = 1 WHERE tenant_id = $1 AND id = $2";
     assert.equal((await db.query(returned, [testTenant.id, run.id])).rowCount, 1);
-    return child;
+    return { ...child, runId: run.id };
   };
   for (const tier of ["needs-human", "low-risk"] as const) {
     const dropped = await kickoff(request, tier);
@@ -851,8 +844,19 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
       };
       const background = async ({ run, queue, delegate }: Awaited<ReturnType<typeof kickoff>>) => {
         const child = await worked(delegate(run));
-        await stopQueued((await queue("Job done", { origin: { kind: "automation" } }, child.threadRef)).run);
+        await stopQueued(
+          (await queue("Job done", { origin: { kind: "automation" }, continuesRunId: child.runId }, child.threadRef))
+            .run,
+        );
       };
+      const webhook = async ({ run, queue, delegate }: Awaited<ReturnType<typeof kickoff>>) => {
+        const child = await worked(delegate(run));
+        await stopQueued((await queue("Issue filed", { origin: { kind: "automation" } }, child.threadRef)).run);
+        const { run: fired } = await queue("Issue filed", { origin: { kind: "automation" } });
+        await stopQueued((await delegate(fired)).run);
+        await built.runs.withdraw(fired.id);
+      };
+      assert.equal(await attempt(webhook), 200, "stopping an unrelated automation leaves the approval");
       assert.equal(await attempt(background), 403, "a background wake continues the work its session was given");
       assert.equal(await attempt(unrelated), 200, "stopping other work in a reused session leaves the approval");
       const overheard = async ({ start, delegate }: Awaited<ReturnType<typeof kickoff>>) => {
@@ -869,14 +873,12 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   for (const submit of ["live", "wake"] as const)
     assert.equal(await (await kickoff("Build it and open a PR", "low-risk"))[submit]("thanks"), 200);
   for (const tier of ["needs-human", "low-risk"] as const) {
-    const long = (asked: string) => kickoff("Use the second option", tier, asked, ...Array(120).fill("Use blue"));
+    const long = (asked: string, more = 120) =>
+      kickoff("Use the second option", tier, asked, ...Array(more).fill("Use blue"));
     assert.equal(await (await long(request)).live("thanks"), 200, "a request far back in the chat still counts");
-    noting = [];
     const held = await long(request);
-    assert.equal(noting.filter((said) => said === request).length, 1);
     await held.say("hold off");
     assert.equal(await held.live("thanks"), 409, "and so does a later hold");
-    assert.equal(noting.filter((said) => said === request).length, 1, "older messages are sent to the model once");
     const halted = await long(request);
     await built.signals.send(halted.past[0]!.id, { kind: "abort", reason: USER_STOP });
     assert.equal(await halted.live("thanks"), 403, "and so does a Stop on that work");
@@ -887,12 +889,11 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
     aged = old.past[0]!.id;
     assert.equal(await old.live("thanks"), 403, "a request older than the Stop records holds");
     aged = undefined;
-    noted = false;
-    const unread = await long(request);
-    assert.equal(await unread.live("thanks"), 403, "older messages that cannot be read hold");
-    noted = true;
-    const other = await long("Build it and open a PR");
-    assert.equal(await other.live("thanks"), tier === "low-risk" ? 200 : 403, "no request anywhere changes nothing");
+    const unasked = tier === "low-risk" ? 200 : 403;
+    tooLong = 100;
+    assert.equal(await (await long(request)).live("thanks"), 403, "a chat too long to read holds");
+    tooLong = Infinity;
+    assert.equal(await (await long("Build it and open a PR")).live("thanks"), unasked);
   }
   drafted = true;
   const draft = await kickoff(request, "low-risk");
@@ -931,9 +932,7 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
       const asked = await kickoff("Use the second option", "low-risk", request, ...Array(more).fill("Use blue"));
       queries.mock.resetCalls();
       assert.equal(await asked[submit]("thanks"), submit === "watch" ? "merged" : 200);
-      reads.push(
-        queries.mock.calls.filter(({ arguments: [q] }) => JSON.stringify(q).includes("RECURSIVE asked AS")).length,
-      );
+      reads.push(queries.mock.calls.filter(({ arguments: [q] }) => JSON.stringify(q).includes("WITH stops AS")).length);
     }
     assert.ok(reads[0]);
     assert.equal(reads[0], reads[1], "earlier messages add no Stop queries");
@@ -964,7 +963,7 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   await standing.say("thanks");
   assert.match(await standing.watch(), /new instructions/, "only an up-front request reads past a later message");
   assert.equal(await (await kickoff("Build it and open a PR", "low-risk")).watch(), "merged");
-  assert.equal(writes, 29);
+  assert.equal(writes, 33);
 });
 
 test("chat consent follows one PR through reviewed fixes, using the approver's own credential", async () => {

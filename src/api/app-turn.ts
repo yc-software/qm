@@ -410,6 +410,7 @@ export function createTurnMethods(
         approvedRequest?.text === req.text &&
         samePerson(approvedRequest.actor.externalId, req.actor.externalId) &&
         approvedRequest.conversation.threadRef === req.conversation.threadRef;
+      const continuesRunId = req.continuesRunId ?? (sameApprovedMessage ? approvedRequest?.continuesRunId : undefined);
       let privateRequest = req.privateSessionMessage ? req : undefined;
       if (approvedRequest?.privateSessionMessage) privateRequest = approvedRequest;
       const storedApproval = privateRequest && privateRequest === approvedRequest ? privateRequest : undefined;
@@ -502,6 +503,7 @@ export function createTurnMethods(
         ...(sameApprovedMessage && approvedRequest?.delegatingRunId
           ? { delegatingRunId: approvedRequest.delegatingRunId }
           : {}),
+        ...(continuesRunId ? { continuesRunId } : {}),
         ...(req.deliveryTarget ? { deliveryTarget: req.deliveryTarget } : {}),
         ...(req.idempotencyKey ? { idempotencyKey: req.idempotencyKey } : {}),
         ...(req.deliveryCandidates?.length ? { deliveryCandidates: req.deliveryCandidates } : {}),

@@ -101,6 +101,7 @@ export interface Monitor extends TriggerBase {
   command: string;
   purpose?: string;
   threadRef: string;
+  runId?: string;
   instructions?: string;
   pattern?: string;
   cursor: number;

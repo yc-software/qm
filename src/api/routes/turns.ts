@@ -120,6 +120,7 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
     infrequentCron: _infrequentCron,
     redeliveryKey: _redeliveryKey,
     typedOn: _typedOn,
+    continuesRunId: _continuesRunId,
     ...safeBody
   } = body;
   if (typeof safeBody.idempotencyKey === "string" && safeBody.idempotencyKey.startsWith("slack:"))

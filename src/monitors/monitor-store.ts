@@ -16,6 +16,7 @@ interface CreateMonitorInput extends CreateTriggerInput {
   command: string;
   purpose?: string;
   threadRef: string;
+  runId?: string;
   instructions?: string;
   pattern?: string;
   cursor?: number;
@@ -73,6 +74,7 @@ export function createMonitorStore(backing: DurableMap<Monitor>): MonitorStore {
         command: input.command,
         ...(input.purpose ? { purpose: input.purpose } : {}),
         threadRef: input.threadRef,
+        ...(input.runId ? { runId: input.runId } : {}),
         ...(input.instructions !== undefined ? { instructions: input.instructions } : {}),
         ...(input.pattern !== undefined ? { pattern: input.pattern } : {}),
         cursor: input.cursor ?? 0,

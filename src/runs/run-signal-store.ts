@@ -20,8 +20,7 @@ export interface RunSignal {
   reason?: string;
   scope?: StopScope;
   botRunsOnly?: true;
-  threadRef?: string;
-  delegatingRunId?: string;
+  pressedIn?: string;
 }
 
 export type SignalReplayOutcome =
