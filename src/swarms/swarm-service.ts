@@ -277,16 +277,15 @@ export function createSwarmService(deps: {
       if (error instanceof SandboxAccessError) return null;
       throw error;
     });
-  const botComputerRule = async (swarmIds: readonly string[]): Promise<Pick<SwarmService, "botMayUseComputer">> => {
-    const loaded = new Map((await store.getMany(swarmIds)).map((swarm) => [swarm.id, swarm]));
-    return {
-      async botMayUseComputer(computer, turn) {
-        if (!computer.swarmId) return false;
-        const swarm = loaded.get(computer.swarmId) ?? (await store.get(computer.swarmId));
-        return !!swarm && botMayDirect(swarm, turn.actorId);
-      },
-    };
-  };
+  const botRule = (loaded: ReadonlyMap<string, Swarm>): Pick<SwarmService, "botMayUseComputer"> => ({
+    async botMayUseComputer(computer, turn) {
+      if (!computer.swarmId) return false;
+      const swarm = loaded.get(computer.swarmId) ?? (await store.get(computer.swarmId));
+      return !!swarm && botMayDirect(swarm, turn.actorId);
+    },
+  });
+  const botComputerRule = async (swarmIds: readonly string[]) =>
+    botRule(new Map((await store.getMany(swarmIds)).map((swarm) => [swarm.id, swarm])));
   const cutOffBot = async (before: Swarm, swarm: Swarm, reason: string): Promise<void> => {
     if (!botLostSwarm(swarm)) return;
     const computers = new Set(swarm.members.flatMap((member) => (member.sandboxId ? [member.sandboxId] : [])));
@@ -871,17 +870,15 @@ export function createSwarmService(deps: {
         await cutOffBot(swarm, swarm, sentWork);
         return swarm.messages.find((message) => message.id === previous.messageId)!;
       }
-      const checked = await Promise.all(
-        swarm.members.map(async (member) => {
-          if (member.state !== "ready" || !member.sessionId) return false;
-          const [session, participants] = await Promise.all([
-            sessions.get(member.sessionId),
-            sessions.participantsOf(member.sessionId),
-          ]);
-          return session?.scopeId === swarm.scopeId && rosterMatches(participants, swarm.participants);
-        }),
+      const ready = swarm.members.filter((member) => member.state === "ready" && member.sessionId);
+      const ids = ready.map((member) => member.sessionId ?? "");
+      const rosters = await sessions.participantsOfMany(ids);
+      const ok = new Set(
+        (await sessions.getMany({ ids, threadRefs: [] }))
+          .filter((s) => s.scopeId === swarm.scopeId && rosterMatches(rosters.get(s.id) ?? [], swarm.participants))
+          .map((s) => s.id),
       );
-      const eligible = swarm.members.filter((_, index) => checked[index]);
+      const eligible = ready.filter((member) => ok.has(member.sessionId ?? ""));
       const audience = resolveAudience(input.audience, eligible);
       const id = randomUUID();
       const updated = await update(auth, (swarm) => {
@@ -980,7 +977,7 @@ export function createSwarmService(deps: {
       });
     },
     botComputerRule,
-    botMayUseComputer: async (computer, turn) => (await botComputerRule([])).botMayUseComputer(computer, turn),
+    botMayUseComputer: botRule(new Map()).botMayUseComputer,
     notePersonUse,
     async control(caller, input) {
       const { auth, swarm } = await load(caller);
