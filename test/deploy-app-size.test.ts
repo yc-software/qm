@@ -24,7 +24,7 @@ function service(maxAppBytes?: number, failUpdate = false) {
       profile: { managedScaleToZero: false, ...(maxAppBytes ? { maxAppBytes } : {}) },
       apply: async () => {
         applies++;
-        if (failUpdate && applies > 1) throw new Error("provider rejected update");
+        if (failUpdate && applies === 2) throw new Error("provider rejected update");
         return { host: "127.0.0.1", port: 1 };
       },
       destroy: async () => {},
@@ -68,14 +68,22 @@ for (const failUpdate of [false, true])
     execFileSync("git", ["clone", "--quiet", (await deploy.gitRepoPath(d.id))!, work]);
     writeFileSync(join(work, "a.txt"), "0123456789!");
     execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@t", "commit", "-aqm", "big"], { cwd: work });
-    await deploy.pushGit(d.id, async () => {
-      execFileSync("git", ["push", "--quiet", (await deploy.gitRepoPath(d.id))!, "HEAD:current"], { cwd: work });
-      return { result: true, ok: true };
-    });
+    const push = () =>
+      deploy.pushGit(d.id, async () => {
+        execFileSync("git", ["push", "--quiet", (await deploy.gitRepoPath(d.id))!, "HEAD:current"], { cwd: work });
+        return { result: true, ok: true };
+      });
+    await push();
     assert.equal(applies(), failUpdate ? 2 : 1);
     const after = (await store.get(d.id))!;
     assert.equal(after.appliedVersion, 1);
-    assert.equal(after.currentVersion, failUpdate ? 2 : 1);
+    assert.equal(after.currentVersion, 1);
     assert.equal(after.versions.length, failUpdate ? 2 : 1);
     assert.equal(await store.refOf(d.id, deployCurrentGitRef), after.versions[0]!.commit);
+    if (failUpdate) {
+      await push();
+      assert.equal(applies(), 3);
+      assert.equal((await store.get(d.id))!.appliedVersion, 3);
+      assert.equal(await store.refOf(d.id, deployCurrentGitRef), after.versions[1]!.commit);
+    }
   });

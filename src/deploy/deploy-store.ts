@@ -234,7 +234,7 @@ export interface DeployStore {
   drafts(): Promise<AppDraft[]>;
   claimDraftTenants(): Promise<ClaimedRow[]>;
   refOf(id: string, ref: string): Promise<string | null>;
-  restoreCurrentRef(id: string, commit: string | undefined): Promise<void>;
+  restoreCurrentRef(id: string, commit: string | undefined, persist: boolean): Promise<void>;
   repoUrl(id: string): Promise<string>;
 }
 
@@ -350,9 +350,8 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     await git.setRef(appId, deployCommitRef(version.commit), version.commit);
   }
 
-  async function updateAppliedRef(appId: string, commit: string | undefined): Promise<void> {
-    if (commit) await git.setRef(appId, deployCurrentGitRef, commit);
-    else await git.deleteRef(appId, deployCurrentGitRef);
+  async function updateAppliedRef(appId: string, commit: string | undefined, persist = true): Promise<void> {
+    await git.setRef(appId, deployCurrentGitRef, commit, persist);
   }
 
   return {

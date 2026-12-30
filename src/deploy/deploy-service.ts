@@ -979,10 +979,23 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       return withLockedId(id, async (before) => {
         await assertAppActor(before, actor, change);
         const previous = await deps.deployStore.refOf(id, deployCurrentGitRef);
+        let registering = false;
         const restore = async () => {
-          const target = (await deps.deployStore.draftOf(id))?.commit ?? previous;
-          if ((await deps.deployStore.refOf(id, deployCurrentGitRef)) !== target)
-            await deps.deployStore.restoreCurrentRef(id, target ?? undefined);
+          try {
+            const store = deps.deployStore;
+            if (registering) {
+              const latest = await store.get(id);
+              if (latest && latest.currentVersion !== before.currentVersion) {
+                if (latest.currentVersion === latest.appliedVersion) return;
+                await store.setCurrentVersion(id, before.currentVersion, before.botRollback);
+              }
+            }
+            const target = registering ? ((await store.draftOf(id))?.commit ?? previous) : previous;
+            if ((await store.refOf(id, deployCurrentGitRef)) !== target)
+              await store.restoreCurrentRef(id, target ?? undefined, registering);
+          } catch (error) {
+            reportFailure("deploy: restore ref after receive-pack", error, `deployment=${id}`);
+          }
         };
         const { result, ok } = await runReceivePack().catch(async (error: unknown) => {
           await restore();
@@ -1001,6 +1014,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
             deps.provider.profile.maxAppBytes,
           );
           const version = await prepareVersion(before, actor, change);
+          registering = true;
           if (await liveEdits.save(before, actor ?? before.createdBy, { commit: pushed }, version)) return result;
           await publishCommit(before, pushed, { principalId: before.createdBy, action: "deploy_git_push" }, version);
         } catch (e) {
