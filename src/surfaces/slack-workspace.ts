@@ -1,12 +1,11 @@
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { StoredSlackInstallation } from "./slack-installation.ts";
-import { SLACK_RECONCILE_INTERVAL_MS } from "./slack-runtime.ts";
 import { isObj } from "../util/objects.ts";
 import { swallowAs } from "../util/errors.ts";
 import { tenantKeyed } from "../tenants/cache.ts";
 import { workspaceFallbackToken, type SlackWorkspaceSource } from "../slack/web-client.ts";
 
-export class SlackWorkspaceMismatch extends Error {}
+const SLACK_WEB_API_REQUEST_SPACING_MS = 1_000;
 
 export interface SlackWorkspace {
   teamId: string;
@@ -119,6 +118,7 @@ export function createWorkspacePolicy(
       return "unverified";
     }
     if (cache.version === version && cache.result) return cache.result;
+    const nextRequestAt = Date.now() + SLACK_WEB_API_REQUEST_SPACING_MS;
     const result = resolve(base, fallback);
     cache.version = version;
     delete cache.ready;
@@ -130,8 +130,8 @@ export function createWorkspacePolicy(
     } catch (error) {
       if (cache.result === result) {
         const seconds = isObj(error) && typeof error.retryAfter === "number" ? error.retryAfter : 0;
-        const wait = seconds > 0 && Number.isSafeInteger(seconds * 1000) ? seconds * 1000 : SLACK_RECONCILE_INTERVAL_MS;
-        cache.retryAt = Date.now() + wait;
+        cache.retryAt =
+          seconds > 0 && Number.isSafeInteger(seconds * 1000) ? Date.now() + seconds * 1000 : nextRequestAt;
       }
       throw error;
     }

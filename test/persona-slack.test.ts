@@ -102,7 +102,7 @@ describe("unified slackInstallationStore provisioning", () => {
     assert.deepEqual(manifest.oauth_config.redirect_urls, ["https://qm.example.com/v1/slack/oauth/callback"]);
   });
 
-  it("provisions both base org app and persona app through one config token, OAuth callback, and HTTP Events receiver", () =>
+  it("provisions the base app and binds persona provisioning to the explicitly authorized workspace", () =>
     withTenant("00000000-0000-0000-0000-000000000001", async (tenant) => {
       const map = tenantMap<StoredSlackInstallation>();
       const calls: Array<{ url: string; body?: string }> = [];
@@ -419,7 +419,10 @@ describe("unified slackInstallationStore provisioning", () => {
       await assert.rejects(store.hasPersonaApp(manual.personaId, workspace), /unavailable/);
       await assert.rejects(statusFor(), /unavailable/);
       assert.equal(failures, 1);
-      now.mock.mockImplementation(() => 1_800_000_021_000);
+      now.mock.mockImplementation(() => 1_800_000_016_999);
+      await assert.rejects(statusFor(), /unavailable/);
+      assert.equal(failures, 1);
+      now.mock.mockImplementation(() => 1_800_000_017_000);
       await assert.rejects(statusFor(), /unavailable/);
       assert.equal(failures, 2);
       await store.set({ botToken: "xoxb-other", teamId: "T2", updatedBy: "admin" });
@@ -442,14 +445,17 @@ describe("unified slackInstallationStore provisioning", () => {
     withTenant("00000000-0000-0000-0000-000000000001", async (tenant) => {
       const orgTokenCalls: string[] = [];
       let rotateOk = true;
+      let duringRotation: (() => Promise<unknown>) | undefined;
       const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
         const method = String(input).split("/").pop()!;
         if (method === "auth.test") return Response.json({ ok: true, team_id: "T0BYO", bot_id: "B0BYO" });
         if (method === "bots.info") return Response.json({ ok: true, bot: { app_id: "A0BYO" } });
-        if (method === "tooling.tokens.rotate")
+        if (method === "tooling.tokens.rotate") {
+          await duringRotation?.();
           return rotateOk
             ? Response.json({ ok: true, token: "xoxe.xoxp-a", refresh_token: "xoxe-1-b", exp: Date.now() / 1000 })
             : Response.json({ ok: false, error: "invalid_refresh_token" });
+        }
         const icon = await iconImages(input, init);
         if (icon) return icon;
         orgTokenCalls.push(`${method} ${String(init?.body)}`);
@@ -476,6 +482,16 @@ describe("unified slackInstallationStore provisioning", () => {
       assert.match(failed!.ok ? "" : failed!.error, /^Slack app icon not set \(.*invalid_refresh_token/);
       rotateOk = true;
       await store.deleteApp({ ...input, deleteRemote: true });
+      const enroll = { workspace: { tenant }, updatedBy: "admin-1" };
+      const create = () => store.createApp({ ...enroll, name: "Team", personaId: "p-2" });
+      duringRotation = () => store.setConfigToken({ ...enroll, accessToken: "xoxe.xoxp-new" });
+      await assert.rejects(create(), /changed during rotation/);
+      assert.equal((await store.configTokenStatus()).hasRefreshToken, false);
+      duringRotation = undefined;
+      await store.setConfigToken({ ...enroll, refreshToken: "xoxe-1-another" });
+      duringRotation = () => store.deleteConfigToken();
+      await assert.rejects(create(), /changed during rotation/);
+      assert.equal((await store.configTokenStatus()).configured, false);
       assert.deepEqual(orgTokenCalls, ['apps.manifest.delete {"app_id":"A0BYO"}']);
     }));
 });

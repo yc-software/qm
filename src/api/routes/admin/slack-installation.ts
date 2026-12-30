@@ -4,7 +4,6 @@ import { tenantOf, type ApiCtx } from "../route.ts";
 import { errMessage, reportFailure } from "../../../util/errors.ts";
 import { validateSlackInstallation } from "../../../surfaces/slack-installation.ts";
 import { SlackInstallStartError } from "../../../surfaces/slack-managed.ts";
-import { SlackWorkspaceMismatch } from "../../../surfaces/slack-workspace.ts";
 import { slackBotManifestCreationUrl } from "../../../surfaces/slack-manifest.ts";
 import { envSlackEligible, slackWorkspaceSource } from "../../../slack/web-client.ts";
 import { resolveBranding } from "../../../resolution/branding.ts";
@@ -225,7 +224,6 @@ export async function slackOAuthCallback(ctx: ApiCtx): Promise<void> {
     });
     return redirectTo("slack=connected");
   } catch (error) {
-    if (error instanceof SlackWorkspaceMismatch) reportFailure("slack-installation: persona OAuth workspace", error);
     return redirectTo(`slack_error=${encodeURIComponent(errMessage(error))}`);
   }
 }
