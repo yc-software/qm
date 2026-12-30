@@ -10,6 +10,7 @@ import { brokerConnectorCall } from "../connector-broker.ts";
 import { openPull, watchCreatedPull, watchFailure } from "../../auto-pilot/watch-created-pull.ts";
 import { watchHold, watchSubmissionHold } from "../../auto-pilot/watch-submission.ts";
 import { swallowAs } from "../../util/errors.ts";
+import { fullAutonomyCall } from "../../auto-pilot/full-autonomy.ts";
 import { sendJson } from "../http.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { orgId as configOrgId } from "../../config.ts";
@@ -128,6 +129,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
         : {}),
       ...(deps.autoPilotReviews ? { reviews: deps.autoPilotReviews } : {}),
       ...(approvedMerge ? { approvedMerge } : {}),
+      fullAutonomy: () => fullAutonomyCall(deps, capability),
     });
   const opening = capability ? await openPull(tenantOf(ctx), deps, capability, body as BrokerRequest) : undefined;
   const result = await call();

@@ -133,6 +133,7 @@ export interface AgentTurnInput extends ModelCallRecorder {
   mcpTools?: McpToolDescriptor[];
   toolApprovalGate?(tool: string, callKey?: string, grant?: ApprovalGrantOffer): boolean;
   approvalUnavailable?: string;
+  refreshApprovals?(): Promise<string | undefined>;
   emit(item: NewItem): Promise<Item>;
   resumeToolCall?: ResumableToolCall;
   approvedToolCalls?: ApprovedToolCall[];

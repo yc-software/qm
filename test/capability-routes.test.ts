@@ -439,11 +439,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     const writes = [
       await post("/v1/soul", { content: "bot rewrite" }, bot),
       await post("/v1/skills", { name: "bot-skill", description: "d", body: "b" }, bot),
-      await fetch(`${base}/v1/skills/${mySkill}`, {
-        method: "PUT",
-        headers: { "content-type": "application/json", ...bot },
-        body: JSON.stringify({ body: "bot" }),
-      }),
+      await request("PUT", `/v1/skills/${mySkill}`, bot, { body: "bot" }),
       await del(`/v1/skills/${mySkill}`, bot),
     ];
     assert.deepEqual(

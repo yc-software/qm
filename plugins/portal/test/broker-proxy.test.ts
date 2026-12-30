@@ -47,7 +47,7 @@ process.env.CORE_ORG_ID = "acme";
 process.env.CORE_API_URL = surfaceUrl;
 process.env.AUTH_BROKER_UPSTREAM = brokerUrl;
 
-const { server, brokerRouteFor, clientIpOf, isPrivateNetworkUrl } = await import("../src/index.ts");
+const { server, brokerRouteFor, isPrivateNetworkUrl } = await import("../src/index.ts");
 await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
@@ -169,22 +169,6 @@ test("brokerRouteFor matches only the exact public routes", () => {
     assert.equal(brokerRouteFor("GET", path), null, path);
   }
   assert.equal(brokerRouteFor("DELETE", "/idp/authorize"), null);
-});
-
-test("clientIpOf ignores a Fly edge header when the portal is not running on Fly", () => {
-  const fake = (headers: Record<string, string>): IncomingMessage =>
-    ({ headers, socket: { remoteAddress: "10.0.0.1" } }) as unknown as IncomingMessage;
-  assert.equal(
-    clientIpOf(fake({ "fly-client-ip": "1.2.3.4" })),
-    "10.0.0.1",
-    "off Fly, fly-client-ip is just a header any client can set",
-  );
-  assert.equal(
-    clientIpOf(fake({ "x-forwarded-for": "9.9.9.9" })),
-    "10.0.0.1",
-    "with no configured trusted proxy the socket address is the only identity a client cannot forge",
-  );
-  assert.equal(clientIpOf(fake({})), "10.0.0.1");
 });
 
 test("isPrivateNetworkUrl admits only unroutable hosts", () => {

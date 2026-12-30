@@ -156,24 +156,26 @@ export function createMockAgent(): Agent {
         costUsd: 0,
       });
 
-      await turn.recordLlmRequest?.({
-        turnSeq: userEntry.seq,
-        step: 0,
-        model: "mock",
-        promptEnvelope: {
+      const recordRequest = (step: number) =>
+        turn.recordLlmRequest?.({
+          turnSeq: userEntry.seq,
+          step,
           model: "mock",
-          system: turn.systemPrompt,
-          messages: [...mockProviderMessages(turn.history), { role: "user", content: modelPrompt }],
-          ...(turn.images?.length
-            ? { images: turn.images.map((image) => ({ mimeType: image.mimeType, dataBase64: image.dataBase64 })) }
-            : {}),
-          ...(turn.documents?.length
-            ? { documents: turn.documents.map(({ name, mimeType, artifactId }) => ({ name, mimeType, artifactId })) }
-            : {}),
-        },
-        truncated: false,
-        usage: callUsage(0),
-      });
+          promptEnvelope: {
+            model: "mock",
+            system: turn.systemPrompt,
+            messages: [...mockProviderMessages(turn.history), { role: "user", content: modelPrompt }],
+            ...(turn.images?.length
+              ? { images: turn.images.map((image) => ({ mimeType: image.mimeType, dataBase64: image.dataBase64 })) }
+              : {}),
+            ...(turn.documents?.length
+              ? { documents: turn.documents.map(({ name, mimeType, artifactId }) => ({ name, mimeType, artifactId })) }
+              : {}),
+          },
+          truncated: false,
+          usage: callUsage(step),
+        });
+      await recordRequest(0);
 
       let reply: string;
       let muteReply = false;
@@ -786,28 +788,7 @@ export function createMockAgent(): Agent {
       } else {
         reply = `You said: ${modelPrompt}`;
       }
-      if (usedTool) {
-        await turn.recordLlmRequest?.({
-          turnSeq: userEntry.seq,
-          step: 1,
-          model: "mock",
-          promptEnvelope: {
-            model: "mock",
-            system: turn.systemPrompt,
-            messages: [...mockProviderMessages(turn.history), { role: "user", content: modelPrompt }],
-            ...(turn.images?.length
-              ? { images: turn.images.map((image) => ({ mimeType: image.mimeType, dataBase64: image.dataBase64 })) }
-              : {}),
-            ...(turn.documents?.length
-              ? {
-                  documents: turn.documents.map(({ name, mimeType, artifactId }) => ({ name, mimeType, artifactId })),
-                }
-              : {}),
-          },
-          truncated: false,
-          usage: callUsage(1),
-        });
-      }
+      if (usedTool) await recordRequest(1);
       if (turn.images?.length)
         reply += `\n[vision: ${turn.images.length} image(s): ${turn.images.map((i) => i.mimeType).join(", ")}]`;
 

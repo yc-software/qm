@@ -4,7 +4,7 @@ Covers: `src/core/orchestrator/`
 
 A turn is one request handled end to end: a person's message, a cron or webhook fire, a message from another session, or a click on an approval card. It arrives as an `OrchestratorInput` and leaves as a `TurnResult` (`src/core/orchestrator/types.ts#OrchestratorInput`). The turn itself is one long function one directory up, `handleTurn` inside `src/core/orchestrator.ts#createOrchestrator`. This directory holds the pieces that function assembles: admission checks, the security screen, approvals, the per-turn credential catalog, capability tokens, the sandbox pool, tool brokers, system-prompt assembly and snapshotting, history compaction, mid-turn message intake, reply delivery and the choice of the final result. Almost every export is a builder that takes a bag of turn values and returns closures; nothing here starts on its own. A few calls leave work running after they return: background compaction, observe-mode screens, memory capture and the voice-profile rebuild. Example: a person approves a pending command. The request carries `input.approval`; `src/core/orchestrator/approvals.ts#applyTurnApprovals` takes the `PendingApprovalRecord` out of the approvals map, appends an `ElicitationResponse` item to the session and pushes the stored call onto `approvedCalls`, which `handleTurn` hands to the agent (`src/core/orchestrator.ts#approvedToolCalls`).
 
-Turn flags (`external`, `strictReadOnly`, `enforceScreen`, `personAuthorityTurn`, `reviewGate`) are defined in `src/core/INDEX.md` (Can and can't). `deps` is `src/core/orchestrator/types.ts#OrchestratorDeps`.
+Turn flags (`external`, `strictReadOnly`, `enforceScreen`, `personAuthorityTurn`, `reviewGate`, `fullAutonomy`) are defined in `src/core/INDEX.md` (Can and can't). `deps` is `src/core/orchestrator/types.ts#OrchestratorDeps`.
 
 ## Entry points
 
@@ -32,6 +32,7 @@ In the order `handleTurn` calls them, unless another caller is named.
 Approvals:
 
 - Can: approve once, for the session, or always. A "session" or "always" approval of a record that carries a `grant` writes a `CommandApprovalGrant`; later turns load it in `src/core/orchestrator/approvals.ts#createApprovalLedger` while the scope's `approvalGrantModes` still allows that mode.
+- Under `fullAutonomy` the ledger allows every call and command that would raise a card, and audits each as `command_approval.full_autonomy` (`src/core/orchestrator/approvals.ts#const fullAutonomyAllows`). It never releases content the security screen quarantined, and no release card is raised (`src/core/orchestrator/security-screen.ts#!fullAutonomy`). Input held by the inbound screen still raises its card.
 - Can't: use "session" or "always" when the scope's `approvalGrantModes` turns that mode off, when the record carries no `grant`, when the record's own `grantModes` excludes it, or when the approval releases quarantined content. The card is re-issued with the reason (`src/core/orchestrator/approvals.ts#recordDisallowsScope`).
 - Can't: decide another person's approval. Only the requester stored on the record can approve, decline or withdraw it, and a record from another session reads as expired (`src/core/orchestrator/approvals.ts#approvalRefusal`).
 - Can: decide while the run is still live, but only a record with a stored `call`, only by the requester when they are also the run's actor, and an approval only with scope "once". Anything else returns `ignored` and is audited (`src/core/orchestrator/approvals.ts#not_executable`).
@@ -108,6 +109,7 @@ Model, history, replies:
 
 - Surrogate-safe cuts: `plugins/chassis/src/text.ts#headSlice`, and `plugins/chassis/src/text.ts#snippet` for a one-line preview ending in `…`.
 - Idempotent delivery keys for one turn: `src/core/orchestrator/turn-helpers.ts#turnPostKeys`. Counting which surface posts a partial turn already made: `src/core/orchestrator/turn-helpers.ts#surfaceEnqueues`.
+- Posts other conversations made to this DM since the user's last message: `src/core/orchestrator/turn-helpers.ts#postsFromOtherConversations`. The turn imports them into its history as overheard messages from the agent, `name` saying where each came from, through the same dedupe as other overheard messages (`src/core/orchestrator.ts#selectOverheardToImport(unseen`).
 - Turning an input back into a storable `TurnRequest`: `src/core/orchestrator/turn-helpers.ts#replayableRequest`. It keeps `modelAccount`, so a replay stays on the account the message was sent on.
 - Screening long text in chunks with a single combined verdict: `src/core/orchestrator/security-screen.ts#screenChunks`.
 - Keeping the system prompt stable and sending only the difference: `src/core/orchestrator/prompt-snapshot.ts#systemPromptSnapshot`.

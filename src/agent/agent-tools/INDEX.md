@@ -29,7 +29,7 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
 
 ## Can and can't
 
-- Can: turn a `NeedsApproval` thrown by a primitive into an approval card. `src/agent/agent-tools/kit.ts#blockOnApproval` pushes onto `ref.pendingApprovals`, sets `ref.pausedOnApproval` and returns a terminating result. When `ref.approvalUnavailable` is set it pushes nothing and returns a `[blocked: approval unavailable]` error (`src/agent/agent-tools/kit.ts#approvalUnavailableResult`).
+- Can: turn a `NeedsApproval` thrown by a primitive into an approval card. `src/agent/agent-tools/kit.ts#blockOnApproval` pushes onto `ref.pendingApprovals`, sets `ref.pausedOnApproval` and returns a terminating result. When `ref.approvalUnavailable` is set it pushes nothing and returns a `[blocked: approval unavailable]` error (`src/agent/agent-tools/kit.ts#approvalUnavailableResult`). `ref.refreshApprovals`, when set, replaces that value before each gated call (`src/agent/agent-tools/wrappers.ts#ref.refreshApprovals`).
 - Can't: run a call whose tool declares `needsApproval` unless `ref.toolApprovalGate` accepts that exact call key or a standing grant; with no gate on the ref such a call is always blocked. When a tool does not require declared approval, Strict checks a standing tool or action grant first, then the exact call key. A Strict card carries a screened proposal, not a call to replay (`src/agent/agent-tools/wrappers.ts#withToolApprovalGate`, `src/agent/agent-tools/wrappers.ts#STRICT_TOOL_APPROVAL_REASON`). The gate a real turn gets is `src/core/orchestrator.ts#toolApprovalGate`.
 - Can't: run a declared-approval call whose canonical JSON arguments exceed 16,000 chars. The check comes before the gate, so an approval or grant does not help (`src/agent/agent-tools/wrappers.ts#APPROVAL_ARGS_MAX_CHARS`).
 - Can't: raise a card for a refused call when the gate added the `purpose` field to the tool and the model left it empty; the model is told to call again (`src/agent/agent-tools/wrappers.ts#approval_unasked`).
@@ -123,7 +123,6 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
 - `test/code-tool.test.ts` calls `codeTools(createToolKit(ref))` directly, without the wrappers, in a temp dir; it needs `sh` and `git`. It pins read numbering, paging and image limits; edit exact replace, kept permissions and the stale-file refusal; write in commands under 128 KiB; git-aware grep and find; one-time guide attachment; one checkpoint commit per repository per turn.
 - `test/card-tool.test.ts` is a pure unit test of `checkCard` with a fake API function: per card kind, the API state decides between the card, "already done" and an error.
 - `test/scope-pins.test.ts` builds `sessionTools` directly with a hand-made kit and uses the database; it asserts on the result wording of `sessions` pin, list and unpin.
-- `test/public-architecture-docs.test.ts` asserts on the source text of the `TOOL_APPROVAL_EXEMPT` line in `src/agent/agent-tools/wrappers.ts`; changing the set or reformatting the line fails it.
 - Most other behavior here is exercised through `createAgentTools`, not these factories, for example `test/agent-tools-results.test.ts`, `test/agent-tools-sandbox.test.ts` and `test/goal-tools.test.ts`.
 
 ## Traps

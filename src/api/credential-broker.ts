@@ -386,6 +386,7 @@ export async function brokerCredentialCall(opts: {
   approvedMerge?: ConsentCheck;
   holdUnlinkedOpening?: (target: ReviewedTarget, headBranch: string) => Promise<void>;
   upFrontApproval?: ConsentCheck;
+  fullAutonomy?: () => Promise<boolean>;
 }): Promise<BrokerResult> {
   const { tenant, claims, body, orgScopeId, reader, fetchImpl } = opts;
   const slug = typeof body.credential === "string" ? body.credential : "";
@@ -515,6 +516,7 @@ export async function brokerCredentialCall(opts: {
           github,
           opts.approvedMerge ? true : undefined,
           opts.approvalRevision,
+          opts.fullAutonomy,
         )
       : null;
   if (typeof merge === "string") return deny(403, "auto_pilot_merge_held", merge, rec.host);
@@ -531,7 +533,7 @@ export async function brokerCredentialCall(opts: {
   }
   const cronId = cronIdOf(claims.threadRef);
   const approval = opts.approvedMerge ?? opts.upFrontApproval;
-  if (approval && merge && !merge.readyPullId && !cronId) {
+  if (approval && merge && !merge.fullAutonomy && !merge.readyPullId && !cronId) {
     const current = await approval(merge.target, merge.changesAt);
     if (current !== true && "refusal" in current) {
       const { error, message } = current.refusal;
@@ -547,6 +549,7 @@ export async function brokerCredentialCall(opts: {
   }
   let result: BrokerResult;
   let action = opts.approvedMerge ? "credential.broker.merge_consent" : undefined;
+  if (merge?.fullAutonomy) action ??= "credential.broker.full_autonomy_merge";
   if (merge?.readyPullId) {
     action = "credential.broker.ready";
     result = await markReady(github, merge.readyPullId, merge.target.sha);

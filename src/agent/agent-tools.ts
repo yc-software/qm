@@ -49,7 +49,8 @@ export interface ToolContextRef {
   current: ToolContext | null;
   pendingApprovals?: ToolApproval[];
   pausedOnApproval?: boolean;
-  approvalUnavailable?: string;
+  approvalUnavailable?: string | undefined;
+  refreshApprovals?: (() => Promise<string | undefined>) | undefined;
   emit?: (item: NewItem) => Promise<Item | undefined>;
   scopeLabel?: ScopeId;
   orgScopeId?: ScopeId;
