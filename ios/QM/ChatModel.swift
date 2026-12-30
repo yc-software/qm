@@ -207,7 +207,9 @@ final class ChatModel {
   var settling: Bool { settlingSends > 0 }
   @ObservationIgnored private var approvalDecisions = 0
   var runtimeSelection: RuntimeSelection?
-  var runtimeConfiguration: RuntimeConfiguration?
+  private(set) var runtimeConfiguration: RuntimeConfiguration?
+  @ObservationIgnored private var runtimeRequest = 0
+  @ObservationIgnored private var appliedRuntimeRequest = 0
   var earlierItems = 0
   var loadingEarlier = false
   var forking = false
@@ -282,10 +284,15 @@ final class ChatModel {
   }
 
   func loadRuntime() async {
+    runtimeRequest += 1
+    let request = runtimeRequest
+    let scopeID = conversation.scopeId
     do {
       let configuration: RuntimeConfiguration = try await client.fetch(
-        "api/runtime-config", query: [.init(name: "scopeId", value: conversation.scopeId)])
-      guard !Task.isCancelled else { return }
+        "api/runtime-config", query: [.init(name: "scopeId", value: scopeID)])
+      guard !Task.isCancelled, scopeID == conversation.scopeId, request > appliedRuntimeRequest
+      else { return }
+      appliedRuntimeRequest = request
       runtimeConfiguration = configuration
     } catch {
       Log.background.failure("Loading runtime settings", error)
