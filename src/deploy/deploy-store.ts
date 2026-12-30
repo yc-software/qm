@@ -168,11 +168,15 @@ export interface AppDraft {
   failure?: string;
 }
 
+function sameDraft(draft: AppDraft, expected: Pick<AppDraft, "commit" | "savedAt">): boolean {
+  return draft.commit === expected.commit && draft.savedAt === expected.savedAt;
+}
+
 export function activeDraft(d: PublishedApp, draft: AppDraft | null): AppDraft | null {
   const current = currentVersionOf(d);
   if (!current || !draft) return null;
   const replaced = current.supersededDraft;
-  return replaced?.commit === draft.commit && replaced.savedAt === draft.savedAt ? null : draft;
+  return replaced && sameDraft(draft, replaced) ? null : draft;
 }
 
 export function currentVersionOf(d: PublishedApp | null): AppVersion | undefined {
@@ -243,7 +247,7 @@ export interface DeployStore {
   keepCommit(id: string, commit: string): Promise<void>;
   draftOf(id: string): Promise<AppDraft | null>;
   putDraft(draft: AppDraft): Promise<void>;
-  deleteDraft(id: string): Promise<void>;
+  deleteDraft(id: string, expected?: AppDraft): Promise<void>;
   drafts(): Promise<AppDraft[]>;
   claimDraftTenants(): Promise<ClaimedRow[]>;
   refOf(id: string, ref: string): Promise<string | null>;
@@ -574,7 +578,10 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
       }),
     draftOf: (id) => backing.drafts.get(id),
     putDraft: (draft) => backing.drafts.put(draft.deploymentId, draft),
-    deleteDraft: (id) => backing.drafts.delete(id),
+    async deleteDraft(id, expected) {
+      if (expected) await backing.drafts.deleteIf(id, (draft) => sameDraft(draft, expected));
+      else await backing.drafts.delete(id);
+    },
     drafts: () => backing.drafts.all(),
     claimDraftTenants: () => backing.drafts.claimTenants(),
     refOf: (id, ref) => git.refOf(id, ref),

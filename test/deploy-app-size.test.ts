@@ -103,6 +103,8 @@ for (const failUpdate of [false, true])
       assert.equal(await store.draftOf(d.id), null);
       assert.equal((await store.get(d.id))!.currentVersion, 3);
       await store.putDraft({ ...stale, savedAt: stale.savedAt + 1, publishAt: Date.now() - 1 });
+      await store.deleteDraft(d.id, stale);
+      assert.equal((await store.draftOf(d.id))!.savedAt, stale.savedAt + 1);
       await store.addVersionFromCommit(d.id, stale.commit);
       assert.equal(await deploy.publishDueLiveEdits(), 1, "finish an interrupted draft publication");
       assert.equal((await store.get(d.id))!.appliedVersion, 4);

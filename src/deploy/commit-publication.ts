@@ -39,7 +39,7 @@ export function createCommitPublication(deps: PublicationDeps) {
     if (!v) return null;
     const endpoint = await deps.applyVersion(before.id, v);
     await deps.markVersionRunning(before.id, v.version, endpoint);
-    await store.deleteDraft(before.id);
+    if (draft) await store.deleteDraft(before.id, draft);
     deps.recordAudit({
       at: Date.now(),
       ...audit,

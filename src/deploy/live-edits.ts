@@ -234,7 +234,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
       if (!d || d.status !== "running" || !draft?.publishAt || draft.publishAt > Date.now()) return false;
       const current = currentVersionOf(d);
       if (!current || !activeDraft(d, draft)) {
-        if (d.currentVersion === d.appliedVersion) await store.deleteDraft(id);
+        if (d.currentVersion === d.appliedVersion) await store.deleteDraft(id, draft);
         return false;
       }
       try {
@@ -242,7 +242,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
           draft.hot || !d.endpoint ? await deps.applyVersion(id, { ...current, commit: draft.commit }) : d.endpoint;
         const v = (await store.addVersionFromCommit(id, draft.commit)) ?? current;
         await deps.markVersionRunning(id, v.version, endpoint);
-        await store.deleteDraft(id);
+        await store.deleteDraft(id, draft);
         deps.recordAudit({
           at: Date.now(),
           principalId: draft.savedBy,
