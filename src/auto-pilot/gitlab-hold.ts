@@ -30,6 +30,7 @@ function heldQuickAction(value: unknown, fields: string[], runs = false): boolea
 }
 
 const GITLAB_PARENT_SEGMENTS = new Map([
+  ["api", 2],
   ["projects", 2],
   ["groups", 2],
   ["users", 2],
@@ -38,16 +39,19 @@ const GITLAB_PARENT_SEGMENTS = new Map([
   ["manage", 1],
 ]);
 
-function gitlabResource(path: string[]): string[] {
-  let at = 0;
-  for (let skip; (skip = GITLAB_PARENT_SEGMENTS.get(segments(path[at] ?? "")[0] ?? ""));) at += skip;
-  return path.slice(at);
+function gitlabResource(url: URL): string[] {
+  let route = url.pathname.split("/").filter((segment) => segments(segment).length);
+  for (let skip: number | undefined = 0; skip !== undefined; skip = GITLAB_PARENT_SEGMENTS.get(route[0] ?? "")) {
+    const [next = "", ...rest] = route.slice(skip);
+    route = [...segments(next), ...rest];
+  }
+  return route;
 }
 
 const withoutFormat = (segment: string) => segment.split(".")[0]!;
 
 function gitlabRoute(url: URL) {
-  const route = gitlabResource(url.pathname.split("/").filter(Boolean).slice(2));
+  const route = gitlabResource(url);
   const path = segments(route.join("/")).map(withoutFormat);
   return { route, path, resource: path[0] ?? "" };
 }
