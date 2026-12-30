@@ -51,6 +51,8 @@ let quitting = false;
 const workspaceWindows = new Set();
 let setupWindow;
 let target;
+let workspaces = [];
+let addingWorkspace = false;
 let pendingCompany;
 let pendingLogin;
 let loginStatus = "";
@@ -106,6 +108,7 @@ function showSetup() {
   setupWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   setupWindow.on("closed", () => {
     setupWindow = undefined;
+    addingWorkspace = false;
     pendingLogin?.controller.abort();
     pendingLogin = undefined;
     loginStatus = "";
@@ -158,7 +161,7 @@ function instanceConfig() {
 }
 
 function persistInstance(url) {
-  return saveInstance(instanceConfig(), url, pendingCompany);
+  return saveInstance(instanceConfig(), url, pendingCompany, workspaces);
 }
 
 async function companySignedIn(url) {
@@ -251,7 +254,6 @@ async function showInstance(url) {
   pendingLogin?.controller.abort();
   pendingLogin = undefined;
   if (browserLoginUrl(url, new URL(url).origin)) url = loginDestination(url, url);
-  if (mainWindow) mainWindow.destroy();
   const window = new BrowserWindow({
     title: "QM",
     width: 1440,
@@ -268,6 +270,7 @@ async function showInstance(url) {
       sandbox: true,
     },
   });
+  mainWindow?.destroy();
   mainWindow = window;
   const origin = new URL(url).origin;
   const session = window.webContents.session;
@@ -468,6 +471,9 @@ async function showInstance(url) {
   });
   try {
     await window.loadURL(url);
+    if (mainWindow !== window || workspaces.includes(origin)) return;
+    workspaces.push(origin);
+    await persistInstance(target);
   } catch (error) {
     if (window.isDestroyed() || handedOff || error.code === "ERR_ABORTED") return;
     await dialog.showMessageBox(window, {
@@ -485,7 +491,7 @@ async function start() {
   registerComputerPermissions();
   app.setAsDefaultProtocolClient("qm-desktop");
   try {
-    ({ url: target, pendingCompany } = await readInstance(instanceConfig()));
+    ({ url: target, pendingCompany, workspaces } = await readInstance(instanceConfig()));
   } catch (error) {
     if (error.code !== "ENOENT") dialog.showErrorBox("QM settings could not be read", error.message);
   }
@@ -617,7 +623,7 @@ async function start() {
   });
   ipcMain.handle("qm:current-instance", (event) => {
     assertSetup(event);
-    return { url: target ?? "", status: loginStatus };
+    return { url: addingWorkspace ? "" : (target ?? ""), status: loginStatus };
   });
   ipcMain.handle("qm:continue", (event) => {
     assertSetup(event);
@@ -625,19 +631,38 @@ async function start() {
     void beginBrowserSignIn(target);
     return { ok: true };
   });
-  ipcMain.handle("qm:connect", async (event, value) => {
-    assertSetup(event);
+  const connect = async (value) => {
     try {
+      if (isRecording()) throw new Error("Stop the meeting recording before switching workspaces.");
       const url = instanceUrl(value);
       pendingCompany = undefined;
       await persistInstance(url);
       target = url;
       void showInstance(url);
-      setupWindow.close();
+      setupWindow?.close();
       return { ok: true };
     } catch (error) {
       return { error: error.message };
     }
+  };
+  ipcMain.handle("qm:connect", (event, value) => {
+    assertSetup(event);
+    return connect(value);
+  });
+  ipcMain.handle("qm:workspaces", (event) => {
+    assertWorkspace(event);
+    return workspaces;
+  });
+  ipcMain.handle("qm:workspace-switch", async (event, origin) => {
+    assertWorkspace(event);
+    if (!workspaces.includes(origin)) throw new Error("Unknown workspace");
+    if (!(await pagesReady())) return { error: "QM is still sending your message. Try again in a moment." };
+    return connect(origin);
+  });
+  ipcMain.handle("qm:workspace-add", (event) => {
+    assertWorkspace(event);
+    addingWorkspace = true;
+    showSetup();
   });
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([

@@ -27,8 +27,12 @@ test("the installer's workspace handoff is read once and only with a safe addres
   assert.equal(await takeInstallHandoff(directory), undefined);
   assert.deepEqual(await readdir(directory), []);
   const instance = path.join(directory, "instance.json");
-  await saveInstance(instance, "https://qm.example.com/", "42");
-  assert.deepEqual(await readInstance(instance), { url: "https://qm.example.com/", pendingCompany: "42" });
+  await saveInstance(instance, "https://qm.example.com/", "42", ["https://qm.example.com"]);
+  assert.deepEqual(await readInstance(instance), {
+    url: "https://qm.example.com/",
+    workspaces: ["https://qm.example.com"],
+    pendingCompany: "42",
+  });
   await saveInstance(instance, "https://qm.example.com/");
-  assert.deepEqual(await readInstance(instance), { url: "https://qm.example.com/" });
+  assert.deepEqual(await readInstance(instance), { url: "https://qm.example.com/", workspaces: [] });
 });
