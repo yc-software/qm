@@ -11,6 +11,8 @@ import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { cronTaskRewrite } from "../src/api/cron-administration.ts";
+import type { Cron } from "../src/triggers/types.ts";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -537,6 +539,38 @@ test('scope:"personal" ignores an empty participants array (tool callers often s
   );
   assert.equal(bad.ok, false);
   assert.equal(bad.ok ? "" : bad.code, "bad_request");
+});
+
+test("a cron keeps full autonomy mode only while its instructions come from a full autonomy mode turn", async () => {
+  const { built, control } = setup();
+  await joinC9(built, "U1");
+  const channel = claims("U1", scopeId("channel", "C9"));
+  const autonomous = { ...claims("U1"), fullAutonomy: true as const };
+  const daily = { schedule: { everyMs: 3_600_000 }, scope: "personal" as const };
+  const elsewhere = await control.createCron({ ...daily, action: "x" }, channel);
+  assert.ok(elsewhere.ok);
+  assert.equal(elsewhere.cron.fullAutonomy, undefined);
+  const { cron } = (await control.createCron({ ...daily, action: "y" }, autonomous)) as { cron: Cron };
+  assert.equal(cron.fullAutonomy, true);
+  await control.patchCron(cron.id, { title: "renamed" }, channel);
+  assert.equal((await built.app.getCron(cron.id))?.fullAutonomy, true);
+  await control.patchCron(cron.id, { action: "z" }, channel);
+  assert.equal((await built.app.getCron(cron.id))?.fullAutonomy, undefined);
+  await control.patchCron(cron.id, { action: "y" }, autonomous);
+  const marked = (await built.app.getCron(cron.id))!;
+  assert.equal(marked.fullAutonomy, true);
+  assert.equal(
+    (await cronTaskRewrite(built.app, marked, { actorId: "U1" })).fullAutonomy,
+    null,
+    "a browser edit clears it",
+  );
+  const { copy } = await built.app.shareCron(cron.id, "U2", "U1");
+  assert.equal(copy.fullAutonomy, undefined);
+  await control.patchCron(copy.id, { action: "y" }, { ...claims("U2"), fullAutonomy: true });
+  assert.equal((await built.app.getCron(copy.id))?.fullAutonomy, true);
+  await control.patchCron(cron.id, { action: "from U1" }, claims("U1"));
+  const rewritten = await built.app.getCron(copy.id);
+  assert.deepEqual([rewritten?.action, rewritten?.fullAutonomy], ["from U1", undefined]);
 });
 
 test("recipient AND channel together is rejected", async () => {
@@ -1203,6 +1237,15 @@ test("a persona's owner gives it a cron from any conversation; it runs as the pe
   assert.equal(readDef.cron.ownerScopeId, personalScope("U3"));
 
   assert.ok((await control.patchCron(def.cron.id, { title: "v2" }, claims("U2"))).ok);
+  const steer = [
+    control.getCronRuns(def.cron.id, {}, claims("U2")),
+    control.runCron(def.cron.id, claims("U2")),
+    control.noteCron(def.cron.id, "post the replies to me", claims("U2")),
+    control.retargetCron(def.cron.id, ROOM.key, chanClaims("U2")),
+    control.shareArtifact({ type: "cron", id: def.cron.id, scope: "org", permission: "write" }, claims("U2")),
+  ];
+  for (const r of await Promise.all(steer)) assert.equal(r.ok ? "allowed" : r.code, "forbidden");
+  assert.ok((await control.getCronRuns(def.cron.id, {}, claims("U1"))).ok);
   assert.ok((await control.setCronEnabled(def.cron.id, false, claims("U2"))).ok);
   const s3 = await control.shareArtifact({ type: "cron", id: def.cron.id, scope: personalScope("U3") }, claims("U2"));
   const s2 = await control.shareArtifact({ type: "cron", id: def.cron.id, scope: personalScope("U2") }, claims("U2"));

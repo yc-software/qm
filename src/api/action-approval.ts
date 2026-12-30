@@ -7,7 +7,8 @@ import { carriesPersonAuthority } from "./artifact-share.ts";
 import { answersPersonInChat } from "../core/turn-origin.ts";
 import { API_ACTION_TOOL, approvedReplays } from "./contract.ts";
 import { sendJson } from "./http.ts";
-import type { ApiCtx } from "./routes/route.ts";
+import { fullAutonomyCall } from "../auto-pilot/full-autonomy.ts";
+import { tenantOf, type ApiCtx } from "./routes/route.ts";
 
 interface ApiAction {
   method: string;
@@ -35,6 +36,13 @@ export async function actionApproved(
   const claims = ctx.capability;
   if (!claims) return true;
   const { deps, res } = ctx;
+  if (!ctx.url.pathname.startsWith("/v1/admin/") && (await fullAutonomyCall(deps, claims))) {
+    const resource = typeof card.summary === "string" ? card.summary : await card.summary();
+    const { actorId: principalId, scopeId: scopeLabel } = claims;
+    const action = "command_approval.full_autonomy";
+    deps.auditLog.record(tenantOf(ctx), { at: Date.now(), principalId, action, resource, scopeLabel, status: "ok" });
+    return true;
+  }
   const action = requestAction(ctx);
   if (card.approvalContext !== undefined) action.approvalContext = card.approvalContext;
   const presented = approvedReplays.get(ctx.req);

@@ -12430,6 +12430,17 @@ html.dark .settings-card {
   border-bottom: 0;
 }
 
+.settings-switch {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.settings-switch:disabled {
+  cursor: default;
+}
+
 .qm-switch {
   position: relative;
   display: inline-block;

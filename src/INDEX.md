@@ -68,6 +68,7 @@ Command policy
 Feature flags, teams and the rest
 
 - A flag is on for a scope when its row lists the org scope, lists that exact scope, or, for a personal scope and the flags where `teamFlagTarget` returns `members` (`loop_triage`, `auto_pilot`), lists a team the person belongs to (`src/feature-flags.ts#enabledForRows`).
+- `auto_pilot` also decides who has the Full autonomy switch: without the flag, full autonomy mode is off whatever the saved switch says (`src/auto-pilot/full-autonomy.ts#export async function autoPilotMode`).
 - `personalOnly` and `orgOnly` are not enforced by the store. The admin resource enforces them, only when turning a flag on (`src/api/routes/admin-resources.ts#this feature does not support shared scope targeting`, `src/api/routes/admin-resources.ts#this feature must target the organization`). Team targets are accepted only for flags with a `teamFlagTarget` (`src/api/routes/admin-resources.ts#this feature does not support team targeting`).
 - External app sharing is off unless `external_app_sharing` is on for the owner scope, and off when there is no flag store (`src/feature-flags.ts#externalAppSharingAllowed`).
 - Team reads return nothing unless the `team_scopes` flag is on for the org scope (`src/teams/teams.ts#const enabled`). External turns get no team scopes (`src/teams/teams.ts#if (external || !deps.teams) return input`).
