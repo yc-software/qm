@@ -1,12 +1,12 @@
 import { parseScopeId } from "../../types.ts";
-import { parseTriggerBots, policyView } from "../../surface-cache/channel-policy-store.ts";
+import { parseTriggerBots, policyView, type ChannelPolicy } from "../../surface-cache/channel-policy-store.ts";
 import { sendJson } from "../http.ts";
 import { audit, isObj } from "./shared.ts";
 import { type ApiCtx, type Route } from "./route.ts";
 
 const MAX_ORDERS_CHARS = 20_000;
 
-function channelContainer(scope: string): string | undefined {
+export function channelContainer(scope: string): string | undefined {
   const { kind, ref } = parseScopeId(scope);
   return ref && (kind === "channel" || kind === "group") ? ref : undefined;
 }
@@ -47,34 +47,39 @@ export async function setContextPolicy(ctx: ApiCtx): Promise<void> {
       message: "ambient policy applies to channel and group scopes only",
     });
   if (!(await memberScope(ctx, principalId, scope))) return sendJson(res, 403, { error: "forbidden" });
-  if (typeof b.orders !== "string")
-    return sendJson(res, 400, { error: "bad_request", message: "orders (string) required" });
+  const written = await writeAmbientPolicy(ctx, scope, container, principalId);
+  if ("error" in written) return sendJson(res, written.status, { error: written.code, message: written.error });
+  return sendJson(res, 200, { policy: policyView(written.policy, await deps.surfaceCache.bots(container)) });
+}
+
+export async function writeAmbientPolicy(
+  ctx: ApiCtx,
+  scope: string,
+  container: string,
+  setBy: string,
+): Promise<{ policy: ChannelPolicy } | { error: string; code: string; status: number }> {
+  const b = isObj(ctx.body) ? ctx.body : {};
+  const invalid = (error: string) => ({ error, code: "bad_request", status: 400 });
+  if (typeof b.orders !== "string") return invalid("orders (string) required");
   if (b.orders.length > MAX_ORDERS_CHARS)
-    return sendJson(res, 400, {
-      error: "bad_request",
-      message: `standing order is capped at ${MAX_ORDERS_CHARS} characters — it is rendered into every ambient judgment`,
-    });
+    return invalid(
+      `standing order is capped at ${MAX_ORDERS_CHARS} characters — it is rendered into every ambient judgment`,
+    );
   const parsed = parseTriggerBots(b.bots ?? {});
-  if ("error" in parsed) return sendJson(res, 400, { error: "bad_request", message: parsed.error });
-  if (b.ambientEnabled !== undefined && b.ambientEnabled !== null && typeof b.ambientEnabled !== "boolean")
-    return sendJson(res, 400, {
-      error: "bad_request",
-      message: "ambientEnabled must be a boolean or null (null = default rule)",
-    });
-  const current = await deps.channelPolicy.get(container);
-  if (typeof b.baseUpdatedAt === "number" && (current?.updatedAt ?? 0) !== b.baseUpdatedAt) {
-    return sendJson(res, 409, {
-      error: "conflict",
-      message: "this channel's policy changed since you loaded it — reload and re-apply your edit",
-    });
-  }
-  const p = await deps.channelPolicy.set(container, b.orders, {
-    setBy: principalId,
-    bots: parsed.bots,
-    ambientEnabled: b.ambientEnabled as boolean | null | undefined,
-  });
-  audit(ctx, { principalId, action: "surface.policy.set", resource: container, scopeLabel: scope });
-  return sendJson(res, 200, { policy: policyView(p, await deps.surfaceCache.bots(container)) });
+  if ("error" in parsed) return invalid(parsed.error);
+  const ambientEnabled = b.ambientEnabled;
+  if (ambientEnabled !== undefined && ambientEnabled !== null && typeof ambientEnabled !== "boolean")
+    return invalid("ambientEnabled must be a boolean or null (null = default rule)");
+  const current = await ctx.deps.channelPolicy.get(container);
+  if (typeof b.baseUpdatedAt === "number" && (current?.updatedAt ?? 0) !== b.baseUpdatedAt)
+    return {
+      error: "this channel's policy changed since you loaded it — reload and re-apply your edit",
+      code: "conflict",
+      status: 409,
+    };
+  const policy = await ctx.deps.channelPolicy.set(container, b.orders, { setBy, bots: parsed.bots, ambientEnabled });
+  audit(ctx, { principalId: setBy, action: "surface.policy.set", resource: container, scopeLabel: scope });
+  return { policy };
 }
 
 export const contextPolicyRoutes: ReadonlyArray<Route<ApiCtx>> = [
