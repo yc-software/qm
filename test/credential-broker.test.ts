@@ -799,6 +799,8 @@ test("an armed turn merges through the broker only the head core cleared", async
     ["POST", `${gitlab}/repository/commits/a%2Fcomments/cherry_pick`, '{"branch":"main"}'],
     ["POST", `${gitlab}/repository/commits/a/revert?dry_run=false`, '{"branch":"main","dry_run":true}'],
     ["DELETE", `${gitlab}/repository/files/branches`, '{"branch":"main"}'],
+    ["POST", `${gitlab}/repository/files/graphql`, '{"branch":"main"}'],
+    ["PUT", `${gitlab}/repository/files/a%2Fgraphql.ts`, '{"branch":"main"}'],
     ["POST", `${gitlab}/repository/commits/${cleared}/comments`, '{"note":"/tag v1"}'],
     ["POST", "https://gitlab.com/api/v4/projects/user/7", '{"merge_requests_template":"/merge"}'],
     ["PUT", `${gitlab}/repository/commits/${cleared}/discussions/d1/notes/3`, '{"body":"/tag v1"}'],

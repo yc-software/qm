@@ -38,9 +38,9 @@ const GITLAB_PARENT_SEGMENTS = new Map([
 ]);
 
 function gitlabResource(path: string[]): string[] {
-  const [parent = "", ...rest] = path;
-  const skip = GITLAB_PARENT_SEGMENTS.get(segments(parent)[0] ?? "");
-  return skip ? gitlabResource(rest.slice(skip - 1)) : path;
+  let at = 0;
+  for (let skip; (skip = GITLAB_PARENT_SEGMENTS.get(segments(path[at] ?? "")[0] ?? ""));) at += skip;
+  return path.slice(at);
 }
 
 const withoutFormat = (segment: string) => segment.split(".")[0]!;

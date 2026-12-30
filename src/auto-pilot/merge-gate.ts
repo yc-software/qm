@@ -32,14 +32,14 @@ function mergeRequest(method: string, url: URL, body: string | undefined): Merge
   const remote = gitRemoteAt(url.hostname);
   if (!remote) return null;
   const github = remote === GITHUB;
-  const endpoint = github ? segs.at(-1) : segs.at(-1)?.split(".")[0];
-  if (m === "POST" && endpoint === "graphql" && graphqlWrite(url, body))
+  const graphql = github ? segs.at(-1) === "graphql" : segs.length === 2 && segs[1]!.split(".")[0] === "graphql";
+  if (m === "POST" && graphql && graphqlWrite(url, body))
     return {
       refused:
         "auto-pilot turns may only read GitHub and GitLab through GraphQL; make writes with the REST API, and a merge with the reviewed head as sha",
     };
   if (!github) {
-    if (m === "GET" || endpoint === "graphql") return null;
+    if (m === "GET" || graphql) return null;
     const refused = gitlabHold(m, url, body);
     return refused ? { refused } : null;
   }

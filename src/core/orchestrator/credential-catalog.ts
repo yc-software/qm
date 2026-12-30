@@ -65,7 +65,7 @@ const gitTokenRefusal = (handle: string) =>
   `auto-pilot keeps raw GitHub and GitLab tokens off this computer, and ${handle} holds one. Use your own github or gitlab token, or gh or glab login, instead: core adds it to each request through the git proxy and the credential broker (the auto-pilot skill's approve.md).`;
 
 const unstatedUseRefusal = (handle: string) =>
-  `auto-pilot keeps raw GitHub and GitLab tokens off this computer, and ${handle} could be a GitLab login: nothing saved with it says which host it is for. Ask its owner to save it again with that host, or for an organization credential to have it delivered through the broker.`;
+  `auto-pilot keeps raw GitHub and GitLab tokens off this computer, and ${handle} could be a GitLab login: nothing saved with it says which host it is for. Mint its owner a secret-drop link with that host to save it again, or have an organization credential delivered through the broker.`;
 
 export function withoutGitTokens(credential: CommandCredential): CommandCredential {
   const { resolve } = credential;
