@@ -89,7 +89,7 @@ Feature flags, teams and the rest
 - Onboarding status has no table: it is a memory fact such as `Onboarding: completed v2 on <date>.` in the person's personal scope (`src/onboarding/onboarding.ts#export async function setOnboardingStatus`).
 - Module-level state set by `buildApp`, shared by the whole process: Postgres pooling and CA trust, the public-fetch allowlist, provider base URLs, principal links (`src/wiring.ts#configurePgPooling`, `src/wiring.ts#configurePublicFetch`, `src/wiring.ts#setProviderBaseUrls`, `src/wiring.ts#installPrincipalLinks`).
 - In memory only, lost on restart: all periodic timers, the egress relay buffer, `layerBrokerCache` (`src/wiring.ts#const layerBrokerCache`), and the single tree-sitter parser that `src/policy/command-policy.ts` loads at import.
-- Defaults for the run worker and timers are in `src/config.ts#CONFIG_DEFAULTS`. `TURN_WALL_CLOCK_SEC` defaults to 0; then `RUN_MAX_AGE_MS` defaults to 24 h, otherwise to twice the wall clock.
+- Defaults for the run worker and timers are in `src/config.ts#CONFIG_DEFAULTS`. `TURN_WALL_CLOCK_SEC` defaults to 0; then `RUN_MAX_AGE_MS` defaults to 24 h, otherwise to twice the wall clock. The approval-summary deadline is the 6 s default with no environment override (`src/config.ts#approvalSummaryTimeoutMs: CONFIG_DEFAULTS.approvalSummaryTimeoutMs`); tests pass a shorter one through `Config`.
 
 ## Already here, don't rebuild
 
