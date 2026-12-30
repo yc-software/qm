@@ -105,6 +105,7 @@ Live runner:
 - A turn that must fail, with its logged errors: `test/support/failed-turn.ts#failedTurnError`. Default sandbox for a scope: `test/support/default-sandbox.ts#selectDefaultSandbox` (same job as `test/support/orchestrator-app.ts#selectComputer`). Org command denylist: `test/support/command-rules.ts#withCommandRules`.
 - Callers in HTTP tests: portal cookies and signed headers from `test/support/browser-session.ts#browserSessionCookie` and its siblings; server shapes: `src/api/INDEX.md` (Tests).
 - Model wire fakes: `test/support/gateway-stream.ts#replyEvents` (a message of thinking, text and tool-use blocks; `textReplyEvents` and `toolUseEvents` wrap it), `test/support/gateway-stream.ts#gatedSse` (holds the last event until a promise resolves), `test/support/model-verification-upstream.ts#verificationUpstream`.
+- `test/mcp-connectors.test.ts#MCP rollback` uses `test/support/test-database.ts#mcpKey` to check both stored credential formats and protection against replacing sealed rows.
 - MCP server for tests: `test/support/mcp-test-server.ts#startMcpTestServer`.
 - Deploy service without a whole app: `test/support/deploy-service.ts#testDeployService` (stub provider answering on `127.0.0.1`); `test/support/deploy-service.ts#deployGitUrl` mints an app git URL with an access token.
 - Failure injection: each fake under `test/support/fake-*.ts` exposes its own knobs (for example `failNext`); home snapshots: `test/support/snapshot-stores.ts#instrumentedSnapshotStore`.
