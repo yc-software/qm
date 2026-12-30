@@ -979,8 +979,19 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       return withLockedId(id, async (before) => {
         await assertAppActor(before, actor, change);
         const previous = await deps.deployStore.refOf(id, deployCurrentGitRef);
-        const { result, ok } = await runReceivePack();
-        if (!ok) return result;
+        const restore = async () => {
+          const target = (await deps.deployStore.draftOf(id))?.commit ?? previous;
+          if ((await deps.deployStore.refOf(id, deployCurrentGitRef)) !== target)
+            await deps.deployStore.restoreCurrentRef(id, target ?? undefined);
+        };
+        const { result, ok } = await runReceivePack().catch(async (error: unknown) => {
+          await restore();
+          throw error;
+        });
+        if (!ok) {
+          await restore();
+          return result;
+        }
         try {
           const pushed = await deps.deployStore.refOf(id, deployCurrentGitRef);
           if (!pushed || pushed === previous || pushed === (await liveEdits.savedHeadOf(before))?.commit) return result;
@@ -1002,8 +1013,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
             scopeLabel: before.ownerScopeId,
             status: "error",
           });
-          const latest = await deps.deployStore.get(id);
-          if (latest) await deps.deployStore.restoreCurrentRef(id, (await liveEdits.savedHeadOf(latest))?.commit);
+          await restore();
         }
         return result;
       });

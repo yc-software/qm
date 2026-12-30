@@ -13,7 +13,7 @@ import { singleProcessDeps } from "./support/single-process.ts";
 import { testDeployBackings, testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 
-function service(maxAppBytes?: number) {
+function service(maxAppBytes?: number, failUpdate = false) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-app-size-"));
   let applies = 0;
   const store = createDeployStore(testDeployBackings({ git: { repoRoot: join(dir, "repos") } }));
@@ -24,6 +24,7 @@ function service(maxAppBytes?: number) {
       profile: { managedScaleToZero: false, ...(maxAppBytes ? { maxAppBytes } : {}) },
       apply: async () => {
         applies++;
+        if (failUpdate && applies > 1) throw new Error("provider rejected update");
         return { host: "127.0.0.1", port: 1 };
       },
       destroy: async () => {},
@@ -59,20 +60,22 @@ test("a provider's app size cap rejects oversized publishes and redeploys before
   assert.equal(applies(), 1);
 });
 
-test("the cap also blocks an oversized version pushed to the app's git repo", async () => {
-  const { deploy, store, applies } = service(10);
-  const d = await deploy.deploy({ ...owner, files: [{ path: "a.txt", data: "0123456789" }] });
-  const work = mkdtempSync(join(tmpdir(), "deploy-app-size-push-"));
-  execFileSync("git", ["clone", "--quiet", (await deploy.gitRepoPath(d.id))!, work]);
-  writeFileSync(join(work, "a.txt"), "0123456789!");
-  execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@t", "commit", "-aqm", "big"], { cwd: work });
-  await deploy.pushGit(d.id, async () => {
-    execFileSync("git", ["push", "--quiet", (await deploy.gitRepoPath(d.id))!, "HEAD:current"], { cwd: work });
-    return { result: true, ok: true };
+for (const failUpdate of [false, true])
+  test(`a Git push rejected by ${failUpdate ? "provider apply" : "the size cap"} restores the original ref`, async () => {
+    const { deploy, store, applies } = service(failUpdate ? 11 : 10, failUpdate);
+    const d = await deploy.deploy({ ...owner, files: [{ path: "a.txt", data: "0123456789" }] });
+    const work = mkdtempSync(join(tmpdir(), "deploy-app-size-push-"));
+    execFileSync("git", ["clone", "--quiet", (await deploy.gitRepoPath(d.id))!, work]);
+    writeFileSync(join(work, "a.txt"), "0123456789!");
+    execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@t", "commit", "-aqm", "big"], { cwd: work });
+    await deploy.pushGit(d.id, async () => {
+      execFileSync("git", ["push", "--quiet", (await deploy.gitRepoPath(d.id))!, "HEAD:current"], { cwd: work });
+      return { result: true, ok: true };
+    });
+    assert.equal(applies(), failUpdate ? 2 : 1);
+    const after = (await store.get(d.id))!;
+    assert.equal(after.appliedVersion, 1);
+    assert.equal(after.currentVersion, failUpdate ? 2 : 1);
+    assert.equal(after.versions.length, failUpdate ? 2 : 1);
+    assert.equal(await store.refOf(d.id, deployCurrentGitRef), after.versions[0]!.commit);
   });
-  assert.equal(applies(), 1);
-  const after = (await store.get(d.id))!;
-  assert.equal(after.currentVersion, 1);
-  assert.equal(after.versions.length, 1);
-  assert.equal(await store.refOf(d.id, deployCurrentGitRef), after.versions[0]!.commit);
-});
