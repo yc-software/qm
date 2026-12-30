@@ -254,23 +254,35 @@ export function createLoopItemLedger(
   const emit = (item: LoopItem | null | undefined, op: LedgerEventOp): void => {
     if (item && onEvent) onEvent({ loopId: item.loopId, itemId: item.id, op, at: Date.now() });
   };
-  const transition = async (
+  const updateIf = async (
+    id: string,
+    change: (item: LoopItem, now: number) => LoopItem | null,
+    op?: LedgerEventOp,
+  ): Promise<LoopItem | null> => {
+    let applied = false;
+    const after = await update(id, (item) => {
+      const next = change(item, Date.now());
+      applied = next !== null;
+      return next ?? item;
+    });
+    if (applied && op) emit(after, op);
+    return applied ? after : null;
+  };
+  const transition = (
     id: string,
     allowed: ReadonlySet<LoopItemStatus>,
     change: (item: LoopItem, now: number) => LoopItem,
     claimToken?: string,
     op?: LedgerEventOp,
-  ): Promise<LoopItem | null> => {
-    let applied = false;
-    const after = await update(id, (item) => {
-      if (!allowed.has(item.status)) return item;
-      if (item.status === "in_progress" && item.claimToken !== claimToken) return item;
-      applied = true;
-      return change(item, Date.now());
-    });
-    if (applied && op) emit(after, op);
-    return applied ? after : null;
-  };
+  ): Promise<LoopItem | null> =>
+    updateIf(
+      id,
+      (item, now) =>
+        !allowed.has(item.status) || (item.status === "in_progress" && item.claimToken !== claimToken)
+          ? null
+          : change(item, now),
+      op,
+    );
 
   const forLoop = async (loopId: string): Promise<LoopItem[]> =>
     (await backing.select({ where: { field: "loopId", anyOfFold: [loopId] } })).filter(
@@ -351,97 +363,86 @@ export function createLoopItemLedger(
       for (const item of changed) emit(item, "ingest");
       return outcome;
     },
-    async setProposal(id, proposal, opts) {
-      let applied = false;
-      const after = await update(id, (item) => {
-        if (item.status === "shipped") return item;
-        if (opts?.expectedClaimToken !== undefined && item.claimToken !== opts.expectedClaimToken) return item;
-        if (opts?.expectedAt !== undefined && item.proposal?.at !== opts.expectedAt) return item;
-        applied = true;
-        const now = Date.now();
-        const stamped = { ...proposal, at: now };
-        return {
-          ...item,
-          proposal: stamped,
-          ...withAgentDraft(item, stamped),
-          status: item.status === "queued" ? "ready" : item.status,
-          updatedAt: now,
-        };
-      });
-      if (applied) emit(after, "proposal");
-      return applied ? after : null;
-    },
-    async annotate(id, patch, opts) {
-      let applied = false;
-      const after = await update(id, (item) => {
-        applied = true;
-        const now = Date.now();
-        if (
+    setProposal: (id, proposal, opts) =>
+      updateIf(
+        id,
+        (item, now) => {
+          if (item.status === "shipped") return null;
+          if (opts?.expectedClaimToken !== undefined && item.claimToken !== opts.expectedClaimToken) return null;
+          if (opts?.expectedAt !== undefined && item.proposal?.at !== opts.expectedAt) return null;
+          const stamped = { ...proposal, at: now };
+          return {
+            ...item,
+            proposal: stamped,
+            ...withAgentDraft(item, stamped),
+            status: item.status === "queued" ? "ready" : item.status,
+            updatedAt: now,
+          };
+        },
+        "proposal",
+      ),
+    annotate: (id, patch, opts) =>
+      updateIf(
+        id,
+        (item, now) =>
           (opts?.expectedSourceAt !== undefined && item.sourceAt !== opts.expectedSourceAt) ||
           (opts?.expectedSourcePayload !== undefined &&
             !isDeepStrictEqual(item.sourcePayload, opts.expectedSourcePayload))
-        ) {
-          applied = false;
-          return item;
-        }
-        return {
-          ...item,
-          sourcePayload: { ...item.sourcePayload, ...patch },
-          ...(opts?.summary !== undefined ? { sourceSummary: opts.summary } : {}),
-          updatedAt: now,
-        };
-      });
-      if (applied) emit(after, "annotate");
-      return applied ? after : null;
-    },
+            ? null
+            : {
+                ...item,
+                sourcePayload: { ...item.sourcePayload, ...patch },
+                ...(opts?.summary !== undefined ? { sourceSummary: opts.summary } : {}),
+                updatedAt: now,
+              },
+        "annotate",
+      ),
     async appendThread(id, messages) {
       if (messages.length === 0) return backing.get(id);
-      let applied = false;
-      const after = await update(id, (item) => {
-        applied = true;
-        const now = Date.now();
-        const added = messages.map((message) => ({ ...message, id: randomUUID(), at: now }));
-        const thread = [...(item.thread ?? []), ...added];
-        return {
-          ...item,
-          thread: thread.length > LEDGER_THREAD_MAX ? thread.slice(thread.length - LEDGER_THREAD_MAX) : thread,
-          updatedAt: now,
-        };
-      });
-      if (applied) emit(after, "thread");
-      return applied ? after : null;
+      return updateIf(
+        id,
+        (item, now) => {
+          const added = messages.map((message) => ({ ...message, id: randomUUID(), at: now }));
+          const thread = [...(item.thread ?? []), ...added];
+          return {
+            ...item,
+            thread: thread.length > LEDGER_THREAD_MAX ? thread.slice(thread.length - LEDGER_THREAD_MAX) : thread,
+            updatedAt: now,
+          };
+        },
+        "thread",
+      );
     },
-    async setTriage(id, patch, by) {
-      let applied = false;
-      const after = await update(id, (item) => {
-        if (isResolved(item)) return item;
-        const current = item.triage ?? { at: 0 };
-        const pinned = new Set(current.pinned ?? []);
-        let { priority, reason, groupId } = current;
-        if ("priority" in patch && (by === "human" || !pinned.has("priority"))) {
-          priority = patch.priority;
-          reason = by === "human" ? undefined : patch.reason;
-          if (by === "human") pinned.add("priority");
-        }
-        if ("groupId" in patch && (by === "human" || !pinned.has("group"))) {
-          groupId = patch.groupId;
-          if (by === "human") pinned.add("group");
-        }
-        applied = true;
-        return {
-          ...item,
-          triage: {
-            at: patch.at ?? (by === "human" ? Math.max(current.at, item.sourceAt ?? item.createdAt) : current.at),
-            ...(priority ? { priority } : {}),
-            ...(priority && reason ? { reason } : {}),
-            ...(groupId ? { groupId } : {}),
-            ...(pinned.size ? { pinned: [...pinned] } : {}),
-          },
-        };
-      });
-      if (applied) emit(after, "triage");
-      return applied ? after : null;
-    },
+    setTriage: (id, patch, by) =>
+      updateIf(
+        id,
+        (item) => {
+          if (isResolved(item)) return null;
+          const current = item.triage ?? { at: 0 };
+          const pinned = new Set(current.pinned ?? []);
+          let { priority, reason, groupId } = current;
+          if ("priority" in patch && (by === "human" || !pinned.has("priority"))) {
+            priority = patch.priority;
+            reason = by === "human" ? undefined : patch.reason;
+            if (by === "human") pinned.add("priority");
+          }
+          if ("groupId" in patch && (by === "human" || !pinned.has("group"))) {
+            groupId = patch.groupId;
+            if (by === "human") pinned.add("group");
+          }
+          return {
+            ...item,
+            triage: {
+              at: patch.at ?? (by === "human" ? Math.max(current.at, item.sourceAt ?? item.createdAt) : current.at),
+              ...(priority ? { priority } : {}),
+              ...(priority && reason ? { reason } : {}),
+              ...(groupId ? { groupId } : {}),
+              ...(pinned.size ? { pinned: [...pinned] } : {}),
+            },
+          };
+        },
+        "triage",
+      ),
     async recordVerdict(id, input) {
       const after = await update(id, (item) => {
         const now = Date.now();
@@ -492,53 +493,54 @@ export function createLoopItemLedger(
       emit(after, "verdict");
       return after;
     },
-    async recordAction(id, input) {
-      let applied = false;
-      const after = await update(id, (item) => {
-        if (item.status === "shipped") return item;
-        applied = true;
-        const now = Date.now();
-        return {
-          ...item,
-          status: input.outcome === "actioned" ? "shipped" : "skipped",
-          actionKind: input.kind,
-          actedAt: now,
-          claimedAt: undefined,
-          claimToken: undefined,
-          parkedReason: undefined,
-          updatedAt: now,
-          ...(input.result !== undefined ? { actionResult: input.result } : {}),
-        };
-      });
-      if (applied) emit(after, "action");
-      return applied ? after : null;
-    },
-    async reopen(id, opts) {
-      let applied = false;
-      const after = await update(id, (item) => {
-        const sentReply = opts?.sentReply === true && item.source === "gmail" && item.sourcePayload?.sentChat === true;
-        if (item.status !== "skipped" && item.status !== "failed" && !(sentReply && item.status === "shipped"))
-          return item;
-        applied = true;
-        const now = Date.now();
-        return {
-          ...item,
-          status: sentReply || item.proposal ? "ready" : "queued",
-          ...(sentReply
-            ? {
-                proposal: { data: { body: "" }, by: "human" as const, at: Math.max(now, (item.proposal?.at ?? 0) + 1) },
-              }
-            : {}),
-          actedAt: undefined,
-          actionKind: undefined,
-          actionResult: undefined,
-          parkedReason: undefined,
-          updatedAt: now,
-        };
-      });
-      if (applied) emit(after, "reopen");
-      return applied ? after : null;
-    },
+    recordAction: (id, input) =>
+      updateIf(
+        id,
+        (item, now) => {
+          if (item.status === "shipped") return null;
+          return {
+            ...item,
+            status: input.outcome === "actioned" ? "shipped" : "skipped",
+            actionKind: input.kind,
+            actedAt: now,
+            claimedAt: undefined,
+            claimToken: undefined,
+            parkedReason: undefined,
+            updatedAt: now,
+            ...(input.result !== undefined ? { actionResult: input.result } : {}),
+          };
+        },
+        "action",
+      ),
+    reopen: (id, opts) =>
+      updateIf(
+        id,
+        (item, now) => {
+          const sentReply =
+            opts?.sentReply === true && item.source === "gmail" && item.sourcePayload?.sentChat === true;
+          if (item.status !== "skipped" && item.status !== "failed" && !(sentReply && item.status === "shipped"))
+            return null;
+          return {
+            ...item,
+            status: sentReply || item.proposal ? "ready" : "queued",
+            ...(sentReply
+              ? {
+                  proposal: {
+                    data: { body: "" },
+                    by: "human" as const,
+                    at: Math.max(now, (item.proposal?.at ?? 0) + 1),
+                  },
+                }
+              : {}),
+            actedAt: undefined,
+            actionKind: undefined,
+            actionResult: undefined,
+            parkedReason: undefined,
+            updatedAt: now,
+          };
+        },
+        "reopen",
+      ),
     async prune(loopId, options) {
       const now = options.now ?? Date.now();
       const items = await forLoop(loopId);
@@ -561,14 +563,11 @@ export function createLoopItemLedger(
     getMany: (ids) => backing.getMany(ids),
     byLoop: forLoop,
     queued: async (loopId) => queuedItems(await forLoop(loopId)),
-    async claim(id, claimedAt = Date.now(), expectedLoopId) {
-      const now = claimedAt;
-      let applied = false;
-      const after = await update(id, (item) => {
-        if (expectedLoopId !== undefined && item.loopId !== expectedLoopId) return item;
+    claim: (id, now = Date.now(), expectedLoopId) =>
+      updateIf(id, (item) => {
+        if (expectedLoopId !== undefined && item.loopId !== expectedLoopId) return null;
         const stale = item.status === "in_progress" && (item.claimedAt ?? 0) + CLAIM_LEASE_MS <= now;
-        if (item.status !== "queued" && !stale) return item;
-        applied = true;
+        if (item.status !== "queued" && !stale) return null;
         return {
           ...item,
           status: "in_progress",
@@ -578,9 +577,7 @@ export function createLoopItemLedger(
           parkedReason: undefined,
           updatedAt: now,
         };
-      });
-      return applied ? after : null;
-    },
+      }),
     async acquireDecision(id, decisionAt = Date.now()) {
       let token: string | null = null;
       await update(id, (item) => {

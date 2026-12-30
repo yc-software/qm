@@ -83,7 +83,7 @@ Sources and sending
 - Postgres NOTIFY channel `loop_item_events` (`src/loops/ledger-events.ts#loop_item_events`).
 - Session threads: `loop:<loopId>:fire:<hash>` per fire, `…:item:<hash>` per item within a fire, and `loop:<loopId>:item:<hash>` for item chat and actions (`src/loops/loop-stages.ts#loopItemThreadRef`).
 - Files: the newest `email-voice-profile.md` in the owner's personal scope, read for Gmail inbox loops only (`src/loops/inbox-loop.ts#loadInboxVoiceProfile`). No code under `src/` writes it; the seeded skill does (`skills-seed/email-voice-profile/SKILL.md#email-voice-profile.md`).
-- In-memory only (lost on restart): the inbox loop list cache, 60 s per tenant (`src/loops/inbox-realtime.ts#LOOP_CACHE_TTL_MS`); Slack identity, channel, user, Gmail address and rate-limit caches (`src/loops/verdict/fetch.ts#perTenant`); the ingress cleanup timer (`src/loops/ingress.ts#nextCleanupAt`).
+- In-memory only (lost on restart): Slack identity, channel, user, Gmail address and rate-limit caches (`src/loops/verdict/fetch.ts#perTenant`); the ingress cleanup timer (`src/loops/ingress.ts#nextCleanupAt`).
 
 ## Already here, don't rebuild
 
