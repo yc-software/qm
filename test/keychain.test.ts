@@ -26,12 +26,12 @@ import {
   renderKeychainManifest,
   resolvedAsksSince,
   unsharedCredentials,
-  fileCredentialEnvironment,
   KeychainError,
   type Keychain,
   type KeychainGrant,
   type KeychainCredential,
 } from "../src/credentials/keychain.ts";
+import { fileCredentialEnvironment } from "../src/credentials/execute-files.ts";
 import { type DurableMap } from "../src/persistence/durable-map.ts";
 import { connectorEnvKey } from "../src/credentials/connector-token.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
