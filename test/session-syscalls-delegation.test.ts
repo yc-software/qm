@@ -22,12 +22,25 @@ import { deliverSubagentMail } from "../src/sessions/subagent-mail.ts";
 import { scopeId, type Conversation, type Principal, type ScopeId, type Session, personalScope } from "../src/types.ts";
 import type { Run, RunStore } from "../src/runs/run-store.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
-import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
-import { testAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-database.ts";
-import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
-import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
+import { testMap } from "./support/test-database.ts";
 import { actor, scope, conversation, rig, freshSession, testSessionSyscalls } from "./support/session-syscalls.ts";
 import type { InputExtra } from "./support/turn-extra.ts";
+
+async function finishChildBehindSilentParent(
+  r: Omit<Parameters<typeof deliverSubagentMail>[0], "maxAttempts" | "runs"> & { runs: RunStore },
+  runId: string,
+  parentThread: string,
+  reply = "done",
+) {
+  const claimed = await r.runs.claimById(runId, "w1", 60000);
+  await r.runs.complete(runId, claimed!.leaseToken!, { status: "ok", reply });
+  for (const pending of await r.runs.inFlightForThread(parentThread)) {
+    const parentTurn = await r.runs.claimById(pending.id, "parent", 60_000);
+    assert.ok(parentTurn);
+    await r.runs.complete(pending.id, parentTurn.leaseToken!, { status: "silent" });
+  }
+  await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(runId))!);
+}
 
 const unexpectedSteer: SessionSyscallDeps["steerRun"] = async () => {
   throw new Error("unexpected steer");
@@ -199,14 +212,7 @@ for (const surface of ["slack", "secret-drop"])
     assert.ok(opened.ok);
     const child = await freshSession(r.sessions, opened.sessionId);
     const queued = (await r.runs.inFlightForThread(child.threadRef))[0]!;
-    const claimed = await r.runs.claimById(queued.id, "w1", 60000);
-    await r.runs.complete(queued.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
-    for (const pending of await r.runs.inFlightForThread(r.room.threadRef)) {
-      const parentTurn = await r.runs.claimById(pending.id, "parent", 60_000);
-      assert.ok(parentTurn);
-      await r.runs.complete(pending.id, parentTurn.leaseToken!, { status: "silent" });
-    }
-    await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(queued.id))!);
+    await finishChildBehindSilentParent(r, queued.id, r.room.threadRef);
     const wake = (await r.runs.inFlightForThread(r.room.threadRef)).find((run) => run.id !== parent.run.id)!;
     assert.ok(wake);
     assert.equal(wake.request.surfaceTools, surface === "slack" || undefined);
@@ -380,13 +386,7 @@ test("completion wakes run Slack parents as coordinators unless the author is ex
     },
   ]) {
     const r = await delegatedHumanRig({ surfaceOrigin });
-    const claimed = await r.runs.claimById(r.run.id, "w1", 60000);
-    await r.runs.complete(r.run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
-    for (const pending of await r.runs.inFlightForThread(r.room.threadRef)) {
-      const parentTurn = await r.runs.claimById(pending.id, "parent", 60_000);
-      await r.runs.complete(pending.id, parentTurn!.leaseToken!, { status: "silent" });
-    }
-    await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(r.run.id))!);
+    await finishChildBehindSilentParent(r, r.run.id, r.room.threadRef);
     const wake = await r.runs.getByDedupKey(`subagent-return:${r.run.id}`);
     assert.ok(wake);
     assert.equal(wake.request.surfaceOrigin?.audience, surfaceOrigin.audience);
@@ -518,14 +518,7 @@ test("a later participant cannot change a completion's actor or destination", as
       text: "unrelated",
     },
   });
-  const claimed = await r.runs.claimById(queued.id, "w1", 60000);
-  await r.runs.complete(queued.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
-  for (const pending of await r.runs.inFlightForThread(room.threadRef)) {
-    const parentTurn = await r.runs.claimById(pending.id, "parent", 60_000);
-    assert.ok(parentTurn);
-    await r.runs.complete(pending.id, parentTurn.leaseToken!, { status: "silent" });
-  }
-  await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(queued.id))!);
+  await finishChildBehindSilentParent(r, queued.id, room.threadRef);
   const wake = await r.runs.getByDedupKey(`subagent-return:${queued.id}`);
   assert.ok(wake);
   assert.equal(wake.request.actor.id, actor.id);
@@ -536,14 +529,7 @@ test("a later participant cannot change a completion's actor or destination", as
 for (const surface of ["slack", "web"] as const) {
   test(`${surface} completion wakes preserve live authorization for subsequent delegated steps`, async () => {
     const r = await delegatedHumanRig({ surface });
-    const claimed = await r.runs.claimById(r.run.id, "w1", 60000);
-    await r.runs.complete(r.run.id, claimed!.leaseToken!, { status: "ok", reply: "step one" });
-    for (const pending of await r.runs.inFlightForThread(r.room.threadRef)) {
-      const parentTurn = await r.runs.claimById(pending.id, "parent", 60_000);
-      assert.ok(parentTurn);
-      await r.runs.complete(pending.id, parentTurn.leaseToken!, { status: "silent" });
-    }
-    await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(r.run.id))!);
+    await finishChildBehindSilentParent(r, r.run.id, r.room.threadRef, "step one");
     const wake = (await r.runs.getByDedupKey(`subagent-return:${r.run.id}`))!;
     assert.ok(wake);
     assert.equal(wake.request.origin.kind, "human");
@@ -951,17 +937,8 @@ test("children of a Slack group turn keep its source so external-workspace polic
   const policies = { ext: access };
   const admitted = (request: OrchestratorInput) =>
     externalSlackRequestAllowed({ ...request, surface: request.surface ?? "" }, policies);
-  const sessions = createPostgresSessionStore(testDatabaseUrl());
-  const { runs } = createPostgresRunStore(testDatabaseUrl());
-  const factory = testSessionSyscalls({
-    mailbox: createSessionMailbox(testMap<SessionMessage>()),
-    sessions,
-    runs,
-    signals: createPostgresRunSignalStore(testDatabaseUrl()),
-    steerRun: unexpectedSteer,
-    advisoryLock: testAdvisoryLock(),
-    maxAttempts: 3,
-  });
+  const { sessions, runs, ...r } = await rig();
+  const factory = testSessionSyscalls({ ...r, sessions, runs, steerRun: unexpectedSteer, maxAttempts: 3 });
   const cases = [
     {
       threadRef: "slack:group:G1",
@@ -998,8 +975,7 @@ test("children of a Slack group turn keep its source so external-workspace polic
 });
 
 test("sessions list shows only sidebar sessions the whole audience can see, and read-only or bot turns cannot create", async () => {
-  const sessions = createPostgresSessionStore(testDatabaseUrl());
-  const { runs } = createPostgresRunStore(testDatabaseUrl());
+  const { sessions, runs, ...r } = await rig();
   const started: Array<{ forkOf?: string; text?: string; title?: string; scopeId: ScopeId }> = [];
   const room = await sessions.getOrCreateByThread("web:U1:room", "dm", scope, undefined, "web");
   await sessions.updateTitle(room.id, "room");
@@ -1013,12 +989,10 @@ test("sessions list shows only sidebar sessions the whole audience can see, and 
   await sessions.addParticipant(room.id, colleague.id);
   await sessions.addParticipant(room.id, guest.id);
   const factory = testSessionSyscalls({
-    mailbox: createSessionMailbox(testMap<SessionMessage>()),
+    ...r,
     sessions,
     runs,
-    signals: createPostgresRunSignalStore(testDatabaseUrl()),
     steerRun: unexpectedSteer,
-    advisoryLock: testAdvisoryLock(),
     maxAttempts: 3,
     conversations: {
       list: async () => [
