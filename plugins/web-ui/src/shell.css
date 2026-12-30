@@ -37,8 +37,6 @@
   --mention-bg-hover: rgb(29 155 209 / 0.2);
   --mention-active: #1164a3;
   --chat-surface-shadow: 0 2px 5px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 / 0.1);
-  /* Height reserved at the bottom of every chat message for its own hover footer; it doubles
-     as the rhythm between message blocks. */
   --meta-lane: calc(24px * var(--text-scale));
   --meta-gap: 2px;
   --ultrafast-accent: #7540bd;
@@ -148,9 +146,6 @@ body {
   background: var(--list-bg);
   transition: width 0.18s ease;
 }
-/* Collapsed, the sidebar narrows to a rail that keeps its own toggle in flow — nothing
-   floats over the main pane, so content can never render under the reopen control.
-   Rail width = the sidebar's 8px inline padding pair + the 34px toggle. */
 .layout.sidebar-closed .sidebar {
   width: var(--rail-w);
   padding-right: 8px;
@@ -163,23 +158,16 @@ body.resizing-sidebar .sidebar {
     transition: none;
   }
 }
-/* The hidden innards keep their open-state layout (min-width) so the collapse clips them
-   instead of reflowing them; visibility drops them from focus and the accessibility tree. */
 .sidebar > :not(.brand) {
   min-width: calc(var(--sidebar-w) - 16px);
 }
 .layout.sidebar-closed .sidebar > :not(.brand):not(#sidebar-top):not(#sidebar-footer),
 .layout.sidebar-closed .brand-lockup {
-  /* Untransitioned on purpose: the hide must be instant so nothing in the closed rail
-     stays focusable or exposed to assistive tech while the width animates shut. */
   opacity: 0;
   visibility: hidden;
 }
-/* Collapsed, the nav stays in the rail as icon-only buttons (tooltips carry the
-   labels), so the rail keeps navigation instead of becoming a dead strip. */
 .layout.sidebar-closed #sidebar-top {
   min-width: 0;
-  /* Short viewports: the rail's icons scroll rather than clip out of reach. */
   min-height: 0;
   overflow-y: auto;
 }
@@ -1051,9 +1039,6 @@ a.navrow {
   flex: 1;
   min-height: 0;
   display: flex;
-  /* Chat layout (gutters, content width) is driven by this surface's own width via
-     container queries below, so a pane in the split canvas lays out by its pane size,
-     not by whatever the window happens to be. */
   container: chat / inline-size;
 }
 :is(.custom-chat-shell, .meeting-note) {
@@ -1585,15 +1570,12 @@ a.navrow {
 
 .message-stack {
   width: min(var(--content-w), 100%);
-  /* Breathing room between the chat header and the first message. */
   padding: 16px var(--composer-inset) 0;
   min-height: 100%;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
 
-  /* The space between blocks lives in each row's reserved meta lane (see .message-row), so the
-     stack adds none of its own — a hover footer can never overhang the block below. */
   gap: 0;
 }
 .empty-stack {
@@ -1651,10 +1633,6 @@ a.navrow {
   display: flex;
   min-width: 0;
   position: relative;
-  /* A lane at the bottom of every row that belongs to that row's own hover footer. It doubles
-     as the rhythm between blocks, so reserving it costs almost no height — and because the
-     footer paints inside its own row, it can never overlay the block below (most visibly a
-     collapsed 'Worked for Ns' header). Revealing the footer still changes no layout. */
   padding-bottom: calc(var(--meta-lane) + var(--meta-gap));
 }
 .message-row[tabindex="-1"]:focus {
@@ -2060,11 +2038,6 @@ button.subagent-chip:hover {
   color: var(--muted-foreground);
 }
 
-/* The hover footer (timestamp + copy/fork) sits in its row's reserved bottom lane: out of flow,
-   so revealing it never reflows, but inside the row's own box, so it never paints over the next
-   block and needs no opaque backing. The lane is part of the row, so no hover bridge is needed
-   to reach it either. pointer-events (not visibility) gates interaction, so the buttons stay
-   keyboard-focusable while hidden — that is what lets :focus-within reveal the footer. */
 .message-meta {
   position: absolute;
   bottom: 0;
@@ -2095,8 +2068,6 @@ button.subagent-chip:hover {
   pointer-events: auto;
 }
 
-/* Hoverless (touch) devices can't reveal the footer, and a tap can't focus a control that
-   ignores pointer events — so there it simply stays visible in its lane. */
 @media (hover: none) {
   .message-meta {
     opacity: 1;
@@ -2564,9 +2535,6 @@ qm-markdown .tok-in {
 .file-image .file-image-size {
   display: none;
 }
-/* In a short pane, or while the message is the pinned prompt riding over the answer, an
-   image folds from the 80px thumbnail to a one-line chip: a 22px thumbnail, the name and
-   the size, the same footprint as a document chip. Hover or focus peeks at the picture. */
 @container split-pane (max-height: 480px) {
   .user-row > .message-files .file-image {
     --attachment-compact: 1;
@@ -3990,9 +3958,6 @@ qm-draft .draft-card-body {
   width: 100%;
   min-height: 48px;
   max-height: 180px;
-  /* No scrollbar below the height cap (resizeComposer flips this to auto only once the
-     cap binds) — an autosized input that fits its content must never paint one, even
-     during the height snap after a send empties it. */
   overflow-x: hidden;
   overflow-y: hidden;
   resize: none;
@@ -6317,8 +6282,6 @@ a.file-card:hover {
   background: color-mix(in srgb, var(--scrim) 28%, transparent);
 }
 .project-dialog {
-  /* Tailwind's preflight zeroes every margin, which strips the UA centering from
-     modal dialogs — restore it so showModal() opens centered, not top-left. */
   margin: auto;
   width: min(440px, 100%);
   max-height: calc(100vh - var(--dialog-pad-top) - var(--dialog-pad-bottom));
@@ -6407,9 +6370,6 @@ a.file-card:hover {
   background: var(--background);
   transition: background 0.12s ease;
 }
-.context-session-item:hover {
-  background: var(--secondary);
-}
 .context-session-item > .context-session-row {
   flex: 1 1 auto;
   min-width: 0;
@@ -6426,7 +6386,8 @@ a.file-card:hover {
     transition: none;
   }
 }
-.context-session-row {
+.context-session-row,
+.context-resource-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -6435,11 +6396,17 @@ a.file-card:hover {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--background);
-  font: inherit;
   text-align: left;
+}
+.context-session-row {
+  font: inherit;
   cursor: pointer;
   transition: background 0.12s ease;
 }
+.context-resource-row {
+  cursor: default;
+}
+.context-session-item:hover,
 .context-session-row:hover {
   background: var(--secondary);
 }
@@ -6458,19 +6425,6 @@ a.file-card:hover {
   flex-shrink: 0;
   font-size: 12px;
   color: var(--muted-foreground);
-}
-
-.context-resource-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 11px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--background);
-  text-align: left;
-  cursor: default;
 }
 .context-resource-row .context-session-title {
   flex: 1 1 auto;
@@ -7549,9 +7503,6 @@ h3.ambient-field-label {
   --dv-drag-over-background-color: color-mix(in srgb, var(--primary) 20%, transparent);
   --dv-drag-over-border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
   --dv-group-view-background-color: var(--sidebar-bg);
-  /* dockview paints tab bg/fg through these (an undefined one computes to transparent and
-     beats plain overrides) — chromeless defaults here, the segmented-chip look scoped to
-     multi-tab groups below. */
   --dv-activegroup-visiblepanel-tab-background-color: transparent;
   --dv-inactivegroup-visiblepanel-tab-background-color: transparent;
   --dv-activegroup-hiddenpanel-tab-background-color: transparent;
@@ -7586,7 +7537,6 @@ h3.ambient-field-label {
   font-family: var(--app-font);
 }
 
-/* Empty auxiliary action containers must not occupy a flex-gap slot. */
 .dockview-theme-qm .dv-pre-actions-container:empty,
 .dockview-theme-qm .dv-left-actions-container:empty {
   display: none;
@@ -7622,10 +7572,6 @@ h3.ambient-field-label {
   display: none;
 }
 
-/* A lone tab is today's header: title 10px from the strip edge, no chip chrome, and the
-   per-tab close yields to the group's own close button. dockview pins every tab at
-   `flex-shrink: 0`, which in a pane too narrow for its title hard-clips the text mid-word
-   against the action buttons — let tabs give way instead so the title ellipsizes. */
 .dockview-theme-qm .dv-tab {
   padding: 0;
   background: transparent;
@@ -7798,8 +7744,6 @@ h3.ambient-field-label {
   }
 }
 
-/* Single-header multiview: the pane title is a scope / title breadcrumb, and the
-   chat's project tools live behind the header's own overflow menu. */
 .split-pane-crumb {
   flex: 0 1 auto;
   overflow: hidden;
@@ -7831,7 +7775,6 @@ h3.ambient-field-label {
   z-index: 60;
 }
 
-/* In the strip the shared hover wash needs to differ from the strip's own background. */
 .dockview-theme-qm .dv-tabs-and-actions-container .icon-btn:hover {
   background: color-mix(in srgb, var(--foreground) 7%, var(--secondary));
 }
@@ -8213,15 +8156,10 @@ h3.ambient-field-label {
   display: none;
 }
 
-/* The chat's column width and gutters follow the surface's own width (window or pane),
-   never the window's size — resizing the window must not flip a pane's alignment. */
 @container chat (max-width: 860px) {
   .custom-chat-shell {
     --content-w: 100%;
   }
-  /* Mid-width surfaces: the floating composer/dock hug the full-width column with 16px
-     side margins, but must still clear the device safe areas — the 10px variant below
-     only kicks in at <=470px, so the insets need a floor here too. */
   .composer-wrap {
     width: auto;
     margin-right: max(16px, calc(10px + env(safe-area-inset-right)));
@@ -8238,8 +8176,6 @@ h3.ambient-field-label {
   .custom-chat-shell {
     --chat-pad: 10px;
   }
-  /* The floating composer/dock margins pair with the full-bleed 14px chat pad and must
-     follow the surface's width too, or a window resize misaligns them with the column. */
   .composer-wrap {
     margin-right: calc(10px + env(safe-area-inset-right));
     margin-bottom: calc(10px + env(safe-area-inset-bottom));
@@ -11777,9 +11713,6 @@ body.app-edit-embed .main {
   color: var(--foreground);
 }
 
-/* The wrapper draws no box of its own, so a steer that is the latest prompt sticks against the
-   scroller like any other prompt (a sticky row is confined to its parent's box) and releases
-   where the assistant turn it steered ends. */
 .inline-steer {
   display: contents;
 }
@@ -11949,7 +11882,6 @@ body.app-edit-embed .main {
   font-size: var(--font-12-5);
 }
 
-/* Project icons: one emoji or a workspace custom emoji in place of the folder. */
 .project-icon {
   display: inline-flex;
   align-items: center;
@@ -12448,8 +12380,6 @@ html.app-share-embed body {
   background: transparent;
 }
 
-/* Titled settings sections (settings-layout.ts): a heading with an optional note and action, over a
-   rounded card of rows. General and Credentials use them. */
 .settings-sections {
   display: grid;
   gap: 28px;
@@ -12500,7 +12430,6 @@ html.dark .settings-card {
   border-bottom: 0;
 }
 
-/* The one switch (switch.ts): white knob on a quiet track, the accent colour when on. */
 .qm-switch {
   position: relative;
   display: inline-block;
@@ -12549,8 +12478,6 @@ button:disabled .qm-switch {
   }
 }
 
-/* Settings page title, and General's sections. Desktop only: narrow screens keep General as a flat
-   list of rows, in the same order. */
 @media (min-width: 721px) {
   .settings-general {
     display: grid;
