@@ -478,6 +478,7 @@ import { createGenericChatApprovals, genericChatApprovalCardRoute } from "./surf
 import { createGenericChatNotices, genericChatRunNotice } from "./surfaces/generic-chat/notices.ts";
 import { GENERIC_CHAT, genericChatOrganizationBearer } from "./surfaces/generic-chat/protocol.ts";
 import { automationDestination } from "./core/turn-origin.ts";
+import { loadPersonalModelAuth } from "./core/individual-auth-routing.ts";
 import { type probeModel, type ProviderKeys } from "./model/model-runtime.ts";
 import type { InProcessApi } from "./tools/self-api.ts";
 
@@ -1540,6 +1541,11 @@ export function buildApp(
     ...(configDefault ? { defaultModelId: configDefault } : {}),
     resolveProviderKeys: resolveCompanyProviderKeys,
     ownProviders: ownModelProviders,
+    personalKeysFor: async (actorId, account) => {
+      const chosen = account ?? (await configStore.getModelAccountDurable(actorId));
+      if (chosen === "company") return undefined;
+      return (await loadPersonalModelAuth(userModelCredentials, actorId, chosen, undefined))?.keys;
+    },
     ...(gatewayTransport ? { modelGateway: gatewayTransport } : {}),
     companyModelId: (id: string) => companyModelId(id, directProviderAvailability),
     resolveFallbackRuntime: () => configStore.getPurposeRuntime("fallback"),

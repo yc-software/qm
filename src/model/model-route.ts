@@ -21,7 +21,9 @@ import {
   personalModelId,
   resolveModel,
 } from "./pi-models.ts";
+import { currentModelRequestContext } from "./request-context.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
+import type { ModelAccount } from "../resolution/config-store.ts";
 import { baseModelProviders, configuredModel, type Config } from "../config.ts";
 import { swallow } from "../util/errors.ts";
 
@@ -86,6 +88,7 @@ export interface ModelRouteOptions {
   modelGateway?: ModelGatewayTransportConfig;
   resolveProviderKeys?: () => Promise<ProviderKeys>;
   ownProviders?: () => Promise<ReadonlySet<string>>;
+  personalKeysFor?: (actorId: string, account: ModelAccount | undefined) => Promise<ProviderKeys | undefined>;
 }
 
 export function configRouteOptions(config: Config): ModelRouteOptions {
@@ -110,7 +113,7 @@ export interface ModelRoutes {
   companyGateway(): Promise<ModelGatewayTransportConfig | undefined>;
   servable(route: ModelRoute): ModelRoute | undefined;
   session(session: { runtime?: { modelId?: string }; providerKeys?: ProviderKeys }): Promise<ModelRoute>;
-  utility(modelId?: string, personalKeys?: ProviderKeys): Promise<ModelRoute | undefined>;
+  utility(modelId?: string): Promise<ModelRoute | undefined>;
   fallback(
     fromModelIds: ReadonlySet<string>,
     providerKeys?: ProviderKeys,
@@ -189,10 +192,17 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
     }
     return undefined;
   };
-  const utility = async (modelId?: string, personalKeys?: ProviderKeys) =>
-    personalKeys
+  const requestPersonalKeys = async () => {
+    const { actorId, modelAccount, personalKeys } = currentModelRequestContext();
+    if (personalKeys || !actorId || modelAccount === "company") return personalKeys;
+    return opts.personalKeysFor?.(actorId, modelAccount);
+  };
+  const utility = async (modelId?: string) => {
+    const personalKeys = await requestPersonalKeys();
+    return personalKeys
       ? personalUtility(modelId, personalKeys)
       : servable(await route(utilityModelId(modelId), undefined, true));
+  };
   return {
     ...(opts.modelGateway ? { gateway: opts.modelGateway } : {}),
     baseModelId,
