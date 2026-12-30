@@ -2,6 +2,7 @@ import type { DurableMap } from "../persistence/durable-map.ts";
 import type { StoredSlackInstallation } from "./slack-installation.ts";
 import { isObj } from "../util/objects.ts";
 import { swallowAs } from "../util/errors.ts";
+import { sleep } from "../util/async.ts";
 import { tenantKeyed } from "../tenants/cache.ts";
 import { workspaceFallbackToken, type SlackWorkspaceSource } from "../slack/web-client.ts";
 
@@ -84,6 +85,7 @@ export function createWorkspacePolicy(
     result?: Promise<SlackWorkspace | undefined>;
     ready?: SlackWorkspace;
     retryAt?: number;
+    nextRequestAt?: number;
   }>(() => ({}));
   async function resolve(base: Base | null, token: string) {
     const auth = await authenticate(token);
@@ -116,14 +118,18 @@ export function createWorkspacePolicy(
       return "unverified";
     }
     if (cache.version === version && cache.result) return cache.result;
-    let nextRequestAt: number | undefined;
+    const earliest = cache.version === version ? cache.nextRequestAt : undefined;
     const credential = base?.botTokenEnc ? readToken(base.botTokenEnc) : Promise.resolve(fallback);
-    const result = credential.then((token) => {
+    const result: Promise<SlackWorkspace | undefined> = credential.then(async (token) => {
       if (!token) return undefined;
-      nextRequestAt = Date.now() + SLACK_WEB_API_REQUEST_SPACING_MS;
+      const wait = (earliest ?? 0) - Date.now();
+      if (wait > 0) await sleep(wait);
+      if (cache.result !== result) throw new Error("Slack workspace changed during verification.");
+      cache.nextRequestAt = Date.now() + SLACK_WEB_API_REQUEST_SPACING_MS;
       return resolve(base, token);
     });
     cache.version = version;
+    delete cache.nextRequestAt;
     delete cache.ready;
     cache.result = result;
     try {
@@ -132,12 +138,10 @@ export function createWorkspacePolicy(
       return workspace;
     } catch (error) {
       if (cache.result === result) {
-        if (nextRequestAt === undefined) delete cache.result;
-        else {
-          const seconds = isObj(error) && typeof error.retryAfter === "number" ? error.retryAfter : 0;
-          cache.retryAt =
-            seconds > 0 && Number.isSafeInteger(seconds * 1000) ? Date.now() + seconds * 1000 : nextRequestAt;
-        }
+        const seconds = isObj(error) && typeof error.retryAfter === "number" ? error.retryAfter : 0;
+        if (cache.nextRequestAt && seconds > 0 && Number.isSafeInteger(seconds * 1000))
+          cache.retryAt = Date.now() + seconds * 1000;
+        else delete cache.result;
       }
       throw error;
     }
@@ -151,12 +155,19 @@ export function createWorkspacePolicy(
         throw new Error("Connect the organization's Slack workspace first.");
       return workspace;
     },
-    async personaRecord(personaId: string, source?: SlackWorkspaceSource, purpose?: "status" | "event" | "delivery") {
+    async personaRecord(
+      personaId: string,
+      source?: SlackWorkspaceSource,
+      purpose?: "status" | "event" | "delivery" | "icon",
+    ) {
       const rows = await map.getMany([keyFor(), keyFor(personaId)]);
       const record = rows.find((item) => isInstallationRecord(item) && item.personaId === personaId);
       const base = rows.find((item) => isInstallationRecord(item) && !item.personaId);
       const app =
-        isInstallationRecord(record) && !record.disabled && (purpose !== "delivery" || isActiveConnected(record))
+        isInstallationRecord(record) &&
+        !record.disabled &&
+        (purpose !== "icon" || record.appId) &&
+        (purpose !== "delivery" || isActiveConnected(record))
           ? record
           : null;
       const workspace =

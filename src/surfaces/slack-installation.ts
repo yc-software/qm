@@ -331,8 +331,8 @@ export function createSlackInstallationStore(
     });
     const retryAfter = Number(res.headers.get("retry-after"));
     const data = (await res.json().catch((cause: unknown) => {
-      if (res.status !== 429) throw cause;
-      throw Object.assign(new Error(`${method}: ratelimited`, { cause }), { code: "ratelimited", retryAfter });
+      if (res.status === 429 && cause instanceof Error) Object.assign(cause, { code: "ratelimited", retryAfter });
+      throw cause;
     })) as SlackApiResult;
     if (!res.ok || !data.ok)
       throw Object.assign(new Error(formatSlackError(method, data)), { code: data.error, retryAfter });
@@ -876,13 +876,13 @@ export function createSlackInstallationStore(
     },
 
     async setAppIcon(input) {
+      const stored = await getStoredConfigToken();
+      if (!stored) return null;
       const { record: rec, reason } = input.personaId
-        ? await personaRecord(input.personaId, input.workspace)
+        ? await personaRecord(input.personaId, input.workspace, "icon")
         : { record: await map.get(orgId), reason: undefined };
       if (reason) console.warn(`[slack] persona=${input.personaId} icon sync skipped: ${reason}`);
       if (!isInstallationRecord(rec) || rec.disabled || !rec.appId) return null;
-      const stored = await getStoredConfigToken();
-      if (!stored) return null;
       if (!configAuthorizes(stored, rec.personaWorkspace))
         return {
           ok: false,

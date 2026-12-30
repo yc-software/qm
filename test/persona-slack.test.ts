@@ -302,6 +302,22 @@ describe("unified slackInstallationStore provisioning", () => {
       assert.equal(await send(eventBody), 200);
       const legacy = await map.get(key);
       assert.ok(legacy && legacy.kind !== "config-token" && !legacy.disabled && legacy.personaId === "p-1");
+      const offlineIcon = () =>
+        cold.setAppIcon({
+          workspace,
+          personaId: "p-1",
+          iconUrl: "https://cdn.example.com/a.png",
+          updatedBy: "owner-1",
+        });
+      const config = await map.take("org-1:config-token");
+      assert.ok(config);
+      assert.equal(await offlineIcon(), null);
+      await map.put("org-1:config-token", config);
+      const withoutId = { ...legacy };
+      delete withoutId.appId;
+      await map.put(key, withoutId);
+      assert.equal(await offlineIcon(), null);
+      await map.put(key, legacy);
       assert.equal((await store.appStatus("p-1", undefined, workspace)).hasOrgConfigToken, true);
       await rotated.set({ botToken: "xoxb-grid", teamId: "T0TEAM", updatedBy: "admin-1" });
       assert.equal((await store.appStatus("p-1", undefined, workspace)).hasOrgConfigToken, false);
@@ -384,10 +400,7 @@ describe("unified slackInstallationStore provisioning", () => {
         publicUrl: "https://qm.example.com",
         fetchImpl: async (_, init) => {
           const token = new Headers(init?.headers).get("authorization");
-          if (token === "Bearer xoxb-down") {
-            failures++;
-            throw new Error("unavailable");
-          }
+          if (token === "Bearer xoxb-down" && ++failures === 1) throw new Error("unavailable");
           if (token === "Bearer xoxb-base" && ++baseLookups === 1)
             return new Response("too many requests", { status: 429, headers: { "retry-after": "15" } });
           return Response.json({
@@ -404,9 +417,9 @@ describe("unified slackInstallationStore provisioning", () => {
       const statusFor = () => store.appStatus(manual.personaId, undefined, workspace);
       assert.equal((await store.appStatus(manual.personaId)).workspaceRequired, true);
       const now = t.mock.method(Date, "now", () => 1_800_000_000_000);
-      await assert.rejects(statusFor(), /ratelimited/);
+      await assert.rejects(statusFor(), { code: "ratelimited", retryAfter: 15 });
       now.mock.mockImplementation(() => 1_800_000_014_000);
-      await assert.rejects(statusFor(), /ratelimited/);
+      await assert.rejects(statusFor(), { code: "ratelimited", retryAfter: 15 });
       assert.equal(baseLookups, 1);
       now.mock.mockImplementation(() => 1_800_000_016_000);
       baseReads = 0;
@@ -438,13 +451,10 @@ describe("unified slackInstallationStore provisioning", () => {
       assert.equal(await vault.hasPersonaApp(manual.personaId, workspace), true);
       await store.set({ botToken: "xoxb-down", teamId: "T0BYO", updatedBy: "admin" });
       await assert.rejects(store.hasPersonaApp(manual.personaId, workspace), /unavailable/);
-      await assert.rejects(statusFor(), /unavailable/);
       assert.equal(failures, 1);
       now.mock.mockImplementation(() => 1_800_000_016_999);
-      await assert.rejects(statusFor(), /unavailable/);
-      assert.equal(failures, 1);
-      now.mock.mockImplementation(() => 1_800_000_017_000);
-      await assert.rejects(statusFor(), /unavailable/);
+      const recovered = await Promise.all([statusFor(), statusFor(), statusFor()]);
+      assert.ok(recovered.every((s) => s.status === "connected"));
       assert.equal(failures, 2);
       await store.set({ botToken: "xoxb-other", teamId: "T2", updatedBy: "admin" });
       await assert.rejects(store.attachHttpApp({ ...manual, workspace }), /workspace/);
