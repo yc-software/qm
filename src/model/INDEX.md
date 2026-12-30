@@ -119,7 +119,7 @@ Resolution order (`src/model/pi-models.ts#resolveBaseModel`): a `gateway/<group>
 
 - Runner and Postgres needs: root `INDEX.md` (Tests).
 - Most tests of this directory replace `fetch` or point a provider at a loopback server.
-- Catalog facts: `test/pi-models.test.ts` and `test/model-registry.test.ts` pin the exact selectable catalog and its order, per-model prices and windows, the default model, the auxiliary model per provider and the 150,000-token history budget cap. Editing `MODEL_REGISTRY` fails them.
+- Catalog facts: `test/model-registry.test.ts` pins per-model prices and windows; `test/pi-models.test.ts` pins the default model, the auxiliary model per provider and the 150,000-token history budget cap. Editing `MODEL_REGISTRY` fails them.
 - Routing and billing: `test/model-route.test.ts`, `test/model-route-own-provider.test.ts`, `test/personal-model-account-execution.test.ts`.
 - Gateway: `test/gateway-catalog.test.ts` (discovery, revocation, short and long outages), `test/gateway-discovery-e2e.test.ts`, `test/gateway-request-context.test.ts` (`x-qm-*` headers), `test/provider-endpoints.test.ts`.
 - Overlays and verification: `test/model-overlay.test.ts`, `test/model-verification.test.ts`, `test/embedding-models.test.ts`, `test/admin-model-lookup.test.ts`.
