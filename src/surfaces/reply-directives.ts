@@ -25,11 +25,11 @@ export function extractDirectives<T>(
   }
   if (!changed) return { text: reply, matches };
   text = text
-    .replace(CODE_PLACEHOLDER, (_m, i: string) => code[Number(i)] ?? "")
     .split("\n")
     .map((line) => line.trimEnd())
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
-    .trim();
+    .trim()
+    .replace(CODE_PLACEHOLDER, (_m, i: string) => code[Number(i)] ?? "");
   return { text, matches };
 }
