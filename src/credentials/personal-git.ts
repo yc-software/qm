@@ -20,7 +20,8 @@ export const gitConfigEnv = (path: string): string | undefined =>
 export type CredentialUse = "git" | "misnamed" | "other" | "unstated";
 
 function destinationOf(credential: { service?: string; host?: string }): { use: CredentialUse; remote?: GitRemote } {
-  const [service, host] = [credential.service, credential.host].map((text) => text?.trim().toLowerCase() ?? "");
+  const service = credential.service?.trim().toLowerCase() ?? "";
+  const host = credential.host?.trim().toLowerCase() ?? "";
   const hostname = URL.parse(host.includes("://") ? host : `https://${host}`)?.hostname;
   const named = GIT_REMOTES.find((remote) => remote.services.some((name) => name === service || name === hostname));
   const remote = host ? gitRemoteAt(hostname ?? "") : named;
