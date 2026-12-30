@@ -41,10 +41,23 @@ export function personSpokeTurn(
   return !isSessionTurn(input) && (origin.kind === "human" || heardLive);
 }
 
+export function typedText(
+  input: Pick<TurnRequest, "envelopeWrapped" | "displayText"> & { text: string | null },
+): string {
+  return (input.envelopeWrapped ? input.displayText : input.text) ?? "";
+}
+
 export function answersPersonInChat(
   input: { origin: TurnOrigin; surface?: string } & Pick<
     TurnRequest,
-    "sessionSenderId" | "delegatingRunId" | "botActor" | "approval" | "proactiveOpener" | "envelopeWrapped"
+    | "sessionSenderId"
+    | "delegatingRunId"
+    | "botActor"
+    | "approval"
+    | "proactiveOpener"
+    | "envelopeWrapped"
+    | "displayText"
+    | "typedOn"
   >,
   conversationKind: Conversation["kind"],
 ): boolean {
@@ -54,7 +67,7 @@ export function answersPersonInChat(
     !input.botActor &&
     !input.approval &&
     !input.proactiveOpener &&
-    !input.envelopeWrapped
+    (!input.envelopeWrapped || (!!input.typedOn && !!input.displayText?.trim()))
   );
 }
 

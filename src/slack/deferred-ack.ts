@@ -4,7 +4,8 @@ import { errMessage } from "../util/errors.ts";
 import { parseLogLevel } from "./log-level.ts";
 import type { EnvelopeStaging } from "./envelope-staging.ts";
 
-export const ACK_CAP_MS = 2_500;
+const SLACK_ACK_DEADLINE_MS = 3_000;
+export const ACK_CAP_MS = SLACK_ACK_DEADLINE_MS - 500;
 
 export interface AckGate {
   persisted(): void;

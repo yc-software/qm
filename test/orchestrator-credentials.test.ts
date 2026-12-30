@@ -228,7 +228,7 @@ test("a Slack bot's message in a person's thread can neither cancel nor resume t
   assert.deepEqual({ afterCancel, afterResume: await goalStatus() }, { afterCancel: "active", afterResume: "paused" });
 });
 
-test("Composio backend access is announced without delivering the project key", async () => {
+test("granted Composio backend access never delivers the project key", async () => {
   const built = freshApp({
     apiBaseUrl: "https://core.example.com",
     signingSecret: "test-secret",
@@ -255,8 +255,6 @@ test("Composio backend access is announced without delivering the project key", 
   assert.doesNotMatch(await prompt("ungranted"), /COMPOSIO_API_KEY/);
   await grantCred(acl, org, "composio");
   const granted = await prompt("granted");
-  assert.match(granted, /## Connected app access/);
-  assert.match(granted, /Composio is configured in the backend/);
   assert.doesNotMatch(granted, /`composio`/);
   assert.match(
     await failedTurnError(
@@ -268,7 +266,6 @@ test("Composio backend access is announced without delivering the project key", 
     /not available/,
   );
   assert.doesNotMatch(granted, /COMPOSIO_API_KEY/);
-  assert.doesNotMatch(granted, /Do not suggest or offer any app connection/);
   const result = await app.turn(
     dm("!run echo backend-only", { conversation: { kind: "dm", threadRef: "dm:U1:composio-backend" } }),
   );
@@ -557,7 +554,7 @@ test("an OpenAI deployment provisions managed browser access without its provide
   assert.ok(!Object.values(captured.opts?.env ?? {}).includes("openai-org-key"));
   const claims = await verifyCapabilityToken(captured.opts!.env!.BROWSE_LAB_MODEL_TOKEN!, TEST_CAPABILITY_SECRET);
   assert.equal(claims?.browserModel, "gpt-5.6-sol");
-  assert.equal(claims?.browserAccount, "company");
+  assert.equal(claims?.modelAccount, "company");
 });
 
 test("turn timezone rides the prompt and control-plane capability token", async () => {

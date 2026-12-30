@@ -61,7 +61,9 @@ export async function startMcpTestServer(
   opts: {
     tools?: Tool[];
     skills?: McpSkill[];
+    auxiliaryResources?: Pick<McpSkill, "uri" | "digest" | "size">[];
     pageSize?: number;
+    emptySkillPages?: number;
     json?: boolean;
     authorize?: (authorization: string | undefined) => boolean;
     clients?: Record<string, string>;
@@ -112,13 +114,14 @@ export async function startMcpTestServer(
       server.setRequestHandler(
         z.object({ method: z.literal("skills/list"), params: z.object({ cursor: z.string().optional() }).optional() }),
         (req) => {
-          const start = Number(req.params?.cursor ?? 0);
+          const start = Number(req.params?.cursor ?? -(opts.emptySkillPages ?? 0));
+          if (start < 0) return { skills: [], nextCursor: String(start + 1) };
           const end = start + (opts.pageSize ?? skills.length);
           return {
             skills: skills.slice(start, end).map(({ uri, name, digest, size }) => ({
               uri,
               frontmatter: { name },
-              resources: [{ uri, digest, size }],
+              resources: [{ uri, digest, size }, ...(opts.auxiliaryResources ?? [])],
             })),
             ...(end < skills.length ? { nextCursor: String(end) } : {}),
           };

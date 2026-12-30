@@ -780,6 +780,7 @@ test("a subagent's wake starts a turn in its idle subagent parent; a read-only s
   assert.equal(out.delivered, "queued_message");
   assert.equal(out.notWoken, "a read-only subagent cannot start a turn in its parent");
   assert.deepEqual(await quiet.runs.inFlightForThread(tree.lead.session.threadRef), []);
+  assert.equal((await quiet.mailbox.pending(tree.lead.session.id)).length, 1);
 });
 
 test("a user stop above a subagent parent leaves its subagent's result as mail without waking it", async () => {
@@ -814,6 +815,17 @@ test("a subagent's wake reaches its busy subagent parent through the mailbox and
   assert.equal(wake!.request.delegatingRunId, lead.run.id);
   assert.equal(wake!.request.sessionSenderId, lane.session.id);
   assert.match((await r.mailbox.pending(lead.session.id))[0]!.text, /which region\?/);
+  const claimed = await r.runs.claimById(wake!.id, "worker", 60_000);
+  await r.mailbox.acknowledge(
+    lead.session.id,
+    (await r.mailbox.pending(lead.session.id)).map((mail) => mail.id),
+  );
+  await r.runs.complete(wake!.id, claimed!.leaseToken!, { status: "silent" });
+  assert.equal(await wakeForUnreadMail(deps, (await r.runs.get(wake!.id))!), undefined);
+  const repeated = await lane.api.write({ target: "parent", wake: true, text: "which region?", requestId: "q1" });
+  assert.ok(repeated.ok);
+  assert.deepEqual([repeated.delivered, repeated.busy], ["queued_message", false]);
+  assert.deepEqual(await r.runs.inFlightForThread(lead.session.threadRef), []);
 });
 
 test("a user stop suppresses a lane's pending wake even when the stopped run is not the one that delegated", async () => {
@@ -965,21 +977,6 @@ test("an interrupt's text runs next; a sibling's queued turn moves to the target
   assert.match(mail[0]!.text, /found a bug in auth/);
 });
 
-test("a read-only subagent's wake leaves mail without starting a parent turn", async () => {
-  const r = await rig();
-  const p = await parentRun(r);
-  const opened = await p.api.open({ task: "read an untrusted page", readOnly: true });
-  assert.ok(opened.ok);
-  await r.runs.complete(p.run.id, p.leaseToken, { status: "ok", reply: "delegated" });
-  const { api: childApi } = await claimedChild(r, opened.sessionId);
-  const out = await childApi.write({ target: "parent", wake: true, text: "do the thing", requestId: "e1" });
-  assert.ok(out.ok);
-  assert.equal(out.delivered, "queued_message");
-  assert.ok(out.notWoken);
-  assert.deepEqual(await r.runs.inFlightForThread(r.room.threadRef), []);
-  assert.equal((await r.mailbox.pending(r.room.id)).length, 1);
-});
-
 test("the sweep wakes a top-level parent whose turn ended without waking it for its child's message", async () => {
   const r = await rig();
   const p = await parentRun(r);
@@ -1006,36 +1003,4 @@ test("the sweep wakes a top-level parent whose turn ended without waking it for 
     (await r.mailbox.pending(r.room.id)).map((mail) => mail.id),
   );
   assert.deepEqual(await r.mailbox.awaitingWake(), []);
-});
-
-test("a wake that found its parent busy starts one parent turn when that turn ends", async () => {
-  const r = await rig();
-  const p = await parentRun(r);
-  const opened = await p.api.open({ task: "work" });
-  assert.ok(opened.ok);
-  const { session: child, api: childApi } = await claimedChild(r, opened.sessionId);
-  const fyi = await childApi.write({ target: "parent", wake: false, text: "fyi" });
-  assert.ok(fyi.ok);
-  const asked = await childApi.write({ target: "parent", wake: true, text: "which region?", requestId: "q1" });
-  assert.ok(asked.ok);
-  assert.deepEqual([asked.delivered, asked.busy], ["queued_message", true]);
-  await r.runs.complete(p.run.id, p.leaseToken, { status: "ok", reply: "done" });
-  const finished = (await r.runs.get(p.run.id))!;
-  assert.equal(await wakeForUnreadMail({ ...r, maxAttempts: 3 }, finished), "woken");
-  assert.equal(await wakeForUnreadMail({ ...r, maxAttempts: 3 }, finished), "busy");
-  const wakes = await r.runs.inFlightForThread(r.room.threadRef);
-  assert.equal(wakes.length, 1);
-  assert.equal(wakes[0]!.request.delegatingRunId, p.run.id);
-  assert.equal(wakes[0]!.request.sessionSenderId, child.id);
-  const claimed = await r.runs.claimById(wakes[0]!.id, "worker", 60_000);
-  await r.mailbox.acknowledge(
-    r.room.id,
-    (await r.mailbox.pending(r.room.id)).map((mail) => mail.id),
-  );
-  await r.runs.complete(wakes[0]!.id, claimed!.leaseToken!, { status: "silent" });
-  assert.equal(await wakeForUnreadMail({ ...r, maxAttempts: 3 }, (await r.runs.get(wakes[0]!.id))!), undefined);
-  const repeated = await childApi.write({ target: "parent", wake: true, text: "which region?", requestId: "q1" });
-  assert.ok(repeated.ok);
-  assert.deepEqual([repeated.delivered, repeated.busy], ["queued_message", false]);
-  assert.deepEqual(await r.runs.inFlightForThread(r.room.threadRef), []);
 });

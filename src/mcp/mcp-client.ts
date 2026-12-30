@@ -6,7 +6,9 @@ import { OAuthError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import { McpError, type CallToolResult, type Implementation } from "@modelcontextprotocol/sdk/types.js";
 import { LRUCache } from "lru-cache";
 import { z } from "zod";
+import { withAbort } from "../util/async.ts";
 import { boundedResponse } from "../util/bytes.ts";
+import { hashId } from "../util/crypto.ts";
 import { reportFailure, swallowAs } from "../util/errors.ts";
 import { publicFetch, type AddressFetch } from "../util/network.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
@@ -178,42 +180,76 @@ export interface McpSkill extends McpSkillEntry {
   text: string;
 }
 
+export class McpSkillLimitError extends Error {}
+
 interface McpSkillLimits {
   maxFiles: number;
   maxTotalBytes: number;
 }
 
-async function listSkillEntries(client: Client, limits: McpSkillLimits, signal: AbortSignal): Promise<McpSkillEntry[]> {
+async function listSkillEntries(
+  client: Client,
+  limits: McpSkillLimits,
+  signal: AbortSignal,
+  maxResponseBytes: number,
+): Promise<McpSkillEntry[]> {
   const entries: McpSkillEntry[] = [];
   let cursor: string | undefined;
+  let listingBytes = 0;
+  const cursorDigests = new Set<string>();
+  let totalBytes = 0;
   do {
     const page = await client.request(
       { method: "skills/list", params: cursor === undefined ? {} : { cursor } },
       skillsPageSchema,
       { signal },
     );
+    if (entries.length + page.skills.length > limits.maxFiles)
+      throw new McpSkillLimitError(`mcp skills/list lists more than ${limits.maxFiles} skills`);
+    listingBytes += Buffer.byteLength(JSON.stringify(page));
+    if (listingBytes > maxResponseBytes)
+      throw new McpSkillLimitError(`mcp skills/list listing exceeded ${maxResponseBytes} bytes across pages`);
     for (const skill of page.skills) {
       const file = Array.isArray(skill.resources) ? skill.resources.find((r) => r.uri === skill.uri) : undefined;
       if (!file)
         throw new Error(`mcp skills/list gave ${skill.uri} no digest for its SKILL.md, so it cannot be verified`);
+      if (!Number.isSafeInteger(file.size) || file.size < 0)
+        throw new Error("mcp skills/list requires a non-negative integer byte size for each SKILL.md");
+      totalBytes += file.size;
+      if (totalBytes > limits.maxTotalBytes)
+        throw new McpSkillLimitError(
+          `mcp skills/list lists ${totalBytes} bytes of skills, over ${limits.maxTotalBytes}`,
+        );
       entries.push({ uri: skill.uri, name: skill.frontmatter.name, digest: file.digest, size: file.size });
     }
-    if (entries.length > limits.maxFiles) throw new Error(`mcp skills/list lists more than ${limits.maxFiles} skills`);
     cursor = page.nextCursor;
+    if (cursor) {
+      const digest = hashId([cursor], 64);
+      if (cursorDigests.has(digest)) throw new McpSkillLimitError("mcp skills/list returned a repeated cursor");
+      cursorDigests.add(digest);
+    }
   } while (cursor);
-  const totalBytes = entries.reduce((sum, entry) => sum + entry.size, 0);
-  if (totalBytes > limits.maxTotalBytes)
-    throw new Error(`mcp skills/list lists ${totalBytes} bytes of skills, over ${limits.maxTotalBytes}`);
   return entries;
 }
 
-async function readSkillEntries(client: Client, entries: McpSkillEntry[], signal: AbortSignal): Promise<McpSkill[]> {
+async function readSkillEntries(
+  client: Client,
+  limits: McpSkillLimits,
+  signal: AbortSignal,
+  maxResponseBytes: number,
+): Promise<McpSkill[]> {
+  const entries = await listSkillEntries(client, limits, signal, maxResponseBytes);
   const skills: McpSkill[] = [];
+  let remaining = limits.maxTotalBytes;
   for (const entry of entries) {
     const { contents } = await client.readResource({ uri: entry.uri }, { signal });
     const file = contents.find((content) => content.uri === entry.uri && "text" in content);
     if (!file || !("text" in file)) throw new Error(`mcp resources/read returned no text for ${entry.uri}`);
-    if (Buffer.byteLength(file.text, "utf8") !== entry.size)
+    const bytes = Buffer.byteLength(file.text, "utf8");
+    remaining -= bytes;
+    if (remaining < 0)
+      throw new McpSkillLimitError(`mcp resources/read exceeded ${limits.maxTotalBytes} bytes of skills`);
+    if (bytes !== entry.size)
       throw new Error(`mcp resources/read returned ${entry.uri} at a size other than its listed ${entry.size} bytes`);
     skills.push({ ...entry, text: file.text });
   }
@@ -283,10 +319,11 @@ export function createMcpClient(opts: {
     extraHeaders: Record<string, string> = {},
     signal?: AbortSignal,
     onToolsChanged?: () => void,
+    deadline?: AbortSignal,
   ): Promise<T> {
     const headers = { ...extraHeaders, ...(auth.mode === "bearer" ? { authorization: `Bearer ${auth.token}` } : {}) };
     const overflow = new AbortController();
-    const stop = signal ? AbortSignal.any([signal, overflow.signal]) : overflow.signal;
+    const stop = AbortSignal.any([signal, deadline, overflow.signal].filter((s): s is AbortSignal => !!s));
     let detached = false;
     const transport = new StreamableHTTPClientTransport(endpoint, {
       ...(authProvider ? { authProvider } : {}),
@@ -301,7 +338,9 @@ export function createMcpClient(opts: {
           ...init,
           redirect: "error",
           signal: AbortSignal.any(
-            [init?.signal, detached ? AbortSignal.timeout(CALL_TIMEOUT_MS) : stop].filter((s): s is AbortSignal => !!s),
+            [init?.signal, detached ? (deadline ?? AbortSignal.timeout(CALL_TIMEOUT_MS)) : stop].filter(
+              (s): s is AbortSignal => !!s,
+            ),
           ),
         });
         if (maxResponseBytes === undefined) return response;
@@ -325,7 +364,10 @@ export function createMcpClient(opts: {
       opened = true;
       return await work(client, stop);
     } catch (e) {
-      if (e instanceof McpCallError) throw e;
+      detached = deadline !== undefined;
+      if (e instanceof McpSkillLimitError || e instanceof McpCallError) throw e;
+      if (deadline && overflow.signal.reason instanceof Error)
+        throw new McpSkillLimitError(overflow.signal.reason.message, { cause: e });
       const status = httpStatus(e);
       const rpcCode = e instanceof McpError ? envelopeOf(e.data).code : undefined;
       throw new McpCallError(`mcp ${op} failed${status ? ` (HTTP ${status})` : ""}`, {
@@ -336,14 +378,41 @@ export function createMcpClient(opts: {
         cause: e,
       });
     } finally {
-      detached = stop.aborted;
+      detached ||= stop.aborted;
       const end = async () => {
-        await transport.terminateSession().catch(swallowAs("mcp: end session", undefined));
+        if (!deadline?.aborted) await transport.terminateSession().catch(swallowAs("mcp: end session", undefined));
         await client.close();
       };
       if (detached) void end().catch(swallowAs("mcp: close", undefined));
       else await end();
     }
+  }
+
+  async function skillSession<T>(
+    limits: McpSkillLimits,
+    work: (client: Client, limits: McpSkillLimits, signal: AbortSignal, maxResponseBytes: number) => Promise<T>,
+  ): Promise<T> {
+    if (maxResponseBytes === undefined) throw new Error("mcp skills/list requires a response byte limit");
+    const serialSyncDeadline = AbortSignal.timeout(CALL_TIMEOUT_MS);
+    return withAbort(
+      () =>
+        session(
+          "skills/list",
+          (client, signal) => work(client, limits, signal, maxResponseBytes),
+          {},
+          undefined,
+          undefined,
+          serialSyncDeadline,
+        ),
+      serialSyncDeadline,
+    ).catch((e: unknown) => {
+      if (serialSyncDeadline.aborted && e === serialSyncDeadline.reason)
+        throw new McpSkillLimitError(
+          `mcp skill session exceeded one call budget (${CALL_TIMEOUT_MS} ms shared across setup, pages, reads and cleanup)`,
+          { cause: e },
+        );
+      throw e;
+    });
   }
 
   return {
@@ -383,11 +452,8 @@ export function createMcpClient(opts: {
         opts?.headers,
         opts?.signal,
       ),
-    listSkills: (limits) => session("skills/list", (client, signal) => listSkillEntries(client, limits, signal)),
-    readSkills: (limits) =>
-      session("skills/list", async (client, signal) =>
-        readSkillEntries(client, await listSkillEntries(client, limits, signal), signal),
-      ),
+    listSkills: (limits) => skillSession(limits, listSkillEntries),
+    readSkills: (limits) => skillSession(limits, readSkillEntries),
     async callTool(name, args, headers, signal) {
       let toolsChanged = false;
       const result = (await session(
