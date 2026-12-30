@@ -954,7 +954,10 @@ test("a chat with any member neither the deployment nor the host vouches for, or
     const deniedActor = { ...founder, member: false };
     denied.message.user = deniedActor;
     denied.chat.members.push(founder);
-    assert.equal((await deliver(denied)).body.ignored, "unvouched_participants");
+    const observed = Math.floor(Date.now() / 1000);
+    assert.equal((await deliver(denied, observed)).body.ignored, "unvouched_participants");
+    const stale = { ...vouched, event_id: "ev-stale-sync", message: { ...vouched.message, id: "1046" } };
+    assert.equal((await deliver(stale, observed - 1)).body.ignored, "stale_roster");
     assert.equal(
       await withTenant(TEST_TENANT, () => built.identity.deactivationSource(founder.email)),
       "directory-sync",
@@ -962,7 +965,7 @@ test("a chat with any member neither the deployment nor the host vouches for, or
     const synced = event({ body: "!post back", mentions: true, eventId: "ev-vouched-sync", messageId: "1044" });
     synced.message.user = founder;
     synced.chat.members.push(founder);
-    assert.equal((await deliver(synced)).body.ignored, undefined);
+    assert.equal((await deliver(synced, observed + 1)).body.ignored, undefined);
     await settle(async () => genericChat.shown().some((m) => m.thread_id === "1044" && m.body === "back"));
     const unvouched = await withTenant(TEST_TENANT, () => built.identity.classify("founder@startup.dev"));
     assert.equal(unvouched.type, "internal");

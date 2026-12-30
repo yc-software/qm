@@ -2708,8 +2708,12 @@ export function buildApp(
   };
   const genericChatNotices = createGenericChatNotices({ deliveries });
   async function liftDirectorySyncDeactivation(emails: string[]): Promise<void> {
+    const synced = emails.filter((email) => identity.deactivationSource(email) === "directory-sync");
+    if (!synced.length) return;
     await identity.refresh(true);
-    const { reactivated } = await identity.recordDirectorySync([], emails);
+    if (!emails.every((email) => identity.isInternal(identity.classify(email, false, true))))
+      throw new Error("Chat membership changed during roster verification");
+    const { reactivated } = await identity.recordDirectorySync([], synced);
     recordAuditManyInBinding(
       auditLog,
       reactivated.map((principalId) => ({
@@ -2740,14 +2744,11 @@ export function buildApp(
       stageBlob: slackCore.stageBlob,
       app,
       surfaceCache,
-      memberCheck: async (vouchedEmails) => {
+      memberCheck: async () => {
         await identity.refresh();
-        if (client.surface === GENERIC_CHAT) {
-          const synced = vouchedEmails.filter((email) => identity.deactivationSource(email) === "directory-sync");
-          if (synced.length) await liftDirectorySyncDeactivation(synced);
-        }
-        return (email) => identity.isInternal(identity.classify(email, false, true));
+        return (email) => email.includes("@") && identity.isInternal(identity.classify(email, false, true));
       },
+      ...(client.surface === GENERIC_CHAT ? { onVouchedMembers: liftDirectorySyncDeactivation } : {}),
       unansweredReply: genericChatNotices.unanswered,
       guestReply: genericChatNotices.guest,
       turns,

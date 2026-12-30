@@ -112,9 +112,10 @@ export function createIdentityService(
     deactivated.set(key, record);
   }
 
-  async function reactivateNow(externalId: string): Promise<void> {
-    for (const key of storeKeys(externalId)) await store.delete(key);
-    roster().deactivated.delete(personKey(externalId));
+  async function reactivateNow(externalIds: string[]): Promise<void> {
+    if (!externalIds.length) return;
+    await store.deleteMany(externalIds.flatMap(storeKeys));
+    for (const id of externalIds) roster().deactivated.delete(personKey(id));
   }
 
   return {
@@ -123,7 +124,7 @@ export function createIdentityService(
     deactivationSource(externalId: string): DeactivationSource | undefined {
       return roster().deactivated.get(personKey(externalId))?.source;
     },
-    reactivate: (externalId) => exclusive(() => reactivateNow(externalId)),
+    reactivate: (externalId) => exclusive(() => reactivateNow([externalId])),
     recordDirectorySync: async (removedIds, presentIds) => {
       await refresh();
       return exclusive(async () => {
@@ -134,11 +135,14 @@ export function createIdentityService(
           await deactivateNow(id, "directory-sync");
           outcome.deactivated.push(id);
         }
+        const seen = new Set<string>();
         for (const id of presentIds) {
-          if (deactivated.get(personKey(id))?.source !== "directory-sync") continue;
-          await reactivateNow(id);
+          const key = personKey(id);
+          if (deactivated.get(key)?.source !== "directory-sync" || seen.has(key)) continue;
+          seen.add(key);
           outcome.reactivated.push(id);
         }
+        await reactivateNow(outcome.reactivated);
         return outcome;
       });
     },
