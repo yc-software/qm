@@ -350,11 +350,16 @@ function closeTriageEditor(): void {
   paint();
 }
 
+const priorityLabel = (p: string) => `${p[0]!.toUpperCase()}${p.slice(1)}`;
+const priorityBadge = (priority: string, reason: string | undefined) =>
+  html`<span class="inbox-priority inbox-priority-${priority}" ${reason ? tip(reason) : nothing}
+    >${priorityLabel(priority)}</span
+  >`;
+
 function priorityCell(priority: string | undefined, reason: string | undefined, was?: string): TemplateResult {
-  const label = (p: string) => `${p[0]!.toUpperCase()}${p.slice(1)}`;
   return html`<span class="loop-triage-col">
-    ${priority ? html`<span class="inbox-priority inbox-priority-${priority}" ${reason ? tip(reason) : nothing}>${label(priority)}</span>` : html`<span class="loop-triage-none">—</span>`}
-    ${was !== undefined && was !== priority ? html`<span class="loop-triage-was">was ${was ? label(was) : "—"}</span>` : nothing}
+    ${priority ? priorityBadge(priority, reason) : html`<span class="loop-triage-none">—</span>`}
+    ${was !== undefined && was !== priority ? html`<span class="loop-triage-was">was ${was ? priorityLabel(was) : "—"}</span>` : nothing}
   </span>`;
 }
 
@@ -567,10 +572,7 @@ function ledgerRows(loop: LoopView, items: LoopItemView[]): TemplateResult[] {
 function priorityTpl(loop: LoopView, item: LoopItemView): TemplateResult | typeof nothing {
   const priority = item.triage?.priority;
   if (loop.triage?.prioritize?.enabled !== true || (priority !== "urgent" && priority !== "high")) return nothing;
-  const reason = item.triage?.pinned?.includes("priority") ? "Set by you" : item.triage?.reason;
-  return html`<span class="inbox-priority inbox-priority-${priority}" ${reason ? tip(reason) : nothing}
-    >${priority[0]!.toUpperCase()}${priority.slice(1)}</span
-  >`;
+  return priorityBadge(priority, item.triage?.pinned?.includes("priority") ? "Set by you" : item.triage?.reason);
 }
 
 function itemRow(loop: LoopView, item: LoopItemView, member = false): TemplateResult {
@@ -606,7 +608,6 @@ async function addIngestion(loop: LoopView): Promise<void> {
     createdSecret = result.secret ?? "";
     ingestionSecret = "";
     ingestionKind = "";
-    await refreshDetail(loop.id);
   });
 }
 
@@ -632,7 +633,6 @@ function ingestionTpl(loop: LoopView): TemplateResult {
                     method: "PATCH",
                     body: JSON.stringify({ enabled: !source.enabled }),
                   });
-                  await refreshDetail(loop.id);
                 })}
             >
               ${source.enabled ? "Disable" : "Enable"}
