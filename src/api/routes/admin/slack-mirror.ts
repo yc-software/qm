@@ -7,22 +7,20 @@ import { mentionedUserIds } from "../../../slack/mrkdwn.ts";
 const SLACK_MIRROR_PAGE_MAX = 400;
 const SLACK_MIRROR_PAGE_DEFAULT = 200;
 
-async function mirrorNames(deps: ApiCtx["deps"]) {
-  const members = await deps.directory.list();
-  const byId = new Map<string, string>();
-  for (const m of members) {
-    if (!m.displayName) continue;
-    byId.set(m.principalId, m.displayName);
-    if (m.slackId) byId.set(m.slackId, m.displayName);
-  }
+async function mirrorNames(deps: ApiCtx["deps"], rows: { authorId?: string; text?: string }[]) {
+  const ids = [
+    ...new Set(rows.flatMap((m) => [...(m.authorId ? [m.authorId] : []), ...mentionedUserIds(m.text ?? "")])),
+  ];
+  const members = await deps.directory.getMany(ids);
+  const name = (id: string): string | undefined => members.get(id)?.displayName || undefined;
   return {
-    author: (id?: string): string | undefined => (id ? byId.get(id) : undefined),
+    author: (id?: string): string | undefined => (id ? name(id) : undefined),
     mentions(text?: string, existing?: Record<string, string>): Record<string, string> | undefined {
       const out: Record<string, string> = { ...existing };
       for (const id of mentionedUserIds(text ?? "")) {
         if (out[id]) continue;
-        const name = byId.get(id);
-        if (name) out[id] = name;
+        const found = name(id);
+        if (found) out[id] = found;
       }
       return Object.keys(out).length ? out : existing;
     },
@@ -63,17 +61,18 @@ export async function listSlackMirrorMessages(ctx: ApiCtx): Promise<void> {
     resource: container || `search:${q}`,
     scopeLabel: scope,
   });
-  const names = await mirrorNames(deps);
-  const withNames = (rows: Awaited<ReturnType<App["readSurfaceMessages"]>>) =>
-    rows.map((m) => ({
+  const withNames = async (rows: Awaited<ReturnType<App["readSurfaceMessages"]>>) => {
+    const names = await mirrorNames(deps, rows);
+    return rows.map((m) => ({
       ...m,
       authorName: m.authorName ?? names.author(m.authorId),
       mentions: names.mentions(m.text, m.mentions),
     }));
+  };
   if (q) {
     const found = await app.searchSurface(q, { ...(container ? { container } : {}), limit: limit + 1 });
     const truncated = found.length > limit;
-    const messages = withNames(truncated ? found.slice(0, limit) : found);
+    const messages = await withNames(truncated ? found.slice(0, limit) : found);
     return sendJson(res, 200, { scopeId: scope, mode: "search", query: q, messages, hasMore: truncated, limit });
   }
   const before = url.searchParams.get("before") ?? undefined;
@@ -83,91 +82,110 @@ export async function listSlackMirrorMessages(ctx: ApiCtx): Promise<void> {
     ...(before ? { before } : {}),
   });
   const hasMore = raw.length > limit;
-  const messages = withNames(hasMore ? raw.slice(raw.length - limit) : raw);
+  const messages = await withNames(hasMore ? raw.slice(raw.length - limit) : raw);
   return sendJson(res, 200, { scopeId: scope, mode: "timeline", container, messages, hasMore, limit });
 }
 
-export async function listAmbientJudgments(ctx: ApiCtx): Promise<void> {
+type LogQuery<F> = { container?: string; filter: F[]; before?: number; beforeId?: number; limit: number };
+
+async function serveLog<F extends string>(
+  ctx: ApiCtx,
+  log: {
+    action: string;
+    filterParam: string;
+    allowed: readonly F[];
+    itemKey: string;
+    listKey: string;
+    emptyCounts: Record<string, number>;
+    store?: { get(id: number): Promise<unknown>; page(q: LogQuery<F>): Promise<[unknown[], unknown]> };
+  },
+): Promise<void> {
   const { res, deps, url } = ctx;
   const scope = orgScope(deps);
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
-  const store = deps.ambientJudgments;
-  if (!store) return sendJson(res, 200, { scopeId: scope, judgments: [], counts: { act: 0, ignore: 0, fastlane: 0 } });
+  if (!log.store) return sendJson(res, 200, { scopeId: scope, [log.listKey]: [], counts: log.emptyCounts });
   const container = (url.searchParams.get("container") ?? "").trim() || undefined;
   const id = Number(url.searchParams.get("id"));
-  audit(ctx, {
-    principalId: actor.id,
-    action: "ambient_judgments.read",
-    resource: container ?? "all",
-    scopeLabel: scope,
-  });
+  audit(ctx, { principalId: actor.id, action: log.action, resource: container ?? "all", scopeLabel: scope });
   if (id) {
-    const judgment = await store.get(id);
-    if (!judgment) return sendJson(res, 404, { error: "not_found" });
+    const item = await log.store.get(id);
+    if (!item) return sendJson(res, 404, { error: "not_found" });
     const { workspaceUrl } = await deps.directory.meta();
-    return sendJson(res, 200, { scopeId: scope, judgment, workspaceUrl });
+    return sendJson(res, 200, { scopeId: scope, [log.itemKey]: item, workspaceUrl });
   }
-  const decision = (url.searchParams.get("decision") ?? "")
+  const filter = (url.searchParams.get(log.filterParam) ?? "")
     .split(",")
     .map((d) => d.trim())
-    .filter((d): d is "act" | "ignore" | "fastlane" => d === "act" || d === "ignore" || d === "fastlane");
+    .filter((d): d is F => log.allowed.some((a) => a === d));
   const before = Math.floor(Number(url.searchParams.get("before"))) || undefined;
   const beforeId = Math.floor(Number(url.searchParams.get("beforeId"))) || undefined;
   const limit = Math.min(200, Math.max(1, Math.floor(Number(url.searchParams.get("limit"))) || 100));
-  const [judgments, counts] = await Promise.all([
-    store.list({
-      ...(container ? { container } : {}),
-      ...(decision.length ? { decision } : {}),
-      ...(before ? { before } : {}),
-      ...(beforeId ? { beforeId } : {}),
-      limit: limit + 1,
-    }),
-    store.counts(container ? { container } : {}),
-  ]);
-  const hasMore = judgments.length > limit;
+  const [rows, counts] = await log.store.page({
+    ...(container ? { container } : {}),
+    filter,
+    ...(before ? { before } : {}),
+    ...(beforeId ? { beforeId } : {}),
+    limit: limit + 1,
+  });
+  const hasMore = rows.length > limit;
   return sendJson(res, 200, {
     scopeId: scope,
-    judgments: hasMore ? judgments.slice(0, limit) : judgments,
+    [log.listKey]: hasMore ? rows.slice(0, limit) : rows,
     counts,
     hasMore,
     limit,
   });
 }
 
-export async function listAckEmojiPicks(ctx: ApiCtx): Promise<void> {
-  const { res, deps, url } = ctx;
-  const scope = orgScope(deps);
-  const actor = await authorizeAdmin(ctx, scope);
-  if (!actor) return;
-  const store = deps.ackEmojiPicks;
-  if (!store) return sendJson(res, 200, { scopeId: scope, picks: [], counts: { picked: 0, declined: 0 } });
-  const channel = (url.searchParams.get("container") ?? "").trim() || undefined;
-  const id = Number(url.searchParams.get("id"));
-  audit(ctx, { principalId: actor.id, action: "ack_emoji_picks.read", resource: channel ?? "all", scopeLabel: scope });
-  if (id) {
-    const pick = await store.get(id);
-    if (!pick) return sendJson(res, 404, { error: "not_found" });
-    const { workspaceUrl } = await deps.directory.meta();
-    return sendJson(res, 200, { scopeId: scope, pick, workspaceUrl });
-  }
-  const outcome = (url.searchParams.get("outcome") ?? "")
-    .split(",")
-    .map((d) => d.trim())
-    .filter((d): d is "picked" | "declined" => d === "picked" || d === "declined");
-  const before = Math.floor(Number(url.searchParams.get("before"))) || undefined;
-  const beforeId = Math.floor(Number(url.searchParams.get("beforeId"))) || undefined;
-  const limit = Math.min(200, Math.max(1, Math.floor(Number(url.searchParams.get("limit"))) || 100));
-  const [picks, counts] = await Promise.all([
-    store.list({
-      ...(channel ? { channel } : {}),
-      ...(outcome.length ? { outcome } : {}),
-      ...(before ? { before } : {}),
-      ...(beforeId ? { beforeId } : {}),
-      limit: limit + 1,
+export async function listAmbientJudgments(ctx: ApiCtx): Promise<void> {
+  const store = ctx.deps.ambientJudgments;
+  return serveLog<"act" | "ignore" | "fastlane">(ctx, {
+    action: "ambient_judgments.read",
+    filterParam: "decision",
+    allowed: ["act", "ignore", "fastlane"],
+    itemKey: "judgment",
+    listKey: "judgments",
+    emptyCounts: { act: 0, ignore: 0, fastlane: 0 },
+    ...(store && {
+      store: {
+        get: (id) => store.get(id),
+        page: ({ container, filter, ...rest }) =>
+          Promise.all([
+            store.list({
+              ...(container ? { container } : {}),
+              ...(filter.length ? { decision: filter } : {}),
+              ...rest,
+            }),
+            store.counts(container ? { container } : {}),
+          ]),
+      },
     }),
-    store.counts(channel ? { channel } : {}),
-  ]);
-  const hasMore = picks.length > limit;
-  return sendJson(res, 200, { scopeId: scope, picks: hasMore ? picks.slice(0, limit) : picks, counts, hasMore, limit });
+  });
+}
+
+export async function listAckEmojiPicks(ctx: ApiCtx): Promise<void> {
+  const store = ctx.deps.ackEmojiPicks;
+  return serveLog<"picked" | "declined">(ctx, {
+    action: "ack_emoji_picks.read",
+    filterParam: "outcome",
+    allowed: ["picked", "declined"],
+    itemKey: "pick",
+    listKey: "picks",
+    emptyCounts: { picked: 0, declined: 0 },
+    ...(store && {
+      store: {
+        get: (id) => store.get(id),
+        page: ({ container, filter, ...rest }) =>
+          Promise.all([
+            store.list({
+              ...(container ? { channel: container } : {}),
+              ...(filter.length ? { outcome: filter } : {}),
+              ...rest,
+            }),
+            store.counts(container ? { channel: container } : {}),
+          ]),
+      },
+    }),
+  });
 }

@@ -37,7 +37,7 @@ import {
 import { stripAckPrefix } from "../core/orchestrator/turn-helpers.ts";
 import { parseBlockAction, parseInteractionBody } from "./payloads.ts";
 import type { SlackCoreClient, StoredApprovalView } from "../api/slack-core-client.ts";
-import { userFacingFailureClause } from "../core/failure-copy.ts";
+import { userFacingFailureClause } from "../../plugins/chassis/src/failure-copy.ts";
 import type { CoreTurnBody, TurnFlow } from "../surfaces/turn-flow.ts";
 import type { Directory } from "./directory.ts";
 import { applyAndLogReactions, cleanAgentReplyForSlack, updateSlackMessage } from "./messaging.ts";

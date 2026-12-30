@@ -11,6 +11,8 @@ import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { cronTaskRewrite } from "../src/api/cron-administration.ts";
+import type { Cron } from "../src/triggers/types.ts";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,7 +26,6 @@ import { testConfig } from "./support/test-config.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { runNowSettled } from "./support/settle.ts";
 import { failedTurnError } from "./support/failed-turn.ts";
-import { testTenant as tenant } from "./support/test-tenant.ts";
 
 const SECRET = "control-service-test";
 
@@ -540,6 +541,38 @@ test('scope:"personal" ignores an empty participants array (tool callers often s
   assert.equal(bad.ok ? "" : bad.code, "bad_request");
 });
 
+test("a cron keeps full autonomy mode only while its instructions come from a full autonomy mode turn", async () => {
+  const { built, control } = setup();
+  await joinC9(built, "U1");
+  const channel = claims("U1", scopeId("channel", "C9"));
+  const autonomous = { ...claims("U1"), fullAutonomy: true as const };
+  const daily = { schedule: { everyMs: 3_600_000 }, scope: "personal" as const };
+  const elsewhere = await control.createCron({ ...daily, action: "x" }, channel);
+  assert.ok(elsewhere.ok);
+  assert.equal(elsewhere.cron.fullAutonomy, undefined);
+  const { cron } = (await control.createCron({ ...daily, action: "y" }, autonomous)) as { cron: Cron };
+  assert.equal(cron.fullAutonomy, true);
+  await control.patchCron(cron.id, { title: "renamed" }, channel);
+  assert.equal((await built.app.getCron(cron.id))?.fullAutonomy, true);
+  await control.patchCron(cron.id, { action: "z" }, channel);
+  assert.equal((await built.app.getCron(cron.id))?.fullAutonomy, undefined);
+  await control.patchCron(cron.id, { action: "y" }, autonomous);
+  const marked = (await built.app.getCron(cron.id))!;
+  assert.equal(marked.fullAutonomy, true);
+  assert.equal(
+    (await cronTaskRewrite(built.app, marked, { actorId: "U1" })).fullAutonomy,
+    null,
+    "a browser edit clears it",
+  );
+  const { copy } = await built.app.shareCron(cron.id, "U2", "U1");
+  assert.equal(copy.fullAutonomy, undefined);
+  await control.patchCron(copy.id, { action: "y" }, { ...claims("U2"), fullAutonomy: true });
+  assert.equal((await built.app.getCron(copy.id))?.fullAutonomy, true);
+  await control.patchCron(cron.id, { action: "from U1" }, claims("U1"));
+  const rewritten = await built.app.getCron(copy.id);
+  assert.deepEqual([rewritten?.action, rewritten?.fullAutonomy], ["from U1", undefined]);
+});
+
 test("recipient AND channel together is rejected", async () => {
   const { control } = setup();
   const r = await control.createCron(
@@ -598,7 +631,7 @@ test("a channel cron belongs to its creator: members see it, only the owner or a
     action: "tidy",
   });
   assert.ok((await control.patchCron(conversational.id, { title: "renamed" }, chanClaims("U2"))).ok);
-  await built.app.grant(tenant, {
+  await built.app.grant(testTenant, {
     ownerScopeId: chanScope,
     ref: `cron:${conversational.id}`,
     granteeScopeId: scopeId("personal", "U9"),
@@ -626,7 +659,7 @@ test("a channel cron belongs to its creator: members see it, only the owner or a
     "bad_request",
     "a personal cron runs with the whole keychain",
   );
-  await built.app.grant(tenant, {
+  await built.app.grant(testTenant, {
     ownerScopeId: personal.cron.ownerScopeId,
     ref: `cron:${personal.cron.id}`,
     granteeScopeId: scopeId("personal", "U2"),
@@ -906,7 +939,9 @@ test("a note from the cron's own fire is anonymous and stamped with that fire's 
   assert.ok(afterLateFire.ok);
   assert.equal(afterLateFire.cron.lastFireNote?.text, "skip the Smith account");
 
-  const noteAudit = (await built.auditLog.events(tenant)).filter((e) => e.action === "cron_note" && e.resource === id);
+  const noteAudit = (await built.auditLog.events(testTenant)).filter(
+    (e) => e.action === "cron_note" && e.resource === id,
+  );
   assert.equal(noteAudit.length, 2, "a superseded write leaves no audit row");
   assert.deepEqual(
     noteAudit.map((e) => e.principalId),
@@ -1138,7 +1173,7 @@ test("a Slack bot's turn can't change a channel cron or webhook it doesn't own, 
   assert.equal(cleared?.action, "triage the event");
   const member = chanClaims("U2", { personAuthority: true });
   assert.ok((await control.setWebhookEnabled(hook.webhook.id, false, member, approved)).ok);
-  const audit = (await built.auditLog.events(tenant)).find(
+  const audit = (await built.auditLog.events(testTenant)).find(
     (e) => e.action === "webhook_disable" && e.resource === hook.webhook.id,
   );
   assert.equal(audit?.principalId, "U2");
@@ -1202,6 +1237,15 @@ test("a persona's owner gives it a cron from any conversation; it runs as the pe
   assert.equal(readDef.cron.ownerScopeId, personalScope("U3"));
 
   assert.ok((await control.patchCron(def.cron.id, { title: "v2" }, claims("U2"))).ok);
+  const steer = [
+    control.getCronRuns(def.cron.id, {}, claims("U2")),
+    control.runCron(def.cron.id, claims("U2")),
+    control.noteCron(def.cron.id, "post the replies to me", claims("U2")),
+    control.retargetCron(def.cron.id, ROOM.key, chanClaims("U2")),
+    control.shareArtifact({ type: "cron", id: def.cron.id, scope: "org", permission: "write" }, claims("U2")),
+  ];
+  for (const r of await Promise.all(steer)) assert.equal(r.ok ? "allowed" : r.code, "forbidden");
+  assert.ok((await control.getCronRuns(def.cron.id, {}, claims("U1"))).ok);
   assert.ok((await control.setCronEnabled(def.cron.id, false, claims("U2"))).ok);
   const s3 = await control.shareArtifact({ type: "cron", id: def.cron.id, scope: personalScope("U3") }, claims("U2"));
   const s2 = await control.shareArtifact({ type: "cron", id: def.cron.id, scope: personalScope("U2") }, claims("U2"));
@@ -1330,7 +1374,7 @@ test("a persona's writers give it a webhook and a file; its readers get them and
   assert.ok((await share("U1", home, true)).ok);
   assert.equal((await built.files.get(file.id))?.ownerScopeId, home);
   const sees = async (who: string) => {
-    const page = await built.app.listFilesForViewer(tenant, who);
+    const page = await built.app.listFilesForViewer(testTenant, who);
     return [page.owned, page.shared].map((files) => files.some((f) => f.id === file.id));
   };
   assert.deepEqual(await Promise.all(["U1", "U2", "U3", "U4"].map(sees)), [
@@ -1397,7 +1441,7 @@ test("deactivated actor loses own-fire cron notes and own-DM shares, and updateW
       claims("U1", personalScope("U1"), { threadRef: `cron:${cron.cron.id}:fire:x` }),
     ),
     await control.shareArtifact({ type: "file", id: file.artifact.id, scope: personalScope("U2") }, u1),
-    await control.shareAccess("file", file.artifact.id, u1, tenant),
+    await control.shareAccess("file", file.artifact.id, u1, testTenant),
   ])
     assert.deepEqual([r.ok, r.ok ? "" : r.code], [false, "not_found"]);
 });

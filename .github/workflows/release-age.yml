@@ -1,0 +1,20 @@
+name: Release age
+on:
+  pull_request:
+    paths: ["**/package-lock.json"]
+permissions:
+  contents: read
+jobs:
+  release-age:
+    name: Warn about new package releases
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version-file: .node-version
+      - run: node scripts/release-age.ts HEAD^1
+        continue-on-error: true

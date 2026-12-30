@@ -91,7 +91,9 @@ export function withInternalAudience<C extends BaseCtx>(routes: Route<C>[]): Rou
 export async function run<C extends BaseCtx>(route: Route<C>, params: Record<string, string>, ctx: C): Promise<void> {
   ctx.params = params;
   if (route.admin) ctx.adminAccess = route.admin;
-  await withModelRequestContext(ctx.capability ?? {}, () => route.handle(ctx));
+  await withModelRequestContext(ctx.capability ? { modelAccount: "company", ...ctx.capability } : {}, () =>
+    route.handle(ctx),
+  );
 }
 
 export function usesBrowserSession(req: IncomingMessage, route: Pick<Route, "browser"> | undefined): boolean {

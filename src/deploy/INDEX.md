@@ -61,6 +61,8 @@ Providers
 - porter: a new sandbox per apply, created after the old ones are shut down (`src/deploy/porter-deploy-provider.ts#retireBodies`); one volume per app mounted at `/data` (`src/deploy/porter-deploy-provider.ts#volumeName`).
 - render: one Render sandbox per app, plan `1c-2g`, with a per-app Render shared filesystem at `/data` (`src/deploy/render-runner-image.ts#renderAppDataFsName`), created from a runner snapshot built once per runner-asset digest from a pinned `node:24` image (`src/deploy/render-runner-image.ts#ensureSnapshot`). The sandbox idles out after 10 minutes unless the app is always-on; `resolveEndpoint` wakes a suspended one (`src/deploy/render-deploy-provider.ts#resolveAfterProbe`). A version with unchanged runner assets and timeouts is swapped in place between two slots inside the running sandbox (`src/deploy/render-runner/start.mjs#reloadRenderApp`); otherwise, or when the sandbox is gone or its gateway is down, a new sandbox replaces it and the app's other sandboxes are terminated (`src/deploy/render-deploy-provider.ts#terminateAppSandboxes`). `setAlwaysOn` re-applies the live version. `destroy` terminates the sandboxes and revokes the git token; nothing here deletes the shared filesystem. The gateway token and readiness nonce are enforced in the sandbox (`src/deploy/render-runner/start.mjs#createRenderAppGateway`).
 
+- `src/deploy/deploy-service.ts#appTransferPolicy` determines both the rights described at sign-off and the changes applied at transfer, including previous-owner access and connector withdrawal.
+
 ## State
 
 - `deployments` (`src/wiring.ts#artifactMap<PublishedApp>("deployments")`): one JSON document per app, including every version. Written only through `src/deploy/deploy-store.ts#createDeployStore`.

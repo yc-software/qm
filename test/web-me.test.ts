@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
+import { autoPilotMode } from "../src/auto-pilot/full-autonomy.ts";
 import { webMeConfig } from "../src/api/routes/web-me.ts";
 import { ADMIN_RESOURCES } from "../src/api/routes/admin-resources.ts";
 import { orgId, orgScope } from "../src/config.ts";
@@ -266,4 +267,29 @@ test("/me sets appConnections only when the organization has a usable Composio k
     serve({ serviceCreds: { ...built.serviceCreds, listServiceCredentials: async () => [record] } as never });
   assert.equal((await me(cookie, await withKey(key))).appConnections, true);
   assert.equal((await me(cookie, await withKey({ ...key, enabled: false }))).appConnections, undefined);
+});
+
+test("only a person with Auto-pilot can turn on full autonomy, and only for themselves", async () => {
+  const send = async (cookie: string, init: RequestInit = {}) => {
+    const headers = { cookie, "content-type": "application/json", origin: browserSessionDeps.portalUrl };
+    const response = await fetch(`${base}/api/full-autonomy`, { headers, ...init });
+    const answer = (await response.json()) as { on?: boolean; error?: string };
+    return [response.status, answer.on ?? answer.error];
+  };
+  const turnOn = { method: "PUT", body: JSON.stringify({ on: true }) };
+  const forBob = { method: "PUT", body: JSON.stringify({ on: true, principalId: "bob@example.com" }) };
+  const alice = browserSessionCookie("alice@example.com");
+  assert.deepEqual(await send(alice), [200, false]);
+  assert.deepEqual(await send(alice, turnOn), [403, "auto_pilot_required"]);
+  for (const person of ["alice@example.com", "bob@example.com"])
+    await built.featureFlags.setEnabled("auto_pilot", personalScope(person), true, "admin");
+  assert.ok(((await me(alice)).permissions as string[]).includes("auto-pilot"));
+  assert.deepEqual(await send(alice), [200, false]);
+  assert.deepEqual(await send(alice, { method: "PUT", body: "{}" }), [400, "bad_request"]);
+  assert.deepEqual(await send(alice, forBob), [403, "forbidden"]);
+  assert.deepEqual(await send(alice, turnOn), [200, true]);
+  assert.equal(await autoPilotMode(built, "alice@example.com"), "full");
+  assert.equal(await autoPilotMode(built, "bob@example.com"), "reviewed");
+  await built.featureFlags.setEnabled("auto_pilot", personalScope("alice@example.com"), false, "admin");
+  assert.equal(await autoPilotMode(built, "alice@example.com"), "off");
 });
