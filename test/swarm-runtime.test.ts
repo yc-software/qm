@@ -66,6 +66,7 @@ test("spawn rejects malformed or unknown runtime choices before reserving worker
     { model: 3 },
     { model: "no-such-model-qa" },
     { model: "gpt-6.1-sol", effort: "adaptive" },
+    { model: "claude-haiku-4-5", fastMode: true },
     { effort: "sideways" },
     { fastMode: "no" },
   ]) {
@@ -85,7 +86,7 @@ test("a child's effort is checked against the model it inherits", async () => {
     /adaptive reasoning is not supported by gpt-6.1-sol/,
   );
   assert.equal((await f.store.get(f.root.id))!.members.length, 2);
-  const [maxParent] = await f.service.spawn(f.caller, { requestId: "max", text: "work", effort: "max" });
+  const [maxParent] = await f.service.spawn(f.caller, { requestId: "m", text: "w", effort: "max", fastMode: true });
   await f.service.sweep();
   const maxWorker = await f.workerCaller(maxParent!.id);
   const [haiku] = await f.service.spawn(maxWorker, { requestId: "haiku", text: "sub", model: "claude-haiku-4-5" });

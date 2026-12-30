@@ -11,7 +11,7 @@ import {
 import { carriesPersonAuthority } from "../api/artifact-share.ts";
 import { currentModelRequestContext } from "../model/request-context.ts";
 import { parseScopeId } from "../types.ts";
-import { supportedEffortLevel } from "../model/pi-models.ts";
+import { fastModeModelIds, supportedEffortLevel } from "../model/pi-models.ts";
 
 export function createRuntimeService(deps: RuntimeDeps, app: Pick<App, "authorizesCapabilityScope">): RuntimeService {
   return async (
@@ -66,7 +66,7 @@ export function createRuntimeService(deps: RuntimeDeps, app: Pick<App, "authoriz
     const choice: RuntimeChoice = {
       modelId,
       effortLevel: request.effort ?? supportedEffortLevel(modelId, active.effortLevel ?? "auto") ?? "auto",
-      fastMode: request.fastMode ?? active.fastMode ?? false,
+      fastMode: request.fastMode ?? (Boolean(active.fastMode) && fastModeModelIds().includes(modelId)),
     };
     const error = validateRuntimeChoice(choice);
     if (error) return { ok: false, error };

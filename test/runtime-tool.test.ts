@@ -77,13 +77,16 @@ test("runtime rejects unsupported effort and fast mode instead of silently dropp
     ok: false,
     error: "fast_mode_not_supported",
   });
-  const atMax = { ...active, effortLevel: "max" };
+  const atMax = { ...active, effortLevel: "max", fastMode: true };
   assert.deepEqual(await service(claims, atMax, { action: "set", model: "claude-haiku-4-5", effort: "max" }), {
     ok: false,
     error: "effort_not_supported",
   });
   const switched = await service(claims, atMax, { action: "set", model: "claude-haiku-4-5" });
   assert.equal(switched.ok && switched.handoff?.choice.effortLevel, "high");
+  assert.equal(switched.ok && switched.handoff?.choice.fastMode, false);
+  const kept = await service(claims, atMax, { action: "set", model: "Astra" });
+  assert.equal(kept.ok && kept.handoff?.choice.fastMode, true);
 });
 
 test("account preflight failure cannot change a scope default", async () => {
