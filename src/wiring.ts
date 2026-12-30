@@ -145,6 +145,7 @@ import type { SurfaceContextRequest } from "./reach/reach.ts";
 import { personalScope, scopeId } from "./types.ts";
 import { narrowEgressPolicies } from "./resolution/egress-policy.ts";
 import { createPostgresAuditLog } from "./admin/postgres-audit-log.ts";
+import { recordAuditManyInBinding } from "./audit/audit-log.ts";
 import { createPostgresAppPageViewLog, type AppPageViewLog } from "./deploy/page-views.ts";
 import type { BudgetTracker } from "./ratelimit/budget.ts";
 import { createPostgresBudgetTracker } from "./ratelimit/postgres-budget.ts";
@@ -2705,6 +2706,20 @@ export function buildApp(
     }
   };
   const genericChatNotices = createGenericChatNotices({ deliveries });
+  async function liftDirectorySyncDeactivation(email: string): Promise<void> {
+    await identity.refresh(true);
+    const { reactivated } = await identity.recordDirectorySync([], [email]);
+    recordAuditManyInBinding(
+      auditLog,
+      reactivated.map((principalId) => ({
+        at: Date.now(),
+        principalId,
+        action: "principal.reactivate",
+        resource: "host-vouch",
+        scopeLabel: orgScope,
+      })),
+    );
+  }
   function chatRuntime(
     client: import("./surfaces/generic-chat/client.ts").GenericChatClient,
     accountTenant: (account: string) => Promise<string | undefined>,
@@ -2728,6 +2743,8 @@ export function buildApp(
         if (!email.includes("@")) return false;
         if (!vouchedByHost) return vouchedInternalEmail(email);
         await identity.refresh();
+        if (client.surface === GENERIC_CHAT && identity.deactivationSource(email) === "directory-sync")
+          await liftDirectorySyncDeactivation(email);
         return identity.isInternal(identity.classify(email, false, true));
       },
       unansweredReply: genericChatNotices.unanswered,
