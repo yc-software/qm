@@ -1,7 +1,8 @@
 import { GITLAB, gitRemoteAt } from "../credentials/git-remotes.ts";
 import { json, segments } from "./broker-request.ts";
 
-export const isGitLab = (url: URL) => gitRemoteAt(url.hostname) === GITLAB;
+export const isGitLab = (url: URL) =>
+  url.hostname === GITLAB.host || (gitRemoteAt(url.hostname) === GITLAB && segments(url.pathname)[0] === "api");
 
 const HELD_QUICK_ACTIONS = ["/merge", "/approve", "/submit_review", "/tag"];
 

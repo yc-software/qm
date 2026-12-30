@@ -46,7 +46,7 @@ function mergeRequest(method: string, url: URL, body: string | undefined): Merge
         "auto-pilot turns may only read GitHub and GitLab through GraphQL; make writes with the REST API, and a merge with the reviewed head as sha",
     };
   if (!github) {
-    if (m === "GET" || graphql) return null;
+    if (m === "GET" || graphql || !isGitLab(url)) return null;
     const { refused, merge } = gitlabHold(m, url, body);
     if (refused) return { refused };
     if (!merge) return null;

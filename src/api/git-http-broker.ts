@@ -13,7 +13,7 @@ import {
   grantedCredential,
   UPSTREAM_UNREACHABLE,
 } from "./credential-broker.ts";
-import { isGitLab } from "../auto-pilot/gitlab-hold.ts";
+import { GITLAB, gitRemoteAt } from "../credentials/git-remotes.ts";
 import { sendJson } from "./http.ts";
 import { relayStream } from "../../plugins/chassis/src/http.ts";
 import { tenantOf, type BaseCtx } from "./routes/route.ts";
@@ -260,7 +260,8 @@ export async function brokerGitHttp(ctx: BaseCtx): Promise<void> {
       rec.host,
     );
   }
-  const checkedPush = claims.autoPilot && isGitLab(upstream) && upstream.pathname.endsWith("/git-receive-pack");
+  const checkedPush =
+    claims.autoPilot && gitRemoteAt(upstream.hostname) === GITLAB && upstream.pathname.endsWith("/git-receive-pack");
   const capDenial = await admitBrokerDailyCall(tenantOf(ctx), slug, rec, ctx.deps.credentialUsage);
   if (capDenial)
     return sendDenied(ctx, claims, capDenial.status, capDenial.code, capDenial.message, slug, capDenial.host);
