@@ -1,7 +1,8 @@
 import "./bot-details.css";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { ChevronDown, ChevronRight, Clock, Lock, MessagesSquare, Settings2, X } from "lucide";
+import { ChevronDown, ChevronRight, Clock, Lock, MessagesSquare, Plus, Settings2, X } from "lucide";
 import { errMessage, swallow } from "../../chassis/src/errors";
+import { openPersonaChat } from "./bot-chat";
 import { BOT_STATE_LABELS, botAvatarTpl, botState, type BotState } from "./bot-presence";
 import { ROLE_LABELS, type PersonaView } from "./bot-types";
 import { reportHandledError } from "./browser-errors";
@@ -40,7 +41,7 @@ import {
   PERSONAL_BOT,
   RECENT_BOT_SESSIONS,
 } from "../../chassis/src/main-chat";
-import { startPrivateChat } from "./new-chat";
+import { openStartedChat, startPrivateChat } from "./new-chat";
 export { PERSONAL_BOT };
 const PANEL_AVATAR = 36;
 const HEADER_AVATAR = 30;
@@ -54,6 +55,7 @@ export interface RailBot {
 }
 
 let opening: string | null = null;
+let startingSession = false;
 let openError = "";
 let detailsOpen = true;
 let displayedBot: RailBot | null = null;
@@ -131,6 +133,7 @@ export function resetBotRail(): void {
   personalRoutines = null;
   routinesOpen = false;
   opening = null;
+  startingSession = false;
   openError = "";
   landed = false;
 }
@@ -228,6 +231,25 @@ export async function openBot(bot: RailBot, replacing?: CoreSession): Promise<vo
   }
 }
 
+async function startSession(bot: RailBot): Promise<void> {
+  if (opening) return;
+  opening = bot.key;
+  startingSession = true;
+  openError = "";
+  renderList();
+  try {
+    if (bot.persona) await openPersonaChat(bot.persona.id);
+    else await openStartedChat(await startPrivateChat());
+  } catch (error) {
+    reportHandledError("web:start_bot_session", error);
+    openError = errMessage(error, `Couldn't start a session with ${bot.name}.`);
+  } finally {
+    opening = null;
+    startingSession = false;
+    renderList();
+  }
+}
+
 export async function landOnMainChat(): Promise<void> {
   const user = appState.me?.user;
   if (landed || !botRailLayout() || !user || !blankChat()) return;
@@ -260,7 +282,7 @@ function sessionRows(sessions: readonly CoreSession[], live: ReadonlySet<string>
 }
 
 function mainChatTpl(bot: RailBot, main: CoreSession | undefined, live: ReadonlySet<string>): TemplateResult {
-  const current = main ? isActiveRow(main) : opening === bot.key;
+  const current = main ? isActiveRow(main) : opening === bot.key && !startingSession;
   return html`<button
     class="bot-main-chat ${current ? "current" : ""}"
     type="button"
@@ -380,14 +402,22 @@ function detailsTpl(bot: RailBot, sessions: readonly CoreSession[], live: Readon
         : nothing
     }
     ${mainChatTpl(bot, main, live)}
-    ${
-      listed.length
-        ? html`<section class="bot-details-section">
-            <h3>Sessions</h3>
-            ${sessionRows(listed, live)}
-          </section>`
-        : nothing
-    }
+    <section class="bot-details-section">
+      <div class="bot-details-heading">
+        <h3>Sessions</h3>
+        <button
+          class="session-menu-btn"
+          type="button"
+          aria-label=${`New session with ${bot.name}`}
+          ?disabled=${startingSession}
+          ${tip("New session")}
+          @click=${() => void startSession(bot)}
+        >
+          ${icon(Plus, 16)}
+        </button>
+      </div>
+      ${sessionRows(listed, live)}
+    </section>
     ${botSessionFooter(bot.key)} ${routinesTpl(bot)}
   `;
 }

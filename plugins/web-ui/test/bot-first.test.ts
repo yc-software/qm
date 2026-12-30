@@ -154,16 +154,20 @@ test("the bot stays open while a session loads and after the session in view is 
   }
 });
 
-test("the top bar centers the session's bot, which shows and hides its details", async () => {
+test("the top bar centers the session's bot, which shows and hides its details, where the plus starts a session with it", async () => {
   const main = { ...SESSION, id: "main", threadRef: "web:tester:main:personal", type: "dm", title: "Main chat" };
   const draft = { ...SESSION, id: "draft", threadRef: "web:tester:draft", type: "dm", title: "draft", personaId: "ed" };
   const kid = { ...SESSION, id: "kid", threadRef: "web:tester:kid", type: "dm", title: "kid", parentSessionId: "main" };
+  const fresh = { ...SESSION, id: "fresh", threadRef: "web:tester:fresh", type: "dm", title: "fresh" };
   const h = await harness({
     path: "/",
     permissions: ["bot-first"],
     listSessions: [main, draft, kid],
     session: draft as CoreSession,
-    api: (path) => {
+    api: (path, init) => {
+      if (path === "/api/sessions" && init?.method === "POST") return Response.json({ session: fresh });
+      if (path === "/api/sessions/fresh/persona")
+        return Response.json({ persona: (worn = JSON.parse(String(init?.body))) });
       if (path === "/api/sessions/main/clear") return Response.json({ cleared: (cleared = true) });
       if (cleared && path.startsWith("/api/sessions/main?")) reloaded = true;
       return path === "/api/personas"
@@ -173,6 +177,7 @@ test("the top bar centers the session's bot, which shows and hides its details",
   });
   let cleared = false;
   let reloaded = false;
+  let worn: unknown;
   const action = (label: string) => document.querySelector<HTMLButtonElement>(`#main [aria-label="${label}"]`);
   try {
     h.releaseSessions();
@@ -204,6 +209,11 @@ test("the top bar centers the session's bot, which shows and hides its details",
     centered()!.click();
     await settle(() => !panel.hidden);
     assert.equal(panel.querySelector(".bot-details-name")?.textContent?.trim(), "Editor");
+    panel.querySelector<HTMLButtonElement>('[aria-label="New session with Editor"]')!.click();
+    await settle(() => h.visibleConversation().state.sessionId === "fresh");
+    assert.ok(panel.querySelector('.session-row.active[data-session-id="fresh"]'));
+    assert.deepEqual(worn, { personaId: "ed" });
+    assert.equal(centered()?.textContent?.trim(), "Editor");
   } finally {
     await h.close();
   }
