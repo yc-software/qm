@@ -21,6 +21,7 @@ import { SLACK_AUTH_ERRORS } from "../slack/payloads.ts";
 import type { EnvelopeStaging } from "../slack/envelope-staging.ts";
 import { errMessage, reportFailure, swallowAs } from "../util/errors.ts";
 import { constantTimeEqual } from "../util/crypto.ts";
+import { isObj } from "../util/objects.ts";
 import { publicFetch } from "../util/network.ts";
 import { slackAppIconPng } from "./slack-app-icon.ts";
 import { buildSlackAppManifest, slackBotManifestCreationUrl, slackOAuthAuthorizeUrl } from "./slack-manifest.ts";
@@ -951,7 +952,8 @@ export function createSlackInstallationStore(
           if (!matchesWorkspace(rec.personaWorkspace, teamId, enterpriseId))
             throw new Error("Slack workspace changed since the app was created.");
         } catch (error) {
-          reportFailure("slack-installation: verify persona OAuth workspace", error, `persona=${personaId}`);
+          if (!isObj(error) || error.code !== "ratelimited")
+            reportFailure("slack-installation: verify persona OAuth workspace", error, `persona=${personaId}`);
           throw error;
         }
       }

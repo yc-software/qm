@@ -8,6 +8,8 @@ import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { createSlackInstallationStore, type StoredSlackInstallation } from "../src/surfaces/slack-installation.ts";
 import { buildSlackAppManifest } from "../src/surfaces/slack-manifest.ts";
 import { createEncryptedSecretStore } from "../src/credentials/secret-store.ts";
+import { slackOAuthCallback } from "../src/api/routes/admin/slack-installation.ts";
+import type { ApiCtx } from "../src/api/routes/route.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { tenantMap } from "./support/tenant-map.ts";
 
@@ -103,12 +105,13 @@ describe("unified slackInstallationStore provisioning", () => {
     assert.deepEqual(manifest.oauth_config.redirect_urls, ["https://qm.example.com/v1/slack/oauth/callback"]);
   });
 
-  it("provisions the base app and binds persona provisioning to the explicitly authorized workspace", () =>
+  it("provisions the base app and binds persona provisioning to the explicitly authorized workspace", (t) =>
     withTenant("00000000-0000-0000-0000-000000000001", async (tenant) => {
       const map = tenantMap<StoredSlackInstallation>();
       const calls: Array<{ url: string; body?: string }> = [];
       let nextAppNum = 1;
       let throttleExchange = false;
+      let throttleAuth = false;
 
       const fetchImpl: typeof fetch = async (input, init) => {
         const url = String(input);
@@ -152,6 +155,7 @@ describe("unified slackInstallationStore provisioning", () => {
         }
         if (url.endsWith("/auth.test")) {
           assert.ok(new Headers(init?.headers).get("authorization")?.startsWith("Bearer xoxb-"));
+          if (throttleAuth) return new Response("busy", { status: 429, headers: { "retry-after": "3" } });
           return Response.json({
             ok: true,
             team_id: "T0TEAM",
@@ -242,7 +246,28 @@ describe("unified slackInstallationStore provisioning", () => {
         retryAfter: 7,
         method: "oauth.v2.access",
       });
-      throttleExchange = false;
+      const errors = t.mock.method(console, "error", () => {});
+      for (const method of ["oauth.v2.access", "auth.test"]) {
+        throttleAuth = method === "auth.test";
+        throttleExchange = !throttleAuth;
+        const callback = mockRes();
+        await slackOAuthCallback({
+          url: new URL(
+            `https://qm.example.com/v1/slack/oauth/callback?code=throttled&state=${encodeURIComponent(personaState)}`,
+          ),
+          res: callback.res,
+          tenant,
+          deps: { slackInstallation: store, publicUrl: "https://qm.example.com" },
+        } as unknown as ApiCtx);
+        assert.equal(callback.status, 302);
+        const redirect = new URL(String(callback.res.getHeader("location")));
+        assert.ok(redirect.searchParams.get("slack_error")?.includes(throttleAuth ? "3 seconds" : "7 seconds"));
+        assert.equal(errors.mock.callCount(), 1);
+        assert.ok(errors.mock.calls[0]!.arguments.join(" ").includes(`method=${method}`));
+        errors.mock.resetCalls();
+      }
+      errors.mock.restore();
+      throttleAuth = false;
       await assert.rejects(store.completeOAuth({ workspace, code: "wrong-team", state: personaState }), /workspace/);
       assert.deepEqual(await store.listPersonaApps(workspace), []);
       const personaDone = await store.completeOAuth({ workspace, code: "code-p1", state: personaState });
