@@ -1,6 +1,7 @@
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { freshApp, internalActor, dm, channel, signedConfig } from "./support/orchestrator-app.ts";
 import { mockHeldTurns } from "./support/mock-agent.ts";
 import { createSlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
@@ -1046,7 +1047,8 @@ test("full autonomy mode runs approval-gated work in the person's own conversati
   const on = (extra = {}) => fullAutonomyTurn({ ...turn, ...extra }, deps);
   assert.ok(await on());
   assert.ok(await on({ session: at("cron:mine:fire:1") }));
-  for (const ref of ["cron:older:fire:1", "webhook:w:1", "loop:l:1", "swarm:s:1"]) {
+  const meeting = `web:U1:meeting:${randomUUID()}`;
+  for (const ref of ["cron:older:fire:1", "webhook:w:1", "loop:l:1", "swarm:s:1", "monitor:m:1", meeting]) {
     assert.equal(await on({ session: at(ref) }), false, ref);
     assert.equal(await on({ startedBy: [at(root.ref), at(ref)] }), false, `a chat started through ${ref}`);
     root.ref = ref;

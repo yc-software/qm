@@ -1,3 +1,4 @@
+import { meetingIdOf } from "../api/meeting-header.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import type { CronStore } from "../cron/cron-store.ts";
 import { personKey } from "../directory/person.ts";
@@ -52,7 +53,7 @@ export async function fullAutonomyTurn(
     if (!root || root.parentSessionId) return false;
     const cronId = cronIdOf(root.threadRef);
     if (cronId) cronIds.add(cronId);
-    else if (sessionOrigin(root.threadRef) !== "conversation") return false;
+    else if (sessionOrigin(root.threadRef) !== "conversation" || meetingIdOf(root.threadRef)) return false;
   }
   if (!cronIds.size) return true;
   const marked = (await deps.crons?.list([...cronIds]))?.filter((cron) => cron.fullAutonomy === true);

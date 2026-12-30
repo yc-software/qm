@@ -4,6 +4,7 @@ import { deepLinkPath, UI_BASE } from "./deep-link";
 import { formatMessageTime } from "./message-time";
 import { reportHandledError } from "./browser-errors";
 import { sessionTitle, type TitledSession } from "./sessions";
+import { can } from "./shell-state";
 import { errMessage } from "../../chassis/src/errors";
 
 interface ApprovalGrant {
@@ -61,7 +62,7 @@ function summary(grants: ApprovalGrant[]): TemplateResult | string {
   if (state.error) return html`<span class="settings-row-error">${state.error}</span>`;
   if (!state.grants) return "Loading…";
   if (!grants.length) return "None saved. Choose “This session” or “Always” on an approval card to add one.";
-  return "These run without asking. Revoke one and QM asks again.";
+  return `These run without asking. Revoke one and QM asks again${can("auto-pilot") ? ", unless Full autonomy is on" : ""}.`;
 }
 
 export function approvalGrantRows(redraw: () => void): TemplateResult {
