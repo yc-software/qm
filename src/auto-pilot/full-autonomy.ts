@@ -3,9 +3,11 @@ import type { CapabilityClaims } from "../auth/capability-token.ts";
 import type { CronStore } from "../cron/cron-store.ts";
 import { personKey } from "../directory/person.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
+import type { RunStore } from "../runs/run-store.ts";
 import { cronIdOf, sessionOrigin, type SessionStore } from "../sessions/session-store.ts";
 import { uiStateId, type UiStateStore } from "../surfaces/ui-state.ts";
 import { personalScope, type Session } from "../types.ts";
+import { liveBrokerRun } from "./broker-chat-run.ts";
 
 export const FULL_AUTONOMY_NOTE =
   "Full autonomy mode asks nobody for approval, and it never releases content the security screen blocked. Continue without that content.";
@@ -64,6 +66,10 @@ export async function fullAutonomyTurn(
 }
 
 export const fullAutonomyCall = async (
-  deps: ModeDeps,
-  claims: Pick<CapabilityClaims, "fullAutonomy" | "actorId"> | null | undefined,
-): Promise<boolean> => claims?.fullAutonomy === true && (await autoPilotMode(deps, claims.actorId)) === "full";
+  deps: ModeDeps & { runs?: Pick<RunStore, "get"> },
+  claims: CapabilityClaims | null | undefined,
+): Promise<boolean> =>
+  claims?.fullAutonomy === true &&
+  deps.runs !== undefined &&
+  (await autoPilotMode(deps, claims.actorId)) === "full" &&
+  (await liveBrokerRun(deps.runs, claims)) !== undefined;

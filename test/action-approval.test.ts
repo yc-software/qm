@@ -116,12 +116,14 @@ test("requests not made by an agent pass straight through", async () => {
 });
 
 test("full autonomy mode signs off the person's own requests while it is on, but never admin changes", async () => {
-  const signedOff = async (path: string, enabled: boolean, fullAutonomy?: true) => {
+  const signedOff = async (path: string, enabled: boolean, fullAutonomy?: true, status = "running") => {
     const { ctx } = harness();
     const audited: string[] = [];
     Object.assign(ctx, { tenant: testTenant, url: new URL(`http://core${path}`) });
-    Object.assign(ctx.capability!, { fullAutonomy });
+    Object.assign(ctx.capability!, { fullAutonomy, threadRef: "cron:c1:k1", runLeaseToken: "l1" });
+    const run = { ...(await ctx.deps.runs!.get("r1"))!, sessionId: "cron:c1:k1", status, leaseToken: "l1" };
     Object.assign(ctx.deps, {
+      runs: { get: async () => ({ ...run, leaseExpiresAt: Date.now() + 60_000 }) },
       featureFlags: { enabled: async () => true },
       uiState: { get: async () => ({ value: enabled, updatedAt: 1 }) },
       auditLog: { record: (_: unknown, { resource }: { resource: string }) => audited.push(resource) },
@@ -132,4 +134,5 @@ test("full autonomy mode signs off the person's own requests while it is on, but
   assert.deepEqual(await signedOff("/v1/apps/a/public", false, true), [false, 0], "turning it off stops live tokens");
   assert.deepEqual(await signedOff("/v1/apps/a/public", true), [false, 0]);
   assert.deepEqual(await signedOff(PATH, true, true), [false, 0]);
+  assert.deepEqual(await signedOff("/v1/apps/a/public", true, true, "done"), [false, 0], "its run has ended");
 });

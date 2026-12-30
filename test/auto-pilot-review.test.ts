@@ -361,7 +361,7 @@ test("a repo with no guardrails of its own is still reviewed, and memory that ca
 test("full autonomy mode skips the risk tier its merges ignore, and still runs the code review", async () => {
   const { dir, head } = checkout();
   const { turn, records, prompts } = pilot(dir, '{"verdict": "accept", "findings": []}');
-  await createAutoPilot({ ...turn, fullAutonomy: true }).review({ dir, base: "main" });
+  await createAutoPilot({ ...turn, fullAutonomy: { on: true } }).review({ dir, base: "main" });
   assert.equal(records.get(head)?.verdict, "accept");
   assert.equal(records.get(head)?.tier, undefined);
   assert.equal(prompts.length, 1);

@@ -446,7 +446,7 @@ function fullAutonomyRow(): TemplateResult {
           ${
             fullAutonomy.error
               ? html`<span class="settings-row-error">${fullAutonomy.error}</span>`
-              : `${brandName()} stops asking for your approval and works until the task is done. In your private chats it can send, buy, share, merge and run commands on your Mac without checking, and something it reads could lead it to. To halt work already running, stop that chat.`
+              : `${brandName()} stops asking for your approval and works until the task is done. In your private chats it can send, buy, share, merge and run commands on your Mac without checking, and something it reads could lead it to. Turn this off and it asks again from its next step.`
           }
         </div>
       </div>

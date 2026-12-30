@@ -333,7 +333,7 @@ export async function createApprovalLedger(turn: {
   session: Session;
   resolution: Awaited<ReturnType<OrchestratorDeps["resolution"]["resolve"]>>;
   audit: ApprovalAudit;
-  fullAutonomy: boolean;
+  fullAutonomy: { on: boolean };
 }) {
   const { approvalGrantsFor, personAuthority, actor, session, resolution, audit, fullAutonomy } = turn;
   const approvedCalls: ApprovedToolCall[] = [];
@@ -352,8 +352,8 @@ export async function createApprovalLedger(turn: {
   };
   const authorizeToolCall = (tool: string): boolean => commandUses.get(`tool:${tool}`) === Infinity;
   const fullAutonomyAllows = (resource: string): boolean => {
-    if (fullAutonomy) audit({ action: "command_approval.full_autonomy", resource, status: "ok" });
-    return fullAutonomy;
+    if (fullAutonomy.on) audit({ action: "command_approval.full_autonomy", resource, status: "ok" });
+    return fullAutonomy.on;
   };
   const authorizeGatedCall = (tool: string, callKey: string, grant?: ApprovalGrantOffer): boolean => {
     if (consumeApproval(callKey)) return true;

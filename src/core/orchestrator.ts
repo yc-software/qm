@@ -1306,15 +1306,17 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         attributes: countSkills,
       });
       void skillSources.catch(() => undefined);
+      const readAutoPilotMode = async () =>
+        deps.signingSecret && deps.apiBaseUrl && deps.featureFlags
+          ? autoPilotMode({ featureFlags: deps.featureFlags, uiState: deps.uiState }, actor.id)
+          : "off";
       const [configuredProviders, autoPilot] = await Promise.all([
         !external && deps.resolveConnectorClient
           ? configuredConnectorProviders(deps.resolveConnectorClient).catch(
               swallowAs("orchestrator: configured connector providers", []),
             )
           : [],
-        deps.signingSecret && deps.apiBaseUrl && deps.featureFlags
-          ? autoPilotMode({ featureFlags: deps.featureFlags, uiState: deps.uiState }, actor.id)
-          : "off",
+        readAutoPilotMode(),
       ]);
       const reviewGate = autoPilot !== "off";
       const {
@@ -1553,6 +1555,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       });
 
       let releasedToolOutput: PendingApprovalRecord["screenedOutput"];
+      const liveAutonomy = { on: fullAutonomy };
       const {
         approvedCalls,
         commandUses,
@@ -1569,7 +1572,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         session,
         resolution,
         audit,
-        fullAutonomy,
+        fullAutonomy: liveAutonomy,
       });
       const credentialCatalog = await createCredentialCatalog({
         tenant,
@@ -2116,7 +2119,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const turnMcpTools = connectorTurn ? context.mcpTools(personAuthority, mcpToolsReady) : undefined;
         const baseTools = createToolContext({
           tenant,
-          ...(reviewGate ? { autoPilot: { ...deps.autoPilot, fullAutonomy } } : {}),
+          ...(reviewGate ? { autoPilot: { ...deps.autoPilot, fullAutonomy: liveAutonomy } } : {}),
           desktopCall: mayDriveDesktop(input)
             ? desktopCallFor(
                 {
@@ -3109,12 +3112,20 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                     authorizeCommand,
                     audit,
                     quarantineReleaseApprovals,
-                    fullAutonomy,
+                    fullAutonomy: liveAutonomy,
                   }),
                 }
               : {}),
             ...(botRequester ? { approvalUnavailable: BOT_REQUESTER_APPROVAL_NOTE } : {}),
-            ...(fullAutonomy ? { approvalUnavailable: FULL_AUTONOMY_NOTE } : {}),
+            ...(fullAutonomy
+              ? {
+                  approvalUnavailable: FULL_AUTONOMY_NOTE,
+                  refreshApprovals: async () => {
+                    liveAutonomy.on = (await readAutoPilotMode()) === "full";
+                    return liveAutonomy.on ? FULL_AUTONOMY_NOTE : undefined;
+                  },
+                }
+              : {}),
             toolApprovalGate: (tool: string, callKey?: string, grant?: ApprovalGrantOffer) => {
               if (callKey) return authorizeGatedCall(tool, callKey, grant);
               return securityPolicy.toolApprovals !== "all" || authorizeToolCall(tool);
