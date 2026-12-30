@@ -15,12 +15,15 @@ import type { DeliveryStore } from "../../delivery/delivery-store.ts";
 import type { SkillBundle, SkillBundleStore } from "../../skills/skill-bundle-store.ts";
 import type { SkillResolution } from "../../skills/skill-store.ts";
 import { hostMatches } from "../../resolution/egress-policy.ts";
+import { samePerson } from "../../directory/person.ts";
 import { swallow } from "../../util/errors.ts";
+import { tailSlice } from "../../util/text.ts";
 import { hashId } from "../../util/crypto.ts";
 import type { PersonaForTurn } from "../../personas/persona-service.ts";
 import { deliveryMenu } from "./prompt-blocks.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import { surfaceClient } from "../../../plugins/chassis/src/client-surface.ts";
+import { headSlice } from "../../../plugins/chassis/src/text.ts";
 
 export const MAX_AUTO_ATTACHMENT_SCREEN_BYTES = 12_000;
 
@@ -169,7 +172,8 @@ export async function recentPrincipalDeliveryNote(
   );
   if (!recent.length) return "";
   const lines = recent.map((d) => {
-    const from = d.destination.onBehalfOf ? ` from ${d.destination.onBehalfOf}` : "";
+    const { onBehalfOf, target } = d.destination;
+    const from = onBehalfOf && !samePerson(onBehalfOf, target) ? ` from ${onBehalfOf}` : "";
     const p = d.provenance;
     const title = p?.sourceTitle?.trim();
     const meta = [
@@ -183,11 +187,14 @@ export async function recentPrincipalDeliveryNote(
     const flattened = d.text.trim().replace(/\s+/g, " ");
     const text =
       flattened.length > DELIVERY_NOTE_ITEM_MAX_CHARS
-        ? `${flattened.slice(0, DELIVERY_NOTE_ITEM_MAX_CHARS)}…`
+        ? `${headSlice(flattened, DELIVERY_NOTE_ITEM_MAX_CHARS / 2)}…${tailSlice(flattened, DELIVERY_NOTE_ITEM_MAX_CHARS / 2)}`
         : flattened;
     return `- ${new Date(d.deliveredAt ?? d.createdAt).toISOString()}${tag}${from}: ${text}`;
   });
-  return ["Delivered here since the user's last message (delivery events, not your turns):", ...lines].join("\n");
+  return [
+    "Since the user's previous message, you posted these here from other conversations. The user may be answering the latest of them:",
+    ...lines,
+  ].join("\n");
 }
 
 function principalAssertion(p: Principal): ActorAssertion {
