@@ -1606,7 +1606,8 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
     brokerFetch: async (url: string, init: { method: string; headers: Record<string, string> }) => {
       fetched.push(`${init.method} ${url} ${init.headers.Authorization}`);
       const renewing = url.endsWith("/oauth/token");
-      if (renewing && !oauthStatus) throw new TypeError("fetch failed", { cause: new Error("socket hang up") });
+      if (renewing && !oauthStatus)
+        throw new TypeError("fetch failed", { cause: new Error("socket hang up old-refresh") });
       return { status: renewing ? oauthStatus : 200, text: async () => JSON.stringify(renewing ? oauth : {}) };
     },
   } as unknown as ServerDeps;
@@ -1641,7 +1642,7 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   const gitlabUser = "https://gitlab.com/api/v4/user";
   denied.length = 0;
   for (const [status, answer, why] of [
-    [0, 503, /credential_unavailable: .*socket hang up/],
+    [0, 503, /credential_unavailable: .*socket hang up <redacted:credential>/],
     [429, 503, /credential_unavailable: .*HTTP 429/],
     [400, 410, /refused.*HTTP 400, invalid_grant/],
     [200, 410, /unusable.*HTTP 200/],

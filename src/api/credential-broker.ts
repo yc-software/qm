@@ -280,7 +280,7 @@ export async function grantedCredential(
   } catch (error) {
     if (!(error instanceof KeychainError)) throw error;
     const code = "credential_unavailable";
-    const detail = error instanceof GitLabLoginError ? `${code}: ${error.message}` : undefined;
+    const detail = error instanceof GitLabLoginError ? `${code}: ${brokerAuditError(error, "")}` : undefined;
     return { status: error.status, code, message: error.message, host: "", detail };
   }
   if (!rec || !rec.enabled || rec.delivery === "env")

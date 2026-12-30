@@ -1,5 +1,6 @@
 import { isScalar, parseDocument } from "yaml";
 import type { BrokerFetch } from "../api/credential-broker.ts";
+import { createExactSecretValueMasker } from "../security/secret-masking.ts";
 import { errMessage } from "../util/errors.ts";
 import { GITLAB, GITLAB_HOST_PATH, type GitRemote } from "./git-remotes.ts";
 import { type CredentialFile, GitLabLoginError, KeychainError } from "./keychain.ts";
@@ -54,22 +55,27 @@ function renewal(text: string): Renewal | undefined {
 
 export async function refreshedGitLabLogin(files: CredentialFile[], now: number, fetchImpl: BrokerFetch) {
   const login = readLogin(GITLAB, files)!;
+  const refreshToken = login.field(GITLAB_REFRESH_TOKEN)!;
+  const mask = createExactSecretValueMasker([refreshToken]);
   const { status, text } = await fetchImpl(`https://${GITLAB.host}/oauth/token`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       grant_type: "refresh_token",
-      refresh_token: login.field(GITLAB_REFRESH_TOKEN),
+      refresh_token: refreshToken,
       client_id: GLAB_CLIENT_ID,
       redirect_uri: GLAB_REDIRECT_URI,
     }),
   })
     .then(async (response) => ({ status: response.status, text: await response.text() }))
     .catch((error: unknown) => {
-      throw new GitLabLoginError(503, `GitLab could not be reached to renew the glab login: ${errMessage(error)}`);
+      throw new GitLabLoginError(
+        503,
+        `GitLab could not be reached to renew the glab login: ${mask(errMessage(error))}`,
+      );
     });
   const fresh = renewal(text);
-  const answer = `HTTP ${status}${fresh?.error ? `, ${fresh.error}` : ""}`;
+  const answer = `HTTP ${status}${fresh?.error ? `, ${mask(fresh.error)}` : ""}`;
   if (status !== 200 && status !== 400 && status !== 401)
     throw new GitLabLoginError(503, `GitLab could not renew the glab login (${answer}). Try again shortly.`);
   if (status !== 200 || !fresh?.access_token || !fresh.refresh_token || !Number.isFinite(fresh.expires_in)) {
