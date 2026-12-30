@@ -1,4 +1,4 @@
-import { isAgentReply, isHidden, isOverheard, isUserItem, type Item } from "./items.ts";
+import { isAgentReply, isHidden, isOverheard, isUserItem, typedBy, type Item } from "./items.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 
 export interface SharedAttachment {
@@ -31,6 +31,7 @@ interface ProjectedMessage {
   createdAt: number;
   role: "user" | "assistant";
   text: string;
+  speakerId?: string;
   attachmentIds?: string[];
 }
 
@@ -43,7 +44,7 @@ export function attachmentIds(value: unknown): string[] {
 
 export function sharedMessages(items: Item[], deliveredAttachments?: ReadonlyMap<number, string[]>) {
   return visibleMessages(items, deliveredAttachments).map(
-    ({ turnId: _turnId, createdAt: _createdAt, ...message }) => message,
+    ({ turnId: _turnId, createdAt: _createdAt, speakerId: _speakerId, ...message }) => message,
   );
 }
 
@@ -60,6 +61,7 @@ export function visibleMessages(
     files: string[],
     createdAt: number,
     turnId?: string | null,
+    speakerId?: string,
   ) => {
     if (!text.trim() && !files.length) return;
     messages.push({
@@ -67,6 +69,7 @@ export function visibleMessages(
       text,
       createdAt,
       ...(turnId ? { turnId } : {}),
+      ...(speakerId ? { speakerId } : {}),
       ...(files.length ? { attachmentIds: [...new Set(files)] } : {}),
     });
   };
@@ -78,7 +81,7 @@ export function visibleMessages(
       posts.clear();
       if (hidden || isOverheard(item)) continue;
       const text = typeof body.display === "string" && body.display.trim() ? body.display : (item.text ?? "");
-      emit("user", text, attachmentIds(body.attachments), item.createdAt);
+      emit("user", text, attachmentIds(body.attachments), item.createdAt, null, typedBy(item));
     } else if (item.kind === "ToolCall" && body.action === "post") {
       if (item.callId) posts.set(item.callId, item);
     } else if (item.kind === "ToolResult") {

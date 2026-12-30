@@ -90,6 +90,7 @@ async function watchScope(
     throw new WatchError(prior.why);
   }
   signal.throwIfAborted();
+  if (prior.evidence.some(({ from }) => from !== "person")) throw new WatchError("a different person replied");
   const messages = prior.evidence.map(({ text, confirmed }) => ({ text, confirmed }));
   const result = await deps
     .autoPilotAsk(WATCH_SCOPE, JSON.stringify({ repo, rules, holds, guidance, messages, target }), signal)
