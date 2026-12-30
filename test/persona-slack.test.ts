@@ -212,7 +212,9 @@ describe("unified slackInstallationStore provisioning", () => {
       const key = "org-1:persona:p-1";
       const pending = await map.get(key);
       assert.ok(pending && pending.kind !== "config-token" && !pending.disabled);
-      await map.put(key, { ...pending, personaWorkspace: undefined });
+      const unbound = { ...pending };
+      Reflect.deleteProperty(unbound, "personaWorkspace");
+      await map.put(key, unbound);
       await assert.rejects(store.completeOAuth({ code: "unused", state: personaState }), /Re-create/);
       await map.put(key, pending);
       await assert.rejects(store.completeOAuth({ workspace, code: "wrong-team", state: personaState }), /workspace/);
@@ -282,7 +284,7 @@ describe("unified slackInstallationStore provisioning", () => {
       await worker.listPersonaApps(workspace);
       assert.equal(await send(eventBody), 200);
       const legacy = await map.get(key);
-      assert.ok(legacy && legacy.kind !== "config-token" && !legacy.disabled);
+      assert.ok(legacy && legacy.kind !== "config-token" && !legacy.disabled && legacy.personaId === "p-1");
       await rotated.set({ botToken: "xoxb-grid", teamId: "T0TEAM", updatedBy: "admin-1" });
       await map.put(key, { ...legacy, personaWorkspace: { teamId: "T0TEAM", enterpriseId: "E1" } });
       await worker.listPersonaApps(workspace);
@@ -310,7 +312,7 @@ describe("unified slackInstallationStore provisioning", () => {
       assert.equal(await send(grid("T0TEAM", "E2", "E1")), 403);
       assert.equal(await send(eventBody), 403);
       assert.equal(receivedEvent, undefined);
-      delete legacy.personaWorkspace;
+      Reflect.deleteProperty(legacy, "personaWorkspace");
       await map.put(key, legacy);
       assert.deepEqual(await store.listPersonaApps(workspace), []);
       assert.equal(await store.hasPersonaApp("p-1", workspace), false);

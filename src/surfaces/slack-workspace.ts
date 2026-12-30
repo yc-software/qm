@@ -23,11 +23,10 @@ function personaBindingError(
   workspace: SlackWorkspace | "unverified" | undefined,
 ): string | undefined {
   const binding = record.personaWorkspace;
-  if (!binding) return "missing_workspace_binding";
   if (!workspace) return "workspace_not_configured";
   if (workspace === "unverified") return "workspace_unverified";
-  if (!record.pending && record.teamId !== binding.teamId) return "installation_team_mismatch";
-  if (!matchesWorkspace(workspace, binding.teamId, binding.enterpriseId)) return "workspace_changed";
+  if (!matchesWorkspace(binding, workspace.teamId, workspace.enterpriseId)) return "workspace_changed";
+  if (!record.pending && record.teamId !== workspace.teamId) return "installation_team_mismatch";
   return undefined;
 }
 
@@ -132,9 +131,7 @@ export function createWorkspacePolicy(
       const base = rows.find((item) => isInstallationRecord(item) && !item.personaId);
       const app = isInstallationRecord(record) && !record.disabled ? record : null;
       const verification =
-        purpose === "status" || app?.personaWorkspace
-          ? approvedWorkspace(source, base ?? null, purpose === "event")
-          : undefined;
+        purpose === "status" || app ? approvedWorkspace(source, base ?? null, purpose === "event") : undefined;
       const workspace = await (purpose === "delivery"
         ? verification?.catch(swallowAs("slack: verify persona workspace for delivery", undefined))
         : verification);
@@ -146,7 +143,7 @@ export function createWorkspacePolicy(
       const active = entries.flatMap(([key, rec]) =>
         isActiveConnected(rec) && rec.personaId && key === keyFor(rec.personaId) ? [rec] : [],
       );
-      const workspace = active.some((record) => record.personaWorkspace)
+      const workspace = active.length
         ? await approvedWorkspace(source, entries.find(([k]) => k === keyFor())?.[1] ?? null)
         : undefined;
       const reported = reports(source.tenant);

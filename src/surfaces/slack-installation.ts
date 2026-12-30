@@ -35,12 +35,13 @@ import { buildSlackAppManifest, slackBotManifestCreationUrl, slackOAuthAuthorize
 const CONFIG_TOKEN_REFRESH_BUFFER_MS = 5 * 60_000;
 const BASE_TARGET = "base";
 
-interface ActiveSlackInstallation {
-  personaWorkspace?: SlackWorkspace;
+type InstallationTarget =
+  { personaId: string; personaWorkspace: SlackWorkspace } | { personaId?: never; personaWorkspace?: never };
+
+type ActiveSlackInstallation = InstallationTarget & {
   kind?: "installation";
   serviceBlocked?: boolean;
   orgId: string;
-  personaId?: string;
   disabled: false;
   pending?: boolean;
   botTokenEnc?: string;
@@ -57,7 +58,7 @@ interface ActiveSlackInstallation {
   updatedAt: number;
   updatedBy: string;
   version: string;
-}
+};
 
 interface DisabledSlackInstallation {
   kind?: "installation";
@@ -292,6 +293,8 @@ export function createSlackInstallationStore(
   const configTokenKey = `${orgId}:config-token`;
   const keyFor = (personaId?: string) => (personaId ? `${personaPrefix}${personaId}` : orgId);
   const targetFor = (personaId?: string) => personaId ?? BASE_TARGET;
+  const installationTarget = async (personaId?: string, source?: SlackWorkspaceSource): Promise<InstallationTarget> =>
+    personaId ? { personaId, personaWorkspace: await requireWorkspace(source) } : {};
   const eventsUrlFor = (personaId?: string) =>
     baseUrl ? `${baseUrl}/slack/events/app/${encodeURIComponent(targetFor(personaId))}` : undefined;
   const oauthCallbackUrl = () => (baseUrl ? `${baseUrl}/v1/slack/oauth/callback` : undefined);
@@ -793,7 +796,7 @@ export function createSlackInstallationStore(
       if (!eventsUrl || !redirectUri) {
         throw new Error("PUBLIC_WEB_URL must be configured to create Slack apps automatically.");
       }
-      const personaWorkspace = input.personaId ? await requireWorkspace(input.workspace) : undefined;
+      const binding = await installationTarget(input.personaId, input.workspace);
       const accessToken = await resolveConfigAccessToken(
         input.configToken,
         Boolean(input.saveOrgConfigToken),
@@ -831,10 +834,9 @@ export function createSlackInstallationStore(
       const record: ActiveSlackInstallation = {
         kind: "installation",
         orgId,
-        ...(input.personaId ? { personaId: input.personaId } : {}),
+        ...binding,
         disabled: false,
         pending: true,
-        ...(personaWorkspace ? { personaWorkspace } : {}),
         serviceBlocked: true,
         appId,
         clientId: creds.client_id,
@@ -942,8 +944,8 @@ export function createSlackInstallationStore(
       if (!signingSecret) throw new Error("Signing secret is required.");
       const auth = await callSlack("auth.test", botToken);
       const teamId = auth.team_id;
-      const personaWorkspace = input.personaId ? await requireWorkspace(input.workspace) : undefined;
-      if (personaWorkspace && !matchesWorkspace(personaWorkspace, teamId, auth.enterprise_id))
+      const binding = await installationTarget(input.personaId, input.workspace);
+      if (binding.personaId && !matchesWorkspace(binding.personaWorkspace, teamId, auth.enterprise_id))
         throw new Error("The Slack app must belong to the organization's workspace.");
       const teamName = typeof auth.team === "string" ? auth.team : undefined;
       const appId = await slackBotAppId(formCall, botToken, auth).catch(
@@ -959,10 +961,9 @@ export function createSlackInstallationStore(
       const record: ActiveSlackInstallation = {
         kind: "installation",
         orgId,
-        ...(input.personaId ? { personaId: input.personaId } : {}),
+        ...binding,
         disabled: false,
         pending: false,
-        ...(personaWorkspace ? { personaWorkspace } : {}),
         serviceBlocked: true,
         botTokenEnc,
         signingSecretEnc,
