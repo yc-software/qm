@@ -108,7 +108,7 @@ Model, history, replies:
 
 - Surrogate-safe cuts: `plugins/chassis/src/text.ts#headSlice`, and `plugins/chassis/src/text.ts#snippet` for a one-line preview ending in `…`.
 - Idempotent delivery keys for one turn: `src/core/orchestrator/turn-helpers.ts#turnPostKeys`. Counting which surface posts a partial turn already made: `src/core/orchestrator/turn-helpers.ts#surfaceEnqueues`.
-- Posts other conversations made to this DM since the user's last message: `src/core/orchestrator/turn-helpers.ts#postsFromOtherConversations`. The turn imports them into its history as overheard messages from the agent, with their source in `via`, through the same dedupe as other overheard messages (`src/core/orchestrator.ts#selectOverheardToImport(unseen`).
+- Posts other conversations made to this DM since the user's last message: `src/core/orchestrator/turn-helpers.ts#postsFromOtherConversations`. It takes the latest 100 (`UNSEEN_POSTS`), about 10k tokens at a typical length, so a DM that collected scheduled posts for months without an answer does not fill the first turn. The turn imports them into its history as overheard messages from the agent, `name` saying where each came from, through the same dedupe as other overheard messages (`src/core/orchestrator.ts#selectOverheardToImport(unseen`).
 - Turning an input back into a storable `TurnRequest`: `src/core/orchestrator/turn-helpers.ts#replayableRequest`. It keeps `modelAccount`, so a replay stays on the account the message was sent on.
 - Screening long text in chunks with a single combined verdict: `src/core/orchestrator/security-screen.ts#screenChunks`.
 - Keeping the system prompt stable and sending only the difference: `src/core/orchestrator/prompt-snapshot.ts#systemPromptSnapshot`.

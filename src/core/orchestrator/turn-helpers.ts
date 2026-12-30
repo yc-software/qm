@@ -159,12 +159,14 @@ export function renderNextPromptTranscript(items: Item[]): string | undefined {
   return `<conversation>\n${lines.join("\n\n")}\n</conversation>`;
 }
 
+const UNSEEN_POSTS = 100;
+
 export async function postsFromOtherConversations(
   deliveries: DeliveryStore,
   threadRef: string,
   since = 0,
 ): Promise<OverheardMessage[]> {
-  const posts = await deliveries.listByRecipientThread(threadRef);
+  const posts = await deliveries.listByRecipientThread(threadRef, { limit: UNSEEN_POSTS });
   return posts.flatMap((d) => {
     const at = d.deliveredAt ?? d.createdAt;
     if (at <= since) return [];
