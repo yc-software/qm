@@ -126,6 +126,23 @@ function realDeploy() {
   return { deploy, deps: { deploy, lock } };
 }
 
+test("an interrupted Calendar sign-off leaves no partial installation and a refusal survives reopen", async () => {
+  const { deploy, deps } = realDeploy();
+  const ada = "ada@example.com";
+  await assert.rejects(
+    ensureSeededApp(deps, ada, "calendar", {
+      signOff: async () => {
+        throw new Error("interrupted");
+      },
+    }),
+    /interrupted/,
+  );
+  assert.equal(await deploy.seededApp(ada, "calendar"), null);
+  const { app } = await ensureSeededApp(deps, ada, "calendar", { signOff: async () => false });
+  assert.equal(app.connectors, undefined);
+  assert.equal((await ensureSeededApp(deps, ada, "calendar", { signOff })).app.connectors, undefined);
+});
+
 test("a seeded calendar follows QM's version until the person changes it, then waits for them", async () => {
   const { deploy, deps } = realDeploy();
   const ada = "ada@example.com";
