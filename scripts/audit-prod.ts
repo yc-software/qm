@@ -60,15 +60,20 @@ export function auditFindings(report: AuditReport, now = Date.now()): Advisory[]
 
 if (import.meta.main) {
   const audit = spawnSync("npm", ["audit", "--omit=dev", "--audit-level=info", "--json"], { encoding: "utf8" });
-  const blocking = auditFindings(auditReport(audit));
+  const report = auditReport(audit);
+  const blocking = auditFindings(report);
   const describe = (advisory: Advisory) =>
     advisory.name && advisory.severity && advisory.title && advisory.url
       ? `${advisory.name} (${advisory.severity}): ${advisory.title} ${advisory.url}`
       : `a finding npm reported without a name, severity, title or link: ${JSON.stringify(advisory)}`;
   for (const advisory of blocking) console.error(describe(advisory));
+  for (const advisory of auditFindings(report, Infinity).filter((found) => excepted(found, Date.now()))) {
+    const { until, reason } = EXCEPTED_UNTIL.get(advisory.url?.split("/").at(-1) ?? "")!;
+    console.log(`Excepted until ${until}: ${describe(advisory)} (${reason})`);
+  }
   if (blocking.length) {
     console.error(`Production dependency audit failed: advisories at moderate or above: ${blocking.length}.`);
     process.exit(1);
   }
-  console.log("Production dependency audit passed: no advisories at moderate or above.");
+  console.log("Production dependency audit passed: no unexcepted advisories at moderate or above.");
 }
