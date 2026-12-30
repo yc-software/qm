@@ -1,3 +1,5 @@
+import "./support/auto-fake-sprites.ts";
+import pg from "pg";
 import { spawnSync } from "node:child_process";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
@@ -144,10 +146,9 @@ function fixture(configure?: (backend: Sandbox) => void, legacyScopes = ["person
 
 test("harness sessions follow the current computer permissions", async (t) => {
   const { resources, records } = fixture();
-  const actorId = "alice",
-    scopeId = "personal:alice",
-    threadRef = "thread";
-  const box = await resources.create(actorId, scopeId, "local");
+  const box = await resources.create("alice", "personal:alice", "local");
+  const { createdBy: actorId, ownerScopeId: scopeId } = box;
+  const threadRef = "thread";
   const built = buildApp(testConfig({ signingSecret: "test-harness-".repeat(3) }));
   const server = createServer(built.app, { ...built, sandboxResources: resources });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -187,6 +188,27 @@ test("harness sessions follow the current computer permissions", async (t) => {
   assert.deepEqual(await list(), []);
   await records.put(box.id, { ...box, state: "retired" });
   assert.equal((await read()).status, 404);
+});
+
+test("checking harness computers batches repeated and distinct owning scopes", async (t) => {
+  const { personas, sandboxResources } = buildApp(testConfig());
+  const ids: string[] = [];
+  for (const name of ["one", "two", "three", "four"]) {
+    const bot = await personas!.create("alice", { name });
+    assert.equal(bot.status, "ok");
+    ids.push((await sandboxResources.create("alice", `persona:${bot.value.id}`, "sprites")).id);
+  }
+  const query = t.mock.method(pg.Client.prototype, "query");
+  const count = async (batch: string[]) => {
+    query.mock.resetCalls();
+    const allowed = await sandboxResources.accessible("alice", batch);
+    assert.deepEqual(new Set(allowed.map((box) => box.id)), new Set(batch));
+    return query.mock.callCount();
+  };
+  const small = await count(ids.slice(0, 2));
+  assert.ok(small > 0);
+  assert.equal(await count([...ids, ...ids]), small);
+  assert.deepEqual(await sandboxResources.accessible("bob", ids), []);
 });
 
 test("blank sandbox identities coexist and default changes never copy files or redirect existing handles", async () => {
