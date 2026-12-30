@@ -17,24 +17,16 @@ import {
 export const gitConfigEnv = (path: string): string | undefined =>
   GIT_REMOTES.find((remote) => remote.loginFiles.includes(path))?.configEnv;
 
-function statedHost(host: string): string | undefined {
-  const name = URL.parse(host.includes("://") ? host.trim() : `https://${host.trim()}`)?.hostname;
-  return name?.includes(".") ? name : undefined;
-}
-
 export type CredentialUse = "git" | "misnamed" | "other" | "unstated";
 
-function destinationOf({ service, host }: { service?: string; host?: string }): {
-  use: CredentialUse;
-  remote?: GitRemote;
-} {
-  const stated = statedHost(host ?? "");
-  const name = service?.trim().toLowerCase() ?? "";
-  const named = GIT_REMOTES.find((remote) => remote.services.includes(name));
-  const remote = host?.trim() ? gitRemoteAt(stated ?? "") : named;
+function destinationOf(credential: { service?: string; host?: string }): { use: CredentialUse; remote?: GitRemote } {
+  const [service, host] = [credential.service, credential.host].map((text) => text?.trim().toLowerCase() ?? "");
+  const hostname = URL.parse(host.includes("://") ? host : `https://${host}`)?.hostname;
+  const named = GIT_REMOTES.find((remote) => remote.services.some((name) => name === service || name === hostname));
+  const remote = host ? gitRemoteAt(hostname ?? "") : named;
   if (remote) return { use: "git", remote };
   if (named) return { use: "misnamed" };
-  return { use: stated ? "other" : "unstated" };
+  return { use: hostname ? "other" : "unstated" };
 }
 
 const credentialPaths = (credential: { target?: string; targets?: readonly string[] }): string[] =>
