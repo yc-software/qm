@@ -2,11 +2,12 @@ import { CHAT_INPUTS, unansweredBoundary } from "../runs/postgres-run-signal-sto
 import type { ChatInput, UnansweredBoundary } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
 import { USER_KINDS, type Item } from "../sessions/items.ts";
-import type { PgPool } from "../persistence/pg-pool.ts";
+import type { PgPool, TenantDb } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
+import { swallow } from "../util/errors.ts";
 import { jsonbStringify } from "../util/text.ts";
-import type { ReviewedTarget } from "./merge-gate.ts";
-import { pullRef, reassessScope } from "./merge-context.ts";
+import type { MergeTarget, PullOrigin, ReviewedTarget } from "./merge-gate.ts";
+import { pullIdentity, pullRef, reassessScope } from "./merge-context.ts";
 import { createHash, randomUUID } from "node:crypto";
 
 interface MergeQuestion extends ReviewedTarget {
@@ -26,11 +27,18 @@ interface ChatEvidence {
 }
 
 type Opening = { threadRef: string; actorId: string; replyRunId: string };
+type Attempt = Opening & { at: number; pull?: number };
+type MergeNotes = { through: number; noted: number[] };
+type Query = TenantDb["q"];
 
 const CREATED_WITHIN_MS = 2 * 60_000;
 
 export const mergeClaimKey = (id: string, q: Pick<MergeQuestion, "owner" | "repo" | "number">) =>
   `chat-merge:${id}:${pullRef(q)}`;
+
+export const openedKey = (threadRef: string, target: MergeTarget) =>
+  `chat-pr-opened:${threadRef}:${pullIdentity(target)}`;
+const notesKey = (sessionId: string) => `chat-merge-notes:${sessionId}`;
 
 export type MergeQuestionStore = ReturnType<typeof createMergeQuestionStore>;
 
@@ -63,6 +71,19 @@ export function createMergeQuestionStore(pg: PgPool) {
     )
       return "the question or reply has invalid evidence or timestamps";
     return recorded;
+  }
+  async function put(q: Query, tenant: Tenant, question: MergeQuestion & { ambiguous?: true }, questionOnly = false) {
+    const [row] = await q(
+      `INSERT INTO idempotency (tenant_id, id, json) VALUES ($1, $2, $3)
+       ON CONFLICT (tenant_id, id) DO UPDATE SET json = idempotency.json || '{"ambiguous":true}'::jsonb
+       WHERE idempotency.tenant_id = $1 AND NOT (idempotency.json ? 'ambiguous')
+         AND NOT ($4::boolean AND NOT (idempotency.json ? 'disclosure')
+           AND idempotency.json @> (EXCLUDED.json - 'at' - 'sha' - 'from' - 'owner' - 'repo' - 'number'))
+         AND NOT (idempotency.json @> (EXCLUDED.json - 'at' - 'sha' - 'from'))
+       RETURNING NOT (json ? 'ambiguous') AS valid`,
+      [tenant.id, question.key, jsonbStringify({ ...question, at: Date.now() }), questionOnly],
+    );
+    return row && row.valid === true;
   }
   return {
     matches,
@@ -202,62 +223,87 @@ export function createMergeQuestionStore(pg: PgPool) {
     async open(tenant: Tenant, key: string, opening: Opening) {
       const at = Date.now();
       const id = randomUUID();
-      const db = pg.forTenant(tenant);
-      await db.q(
+      await pg.forTenant(tenant).q(
         `INSERT INTO idempotency AS kept (tenant_id,id,json) VALUES ($1,$2,$3) ON CONFLICT (tenant_id,id) DO UPDATE
          SET json=EXCLUDED.json || jsonb_build_object('openings',(kept.json->'openings') || (EXCLUDED.json->'openings'))`,
         [tenant.id, key, jsonbStringify({ key, at, openings: { [id]: { ...opening, at } } })],
       );
-      return async () => {
-        await db.q(`UPDATE idempotency SET json=json #- ARRAY['openings',$3] WHERE tenant_id=$1 AND id=$2`, [
+      return id;
+    },
+    async forget(tenant: Tenant, key: string, attempt: string) {
+      await pg
+        .forTenant(tenant)
+        .q(`UPDATE idempotency SET json=json #- ARRAY['openings',$3] WHERE tenant_id=$1 AND id=$2`, [
           tenant.id,
           key,
-          id,
+          attempt,
         ]);
-      };
     },
-    async adopt(
+    async link(
       tenant: Tenant,
       key: string,
       target: ReviewedTarget,
-      createdAt: number,
-      openedAs: (threadRef: string) => string,
+      source: { attempt: string } | Pick<PullOrigin, "createdAt" | "branchPulls">,
     ) {
-      const db = pg.forTenant(tenant);
-      const [row] = await db.q(`SELECT json->'openings' AS openings FROM idempotency WHERE tenant_id=$1 AND id=$2`, [
-        tenant.id,
-        key,
-      ]);
-      const opened = Object.values((row?.openings ?? {}) as Record<string, Opening & { at: number }>)
-        .filter(({ at }) => Math.abs(createdAt - at) <= CREATED_WITHIN_MS)
-        .sort((a, b) => b.at - a.at)
-        .map((opening) => ({ ...opening, ...target, key: openedAs(opening.threadRef) }));
-      if (!opened.length) return;
-      await db.q(
-        `INSERT INTO idempotency (tenant_id,id,json) SELECT $1, o->>'key', o FROM jsonb_array_elements($2::jsonb) o
-         ON CONFLICT (tenant_id,id) DO NOTHING`,
-        [tenant.id, jsonbStringify(opened)],
+      await pg.forTenant(tenant).transaction(async (client) => {
+        const q: Query = async (text, params) => (await client.query(text, params)).rows;
+        const [row] = await q(
+          `SELECT json->'openings' AS openings FROM idempotency WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
+          [tenant.id, key],
+        );
+        const openings = (row?.openings ?? {}) as Record<string, Attempt>;
+        const attempts = Object.values(openings);
+        let open: Attempt[];
+        let certain = true;
+        if ("attempt" in source) open = [openings[source.attempt]].filter((attempt) => attempt !== undefined);
+        else {
+          const linked = new Set(attempts.map(({ pull }) => pull));
+          if (linked.has(target.number)) return;
+          const near = (createdAt: number, { at }: Attempt) => Math.abs(createdAt - at) <= CREATED_WITHIN_MS;
+          open = attempts.filter((attempt) => attempt.pull === undefined && near(source.createdAt, attempt));
+          const created = source.branchPulls?.filter(
+            (pull) => !linked.has(pull.number) && open.some((attempt) => near(pull.createdAt, attempt)),
+          );
+          const requests = new Set(open.map(({ replyRunId }) => replyRunId));
+          certain = created?.length === 1 && created[0]!.number === target.number && requests.size === 1;
+        }
+        for (const { threadRef, actorId, replyRunId } of new Map(open.map((o) => [o.threadRef, o])).values()) {
+          const opened = { ...target, key: openedKey(threadRef, target), threadRef, actorId, replyRunId };
+          if ((await put(q, tenant, certain ? opened : { ...opened, ambiguous: true })) === false)
+            swallow("auto-pilot: ambiguous opened PR", opened.key);
+        }
+        if (!certain || !open.length) return;
+        for (const attempt of open) attempt.pull = target.number;
+        await q(`UPDATE idempotency SET json=jsonb_set(json,'{openings}',$3::jsonb) WHERE tenant_id=$1 AND id=$2`, [
+          tenant.id,
+          key,
+          jsonbStringify(openings),
+        ]);
+      });
+    },
+    async notes(tenant: Tenant, sessionId: string): Promise<MergeNotes> {
+      const [row] = await pg
+        .forTenant(tenant)
+        .q(`SELECT json FROM idempotency WHERE tenant_id=$1 AND id=$2`, [tenant.id, notesKey(sessionId)]);
+      return (row?.json as MergeNotes | undefined) ?? { through: 0, noted: [] };
+    },
+    async saveNotes(tenant: Tenant, sessionId: string, notes: MergeNotes) {
+      const key = notesKey(sessionId);
+      await pg.forTenant(tenant).q(
+        `INSERT INTO idempotency AS kept (tenant_id,id,json) VALUES ($1,$2,$3) ON CONFLICT (tenant_id,id) DO UPDATE
+         SET json=EXCLUDED.json WHERE (kept.json->>'through')::bigint < (EXCLUDED.json->>'through')::bigint`,
+        [tenant.id, key, jsonbStringify({ key, at: Date.now(), ...notes })],
       );
     },
     async record(tenant: Tenant, question: MergeQuestion, questionOnly = false): Promise<boolean> {
-      const at = Date.now();
-      const [row] = await pg.forTenant(tenant).q(
-        `INSERT INTO idempotency (tenant_id, id, json) VALUES ($1, $2, $3)
-         ON CONFLICT (tenant_id, id) DO UPDATE SET json = idempotency.json || '{"ambiguous":true}'::jsonb
-         WHERE idempotency.tenant_id = $1 AND NOT (idempotency.json ? 'ambiguous')
-           AND NOT ($4::boolean AND NOT (idempotency.json ? 'disclosure')
-             AND idempotency.json @> (EXCLUDED.json - 'at' - 'sha' - 'from' - 'owner' - 'repo' - 'number'))
-           AND NOT (idempotency.json @> (EXCLUDED.json - 'at' - 'sha' - 'from'))
-         RETURNING NOT (json ? 'ambiguous') AS valid`,
-        [
-          tenant.id,
-          question.key,
-          jsonbStringify({ ...question, at }),
-          questionOnly && question.disclosure === undefined,
-        ],
+      const valid = await put(
+        pg.forTenant(tenant).q,
+        tenant,
+        question,
+        questionOnly && question.disclosure === undefined,
       );
-      if (row) return row.valid === true;
-      const existing = await matches(tenant, question, at);
+      if (valid !== undefined) return valid;
+      const existing = await matches(tenant, question, Date.now());
       return existing !== null && typeof existing !== "string";
     },
   };

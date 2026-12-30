@@ -5,6 +5,8 @@ import type { ClaimedRow } from "../tenants/claim.ts";
 
 type RunSignalKind = "abort" | "steer" | "client_result";
 
+export const SIGNAL_RETENTION_MS = 7 * 24 * 60 * 60_000;
+
 export interface RunSignal {
   kind: RunSignalKind;
   text?: string;

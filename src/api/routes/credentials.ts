@@ -126,11 +126,11 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       ...(deps.autoPilotReviews ? { reviews: deps.autoPilotReviews } : {}),
       ...(approvedMerge ? { approvedMerge } : {}),
     });
-  const forgetOpening = capability ? await openPull(tenantOf(ctx), deps, capability, body as BrokerRequest) : undefined;
+  const opening = capability ? await openPull(tenantOf(ctx), deps, capability, body as BrokerRequest) : undefined;
   const result = await call();
   const answered = upstreamStatus(result);
   if (answered >= 400 && answered < 500)
-    await forgetOpening?.().catch(swallowAs("auto-pilot: PR opening cleanup", undefined));
+    await opening?.forget().catch(swallowAs("auto-pilot: PR opening cleanup", undefined));
   if (capability && answered === 201) {
     const enrollment = await watchCreatedPull(
       tenantOf(ctx),
@@ -138,7 +138,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       capability,
       body as BrokerRequest,
       result,
-      forgetOpening,
+      opening,
       policyFor,
       ctx.req && "signal" in ctx.req && ctx.req.signal instanceof AbortSignal ? ctx.req.signal : undefined,
     ).catch((error: unknown) => watchFailure(error, capability.runId));

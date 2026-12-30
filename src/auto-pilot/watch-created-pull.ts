@@ -15,7 +15,7 @@ import { followUps } from "./merge-chat.ts";
 import { CI_WINDOW, pullWatchKey, withinWatchWindow } from "./pull-watch.ts";
 import type { ApprovalPolicy } from "./approval-policy.ts";
 import { liveBrokerRun, openingChatRun } from "./broker-chat-run.ts";
-import { recordOpenedPull, recordOpening, upFrontRequest } from "./merge-opened.ts";
+import { recordOpening, upFrontRequest, type RecordedOpening } from "./merge-opened.ts";
 import { reviewedHead, type ReviewedTarget } from "./merge-gate.ts";
 
 class WatchError extends Error {}
@@ -179,7 +179,7 @@ export async function watchCreatedPull(
   claims: CapabilityClaims,
   request: BrokerRequest,
   result: BrokerResult,
-  forgetOpening: (() => Promise<void>) | undefined,
+  opening: RecordedOpening | undefined,
   policyFor: (repo: string) => Promise<ApprovalPolicy>,
   disconnect?: AbortSignal,
 ) {
@@ -202,10 +202,9 @@ export async function watchCreatedPull(
   if (!Number.isSafeInteger(number) || number < 1 || !isCommit(sha)) throw new WatchError("Incomplete PR identity");
   const target = { owner, repo, number, sha };
   const run = await openingChatRun(deps, live, replyId).catch(failed("chat origin"));
-  if (run && deps.mergeQuestions) {
+  if (opening) {
     const opened = { ...target, from: isCommit(pr.base?.sha) ? pr.base.sha : sha };
-    await recordOpenedPull(tenant, deps.mergeQuestions, run, opened).catch(failed("opened PR record"));
-    await forgetOpening?.().catch(failed("PR opening record"));
+    await opening.link(opened).catch(failed("opened PR record"));
   }
   if (live.request.approval || typeof request.credential !== "string" || !personalCredentialId(request.credential))
     return;

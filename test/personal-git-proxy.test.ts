@@ -21,7 +21,8 @@ import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { testMap, testPgPool } from "./support/test-database.ts";
 import { deliverSubagentMail, wakeOwnParent } from "../src/sessions/subagent-mail.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
-import { createMergeQuestionStore, mergeClaimKey } from "../src/auto-pilot/merge-questions.ts";
+import { createMergeQuestionStore, mergeClaimKey, openedKey } from "../src/auto-pilot/merge-questions.ts";
+import { ReviewTooLarge } from "../src/auto-pilot/service.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { credentialHandle } from "../src/credentials/keychain.ts";
 import { verifyCapabilityToken, type CapabilityClaims } from "../src/auth/capability-token.ts";
@@ -612,10 +613,20 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
     await claiming?.();
     return questions.claim(...evidence);
   };
-  const record: typeof questions.record = async (tenant, question, only) => {
-    if (lost && question.key.startsWith("chat-pr-opened:")) throw new Error("write failed");
-    return questions.record(tenant, question, only);
+  const link: typeof questions.link = async (tenant, key, target, source) => {
+    if (lost && "attempt" in source) throw new Error("write failed");
+    return questions.link(tenant, key, target, source);
   };
+  let rival: number | undefined;
+  let noting: string[] = [];
+  let aged: string | undefined;
+  let noted = true;
+  const { getItems } = built.sessions;
+  t.mock.method(built.sessions, "getItems", async (...read: Parameters<typeof getItems>) =>
+    (await getItems(...read)).map((item) =>
+      item.turnId === aged ? { ...item, createdAt: item.createdAt - 8 * 24 * 60 * 60_000 } : item,
+    ),
+  );
   let writes = 0;
   let number = 0;
   const upstream: BrokerFetch = async (url, init) => {
@@ -637,12 +648,29 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
       createdAt: new Date(createdAt || Date.now()),
       headRefName: `b${number}`,
       headRepositoryOwner: { login: "O" },
+      headRef: {
+        associatedPullRequests: {
+          nodes: [number, ...(rival ? [rival] : [])].map((pull) => ({
+            number: pull,
+            createdAt: new Date(createdAt || Date.now()),
+            repository: { nameWithOwner: "O/r" },
+          })),
+          pageInfo: { hasPreviousPage: false },
+        },
+      },
     });
     return { status: 200, text: async () => JSON.stringify(url.endsWith("/graphql") ? pull : compared) };
   };
   const ask = async (_: string, prompt: string) => {
     judged++;
     if (!readable) return { model: "test", answer: "unclear" };
+    if (prompt.startsWith("<selected>")) {
+      const lines: [number, string, string][] = JSON.parse(prompt.split("\n").at(-2)!);
+      if (lines.length > 150) throw new ReviewTooLarge();
+      noting.push(...lines.map(([, , said]) => said));
+      const found = lines.filter(([, , said]) => said.includes("merge it")).map(([seq]) => seq);
+      return { model: "test", answer: noted ? JSON.stringify({ noted: found }) : "unclear" };
+    }
     let answer: object = { consent: prompt.includes("merge it when green"), requests: [`o/r#${number}`] };
     if (prompt.includes("maybe merge")) answer = { consent: "ask" };
     if (prompt.includes("<revisions>")) await reviewing?.();
@@ -690,7 +718,7 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
           app: built.app,
           deps: {
             ...built,
-            mergeQuestions: { ...questions, claim, record },
+            mergeQuestions: { ...questions, claim, link },
             brokerFetch: upstream,
             autoPilotAsk: ask,
             control: createControlService(built.app, built.scheduler),
@@ -716,7 +744,13 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
       return act(run, lease, inThread);
     };
     let before: Awaited<ReturnType<typeof start>> | undefined;
-    for (const said of earlier) await (before = await start(said)).finish();
+    const past: Run[] = [];
+    for (const said of earlier) {
+      await (before = await start(said)).finish();
+      past.push(before.run);
+      const answer = { kind: "AgentMessage" as const, text: "Done", body: {} };
+      await built.sessions.append({ sessionId: session.id, turnId: before.run.id }, answer);
+    }
     const delegate = async (source: Run, childRef = `agent:main:subagent:${randomUUID()}`) => {
       const child = await built.sessions.getOrCreateByThread(childRef, "dm", scope);
       await built.sessions.setParentSession(child.id, session.id);
@@ -741,6 +775,7 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
       id: first.run.id,
       run: first.run,
       before: before?.run,
+      past,
       queue,
       start,
       say: async (said: string) => (await start(said)).finish(),
@@ -848,6 +883,32 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   }
   for (const submit of ["live", "wake"] as const)
     assert.equal(await (await kickoff("Build it and open a PR", "low-risk"))[submit]("thanks"), 200);
+  for (const tier of ["needs-human", "low-risk"] as const) {
+    const long = (asked: string) => kickoff("Use the second option", tier, asked, ...Array(120).fill("Use blue"));
+    assert.equal(await (await long(request)).live("thanks"), 200, "a request far back in the chat still counts");
+    noting = [];
+    const held = await long(request);
+    assert.equal(noting.filter((said) => said === request).length, 1);
+    await held.say("hold off");
+    assert.equal(await held.live("thanks"), 409, "and so does a later hold");
+    assert.equal(noting.filter((said) => said === request).length, 1, "older messages are sent to the model once");
+    const halted = await long(request);
+    await built.signals.send(halted.past[0]!.id, { kind: "abort", reason: USER_STOP });
+    assert.equal(await halted.live("thanks"), 403, "and so does a Stop on that work");
+    const between = await long(request);
+    await stopQueued((await between.delegate(between.past[9]!)).run);
+    assert.equal(await between.live("thanks"), 403, "or on work done since");
+    const old = await long(request);
+    aged = old.past[0]!.id;
+    assert.equal(await old.live("thanks"), 403, "a request older than the Stop records holds");
+    aged = undefined;
+    noted = false;
+    const unread = await long(request);
+    assert.equal(await unread.live("thanks"), 403, "older messages that cannot be read hold");
+    noted = true;
+    const other = await long("Build it and open a PR");
+    assert.equal(await other.live("thanks"), tier === "low-risk" ? 200 : 403, "no request anywhere changes nothing");
+  }
   drafted = true;
   const draft = await kickoff(request, "low-risk");
   await draft.say("hold off");
@@ -858,6 +919,9 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   await unlinked.say("hold off");
   assert.equal(await unlinked.live("thanks"), 409, "a failed link write still ties the PR to its request");
   assert.equal(await (await kickoff(request)).live("thanks"), 200);
+  rival = number + 2;
+  assert.equal(await (await kickoff(request, "low-risk")).live("thanks"), 403, "two PRs from one branch hold");
+  rival = undefined;
   const elsewhere = await kickoff(request);
   createdAt = Date.now() - 3_600_000;
   assert.equal(await elsewhere.live("thanks"), 403, "a PR created at another time does not take its link");
@@ -924,7 +988,7 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   await standing.say("thanks");
   assert.match(await standing.watch(), /new instructions/, "only an up-front request reads past a later message");
   assert.equal(await (await kickoff("Build it and open a PR", "low-risk")).watch(), "merged");
-  assert.equal(writes, 23);
+  assert.equal(writes, 26);
 });
 
 test("a submission claim checks the transcript, queue, lease and question in the same statement", async () => {
@@ -956,13 +1020,25 @@ test("a submission claim checks the transcript, queue, lease and question in the
   const branch = `chat-pr-opening:${randomUUID()}`;
   const open = (replyRunId: string) => questions.open(testTenant, branch, { threadRef, actorId: actor.id, replyRunId });
   await open("sent");
-  await (
-    await open("refused")
-  )();
-  const key = `chat-pr-opened:${randomUUID()}`;
-  await questions.adopt(testTenant, branch, q, Date.now(), () => key);
-  const linked = await questions.matches(testTenant, { key, threadRef }, Date.now());
-  assert.partialDeepStrictEqual(linked, { replyRunId: "sent" }, "a refused retry keeps the first attempt's link");
+  await questions.forget(testTenant, branch, await open("refused"));
+  const createdAt = Date.now();
+  const adopt = async (number: number, ...pulls: number[]) => {
+    const branchPulls = pulls.map((pull) => ({ number: pull, createdAt }));
+    const source = { createdAt, branchPulls: pulls.length ? branchPulls : undefined };
+    await questions.link(testTenant, branch, { ...q, number }, source);
+    return questions.matches(testTenant, { key: openedKey(threadRef, { ...q, number }), threadRef }, Date.now());
+  };
+  const sent = { replyRunId: "sent" };
+  assert.partialDeepStrictEqual(await adopt(1, 1), sent, "a refused retry keeps the first attempt's link");
+  assert.equal(await adopt(2, 1, 2), null, "an opening is used once");
+  const later = await open("later");
+  assert.match(String(await adopt(3, 1, 3, 4)), /ambiguous/, "two PRs that could have opened from it both hold");
+  assert.match(String(await adopt(5)), /ambiguous/, "and so does a branch whose PRs are unknown");
+  await questions.link(testTenant, branch, { ...q, number: 4 }, { attempt: later });
+  assert.partialDeepStrictEqual(await adopt(4, 1, 3, 4), { replyRunId: "later" }, "a known PR keeps its link");
+  await open("first");
+  await open("second");
+  assert.match(String(await adopt(6, 1, 4, 6)), /ambiguous/, "two requests for one PR hold");
   const request = {
     actor,
     origin: { kind: "human" as const },
