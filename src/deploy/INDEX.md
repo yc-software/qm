@@ -65,6 +65,8 @@ Providers
 
 ## State
 
+- `src/deploy/deploy-secrets.ts#deployRecords` opens documents marked `deploySecretsSealed: true` with the `deploy-secrets` key derived in `src/wiring.ts#deploySecretKey`. The marker covers every version's env and endpoint proxy headers in `deployments`, the Render token, the optional E2B traffic token and Fly config env in their respective maps. Only marked documents require v2 envelopes. New rows stay unmarked; marked replacements and version additions fail under lock. Metadata edits leave the stored values intact; endpoint refreshes on marked rows seal the replacement headers.
+
 - `deployments` (`src/wiring.ts#artifactMap<PublishedApp>("deployments")`): one JSON document per app, including every version. Written only through `src/deploy/deploy-store.ts#createDeployStore`.
 - `deployment_drafts` (`src/wiring.ts#artifactMap<AppDraft>("deployment_drafts")`): unpublished live edits. `deployment_thumbnails` (`src/wiring.ts#artifactMap<AppThumbnail>("deployment_thumbnails")`): thumbnail HTML.
 - `deployment_access` (`db/schema.sql#CREATE TABLE public.deployment_access`): last access time per app, written by `src/deploy/deploy-store.ts#touch`, debounced in process, merged into `lastAccessAt` on read, used by the reaper.
@@ -105,6 +107,7 @@ Providers
 | `src/deploy/deploy-fs.ts`               | Path and tree helpers: `normalizeRelPath`, `carriesGitMetadata`, `posixJoin`, `readTree`, `bytes`, `gitBlobSha`.                                                      |
 | `src/deploy/deploy-git-store.ts`        | Bare git repo per app driven through the `git` binary, with a bundle archive. `createDeployGitStore`, `deployCurrentGitRef`, `deployCommitRef`.                       |
 | `src/deploy/deploy-provider.ts`         | `DeployProvider` and `DeployProfile` interfaces.                                                                                                                      |
+| `src/deploy/deploy-secrets.ts`          | `deployRecords`: opens marked deployment records and guards replacements. `mapSecrets` transforms env and header values.                                              |
 | `src/deploy/deploy-service.ts`          | The service: publish, rollback, archive, share, public, connectors, transfer, reach, git push, source edits, maintenance. `createDeployService`, `DeployAccessError`. |
 | `src/deploy/deploy-settings.ts`         | Env parsing and validation for all providers and the apps domain. `deploySettings`.                                                                                   |
 | `src/deploy/deploy-store.ts`            | App, version, draft and endpoint types; `createDeployStore`; URL helpers `appUrlOf`, `appSubdomainUrlOf`; `isPublicApp`, `lentConnectors`.                            |

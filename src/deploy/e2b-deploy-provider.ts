@@ -17,6 +17,7 @@ import {
 import { makeTar } from "../sandbox/tar.ts";
 import { E2bSandboxGoneError, runE2bScript, type E2bClient, type E2bSession } from "../sandbox/e2b-client.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
+import type { SecretFields } from "./deploy-secrets.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { shq } from "../util/shell.ts";
@@ -43,6 +44,9 @@ export interface StoredE2bDeployBody {
   createdAtMs: number;
 }
 
+export const e2bDeploySecrets: SecretFields<StoredE2bDeployBody> = (body, each) =>
+  body.trafficAccessToken === undefined ? body : { ...body, trafficAccessToken: each(body.trafficAccessToken) };
+
 export interface E2bDeployProviderOptions {
   client: E2bClient;
   namePrefix?: string;
@@ -50,7 +54,7 @@ export interface E2bDeployProviderOptions {
   readyWindowSec?: number;
   idleTimeoutSec?: number;
   resolveCacheMs?: number;
-  store: DurableMap<StoredE2bDeployBody>;
+  store: Pick<DurableMap<StoredE2bDeployBody>, "get" | "put" | "delete" | "deleteIf">;
   advisoryLock: AdvisoryLock;
   onError?: AppErrorSink;
 }

@@ -3,6 +3,8 @@ import { isDnsLabel } from "../../plugins/chassis/src/dns-label.ts";
 import { randomUUID } from "node:crypto";
 import { parseScopeId, scopeId, type ScopeId } from "../types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
+import type { SecretKey } from "../connectors/connector-client-store.ts";
+import { deployRecords, mapSecrets } from "./deploy-secrets.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { ClaimedRow } from "../tenants/claim.ts";
 import { NAME_INDEX } from "./page-views.ts";
@@ -232,6 +234,7 @@ export interface DeployStore {
 
 export interface DeployStoreBackings {
   deployments: DurableMap<PublishedApp>;
+  deploySecretKey?: SecretKey;
   drafts: DurableMap<AppDraft>;
   thumbnails: DurableMap<AppThumbnail>;
   git?: DeployGitStoreOptions;
@@ -287,13 +290,21 @@ function conflictOn(e: unknown): string | undefined {
 
 export function createDeployStore(backing: DeployStoreBackings): DeployStore {
   const backingMap = backing.deployments;
+  const records = deployRecords(backingMap, backing.deploySecretKey, (app, each) => ({
+    ...app,
+    versions: app.versions.map((v) => (v.env ? { ...v, env: mapSecrets(v.env, each) } : v)),
+    ...(app.endpoint?.proxyHeaders && {
+      endpoint: { ...app.endpoint, proxyHeaders: mapSecrets(app.endpoint.proxyHeaders, each) },
+    }),
+  }));
   const git = createDeployGitStore(backing.git);
   const touchDebounceMs = backing.touchDebounceMs ?? TOUCH_DEBOUNCE_MS;
   const access = createPgDeployAccess(backing.pg);
   const lastTouch = new Map<string, number>();
 
   function withAccess(d: PublishedApp, at: number | null | undefined): PublishedApp {
-    return at == null ? d : { ...d, lastAccessAt: at };
+    const app = records.open(d);
+    return at == null ? app : { ...app, lastAccessAt: at };
   }
 
   async function writeNamed(name: string | undefined, write: () => Promise<unknown>): Promise<void> {
@@ -364,19 +375,20 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
         endpoint: null,
         versions: [v],
       };
-      await writeNamed(d.name ?? d.id, () => backingMap.put(d.id, d));
+      await writeNamed(d.name ?? d.id, () => records.put(d.id, d));
       await updateVersionRef(d.id, v);
       return d;
     },
     async addVersion(id, input) {
       const d = await backingMap.get(id);
       if (!d) throw new Error(`unknown app: ${id}`);
+      records.writable(d);
       const version = d.versions.length + 1;
       const parentCommit = currentVersionOf(d)?.commit;
       const v = await makeVersion(id, version, input, parentCommit);
       await backingMap.update(id, (cur) => {
         if (cur.versions.length + 1 !== version) throw new Error(`app ${id} gained a version concurrently`);
-        cur.versions.push(v);
+        records.writable(cur).versions.push(v);
         cur.currentVersion = version;
         return cur;
       });
@@ -386,7 +398,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     async addVersionFromCommit(id, commit) {
       let v: AppVersion | null = null;
       const d = await backingMap.update(id, (d) => {
-        const current = currentVersionOf(d);
+        const current = currentVersionOf(records.writable(d));
         if (current?.commit === commit) return d;
         const version = d.versions.length + 1;
         v = {
@@ -460,7 +472,12 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
       await backingMap.merge(id, { status });
     },
     async setEndpoint(id, endpoint) {
-      await backingMap.merge(id, { endpoint });
+      await backingMap.update(id, (app) => ({
+        ...app,
+        endpoint: endpoint?.proxyHeaders
+          ? { ...endpoint, proxyHeaders: records.refreshHeaders(app, endpoint.proxyHeaders) }
+          : endpoint,
+      }));
     },
     async setName(id, name) {
       await writeNamed(name, () => backingMap.merge(id, { name }));
@@ -520,7 +537,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
       if (await access.write(id, at)) lastTouch.set(id, at);
     },
     async versionOf(id, version) {
-      return (await backingMap.get(id))?.versions.find((v) => v.version === version) ?? null;
+      return (await records.get(id))?.versions.find((v) => v.version === version) ?? null;
     },
     async treeOf(id, version) {
       const v = (await backingMap.get(id))?.versions.find((x) => x.version === version);

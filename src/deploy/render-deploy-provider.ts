@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { LRUCache } from "lru-cache";
 import { ClientError, SandboxEndedError, SandboxNotFoundError } from "@renderinc/sdk";
 import type { DurableMap } from "../persistence/durable-map.ts";
+import type { SecretFields } from "./deploy-secrets.ts";
 import { createNoopAdvisoryLock, type AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createSdkRenderClient, type RenderClient } from "../sandbox/render-client.ts";
 import { makeTar } from "../sandbox/tar.ts";
@@ -77,10 +78,15 @@ export interface StoredRenderDeploy {
   runtime?: { digest: string; envDigest?: string; nonce: string };
 }
 
+export const renderDeploySecrets: SecretFields<StoredRenderDeploy> = (body, each) => ({
+  ...body,
+  token: each(body.token),
+});
+
 export interface RenderDeployProviderOptions {
   apiKey: string;
   workspaceId: string;
-  store: DurableMap<StoredRenderDeploy>;
+  store: Pick<DurableMap<StoredRenderDeploy>, "get" | "put" | "putIfAbsent">;
   appEnv?: (app: PublishedApp) => Promise<Record<string, string>>;
   artifacts: RenderDeployArtifacts;
   sandboxClient?: RenderClient;

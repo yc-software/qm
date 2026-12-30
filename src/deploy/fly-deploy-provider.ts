@@ -9,6 +9,7 @@ import { sleep } from "../util/async.ts";
 import { swallow, swallowAs } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
+import { mapSecrets, type SecretFields } from "./deploy-secrets.ts";
 import {
   appBoot,
   appGone,
@@ -65,6 +66,11 @@ export interface FlyMachine {
   checks?: Array<{ name?: string; status?: string; output?: string }>;
   events?: Array<{ request?: { exit_event?: FlyMachineExitEvent } }>;
 }
+
+export const flyConfigSecrets: SecretFields<FlyMachineConfig> = (config, each) => ({
+  ...config,
+  env: mapSecrets(config.env, each),
+});
 
 export interface FlyMachineConfig {
   image: string;
@@ -331,7 +337,7 @@ export interface FlyDeployProviderOptions {
   org: string;
   region?: string;
   dataVolumeSizeGb?: number;
-  configStore?: DurableMap<FlyMachineConfig>;
+  configStore?: Pick<DurableMap<FlyMachineConfig>, "get" | "put">;
   machineStartTimeoutMs?: number;
   appReadyTimeoutMs?: number;
   pollIntervalMs?: number;
