@@ -279,9 +279,8 @@ export function createCronStore(
           `SELECT json - ARRAY['action','script','message','destination','lastFireNote','title','runtime','watchSubmitSha','watchedHeadSha','directMergeClaimed'] AS watch
          FROM crons
          WHERE tenant_id = $1 AND lower(json->>'ownerScopeId') = lower($2) AND json->>'ownerScopeId' = $2
-           AND json->>'owner' = $3 AND json->>'sessionRef' = ANY($4::text[]) AND json->'enabled' = 'true'::jsonb
-           AND json->'archived' IS DISTINCT FROM 'true'::jsonb AND json ? 'watchKey'
-           AND jsonb_typeof(json->'nextFireAt') = 'number' AND json->'createdAt' >= to_jsonb($5::bigint)`,
+           AND json->>'owner' = $3 AND json->>'sessionRef' = ANY($4::text[]) AND json ? 'watchKey'
+           AND json->'createdAt' >= to_jsonb($5::bigint)`,
           [tenant.id, ownerScopeId, owner, sessionRefs, since],
         );
         return rows.map((row) => row.watch).filter(reusableWatch);
