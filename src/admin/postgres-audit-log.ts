@@ -21,7 +21,6 @@ function rowToEvent(r: Record<string, unknown>): AuditEvent {
 }
 
 const COLS = "at, principal_id, action, resource, scope_label, status, detail, impersonated_by";
-const MAX = 50000;
 
 export const AUDIT_FILTERED_LIMIT = 2000;
 
@@ -84,8 +83,8 @@ export function createPostgresAuditLog(connectionString: string, cursorSecret?: 
       await Promise.allSettled(pendingWrites);
       const rows = await pg
         .forTenant(tenant)
-        .q(`SELECT ${COLS} FROM audit_log WHERE tenant_id = $1 ORDER BY at DESC, id DESC LIMIT $2`, [tenant.id, MAX]);
-      return rows.map(rowToEvent).reverse();
+        .q(`SELECT ${COLS} FROM audit_log WHERE tenant_id = $1 ORDER BY at, id`, [tenant.id]);
+      return rows.map(rowToEvent);
     },
     async tail(tenant, { limit, scopeLabel, action, since, resourceContains, principalId }) {
       await Promise.allSettled(pendingWrites);

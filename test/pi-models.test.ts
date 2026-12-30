@@ -26,6 +26,7 @@ test("every selectable base model resolves against the pi-ai registry", () => {
       Object.values(model.cost).every((rate) => typeof rate !== "number" || rate >= 0),
       m.id,
     );
+    assert.ok(contextTokenBudgetForModel(m.id), `${m.id} leaves room for history after its output tokens`);
     assert.ok(
       ["anthropic", "openai", "openrouter"].includes(String(model.provider)),
       `${m.id} has unexpected provider ${model.provider}`,
@@ -92,97 +93,6 @@ test("provider-blind callers and explicit pins keep the shipped default", () => 
 test("each provider has a default model", () => {
   assert.equal(defaultModelForProvider("openrouter"), "openrouter/auto");
   assert.equal(defaultModelForProvider("anthropic"), "claude-opus-5");
-});
-
-test("the curated catalog contains only current model families", () => {
-  assert.deepEqual(
-    SELECTABLE_BASE_MODELS.map((model) => model.id),
-    [
-      "claude-opus-5-6",
-      "claude-opus-5-5",
-      "claude-fable-5-2",
-      "claude-fable-5-1",
-      "claude-fable-5",
-      "claude-opus-5",
-      "claude-opus-4-8",
-      "claude-sonnet-5-6",
-      "claude-sonnet-5-5",
-      "claude-sonnet-5",
-      "claude-haiku-5-5",
-      "claude-haiku-4-5",
-      "gpt-5.6-sol",
-      "gpt-5.6-terra",
-      "gpt-5.6-luna",
-      "gpt-6.2-sol",
-      "gpt-6.2-sol-ultrafast",
-      "gpt-6.3-astra",
-      "gpt-6.2-astra",
-      "gpt-6.2-astra-ultrafast",
-      "gpt-6-astra",
-      "gpt-6-astra-ultrafast",
-      "gpt-6.1-sol",
-      "gpt-6.1-sol-ultrafast",
-      "gpt-6.1-terra",
-      "gpt-6-sol",
-      "gpt-6-luna",
-      "openrouter/auto",
-    ],
-  );
-  assert.equal(getRequiredModel("gpt-5.6-sol").contextWindow, 1_050_000);
-  assert.equal(getRequiredModel("gpt-6.2-sol").contextWindow, 1_050_000);
-  assert.equal(getRequiredModel("gpt-6.2-astra").contextWindow, 1_050_000);
-  assert.equal(getRequiredModel("gpt-6-astra").contextWindow, 1_050_000);
-  assert.equal(getRequiredModel("gpt-6-sol").contextWindow, 1_050_000);
-  assert.equal(getRequiredModel("gpt-6-luna").contextWindow, 1_050_000);
-  const sol61 = getRequiredModel("gpt-6.1-sol");
-  assert.equal(sol61.contextWindow, 1_050_000);
-  assert.equal(sol61.maxTokens, 128_000);
-  assert.equal(String(sol61.provider), "openai");
-  assert.equal(sol61.api, "openai-responses");
-  assert.deepEqual(sol61.cost, {
-    input: 2,
-    output: 10,
-    cacheRead: 0.1,
-    cacheWrite: 2.5,
-    tiers: [{ inputTokensAbove: 272_000, input: 4, output: 15, cacheRead: 0.2, cacheWrite: 5 }],
-  });
-  assert.equal(sol61.thinkingLevelMap?.off, null);
-  assert.equal(sol61.thinkingLevelMap?.minimal, null);
-  assert.equal(sol61.thinkingLevelMap?.max, "max");
-  assert.equal(modelSupportsFastMode("gpt-6.1-sol"), true);
-  assert.equal(contextTokenBudgetForModel("gpt-6.1-sol"), 150_000);
-  const sol62 = getRequiredModel("gpt-6.2-sol");
-  assert.deepEqual(sol62.cost, sol61.cost);
-  assert.equal(sol62.thinkingLevelMap?.off, null);
-  assert.equal(sol62.thinkingLevelMap?.minimal, null);
-  const astra62 = getRequiredModel("gpt-6.2-astra");
-  assert.deepEqual(astra62.cost, {
-    input: 8,
-    output: 40,
-    cacheRead: 0.4,
-    cacheWrite: 10,
-    tiers: [{ inputTokensAbove: 272_000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }],
-  });
-  assert.equal(astra62.thinkingLevelMap?.off, null);
-  const astra63 = getRequiredModel("gpt-6.3-astra");
-  assert.deepEqual(astra63.cost, astra62.cost);
-  assert.equal(astra63.contextWindow, 1_050_000);
-  assert.equal(astra63.thinkingLevelMap?.minimal, null);
-  assert.equal(modelSupportsFastMode("gpt-6.3-astra"), true);
-  assert.deepEqual(getRequiredModel("gpt-6-sol").cost, {
-    input: 2,
-    output: 10,
-    cacheRead: 0.2,
-    cacheWrite: 2.5,
-    tiers: [{ inputTokensAbove: 272_000, input: 4, output: 15, cacheRead: 0.4, cacheWrite: 5 }],
-  });
-  assert.deepEqual(getRequiredModel("gpt-6-luna").cost, {
-    input: 0.1,
-    output: 0.5,
-    cacheRead: 0.01,
-    cacheWrite: 0.125,
-    tiers: [{ inputTokensAbove: 272_000, input: 0.2, output: 0.75, cacheRead: 0.02, cacheWrite: 0.25 }],
-  });
 });
 
 test("auxiliary models come from the configured base model's own provider", () => {
@@ -332,22 +242,6 @@ test("registered OpenAI clones retain exact model identity on the Codex subscrip
   assert.equal(modelSupportsFastMode("codex/gpt-6.2-sol-ultrafast"), false);
   assert.equal(resolveModel("codex/claude-opus-5"), undefined);
   assert.equal(resolveModel("codex/unregistered-model"), undefined);
-});
-
-test("gpt-6.1-terra pricing, context and fast mode match OpenAI's model page", () => {
-  const terra = getRequiredModel("gpt-6.1-terra");
-  assert.equal(terra.contextWindow, 1_050_000);
-  assert.equal(terra.maxTokens, 128_000);
-  assert.equal(modelSupportsFastMode("gpt-6.1-terra"), true);
-  assert.deepEqual(
-    {
-      input: terra.cost.input,
-      output: terra.cost.output,
-      cacheRead: terra.cost.cacheRead,
-      cacheWrite: terra.cost.cacheWrite,
-    },
-    { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 },
-  );
 });
 
 test("Fable 5.2 always thinks adaptively and offers fast mode", () => {

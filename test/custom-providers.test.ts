@@ -103,7 +103,9 @@ test("catalog lists custom models; clearing the registry removes them", () => {
   assert.deepEqual(customModelCatalog(), [
     { id: "custom/acme-gateway/acme-large", name: "Acme Large", provider: "acme-gateway" },
   ]);
+  assert.ok(builtInModelCatalog().some((m) => m.id === "custom/acme-gateway/acme-large"));
   setCustomProviders([]);
+  assert.ok(!builtInModelCatalog().some((m) => m.id === "custom/acme-gateway/acme-large"));
   assert.equal(isCustomModelId("custom/acme-gateway/acme-large"), false);
   assert.equal(resolveModel("custom/acme-gateway/acme-large"), undefined);
 });
@@ -164,24 +166,6 @@ test("store validates specs on upsert", async () => {
     keyMaterial: "k",
   });
   await assert.rejects(store.upsert({ ...GATEWAY, id: "anthropic" }, "k", "a@b.c"), /reserved/);
-});
-
-test("registered models surface in the catalog and vanish on unregister", () => {
-  setCustomProviders([
-    {
-      id: "deepseek",
-      name: "DeepSeek",
-      protocol: "openai",
-      baseUrl: "https://api.deepseek.com/v1",
-      models: [{ id: "deepseek-chat", name: "DeepSeek Chat" }],
-    },
-  ]);
-  const catalog = builtInModelCatalog();
-  const entry = catalog.find((m) => m.id === "custom/deepseek/deepseek-chat");
-  assert.ok(entry, "custom model appears in the catalog");
-  assert.equal(entry!.provider, "deepseek");
-  setCustomProviders([]);
-  assert.ok(!builtInModelCatalog().some((m) => m.id === "custom/deepseek/deepseek-chat"));
 });
 
 test("catalog cache invalidates immediately when the custom registry changes", async () => {

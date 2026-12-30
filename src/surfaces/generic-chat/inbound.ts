@@ -67,7 +67,7 @@ export function createGenericChatInbound(deps: {
   storageFetch?: AddressFetch;
   app: InboundApp;
   surfaceCache: Pick<SurfaceCache, "readMessages"> & Partial<Pick<SurfaceCache, "observeGroupMembers">>;
-  memberCheck: () => Promise<(email: string) => boolean>;
+  memberCheck: (vouchedEmails: readonly string[]) => Promise<(email: string) => boolean>;
   unansweredReply: (result: TurnResult, destination: Destination, idempotencyKey: string) => Promise<void>;
   guestReply: (destination: Destination, idempotencyKey: string) => Promise<void>;
   turns: Pick<GenericChatTurns, "start">;
@@ -202,9 +202,15 @@ export function createGenericChatInbound(deps: {
     }
     let humans: ActorAssertion[];
     try {
-      const isInternalEmail = await deps.memberCheck();
-      const classifyHuman = (user: GenericChatUser) =>
-        genericChatPrincipal(surface, user, user.member === true && isInternalEmail(normEmail(user.email) ?? ""));
+      const vouchedEmail = (user: GenericChatUser) =>
+        user.member === true && user.email?.includes("@") ? normEmail(user.email) : undefined;
+      const isInternalEmail = await deps.memberCheck(
+        !listed || actorConflict ? [] : members.map(vouchedEmail).filter((email) => email !== undefined),
+      );
+      const classifyHuman = (user: GenericChatUser) => {
+        const email = vouchedEmail(user);
+        return genericChatPrincipal(surface, user, email !== undefined && isInternalEmail(email));
+      };
       humans = members.map(classifyHuman);
       if (!listed && !actorUser.bot) invalidateRoster ||= classifyHuman(actorUser).isExternalGuest === true;
     } catch (error) {
