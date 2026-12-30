@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { deployCurrentGitRef } from "../src/deploy/deploy-git-store.ts";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
@@ -73,4 +74,5 @@ test("the cap also blocks an oversized version pushed to the app's git repo", as
   const after = (await store.get(d.id))!;
   assert.equal(after.currentVersion, 1);
   assert.equal(after.versions.length, 1);
+  assert.equal(await store.refOf(d.id, deployCurrentGitRef), after.versions[0]!.commit);
 });

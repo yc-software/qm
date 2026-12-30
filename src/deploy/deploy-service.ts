@@ -1,3 +1,5 @@
+import { createAppChangePolicy, DeployAccessError, type AppChange } from "./app-change.ts";
+export { DeployAccessError, type DeployAccessErrorCode, type AppChange } from "./app-change.ts";
 import { EXTERNAL_APP_SHARING_OFF } from "../feature-flags.ts";
 import { notifyAppShared } from "./share-notice.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
@@ -45,11 +47,6 @@ import { ambientTenant, type Tenant } from "../tenants/context.ts";
 export interface DeployFile {
   path: string;
   data: string | Uint8Array;
-}
-
-export interface AppChange {
-  botActor?: boolean;
-  publisherAuthority?: boolean | (() => Promise<boolean>);
 }
 
 export interface RedeployInput extends AppChange {
@@ -219,18 +216,6 @@ export interface AppGrantee {
 const PUBLIC_LINKS_UNAVAILABLE =
   "This instance serves apps at /d/<app>/ on its own domain, which always requires sign-in, so a public link would still ask visitors to sign in. Public links need an apps domain: set DEPLOY_APPS_DOMAIN to a domain with a wildcard DNS record routed to the portal, and AWS_DEPLOY_GATE_SECRET.";
 
-export type DeployAccessErrorCode =
-  "not_found" | "forbidden" | "external_sharing_disabled" | "public_links_unavailable" | "unknown_connector";
-
-export class DeployAccessError extends Error {
-  readonly code: DeployAccessErrorCode;
-  constructor(code: DeployAccessErrorCode, message: string) {
-    super(message);
-    this.name = "DeployAccessError";
-    this.code = code;
-  }
-}
-
 export interface DeployServiceDeps {
   deliveries?: DeliveryStore;
   deployAppsDomain?: string;
@@ -356,39 +341,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       detail,
     });
   }
-  async function assertAppActor(d: PublishedApp, actorId: string | undefined, change: AppChange) {
-    if (
-      change.botActor &&
-      (!actorId ||
-        !(await personOrOwningBot({ actorId, botActor: true }, async () => samePerson(d.createdBy, actorId), d)))
-    )
-      throw new DeployAccessError("forbidden", `not authorized to manage app: ${d.name ?? d.id}`);
-  }
-
-  async function prepareVersion(
-    d: PublishedApp,
-    actor: string | undefined,
-    change: AppChange,
-    replacement = false,
-    target?: AppVersion,
-  ) {
-    await assertAppActor(d, actor, change);
-    const authority = change.publisherAuthority;
-    const publisher =
-      !change.botActor &&
-      samePerson(actor, d.createdBy) &&
-      (typeof authority === "function" ? await authority() : authority === true);
-    const botActor = !!(
-      change.botActor ||
-      target?.botActor ||
-      (currentVersionOf(d)?.botActor && !(publisher && replacement))
-    );
-    const beforeApply = async () => {
-      if (!publisher || botActor)
-        await withdrawLoan(d, actor, "withdrawn: version changed without publisher authority");
-    };
-    return { botActor, beforeApply };
-  }
+  const { assertAppActor, prepareVersion } = createAppChangePolicy(withdrawLoan);
 
   const eachRunning = (work: (d: PublishedApp) => Promise<void>) =>
     claimThenBind(deps.deployStore.claimTenants, async () => {
@@ -1049,6 +1002,8 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
             scopeLabel: before.ownerScopeId,
             status: "error",
           });
+          const latest = await deps.deployStore.get(id);
+          if (latest) await deps.deployStore.restoreCurrentRef(id, (await liveEdits.savedHeadOf(latest))?.commit);
         }
         return result;
       });

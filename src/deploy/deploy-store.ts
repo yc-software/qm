@@ -234,6 +234,7 @@ export interface DeployStore {
   drafts(): Promise<AppDraft[]>;
   claimDraftTenants(): Promise<ClaimedRow[]>;
   refOf(id: string, ref: string): Promise<string | null>;
+  restoreCurrentRef(id: string, commit: string | undefined): Promise<void>;
   repoUrl(id: string): Promise<string>;
 }
 
@@ -562,6 +563,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     drafts: () => backing.drafts.all(),
     claimDraftTenants: () => backing.drafts.claimTenants(),
     refOf: (id, ref) => git.refOf(id, ref),
+    restoreCurrentRef: updateAppliedRef,
     repoUrl: (id) => git.repoUrl(id),
   };
 }
