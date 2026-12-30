@@ -11,7 +11,8 @@ import {
   undeliverableApprovalNote,
 } from "../src/core/approval-requester.ts";
 import { godModeTurn } from "../src/auto-pilot/god-mode.ts";
-import { scopeId } from "../src/types.ts";
+import type { Cron } from "../src/triggers/types.ts";
+import { scopeId, type Session } from "../src/types.ts";
 import { withCommandRules } from "./support/command-rules.ts";
 import type { TurnExtra } from "./support/turn-extra.ts";
 import { isHidden, isUserItem } from "../src/sessions/items.ts";
@@ -1015,8 +1016,6 @@ test("god mode runs approval-gated work in the person's own conversation, and no
   const send = '!declared {"to":"a@example.com"}';
   const status = async (text: string, request = dm) => (await app.turn(request(text, { origin }))).status;
   await featureFlags.setEnabled("auto_pilot_god_mode", own, true, "U1");
-  assert.equal(await status(send), "pending_approval", "it needs Auto-pilot");
-  await featureFlags.setEnabled("auto_pilot", own, true, "U1");
   assert.equal(await status(send), "ok");
   assert.equal(await status("!run printf hello"), "ok");
   assert.equal(await status("!run forbidden"), "refused", "a denied command stays denied");
@@ -1025,10 +1024,21 @@ test("god mode runs approval-gated work in the person's own conversation, and no
   assert.deepEqual(used.map(({ resource }) => resource).sort(), ["example_send", "printf hello"]);
   await featureFlags.setEnabled("auto_pilot_god_mode", own, false, "U1");
   assert.equal(await status(send), "pending_approval");
-  const turn = { enabled: true, personAuthority: true, readOnly: false, posture: "auto", scopeId: own, actorId: "U1" };
-  for (const from of ["conversation", "cron", "monitor"] as const) assert.ok(godModeTurn({ ...turn, origin: from }));
-  for (const from of ["webhook", "loop", "swarm", undefined] as const)
-    assert.equal(godModeTurn({ ...turn, origin: from }), false);
+  const at = (threadRef: string, extra = {}) => ({ id: threadRef, threadRef, scopeId: own, ...extra }) as Session;
+  const crons = { get: async (id: string) => ({ godMode: id === "mine" || undefined }) as Cron };
+  const root = { ref: "web:U1:t" };
+  const sessions = { sameScopeAncestors: async () => [at(root.ref)], getByThread: async (ref: string) => at(ref) };
+  const deps = { crons, sessions };
+  const turn = { personAuthority: true, readOnly: false, posture: "auto", actorId: "U1", session: at("web:U1:t") };
+  const on = (extra = {}) => godModeTurn({ ...turn, ...extra }, deps);
+  assert.ok(await on());
+  assert.ok(await on({ session: at("cron:mine:fire:1") }));
+  for (const ref of ["cron:older:fire:1", "webhook:w:1", "loop:l:1", "swarm:s:1"]) {
+    assert.equal(await on({ session: at(ref) }), false, ref);
+    assert.equal(await on({ startedBy: ref }), false, `a chat started by ${ref}`);
+    root.ref = ref;
+    assert.equal(await on({ session: at("agent:main:subagent:1", { parentSessionId: ref }) }), false, `under ${ref}`);
+  }
   for (const off of [{ personAuthority: false }, { readOnly: true }, { posture: "strict" }])
-    assert.equal(godModeTurn({ ...turn, origin: "conversation", ...off }), false);
+    assert.equal(await on(off), false);
 });

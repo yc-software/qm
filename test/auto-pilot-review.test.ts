@@ -358,6 +358,15 @@ test("a repo with no guardrails of its own is still reviewed, and memory that ca
   });
 });
 
+test("god mode skips the risk tier its merges ignore, and still runs the code review", async () => {
+  const { dir, head } = checkout();
+  const { turn, records, prompts } = pilot(dir, '{"verdict": "accept", "findings": []}');
+  await createAutoPilot({ ...turn, godMode: true }).review({ dir, base: "main" });
+  assert.equal(records.get(head)?.verdict, "accept");
+  assert.equal(records.get(head)?.tier, undefined);
+  assert.equal(prompts.length, 1);
+});
+
 test("findings hold the commit until the person waives each one with a reason", async () => {
   const { dir, head } = checkout();
   const { autoPilot, records } = pilot(dir, `{"verdict": "accept", "findings": [${JSON.stringify(finding)}]}`);

@@ -31,7 +31,7 @@ export const FEATURES = {
   auto_pilot_god_mode: {
     label: "Auto-pilot god mode (dangerous)",
     personalOnly: true,
-    hint: "Needs Auto-pilot. In the selected people's own private conversations, and the scheduled and subagent work started there, nothing waits for their approval: gated commands, sends, purchases, sharing, commands on their Mac, waived review findings and merges all run at once, and the agent works until the goal is complete or only they can unblock it. Text the agent reads can lead it to do any of this. Denied commands, blocked content, GitHub's own rules and changes made through the admin API still hold. Turning it off applies on the next turn; stop a running one.",
+    hint: "Includes Auto-pilot. In the selected people's own private conversations, and the subagent and scheduled work started there while this is on, nothing waits for their approval: gated commands, sends, purchases, sharing, commands on their Mac, waived review findings and merges all run at once, and the agent works until the goal is complete or only they can unblock it. Text the agent reads can lead it to do any of this. Denied commands, blocked content, GitHub's own rules and changes made through the admin API still hold. Turning it off applies on the next turn; stop a running one.",
   },
   team_scopes: { label: "Team scopes", orgOnly: true },
   ui_canvas: {

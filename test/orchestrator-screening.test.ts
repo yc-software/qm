@@ -736,8 +736,7 @@ test("enforced screening quarantines auto-posture tool output until a person rel
 
 test("god mode never releases content the screen blocked, and asks nobody to", async () => {
   const built = freshApp(signedConfig({ securityPosture: "auto" }), fixtureScreen());
-  for (const flag of ["auto_pilot", "auto_pilot_god_mode"] as const)
-    await built.featureFlags.setEnabled(flag, scopeId("personal", "U1"), true, "U1");
+  await built.featureFlags.setEnabled("auto_pilot_god_mode", scopeId("personal", "U1"), true, "U1");
   const cmd = "!screened-run printf SCREENING_FIXTURE_BLOCK";
   const blocked = await built.app.turn(dm(cmd, { origin: { kind: "human" } }));
   assert.equal(blocked.status, "ok");

@@ -11,6 +11,8 @@ import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { cronTaskRewrite } from "../src/api/cron-administration.ts";
+import type { Cron } from "../src/triggers/types.ts";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -538,6 +540,27 @@ test('scope:"personal" ignores an empty participants array (tool callers often s
   );
   assert.equal(bad.ok, false);
   assert.equal(bad.ok ? "" : bad.code, "bad_request");
+});
+
+test("a cron keeps god mode only while its instructions come from a god mode turn", async () => {
+  const { built, control } = setup();
+  await joinC9(built, "U1");
+  const channel = claims("U1", scopeId("channel", "C9"));
+  const god = { ...claims("U1"), godMode: true as const };
+  const daily = { schedule: { everyMs: 3_600_000 }, scope: "personal" as const };
+  const elsewhere = await control.createCron({ ...daily, action: "x" }, channel);
+  assert.ok(elsewhere.ok);
+  assert.equal(elsewhere.cron.godMode, undefined);
+  const { cron } = (await control.createCron({ ...daily, action: "y" }, god)) as { cron: Cron };
+  assert.equal(cron.godMode, true);
+  await control.patchCron(cron.id, { title: "renamed" }, channel);
+  assert.equal((await built.app.getCron(cron.id))?.godMode, true);
+  await control.patchCron(cron.id, { action: "z" }, channel);
+  assert.equal((await built.app.getCron(cron.id))?.godMode, undefined);
+  await control.patchCron(cron.id, { action: "y" }, god);
+  const marked = (await built.app.getCron(cron.id))!;
+  assert.equal(marked.godMode, true);
+  assert.equal((await cronTaskRewrite(built.app, marked, { actorId: "U1" })).godMode, null, "a browser edit clears it");
 });
 
 test("recipient AND channel together is rejected", async () => {

@@ -104,7 +104,7 @@ import { tenantSettings } from "../tenants/settings.ts";
 import { GENERIC_CHAT } from "../surfaces/generic-chat/protocol.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
 import { deriveTurnOutcome } from "./turn-outcome.ts";
-import { GOD_MODE_NOTE, godModeEnabled, godModeTurn } from "../auto-pilot/god-mode.ts";
+import { autoPilotMode, GOD_MODE_NOTE, godModeTurn } from "../auto-pilot/god-mode.ts";
 import { applyPromptVars, loadProtocolFile, type PromptVars } from "../resolution/prompt-vars.ts";
 import { cleanBrandingLabel, resolveBranding } from "../resolution/branding.ts";
 import { resolveTurnContext } from "../resolution/turn-context.ts";
@@ -1306,16 +1306,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         attributes: countSkills,
       });
       void skillSources.catch(() => undefined);
-      const [configuredProviders, reviewGate] = await Promise.all([
+      const [configuredProviders, autoPilot] = await Promise.all([
         !external && deps.resolveConnectorClient
           ? configuredConnectorProviders(deps.resolveConnectorClient).catch(
               swallowAs("orchestrator: configured connector providers", []),
             )
           : [],
-        deps.signingSecret && deps.apiBaseUrl && deps.featureFlags
-          ? deps.featureFlags.enabled("auto_pilot", personalScope(actor.id))
-          : false,
+        deps.signingSecret && deps.apiBaseUrl && deps.featureFlags ? autoPilotMode(deps.featureFlags, actor.id) : "off",
       ]);
+      const reviewGate = autoPilot !== "off";
       const {
         aclGrantedServiceCredSlugs,
         orgWideAudience,
@@ -1415,15 +1414,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : threadSession;
       screenSession.id = session.id;
       const origin = await originOf(session);
-      const godMode = godModeTurn({
-        enabled: reviewGate && !!deps.featureFlags && (await godModeEnabled(deps.featureFlags, actor.id)),
-        personAuthority: personAuthorityTurn,
-        readOnly: strictReadOnly,
-        posture: securityPolicy.posture,
-        scopeId,
-        actorId: actor.id,
-        origin,
-      });
+      const godMode =
+        autoPilot === "god" &&
+        (await godModeTurn(
+          {
+            personAuthority: personAuthorityTurn,
+            readOnly: strictReadOnly,
+            posture: securityPolicy.posture,
+            actorId: actor.id,
+            session,
+            startedBy: delegated?.threadRef,
+          },
+          deps,
+        ));
       Object.assign(currentModelRequestContext(), { sessionId: session.id, origin });
       const ephemeral = Boolean(session.ephemeral);
       const recordSessionLlmRequest = async (rec: TurnLlmRequestRecord): Promise<void> => {

@@ -86,7 +86,14 @@ export async function delegatedAuthorization(
   request: OrchestratorInput,
   deps: { runs: Pick<RunStore, "get">; sessions: Pick<SessionStore, "get" | "getByThread"> },
 ): Promise<
-  { origin: OrchestratorInput["origin"]; readOnly: boolean; chatReplyRunId?: string; fromChild?: true } | undefined
+  | {
+      origin: OrchestratorInput["origin"];
+      threadRef: string;
+      readOnly: boolean;
+      chatReplyRunId?: string;
+      fromChild?: true;
+    }
+  | undefined
 > {
   const seen = new Set<string>();
   let readOnly = false;
@@ -150,6 +157,7 @@ export async function delegatedAuthorization(
     )
       return {
         origin: parent.origin,
+        threadRef: source.sessionId,
         readOnly,
         ...(fromChild ? { fromChild } : {}),
         ...(answersPersonInChat(parent, parent.conversation.kind) ? { chatReplyRunId: source.id } : {}),

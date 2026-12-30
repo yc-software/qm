@@ -652,6 +652,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         ...(typeof req.title === "string" ? { title: req.title } : {}),
         ...(destination ? { destination } : {}),
         ...(script ? { script } : {}),
+        ...(capability.godMode ? { godMode: true as const } : {}),
       };
       const sessionRef = conversationSessionRef(capability, ownerScopeId);
       if (sessionRef && req.session !== false) input.sessionRef = sessionRef;

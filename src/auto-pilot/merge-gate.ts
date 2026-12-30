@@ -192,7 +192,9 @@ export async function reviewedHead(
 ) {
   if (!reviews) return "auto-pilot holds this merge: QM keeps no review records here.";
   const record = await reviews.get(sha);
-  if (!record || (godMode ? !cleared(record) : record.verdict !== "accept"))
+  if (godMode && (!record || !cleared(record)))
+    return `auto-pilot holds this merge: commit ${sha} has no QM review with every finding fixed or waived. Review it with auto_pilot, settle what it finds, and merge again.`;
+  if (!record || (!godMode && record.verdict !== "accept"))
     return `auto-pilot holds this merge: commit ${sha} has no clean accept with a low-risk tier from QM. Leave the pull request open for a human.`;
   const subject = record.subject;
   if (subject.kind !== "commit")

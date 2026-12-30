@@ -122,7 +122,7 @@ test("god mode signs off the person's own requests while it is on, but never adm
     Object.assign(ctx, { tenant: testTenant, url: new URL(`http://core${path}`) });
     Object.assign(ctx.capability!, { godMode });
     Object.assign(ctx.deps, {
-      featureFlags: { enabled: async () => enabled },
+      featureFlags: { enabledFor: async () => new Set(enabled ? ["auto_pilot_god_mode"] : []) },
       auditLog: { record: (_: unknown, { resource }: { resource: string }) => audited.push(resource) },
     });
     return [await actionApproved(ctx, { summary: "Make it public" }), audited.length];

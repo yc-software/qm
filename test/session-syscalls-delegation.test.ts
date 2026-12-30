@@ -401,6 +401,7 @@ test("delegated human origin keeps its identity boundaries", async () => {
     origin: { kind: "human" },
     readOnly: false,
     chatReplyRunId: r.parent.id,
+    threadRef: r.parent.sessionId,
   });
   const parentClaim = await r.runs.claimById(r.parent.id, "parent", 60_000);
   await r.runs.complete(r.parent.id, parentClaim!.leaseToken!, { status: "ok", reply: "done" });
@@ -420,6 +421,7 @@ test("delegated human origin keeps its identity boundaries", async () => {
     origin: r.parent.request.origin,
     readOnly: true,
     chatReplyRunId: r.parent.id,
+    threadRef: r.parent.sessionId,
   });
   await r.sessions.setParentSession(r.child.id, null);
   assert.equal(await delegatedAuthorization(r.run.request, r), undefined);

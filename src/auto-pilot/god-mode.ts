@@ -1,36 +1,51 @@
 import type { CapabilityClaims } from "../auth/capability-token.ts";
+import type { CronStore } from "../cron/cron-store.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
-import type { SessionOrigin } from "../sessions/session-store.ts";
-import { personalScope } from "../types.ts";
+import { cronIdOf, sessionOrigin, type SessionStore } from "../sessions/session-store.ts";
+import { stoppableRoot } from "../sessions/session-syscalls.ts";
+import { personalScope, type Session } from "../types.ts";
 
 export const GOD_MODE_NOTE =
   "God mode asks nobody for approval, and it never releases content the security screen blocked. Continue without that content.";
 
-const GOD_MODE_ORIGINS: ReadonlySet<SessionOrigin | undefined> = new Set(["conversation", "cron", "monitor"]);
+type Flags = Pick<FeatureFlagStore, "enabledFor">;
 
-export const godModeEnabled = (flags: Pick<FeatureFlagStore, "enabled">, actorId: string): Promise<boolean> =>
-  flags.enabled("auto_pilot_god_mode", personalScope(actorId));
+export async function autoPilotMode(flags: Flags, actorId: string): Promise<"off" | "reviewed" | "god"> {
+  const enabled = await flags.enabledFor(personalScope(actorId));
+  if (enabled.has("auto_pilot_god_mode")) return "god";
+  return enabled.has("auto_pilot") ? "reviewed" : "off";
+}
 
-export function godModeTurn(turn: {
-  enabled: boolean;
-  personAuthority: boolean;
-  readOnly: boolean;
-  posture: string;
-  scopeId: string;
-  actorId: string;
-  origin: SessionOrigin | undefined;
-}): boolean {
+export async function godModeTurn(
+  turn: {
+    personAuthority: boolean;
+    readOnly: boolean;
+    posture: string;
+    actorId: string;
+    session: Session;
+    startedBy?: string;
+  },
+  deps: {
+    sessions: Pick<SessionStore, "getByThread" | "sameScopeAncestors">;
+    crons?: Pick<CronStore, "get">;
+  },
+): Promise<boolean> {
+  if (!turn.personAuthority || turn.readOnly || turn.posture === "strict") return false;
+  const startedInGodMode = async (session: Session | null) => {
+    if (session?.scopeId !== personalScope(turn.actorId)) return false;
+    const root = session.parentSessionId ? await stoppableRoot(deps.sessions, session) : session;
+    if (!root) return false;
+    const cronId = cronIdOf(root.threadRef);
+    if (cronId) return (await deps.crons?.get(cronId))?.godMode === true;
+    return sessionOrigin(root.threadRef) === "conversation";
+  };
   return (
-    turn.enabled &&
-    turn.personAuthority &&
-    !turn.readOnly &&
-    turn.posture !== "strict" &&
-    turn.scopeId === personalScope(turn.actorId) &&
-    GOD_MODE_ORIGINS.has(turn.origin)
+    (await startedInGodMode(turn.session)) &&
+    (!turn.startedBy || (await startedInGodMode(await deps.sessions.getByThread(turn.startedBy))))
   );
 }
 
 export const godModeCall = async (
-  flags: Pick<FeatureFlagStore, "enabled">,
+  flags: Flags,
   claims: Pick<CapabilityClaims, "godMode" | "actorId"> | null | undefined,
-): Promise<boolean> => claims?.godMode === true && (await godModeEnabled(flags, claims.actorId));
+): Promise<boolean> => claims?.godMode === true && (await autoPilotMode(flags, claims.actorId)) === "god";

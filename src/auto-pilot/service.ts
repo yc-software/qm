@@ -137,7 +137,7 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
     const asked = await ask(REVIEWER_PROMPT, reviewPrompt(source));
     const review = parseReview(asked.answer);
     const tier =
-      commit && review.verdict === "accept"
+      commit && review.verdict === "accept" && !turn.godMode
         ? await decide(commit.checkout, commit.references, commit.approval)
         : undefined;
     const record: ReviewRecord = {
