@@ -108,7 +108,7 @@ export interface CronStore {
   update(id: string, patch: CronPatch): Promise<Cron | null>;
   updateLinked(id: string, patch: CronPatch, linked: CronPatch): Promise<Cron[]>;
   delete(id: string): Promise<void>;
-  setEnabled(id: string, enabled: boolean): Promise<void>;
+  setEnabled(id: string, enabled: boolean, webhookOrigin?: true): Promise<void>;
   setDestination(id: string, destination: Destination | undefined): Promise<void>;
   beginFire(
     id: string,
@@ -350,8 +350,12 @@ export function createCronStore(
       return sourceNext ? updated : [];
     },
     delete: (id) => backing.delete(id),
-    async setEnabled(id, enabled) {
-      await backing.merge(id, { enabled, ...(enabled ? { archived: false } : {}) });
+    async setEnabled(id, enabled, webhookOrigin) {
+      await backing.merge(id, {
+        enabled,
+        ...(enabled ? { archived: false } : {}),
+        ...(enabled && webhookOrigin ? { webhookOrigin } : {}),
+      });
     },
     async setDestination(id, destination) {
       await backing.update(id, (before) => validateEdit(before, { destination }));

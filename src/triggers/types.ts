@@ -24,6 +24,7 @@ export interface CronSchedule {
 
 export interface CronFireLogEntry {
   fireKey: string;
+  webhookOrigin?: true;
   threadRef: string;
   firedAt: number;
   scheduledAt?: number;

@@ -848,9 +848,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const auth = await authorizedCron(id, capability, false, enabled ? administersCron : retiresCron);
       if (!auth.ok) return auth;
       if (auth.cron.enabled === enabled) return { ok: true, cron: auth.cron };
-      if (enabled && capability.origin === "webhook")
-        await app.updateCron(id, { enabled, archived: false, webhookOrigin: true }, capability);
-      else await app.setCronEnabled(id, enabled);
+      await app.setCronEnabled(id, enabled, capability.origin === "webhook" ? true : undefined);
       await notifyEdit(auth.cron, capability, [`enabled=${enabled}`]);
       const after = await app.getCron(id);
       return { ok: true, cron: after ?? auth.cron };

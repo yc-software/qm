@@ -60,6 +60,7 @@ export interface Swarm {
   createdAt: number;
   expiresAt?: number;
   template: SwarmTemplate;
+  webhookOrigin?: true;
   settings: SwarmSettings;
   backend: string;
   board?: { sandboxId: string };

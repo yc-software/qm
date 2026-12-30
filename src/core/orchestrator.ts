@@ -1425,6 +1425,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         (delegatedOrigin?.kind === "automation" && delegatedOrigin.webhookOrigin === true);
       const fullAutonomy =
         autoPilot === "full" &&
+        !webhookTurn &&
         (await fullAutonomyTurn(
           {
             personAuthority: personAuthorityTurn,

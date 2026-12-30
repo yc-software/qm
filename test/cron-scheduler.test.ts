@@ -1679,10 +1679,11 @@ const standup = {
 test("a manual fire whose wait is cut by shutdown is re-driven onto the same run and delivers its reply once", async () => {
   const { crons, deliveries, calls, scheduler } = agent(handOffOnce((req) => `finished ${req.idempotencyKey}`));
   const cron = await crons.create({ ...standup, schedule: { everyMs: 3_600_000 } });
-  const started = await scheduler.runNow(cron.id);
+  const started = await scheduler.runNow(cron.id, { webhookOrigin: true });
   assert.ok(started.started);
   await started.settled;
   const [handOff] = (await crons.listFires(cron.id)).runs;
+  assert.equal(handOff?.webhookOrigin, true);
   assert.equal(handOff?.status, "running");
   assert.deepEqual(await deliveries.pending("slack"), []);
 
@@ -1692,6 +1693,9 @@ test("a manual fire whose wait is cut by shutdown is re-driven onto the same run
   assert.equal(runs.length, 1);
   assert.equal(runs[0]?.status, "ok");
   assert.equal(runs[0]?.reply, `finished ${started.fireKey}`);
+  assert.equal(runs[0]?.webhookOrigin, true);
+  assert.equal((await crons.get(cron.id))?.webhookOrigin, undefined);
+  assert.ok(calls.every((call) => call.origin?.kind === "automation" && call.origin.webhookOrigin));
   assert.deepEqual(
     calls.map((c) => c.idempotencyKey),
     [started.fireKey, started.fireKey],

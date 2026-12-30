@@ -2096,8 +2096,8 @@ export function buildApp(
       for (const cron of updated) if (cron.enabled && !cron.archived) cronChanged.notify?.(cron.id);
       return updated;
     },
-    async setEnabled(id, enabled) {
-      await cronsBase.setEnabled(id, enabled);
+    async setEnabled(id, enabled, webhookOrigin) {
+      await cronsBase.setEnabled(id, enabled, webhookOrigin);
       cronChanged.notify?.(id);
     },
   };

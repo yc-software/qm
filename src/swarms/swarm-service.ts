@@ -14,7 +14,7 @@ import {
   type SandboxResources,
   preferredBackend,
 } from "../sandbox/sandbox-resources.ts";
-import { sessionOrigin, type SessionStore } from "../sessions/session-store.ts";
+import type { SessionStore } from "../sessions/session-store.ts";
 import { hiddenFromBotWork } from "../sessions/session-syscalls.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { sleep, withTimeout } from "../util/async.ts";
@@ -201,8 +201,7 @@ function bindWorkAuthority(caller: SwarmCaller, auth: Authority, swarm: Swarm): 
   assertCallerMayDirect(caller, auth, swarm);
   if (!ownerDirected(swarm, auth.actorId))
     throw new Error("only the person who started this swarm can send or spawn work; its workers run as them");
-  if (caller.kind === "agent" && caller.claims.origin === "webhook")
-    swarm.template.origin = { kind: "automation", webhookOrigin: true };
+  if (caller.kind === "agent" && caller.claims.origin === "webhook") swarm.webhookOrigin = true;
 }
 
 function dispatchContract(input: OrchestratorInput) {
@@ -444,6 +443,9 @@ export function createSwarmService(deps: {
       ownerId: auth.actorId,
       participants: await sessions.participantsOf(session.id),
       template,
+      ...(session.origin === "webhook" || (source.origin.kind === "automation" && source.origin.webhookOrigin)
+        ? { webhookOrigin: true }
+        : {}),
       settings,
       backend: provider.name,
       createdAt,
@@ -1149,14 +1151,11 @@ export function createSwarmService(deps: {
       if (!member || member.state !== "ready" || member.sessionId !== session.id || session.scopeId !== swarm.scopeId)
         throw new NonRetryableTurnError("invalid swarm membership");
       if (controlState(swarm, member.id) === "stopped") throw new NonRetryableTurnError("swarm worker stopped");
-      const { origin, conversation } = swarm.template;
-      const webhookOrigin =
-        (origin.kind === "automation" && origin.webhookOrigin) || sessionOrigin(conversation.threadRef) === "webhook";
       const binding = {
         sandboxId: member.sandboxId,
         rootSessionId: swarm.id,
         member,
-        ...(webhookOrigin ? { webhookOrigin: true as const } : {}),
+        ...(swarm.webhookOrigin ? { webhookOrigin: true as const } : {}),
       };
       if (!input.swarm) {
         if (

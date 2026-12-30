@@ -43,6 +43,16 @@ test("worker bindings retain the initiating turn's computer restriction", async 
   }
 });
 
+test("a queued worker rechecks a later restriction without changing the dispatch", async () => {
+  const f = await dispatch();
+  const before = await f.store.get(f.root.id);
+  const updated = await f.store.update(f.root.id, (swarm) => {
+    swarm.webhookOrigin = true;
+  });
+  assert.deepEqual(updated.template, before!.template);
+  assert.equal((await createSwarmService(f.serviceOptions).binding(testTenant, f.input))?.webhookOrigin, true);
+});
+
 test("durable request provenance is independent of JSON object key order", async () => {
   const f = await dispatch();
   assert.ok(await f.service.binding(testTenant, f.input));
