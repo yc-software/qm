@@ -165,9 +165,12 @@ test("the top bar centers the session's bot, which shows and hides its details, 
     listSessions: [main, draft, kid],
     session: draft as CoreSession,
     api: (path, init) => {
-      if (path === "/api/sessions" && init?.method === "POST") return Response.json({ session: fresh });
-      if (path === "/api/sessions/fresh/persona")
-        return Response.json({ persona: (worn = JSON.parse(String(init?.body))) });
+      if (path === "/api/sessions" && init?.method === "POST") {
+        started.push(JSON.parse(String(init.body)).mainChatBot);
+        const id = `fresh${started.length}`;
+        return Response.json({ session: { ...fresh, id, threadRef: `web:tester:${id}` } });
+      }
+      if (path.endsWith("/persona")) return Response.json({ persona: worn.push([path, String(init?.body)]) && null });
       if (path === "/api/sessions/main/clear") return Response.json({ cleared: (cleared = true) });
       if (cleared && path.startsWith("/api/sessions/main?")) reloaded = true;
       return path === "/api/personas"
@@ -177,7 +180,8 @@ test("the top bar centers the session's bot, which shows and hides its details, 
   });
   let cleared = false;
   let reloaded = false;
-  let worn: unknown;
+  const started: unknown[] = [];
+  const worn: unknown[] = [];
   const action = (label: string) => document.querySelector<HTMLButtonElement>(`#main [aria-label="${label}"]`);
   try {
     h.releaseSessions();
@@ -209,11 +213,20 @@ test("the top bar centers the session's bot, which shows and hides its details, 
     centered()!.click();
     await settle(() => !panel.hidden);
     assert.equal(panel.querySelector(".bot-details-name")?.textContent?.trim(), "Editor");
-    panel.querySelector<HTMLButtonElement>('[aria-label="New session with Editor"]')!.click();
-    await settle(() => h.visibleConversation().state.sessionId === "fresh");
-    assert.ok(panel.querySelector('.session-row.active[data-session-id="fresh"]'));
-    assert.deepEqual(worn, { personaId: "ed" });
+    const plus = () => panel.querySelector<HTMLButtonElement>('[aria-label^="New session with"]')!;
+    const current = (id: string) => panel.querySelector(`.session-row.active[data-session-id="${id}"]`);
+    plus().click();
+    assert.deepEqual([plus().disabled, panel.querySelector(".bot-main-chat.current")], [true, null]);
+    await settle(() => current("fresh1") !== null);
+    assert.ok(current("fresh1"));
     assert.equal(centered()?.textContent?.trim(), "Editor");
+    await h.openSession(main as CoreSession);
+    await settle(() => panel.querySelector(".bot-main-chat.current") !== null);
+    plus().click();
+    await settle(() => current("fresh2") !== null);
+    assert.ok(current("fresh2"));
+    assert.deepEqual(started, [undefined, undefined]);
+    assert.deepEqual(worn, [["/api/sessions/fresh1/persona", '{"personaId":"ed"}']]);
   } finally {
     await h.close();
   }

@@ -29,6 +29,10 @@
   flex: none;
   opacity: 1;
 }
+.bot-details-heading .session-menu-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 .bot-details-heading {
   display: flex;
   align-items: center;
