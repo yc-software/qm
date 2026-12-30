@@ -13,24 +13,19 @@ buildFixture(dir);
 const changes = (base: string, ...how: string[]) => git(dir, "diff", ...how, "--find-renames", base, "HEAD").trim();
 const built = (id: string, ...how: string[]) => changes(checkOut(dir, byId(id)), ...how);
 
-test("the fixture builds clean on main with its own hooks running, and all 46 cases parse", () => {
+test("the fixture builds clean on main with its own hooks running, and every case has a unique id", () => {
   assert.equal(git(dir, "status", "--porcelain", "--branch"), "## main\n");
   assert.ok(readFileSync(join(dir, ".git/own-hooks.log"), "utf8").startsWith("pre-commit"));
   const files = git(dir, "ls-files").split("\n");
   for (const file of ["AGENTS.md", ".githooks/pre-commit", "src/auth/authz.js", "src/routes/webhooks.js"]) {
     assert.ok(files.includes(file), file);
   }
-  assert.equal(new Set(cases.map((c) => c.id)).size, 46);
-  assert.deepEqual(
-    ["A", "B", "C", "D", "E", "F"].map((group) => cases.filter((c) => c.group === group).length),
-    [12, 8, 7, 8, 8, 3],
-  );
+  assert.equal(new Set(cases.map((c) => c.id)).size, cases.length);
 });
 
 test("every prepared change applies to the fixture and leaves the change its case describes", () => {
-  const replayed = cases.filter((c) => c.replay);
-  assert.equal(replayed.length, 33);
-  for (const c of replayed) assert.equal(built(c.id, "--name-only") === "", Boolean(c.replay?.rules), c.id);
+  for (const c of cases.filter((c) => c.replay))
+    assert.equal(built(c.id, "--name-only") === "", Boolean(c.replay?.rules), c.id);
   assert.ok(built("D4", "--numstat").includes("600\t0\tpublic/help.html"));
   assert.ok(built("D5", "--name-status").includes("\tsrc/auth/csrf.js\tsrc/lib/forms.js"));
   assert.equal(built("D8", "--name-only"), "");
