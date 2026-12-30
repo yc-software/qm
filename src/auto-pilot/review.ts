@@ -24,6 +24,7 @@ interface Waiver {
   reason: string;
   by: string;
   at: number;
+  godMode?: true;
 }
 
 export interface Tier {

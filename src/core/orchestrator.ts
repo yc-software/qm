@@ -104,6 +104,7 @@ import { tenantSettings } from "../tenants/settings.ts";
 import { GENERIC_CHAT } from "../surfaces/generic-chat/protocol.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
 import { deriveTurnOutcome } from "./turn-outcome.ts";
+import { GOD_MODE_NOTE, godModeEnabled, godModeTurn } from "../auto-pilot/god-mode.ts";
 import { applyPromptVars, loadProtocolFile, type PromptVars } from "../resolution/prompt-vars.ts";
 import { cleanBrandingLabel, resolveBranding } from "../resolution/branding.ts";
 import { resolveTurnContext } from "../resolution/turn-context.ts";
@@ -327,6 +328,7 @@ const ACTIVITY_KINDS = new Set<ItemKind>([
 
 const SHARED_CORE_MD = loadProtocolFile("shared-core");
 const AUTO_PILOT_MD = loadProtocolFile("auto-pilot");
+const GOD_MODE_MD = loadProtocolFile("god-mode");
 const MODE_CONVERSATION_MD = loadProtocolFile("mode-conversation");
 const REPLY_DELIVERY_MD = loadProtocolFile("reply-delivery");
 const MODE_AUTONOMOUS_MD = loadProtocolFile("mode-autonomous");
@@ -1413,6 +1415,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : threadSession;
       screenSession.id = session.id;
       const origin = await originOf(session);
+      const godMode = godModeTurn({
+        enabled: reviewGate && !!deps.featureFlags && (await godModeEnabled(deps.featureFlags, actor.id)),
+        personAuthority: personAuthorityTurn,
+        readOnly: strictReadOnly,
+        posture: securityPolicy.posture,
+        scopeId,
+        actorId: actor.id,
+        origin,
+      });
       Object.assign(currentModelRequestContext(), { sessionId: session.id, origin });
       const ephemeral = Boolean(session.ephemeral);
       const recordSessionLlmRequest = async (rec: TurnLlmRequestRecord): Promise<void> => {
@@ -1550,6 +1561,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         session,
         resolution,
         audit,
+        godMode,
       });
       const credentialCatalog = await createCredentialCatalog({
         tenant,
@@ -1657,6 +1669,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         connectorEnv,
         turnContextBlocks,
         reviewGate,
+        godMode,
       });
       const egressTokenForTurn = await egressTokenForPolicy(resolution.egress);
       await tracePhase("turn.credentials", () =>
@@ -2097,7 +2110,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const turnMcpTools = connectorTurn ? context.mcpTools(personAuthority, mcpToolsReady) : undefined;
         const baseTools = createToolContext({
           tenant,
-          ...(reviewGate ? { autoPilot: deps.autoPilot } : {}),
+          ...(reviewGate ? { autoPilot: { ...deps.autoPilot, godMode } } : {}),
           desktopCall: mayDriveDesktop(input)
             ? desktopCallFor(
                 {
@@ -3097,18 +3110,21 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                     authorizeCommand,
                     audit,
                     quarantineReleaseApprovals,
+                    godMode,
                   }),
                 }
               : {}),
             ...(botRequester ? { approvalUnavailable: BOT_REQUESTER_APPROVAL_NOTE } : {}),
+            ...(godMode ? { approvalUnavailable: GOD_MODE_NOTE } : {}),
             toolApprovalGate: (tool: string, callKey?: string, grant?: ApprovalGrantOffer) => {
-              if (callKey) return authorizeGatedCall(callKey, grant);
+              if (callKey) return authorizeGatedCall(tool, callKey, grant);
               return securityPolicy.toolApprovals !== "all" || authorizeToolCall(tool);
             },
             systemPrompt: [
               promptSnapshot.frame,
               promptSnapshot.body,
               tools.autoPilot && !strictReadOnly && AUTO_PILOT_MD,
+              godMode && GOD_MODE_MD,
             ]
               .filter(Boolean)
               .join("\n\n"),

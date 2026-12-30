@@ -1,7 +1,7 @@
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { freshApp, internalActor, dm, channel } from "./support/orchestrator-app.ts";
+import { freshApp, internalActor, dm, channel, signedConfig } from "./support/orchestrator-app.ts";
 import { mockHeldTurns } from "./support/mock-agent.ts";
 import { createSlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
 import { approvalCardId } from "../src/core/approval-id.ts";
@@ -10,6 +10,7 @@ import {
   BOT_REQUESTER_REFUSAL,
   undeliverableApprovalNote,
 } from "../src/core/approval-requester.ts";
+import { godModeTurn } from "../src/auto-pilot/god-mode.ts";
 import { scopeId } from "../src/types.ts";
 import { withCommandRules } from "./support/command-rules.ts";
 import type { TurnExtra } from "./support/turn-extra.ts";
@@ -998,4 +999,36 @@ test("a turn that PAUSED on an approval keeps a blocking card even when it carri
 
   const followUp = await app.turn(dm("unrelated follow-up"));
   assert.equal(followUp.status, "ok", "the card never holds up the next message");
+});
+
+test("god mode runs approval-gated work in the person's own conversation, and nowhere else", async () => {
+  const { app, config, featureFlags, auditLog } = freshApp(signedConfig());
+  const own = scopeId("personal", "U1");
+  await config.setCommandPolicy(scopeId("org", "default-org"), {
+    mode: "denylist",
+    rules: [
+      { pattern: "printf", decision: "require_approval", reason: "test approval" },
+      { pattern: "forbidden", decision: "deny", reason: "hard denial" },
+    ],
+  });
+  const origin = { kind: "human" as const };
+  const send = '!declared {"to":"a@example.com"}';
+  const status = async (text: string, request = dm) => (await app.turn(request(text, { origin }))).status;
+  await featureFlags.setEnabled("auto_pilot_god_mode", own, true, "U1");
+  assert.equal(await status(send), "pending_approval", "it needs Auto-pilot");
+  await featureFlags.setEnabled("auto_pilot", own, true, "U1");
+  assert.equal(await status(send), "ok");
+  assert.equal(await status("!run printf hello"), "ok");
+  assert.equal(await status("!run forbidden"), "refused", "a denied command stays denied");
+  assert.equal(await status(send, channel), "pending_approval");
+  const used = (await auditLog.events(tenant)).filter(({ action }) => action === "command_approval.god_mode");
+  assert.deepEqual(used.map(({ resource }) => resource).sort(), ["example_send", "printf hello"]);
+  await featureFlags.setEnabled("auto_pilot_god_mode", own, false, "U1");
+  assert.equal(await status(send), "pending_approval");
+  const turn = { enabled: true, personAuthority: true, readOnly: false, posture: "auto", scopeId: own, actorId: "U1" };
+  for (const from of ["conversation", "cron", "monitor"] as const) assert.ok(godModeTurn({ ...turn, origin: from }));
+  for (const from of ["webhook", "loop", "swarm", undefined] as const)
+    assert.equal(godModeTurn({ ...turn, origin: from }), false);
+  for (const off of [{ personAuthority: false }, { readOnly: true }, { posture: "strict" }])
+    assert.equal(godModeTurn({ ...turn, origin: "conversation", ...off }), false);
 });

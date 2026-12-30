@@ -8,6 +8,7 @@ import type { ApiCtx } from "../src/api/routes/route.ts";
 import type { Item } from "../src/sessions/items.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
 import { testMap } from "./support/test-database.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { approvedRequest } from "./support/signed-off-action.ts";
 
 const PATH = "/v1/admin/scopes/org/model";
@@ -112,4 +113,22 @@ test("an approved replay answered with a fresh approval card is reported as an e
 test("requests not made by an agent pass straight through", async () => {
   const { ctx } = harness();
   assert.equal(await actionApproved({ ...ctx, capability: null }, { summary: "x" }), true);
+});
+
+test("god mode signs off the person's own requests while it is on, but never admin changes", async () => {
+  const signedOff = async (path: string, enabled: boolean, godMode?: true) => {
+    const { ctx } = harness();
+    const audited: string[] = [];
+    Object.assign(ctx, { tenant: testTenant, url: new URL(`http://core${path}`) });
+    Object.assign(ctx.capability!, { godMode });
+    Object.assign(ctx.deps, {
+      featureFlags: { enabled: async () => enabled },
+      auditLog: { record: (_: unknown, { resource }: { resource: string }) => audited.push(resource) },
+    });
+    return [await actionApproved(ctx, { summary: "Make it public" }), audited.length];
+  };
+  assert.deepEqual(await signedOff("/v1/apps/a/public", true, true), [true, 1]);
+  assert.deepEqual(await signedOff("/v1/apps/a/public", false, true), [false, 0], "turning it off stops live tokens");
+  assert.deepEqual(await signedOff("/v1/apps/a/public", true), [false, 0]);
+  assert.deepEqual(await signedOff(PATH, true, true), [false, 0]);
 });

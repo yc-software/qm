@@ -33,6 +33,7 @@ export interface AutoPilotTurn {
   store: ReviewStore;
   ask: AskReviewer;
   actorId: string;
+  godMode?: boolean;
   run(sandboxId?: string): Promise<Run>;
   collect(dir: string, sandboxId?: string): Promise<DeployFile[]>;
   ownNotebook(): Promise<string>;
@@ -223,7 +224,13 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
           ...record,
           waivers: [
             ...(record.waivers ?? []),
-            ...waivers.map((w) => ({ finding: w.finding, reason: w.reason.trim(), by: turn.actorId, at: now })),
+            ...waivers.map((w) => ({
+              finding: w.finding,
+              reason: w.reason.trim(),
+              by: turn.actorId,
+              at: now,
+              ...(turn.godMode ? { godMode: true as const } : {}),
+            })),
           ],
         };
       });

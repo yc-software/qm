@@ -3,7 +3,7 @@ import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { MAX_DOCUMENT_TEXT_CHARS } from "../src/core/documents.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
-import { automationOrigin, freshApp, spyProvisioning, dm, channel } from "./support/orchestrator-app.ts";
+import { automationOrigin, freshApp, signedConfig, spyProvisioning, dm, channel } from "./support/orchestrator-app.ts";
 import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { loadConfig } from "../src/config.ts";
 import type { ProvisionOptions } from "../src/sandbox/sandbox.ts";
@@ -732,6 +732,18 @@ test("enforced screening quarantines auto-posture tool output until a person rel
   const released = await built.app.turn(dm(cmd, { approval: { requestId: approval.requestId, approved: true } }));
   const releasePrompt = (await built.sessions.listLlmRequests(released.sessionId!)).at(-1);
   assert.match(JSON.stringify(releasePrompt?.promptEnvelope), /SCREENING_FIXTURE_BLOCK/);
+});
+
+test("god mode never releases content the screen blocked, and asks nobody to", async () => {
+  const built = freshApp(signedConfig({ securityPosture: "auto" }), fixtureScreen());
+  for (const flag of ["auto_pilot", "auto_pilot_god_mode"] as const)
+    await built.featureFlags.setEnabled(flag, scopeId("personal", "U1"), true, "U1");
+  const cmd = "!screened-run printf SCREENING_FIXTURE_BLOCK";
+  const blocked = await built.app.turn(dm(cmd, { origin: { kind: "human" } }));
+  assert.equal(blocked.status, "ok");
+  assert.equal(blocked.pendingApprovals, undefined);
+  assert.match(blocked.reply ?? "", /quarantined/);
+  assert.doesNotMatch(blocked.reply ?? "", /SCREENING_FIXTURE_BLOCK/);
 });
 
 test("enforced screening flags strict-posture inbound data before model execution", async () => {
