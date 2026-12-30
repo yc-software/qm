@@ -985,7 +985,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           await publishCommit(
             before,
             pushed,
-            head?.draft ?? null,
+            head?.storedDraft ?? null,
             { principalId: before.createdBy, action: "deploy_git_push" },
             version,
           );
@@ -1044,7 +1044,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         const published = await publishCommit(
           before,
           commit,
-          saved.draft,
+          saved.storedDraft,
           { principalId: actor, action: "deploy_version" },
           version,
         ).catch(async (error: unknown) => {

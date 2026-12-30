@@ -33,10 +33,11 @@ interface LiveEditDeps extends PublicationDeps {
 type AppFile = { path: string; data: Uint8Array };
 type SavedSource =
   | { files: ReadonlyArray<{ path: string; data: string | Uint8Array }> }
-  | { commit: string; tree: DeployGitTreeFile[]; head: Pick<SavedApp, "draft" | "commit"> | null }
+  | { commit: string; tree: DeployGitTreeFile[]; head: Omit<SavedApp, "tree"> | null }
   | { written: readonly AppFile[]; deletedPaths: readonly string[] };
 
 export interface SavedApp {
+  storedDraft: AppDraft | null;
   draft: AppDraft | null;
   commit: string;
   tree: DeployGitTreeFile[];
@@ -86,15 +87,13 @@ export function createLiveEdits(deps: LiveEditDeps) {
   }
 
   async function savedHeadOf(d: PublishedApp) {
-    const draft = await draftFor(d);
+    const storedDraft = await store.draftOf(d.id);
+    const draft = activeDraft(d, storedDraft);
     const commit = draft?.commit ?? currentVersionOf(d)?.commit;
-    return commit ? { draft, commit } : null;
+    return commit ? { storedDraft, draft, commit } : null;
   }
 
-  async function savedOf(
-    d: PublishedApp,
-    knownHead?: Pick<SavedApp, "draft" | "commit"> | null,
-  ): Promise<SavedApp | null> {
+  async function savedOf(d: PublishedApp, knownHead?: Omit<SavedApp, "tree"> | null): Promise<SavedApp | null> {
     const head = knownHead === undefined ? await savedHeadOf(d) : knownHead;
     return head ? { ...head, tree: await store.commitTreeOf(d.id, head.commit) } : null;
   }
@@ -235,6 +234,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
       const current = currentVersionOf(d);
       if (!current || !activeDraft(d, draft)) {
         if (d.currentVersion === d.appliedVersion) await store.deleteDraft(id, draft);
+        else await store.putDraft({ ...draft, publishAt: Date.now() + publishDelayMs });
         return false;
       }
       try {

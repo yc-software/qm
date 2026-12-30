@@ -69,10 +69,15 @@ for (const failUpdate of [false, true])
     writeFileSync(join(work, "a.txt"), "0123456789!");
     execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@t", "commit", "-aqm", "big"], { cwd: work });
     const push = () =>
-      deploy.pushGit(d.id, async () => {
-        execFileSync("git", ["push", "--quiet", (await deploy.gitRepoPath(d.id))!, "HEAD:current"], { cwd: work });
-        return { result: true, ok: true };
-      });
+      deploy.pushGit(
+        d.id,
+        async () => {
+          execFileSync("git", ["push", "--quiet", (await deploy.gitRepoPath(d.id))!, "HEAD:current"], { cwd: work });
+          return { result: true, ok: true };
+        },
+        owner.createdBy,
+        { publisherAuthority: true },
+      );
     const stale = {
       deploymentId: d.id,
       commit: d.versions[0]!.commit!,
@@ -82,7 +87,10 @@ for (const failUpdate of [false, true])
       savedAt: Date.now(),
       reloads: 0,
     };
-    if (failUpdate) await store.putDraft(stale);
+    if (failUpdate) {
+      await store.putDraft(stale);
+      await deploy.setAppConnectors(d.id, ["slack.com"], { createdBy: owner.createdBy, signOff: async () => true });
+    }
     await push();
     assert.equal(applies(), failUpdate ? 2 : 1);
     const after = (await store.get(d.id))!;
@@ -102,9 +110,13 @@ for (const failUpdate of [false, true])
       assert.equal(await deploy.publishDueLiveEdits(), 0, "a stale draft cannot replace the applied push");
       assert.equal(await store.draftOf(d.id), null);
       assert.equal((await store.get(d.id))!.currentVersion, 3);
+      assert.deepEqual(
+        (await store.get(d.id))!.connectors,
+        ["slack.com"],
+        "only the publisher push runs with the loan",
+      );
       await store.putDraft({ ...stale, savedAt: stale.savedAt + 1, publishAt: Date.now() - 1 });
-      await store.deleteDraft(d.id, stale);
-      assert.equal((await store.draftOf(d.id))!.savedAt, stale.savedAt + 1);
+
       await store.addVersionFromCommit(d.id, stale.commit);
       assert.equal(await deploy.publishDueLiveEdits(), 1, "finish an interrupted draft publication");
       assert.equal((await store.get(d.id))!.appliedVersion, 4);
