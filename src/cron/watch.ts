@@ -88,6 +88,9 @@ export function watchInstructions(cron: Cron, originSession?: string, finalWatch
     limit = `PR submission is limited to ${cron.watchSubmitSha}; recheck permission and eligibility.`;
   else if (cron.directMergeClaimed)
     limit = `Direct merge already attempted for ${cron.watchSubmitSha}. Read status only; never resubmit or enqueue.`;
+  else if (cron.watchedHeadSha) {
+    limit += ` The watched head is ${cron.watchedHeadSha}.`;
+  }
   return [
     originSession
       ? `Before acting read the originating conversation with sessions(action="read", target="${originSession}"). This fire's history is NOT the origin. Stop on cancellation, changed scope or uncertainty.`
