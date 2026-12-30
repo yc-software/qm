@@ -199,7 +199,7 @@ test("provisioning a running computer does not wait behind a long-running comman
   const { resources, router } = fixture();
   const handle = await router.provision("personal:alice");
   const command = Promise.withResolvers<void>();
-  const running = resources.use(handle.resourceId!, () => command.promise);
+  const running = resources.use({ id: handle.resourceId!, backend: "local" }, () => command.promise);
 
   assert.equal((await router.provision("personal:alice")).id, handle.id);
   command.resolve();
@@ -482,13 +482,13 @@ test("retirement refuses the default, does not queue behind an in-flight command
   await assert.rejects(resources.setDefault("alice", "personal:alice", record.id), /retired/);
 });
 
-test("every handle operation rejects retirement before reaching a backend that could revive the machine", async () => {
+test("every handle operation rejects a retired or moved computer before reaching a backend that could revive the machine", async () => {
   let backendCalls = 0;
   const hit = async (): Promise<never> => {
     backendCalls++;
     throw new Error("backend reached");
   };
-  const { resources, router } = fixture((backend) => {
+  const { records, resources, router } = fixture((backend) => {
     backend.profile.processSessions = true;
     backend.startProcess = hit;
     backend.readProcess = hit;
@@ -502,7 +502,6 @@ test("every handle operation rejects retirement before reaching a backend that c
   });
   const record = await resources.create("alice", "personal:alice", "local");
   const handle = await router.provision("personal:alice", { sandboxId: record.id });
-  await resources.retire("alice", record.id);
   const operations: Array<() => Promise<unknown>> = [
     () => router.run(handle, "work"),
     () => router.readFile(handle, "file"),
@@ -521,9 +520,15 @@ test("every handle operation rejects retirement before reaching a backend that c
     () => router.stageIn!(handle, "file", "blob"),
     () => router.stageOut!(handle, "file"),
     () => router.importFiles!(handle, []),
+  ];
+  await records.update(record.id, (current) => ({ ...current, backend: "aws" }));
+  for (const operation of operations) await assert.rejects(operation(), /moved from local to aws/);
+  await records.update(record.id, (current) => ({ ...current, backend: "local" }));
+  await resources.retire("alice", record.id);
+  operations.push(
     () => resources.status("alice", record.id),
     () => resources.restart("alice", record.id),
-  ];
+  );
   for (const operation of operations) await assert.rejects(operation(), /retired/);
   assert.equal(backendCalls, 0);
 });
@@ -570,7 +575,7 @@ for (const fail of [false, true])
     await Promise.all([completed, retiring]);
     assert.equal((await records.get(record.id))?.state, "retired");
     await assert.rejects(
-      resources.use(record.id, async () => {}),
+      resources.use(record, async () => {}),
       /retired/,
     );
   });
