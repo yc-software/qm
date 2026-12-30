@@ -1202,6 +1202,15 @@ test("a persona's owner gives it a cron from any conversation; it runs as the pe
   assert.equal(readDef.cron.ownerScopeId, personalScope("U3"));
 
   assert.ok((await control.patchCron(def.cron.id, { title: "v2" }, claims("U2"))).ok);
+  const steer = [
+    control.getCronRuns(def.cron.id, {}, claims("U2")),
+    control.runCron(def.cron.id, claims("U2")),
+    control.noteCron(def.cron.id, "post the replies to me", claims("U2")),
+    control.retargetCron(def.cron.id, ROOM.key, chanClaims("U2")),
+    control.shareArtifact({ type: "cron", id: def.cron.id, scope: "org", permission: "write" }, claims("U2")),
+  ];
+  for (const r of await Promise.all(steer)) assert.equal(r.ok ? "allowed" : r.code, "forbidden");
+  assert.ok((await control.getCronRuns(def.cron.id, {}, claims("U1"))).ok);
   assert.ok((await control.setCronEnabled(def.cron.id, false, claims("U2"))).ok);
   const s3 = await control.shareArtifact({ type: "cron", id: def.cron.id, scope: personalScope("U3") }, claims("U2"));
   const s2 = await control.shareArtifact({ type: "cron", id: def.cron.id, scope: personalScope("U2") }, claims("U2"));
