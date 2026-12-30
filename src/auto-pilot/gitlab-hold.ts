@@ -30,6 +30,7 @@ function heldQuickAction(value: unknown, fields: string[], runs = false): boolea
 }
 
 const GITLAB_PARENT_SEGMENTS = new Map([
+  ["api", 2],
   ["projects", 2],
   ["groups", 2],
   ["users", 2],
@@ -38,13 +39,26 @@ const GITLAB_PARENT_SEGMENTS = new Map([
   ["manage", 1],
 ]);
 
-function gitlabResource(path: string[]): string[] {
-  let at = 0;
-  for (let skip; (skip = GITLAB_PARENT_SEGMENTS.get(segments(path[at] ?? "")[0] ?? ""));) at += skip;
-  return path.slice(at);
+function gitlabResource(url: URL): string[] {
+  let route = url.pathname.split("/").filter((segment) => segments(segment).length);
+  for (let skip: number | undefined = 0; skip !== undefined; skip = GITLAB_PARENT_SEGMENTS.get(route[0] ?? "")) {
+    const [next = "", ...rest] = route.slice(skip);
+    route = [...segments(next), ...rest];
+  }
+  return route;
 }
 
 const withoutFormat = (segment: string) => segment.split(".")[0]!;
+
+function gitlabRoute(url: URL) {
+  const route = gitlabResource(url);
+  const path = segments(route.join("/")).map(withoutFormat);
+  return { route, path, resource: path[0] ?? "" };
+}
+
+const FILE_RESOURCES = ["packages", "secure_files", "terraform", "uploads", "wikis"];
+
+export const takesJson = (url: URL) => isGitLab(url) && !FILE_RESOURCES.includes(gitlabRoute(url).resource);
 
 function repositoryWrite(method: string, route: string[], body: string | undefined): "code" | "comment" | "other" {
   const [, kind = "", , action = ""] = route.map((segment) => withoutFormat(segments(segment).join("/")));
@@ -60,8 +74,12 @@ const PUSH_ONLY =
 
 const APPROVAL_REFUSED = "an approval is a person's to give";
 
-function heldWrite(method: string, url: URL, body: string | undefined, route: string[], path: string[]) {
-  const resource = path[0] ?? "";
+function heldWrite(
+  method: string,
+  url: URL,
+  body: string | undefined,
+  { route, path, resource }: ReturnType<typeof gitlabRoute>,
+) {
   if (method !== "DELETE" && (resource.endsWith("_tokens") || resource.endsWith("keys")))
     return "an access token or key made here would let this computer merge without QM";
   if (resource === "mcp") return "GitLab's MCP server has its own merge tool; make GitLab writes with the REST API";
@@ -71,6 +89,7 @@ function heldWrite(method: string, url: URL, body: string | undefined, route: st
   if (action === "approve") return APPROVAL_REFUSED;
   if (resource === "merge_trains")
     return "send the merge request's own merge call, and QM adds it to the merge train where the project uses one";
+  if (!takesJson(url)) return undefined;
   const parsed = body ? json(body) : {};
   if (url.search || !parsed) return "put a GitLab write's parameters in one JSON object body, not in the URL or a form";
   if (resource === "releases" && "ref" in parsed) return PUSH_ONLY;
@@ -80,10 +99,9 @@ function heldWrite(method: string, url: URL, body: string | undefined, route: st
 }
 
 export function gitlabHold(method: string, url: URL, body: string | undefined): { refused?: string; merge: boolean } {
-  const route = gitlabResource(url.pathname.split("/").filter(Boolean).slice(2));
-  const path = segments(route.join("/")).map(withoutFormat);
+  const at = gitlabRoute(url);
   return {
-    refused: heldWrite(method, url, body, route, path),
-    merge: path[0] === "merge_requests" && path.at(-1) === "merge",
+    refused: heldWrite(method, url, body, at),
+    merge: at.resource === "merge_requests" && at.path.at(-1) === "merge",
   };
 }

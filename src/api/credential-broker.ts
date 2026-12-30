@@ -19,7 +19,7 @@ import type { CredentialUsageSink } from "../admin/credential-usage-sink.ts";
 import type { DecryptedServiceCredential, ServiceCredentialReader } from "../credentials/keychain.ts";
 import { credentialInjectionError, credentialRequestHeaders } from "../credentials/credential-injection.ts";
 import { GITLAB } from "../credentials/git-remotes.ts";
-import { isGitLab } from "../auto-pilot/gitlab-hold.ts";
+import { isGitLab, takesJson } from "../auto-pilot/gitlab-hold.ts";
 import {
   autoPilotMergeCheck,
   mergeStatus,
@@ -566,7 +566,7 @@ export async function brokerCredentialCall(opts: {
       method,
       headers: brokerRequestHeaders(
         rec,
-        callerHeaders(body.headers, claims.autoPilot && method !== "GET" && isGitLab(parsed)),
+        callerHeaders(body.headers, claims.autoPilot && method !== "GET" && takesJson(parsed)),
         actor,
       ),
       ...(typeof body.body === "string" ? { body: body.body } : {}),
