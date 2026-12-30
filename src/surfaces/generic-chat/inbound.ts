@@ -189,7 +189,7 @@ export function createGenericChatInbound(deps: {
       const internal = internalIds(humans);
       const known =
         !openGroup && !invalidateRoster && !actorConflict && internal.length > 0 && internal.length === humans.length;
-      const [persisted] = await Promise.all([
+      const [persisted, vouched] = await Promise.all([
         known && !listed ? undefined : deps.registerGroup(tenant, container, known ? internal : undefined, observedAt),
         observeGroup?.(
           tenant,
@@ -200,7 +200,7 @@ export function createGenericChatInbound(deps: {
           { surface },
         ),
       ]);
-      return persisted === false;
+      return { stale: known && persisted === false, vouched };
     }
     let humans: ActorAssertion[];
     try {
@@ -215,20 +215,20 @@ export function createGenericChatInbound(deps: {
     }
     const guests = humans.filter((p) => p.isExternalGuest).length;
     const guestsWelcome = event.protocol === 2 && chat.kind === "group";
-    const stale = await recordGroup(humans);
+    const roster = await recordGroup(humans);
     if ((guests && !guestsWelcome) || !listed || actorConflict) {
       console.log(
         `[${surface}] ignoring chat ${chat.id}: ${guests} member(s) not vouched for as internal, author listed: ${Boolean(listed)}`,
       );
       return { ignored: "unvouched_participants" } as const;
     }
-    if (stale) {
+    if (roster?.stale) {
       console.log(`[generic-chat] ignoring chat ${chat.id}: group roster observation is older than stored membership`);
       return { ignored: "stale_roster" } as const;
     }
     if (deps.onVouchedMembers) {
       try {
-        await deps.onVouchedMembers(internalIds(humans), observedAt);
+        await deps.onVouchedMembers(roster ? (roster.vouched ?? []) : internalIds(humans), observedAt);
       } catch (error) {
         await recordGroup([]).catch((e) => swallow("generic-chat: invalidate group on reactivation failure", e));
         throw error;

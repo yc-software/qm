@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import type { PgPool, PoolClient } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { SLACK } from "../surfaces/registry.ts";
-import { GENERIC_CHAT } from "../surfaces/generic-chat/protocol.ts";
 import {
   normDirectoryQuery,
   type ChannelMembership,
@@ -374,7 +373,7 @@ export function createDirectorySync(
             Number(prior.observed_at) > observedAt ||
             (sameStampConflict && !prior.roster_known && known))
         )
-          return surface !== GENERIC_CHAT && sameRoster;
+          return sameRoster;
         if (!prior && surface === SLACK && observedAt !== undefined) {
           const newer = await client.query(
             "SELECT 1 FROM directory_sync WHERE tenant_id = $3 AND org_id = $1 AND groups_synced_at >= $2",

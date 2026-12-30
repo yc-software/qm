@@ -963,7 +963,7 @@ test("a chat with any member neither the deployment nor the host vouches for, or
     assert.equal((await deliver(stale, observed - 1)).body.ignored, "stale_roster");
     const mixed = event({ protocol: 2, eventId: "ev-stale-mixed", messageId: "1047" });
     mixed.chat.members.push(founder, { id: "10", name: "Guest" });
-    assert.equal((await deliver(mixed, observed - 1)).body.ignored, "stale_roster");
+    assert.equal((await deliver(mixed, observed - 1)).body.ignored, undefined);
     assert.equal(
       await withTenant(TEST_TENANT, () => built.identity.deactivationSource(founder.email)),
       "directory-sync",
@@ -972,6 +972,9 @@ test("a chat with any member neither the deployment nor the host vouches for, or
     synced.message.user = founder;
     synced.chat.members.push(founder);
     assert.equal((await deliver(synced, observed + 1)).body.ignored, undefined);
+    const delayed = event({ eventId: "ev-delayed-identical", messageId: "1049" });
+    delayed.chat.members.push(founder);
+    assert.equal((await deliver(delayed, observed)).body.ignored, undefined);
     await settle(async () => genericChat.shown().some((m) => m.thread_id === "1044" && m.body === "back"));
     const unvouched = await withTenant(TEST_TENANT, () => built.identity.classify("founder@startup.dev"));
     assert.equal(unvouched.type, "internal");

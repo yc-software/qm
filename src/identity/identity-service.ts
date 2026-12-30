@@ -114,13 +114,9 @@ export function createIdentityService(
     deactivated.set(key, record);
   }
 
-  async function reactivateNow(
-    externalIds: string[],
-    predicate?: (record: DeactivationRecord) => boolean,
-  ): Promise<void> {
-    if (!externalIds.length) return;
-    await store.deleteMany(externalIds.flatMap(storeKeys), predicate);
-    for (const id of externalIds) roster().deactivated.delete(personKey(id));
+  async function reactivateNow(externalId: string): Promise<void> {
+    for (const key of storeKeys(externalId)) await store.delete(key);
+    roster().deactivated.delete(personKey(externalId));
   }
 
   return {
@@ -129,7 +125,7 @@ export function createIdentityService(
     deactivationSource(externalId: string): DeactivationSource | undefined {
       return roster().deactivated.get(personKey(externalId))?.source;
     },
-    reactivate: (externalId) => exclusive(() => reactivateNow([externalId])),
+    reactivate: (externalId) => exclusive(() => reactivateNow(externalId)),
     recordDirectorySync: async (removedIds, presentIds, vouchedAt) => {
       await refresh();
       return exclusive(async () => {
@@ -144,13 +140,17 @@ export function createIdentityService(
         for (const id of presentIds) {
           const key = personKey(id);
           if (deactivated.get(key)?.source !== "directory-sync" || seen.has(key)) continue;
-          seen.add(key);
+          if (vouchedAt === undefined) await reactivateNow(id);
+          else seen.add(key);
           outcome.reactivated.push(id);
         }
-        await reactivateNow(
-          outcome.reactivated,
-          (record) => record.source === "directory-sync" && (vouchedAt === undefined || vouchedAt > record.at),
-        );
+        if (vouchedAt !== undefined && seen.size) {
+          await store.deleteMany(
+            outcome.reactivated.flatMap(storeKeys),
+            (record) => record.source === "directory-sync" && vouchedAt > record.at,
+          );
+          for (const key of seen) deactivated.delete(key);
+        }
         return outcome;
       });
     },
