@@ -40,12 +40,15 @@ const GITLAB_PARENT_SEGMENTS = new Map([
 ]);
 
 function gitlabResource(url: URL): string[] {
-  let route = url.pathname.split("/").filter((segment) => segments(segment).length);
-  for (let skip: number | undefined = 0; skip !== undefined; skip = GITLAB_PARENT_SEGMENTS.get(route[0] ?? "")) {
-    const [next = "", ...rest] = route.slice(skip);
-    route = [...segments(next), ...rest];
+  const left = url.pathname
+    .split("/")
+    .filter((segment) => segments(segment).length)
+    .reverse();
+  for (let skip: number | undefined = 0; skip !== undefined; skip = GITLAB_PARENT_SEGMENTS.get(left.at(-1) ?? "")) {
+    if (skip) left.splice(-skip);
+    for (const segment of segments(left.pop() ?? "").reverse()) left.push(segment);
   }
-  return route;
+  return left.reverse();
 }
 
 const withoutFormat = (segment: string) => segment.split(".")[0]!;
