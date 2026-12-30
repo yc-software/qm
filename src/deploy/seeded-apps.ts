@@ -97,9 +97,8 @@ export async function ensureSeededApp(
       version.homeDir !== undefined ||
       !samePerson(version.env?.QM_APP_OWNER, person) ||
       Object.keys(version.env ?? {}).length !== 1 ||
-      !source ||
-      seedFingerprint(source.tree) !== existing.seedHash;
-    if (!customized && existing.seedHash !== latest) return install(existing);
+      (source !== null && seedFingerprint(source.tree) !== existing.seedHash);
+    if (!customized && source !== null && existing.seedHash !== latest) return install(existing);
     return { app: existing, customized, updateAvailable: customized && existing.seedHash !== latest };
   });
 }
