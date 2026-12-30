@@ -2,7 +2,7 @@ import { createPgPool, migrateDatabase, type PgPool } from "../persistence/pg-po
 import { PGVECTOR_MAX_DIMENSIONS, unitVector } from "../model/embeddings.ts";
 import { claimRows, type ClaimedRow } from "../tenants/claim.ts";
 import type { RoomNoteRow, RoomNotesInput } from "./memory-service.ts";
-import { queryRoomNotes } from "./room-notes-sql.ts";
+import { distanceCutoffs, queryRoomNotes } from "./room-notes-sql.ts";
 
 export interface MemoryVector {
   scope: string;
@@ -78,7 +78,6 @@ export function createPostgresVectorStore(connectionString: string): MemoryVecto
         throw new Error(`Memory vector search limit must be a positive integer, got ${input.limit}`);
       if (!input.ids.length) return [];
       const vector = unitVector(input.vector);
-      const minSimilarity = input.minSimilarity ?? 0.2;
       const rows = await (
         await db()
       ).q(
@@ -114,8 +113,7 @@ export function createPostgresVectorStore(connectionString: string): MemoryVecto
           input.model,
           vector.length,
           JSON.stringify(vector),
-          1 - minSimilarity,
-          1 - Math.min(0.2, minSimilarity),
+          ...distanceCutoffs(input.minSimilarity),
           input.ids,
           input.limit,
           SKETCH_CANDIDATES_PER_RESULT,
