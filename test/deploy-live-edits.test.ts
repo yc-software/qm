@@ -168,6 +168,24 @@ test("a selected but unapplied replacement requires a full publish before live e
   assert.equal((await h.deployStore.get(d.id))!.appliedVersion, 3);
 });
 
+test("a failed non-hot edit must be applied before its draft is marked running", async () => {
+  const h = harness();
+  const d = await publishApp(h, "unplaced");
+  await h.deployStore.putDraft({
+    deploymentId: d.id,
+    commit: d.versions[0]!.commit!,
+    entrypoint: PRODUCTION,
+    hot: false,
+    savedBy: OWNER,
+    savedAt: Date.now(),
+    reloads: 1,
+    publishAt: Date.now() - 1,
+    failure: "provider edit failed",
+  });
+  assert.equal(await h.deploy.publishDueLiveEdits(), 1);
+  assert.equal(h.state.reconciles.length, 2);
+});
+
 test("a git push to a running app is saved live like a republish", async () => {
   const h = harness();
   const d = await publishApp(h, "live-push");
