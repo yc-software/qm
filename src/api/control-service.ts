@@ -57,6 +57,7 @@ import {
 import { parseScopeId, scopeId, type Permission, type ScopeId } from "../types.ts";
 import {
   administersCron,
+  administersCronFires,
   canAdministerCron,
   cronTaskRewrite,
   ownsGuestCron,
@@ -483,7 +484,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     return { ok: true, cron, ownFire };
   }
   async function authorizedCronRun(id: string, capability: ActionClaims) {
-    const auth = await authorizedCron(id, capability);
+    const auth = await authorizedCron(id, capability, false, administersCronFires);
     if (!auth.ok || parseScopeId(auth.cron.ownerScopeId).kind !== "personal") return auth;
     if (
       capability.audienceScopeId !== auth.cron.ownerScopeId ||
@@ -796,7 +797,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           message: "the note can't include the cron runtime context markers — write a plain report instead",
         };
       }
-      const auth = await authorizedCron(id, capability, true);
+      const auth = await authorizedCron(id, capability, true, administersCronFires);
       if (!auth.ok) return auth;
       const { cron, ownFire } = auth;
       if (cron.archived) {
@@ -871,7 +872,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async retargetCron(id, destinationKey, capability) {
-      const auth = await authorizedCron(id, capability);
+      const auth = await authorizedCron(id, capability, false, administersCronFires);
       if (!auth.ok) return auth;
       const { cron } = auth;
       const resolved = resolveCapabilityDestination(capability, destinationKey);
@@ -1102,6 +1103,12 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const noun = ARTIFACT_NOUN[req.type];
       if (!(await canShareArtifact(app, req.type, home, cron, capability)))
         return { ok: false, code: "forbidden", message: `only someone who manages this ${noun} can share it` };
+      if (cron && !remove && permission === "write" && !(await administersCronFires(app, cron, capability)))
+        return {
+          ok: false,
+          code: "forbidden",
+          message: "only the cron's owner can grant write on a cron that runs as them",
+        };
       if (req.move && !(await managesHome(app, req.type, home, capability)))
         return { ok: false, code: "forbidden", message: `only the ${noun}'s owner can move it; share it instead` };
       if (
