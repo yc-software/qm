@@ -163,8 +163,8 @@ test("ack presenter does not report a failed post as surfaced", async () => {
 
 test("renderGoalNotice: one line per status, floor shown while active", () => {
   assert.equal(
-    renderGoalNotice({ objective: "get the tests\ngreen <fast>", status: "active", floor: "30m" }, escapeSlackText),
-    "◐ Pursuing goal: get the tests green &lt;fast&gt; · at least 30m",
+    renderGoalNotice({ objective: `go\n<now>${"🚀".repeat(67)}`, status: "active", floor: "30m" }, escapeSlackText),
+    `◐ Pursuing goal: go &lt;now&gt;${"🚀".repeat(65)}… · at least 30m`,
   );
   assert.equal(renderGoalNotice({ objective: "obj", status: "complete" }, escapeSlackText), "✓ Goal complete: obj");
   assert.equal(renderGoalNotice({ objective: "obj", status: "cancelled" }, escapeSlackText), "✕ Goal cancelled: obj");

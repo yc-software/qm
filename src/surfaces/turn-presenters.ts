@@ -1,3 +1,4 @@
+import { snippet } from "../../plugins/chassis/src/text.ts";
 import { swallow } from "../util/errors.ts";
 import type { WornPersona } from "../types.ts";
 
@@ -85,12 +86,7 @@ export interface GoalNoticeView {
 }
 
 export function renderGoalNotice(goal: GoalNoticeView, escape: (text: string) => string): string {
-  const oneLine = goal.objective
-    .replace(/[\r\n\t]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const bounded = oneLine.length > 140 ? `${oneLine.slice(0, 139)}…` : oneLine;
-  const objective = escape(bounded);
+  const objective = escape(snippet(goal.objective, 140));
   if (goal.status === "complete") return `✓ Goal complete: ${objective}`;
   if (goal.status === "cancelled") return `✕ Goal cancelled: ${objective}`;
   if (goal.status === "paused") return `⏸ Goal paused: ${objective}`;
