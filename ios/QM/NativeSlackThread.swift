@@ -72,7 +72,7 @@ struct NativeSlackRow<Content: View>: View {
           .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 3))
       }
       if let time {
-        Text(time, format: .dateTime.hour().minute()).font(.caption).foregroundStyle(.secondary)
+        Text(MessageTime.format(time)).font(.caption).foregroundStyle(.secondary)
       }
     }
     .accessibilityElement(children: .combine)
@@ -85,56 +85,12 @@ private struct NativeSlackAvatar: View {
   let imageURL: URL?
   let client: APIClient
   @State private var resolved: URL?
-  @MainActor private static var photos: [String: Task<URL?, Never>] = [:]
-
-  private struct Match: Decodable {
-    let principalId: String
-    let avatarUrl: String?
-  }
-  private struct Matches: Decodable { let matches: [Match] }
 
   var body: some View {
-    Group {
-      if let url = imageURL ?? resolved {
-        AsyncImage(url: url) { image in
-          image.resizable().scaledToFill()
-        } placeholder: {
-          initials
-        }
-      } else {
-        initials
+    NativePersonAvatar(key: speakerID ?? name, name: name, url: imageURL ?? resolved)
+      .task(id: speakerID) {
+        guard imageURL == nil, let speakerID else { return }
+        resolved = await DirectoryPeople.person(speakerID, client: client)?.avatar
       }
-    }
-    .frame(width: 36, height: 36)
-    .clipShape(RoundedRectangle(cornerRadius: 8))
-    .accessibilityHidden(true)
-    .task(id: speakerID) { await resolve() }
-  }
-
-  private var initials: some View {
-    let hue = Double(name.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xFFFF }) / 65535
-    return Text(String(name.prefix(1)).uppercased())
-      .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-      .frame(width: 36, height: 36)
-      .background(Color(hue: hue, saturation: 0.45, brightness: 0.6))
-  }
-
-  private func resolve() async {
-    guard imageURL == nil, let speakerID else { return }
-    let lookup =
-      Self.photos[speakerID]
-      ?? Task { [client] in
-        do {
-          let found: Matches = try await client.fetch(
-            "api/directory/resolve", query: [.init(name: "q", value: speakerID)])
-          let raw = found.matches.first { $0.principalId == speakerID }?.avatarUrl
-          return raw.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil }
-        } catch {
-          Log.background.failure("Slack speaker photo", error)
-          return nil
-        }
-      }
-    Self.photos[speakerID] = lookup
-    resolved = await lookup.value
   }
 }

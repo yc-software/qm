@@ -13,13 +13,14 @@ struct FileAttachmentView: View {
       showingPreview = true
     } label: {
       HStack(spacing: 12) {
-        Image(systemName: "doc").font(.title3)
+        Image(systemName: file.mimetype?.hasPrefix("image/") == true ? "photo" : "doc")
+          .font(.title3)
         VStack(alignment: .leading, spacing: 3) {
           Text(file.name?.isEmpty == false ? file.name! : "Attachment")
             .font(.body).lineLimit(2).multilineTextAlignment(.leading)
           Text(
             FilePreviewResource.path(for: file.artifactId) == nil
-              ? "Preview unavailable" : "Open file"
+              ? "Preview unavailable" : MessageFileKind.caption(file)
           )
           .font(.caption).foregroundStyle(.secondary)
         }
@@ -39,11 +40,13 @@ struct FileAttachmentView: View {
 
 enum FilePreviewResource {
   case file(DeliveredFile)
+  case workspaceFile(String)
   case draft(UploadAttachment, account: String)
 
   var name: String? {
     switch self {
     case .file(let file): file.name
+    case .workspaceFile(let name): name
     case .draft(let attachment, _): attachment.name
     }
   }
@@ -51,13 +54,14 @@ enum FilePreviewResource {
   var canLoad: Bool {
     switch self {
     case .file(let file): Self.path(for: file.artifactId) != nil
+    case .workspaceFile: true
     case .draft(let attachment, _): attachment.localSHA != nil
     }
   }
 
   var loadingDescription: String {
     switch self {
-    case .file: "Downloading file…"
+    case .file, .workspaceFile: "Downloading file…"
     case .draft: "Opening file…"
     }
   }
@@ -77,6 +81,12 @@ enum FilePreviewResource {
       loaded = try TemporaryPreviewFile(
         moving: downloaded.url,
         name: file.name?.isEmpty == false ? file.name : downloaded.suggestedFilename)
+    case .workspaceFile(let name):
+      let downloaded = try await client.download(
+        "api/files/by-name/content", query: [.init(name: "name", value: name)])
+      defer { try? FileManager.default.removeItem(at: downloaded.url) }
+      try Task.checkCancellation()
+      loaded = try TemporaryPreviewFile(moving: downloaded.url, name: name)
     case .draft(let attachment, let account):
       guard let sha = attachment.localSHA else {
         throw QMError.message(
@@ -220,7 +230,11 @@ struct FilePreviewSheet: View {
   @State private var attempt = 0
 
   init(file: DeliveredFile, client: APIClient) {
-    resource = .file(file)
+    self.init(resource: .file(file), client: client)
+  }
+
+  init(resource: FilePreviewResource, client: APIClient) {
+    self.resource = resource
     self.client = client
   }
 
@@ -363,29 +377,5 @@ private struct NativeFilePreview: UIViewControllerRepresentable {
     {
       file.url as NSURL
     }
-  }
-}
-
-struct NativePlaygroundCard: View {
-  let artifact: NativePlayground
-  let client: APIClient
-  @State private var showingSource = false
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Label(artifact.title, systemImage: "app.dashed").font(.headline)
-      Text("Interactive content created by QM").font(.caption).foregroundStyle(.secondary)
-      HStack {
-        Link(
-          "Open in browser",
-          destination: client.url("api/playgrounds/\(artifact.artifactId.apiComponent)"))
-        Spacer()
-        Button("HTML file") { showingSource = true }
-      }
-    }.padding().background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 12))
-      .sheet(isPresented: $showingSource) {
-        FilePreviewSheet(
-          file: .init(name: artifact.title + ".html", artifactId: artifact.artifactId),
-          client: client)
-      }
   }
 }
