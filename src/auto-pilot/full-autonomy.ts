@@ -4,7 +4,7 @@ import { isSessionTurn } from "../core/turn-origin.ts";
 import type { CronStore } from "../cron/cron-store.ts";
 import { personKey } from "../directory/person.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
-import type { RunStore } from "../runs/run-store.ts";
+import type { OpeningChain, RunStore } from "../runs/run-store.ts";
 import { cronIdOf, sessionOrigin, type SessionStore } from "../sessions/session-store.ts";
 import { delegatedAuthorization } from "../sessions/session-syscalls.ts";
 import { uiStateId, type UiStateStore } from "../surfaces/ui-state.ts";
@@ -30,10 +30,7 @@ export async function autoPilotMode(deps: ModeDeps, actorId: string): Promise<"o
 const carriesOthersWords = (threadRef: string): boolean =>
   meetingIdOf(threadRef) !== undefined || threadRef.startsWith("slack-account:");
 
-async function rootsOf(chain: Session[], sessions: Pick<SessionStore, "sameScopeAncestors">) {
-  const children = chain.filter((session) => session.parentSessionId).map((session) => session.threadRef);
-  const ancestors = children.length ? await sessions.sameScopeAncestors([...new Set(children)]) : [];
-  const known = new Map([...chain, ...ancestors].map((session) => [session.id, session]));
+function rootsOf(chain: Session[], known: Map<string, Session>) {
   const roots: Session[] = [];
   for (const session of chain) {
     const seen = new Set<string>();
@@ -60,19 +57,22 @@ export async function fullAutonomyTurn(
     startedBy: Session[];
   },
   deps: {
-    sessions: Pick<SessionStore, "sameScopeAncestors" | "get" | "getByThread">;
-    runs: Pick<RunStore, "get" | "firstRequest">;
+    sessions: Pick<SessionStore, "sameScopeAncestors">;
+    runs: Pick<RunStore, "openingChain">;
     crons?: Pick<CronStore, "list">;
   },
 ): Promise<boolean> {
   if (!turn.personAuthority || turn.readOnly || turn.posture === "strict") return false;
   const cronIds = new Set<string>();
   const visited = new Set<string>();
-  let chain = [turn.session, ...turn.startedBy];
+  const chain = [turn.session, ...turn.startedBy];
+  if (chain.some((session) => session.scopeId !== personalScope(turn.actorId))) return false;
+  const children = chain.filter((session) => session.parentSessionId).map((session) => session.threadRef);
+  const ancestors = children.length ? await deps.sessions.sameScopeAncestors([...new Set(children)]) : [];
+  let roots = rootsOf(chain, new Map([...chain, ...ancestors].map((session) => [session.id, session])));
   let automated = turn.automated;
+  let history: OpeningChain | undefined;
   for (;;) {
-    if (chain.some((session) => session.scopeId !== personalScope(turn.actorId))) return false;
-    const roots = await rootsOf(chain, deps.sessions);
     if (!roots?.length) return false;
     for (const root of roots) {
       const cronId = cronIdOf(root.threadRef);
@@ -83,12 +83,20 @@ export async function fullAutonomyTurn(
     if (!automated || cronIdOf(starter.threadRef)) break;
     if (visited.has(starter.id)) return false;
     visited.add(starter.id);
-    const first = await deps.runs.firstRequest(tenant, starter.threadRef);
+    const snapshot = (history ??= await deps.runs.openingChain(tenant, starter));
+    const first = snapshot.openings.get(starter.threadRef);
     if (!first || first.actor.id !== turn.actorId) return false;
     if (!isSessionTurn(first)) break;
-    const opening = await delegatedAuthorization(first, deps);
-    if (!opening || opening.readOnly) return false;
-    chain = opening.startedBy;
+    const opening = await delegatedAuthorization(first, {
+      runs: { get: async (id) => snapshot.runs.get(id) ?? null },
+      sessions: {
+        get: async (id) => snapshot.sessions.get(id) ?? null,
+        getByThread: async (ref) => snapshot.byThread.get(ref) ?? null,
+      },
+    });
+    if (!opening || opening.readOnly || opening.startedBy.some((s) => s.scopeId !== personalScope(turn.actorId)))
+      return false;
+    roots = rootsOf(opening.startedBy, snapshot.sessions);
     automated = opening.origin.kind === "automation";
   }
   if (!cronIds.size) return true;

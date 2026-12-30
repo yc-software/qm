@@ -1,14 +1,13 @@
 import type { PgPool } from "../persistence/pg-pool.ts";
-import type { TurnRequest } from "../types.ts";
-import type { ApprovalDecisionsInFlight, Run, RunStore } from "./run-store.ts";
+import { rowToSession } from "../sessions/session-rows.ts";
+import type { Session, TurnRequest } from "../types.ts";
+import type { ApprovalDecisionsInFlight, DelegatingRun, Run, RunStore } from "./run-store.ts";
 import { rowToRun, turnOrder } from "./run-rows.ts";
 
-export function createRunReads(
-  pg: PgPool,
-): Pick<
+type RunReads = Pick<
   RunStore,
   | "getByDedupKey"
-  | "firstRequest"
+  | "openingChain"
   | "requestSources"
   | "activeForThreads"
   | "approvalDecisionsInFlight"
@@ -19,37 +18,69 @@ export function createRunReads(
   | "inFlight"
   | "activeSessionIds"
   | "list"
-> {
+>;
+
+function openingChain(pg: PgPool): RunStore["openingChain"] {
+  return async (tenant, session) => {
+    const rows = await pg.forTenant(tenant).q(
+      `WITH RECURSIVE chain(id, run_id, opening) AS (
+           SELECT $2::text, NULL::text, true
+           UNION
+           SELECT edge.* FROM chain c
+           JOIN sessions s ON s.tenant_id = $1 AND s.scope_id = $3 AND s.id = c.id
+           LEFT JOIN runs r ON r.tenant_id = $1 AND r.id = c.run_id
+           CROSS JOIN LATERAL (
+             SELECT s.parent_session_id, NULL::text, c.opening AND c.run_id IS NULL
+               WHERE s.parent_session_id IS NOT NULL
+             UNION ALL
+             (SELECT s.id, first_run.id, true FROM runs first_run
+               WHERE c.opening AND c.run_id IS NULL AND s.parent_session_id IS NULL
+                 AND first_run.tenant_id = $1 AND first_run.session_id = s.thread_ref
+               ORDER BY first_run.created_at, first_run.seq LIMIT 1)
+             UNION ALL
+             SELECT sender.id, NULL::text, false FROM sessions sender
+               WHERE sender.tenant_id = $1 AND sender.id = r.request::jsonb->>'sessionSenderId'
+             UNION ALL
+             SELECT source.id, parent.id, false FROM runs parent
+               JOIN sessions source ON source.tenant_id = $1 AND source.thread_ref = parent.session_id
+               WHERE parent.tenant_id = $1 AND parent.id = r.request::jsonb->>'delegatingRunId'
+             UNION ALL
+             SELECT s.id, NULL::text, true WHERE NOT c.opening AND r.request::jsonb->'origin'->>'kind' = 'automation'
+               AND r.request::jsonb->>'delegatingRunId' IS NULL
+           ) edge
+         )
+         SELECT s.id, s.scope_id, s.thread_ref, s.type, s.created_at, s.parent_session_id, s.spawn_meta,
+                c.opening, r.id AS run_id, r.request
+           FROM chain c JOIN sessions s ON s.tenant_id = $1 AND s.scope_id = $3 AND s.id = c.id
+           LEFT JOIN runs r ON r.tenant_id = $1 AND r.id = c.run_id`,
+      [tenant.id, session.id, session.scopeId],
+    );
+    const sessions = new Map<string, Session>();
+    const byThread = new Map<string, Session>();
+    const runs = new Map<string, DelegatingRun>();
+    const openings = new Map<string, Run["request"]>();
+    for (const row of rows) {
+      const s = rowToSession(row);
+      sessions.set(s.id, s);
+      byThread.set(s.threadRef, s);
+      if (typeof row.run_id !== "string" || typeof row.request !== "string") continue;
+      const request: Run["request"] = JSON.parse(row.request);
+      runs.set(row.run_id, { id: row.run_id, sessionId: s.threadRef, request });
+      if (row.opening) openings.set(s.threadRef, request);
+    }
+    return { sessions, byThread, runs, openings };
+  };
+}
+
+export function createRunReads(pg: PgPool): RunReads {
   const { query: q } = pg;
-  const reads: Pick<
-    RunStore,
-    | "getByDedupKey"
-    | "firstRequest"
-    | "requestSources"
-    | "activeForThreads"
-    | "approvalDecisionsInFlight"
-    | "hasRunningForThreads"
-    | "activeForThread"
-    | "inFlightForThread"
-    | "inFlightForThreads"
-    | "inFlight"
-    | "activeSessionIds"
-    | "list"
-  > = {
+  const reads: RunReads = {
+    openingChain: openingChain(pg),
+
     async getByDedupKey(dedupKey, client) {
       const sql = `SELECT * FROM runs WHERE idempotency_key = $1`;
       const { rows } = client ? await client.query(sql, [dedupKey]) : await q(sql, [dedupKey]);
       return rows[0] ? rowToRun(rows[0]) : null;
-    },
-
-    async firstRequest(tenant, threadRef) {
-      const [row] = await pg
-        .forTenant(tenant)
-        .q(`SELECT request FROM runs WHERE tenant_id = $1 AND session_id = $2 ORDER BY created_at, seq LIMIT 1`, [
-          tenant.id,
-          threadRef,
-        ]);
-      return row ? (JSON.parse(row.request as string) as Run["request"]) : null;
     },
 
     async requestSources(tenant, runIds) {

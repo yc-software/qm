@@ -12,6 +12,7 @@ import { buildApp } from "../src/wiring.ts";
 import type { Principal, Session } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
+import { cronIdOf } from "../src/sessions/session-store.ts";
 import { fullAutonomyTurn } from "../src/auto-pilot/full-autonomy.ts";
 import { testCore } from "./support/build-app.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
@@ -130,7 +131,7 @@ test("a session's same-scope ancestors come back nearest first, skipping ancesto
   }
 });
 
-test("full autonomy eligibility costs the same number of queries for a chain of 2 sessions or 12, over shared or distinct roots", async () => {
+test("full autonomy eligibility takes the same queries across 2 or 12 children or automated chats", async (t) => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "autonomy-")), seedSkills: false }));
   try {
     const own = personalScope("U1");
@@ -169,6 +170,19 @@ test("full autonomy eligibility costs the same number of queries for a chain of 
         built,
       );
     const queries = (chain: Session[]) => queriesOf(async () => assert.equal(await eligible(chain), true));
+    const wake = async (session: Session) =>
+      (
+        await built.runs.enqueue({
+          sessionId: session.threadRef,
+          request: {
+            surface: "web",
+            actor: { id: "U1", type: "internal" },
+            conversation: { kind: "dm", threadRef: session.threadRef, audience: [] },
+            origin: { kind: "automation" },
+            text: "continue",
+          },
+        })
+      ).run;
     const shared = await schedule("shared", true);
     const distinct: Session[] = [];
     const repeated: Session[] = [];
@@ -182,6 +196,29 @@ test("full autonomy eligibility costs the same number of queries for a chain of 
     assert.ok(short > 0);
     assert.deepEqual([await queries(distinct), await queries(repeated)], [short, short]);
     assert.equal(await eligible([...distinct, await under(await schedule("unmarked"), "unmarked")]), false);
+    let sender = await built.sessions.getOrCreateByThread(shared, "dm", own, undefined, "web");
+    const counts: number[] = [];
+    for (let depth = 1; depth <= 12; depth++) {
+      const source = await wake(sender);
+      const chat = await built.sessions.getOrCreateByThread(`web:U1:${depth}`, "dm", own, undefined, "web");
+      await built.runs.enqueue({
+        sessionId: chat.threadRef,
+        request: {
+          ...source.request,
+          conversation: { ...source.request.conversation, threadRef: chat.threadRef },
+          sessionSenderId: sender.id,
+          delegatingRunId: source.id,
+        },
+      });
+      if (depth === 2 || depth === 12) counts.push(await queries([chat]));
+      sender = chat;
+    }
+    t.diagnostic(`Queries across 2 and 12 automated chats: ${counts.join(", ")}`);
+    assert.equal(counts[0], counts[1]);
+    const id = cronIdOf(shared);
+    assert.ok(id);
+    await built.crons.delete(id);
+    assert.equal(await eligible([sender]), false);
   } finally {
     await built.runtime.stop();
   }

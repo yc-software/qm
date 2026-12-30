@@ -2,7 +2,7 @@ import type { Tenant } from "../tenants/context.ts";
 import type { PoolClient } from "../persistence/pg-pool.ts";
 import type { SubscribeOptions } from "../util/event-bus.ts";
 import type { RunSignal, RunSignalStore } from "./run-signal-store.ts";
-import type { TurnOrigin, TurnResult } from "../types.ts";
+import type { Session, TurnOrigin, TurnResult } from "../types.ts";
 import type { OrchestratorInput } from "../core/orchestrator.ts";
 import { isPersonAuthored, spokenByPerson } from "../core/turn-origin.ts";
 import { traceCarrier } from "../../plugins/chassis/src/error-reporting.ts";
@@ -125,6 +125,19 @@ export interface ApprovalDecisionsInFlight {
   replies: Array<{ threadRef: string; actor: string; at: number }>;
 }
 
+export type DelegatingRun = Pick<Run, "id" | "sessionId" | "request">;
+
+export interface DelegationReader {
+  get(id: string): Promise<DelegatingRun | null>;
+}
+
+export interface OpeningChain {
+  sessions: Map<string, Session>;
+  byThread: Map<string, Session>;
+  runs: Map<string, DelegatingRun>;
+  openings: Map<string, OrchestratorInput>;
+}
+
 export interface RunStore {
   readonly maxClaims?: number;
 
@@ -175,7 +188,7 @@ export interface RunStore {
 
   get(runId: string): Promise<Run | null>;
 
-  firstRequest(tenant: Tenant, threadRef: string): Promise<OrchestratorInput | null>;
+  openingChain(tenant: Tenant, session: Session): Promise<OpeningChain>;
   requestSources(
     tenant: Tenant,
     runIds: readonly string[],
