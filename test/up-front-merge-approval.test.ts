@@ -81,6 +81,10 @@ test("a person's Stop withdraws an up-front merge only when it hit that work", a
     "the request": ({ run }) => stop(run),
     "its helper": async ({ run, delegate }) => stop((await delegate(run)).run),
     "a queued helper the Stop deleted": async ({ run, delegate }) => stopQueued((await delegate(run)).run),
+    "a scheduled check of it": async ({ queue, watchLineage }) =>
+      stopQueued(
+        (await queue("Check", { ...automation, continuesRunId: await watchLineage() }, "cron:check:fire:1")).run,
+      ),
     "a background wake of its helper": async ({ run, queue, delegate }) => {
       const { threadRef, runId } = await worked(delegate(run));
       await stopQueued((await queue("Job done", { ...automation, continuesRunId: runId }, threadRef)).run);

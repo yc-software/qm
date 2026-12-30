@@ -60,21 +60,21 @@ export function stopIn(inputs: ChatInput[]): { why: string; stopped?: true } | u
   }
 }
 
-export function earlierWords(items: Item[], actorId: string): { text: string; turns: string[]; flaw?: string } {
+export const chatLines = (items: Item[], actorId: string) =>
+  visibleMessages(items).map(({ seq, role, text, speakerId, createdAt: at }) => {
+    const from: Said["from"] = role === "assistant" ? "QM" : speaker(samePerson(speakerId, actorId));
+    return { seq, from, text, at };
+  });
+
+export function askedSince(items: Item[], actorId: string): { turns: string[] } | { why: string } {
   const said = items.filter(spoke);
-  const turns = [...new Set(said.flatMap(({ turnId }) => turnId ?? []))];
-  if (!said.length) return { text: "", turns };
-  const lines = visibleMessages(items).map(({ role, text, speakerId }) => [
-    role === "assistant" ? "QM" : speaker(samePerson(speakerId, actorId)),
-    text,
-  ]);
-  const read = { text: JSON.stringify(lines), turns };
-  if (said.some(({ turnId }) => !turnId)) return { ...read, flaw: "one has no recorded turn" };
-  if (!said.every((item) => samePerson(typedBy(item), actorId))) return { ...read, flaw: "someone else also spoke" };
-  return said.some(hasFiles) ? { ...read, flaw: "one has attachments" } : read;
+  if (!said.every((item) => samePerson(typedBy(item), actorId))) return { why: "someone else also spoke" };
+  if (said.some(hasFiles)) return { why: "one has attachments" };
+  const turns = new Set(said.map(({ turnId }) => turnId ?? ""));
+  return turns.has("") ? { why: "one has no recorded turn" } : { turns: [...turns] };
 }
 
-export async function chatBefore(
+export async function askedMessage(
   sessions: Pick<SessionStore, "getByThread" | "getItems">,
   { sessionId, id, turnUserSeq }: Pick<Run, "sessionId" | "id" | "turnUserSeq">,
 ) {
@@ -83,22 +83,32 @@ export async function chatBefore(
   if (!session) return { why: "the original conversation is unavailable" } as const;
   const [reply] = await sessions.getItems(session.id, { turnId: id, seqs: [turnUserSeq], messagesOnly: true });
   if (!reply || !spoke(reply)) return { why: "the original reply is not a visible personal message" } as const;
+  return { sessionId: session.id, reply };
+}
+
+export async function chatBefore(
+  sessions: Pick<SessionStore, "getByThread" | "getItems">,
+  run: Parameters<typeof askedMessage>[1],
+) {
+  const found = await askedMessage(sessions, run);
+  if (found.why !== undefined) return { why: found.why } as const;
+  const { sessionId, reply } = found;
   const items: Item[] = [];
   const include = async (page: Item[]) => {
-    const results = await postResults(sessions, session.id, page, reply.seq);
+    const results = await postResults(sessions, sessionId, page, reply.seq);
     items.unshift(...page, ...results);
     if (results.length) items.sort((a, b) => a.seq - b.seq);
     return visibleMessages(items);
   };
   for (let beforeSeq = reply.seq, span = CHAT_PAGE; ;) {
     const sinceSeq = Math.max(0, beforeSeq - span);
-    const page = await sessions.getItems(session.id, { sinceSeq, beforeSeq, limit: CHAT_PAGE, messagesOnly: "chat" });
+    const page = await sessions.getItems(sessionId, { sinceSeq, beforeSeq, limit: CHAT_PAGE, messagesOnly: "chat" });
     const startSeq = page.length === CHAT_PAGE ? page[0]!.seq : sinceSeq;
     let shown = await include(page);
     const questionRunId = shown.findLast((message) => message.role === "assistant")?.turnId;
     if (questionRunId) {
       if (startSeq > 0) {
-        const earlier = await sessions.getItems(session.id, {
+        const earlier = await sessions.getItems(sessionId, {
           turnId: questionRunId,
           beforeSeq: startSeq,
           messagesOnly: "chat",
@@ -124,11 +134,11 @@ export async function chatBefore(
         unnamed,
         questionRunId,
         posts: own.slice(own.findLastIndex((m) => m.role === "user") + 1).filter((m) => m.turnId === questionRunId),
-        sessionId: session.id,
+        sessionId,
         reply,
       };
     }
-    if (!startSeq) return { text: "", everyone: [], unnamed: [], posts: [], sessionId: session.id, reply };
+    if (!startSeq) return { text: "", everyone: [], unnamed: [], posts: [], sessionId, reply };
     beforeSeq = startSeq;
     if (!page.length) span *= 2;
   }

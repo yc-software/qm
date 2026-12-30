@@ -3,7 +3,7 @@ import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
 import { pullIdentity, pullRef, requestedPulls, reassessAfterHours } from "./merge-context.ts";
 import { endingJson } from "./review.ts";
 import type { AskReviewer } from "./service.ts";
-import type { chatBefore } from "./merge-chat.ts";
+import type { holdViews } from "./merge-chat.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
 import type { Run } from "../runs/run-store.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -27,7 +27,9 @@ export function describeMerge(target: MergeTarget): string {
   return `${pullRef(target)} at ${target.sha}`;
 }
 
-export type Chat = Exclude<Awaited<ReturnType<typeof chatBefore>>, { why: string }> & {
+export type Chat = Parameters<typeof holdViews>[1] & {
+  sessionId: string;
+  questionRunId?: string;
   askedAt: number;
   turns?: string[];
 };
@@ -78,6 +80,7 @@ async function judgeMergeConsent(
 ): Promise<{
   consent: boolean | "ask";
   reason: string;
+  asked?: number | "reply";
   withdrawal?: { reason: string; model: string };
   unread?: true;
 }> {
@@ -120,11 +123,13 @@ async function judgeMergeConsent(
     };
     try {
       decision = endingJson(judged.answer, "consent");
-      const { consent, requests, proposal, exactRevision, disclosureApproved } = decision;
+      const { consent, requests, proposal, exactRevision, disclosureApproved, asked } = decision;
       if (consent !== true && consent !== false && (pending || consent !== "ask"))
         return invalid("invalid consent decision", unreadable);
       if (consent === true) {
         if (pending) return { consent };
+        if (context.opened && asked !== "reply" && !Number.isSafeInteger(asked))
+          return invalid("missing message that asked for the merge", unreadable);
         const independent = requestedPulls(requests);
         const answered = requestedPulls(proposal === undefined ? [] : [proposal]);
         if (!independent || !answered || !(independent.size + answered.size))
@@ -143,6 +148,7 @@ async function judgeMergeConsent(
           consent,
           requests: [...answered, ...independent],
           exactRevision: exactRevision === true,
+          ...(context.opened ? { asked } : {}),
         };
       }
       if (pending) {
@@ -159,7 +165,7 @@ async function judgeMergeConsent(
       return invalid("malformed decision", unreadable, errorCategory(err));
     }
   };
-  const { consent, reason, requests, exactRevision, withdrawal } = await context.scope(
+  const { consent, reason, requests, exactRevision, withdrawal, asked } = await context.scope(
     resolve,
     pending ? prompt : reply,
     pending ? 0 : context.questionAge,
@@ -177,6 +183,7 @@ async function judgeMergeConsent(
   return {
     consent: consent === "ask" ? consent : consent === true,
     ...(withdrawal ? { withdrawal: withdrawal as { reason: string; model: string } } : {}),
+    ...(consent === true && context.opened && !pending ? { asked: asked as number | "reply" } : {}),
     ...(consent === undefined ? { unread: true as const } : {}),
     reason: typeof reason === "string" ? reason : "the judge gave no reason",
   };

@@ -344,6 +344,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           fireKey,
           threadRef,
           surface: "cron",
+          ...(cron.continuesRunId ? { continuesRunId: cron.continuesRunId } : {}),
           sourceId: cron.id,
           ...(cron.connectorSource ? { connectorSource: cron.connectorSource } : {}),
           redrivesHandOff: true,

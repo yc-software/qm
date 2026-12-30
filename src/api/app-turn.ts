@@ -271,6 +271,7 @@ export function createTurnMethods(
         );
       if (!run || run.status === "done" || run.status === "failed" || (botRunsOnly && !run.request.botActor))
         return false;
+      if (!botRunsOnly) await stopDeps.signals.recordStop([run.id], threadRef, reason);
       await stopDeps.signals.send(run.id, {
         kind: "abort",
         reason,

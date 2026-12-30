@@ -105,6 +105,13 @@ export async function upFrontMerges(t: TestContext) {
     if (!world.readable) return { model: "test", answer: "unclear" };
     if (prompt.split("Use blue").length > world.tooLong) throw new ReviewTooLarge();
     let answer: object = { consent: prompt.includes("merge it when green"), requests: [`o/r#${world.number}`] };
+    const [, history = "[]"] = /<chat_before>\n(.*)\n<\/chat_before>/.exec(prompt) ?? [];
+    if (prompt.includes("Opened for this request") && !/<reply>\n.*merge it when green/.test(prompt)) {
+      const lines: [number, string, string][] = JSON.parse(history);
+      const [asked] =
+        lines.findLast(([, from, said]) => from === "person" && said.includes("merge it when green")) ?? [];
+      answer = { ...answer, asked };
+    } else answer = { ...answer, asked: "reply" };
     if (prompt.includes("maybe merge")) answer = { consent: "ask" };
     if (prompt.includes("<revisions>")) await world.reviewing?.();
     if (prompt.includes("<revisions>")) answer = { routine: world.within, reason: "adds billing" };
@@ -224,6 +231,7 @@ export async function upFrontMerges(t: TestContext) {
         return (await submit(turn, turn.run.id)).status;
       },
       delegate,
+      watchLineage: async () => (await built.crons.get(watchId))!.continuesRunId,
       wake: async (_said?: string) => {
         const { child, request, run } = await delegate(first.run);
         const from = { ...request, runId: run.id };
@@ -243,8 +251,10 @@ export async function upFrontMerges(t: TestContext) {
       },
     };
   }
-  const stop = (run: { id: string }) =>
-    built.signals.send(run.id, { kind: "abort", reason: USER_STOP, pressedIn: "pressed" });
+  const stop = async (run: { id: string }) => {
+    await built.signals.recordStop([run.id], "pressed", USER_STOP);
+    await built.signals.send(run.id, { kind: "abort", reason: USER_STOP, pressedIn: "pressed" });
+  };
   const stopQueued = async (run: { id: string }) => {
     await built.app.signalRun(testTenant, run.id, { kind: "abort" }, actor.id);
     assert.equal(await built.runs.get(run.id), null, "stopping a queued run deletes it");
