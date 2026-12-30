@@ -44,9 +44,9 @@ Connect the organization's Slack workspace first. A persona owner can create an 
 
 ### First-time setup: Slack App Configuration Token
 
-Creating persona Slack apps in one click requires a workspace **App Configuration Token** (saved once per org, encrypted, and auto-rotated every 12 hours via `tooling.tokens.rotate`).
+For one-click persona setup an org admin must save an **App Configuration Token** for the connected workspace. The token is encrypted; refresh tokens rotate via `tooling.tokens.rotate`.
 
-- Check if one is saved: `GET /v1/personas/:id/slack` (`hasOrgConfigToken`) or (org admins) `GET /v1/admin/slack-config-token`.
+- Check `GET /v1/personas/:id/slack` (`hasOrgConfigToken`). The admin token status alone does not establish persona access. After a workspace or enterprise change, or for a token saved only for base setup, have an org admin save a token for the current workspace in persona setup.
 - **Where the user can find it:** open `https://api.slack.com/apps`, scroll to the bottom section **Your App Configuration Tokens**, click **Generate Token**, pick their Slack workspace, and copy the **Refresh Token** (`xoxe-1-…`, preferred so QM auto-rotates it) or **Access Token** (`xoxe.xoxp-…`).
 - **Getting it with a live browser:** if the user asks QM to set it up and a browser (`browse` skill) is available, open `https://api.slack.com/apps` in the user's browser profile (routing any Slack sign-in wall through the live view), scroll to **Your App Configuration Tokens → Generate Token**, select the workspace, capture the Refresh Token (`xoxe-1-…`) and Access Token (`xoxe.xoxp-…`) without printing them in chat, and save them immediately via `PUT /v1/admin/slack-config-token` with `{"refreshToken":"…","accessToken":"…"}`.
 - **Without a config token (manual fallback):** `GET /v1/personas/:id/slack` also returns `manifestCreateUrl` (pre-filled Slack app manifest link). An org admin can create/install the app in Slack and attach it with `PUT /v1/personas/:id/slack` (`{"botToken":"xoxb-…","signingSecret":"…"}`).

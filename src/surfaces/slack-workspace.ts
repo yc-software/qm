@@ -1,9 +1,12 @@
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { StoredSlackInstallation } from "./slack-installation.ts";
+import { SLACK_RECONCILE_INTERVAL_MS } from "./slack-runtime.ts";
 import { isObj } from "../util/objects.ts";
 import { swallowAs } from "../util/errors.ts";
 import { tenantKeyed } from "../tenants/cache.ts";
 import { workspaceFallbackToken, type SlackWorkspaceSource } from "../slack/web-client.ts";
+
+export class SlackWorkspaceMismatch extends Error {}
 
 export interface SlackWorkspace {
   teamId: string;
@@ -23,6 +26,7 @@ function personaBindingError(
   workspace: SlackWorkspace | "unverified" | undefined,
 ): string | undefined {
   const binding = record.personaWorkspace;
+  if (!binding) return "unbound_persona";
   if (!workspace) return "workspace_not_configured";
   if (workspace === "unverified") return "workspace_unverified";
   if (!matchesWorkspace(binding, workspace.teamId, workspace.enterpriseId)) return "workspace_changed";
@@ -126,14 +130,15 @@ export function createWorkspacePolicy(
     } catch (error) {
       if (cache.result === result) {
         const seconds = isObj(error) && typeof error.retryAfter === "number" ? error.retryAfter : 0;
-        if (Number.isSafeInteger(seconds) && seconds > 0) cache.retryAt = Date.now() + seconds * 1000;
-        else delete cache.result;
+        const wait = seconds > 0 && Number.isSafeInteger(seconds * 1000) ? seconds * 1000 : SLACK_RECONCILE_INTERVAL_MS;
+        cache.retryAt = Date.now() + wait;
       }
       throw error;
     }
   };
   const reports = tenantKeyed(() => new Map<string, string>());
   return {
+    approvedWorkspace,
     async requireWorkspace(source?: SlackWorkspaceSource) {
       const workspace = await approvedWorkspace(source);
       if (!workspace || workspace === "unverified")
@@ -149,7 +154,9 @@ export function createWorkspacePolicy(
           ? record
           : null;
       const workspace =
-        purpose === "status" || app ? await approvedWorkspace(source, base ?? null, purpose === "event") : undefined;
+        purpose === "status" || app?.personaWorkspace
+          ? await approvedWorkspace(source, base ?? null, purpose === "event")
+          : undefined;
       const reason = app && personaBindingError(app, workspace);
       return { record: reason ? null : app, reason, inactive: Boolean(reason), workspace };
     },
@@ -158,7 +165,7 @@ export function createWorkspacePolicy(
       const active = entries.flatMap(([key, rec]) =>
         isActiveConnected(rec) && rec.personaId && key === keyFor(rec.personaId) ? [rec] : [],
       );
-      const workspace = active.length
+      const workspace = active.some((record) => record.personaWorkspace)
         ? await approvedWorkspace(source, entries.find(([k]) => k === keyFor())?.[1] ?? null)
         : undefined;
       const reported = reports(source.tenant);

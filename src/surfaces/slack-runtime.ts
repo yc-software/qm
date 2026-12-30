@@ -1,5 +1,7 @@
 import { createSweeper } from "../util/sweeper.ts";
 
+export const SLACK_RECONCILE_INTERVAL_MS = 5_000;
+
 export class SlackPluginStartCleanupError extends AggregateError {
   readonly cleanup: () => Promise<void>;
 
@@ -79,10 +81,14 @@ export function createSlackRuntimeReconciler<Config>(opts: {
     });
     return inFlight;
   };
-  const sweeper = createSweeper(() => run().catch((error) => opts.onError?.(error)), opts.intervalMs ?? 5_000, {
-    label: "Slack runtime reconciliation",
-    immediate: true,
-  });
+  const sweeper = createSweeper(
+    () => run().catch((error) => opts.onError?.(error)),
+    opts.intervalMs ?? SLACK_RECONCILE_INTERVAL_MS,
+    {
+      label: "Slack runtime reconciliation",
+      immediate: true,
+    },
+  );
 
   return {
     start() {
