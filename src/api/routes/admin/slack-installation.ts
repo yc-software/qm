@@ -225,11 +225,23 @@ export async function slackOAuthCallback(ctx: ApiCtx): Promise<void> {
     });
     return redirectTo("slack=connected");
   } catch (error) {
-    const message =
-      target !== "base" && isObj(error) && error.code === "ratelimited"
-        ? "Slack is temporarily rate-limiting this connection. Wait and try installing the app again."
-        : errMessage(error);
-    return redirectTo(`slack_error=${encodeURIComponent(message)}`);
+    if (target !== "base" && isObj(error) && error.code === "ratelimited") {
+      const method = error.method === "oauth.v2.access" || error.method === "auth.test" ? error.method : "unknown";
+      const delay =
+        typeof error.retryAfter === "number" && Number.isFinite(error.retryAfter) && error.retryAfter > 0
+          ? error.retryAfter
+          : undefined;
+      reportFailure(
+        "slack-installation: throttled persona OAuth",
+        error,
+        `persona=${target} method=${method} retryAfter=${delay ?? "unknown"}`,
+      );
+      const retry = delay ? `in ${Math.ceil(delay)} seconds` : "shortly";
+      return redirectTo(
+        `slack_error=${encodeURIComponent(`Slack is rate-limiting this connection. Try installing the app again ${retry}.`)}`,
+      );
+    }
+    return redirectTo(`slack_error=${encodeURIComponent(errMessage(error))}`);
   }
 }
 

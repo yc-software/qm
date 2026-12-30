@@ -331,11 +331,12 @@ export function createSlackInstallationStore(
     });
     const retryAfter = Number(res.headers.get("retry-after"));
     const data = (await res.json().catch((cause: unknown) => {
-      if (res.status === 429 && cause instanceof Error) Object.assign(cause, { code: "ratelimited", retryAfter });
+      if (res.status === 429 && cause instanceof Error)
+        Object.assign(cause, { code: "ratelimited", method, retryAfter });
       throw cause;
     })) as SlackApiResult;
     if (!res.ok || !data.ok)
-      throw Object.assign(new Error(formatSlackError(method, data)), { code: data.error, retryAfter });
+      throw Object.assign(new Error(formatSlackError(method, data)), { code: data.error, method, retryAfter });
     return data;
   };
 
@@ -887,7 +888,8 @@ export function createSlackInstallationStore(
       if (reason === "config_workspace_mismatch")
         return {
           ok: false,
-          error: "Slack app icon not set. Ask an org admin to save a configuration token for this workspace.",
+          error:
+            "Slack app icon not set. Ask an org admin to check that the app and configuration token use the same workspace.",
         };
       if (!isInstallationRecord(rec) || rec.disabled || !rec.appId) return null;
       const accessToken = savedConfigAccessToken(stored, input.updatedBy);

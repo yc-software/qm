@@ -240,6 +240,7 @@ describe("unified slackInstallationStore provisioning", () => {
       await assert.rejects(store.completeOAuth({ workspace, code: "throttled", state: personaState }), {
         code: "ratelimited",
         retryAfter: 7,
+        method: "oauth.v2.access",
       });
       throttleExchange = false;
       await assert.rejects(store.completeOAuth({ workspace, code: "wrong-team", state: personaState }), /workspace/);
@@ -394,6 +395,7 @@ describe("unified slackInstallationStore provisioning", () => {
       const workspace = { tenant, envBotToken: "xoxb-base" };
       let baseLookups = 0;
       let failures = 0;
+      let outageCalls = 0;
       const map = tenantMap<StoredSlackInstallation>();
       const { get, getMany } = map;
       let baseReads = 0;
@@ -410,6 +412,7 @@ describe("unified slackInstallationStore provisioning", () => {
         fetchImpl: async (_, init) => {
           const token = new Headers(init?.headers).get("authorization");
           if (token === "Bearer xoxb-down" && ++failures === 1) throw new Error("unavailable");
+          if (token === "Bearer xoxb-outage" && ++outageCalls < 3) throw new Error("still unavailable");
           if (token === "Bearer xoxb-base" && ++baseLookups === 1)
             return new Response("too many requests", { status: 429, headers: { "retry-after": "15" } });
           return Response.json({
@@ -465,6 +468,14 @@ describe("unified slackInstallationStore provisioning", () => {
       const recovered = await Promise.all([statusFor(), statusFor(), statusFor()]);
       assert.ok(recovered.every((s) => s.status === "connected"));
       assert.equal(failures, 2);
+      await store.set({ botToken: "xoxb-outage", teamId: "T0BYO", updatedBy: "admin" });
+      await assert.rejects(statusFor(), /still unavailable/);
+      await assert.rejects(statusFor(), /still unavailable/);
+      const retry = Promise.all([statusFor(), statusFor()]);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(outageCalls, 2);
+      assert.ok((await retry).every((s) => s.status === "connected"));
+      assert.equal(outageCalls, 3);
       await store.set({ botToken: "xoxb-other", teamId: "T2", updatedBy: "admin" });
       await assert.rejects(store.attachHttpApp({ ...manual, workspace }), /workspace/);
       assert.deepEqual(await store.listPersonaApps(workspace), []);
