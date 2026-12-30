@@ -2,7 +2,7 @@
 
 Covers: `src/admin/`
 
-Two jobs share this directory. The first is admin roles: which people hold `org_admin`, `owner` or `developer` in a tenant, and the rules for granting, revoking and auto-provisioning those roles (`src/admin/admin-service.ts#createAdminService` over table `admin_grants`). The second is storage and pure computation for the admin screens: the audit log, the error log, the egress audit, the credential usage log with its daily call cap, a retention report, the user table and the invitation email body. No HTTP route lives here: the admin routes are `src/api/routes/admin.ts` and `src/api/routes/admin/`, and the admin UI is `plugins/web-ui/src/admin/`. Example: an admin changes someone's role; `src/api/routes/admin/users.ts#createAdminGrant` authorizes the caller, then `createGrant` checks the role rules, waits for the sign-off callback, records the person in the user store, writes the new row and removes the replaced ones.
+This directory handles admin roles: which people hold `org_admin`, `owner` or `developer` in a tenant, and the rules for granting, revoking and auto-provisioning those roles (`src/admin/admin-service.ts#createAdminService` over table `admin_grants`). It also handles invitation email and supplies the admin screens with the audit log, the error log, the egress audit, the credential usage log with its daily call cap, a retention report and the user table. No HTTP route lives here: the admin routes are `src/api/routes/admin.ts` and `src/api/routes/admin/`, and the admin UI is `plugins/web-ui/src/admin/`. Example: an admin changes someone's role; `src/api/routes/admin/users.ts#createAdminGrant` authorizes the caller, then `createGrant` checks the role rules, waits for the sign-off callback, records the person in the user store, writes the new row and removes the replaced ones.
 
 ## Entry points
 
@@ -19,7 +19,7 @@ Two jobs share this directory. The first is admin roles: which people hold `org_
 - `src/admin/postgres-credential-usage-sink.ts#createPostgresCredentialUsageSink`: `deps.credentialUsage`. Its `admitDailyCall` is called by `src/api/credential-broker.ts#admitBrokerDailyCall`.
 - `src/admin/postgres-egress-audit-sink.ts#createPostgresEgressAuditSink`: `deps.egressAudit` in core, written by `src/api/routes/egress-audit.ts#ingestEgressAudit`; the egress authorizer process may build its own (sink order: `src/INDEX.md`, Egress decision service).
 - The logs are read by `src/api/routes/admin/observability.ts#listAdminAudit` (and `listAdminErrors`, `egress` in that file) and `src/api/routes/admin/scope-config.ts#credentialUsage.summary`.
-- Pure functions: `src/admin/retention.ts#computeRetention` (from `src/api/routes/admin/scope-config.ts#computeRetention(`), `src/admin/users.ts#computeUsers` (from `src/api/routes/admin/users.ts#computeUsers(`), `src/admin/invite-email.ts#renderInviteEmail` (from `src/api/routes/admin/users.ts#renderInviteEmail(` and `src/api/app-published-apps.ts#inviteToApp`).
+- Pure functions: `src/admin/retention.ts#computeRetention` (from `src/api/routes/admin/scope-config.ts#computeRetention(`), `src/admin/users.ts#computeUsers` (from `src/api/routes/admin/users.ts#computeUsers(`), `src/admin/invite-email.ts#renderInviteEmail` (from `src/admin/invite-email.ts#sendInvitation` and `src/api/app-published-apps.ts#inviteToApp`).
 
 ## Can and can't
 
@@ -37,7 +37,7 @@ Two jobs share this directory. The first is admin roles: which people hold `org_
 - Audit `resourcePage`: each page reads only the newest `AUDIT_FILTERED_LIMIT` rows of the scope (of the whole tenant when no scope is given) before the cursor and returns the matching ones, so a page can hold fewer than `limit` events, even none, and still carry `nextCursor` (`src/admin/postgres-audit-log.ts#AUDIT_FILTERED_LIMIT`). The cursor is encrypted under a key derived from the cursor secret and the query (tenant, scope, action, resource), so it works only for the same query; a cursor it cannot decrypt returns `null` (`src/admin/postgres-audit-log.ts#audit-cursor:`). Without a cursor secret it throws (`src/admin/postgres-audit-log.ts#Missing audit cursor key`).
 - Credential usage `summary` looks at the newest 5,000 rows per slug, counts only `status = 'ok'`, and lists at most 12 recent principals (`src/admin/postgres-credential-usage-sink.ts#async summary`).
 - Sink queries filter by equality on the fields each sink configures, by `since`, and page with limit and offset; other options are ignored (`src/admin/scoped-event-sink.ts#buildWhere`). Audit `tail` filters by scope, action, principal, `since` and a literal substring of `resource` (`src/admin/postgres-audit-log.ts#likeContains`).
-- Invite email: this code renders subject, text and html. Sending is the caller's mailer (`src/api/routes/admin/users.ts#inviteMailer.send`).
+- Invite email: `src/api/routes/admin/users.ts#sendInvitation` supplies the mailer. Only after it returns a message ID does `src/admin/invite-email.ts#receipts.record` activate the emailed link.
 
 ## State
 
@@ -68,7 +68,7 @@ Two jobs share this directory. The first is admin roles: which people hold `org_
 | `src/admin/credential-usage-sink.ts`          | `CredentialUsageSink` interface, `CREDENTIAL_USAGE_WINDOW`, `utcDayStart`.                                                                                                      |
 | `src/admin/egress-audit-sink.ts`              | `EgressAuditRecord` and the sink interfaces; in-memory `createEgressAuditSink`.                                                                                                 |
 | `src/admin/error-log.ts`                      | `ErrorLog` interface; `withErrorReporting` and `recordErrorInBinding`, which also send the error to backend error reporting.                                                    |
-| `src/admin/invite-email.ts`                   | `renderInviteEmail` (subject, text, html) and the `INVITE_EMAIL_NOT_CONFIGURED` message.                                                                                        |
+| `src/admin/invite-email.ts`                   | `renderInviteEmail` builds the message; `sendInvitation` signs, sends and activates the link.                                                                                   |
 | `src/admin/postgres-admin-grant-store.ts`     | SQL for `admin_grants`: `all`, `put` (upsert), `insertIfAbsent`, `remove`.                                                                                                      |
 | `src/admin/postgres-audit-log.ts`             | `createPostgresAuditLog`: batched inserts, `recordOnce`, `events`, filtered `tail` and cursor-paged `resourcePage` on `audit_log`; `AUDIT_FILTERED_LIMIT`.                      |
 | `src/admin/postgres-credential-usage-sink.ts` | `credential_usage` sink plus `admitDailyCall` and per-slug `summary`.                                                                                                           |
@@ -101,5 +101,5 @@ Two jobs share this directory. The first is admin roles: which people hold `org_
 - Audit `tail` with an `action` array runs one query per action, each with the full `limit`, and merges them; an empty array returns no rows (`src/admin/postgres-audit-log.ts#action.length !== 1`).
 - `resolveActor` splits on the last `@`, requires the part after it to equal the org id, and returns an `internal` principal without checking that the person exists (`src/admin/admin-service.ts#resolveActor(header)`).
 - `EgressAuditRecord.tenant` only routes a record to its tenant. It is not a column; the row's tenant comes from the `Tenant` token (`src/admin/postgres-egress-audit-sink.ts#COLUMNS`).
-- `renderInviteEmail` hard-codes "valid for 24 hours" for magic links; the token lifetime is set by the caller (`src/api/routes/admin/users.ts#exp: now + 24 * 60 * 60 * 1000`).
+- The email and token use the same 24-hour lifetime (`src/admin/invite-email.ts#INVITE_TTL_HOURS`). It starts at the member update, not at delivery.
 - `computeRetention` counts only activity rows of kind `person` with at least one active day (`src/admin/retention.ts#a.days.length > 0`). Activity fetched with `{ days: false }` has no days (`src/identity/user-store.ts#activitySql`), so it yields an all-zero report. Days are UTC day numbers and cohort weeks start on Monday (`src/admin/retention.ts#EPOCH_DAY_TO_MONDAY`).
