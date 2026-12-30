@@ -22,6 +22,9 @@ export async function autoPilotMode(deps: ModeDeps, actorId: string): Promise<"o
   return (await deps.uiState.get(fullAutonomyKey(actorId)))?.value === true ? "full" : "reviewed";
 }
 
+const carriesOthersWords = (threadRef: string): boolean =>
+  meetingIdOf(threadRef) !== undefined || threadRef.startsWith("slack-account:");
+
 export async function fullAutonomyTurn(
   turn: {
     personAuthority: boolean;
@@ -53,7 +56,7 @@ export async function fullAutonomyTurn(
     if (!root || root.parentSessionId) return false;
     const cronId = cronIdOf(root.threadRef);
     if (cronId) cronIds.add(cronId);
-    else if (sessionOrigin(root.threadRef) !== "conversation" || meetingIdOf(root.threadRef)) return false;
+    else if (sessionOrigin(root.threadRef) !== "conversation" || carriesOthersWords(root.threadRef)) return false;
   }
   if (!cronIds.size) return true;
   const marked = (await deps.crons?.list([...cronIds]))?.filter((cron) => cron.fullAutonomy === true);

@@ -1045,10 +1045,10 @@ test("full autonomy mode runs approval-gated work in the person's own conversati
     startedBy: [],
   };
   const on = (extra = {}) => fullAutonomyTurn({ ...turn, ...extra }, deps);
-  assert.ok(await on());
+  for (const ref of [root.ref, "dm:D1:1.2"]) assert.ok(await on({ session: at(ref) }), ref);
   assert.ok(await on({ session: at("cron:mine:fire:1") }));
-  const meeting = `web:U1:meeting:${randomUUID()}`;
-  for (const ref of ["cron:older:fire:1", "webhook:w:1", "loop:l:1", "swarm:s:1", "monitor:m:1", meeting]) {
+  const outsiders = [`web:U1:meeting:${randomUUID()}`, "slack-account:T1:dm:D1"];
+  for (const ref of ["cron:older:fire:1", "webhook:w:1", "loop:l:1", "swarm:s:1", "monitor:m:1", ...outsiders]) {
     assert.equal(await on({ session: at(ref) }), false, ref);
     assert.equal(await on({ startedBy: [at(root.ref), at(ref)] }), false, `a chat started through ${ref}`);
     root.ref = ref;
