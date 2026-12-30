@@ -400,44 +400,6 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     withAppEnv,
   });
 
-  const publishCommit = async (
-    before: PublishedApp,
-    commit: string,
-    audit: { principalId: string; action: "deploy_git_push" | "deploy_version" },
-    version: Awaited<ReturnType<typeof prepareVersion>>,
-  ): Promise<AppVersion | null> => {
-    await version.beforeApply();
-    const store = deps.deployStore;
-    let v: AppVersion | null;
-    try {
-      v = await store.addVersionFromCommit(before.id, commit, version.botActor);
-      if (!v) return null;
-      const endpoint = await applyVersion(before.id, v);
-      await markVersionRunning(before.id, v.version, endpoint);
-    } catch (error) {
-      try {
-        const latest = await store.get(before.id);
-        if (
-          latest &&
-          latest.currentVersion !== before.currentVersion &&
-          latest.currentVersion !== latest.appliedVersion
-        )
-          await store.setCurrentVersion(before.id, before.currentVersion, before.botRollback);
-      } catch (rollback) {
-        throw new AggregateError([error, rollback], "publishing and restoring the previous version failed");
-      }
-      throw error;
-    }
-    await store.deleteDraft(before.id);
-    recordAudit({
-      at: Date.now(),
-      ...audit,
-      resource: `${before.id}@v${v.version}`,
-      scopeLabel: before.ownerScopeId,
-    });
-    return v;
-  };
-
   const getApp = async (idOrName: string) =>
     (await deps.deployStore.get(idOrName)) ?? (await deps.deployStore.getByName(idOrName));
 
@@ -996,12 +958,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       return withLockedId(id, async (before) => {
         await assertAppActor(before, actor, change);
         const previous = await deps.deployStore.refOf(id, deployCurrentGitRef);
-        const restore = (registering = false) =>
-          deps.deployStore
-            .restoreCurrentRef(id, previous, registering)
-            .catch((error: unknown) =>
-              reportFailure("deploy: restore ref after receive-pack", error, `deployment=${id}`),
-            );
+        const restore = (registering = false) => liveEdits.restorePublication(before, previous, registering);
         const { result, ok } = await runReceivePack().catch(async (error: unknown) => {
           await restore();
           throw error;
@@ -1022,7 +979,12 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           const version = await prepareVersion(before, actor, change);
           registering = true;
           if (await liveEdits.save(before, actor ?? before.createdBy, { commit: pushed }, version)) return result;
-          await publishCommit(before, pushed, { principalId: before.createdBy, action: "deploy_git_push" }, version);
+          await liveEdits.publishCommit(
+            before,
+            pushed,
+            { principalId: before.createdBy, action: "deploy_git_push" },
+            version,
+          );
         } catch (e) {
           reportFailure("deploy: register pushed version", e, `deployment=${id}`);
           recordAudit({
@@ -1075,12 +1037,12 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         const liveEdit = await liveEdits.save(before, actor, change, version);
         if (liveEdit) return { ...done, liveEdit };
         const commit = await change.next.commit();
-        const published = await publishCommit(
-          before,
-          commit,
-          { principalId: actor, action: "deploy_version" },
-          version,
-        );
+        const published = await liveEdits
+          .publishCommit(before, commit, { principalId: actor, action: "deploy_version" }, version)
+          .catch(async (error: unknown) => {
+            await liveEdits.restorePublication(before, saved.commit, true);
+            throw error;
+          });
         return { ...done, version: published?.version ?? before.currentVersion };
       });
     },

@@ -85,5 +85,18 @@ for (const failUpdate of [false, true])
       assert.equal(applies(), 3);
       assert.equal((await store.get(d.id))!.appliedVersion, 3);
       assert.equal(await store.refOf(d.id, deployCurrentGitRef), after.versions[1]!.commit);
+      await store.putDraft({
+        deploymentId: d.id,
+        commit: after.versions[0]!.commit!,
+        entrypoint: owner.entrypoint,
+        hot: false,
+        savedBy: owner.createdBy,
+        savedAt: after.versions[0]!.createdAt,
+        publishAt: Date.now() - 1,
+        reloads: 0,
+      });
+      assert.equal(await deploy.publishDueLiveEdits(), 0, "a stale draft cannot replace the applied push");
+      assert.equal(await store.draftOf(d.id), null);
+      assert.equal((await store.get(d.id))!.currentVersion, 3);
     }
   });
