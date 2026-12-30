@@ -17,18 +17,29 @@ import {
 export const gitConfigEnv = (path: string): string | undefined =>
   GIT_REMOTES.find((remote) => remote.loginFiles.includes(path))?.configEnv;
 
-const isService = (remote: GitRemote, service: string | undefined): boolean =>
-  remote.services.includes(service?.trim().toLowerCase() ?? "");
+function statedHost(host: string): string | undefined {
+  const name = URL.parse(host.includes("://") ? host.trim() : `https://${host.trim()}`)?.hostname;
+  return name?.includes(".") ? name : undefined;
+}
+
+function namedRemote({ service, host }: { service?: string; host?: string }): GitRemote | undefined {
+  const stated = statedHost(host ?? "");
+  if (stated) return gitRemoteAt(stated);
+  const name = service?.trim().toLowerCase() ?? "";
+  return GIT_REMOTES.find((remote) => remote.services.includes(name));
+}
 
 const credentialPaths = (credential: { target?: string; targets?: readonly string[] }): string[] =>
   [credential.target, ...(credential.targets ?? [])].filter((path) => path !== undefined);
 
 export function personalGitRemote(
-  credential: Pick<KeychainCredential, "service" | "kind" | "managed" | "fields" | "envKey" | "target" | "targets">,
+  credential: Pick<
+    KeychainCredential,
+    "service" | "host" | "kind" | "managed" | "fields" | "envKey" | "target" | "targets"
+  >,
 ): GitRemote | undefined {
   if (credential.managed || credential.fields?.length) return undefined;
-  if (credential.kind === "env")
-    return credential.envKey ? GIT_REMOTES.find((remote) => isService(remote, credential.service)) : undefined;
+  if (credential.kind === "env") return credential.envKey ? namedRemote(credential) : undefined;
   if (credential.kind !== "file") return undefined;
   const paths = credentialPaths(credential);
   return GIT_REMOTES.find((remote) => paths.some((path) => isLoginFile(remote, path)));
@@ -116,11 +127,6 @@ export function brokerCredentialReader(
 
 const loginDirectory = (file: string): string => file.slice(0, file.lastIndexOf("/") + 1);
 
-function statedHost(host: string): string | undefined {
-  const name = URL.parse(host.includes("://") ? host.trim() : `https://${host.trim()}`)?.hostname;
-  return name?.includes(".") ? name : undefined;
-}
-
 export type CredentialUse = "git" | "other" | "unstated";
 
 export function credentialUse(credential: {
@@ -130,16 +136,13 @@ export function credentialUse(credential: {
   targets?: readonly string[];
 }): CredentialUse {
   const paths = credentialPaths(credential);
-  const host = statedHost(credential.host ?? "");
   const git =
-    (host && gitRemoteAt(host)) ||
-    GIT_REMOTES.some(
-      (remote) =>
-        isService(remote, credential.service) ||
-        remote.loginFiles.some((file) => paths.some((path) => path.includes(loginDirectory(file)))),
+    namedRemote(credential) ||
+    GIT_REMOTES.some((remote) =>
+      remote.loginFiles.some((file) => paths.some((path) => path.includes(loginDirectory(file)))),
     );
   if (git) return "git";
-  return host ? "other" : "unstated";
+  return statedHost(credential.host ?? "") ? "other" : "unstated";
 }
 
 export const carriesGitToken = (text: string): boolean =>

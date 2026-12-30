@@ -24,7 +24,7 @@ import { connectorEnvKey } from "./connector-token.ts";
 import { connectorHostLabel } from "../connectors/oauth.ts";
 import { credentialAuthFields, credentialInjectionError, type CredentialInjection } from "./credential-injection.ts";
 import { claimThenBind } from "../tenants/claim.ts";
-import { gitConfigEnv, personalGitRemote } from "./personal-git.ts";
+import { credentialUse, gitConfigEnv, personalGitRemote, type CredentialUse } from "./personal-git.ts";
 import { currentTenant } from "../tenants/context.ts";
 import { singleLine } from "../util/text.ts";
 
@@ -410,7 +410,9 @@ interface MaterializedFileCred {
   baseline?: Record<string, string>;
 }
 
-export type MaterializedCred = ({ kind: "env" } & MaterializedEnvCred) | ({ kind: "file" } & MaterializedFileCred);
+export type MaterializedCred = { use?: CredentialUse } & (
+  ({ kind: "env" } & MaterializedEnvCred) | ({ kind: "file" } & MaterializedFileCred)
+);
 
 export class KeychainError extends Error {
   readonly status: number;
@@ -1188,8 +1190,8 @@ export function createKeychain(deps: {
       throw new KeychainError(403, "Composio keys stay in the backend; use /v1/composio through the agent API");
     const materialized = await tryDecrypt(cred, async (c): Promise<MaterializedCred> =>
       c.kind === "file"
-        ? { kind: "file" as const, ...(await decryptToFiles(c, extra)) }
-        : { kind: "env" as const, ...(await decryptToEnv(c, extra)) },
+        ? { kind: "file" as const, use: credentialUse(c), ...(await decryptToFiles(c, extra)) }
+        : { kind: "env" as const, use: credentialUse(c), ...(await decryptToEnv(c, extra)) },
     );
     if (!materialized) {
       throw new KeychainError(422, "credential does not decrypt under the current key");

@@ -214,6 +214,7 @@ export interface CommandCredential {
   use?: CredentialUse;
   env?: Array<{ key: string; value: string; secret?: boolean }>;
   resolve?: () => Promise<{
+    use?: CredentialUse;
     commit?: () => Promise<void>;
     singleUse?: boolean;
     files?: ExecutionFileCredential;

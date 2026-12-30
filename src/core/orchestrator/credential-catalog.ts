@@ -87,9 +87,9 @@ export function withoutGitTokens(credential: CommandCredential): CommandCredenti
         ...resolved.env.filter((entry) => entry.key !== "AGENT_CREDENTIAL_TOKEN").map((entry) => entry.value),
         ...(resolved.files?.files ?? []).map((file) => Buffer.from(file.contentBase64, "base64").toString("utf8")),
       ];
-      if (raw.some(carriesGitToken)) throw new Error(gitTokenRefusal(credential.handle));
-      if (credential.use !== "other" && raw.some(couldBeGitLabLogin))
-        throw new Error(unstatedUseRefusal(credential.handle));
+      const use = resolved.use ?? credential.use;
+      if (use === "git" || raw.some(carriesGitToken)) throw new Error(gitTokenRefusal(credential.handle));
+      if (use !== "other" && raw.some(couldBeGitLabLogin)) throw new Error(unstatedUseRefusal(credential.handle));
       return resolved;
     },
   };
@@ -151,8 +151,10 @@ export async function createCredentialCatalog(turn: CredentialCatalogTurn) {
     });
   };
   const resolvedCredential = (materialized: MaterializedCred, writeback: boolean) => {
-    if (materialized.kind === "env") return { env: materialized.env };
+    const { use } = materialized;
+    if (materialized.kind === "env") return { use, env: materialized.env };
     return {
+      use,
       env: [],
       files: {
         files: materialized.files,
@@ -442,7 +444,10 @@ export async function registerServiceCredentials(
             ) {
               throw new Error(`Service credential is no longer available: ${credential.slug}`);
             }
-            return { env: [{ key: credential.envKey!, value: current.secret }] };
+            return {
+              use: credentialUse({ service: current.slug, host: current.host }),
+              env: [{ key: credential.envKey!, value: current.secret }],
+            };
           },
         },
         `${credential.name}; env \`${credential.envKey}\``,

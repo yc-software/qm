@@ -26,7 +26,7 @@ import { orgScope } from "../src/config.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import { credentialRoutes } from "../src/api/routes/credentials.ts";
 import { withoutGitTokens } from "../src/core/orchestrator/credential-catalog.ts";
-import { credentialUse, personalCredentialId } from "../src/credentials/personal-git.ts";
+import { credentialUse, personalCredentialId, personalGitRemote } from "../src/credentials/personal-git.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
 import { newApprovalRecord } from "../src/core/orchestrator/approvals.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
@@ -1575,14 +1575,25 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
     [{ service: "deploy" }, `${"aB3_".repeat(12)}.01.0w1a2b3c4`, true],
     [{ service: "deploy", host: "https://GitLab.com/acme" }, "anything", true],
     [{ service: "deploy", host: "api.acme.com" }, hex, false],
+    [{ service: "gitlab", host: "gitlab.acme.com" }, hex, false],
     [{ service: "deploy" }, `wafer_${hex}`, false],
     [{ service: "deploy" }, "f".repeat(40), false],
   ] as const) {
     const resolve = async () => ({ env: [{ key: "DEPLOY", value }] });
-    const placed = withoutGitTokens({ handle: "deploy:3", use: credentialUse(saved), resolve }).resolve!();
+    const placed = withoutGitTokens({
+      handle: "deploy:3",
+      use: "other",
+      resolve: async () => ({ use: credentialUse(saved), ...(await resolve()) }),
+    }).resolve!();
     if (refused) await assert.rejects(placed, /deploy:3 (holds one|could be a GitLab login)/, value);
     else assert.equal((await placed).env[0]!.value, value);
   }
+  for (const [service, host, brokered] of [
+    ["deploy", "gitlab.com", "gitlab.com"],
+    ["gitlab", "gitlab.acme.com", undefined],
+    ["gitlab", undefined, "gitlab.com"],
+  ] as const)
+    assert.equal(personalGitRemote({ kind: "env", envKey: "TOKEN", service, host })?.host, brokered);
   const ghLogin = credentialHandle(
     await built.keychain!.save({
       ownerId: "U1",
