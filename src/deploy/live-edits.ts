@@ -234,7 +234,12 @@ export function createLiveEdits(deps: LiveEditDeps) {
       const current = currentVersionOf(d);
       if (!current || !activeDraft(d, draft)) {
         if (d.currentVersion === d.appliedVersion) await store.deleteDraft(id, draft);
-        else await store.putDraft({ ...draft, publishAt: Date.now() + publishDelayMs });
+        else
+          await store.putDraft({
+            ...draft,
+            publishAt: undefined,
+            failure: `Version ${d.currentVersion} interrupted draft publication`,
+          });
         return false;
       }
       try {

@@ -100,6 +100,14 @@ for (const failUpdate of [false, true])
     assert.equal(await store.refOf(d.id, deployCurrentGitRef), after.versions[0]!.commit);
     if (failUpdate) {
       assert.deepEqual(await store.draftOf(d.id), stale);
+      await store.setCurrentVersion(d.id, 2);
+      await store.putDraft({ ...stale, publishAt: Date.now() - 1 });
+      assert.equal(await deploy.publishDueLiveEdits(), 0);
+      const interrupted = (await store.draftOf(d.id))!;
+      assert.equal(interrupted.publishAt, undefined);
+      assert.equal(interrupted.commit, stale.commit);
+      await store.setCurrentVersion(d.id, 1);
+      assert.equal((await deploy.source(d.id))!.commit, stale.commit);
       await push();
       assert.equal(applies(), 3);
       assert.equal((await store.get(d.id))!.appliedVersion, 3);
