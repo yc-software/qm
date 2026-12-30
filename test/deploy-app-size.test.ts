@@ -60,9 +60,10 @@ test("a provider's app size cap rejects oversized publishes and redeploys before
   assert.equal(applies(), 1);
 });
 
-for (const failUpdate of [false, true])
-  test(`a Git push rejected by ${failUpdate ? "provider apply" : "the size cap"} restores the original ref`, async () => {
-    const { deploy, store, applies } = service(failUpdate ? 11 : 10, failUpdate);
+for (const rejection of ["size cap", "provider apply", "applied version record"])
+  test(`a Git push failing at ${rejection} preserves runtime provenance`, async (t) => {
+    const failUpdate = rejection === "provider apply";
+    const { deploy, store, applies } = service(rejection === "size cap" ? 10 : 11, failUpdate);
     const d = await deploy.deploy({ ...owner, files: [{ path: "a.txt", data: "0123456789" }] });
     const work = mkdtempSync(join(tmpdir(), "deploy-app-size-push-"));
     execFileSync("git", ["clone", "--quiet", (await deploy.gitRepoPath(d.id))!, work]);
@@ -90,6 +91,18 @@ for (const failUpdate of [false, true])
     if (failUpdate) {
       await store.putDraft(stale);
       await deploy.setAppConnectors(d.id, ["slack.com"], { createdBy: owner.createdBy, signOff: async () => true });
+    }
+    if (rejection === "applied version record") {
+      t.mock.method(store, "setAppliedVersion", async () => {
+        throw new Error("record failed");
+      });
+      await push();
+      const unconfirmed = (await store.get(d.id))!;
+      assert.equal(applies(), 2);
+      assert.equal(unconfirmed.currentVersion, 2);
+      assert.equal(unconfirmed.appliedVersion, 1);
+      assert.equal(await store.refOf(d.id, deployCurrentGitRef), unconfirmed.versions[1]!.commit);
+      return;
     }
     await push();
     assert.equal(applies(), failUpdate ? 2 : 1);

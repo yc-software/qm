@@ -958,7 +958,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       return withLockedId(id, async (before) => {
         await assertAppActor(before, actor, change);
         const previous = await deps.deployStore.refOf(id, deployCurrentGitRef);
-        const restore = (registering = false) => restorePublication(before, previous, registering);
+        const restore = () => restorePublication(before, previous, false);
         const { result, ok } = await runReceivePack().catch(async (error: unknown) => {
           await restore();
           throw error;
@@ -999,7 +999,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
             scopeLabel: before.ownerScopeId,
             status: "error",
           });
-          await restore(registering);
+          await restorePublication(before, previous, registering, e);
         }
         return result;
       });
@@ -1048,7 +1048,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           { principalId: actor, action: "deploy_version" },
           version,
         ).catch(async (error: unknown) => {
-          await restorePublication(before, saved.commit, true);
+          await restorePublication(before, saved.commit, true, error);
           throw error;
         });
         return { ...done, version: published?.version ?? before.currentVersion };

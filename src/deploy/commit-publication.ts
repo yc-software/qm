@@ -9,9 +9,17 @@ export interface PublicationDeps {
   markVersionRunning(id: string, version: number, endpoint: DeployEndpoint): Promise<void>;
 }
 
+class AppliedPublicationError extends Error {}
+
 export function createCommitPublication(deps: PublicationDeps) {
   const store = deps.deployStore;
-  async function restorePublication(before: PublishedApp, previous: string | null, registering: boolean) {
+  async function restorePublication(
+    before: PublishedApp,
+    previous: string | null,
+    registering: boolean,
+    error?: unknown,
+  ) {
+    if (error instanceof AppliedPublicationError) return;
     const id = before.id;
     try {
       if (registering) {
@@ -38,7 +46,11 @@ export function createCommitPublication(deps: PublicationDeps) {
     const v = await store.addVersionFromCommit(before.id, commit, version.botActor, draft);
     if (!v) return null;
     const endpoint = await deps.applyVersion(before.id, v);
-    await deps.markVersionRunning(before.id, v.version, endpoint);
+    try {
+      await deps.markVersionRunning(before.id, v.version, endpoint);
+    } catch (cause) {
+      throw new AppliedPublicationError(`Version ${v.version} applied but recording it failed`, { cause });
+    }
     if (draft) await store.deleteDraft(before.id, draft);
     deps.recordAudit({
       at: Date.now(),
