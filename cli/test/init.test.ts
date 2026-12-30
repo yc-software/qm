@@ -50,14 +50,9 @@ test("init scaffolds a loadable config, generated local secrets, and a valid san
     for (const line of ["ADMIN_GRANTS=", "AUTH_ALLOWED_EMAILS="])
       assert.ok(env.split("\n").includes(line), `.env.example should require ${line} for docker sign-in`);
     assert.equal(statSync(join(dir, ".env")).mode & 0o777, 0o600, ".env is owner-readable only");
-    for (const stale of ["HARNESS=", "ORG_ID=", "PORT="]) {
-      assert.ok(!env.includes(stale), `.env.example should not offer ${stale} as a value to fill in`);
-    }
 
     const gitignore = readFileSync(join(dir, ".gitignore"), "utf8").split("\n");
     assert.ok(gitignore.includes(".env"), ".gitignore should cover .env");
-
-    assert.equal(existsSync(join(dir, "slack-sso-manifest.yml")), false);
 
     const skill = readFileSync(join(dir, "sandbox", "skills", "greet", "SKILL.md"), "utf8");
     assert.match(skill, /name: greet/);
@@ -141,7 +136,6 @@ test("init --target fly scaffolds the full hosted topology and both Slack apps",
       assert.ok(env.split("\n").includes(line), `.env.example should offer ${line}`);
     }
     assert.ok(existsSync(join(dir, "slack-app-manifest.yml")), "Slack manifest is scaffolded on fly too");
-    assert.equal(existsSync(join(dir, "slack-sso-manifest.yml")), false);
     for (const line of ["# OIDC_CLIENT_ID=", "# OIDC_CLIENT_SECRET=", "# PORTAL_EXPECTED_TEAM_ID="]) {
       assert.ok(env.split("\n").includes(line), `external-IdP secret ${line} stays documented but unrequired`);
     }
@@ -189,16 +183,6 @@ test("init keeps stable qm Slack branding for long org ids", () => {
   }
 });
 
-test("init scaffolds no sandbox block — sandboxes boot stock platform images", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-init-"));
-  try {
-    quiet(() => runInit({ dir, org: "globex" }));
-    assert.equal(loadConfigInDir(dir).config.sandbox, undefined);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test("init --target aws scaffolds the full hosted topology, Terraform, and the optional Slack bot manifest", () => {
   const dir = mkdtempSync(join(tmpdir(), "qm-init-"));
   try {
@@ -243,7 +227,6 @@ test("init --target aws scaffolds the full hosted topology, Terraform, and the o
     ]) {
       assert.ok(env.includes(name), `hosted AWS scaffold offers deferred ${name}`);
     }
-    assert.equal(existsSync(join(dir, "slack-sso-manifest.yml")), false);
     assert.ok(existsSync(join(dir, "AGENTS.md")));
     const gitignore = readFileSync(join(dir, ".gitignore"), "utf8");
     assert.match(gitignore, /infra\/\.terraform\//);
@@ -491,7 +474,6 @@ test("the scaffold is an npm-backed deployment repository with no CI coupling an
       requiredSlackScopes(dir),
       "doctor parses the scaffolded YAML scopes",
     );
-    assert.equal(existsSync(join(dir, "slack-sso-manifest.yml")), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

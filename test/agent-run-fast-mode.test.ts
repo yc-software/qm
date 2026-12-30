@@ -422,6 +422,7 @@ test("gateway-routed Claude requests carry the binding beta and drop_block but n
   );
   assert.equal(payloads.length, 1);
   assert.equal(payloads[0]?.model, "anthropic/claude-fable-5-2");
+  assert.equal(payloads[0]?.fallbacks, undefined, "a gateway key may not cover the fallback models");
   assert.deepEqual(
     betas[0]?.split(",").filter((b) => b !== "interleaved-thinking-2025-05-14"),
     [BINDING_BETA],

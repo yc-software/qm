@@ -813,9 +813,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     processReaperIntervalMs:
       numEnvStrict("PROCESS_REAPER_INTERVAL_MS", env.PROCESS_REAPER_INTERVAL_MS) ??
       CONFIG_DEFAULTS.processReaperIntervalMs,
-    approvalSummaryTimeoutMs:
-      numEnvStrict("APPROVAL_SUMMARY_TIMEOUT_MS", env.APPROVAL_SUMMARY_TIMEOUT_MS) ??
-      CONFIG_DEFAULTS.approvalSummaryTimeoutMs,
+    approvalSummaryTimeoutMs: CONFIG_DEFAULTS.approvalSummaryTimeoutMs,
     securityScreenTimeoutMs,
     surfaceDebugFooter: boolEnvStrict("SURFACE_DEBUG_FOOTER", env.SURFACE_DEBUG_FOOTER) ?? false,
     ...sandbox,

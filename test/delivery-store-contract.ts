@@ -52,6 +52,7 @@ export async function exerciseDeliveryStore(store: DeliveryStore): Promise<void>
   );
   assert.equal(events[0]!.recipientThreadRef, "dm:D-alice");
   assert.equal(events[0]!.deliveredAt, 111);
+  assert.deepEqual(await store.listByRecipientThread("dm:D-alice", { since: 111 }), []);
   await store.recordRecipientThread(d.id, "dm:D-alice", 222);
   assert.deepEqual(
     (await store.listByRecipientThread("dm:D-alice")).map((e) => e.id),

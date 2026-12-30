@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { createMcpClient, type McpSkill } from "../src/mcp/mcp-client.ts";
+import { createMcpClient, McpCallError, McpSkillLimitError, type McpSkill } from "../src/mcp/mcp-client.ts";
 import type { McpServer } from "../src/mcp/mcp-server-store.ts";
 import { createMcpPackFetcher } from "../src/skills/mcp-pack-fetcher.ts";
 import type { SkillPack } from "../src/skills/skill-pack-store.ts";
@@ -38,11 +38,64 @@ function fetcherOver(servers: McpServer[], skills: McpSkill[]) {
 
 test("the MCP client lists skills and reads each SKILL.md over the skills extension", async (t) => {
   const listed = [skill("alpha"), skill("beta")];
-  const { url } = await startMcpTestServer(t, { skills: listed, pageSize: 1 });
-  const client = createMcpClient({ url: `${url}/mcp`, auth: { mode: "none" }, fetch: (url, init) => fetch(url, init) });
-  assert.deepEqual(await client.readSkills({ maxFiles: 5000, maxTotalBytes: 1 << 20 }), listed);
-  await assert.rejects(client.listSkills({ maxFiles: 1, maxTotalBytes: 1 << 20 }), (e: Error) =>
-    String((e.cause as Error).message).includes("more than 1 skills"),
+  const { url, requests } = await startMcpTestServer(t, {
+    skills: listed,
+    pageSize: 1,
+    emptySkillPages: 2,
+    auxiliaryResources: [{ uri: "skill://alpha/aux", digest: "unused", size: -1 }],
+  });
+  const clientAt = (base: string, maxResponseBytes = 1 << 20) =>
+    createMcpClient({
+      url: `${base}/mcp`,
+      auth: { mode: "none" },
+      maxResponseBytes,
+      fetch: (url, init) =>
+        init?.method === "DELETE" && listed[1]!.size < 0 ? new Promise(() => {}) : fetch(url, init),
+    });
+  const client = clientAt(url);
+  const limits = { maxFiles: 2, maxTotalBytes: listed[0]!.size + listed[1]!.size };
+  const uncapped = createMcpClient({ url, auth: { mode: "none" }, fetch });
+  await assert.rejects(uncapped.listSkills(limits), /requires a response byte limit/);
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await client.readSkills(limits), listed);
+  const limit = (message: string) => (e: unknown) => e instanceof McpSkillLimitError && e.message.includes(message);
+  await assert.rejects(client.listSkills({ maxFiles: 1, maxTotalBytes: 1 << 20 }), limit("more than 1 skills"));
+  for (const size of [-1, 0.5]) {
+    listed[1]!.size = size;
+    await assert.rejects(client.readSkills(limits), McpCallError);
+  }
+  assert.equal(requests.filter((r) => r.rpc === "resources/read").length, 2);
+  listed[1]!.size = 0;
+  await assert.rejects(client.readSkills({ ...limits, maxTotalBytes: limits.maxTotalBytes - 1 }), limit("exceeded"));
+  listed[1]!.size = 1 << 26;
+  const resolve = (cap: number) =>
+    createMcpPackFetcher({
+      servers: { list: async () => [server()] },
+      clientFor: () => clientAt(url, cap),
+    }).resolveRef(pack);
+  await assert.rejects(resolve(1 << 20), limit("bytes of skills"));
+  await assert.rejects(resolve(200), limit("response larger"));
+  const empty = await startMcpTestServer(t, { skills: listed, pageSize: 0 });
+  await assert.rejects(clientAt(url, 550).listSkills(limits), limit("listing exceeded"));
+  await assert.rejects(clientAt(empty.url).listSkills(limits), limit("repeated cursor"));
+  assert.equal(empty.requests.filter((r) => r.rpc === "skills/list").length, 2);
+});
+
+test("a skill session deadline also bounds connection setup", async (t) => {
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+  const client = createMcpClient({
+    url: pack.url,
+    maxResponseBytes: 1 << 20,
+    auth: { mode: "none" },
+    fetch: async () => {
+      deadline.abort(new Error("deadline reached"));
+      throw new Error("connection stalled");
+    },
+  });
+  await assert.rejects(
+    client.readSkills({ maxFiles: 1, maxTotalBytes: 100 }),
+    (e: Error) => e instanceof McpSkillLimitError && e.cause === deadline.signal.reason,
   );
 });
 
