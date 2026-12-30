@@ -17,13 +17,11 @@ import type { SkillResolution } from "../../skills/skill-store.ts";
 import { hostMatches } from "../../resolution/egress-policy.ts";
 import { samePerson } from "../../directory/person.ts";
 import { swallow } from "../../util/errors.ts";
-import { tailSlice } from "../../util/text.ts";
 import { hashId } from "../../util/crypto.ts";
 import type { PersonaForTurn } from "../../personas/persona-service.ts";
 import { deliveryMenu } from "./prompt-blocks.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import { surfaceClient } from "../../../plugins/chassis/src/client-surface.ts";
-import { headSlice } from "../../../plugins/chassis/src/text.ts";
 
 export const MAX_AUTO_ATTACHMENT_SCREEN_BYTES = 12_000;
 
@@ -160,8 +158,6 @@ export function renderNextPromptTranscript(items: Item[]): string | undefined {
   return `<conversation>\n${lines.join("\n\n")}\n</conversation>`;
 }
 
-const DELIVERY_NOTE_ITEM_MAX_CHARS = 200;
-
 export async function recentPrincipalDeliveryNote(
   deliveries: DeliveryStore,
   threadRef: string,
@@ -184,11 +180,7 @@ export async function recentPrincipalDeliveryNote(
       p?.fireKey ? `fire=${p.fireKey}` : undefined,
     ].filter(Boolean);
     const tag = meta.length ? ` [${meta.join(" ")}]` : "";
-    const flattened = d.text.trim().replace(/\s+/g, " ");
-    const text =
-      flattened.length > DELIVERY_NOTE_ITEM_MAX_CHARS
-        ? `${headSlice(flattened, DELIVERY_NOTE_ITEM_MAX_CHARS / 2)}…${tailSlice(flattened, DELIVERY_NOTE_ITEM_MAX_CHARS / 2)}`
-        : flattened;
+    const text = d.text.trim().replace(/\s+/g, " ");
     return `- ${new Date(d.deliveredAt ?? d.createdAt).toISOString()}${tag}${from}: ${text}`;
   });
   return [

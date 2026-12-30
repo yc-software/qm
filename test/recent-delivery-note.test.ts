@@ -24,15 +24,14 @@ async function deliveredNote(
   return recentPrincipalDeliveryNote(store, "dm:D-alice", since);
 }
 
-test("a long delivery keeps its start and its closing question, with timestamp and sender", async () => {
+test("a long delivery arrives whole, with timestamp and sender", async () => {
   const long = "legal-cycle report: " + "clause ".repeat(1000) + "Keep it, move it or cancel?";
   const note = await deliveredNote([long]);
   const item = note.split("\n").find((l) => l.startsWith("- "));
   assert.ok(item, "note contains a delivery item");
   assert.match(item!, /^- \d{4}-\d{2}-\d{2}T[\d:.]+Z from U-carol: /);
   const body = item!.split(" from U-carol: ")[1]!;
-  assert.equal(body.length, 201);
-  assert.ok(body.startsWith("legal-cycle report: clause") && body.endsWith("Keep it, move it or cancel?"));
+  assert.equal(body, long);
 });
 
 test("a short delivery stays verbatim and includes provenance", async () => {

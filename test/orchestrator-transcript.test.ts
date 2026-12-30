@@ -240,7 +240,7 @@ test("a cron-delivered digest lands as a delivery event with origin, not recipie
   const latest = reqs.at(-1) as any;
   const footer = latest.promptEnvelope.messages.at(-1).content;
   assert.match(footer, /\[cron id=\S+ session=\S+ fire=\S+\] from U-carol: /);
-  assert.match(footer, /…/);
+  assert.match(footer, /deploy digest ready/);
 });
 
 async function turnPastRetryDelay(
