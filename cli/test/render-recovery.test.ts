@@ -207,19 +207,6 @@ test("Render records a resource after its accepted creation response is lost", a
   assert.equal(c.calls.slice(mark).filter((call) => call.method === "POST" && call.path === "/projects").length, 0);
 });
 
-test("Render retries a resource creation rejected by rate limiting", async (t) => {
-  const { d, c } = fakeRender(t);
-  c.intercept = (call) =>
-    call.path === "/services" && call.method === "POST" ? new Response(null, { status: 429 }) : undefined;
-  await assert.rejects(d.backend.up({ dryRun: false }), /HTTP 429/);
-  assert.equal(d.saved().pendingCreate, undefined);
-  c.intercept = undefined;
-  await d.backend.up({ dryRun: false });
-  assert.equal(d.saved().pendingCreate, undefined);
-  assert.equal(c.projects.size, 1);
-  assert.equal(c.services.size, 2);
-});
-
 test("Render retries transient API failures for idempotent requests and only rate limits for creations", async (t) => {
   const { d, c } = fakeRender(t);
   const injected = new Set<string>();
