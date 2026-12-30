@@ -108,12 +108,7 @@ import {
 import { signedHeaders, withSourceAuthNonce } from "../../chassis/src/core-client.ts";
 import { coreClaimStore, claimOnce, ClaimStoreUnavailableError } from "../../chassis/src/claims.ts";
 import { coreEmailAdmission } from "../../chassis/src/external-members.ts";
-import {
-  issuerHash,
-  mintPortalIdentity,
-  PORTAL_IDENTITY_HEADER,
-  trustedPrincipalPrefix,
-} from "../../chassis/src/portal-identity.ts";
+import { issuerHash, mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../chassis/src/portal-identity.ts";
 import { errMessage } from "../../chassis/src/errors.ts";
 import { escapeHtml } from "../../chassis/src/html-escape.ts";
 import {
@@ -262,7 +257,6 @@ const companyTenant: CompanyTenantLookup | undefined = trustedOidc
         ...(email ? { email } : {}),
       })
   : undefined;
-const trustedSubjectPrefix = trustedOidc ? trustedPrincipalPrefix(trustedOidc.issuer) : undefined;
 const companyInstall = createCompanyInstall({
   publicUrl: PUBLIC_URL,
   origin: ORIGIN,
@@ -719,10 +713,10 @@ function isSourceSignedPassthrough(method: string, pathname: string): boolean {
   return method === "POST" && pathname === "/v1/egress-audit";
 }
 
-function loginProviderCookie(sub: string): string[] {
-  if (!trustedOidc || !trustedSignInLabel || !trustedSubjectPrefix) return [];
+function loginProviderCookie(session: SessionClaims): string[] {
+  if (!trustedOidc || !trustedSignInLabel) return [];
   return [
-    sub.startsWith(trustedSubjectPrefix)
+    companyInstall.trustedSubject(session)
       ? setCookie("portal_login_provider", issuerHash(trustedOidc.issuer), {
           path: "/",
           maxAge: 365 * 24 * 60 * 60,
@@ -732,14 +726,14 @@ function loginProviderCookie(sub: string): string[] {
   ];
 }
 
-function sessionCookieSet(value: string, sub: string, domainWide = true): string[] {
+function sessionCookieSet(value: string, session: SessionClaims, domainWide = true): string[] {
   const attrs = {
     path: "/",
     maxAge: SESSION_TTL_S,
     secure: SECURE_COOKIES,
     ...(COOKIE_DOMAIN && domainWide ? { domain: COOKIE_DOMAIN } : {}),
   };
-  return [...sessionCookieHeaders(value, attrs, STALE_COOKIE_DOMAIN), ...loginProviderCookie(sub)];
+  return [...sessionCookieHeaders(value, attrs, STALE_COOKIE_DOMAIN), ...loginProviderCookie(session)];
 }
 
 function setSession(res: ServerResponse, headers: string[]): void {
@@ -761,7 +755,7 @@ function renewSessionCookie(req: IncomingMessage, res: ServerResponse): SessionC
     iat: now,
     exp: Math.min(now + SESSION_TTL_S, authenticatedAt + SESSION_MAX_TTL_S),
   };
-  setSession(res, sessionCookieSet(seal(renewed, sessionKey), renewed.sub));
+  setSession(res, sessionCookieSet(seal(renewed, sessionKey), renewed));
   return renewed;
 }
 
@@ -936,10 +930,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       }
     }
     const signedOutSession = currentSession(req);
-    const trustedSignOut = Boolean(trustedSubjectPrefix && signedOutSession?.sub.startsWith(trustedSubjectPrefix));
+    const trustedSignOut = Boolean(companyInstall.trustedSubject(signedOutSession));
     const redirectTo = signedOutSession && (!AUTH_BROKER_UPSTREAM || trustedSignOut) ? "/auth/signed-out" : "/";
     setSession(res, [
-      ...(signedOutSession ? loginProviderCookie(signedOutSession.sub) : []),
+      ...(signedOutSession ? loginProviderCookie(signedOutSession) : []),
       ...signedOutCookies(SECURE_COOKIES, COOKIE_DOMAIN, STALE_COOKIE_DOMAIN),
       clearCookie("portal_oidc_tmp", "/auth", SECURE_COOKIES),
       ...(AUTH_BROKER_UPSTREAM ? [clearCookie("qm_idp_session", AUTH_BROKER_PREFIX, true)] : []),
@@ -975,7 +969,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 
   const cookieSession = renewSessionCookie(req, res);
   let session = cookieSession ?? currentSession(req);
-  if (session && !cookieSession) setSession(res, sessionCookieSet(seal(session, sessionKey), session.sub));
+  if (session && !cookieSession) setSession(res, sessionCookieSet(seal(session, sessionKey), session));
   let staleSession: SessionClaims | null = null;
   if (session && (!pathname.startsWith("/auth/") || pathname.startsWith("/auth/impersonate"))) {
     const canonical = await canonicalPrincipal(session.sub, session.t);
@@ -1290,7 +1284,7 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
       throw error;
     }
     setSession(res, [
-      ...sessionCookieSet(seal(claims.session, sessionKey), claims.session.sub),
+      ...sessionCookieSet(seal(claims.session, sessionKey), claims.session),
       clearCookie("portal_impersonate", "/", SECURE_COOKIES),
     ]);
     return json(res, 200, { ok: true });
@@ -1548,7 +1542,7 @@ async function trustedLogin(
   const pending = openTmp(readCookie(req.headers.cookie, "portal_oidc_tmp"), tmpKey, Date.now())?.returnTo;
   const returnTo = sanitizeReturnTo(url.searchParams.get("returnTo") ?? pending ?? null, PUBLIC_URL, APPS_DOMAIN);
   const existing = currentSession(req);
-  const signedIn = existing && !existing.appOnly && existing.sub.startsWith(trustedSubjectPrefix!);
+  const signedIn = companyInstall.trustedSubject(existing);
   if (signedIn && companyInstall.requestedCompany(returnTo) === undefined) {
     res.writeHead(302, { location: returnTo, "cache-control": "no-store" });
     return void res.end();
@@ -1623,7 +1617,7 @@ function setAuthenticatedSession(
     ...(tenant ? { t: tenant } : {}),
   };
   setSession(res, [
-    ...sessionCookieSet(seal(session, key), session.sub, !appHost),
+    ...sessionCookieSet(seal(session, key), session, !appHost),
     clearCookie("portal_trusted_tmp", "/auth/trusted", SECURE_COOKIES),
     clearCookie("portal_oidc_tmp", "/auth", SECURE_COOKIES),
     clearCookie("portal_tenant_choice", "/auth", SECURE_COOKIES),
@@ -1649,7 +1643,7 @@ function authLogin(req: IncomingMessage, res: ServerResponse, url: URL): void {
   const localSession = localDevSession(req, Date.now(), true);
   if (localSession) {
     setSession(res, [
-      ...sessionCookieSet(seal(localSession, sessionKey), localSession.sub),
+      ...sessionCookieSet(seal(localSession, sessionKey), localSession),
       clearCookie("portal_oidc_tmp", "/auth", SECURE_COOKIES),
       ...(AUTH_BROKER_UPSTREAM ? [clearCookie("qm_idp_session", AUTH_BROKER_PREFIX, true)] : []),
       clearCookie(LOCAL_LOGOUT_COOKIE, "/", SECURE_COOKIES),

@@ -557,12 +557,15 @@ async function requiresTrustedLogin(signedIn: Response) {
   assert.equal(sessionOf(signedIn)?.t, alpha);
   const cookie = cookieFrom(signedIn, "portal_session")!;
   const prior = { ...sessionOf(signedIn), sub: trustedPrincipal(upstreamUrl, "idp-subject") };
+  const legacy = `portal_session=${seal(prior, sessionKey)}`;
+  const loginStart = await navigate("/auth/trusted/login?returnTo=%2F", { cookie: legacy });
+  assert.equal(new URL(loginStart.location!, origin).origin, upstreamUrl);
   const desktop = `/auth/desktop?challenge=${"c".repeat(43)}&state=${"s".repeat(43)}&company=43`;
   companyLookups.length = 0;
   for (const path of [desktop, "/api/desktop/download?company=43"]) {
     const limited = `portal_session=${seal({ ...prior, appOnly: true }, sessionKey)}`;
     assert.equal((await navigate(path, { cookie: limited })).status, 403);
-    for (const session of [cookie, `portal_session=${seal(prior, sessionKey)}`]) {
+    for (const session of [cookie, legacy]) {
       const response = await navigate(path, { cookie: session, accept: "text/html" });
       const login = new URL(response.location!, origin);
       assert.deepEqual([response.status, login.pathname], [303, "/auth/trusted/login"]);
