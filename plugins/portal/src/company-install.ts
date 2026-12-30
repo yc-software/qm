@@ -1,8 +1,7 @@
 import type { ServerResponse } from "node:http";
-import { isTrustedPrincipalForIssuer } from "../../chassis/src/portal-identity.ts";
 import { errMessage } from "../../chassis/src/errors.ts";
 import { mintDesktopInstall, openDesktopInstall } from "./desktop-login.ts";
-import type { SessionClaims } from "./session.ts";
+import { trustedSubject, type SessionClaims } from "./session.ts";
 
 export type CompanyTenantLookup = (company: string, principal: string, email: string | null) => Promise<string | null>;
 
@@ -31,11 +30,6 @@ export function createCompanyInstall(deps: CompanyInstallDeps) {
     );
   }
 
-  function trustedSubject(session: SessionClaims | null): string | undefined {
-    if (!session?.trustedSub || session.appOnly || !deps.trustedIssuer) return undefined;
-    return isTrustedPrincipalForIssuer(deps.trustedIssuer, session.trustedSub) ? session.trustedSub : undefined;
-  }
-
   async function companySession(
     res: ServerResponse,
     session: SessionClaims,
@@ -43,7 +37,7 @@ export function createCompanyInstall(deps: CompanyInstallDeps) {
   ): Promise<SessionClaims | undefined> {
     const company = requestedCompany(`${target.pathname}${target.search}`);
     if (company === undefined) return session;
-    const sub = trustedSubject(session);
+    const sub = trustedSubject(session, deps.trustedIssuer);
     try {
       if (sub && deps.companyTenant) {
         const tenant = await deps.companyTenant(company, sub, session.trustedEmail ?? null);
@@ -83,5 +77,5 @@ export function createCompanyInstall(deps: CompanyInstallDeps) {
     return true;
   }
 
-  return { requestedCompany, trustedSubject, companySession, download };
+  return { requestedCompany, companySession, download };
 }

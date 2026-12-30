@@ -1,4 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
+import { isTrustedPrincipalForIssuer } from "../../chassis/src/portal-identity.ts";
 import { open } from "../../chassis/src/sealed.ts";
 import { isTenantId } from "../../chassis/src/tenant.ts";
 
@@ -50,6 +51,11 @@ export interface TmpClaims {
   returnTo: string;
   iat: number;
   exp: number;
+}
+
+export function trustedSubject(session: SessionClaims | null, issuer: string | undefined): string | undefined {
+  if (!session?.trustedSub || session.appOnly || !issuer) return undefined;
+  return isTrustedPrincipalForIssuer(issuer, session.trustedSub) ? session.trustedSub : undefined;
 }
 
 export function openSession(
