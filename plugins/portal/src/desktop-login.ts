@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { CompactEncrypt, compactDecrypt } from "jose";
 import { isTenantId } from "../../chassis/src/tenant.ts";
 import { open, safeEqual, seal } from "../../chassis/src/sealed.ts";
-import { deriveKey, randomToken, type SessionClaims } from "./session.ts";
+import { deriveKey, randomToken, validTrustedClaims, type SessionClaims } from "./session.ts";
 
 export const DESKTOP_LAUNCH_SCRIPT = `window.location.href = document.getElementById("desktop-launch").href;`;
 export const DESKTOP_LAUNCH_SCRIPT_HASH = `sha256-${createHash("sha256").update(DESKTOP_LAUNCH_SCRIPT).digest("base64")}`;
@@ -103,30 +103,63 @@ export function openDesktopConfirm(
   return p.exp > Math.floor(nowMs / 1000) ? "ok" : "expired";
 }
 
-export function mintDesktopLogin(
+function encrypt(claims: object, key: Buffer) {
+  return new CompactEncrypt(new TextEncoder().encode(JSON.stringify(claims)))
+    .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
+    .encrypt(key);
+}
+
+async function decrypt(token: string, key: Buffer): Promise<Record<string, unknown> | null> {
+  try {
+    const { plaintext } = await compactDecrypt(token, key, {
+      keyManagementAlgorithms: ["dir"],
+      contentEncryptionAlgorithms: ["A256GCM"],
+    });
+    const payload: unknown = JSON.parse(new TextDecoder().decode(plaintext));
+    return payload && typeof payload === "object" && !Array.isArray(payload)
+      ? (payload as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function desktopClaims(session: SessionClaims) {
+  if (session.appOnly) throw new Error("app-only sessions cannot sign in to the desktop");
+  return {
+    sub: session.sub,
+    org: session.org,
+    name: session.name,
+    t: session.t,
+    auth: session.auth ?? session.iat,
+    sessionExp: session.exp,
+    jti: randomToken(18),
+  };
+}
+
+export async function mintDesktopLogin(
   session: SessionClaims,
   secret: string,
   origin: string,
   challenge: string,
   state: string,
 ) {
-  if (session.appOnly) throw new Error("app-only sessions cannot sign in to the desktop");
   const now = Math.floor(Date.now() / 1000);
   return seal(
     {
       k: "desktop-login",
       aud: origin,
-      sub: session.sub,
-      org: session.org,
-      name: session.name,
-      t: session.t,
-      auth: session.auth ?? session.iat,
-      sessionExp: session.exp,
+      ...desktopClaims(session),
+      trusted: session.trustedSub
+        ? await encrypt(
+            { trustedSub: session.trustedSub, trustedEmail: session.trustedEmail },
+            deriveKey(secret, "portal.desktop-trusted.v1"),
+          )
+        : undefined,
       challenge,
       state,
       iat: now,
       exp: Math.min(now + 120, session.exp),
-      jti: randomToken(18),
     },
     deriveKey(secret, "portal.desktop-login.v1"),
   );
@@ -135,26 +168,19 @@ export function mintDesktopLogin(
 const DESKTOP_INSTALL_TTL_S = 900;
 
 export async function mintDesktopInstall(session: SessionClaims, secret: string, origin: string, nowMs = Date.now()) {
-  if (session.appOnly) throw new Error("app-only sessions cannot sign in to the desktop");
   const now = Math.floor(nowMs / 1000);
-  const claims = new TextEncoder().encode(
-    JSON.stringify({
+  return encrypt(
+    {
       k: "desktop-install",
       aud: origin,
-      sub: session.sub,
-      org: session.org,
-      name: session.name,
-      t: session.t,
-      auth: session.auth ?? session.iat,
-      sessionExp: session.exp,
+      ...desktopClaims(session),
+      trustedSub: session.trustedSub,
+      trustedEmail: session.trustedEmail,
       iat: now,
       exp: Math.min(now + DESKTOP_INSTALL_TTL_S, session.exp),
-      jti: randomToken(18),
-    }),
+    },
+    deriveKey(secret, "portal.desktop-install.v1"),
   );
-  return new CompactEncrypt(claims)
-    .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
-    .encrypt(deriveKey(secret, "portal.desktop-install.v1"));
 }
 
 export async function openDesktopInstall(
@@ -166,20 +192,11 @@ export async function openDesktopInstall(
   nowMs = Date.now(),
 ) {
   if (!token || token.length > 8192) return null;
-  let p: Record<string, unknown> | null;
-  try {
-    const { plaintext } = await compactDecrypt(token, deriveKey(secret, "portal.desktop-install.v1"), {
-      keyManagementAlgorithms: ["dir"],
-      contentEncryptionAlgorithms: ["A256GCM"],
-    });
-    p = JSON.parse(new TextDecoder().decode(plaintext)) as Record<string, unknown> | null;
-  } catch {
-    return null;
-  }
+  const p = await decrypt(token, deriveKey(secret, "portal.desktop-install.v1"));
   return p?.k === "desktop-install" ? signedInFrom(p, origin, org, maxAge, DESKTOP_INSTALL_TTL_S, nowMs) : null;
 }
 
-export function openDesktopLogin(
+export async function openDesktopLogin(
   code: string,
   verifier: string,
   state: string,
@@ -194,6 +211,8 @@ export function openDesktopLogin(
   if (
     !p ||
     p.k !== "desktop-login" ||
+    p.trustedSub !== undefined ||
+    p.trustedEmail !== undefined ||
     typeof p.challenge !== "string" ||
     !desktopChallenge(p.challenge) ||
     typeof p.state !== "string" ||
@@ -201,6 +220,13 @@ export function openDesktopLogin(
     !safeEqual(createHash("sha256").update(verifier).digest("base64url"), p.challenge)
   )
     return null;
+  if (p.trusted !== undefined) {
+    if (typeof p.trusted !== "string") return null;
+    const trusted = await decrypt(p.trusted, deriveKey(secret, "portal.desktop-trusted.v1"));
+    if (!trusted?.trustedSub) return null;
+    p.trustedSub = trusted.trustedSub;
+    p.trustedEmail = trusted.trustedEmail;
+  }
   return signedInFrom(p, origin, org, maxAge, 120, nowMs);
 }
 
@@ -214,6 +240,7 @@ function signedInFrom(
 ) {
   const now = Math.floor(nowMs / 1000);
   if (
+    !validTrustedClaims(p) ||
     p.appOnly !== undefined ||
     (p.t !== undefined && !isTenantId(p.t)) ||
     p.aud !== origin ||
@@ -242,6 +269,8 @@ function signedInFrom(
   const session: SessionClaims = {
     k: "session",
     sub: p.sub,
+    trustedSub: p.trustedSub,
+    trustedEmail: p.trustedEmail,
     org,
     auth: p.auth,
     iat: now,

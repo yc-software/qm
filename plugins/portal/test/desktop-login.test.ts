@@ -232,18 +232,18 @@ test("claim store outages fail closed without issuing a session", async () => {
   }
 });
 
-test("codes are bounded by signature, audience, organization, state, and browser lifetime", () => {
-  const code = mintDesktopLogin(browser, secret, origin, challenge, state);
+test("codes are bounded by signature, audience, organization, state, and browser lifetime", async () => {
+  const code = await mintDesktopLogin(browser, secret, origin, challenge, state);
   const verify = (value = code, target = origin, org = browser.org, when = Date.now(), expectedState = state) =>
     openDesktopLogin(value, verifier, expectedState, secret, target, org, 86400, when);
-  assert.ok(verify());
-  assert.equal(verify(`${code}x`), null);
-  assert.equal(verify(code, "https://other.test"), null);
-  assert.equal(verify(code, origin, "other-org"), null);
-  assert.equal(verify(code, origin, browser.org, Date.now() + 121_000), null);
-  assert.equal(verify(code, origin, browser.org, Date.now(), randomBytes(32).toString("base64url")), null);
-  const old = mintDesktopLogin({ ...browser, auth: now - 86401 }, secret, origin, challenge, state);
-  assert.equal(verify(old), null);
+  assert.ok(await verify());
+  assert.equal(await verify(`${code}x`), null);
+  assert.equal(await verify(code, "https://other.test"), null);
+  assert.equal(await verify(code, origin, "other-org"), null);
+  assert.equal(await verify(code, origin, browser.org, Date.now() + 121_000), null);
+  assert.equal(await verify(code, origin, browser.org, Date.now(), randomBytes(32).toString("base64url")), null);
+  const old = await mintDesktopLogin({ ...browser, auth: now - 86401 }, secret, origin, challenge, state);
+  assert.equal(await verify(old), null);
 });
 
 test("desktop handoff renews a browser session near expiry without resetting its original authentication", async () => {
@@ -254,7 +254,7 @@ test("desktop handoff renews a browser session near expiry without resetting its
   assert.equal(page.status, 200);
   assert.ok((page.headers["set-cookie"] ?? []).some((value) => value.startsWith("portal_session=")));
   const code = await issue(oldCookie);
-  const effective = openDesktopLogin(
+  const effective = await openDesktopLogin(
     code,
     verifier,
     state,
@@ -268,8 +268,29 @@ test("desktop handoff renews a browser session near expiry without resetting its
   assert.ok(effective && effective.session.exp >= testNow + 604_800);
 });
 
+test("the desktop callback hides the verified address and refuses mismatched claims", async () => {
+  const trustedEmail = "verified@example.test";
+  for (const trustedSub of [browser.sub, "other@example.test"]) {
+    const session = { ...browser, trustedEmail, trustedSub };
+    const code = await mintDesktopLogin(session, secret, origin, challenge, state);
+    assert.ok(!Buffer.from(code.split(".")[0]!, "base64url").toString().includes(trustedEmail));
+    const login = await openDesktopLogin(code, verifier, state, secret, origin, browser.org, 86400);
+    const install = await openDesktopInstall(
+      await mintDesktopInstall(session, secret, origin),
+      secret,
+      origin,
+      browser.org,
+      86400,
+    );
+    for (const result of [login, install]) {
+      if (trustedSub === browser.sub) assert.equal(result?.session.trustedEmail, trustedEmail);
+      else assert.equal(result, null);
+    }
+  }
+});
+
 test("app-only sessions cannot mint desktop sessions", async () => {
-  assert.throws(() => mintDesktopLogin({ ...browser, appOnly: true }, secret, origin, challenge, state), /app-only/);
+  await assert.rejects(mintDesktopLogin({ ...browser, appOnly: true }, secret, origin, challenge, state), /app-only/);
   const appCookie = `portal_session=${seal({ ...browser, appOnly: true }, deriveKey(secret, "portal.session.v1"))}`;
   for (const method of ["GET", "POST"]) {
     const response = await fetch(`${base}${requestPath}`, { method, headers: { origin, cookie: appCookie } });
@@ -292,7 +313,7 @@ test("a signed-in Mac download carries a single-use install token that signs the
   assert.equal(await openDesktopInstall(install, secret, origin, browser.org, 86400, Date.now() + 901_000), null);
   assert.equal(
     await openDesktopInstall(
-      mintDesktopLogin(browser, secret, origin, challenge, state),
+      await mintDesktopLogin(browser, secret, origin, challenge, state),
       secret,
       origin,
       browser.org,

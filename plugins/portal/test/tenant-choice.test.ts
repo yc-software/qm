@@ -162,6 +162,7 @@ Object.assign(process.env, {
   AUTH_BROKER_UPSTREAM: upstreamUrl,
   PORTAL_LOCAL_AUTH_BYPASS: "0",
   PORTAL_PLAYGROUND: "0",
+  PORTAL_TRUSTED_OIDC_LABEL: "Company SSO",
   PORTAL_TRUSTED_OIDC: JSON.stringify({
     issuer: upstreamUrl,
     authEndpoint: `${upstreamUrl}/authorize`,
@@ -338,10 +339,14 @@ test("a signed-in person's admin, connect, drop, desktop and branding calls all 
   assert.deepEqual(named("/v1/connectors/oauth/google/start"), [beta]);
   assert.ok(named("/v1/surface-config").includes(beta));
   assert.deepEqual([...new Set(named("/v1/admin/whoami"))], [beta]);
+  assert.equal(sessionOf(await redeemDesktop(cookie))?.t, beta);
+});
+
+async function redeemDesktop(cookie: string, company = "") {
   const verifier = "v".repeat(43);
   const challenge = createHash("sha256").update(verifier).digest("base64url");
   const state = "s".repeat(43);
-  const desk = `/auth/desktop?challenge=${challenge}&state=${state}`;
+  const desk = `/auth/desktop?challenge=${challenge}&state=${state}${company}`;
   const confirm = /name="confirm" value="([^"]+)"/.exec(await navBody(desk, { cookie }))![1]!;
   const html = await navBody(
     desk,
@@ -350,14 +355,18 @@ test("a signed-in person's admin, connect, drop, desktop and branding calls all 
     `confirm=${encodeURIComponent(confirm)}`,
   );
   const code = new URL(/href="([^"]+)"/.exec(html)![1]!.replaceAll("&amp;", "&")).searchParams.get("code")!;
+  return redeem({ code, verifier, state });
+}
+
+async function redeem(fields: Record<string, string>) {
   const redeemed = await fetch(`${base}/auth/desktop/redeem`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ code, verifier, state }).toString(),
+    body: new URLSearchParams(fields).toString(),
   });
   assert.equal(redeemed.status, 200);
-  assert.equal(sessionOf(redeemed)?.t, beta);
-});
+  return redeemed;
+}
 
 async function trustedCallback(as: string | null, returnTo = "/", fresh = false): Promise<Response> {
   email = as;
@@ -558,6 +567,12 @@ async function requiresTrustedLogin(signedIn: Response) {
   const cookie = cookieFrom(signedIn, "portal_session")!;
   const prior = { ...sessionOf(signedIn), sub: trustedPrincipal(upstreamUrl, "idp-subject") };
   const legacy = `portal_session=${seal(prior, sessionKey)}`;
+  const logout = await fetch(`${base}/auth/logout`, { method: "POST", headers: { origin, cookie: legacy } });
+  assert.equal(((await logout.json()) as { redirectTo: string }).redirectTo, "/");
+  assert.ok(
+    logout.headers.getSetCookie().some((c) => c.startsWith("portal_login_provider=;") && c.includes("Max-Age=0")),
+  );
+  assert.ok(logout.headers.getSetCookie().some((c) => c.startsWith("portal_session=;") && c.includes("Max-Age=0")));
   const loginStart = await navigate("/auth/trusted/login?returnTo=%2F", { cookie: legacy });
   assert.equal(new URL(loginStart.location!, origin).origin, upstreamUrl);
   const desktop = `/auth/desktop?challenge=${"c".repeat(43)}&state=${"s".repeat(43)}&company=43`;
@@ -606,6 +621,20 @@ test("a signed-in download names the company's workspace in its install token, o
     };
   };
   try {
+    const download = await get("/api/desktop/download?company=43");
+    const ticket = new URL(download.headers.get("location")!, origin).searchParams.get("install")!;
+    for (const result of [await redeemDesktop(cookie, "&company=43"), await redeem({ install: ticket })]) {
+      assert.ok(cookieFrom(result, "portal_login_provider"));
+      const native = sessionOf(result)!;
+      assert.deepEqual(
+        [native.t, native.sub, native.trustedSub, native.trustedEmail],
+        [beta, session.sub, session.sub, "founder@acme.test"],
+      );
+      const resumed = await navigate("/auth/trusted/login?returnTo=%2F", {
+        cookie: cookieFrom(result, "portal_session")!,
+      });
+      assert.equal(resumed.location, "/");
+    }
     const app = "https://alpha-dash.apps.test/auth/desktop?company=43";
     const resume = await get(`/auth/trusted/login?returnTo=${encodeURIComponent(app)}`);
     assert.equal(resume.headers.get("location"), app);

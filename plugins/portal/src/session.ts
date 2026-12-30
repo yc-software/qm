@@ -58,6 +58,15 @@ export function trustedSubject(session: SessionClaims | null, issuer: string | u
   return isTrustedPrincipalForIssuer(issuer, session.trustedSub) ? session.trustedSub : undefined;
 }
 
+export function validTrustedClaims(
+  p: Record<string, unknown>,
+): p is Record<string, unknown> & Pick<SessionClaims, "trustedSub" | "trustedEmail"> {
+  return (
+    (p.trustedSub === undefined || (typeof p.trustedSub === "string" && p.trustedSub === p.sub)) &&
+    (p.trustedEmail === undefined || (!!p.trustedSub && typeof p.trustedEmail === "string"))
+  );
+}
+
 export function openSession(
   token: string | null,
   key: Buffer,
@@ -76,8 +85,7 @@ export function openSession(
     typeof p.exp !== "number"
   )
     return null;
-  if (p.trustedSub !== undefined && (typeof p.trustedSub !== "string" || p.trustedSub !== p.sub)) return null;
-  if (p.trustedEmail !== undefined && (!p.trustedSub || typeof p.trustedEmail !== "string")) return null;
+  if (!validTrustedClaims(p)) return null;
   if (p.appOnly !== undefined && typeof p.appOnly !== "boolean") return null;
   if (p.t !== undefined && !isTenantId(p.t)) return null;
   if (expectedOrg !== undefined && p.org !== expectedOrg) return null;

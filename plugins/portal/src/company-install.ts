@@ -67,7 +67,14 @@ export function createCompanyInstall(deps: CompanyInstallDeps) {
     if (!installer) return true;
     const given = url.searchParams.get("install");
     const own = given ? await openDesktopInstall(given, secret, deps.origin, deps.org, deps.sessionMaxTtlS) : null;
-    if (own && own.session.sub === installer.sub && own.session.t === installer.t) return false;
+    if (
+      own &&
+      own.session.sub === installer.sub &&
+      own.session.t === installer.t &&
+      own.session.trustedSub === installer.trustedSub &&
+      own.session.trustedEmail === installer.trustedEmail
+    )
+      return false;
     const install = new URL(DESKTOP_DOWNLOAD_PATH, deps.origin);
     install.searchParams.set("install", await mintDesktopInstall(installer, secret, deps.origin));
     const company = requestedCompany(`${url.pathname}${url.search}`);
