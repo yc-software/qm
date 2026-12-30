@@ -951,7 +951,8 @@ test("a chat with any member neither the deployment nor the host vouches for, or
     assert.equal((await deliver(vouched)).body.ignored, undefined);
     await withTenant(TEST_TENANT, () => built.identity.deactivate("founder@startup.dev", "directory-sync"));
     const denied = event({ body: "!post denied", mentions: true, eventId: "ev-denied-sync", messageId: "1045" });
-    denied.message.user = { ...founder, member: false };
+    const deniedActor = { ...founder, member: false };
+    denied.message.user = deniedActor;
     denied.chat.members.push(founder);
     assert.equal((await deliver(denied)).body.ignored, "unvouched_participants");
     assert.equal(
