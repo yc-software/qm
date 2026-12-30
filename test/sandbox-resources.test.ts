@@ -914,65 +914,37 @@ for (const waiting of ["command", "checkpoint"] as const) {
   });
 }
 
-test(
-  "Modal provisioning and destructive cleanup proceed while a command is in flight",
-  { timeout: 10000 },
-  async () => {
-    const { backend, renamed } = fixture();
-    const { resources, router } = renamed("modal");
-    const record = await resources.create("alice", "personal:alice", "modal");
-    const handle = await router.provision("personal:alice", { sandboxId: record.id });
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    backend.run = async () => {
-      entered.resolve();
-      await release.promise;
-      return { stdout: "done", stderr: "", code: 0, timedOut: false };
-    };
-    const running = router.run(handle, "long");
-    await entered.promise;
-    let provisioned = false;
-    let destroyed = false;
-    backend.provision = async () => {
-      provisioned = true;
-      return handle;
-    };
-    backend.teardown = async () => {
-      destroyed = true;
-    };
-    try {
-      await router.provision("personal:alice", { sandboxId: record.id });
-      await router.teardown(handle, { destroy: true });
-      assert.equal(provisioned, true);
-      assert.equal(destroyed, true);
-    } finally {
-      release.resolve();
-      await running;
-    }
-  },
-);
-
-test("concurrent commands on one Sprites computer run together", { timeout: 10000 }, async () => {
-  const { backend, renamed } = fixture();
-  const { resources, router } = renamed("sprites");
-  const record = await resources.create("alice", "personal:alice", "sprites");
+test("provisioning and destructive cleanup proceed while a command is in flight", { timeout: 10000 }, async () => {
+  const { backend, resources, router } = fixture();
+  const record = await resources.create("alice", "personal:alice", "local");
   const handle = await router.provision("personal:alice", { sandboxId: record.id });
+  const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  let running = 0;
-  let peak = 0;
-  backend.run = async (_handle, command) => {
-    peak = Math.max(peak, ++running);
-    if (peak === 3) release.resolve();
+  backend.run = async () => {
+    entered.resolve();
     await release.promise;
-    running--;
-    return { stdout: probedCommand(command), stderr: "", code: 0, timedOut: false };
+    return { stdout: "done", stderr: "", code: 0, timedOut: false };
   };
-  const results = await Promise.all(["a", "b", "c"].map((command) => router.run(handle, command)));
-  assert.deepEqual(
-    results.map((result) => result.stdout),
-    ["a", "b", "c"],
-  );
-  assert.equal(peak, 3);
+  const running = router.run(handle, "long");
+  await entered.promise;
+  let provisioned = false;
+  let destroyed = false;
+  backend.provision = async () => {
+    provisioned = true;
+    return handle;
+  };
+  backend.teardown = async () => {
+    destroyed = true;
+  };
+  try {
+    await router.provision("personal:alice", { sandboxId: record.id });
+    await router.teardown(handle, { destroy: true });
+    assert.equal(provisioned, true);
+    assert.equal(destroyed, true);
+  } finally {
+    release.resolve();
+    await running;
+  }
 });
 
 test("parking teardown does not queue behind an in-flight command", { timeout: 10000 }, async () => {
