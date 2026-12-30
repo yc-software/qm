@@ -22,12 +22,8 @@ function statedHost(host: string): string | undefined {
   return name?.includes(".") ? name : undefined;
 }
 
-function namedRemote({ service, host }: { service?: string; host?: string }): GitRemote | undefined {
-  const stated = statedHost(host ?? "");
-  if (stated) return gitRemoteAt(stated);
-  const name = service?.trim().toLowerCase() ?? "";
-  return GIT_REMOTES.find((remote) => remote.services.includes(name));
-}
+const remoteOfService = (service: string | undefined): GitRemote | undefined =>
+  GIT_REMOTES.find((remote) => remote.services.includes(service?.trim().toLowerCase() ?? ""));
 
 const credentialPaths = (credential: { target?: string; targets?: readonly string[] }): string[] =>
   [credential.target, ...(credential.targets ?? [])].filter((path) => path !== undefined);
@@ -39,7 +35,12 @@ export function personalGitRemote(
   >,
 ): GitRemote | undefined {
   if (credential.managed || credential.fields?.length) return undefined;
-  if (credential.kind === "env") return credential.envKey ? namedRemote(credential) : undefined;
+  if (credential.kind === "env") {
+    if (!credential.envKey) return undefined;
+    return credential.host?.trim()
+      ? gitRemoteAt(statedHost(credential.host) ?? "")
+      : remoteOfService(credential.service);
+  }
   if (credential.kind !== "file") return undefined;
   const paths = credentialPaths(credential);
   return GIT_REMOTES.find((remote) => paths.some((path) => isLoginFile(remote, path)));
@@ -49,10 +50,9 @@ async function personalGitSecret(
   keychain: Keychain,
   remote: GitRemote,
   materialized: MaterializedCred,
-  envKey: string | undefined,
   fetchImpl: BrokerFetch,
 ): Promise<string | undefined> {
-  if (materialized.kind === "env") return materialized.env.find((entry) => entry.key === envKey)?.value;
+  if (materialized.kind === "env") return materialized.env[0]?.value;
   const files =
     remote === GITLAB
       ? await keychain.refreshFiles(materialized, gitLabLoginExpiry, (current, now) =>
@@ -81,13 +81,16 @@ function personalGitReader(
     async getServiceCredentialSecret(_orgScopeId, handle) {
       const id = personalCredentialId(handle);
       const credential = id ? await keychain.getCredential(id) : null;
-      const remote =
-        credential && samePerson(credential.ownerId, actorId) && credentialHandle(credential) === handle
-          ? personalGitRemote(credential)
-          : undefined;
-      if (!credential || !remote) return null;
+      if (
+        !credential ||
+        !samePerson(credential.ownerId, actorId) ||
+        credentialHandle(credential) !== handle ||
+        !personalGitRemote(credential)
+      )
+        return null;
       const materialized = await keychain.materializeOwnById(actorId, credential.id, personalScope(actorId));
-      const secret = await personalGitSecret(keychain, remote, materialized, credential.envKey, fetchImpl);
+      const remote = personalGitRemote(materialized.credential);
+      const secret = remote && (await personalGitSecret(keychain, remote, materialized, fetchImpl));
       if (!secret) return null;
       const common = {
         slug: handle,
@@ -136,13 +139,15 @@ export function credentialUse(credential: {
   targets?: readonly string[];
 }): CredentialUse {
   const paths = credentialPaths(credential);
+  const host = statedHost(credential.host ?? "");
   const git =
-    namedRemote(credential) ||
+    gitRemoteAt(host ?? "") ||
+    remoteOfService(credential.service) ||
     GIT_REMOTES.some((remote) =>
       remote.loginFiles.some((file) => paths.some((path) => path.includes(loginDirectory(file)))),
     );
   if (git) return "git";
-  return statedHost(credential.host ?? "") ? "other" : "unstated";
+  return host ? "other" : "unstated";
 }
 
 export const carriesGitToken = (text: string): boolean =>

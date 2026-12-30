@@ -13,7 +13,7 @@ import {
   type KeychainManifestInput,
   type CredentialFile,
   type Keychain,
-  type MaterializedCred,
+  type KeychainMaterial,
   type PublicServiceCredential,
 } from "../../credentials/keychain.ts";
 import {
@@ -150,8 +150,8 @@ export async function createCredentialCatalog(turn: CredentialCatalogTurn) {
       resource: "scratch execution",
     });
   };
-  const resolvedCredential = (materialized: MaterializedCred, writeback: boolean) => {
-    const { use } = materialized;
+  const resolvedCredential = (materialized: KeychainMaterial, writeback: boolean) => {
+    const use = credentialUse(materialized.credential);
     if (materialized.kind === "env") return { use, env: materialized.env };
     return {
       use,

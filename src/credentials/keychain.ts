@@ -24,7 +24,7 @@ import { connectorEnvKey } from "./connector-token.ts";
 import { connectorHostLabel } from "../connectors/oauth.ts";
 import { credentialAuthFields, credentialInjectionError, type CredentialInjection } from "./credential-injection.ts";
 import { claimThenBind } from "../tenants/claim.ts";
-import { credentialUse, gitConfigEnv, personalGitRemote, type CredentialUse } from "./personal-git.ts";
+import { gitConfigEnv, personalGitRemote } from "./personal-git.ts";
 import { currentTenant } from "../tenants/context.ts";
 import { singleLine } from "../util/text.ts";
 
@@ -410,9 +410,8 @@ interface MaterializedFileCred {
   baseline?: Record<string, string>;
 }
 
-export type MaterializedCred = { use?: CredentialUse } & (
-  ({ kind: "env" } & MaterializedEnvCred) | ({ kind: "file" } & MaterializedFileCred)
-);
+export type MaterializedCred = ({ kind: "env" } & MaterializedEnvCred) | ({ kind: "file" } & MaterializedFileCred);
+export type KeychainMaterial = MaterializedCred & { credential: KeychainCredentialMeta };
 
 export class KeychainError extends Error {
   readonly status: number;
@@ -488,11 +487,11 @@ export interface Keychain extends ServiceCredentialStore, ConnectorTokenStore {
     scopeId: ScopeId,
     usedBy: string,
   ): Promise<{
-    materialized: MaterializedCred;
+    materialized: KeychainMaterial;
     singleUse: boolean;
     commit(): Promise<void>;
   }>;
-  materializeOwnById(ownerId: string, credentialId: string, scopeId: ScopeId): Promise<MaterializedCred>;
+  materializeOwnById(ownerId: string, credentialId: string, scopeId: ScopeId): Promise<KeychainMaterial>;
   materializeOwn(ownerId: string): Promise<MaterializedEnvCred[]>;
   materializeOwnFiles(ownerId: string): Promise<MaterializedFileCred[]>;
 }
@@ -1164,7 +1163,7 @@ export function createKeychain(deps: {
   async function materializeConnectorEnv(
     cred: KeychainCredential,
     extra?: { grantId: string; purpose: string },
-  ): Promise<MaterializedCred> {
+  ): Promise<KeychainMaterial> {
     const value = cred.host ? await connectorTokenForRecord(cred) : null;
     if (!value || !cred.host) {
       throw new KeychainError(
@@ -1174,6 +1173,7 @@ export function createKeychain(deps: {
     }
     return {
       kind: "env",
+      credential: toMeta(cred),
       credentialId: cred.id,
       ownerId: cred.ownerId,
       service: cred.service,
@@ -1185,13 +1185,13 @@ export function createKeychain(deps: {
   async function materializeDecrypted(
     cred: KeychainCredential,
     extra?: { grantId: string; purpose: string },
-  ): Promise<MaterializedCred> {
+  ): Promise<KeychainMaterial> {
     if (isBackendCredential(cred))
       throw new KeychainError(403, "Composio keys stay in the backend; use /v1/composio through the agent API");
-    const materialized = await tryDecrypt(cred, async (c): Promise<MaterializedCred> =>
+    const materialized = await tryDecrypt(cred, async (c): Promise<KeychainMaterial> =>
       c.kind === "file"
-        ? { kind: "file" as const, use: credentialUse(c), ...(await decryptToFiles(c, extra)) }
-        : { kind: "env" as const, use: credentialUse(c), ...(await decryptToEnv(c, extra)) },
+        ? { kind: "file" as const, credential: toMeta(c), ...(await decryptToFiles(c, extra)) }
+        : { kind: "env" as const, credential: toMeta(c), ...(await decryptToEnv(c, extra)) },
     );
     if (!materialized) {
       throw new KeychainError(422, "credential does not decrypt under the current key");

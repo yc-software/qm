@@ -65,7 +65,7 @@ export function gitlabHold(method: string, url: URL, body: string | undefined): 
   if (resource === "mcp") return "GitLab's MCP server has its own merge tool; make GitLab writes with the REST API";
   const write = resource === "repository" ? repositoryWrite(method, route, body) : undefined;
   if (write === "code")
-    return "code leaves this computer only by git push, past the review gate, never by writing commits through the API";
+    return "branches, tags and commits reach GitLab only by git push, past the review gate, never through the repository API";
   const action = resource === "merge_requests" ? path.at(-1) : undefined;
   if (action === "approve") return APPROVAL_REFUSED;
   if (resource === "merge_trains" || action === "merge")
