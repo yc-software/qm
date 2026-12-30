@@ -65,7 +65,7 @@ Providers
 
 ## State
 
-- `src/deploy/deploy-store.ts#currentVersionOf` returns the active version with bot restrictions applied. `botActor` on the app records creation; on a version it records that version's provenance. Rolling back with bot restrictions to a human version sets `botRollback` on the app without rewriting history. Adding a version clears the rollback marker.
+- `src/deploy/deploy-store.ts#currentVersionOf` returns the active version with bot restrictions applied. `botActor` on the app records creation; on a version it records that version's provenance. Rolling back with bot restrictions to a human version sets `botRollback` on the app without rewriting history. Adding a version clears the rollback marker. `src/deploy/deploy-store.ts#setCurrentVersion` invalidates a matching applied pointer during rollback until placement confirms the new authority, even for the same version. Restoring a rejected selection preserves the prior placement.
 
 - `deployments` (`src/wiring.ts#artifactMap<PublishedApp>("deployments")`): one JSON document per app, including every version. Written only through `src/deploy/deploy-store.ts#createDeployStore`.
 - `deployment_drafts` (`src/wiring.ts#artifactMap<AppDraft>("deployment_drafts")`): unpublished live edits. `src/deploy/deploy-store.ts#activeDraft` rejects only the exact `supersededDraft` commit and save time recorded on the selected version. Commit publication carries the stored identity even when the draft is no longer visible; only that matching draft can be removed on success. `deployment_thumbnails` (`src/wiring.ts#artifactMap<AppThumbnail>("deployment_thumbnails")`): thumbnail HTML.

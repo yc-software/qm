@@ -46,6 +46,11 @@ test("a bot rollback revokes lending before applying even a previously trusted v
   const { deploy, deployStore } = testDeployService({
     appEnv: async (d) => {
       assert.equal(d.connectors, undefined);
+      assert.equal(
+        d.appliedVersion,
+        undefined,
+        "a rollback to the same version must first re-establish runtime authority",
+      );
       assert.equal(currentVersionOf(d)?.botActor, true);
       assert.equal(d.versions.find((v) => v.version === 2)?.botActor, undefined);
       return {};
@@ -56,5 +61,6 @@ test("a bot rollback revokes lending before applying even a previously trusted v
   await deployStore.setAppliedVersion(id, 2);
   await deploy.setAppConnectors(id, ["slack.com"], publisher);
   await deploy.rollbackApp(id, 2, { actor, botActor: true });
+  assert.equal((await deployStore.get(id))!.appliedVersion, 2);
   await assert.rejects(deploy.setAppConnectors(id, ["slack.com"], publisher), /publisher/);
 });

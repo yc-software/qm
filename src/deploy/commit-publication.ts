@@ -26,7 +26,7 @@ export function createCommitPublication(deps: PublicationDeps) {
         const latest = await store.get(id);
         if (latest && latest.currentVersion !== before.currentVersion) {
           if (latest.currentVersion === latest.appliedVersion) return;
-          await store.setCurrentVersion(id, before.currentVersion, before.botRollback);
+          await store.setCurrentVersion(id, before.currentVersion, before.botRollback, "restore");
         }
       }
       await store.restoreCurrentRef(before, previous, registering);

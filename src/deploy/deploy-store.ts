@@ -220,7 +220,7 @@ export interface DeployStore {
   list(): Promise<PublishedApp[]>;
   listOwnedAppsInScope(actorId: string, scope: ScopeId): Promise<ReturnType<typeof appSummary>[]>;
   claimTenants(): Promise<ClaimedRow[]>;
-  setCurrentVersion(id: string, version: number, botActor?: boolean): Promise<void>;
+  setCurrentVersion(id: string, version: number, botActor?: boolean, mode?: "rollback" | "restore"): Promise<void>;
   setVersionImage(id: string, version: number, image: string): Promise<void>;
   setStatus(id: string, status: AppStatus): Promise<void>;
   setEndpoint(id: string, endpoint: DeployEndpoint | null): Promise<void>;
@@ -473,10 +473,11 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
       const [ds, accessAt] = await Promise.all([backingMap.all(), access.readAll()]);
       return ds.map((d) => withAccess(d, accessAt.get(d.id)));
     },
-    async setCurrentVersion(id, version, botActor) {
+    async setCurrentVersion(id, version, botActor, mode = "rollback") {
       await backingMap.update(id, (d) => {
         const target = d.versions.find((x) => x.version === version);
         if (!target) throw new Error(`no such version ${version}`);
+        if (mode === "rollback" && d.appliedVersion === version) delete d.appliedVersion;
         if (botActor && !target.botActor) d.botRollback = true;
         else delete d.botRollback;
         d.currentVersion = version;

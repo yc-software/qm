@@ -119,7 +119,7 @@ for (const rejection of ["size cap", "provider apply", "applied version record"]
       const interrupted = (await store.draftOf(d.id))!;
       assert.equal(interrupted.publishAt, undefined);
       assert.equal(interrupted.commit, stale.commit);
-      await store.setCurrentVersion(d.id, 1);
+      await store.setCurrentVersion(d.id, 1, undefined, "restore");
       assert.equal((await deploy.source(d.id))!.commit, stale.commit);
       await push();
       assert.equal(applies(), 3);
