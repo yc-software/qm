@@ -35,7 +35,7 @@ export interface SlackPeople {
   principals: Map<string, string>;
 }
 
-export interface SlackIncoming {
+interface SlackIncoming {
   kind: "dm" | "channel";
   channel: string;
   threadTs?: string;
@@ -45,7 +45,7 @@ export interface SlackIncoming {
   userId?: string;
 }
 
-export interface SlackViewContext {
+interface SlackViewContext {
   audience: ActorAssertion[];
   isPrivate?: boolean;
   kind?: ConversationKind;
