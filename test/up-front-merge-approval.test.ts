@@ -39,6 +39,10 @@ test("an up-front merge request approves the PR it opened once, and nothing else
   world.lost = true;
   for (const tier of TIERS)
     assert.equal(await (await kickoff(MERGE_REQUEST, tier)).live("thanks"), 403, "a PR whose link was lost asks");
+  const racing = await kickoff(MERGE_REQUEST, "low-risk");
+  await racing.say("hold off");
+  world.lost = false;
+  assert.notEqual(await racing.live("thanks"), 200, "a link saved during the check does not read as no request");
 });
 
 test("a later hold, a wider change or an unreadable answer stops an up-front merge", async (t) => {

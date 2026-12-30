@@ -49,6 +49,7 @@ export async function upFrontMerges(t: TestContext) {
     aged?: string | undefined;
     reviewing?: (() => Promise<unknown>) | undefined;
     claiming?: (() => Promise<unknown>) | undefined;
+    lateLink?: (() => Promise<unknown>) | undefined;
   } = {
     number: 0,
     within: true,
@@ -68,8 +69,16 @@ export async function upFrontMerges(t: TestContext) {
       await world.claiming?.();
       return questions.claim(...evidence);
     },
+    matches: async (...asked) => {
+      const found = await questions.matches(...asked);
+      if (!world.lost) await world.lateLink?.();
+      return found;
+    },
     link: async (...opening) => {
-      if (world.lost) throw new Error("write failed");
+      if (world.lost) {
+        world.lateLink = () => questions.link(...opening);
+        throw new Error("write failed");
+      }
       return questions.link(...opening);
     },
   };

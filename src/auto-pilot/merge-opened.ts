@@ -61,11 +61,11 @@ export async function upFrontRequest(
   const no = (why: string, more: Omit<NoUpFrontApproval, "why"> = {}): NoUpFrontApproval => ({ why, ...more });
   const { questions, rule, headBranch } = deps;
   const key = openedKey(threadRef, target);
+  const unlinked = !!headBranch && (await questions.unlinked(tenant, openingKey(threadRef, target, headBranch)));
   const recorded = await questions.matches(tenant, { ...sameCase(target), key, threadRef }, Date.now());
   if (typeof recorded === "string") return no(recorded);
   if (!recorded?.replyRunId) {
-    if (headBranch && (await questions.unlinked(tenant, openingKey(threadRef, target, headBranch))))
-      return no("this conversation opened a PR from this branch, but which one was not recorded");
+    if (unlinked) return no("this conversation opened a PR from this branch, but which one was not recorded");
     return no("no request is recorded as opening this PR", { absent: true });
   }
   const replied = await deps.runs.get(recorded.replyRunId);
