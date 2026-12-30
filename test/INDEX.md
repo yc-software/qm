@@ -6,6 +6,8 @@ Covers: `test/`
 
 ## Entry points
 
+- `test/support/signed-off-action.ts#runApproved` captures the issued action before replay so tests exercise the actual resolved decision.
+
 `test/advisory-lock.test.ts#DIFFERENT keys` holds one Postgres lock while a second pool tries the same key and acquires a different one.
 
 `test/suggested-activities.test.ts#a slow dismissal refresh` finishes a competing refresh between a history read and fire admission, using the Postgres fire store and scheduler.

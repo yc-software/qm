@@ -802,14 +802,11 @@ test("a token without the person's authority cannot MOVE a personal skill INTO a
 function callShareRoute(state: FakeState, capability: CapabilityClaims | null, body: unknown, signOff = true) {
   const { res, out } = fakeRes();
   const signedOff = signOffs({ getItems: async () => [] });
-  const run = { actorId: capability?.actorId ?? "", sessionId: "dm:live", runId: `live:${capability?.actorId}` };
-  const approved =
-    capability && signOff ? signedOff.approve(run, { method: "POST", path: "/v1/share", body }) : undefined;
   const ctx = {
     res,
     method: "POST",
     url: new URL("http://localhost/v1/share"),
-    req: approvedRequest(approved),
+    req: approvedRequest(undefined),
     deps: {
       control: createRefusingControlService(fakeApp(state)),
       runs: liveRunStore(),
@@ -819,7 +816,10 @@ function callShareRoute(state: FakeState, capability: CapabilityClaims | null, b
     body,
     capability: capability && { ...liveRunClaims(capability.actorId), sessionId: "dm:live", ...capability },
   } as unknown as ApiCtx;
-  return shareRoute(ctx).then(() => out as { status: number; body: any });
+  return (signOff ? signedOff.runApproved(ctx, shareRoute) : shareRoute(ctx)).then(async () => ({
+    ...(out as { status: number; body: any }),
+    pending: (await ctx.deps.approvals!.all())[0],
+  }));
 }
 
 test("POST /v1/share: a single toScope (scope id) → 200 grant; a name → directory-resolved", async () => {
@@ -879,6 +879,18 @@ test("POST /v1/share: no capability → 403; bad type/missing fields → 400; no
   }
   assert.deepEqual(state.moves, []);
   assert.deepEqual(await grantsOf(state), []);
+  const held = await callShareRoute(state, cap("U1"), move, false);
+  assert.equal(held.status, 202);
+  assert.deepEqual(held.pending?.call?.input.body, move);
+  assert.partialDeepStrictEqual(held.pending?.call?.input.decision, {
+    operation: "move",
+    to: "personal:U-carol",
+    rights: "ownership",
+    previousOwner: "write",
+    otherAclGrants: "retained",
+    clearPublicAccessIfSet: false,
+    withdrawPublisherConnectorsIfLent: true,
+  });
   assert.equal((await callShareRoute(state, cap("U1"), deploy)).status, 200, "the approved request applies");
   assert.equal((await grantsOf(state))[0]!.granteeScopeId, scopeId("org", ORG));
 });
