@@ -407,11 +407,28 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     version: Awaited<ReturnType<typeof prepareVersion>>,
   ): Promise<AppVersion | null> => {
     await version.beforeApply();
-    const v = await deps.deployStore.addVersionFromCommit(before.id, commit, version.botActor);
-    if (!v) return null;
-    await deps.deployStore.deleteDraft(before.id);
-    const endpoint = await applyVersion(before.id, v);
-    await markVersionRunning(before.id, v.version, endpoint);
+    const store = deps.deployStore;
+    let v: AppVersion | null;
+    try {
+      v = await store.addVersionFromCommit(before.id, commit, version.botActor);
+      if (!v) return null;
+      const endpoint = await applyVersion(before.id, v);
+      await markVersionRunning(before.id, v.version, endpoint);
+    } catch (error) {
+      try {
+        const latest = await store.get(before.id);
+        if (
+          latest &&
+          latest.currentVersion !== before.currentVersion &&
+          latest.currentVersion !== latest.appliedVersion
+        )
+          await store.setCurrentVersion(before.id, before.currentVersion, before.botRollback);
+      } catch (rollback) {
+        throw new AggregateError([error, rollback], "publishing and restoring the previous version failed");
+      }
+      throw error;
+    }
+    await store.deleteDraft(before.id);
     recordAudit({
       at: Date.now(),
       ...audit,
@@ -979,24 +996,12 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       return withLockedId(id, async (before) => {
         await assertAppActor(before, actor, change);
         const previous = await deps.deployStore.refOf(id, deployCurrentGitRef);
-        let registering = false;
-        const restore = async () => {
-          try {
-            const store = deps.deployStore;
-            if (registering) {
-              const latest = await store.get(id);
-              if (latest && latest.currentVersion !== before.currentVersion) {
-                if (latest.currentVersion === latest.appliedVersion) return;
-                await store.setCurrentVersion(id, before.currentVersion, before.botRollback);
-              }
-            }
-            const target = registering ? ((await store.draftOf(id))?.commit ?? previous) : previous;
-            if ((await store.refOf(id, deployCurrentGitRef)) !== target)
-              await store.restoreCurrentRef(id, target ?? undefined, registering);
-          } catch (error) {
-            reportFailure("deploy: restore ref after receive-pack", error, `deployment=${id}`);
-          }
-        };
+        const restore = (registering = false) =>
+          deps.deployStore
+            .restoreCurrentRef(id, previous, registering)
+            .catch((error: unknown) =>
+              reportFailure("deploy: restore ref after receive-pack", error, `deployment=${id}`),
+            );
         const { result, ok } = await runReceivePack().catch(async (error: unknown) => {
           await restore();
           throw error;
@@ -1005,6 +1010,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           await restore();
           return result;
         }
+        let registering = false;
         try {
           const pushed = await deps.deployStore.refOf(id, deployCurrentGitRef);
           if (!pushed || pushed === previous || pushed === (await liveEdits.savedHeadOf(before))?.commit) return result;
@@ -1027,7 +1033,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
             scopeLabel: before.ownerScopeId,
             status: "error",
           });
-          await restore();
+          await restore(registering);
         }
         return result;
       });
