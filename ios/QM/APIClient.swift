@@ -233,19 +233,46 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         == (base.port ?? (base.scheme == "https" ? 443 : 80))
   }
 
-  func stream(_ runID: String, onEvent: (StreamEvent) throws -> Void) async throws {
+  func follow(
+    _ runID: String, onEvent: (StreamEvent) throws -> Void,
+    retry: @MainActor (any Error, _ streaming: Bool) async -> Bool
+  ) async -> Run? {
+    while !Task.isCancelled {
+      do {
+        if let run = try await stream(runID, onEvent: onEvent) { return run }
+      } catch {
+        guard await retry(error, true) else { return nil }
+      }
+      do {
+        let run: Run = try await fetch("api/runs/\(runID)")
+        try onEvent(StreamEvent(type: "CUSTOM", name: "run", run: run))
+        if run.isFinished { return run }
+        try await Task.sleep(for: .seconds(2))
+      } catch {
+        guard await retry(error, false) else { return nil }
+      }
+    }
+    return nil
+  }
+
+  private func stream(
+    _ runID: String, onEvent: (StreamEvent) throws -> Void
+  ) async throws -> Run? {
     let current = generation
     var request = try request("api/runs/\(runID)/events")
     request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
     let (bytes, response) = try await session.bytes(for: request, delegate: redirects)
     defer { bytes.task.cancel() }
     try check(response, generation: current)
+    var finished: Run?
     try await Self.readEvents(bytes) { data in
       guard current == self.generation else { throw CancellationError() }
       let event = try JSONDecoder().decode(StreamEvent.self, from: data)
       try onEvent(event)
-      return event.type == "RUN_FINISHED" || event.run?.isFinished == true
+      if event.run?.isFinished == true { finished = event.run }
+      return event.type == "RUN_FINISHED" || finished != nil
     }
+    return finished
   }
 
   nonisolated private static func readEvents(
