@@ -21,7 +21,7 @@ import { memoryForRequest } from "./memory-access.ts";
 import { cronIdOf } from "../../sessions/session-store.ts";
 import type { ChangesAt, ReviewedTarget } from "../../auto-pilot/merge-gate.ts";
 import type { MergeQuestionStore } from "../../auto-pilot/merge-questions.ts";
-import { adoptOpening } from "../../auto-pilot/merge-opened.ts";
+import { holdUnlinkedOpening } from "../../auto-pilot/merge-opened.ts";
 import { recordMergeContext } from "../../auto-pilot/merge-context.ts";
 import { chatMergeConsent, refusalStatus, type ConsentCheck } from "../../auto-pilot/merge-consent.ts";
 
@@ -114,7 +114,10 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       },
       upFrontApproval,
       ...(deps.mergeQuestions
-        ? { adoptOpening: (target, origin) => adoptOpening(tenantOf(ctx), deps.mergeQuestions!, target, origin) }
+        ? {
+            holdUnlinkedOpening: (target, head) =>
+              holdUnlinkedOpening(tenantOf(ctx), deps.mergeQuestions!, target, head),
+          }
         : {}),
       fetchImpl: deps.brokerFetch ?? realBrokerFetch,
       usage: deps.credentialUsage,

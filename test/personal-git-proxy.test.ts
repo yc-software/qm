@@ -606,18 +606,16 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   let drafted = false;
   let claiming: (() => Promise<unknown>) | undefined;
   let lost = false;
-  let createdAt = 0;
   const queries = t.mock.method(pg.Client.prototype, "query");
   const questions = built.mergeQuestions!;
   const claim: typeof questions.claim = async (...evidence) => {
     await claiming?.();
     return questions.claim(...evidence);
   };
-  const link: typeof questions.link = async (tenant, key, target, source) => {
-    if (lost && "attempt" in source) throw new Error("write failed");
-    return questions.link(tenant, key, target, source);
+  const link: typeof questions.link = async (...opening) => {
+    if (lost) throw new Error("write failed");
+    return questions.link(...opening);
   };
-  let rival: number | undefined;
   let noting: string[] = [];
   let aged: string | undefined;
   let noted = true;
@@ -645,19 +643,8 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
     const compared = { merge_base_commit: { sha: from }, files };
     const pull = githubPull(sha, from, queued);
     Object.assign(pull.data.repository.pullRequest, {
-      createdAt: new Date(createdAt || Date.now()),
       headRefName: `b${number}`,
       headRepositoryOwner: { login: "O" },
-      headRef: {
-        associatedPullRequests: {
-          nodes: [number, ...(rival ? [rival] : [])].map((pull) => ({
-            number: pull,
-            createdAt: new Date(createdAt || Date.now()),
-            repository: { nameWithOwner: "O/r" },
-          })),
-          pageInfo: { hasPreviousPage: false },
-        },
-      },
     });
     return { status: 200, text: async () => JSON.stringify(url.endsWith("/graphql") ? pull : compared) };
   };
@@ -764,7 +751,7 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
     const create = { method: "POST", url: "https://api.github.com/repos/o/r/pulls" };
     const opened = await first.call({ ...create, body: JSON.stringify({ head: `b${number}` }) }, first.run.id);
     const { watchId } = opened.body as { watchId: string };
-    assert.equal(!watchId, drafted || lost, JSON.stringify(opened));
+    assert.equal(!watchId, drafted || lost || !noted, JSON.stringify(opened));
     await first.finish();
     const put = {
       method: "PUT",
@@ -876,6 +863,12 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
       };
       assert.equal(await attempt(background), 403, "a background wake continues the work its session was given");
       assert.equal(await attempt(unrelated), 200, "stopping other work in a reused session leaves the approval");
+      const overheard = async ({ start, delegate }: Awaited<ReturnType<typeof kickoff>>) => {
+        const other = await start("lunch?", { origin: { kind: "ambient" } });
+        await other.finish();
+        await stopQueued((await delegate(other.run)).run);
+      };
+      assert.equal(await attempt(overheard), 200, "and so does stopping a helper of overheard chatter");
       within = false;
       assert.equal(await attempt(), 403);
       within = true;
@@ -915,17 +908,8 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   assert.equal(await draft.live("thanks"), 409, "a PR that got no watch is still tied to its request");
   drafted = false;
   lost = true;
-  const unlinked = await kickoff(request, "low-risk");
-  await unlinked.say("hold off");
-  assert.equal(await unlinked.live("thanks"), 409, "a failed link write still ties the PR to its request");
-  assert.equal(await (await kickoff(request)).live("thanks"), 200);
-  rival = number + 2;
-  assert.equal(await (await kickoff(request, "low-risk")).live("thanks"), 403, "two PRs from one branch hold");
-  rival = undefined;
-  const elsewhere = await kickoff(request);
-  createdAt = Date.now() - 3_600_000;
-  assert.equal(await elsewhere.live("thanks"), 403, "a PR created at another time does not take its link");
-  createdAt = 0;
+  for (const tier of ["needs-human", "low-risk"] as const)
+    assert.equal(await (await kickoff(request, tier)).live("thanks"), 403, "a PR whose link was lost asks the person");
   lost = false;
   const clarified = await kickoff("Use the second option", "needs-human", request);
   assert.equal(enrolled, true, "enrollment reads the earlier messages the merge will read");
@@ -988,7 +972,7 @@ test("an up-front merge request covers the PR it opened, from a wake or its watc
   await standing.say("thanks");
   assert.match(await standing.watch(), /new instructions/, "only an up-front request reads past a later message");
   assert.equal(await (await kickoff("Build it and open a PR", "low-risk")).watch(), "merged");
-  assert.equal(writes, 26);
+  assert.equal(writes, 29);
 });
 
 test("a submission claim checks the transcript, queue, lease and question in the same statement", async () => {
@@ -1019,26 +1003,20 @@ test("a submission claim checks the transcript, queue, lease and question in the
   assert.ok(await questions.record(testTenant, q));
   const branch = `chat-pr-opening:${randomUUID()}`;
   const open = (replyRunId: string) => questions.open(testTenant, branch, { threadRef, actorId: actor.id, replyRunId });
-  await open("sent");
-  await questions.forget(testTenant, branch, await open("refused"));
-  const createdAt = Date.now();
-  const adopt = async (number: number, ...pulls: number[]) => {
-    const branchPulls = pulls.map((pull) => ({ number: pull, createdAt }));
-    const source = { createdAt, branchPulls: pulls.length ? branchPulls : undefined };
-    await questions.link(testTenant, branch, { ...q, number }, source);
-    return questions.matches(testTenant, { key: openedKey(threadRef, { ...q, number }), threadRef }, Date.now());
+  const opened = (number: number) =>
+    questions.matches(testTenant, { key: openedKey(threadRef, { ...q, number }), threadRef }, Date.now());
+  const merging = async (number: number) => {
+    await questions.holdUnlinked(testTenant, branch, { ...q, number });
+    return opened(number);
   };
-  const sent = { replyRunId: "sent" };
-  assert.partialDeepStrictEqual(await adopt(1, 1), sent, "a refused retry keeps the first attempt's link");
-  assert.equal(await adopt(2, 1, 2), null, "an opening is used once");
-  const later = await open("later");
-  assert.match(String(await adopt(3, 1, 3, 4)), /ambiguous/, "two PRs that could have opened from it both hold");
-  assert.match(String(await adopt(5)), /ambiguous/, "and so does a branch whose PRs are unknown");
-  await questions.link(testTenant, branch, { ...q, number: 4 }, { attempt: later });
-  assert.partialDeepStrictEqual(await adopt(4, 1, 3, 4), { replyRunId: "later" }, "a known PR keeps its link");
-  await open("first");
-  await open("second");
-  assert.match(String(await adopt(6, 1, 4, 6)), /ambiguous/, "two requests for one PR hold");
+  const sent = await open("sent");
+  await questions.forget(testTenant, branch, await open("refused"));
+  await questions.link(testTenant, branch, { ...q, number: 1 }, sent);
+  assert.partialDeepStrictEqual(await merging(1), { replyRunId: "sent" });
+  assert.equal(await merging(2), null, "a linked opening does not reach another PR");
+  await open("unanswered");
+  assert.match(String(await merging(3)), /ambiguous/, "an opening with no known PR holds others from its branch");
+  assert.partialDeepStrictEqual(await merging(1), { replyRunId: "sent" }, "but not the PR already linked");
   const request = {
     actor,
     origin: { kind: "human" as const },

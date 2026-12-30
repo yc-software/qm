@@ -261,17 +261,11 @@ export function changesIn(github: GitHubRequest, slug: string, target?: Reviewed
   };
 }
 
-export type PullOrigin = {
-  head: string;
-  createdAt: number;
-  branchPulls?: { number: number; createdAt: number }[] | undefined;
-};
-
 type MergeCheck =
   | string
   | {
       target: ReviewedTarget;
-      origin?: PullOrigin;
+      headBranch?: string;
       needsConsent: boolean;
       queuePullId?: string;
       readyPullId?: string;
@@ -322,24 +316,9 @@ export async function autoPilotMergeCheck(
       return "Auto-pilot could not verify current approval policy. Check policy access and review again before merging.";
     }
   }
-  const branch = pr.headRef?.associatedPullRequests;
-  const branchPulls =
-    branch?.pageInfo.hasPreviousPage === false
-      ? branch.nodes
-          .filter(({ repository }) => repository.nameWithOwner.toLowerCase() === `${owner}/${repo}`.toLowerCase())
-          .map(({ number, createdAt }) => ({ number, createdAt: Date.parse(createdAt) }))
-      : undefined;
   return {
     target,
-    ...(pr.headRepositoryOwner
-      ? {
-          origin: {
-            head: `${pr.headRepositoryOwner.login}:${pr.headRefName}`,
-            createdAt: Date.parse(pr.createdAt),
-            branchPulls,
-          },
-        }
-      : {}),
+    ...(pr.headRepositoryOwner ? { headBranch: `${pr.headRepositoryOwner.login}:${pr.headRefName}` } : {}),
     needsConsent,
     changesAt: changesIn(github, slug, target, compared),
     ...(pr.isMergeQueueEnabled ? { queuePullId: pr.id } : {}),

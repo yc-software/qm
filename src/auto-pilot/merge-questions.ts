@@ -4,9 +4,8 @@ import type { Run } from "../runs/run-store.ts";
 import { USER_KINDS, type Item } from "../sessions/items.ts";
 import type { PgPool, TenantDb } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { swallow } from "../util/errors.ts";
 import { jsonbStringify } from "../util/text.ts";
-import type { MergeTarget, PullOrigin, ReviewedTarget } from "./merge-gate.ts";
+import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
 import { pullIdentity, pullRef, reassessScope } from "./merge-context.ts";
 import { createHash, randomUUID } from "node:crypto";
 
@@ -30,8 +29,6 @@ type Opening = { threadRef: string; actorId: string; replyRunId: string };
 type Attempt = Opening & { at: number; pull?: number };
 type MergeNotes = { through: number; noted: number[] };
 type Query = TenantDb["q"];
-
-const CREATED_WITHIN_MS = 2 * 60_000;
 
 export const mergeClaimKey = (id: string, q: Pick<MergeQuestion, "owner" | "repo" | "number">) =>
   `chat-merge:${id}:${pullRef(q)}`;
@@ -239,47 +236,37 @@ export function createMergeQuestionStore(pg: PgPool) {
           attempt,
         ]);
     },
-    async link(
-      tenant: Tenant,
-      key: string,
-      target: ReviewedTarget,
-      source: { attempt: string } | Pick<PullOrigin, "createdAt" | "branchPulls">,
-    ) {
+    async link(tenant: Tenant, key: string, target: ReviewedTarget, attempt: string) {
       await pg.forTenant(tenant).transaction(async (client) => {
         const q: Query = async (text, params) => (await client.query(text, params)).rows;
         const [row] = await q(
-          `SELECT json->'openings' AS openings FROM idempotency WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
-          [tenant.id, key],
+          `UPDATE idempotency SET json=jsonb_set(json,ARRAY['openings',$3,'pull'],to_jsonb($4::int))
+           WHERE tenant_id=$1 AND id=$2 AND json->'openings' ? $3 RETURNING json->'openings'->$3 AS opening`,
+          [tenant.id, key, attempt, target.number],
         );
-        const openings = (row?.openings ?? {}) as Record<string, Attempt>;
-        const attempts = Object.values(openings);
-        let open: Attempt[];
-        let certain = true;
-        if ("attempt" in source) open = [openings[source.attempt]].filter((attempt) => attempt !== undefined);
-        else {
-          const linked = new Set(attempts.map(({ pull }) => pull));
-          if (linked.has(target.number)) return;
-          const near = (createdAt: number, { at }: Attempt) => Math.abs(createdAt - at) <= CREATED_WITHIN_MS;
-          open = attempts.filter((attempt) => attempt.pull === undefined && near(source.createdAt, attempt));
-          const created = source.branchPulls?.filter(
-            (pull) => !linked.has(pull.number) && open.some((attempt) => near(pull.createdAt, attempt)),
-          );
-          const requests = new Set(open.map(({ replyRunId }) => replyRunId));
-          certain = created?.length === 1 && created[0]!.number === target.number && requests.size === 1;
-        }
-        for (const { threadRef, actorId, replyRunId } of new Map(open.map((o) => [o.threadRef, o])).values()) {
-          const opened = { ...target, key: openedKey(threadRef, target), threadRef, actorId, replyRunId };
-          if ((await put(q, tenant, certain ? opened : { ...opened, ambiguous: true })) === false)
-            swallow("auto-pilot: ambiguous opened PR", opened.key);
-        }
-        if (!certain || !open.length) return;
-        for (const attempt of open) attempt.pull = target.number;
-        await q(`UPDATE idempotency SET json=jsonb_set(json,'{openings}',$3::jsonb) WHERE tenant_id=$1 AND id=$2`, [
-          tenant.id,
-          key,
-          jsonbStringify(openings),
-        ]);
+        if (!row) return;
+        const { threadRef, actorId, replyRunId } = row.opening as Attempt;
+        await put(q, tenant, { ...target, key: openedKey(threadRef, target), threadRef, actorId, replyRunId });
       });
+    },
+    async holdUnlinked(tenant: Tenant, key: string, target: ReviewedTarget) {
+      const db = pg.forTenant(tenant);
+      const [row] = await db.q(`SELECT json->'openings' AS openings FROM idempotency WHERE tenant_id=$1 AND id=$2`, [
+        tenant.id,
+        key,
+      ]);
+      const attempts = Object.values((row?.openings ?? {}) as Record<string, Attempt>);
+      if (attempts.some(({ pull }) => pull === target.number)) return;
+      for (const { threadRef, actorId, replyRunId, pull } of attempts)
+        if (pull === undefined)
+          await put(db.q, tenant, {
+            ...target,
+            key: openedKey(threadRef, target),
+            threadRef,
+            actorId,
+            replyRunId,
+            ambiguous: true,
+          });
     },
     async notes(tenant: Tenant, sessionId: string): Promise<MergeNotes> {
       const [row] = await pg

@@ -37,7 +37,7 @@ const STOPPED = `RECURSIVE asked AS (
            SELECT t.stop, r.created_at, r.resumed, r.source FROM stopped t CROSS JOIN asked CROSS JOIN LATERAL (
              SELECT created_at, CASE WHEN req->'delegatingRunId' IS NULL AND session_id<>asked.session_id THEN session_id END AS resumed,
                     COALESCE(req->>'delegatingRunId', CASE WHEN session_id=asked.session_id
-                      AND (req->'approval' IS NOT NULL OR req->'origin'->>'kind' IS DISTINCT FROM 'human') THEN ids[1] END) AS source
+                      AND (req->'approval' IS NOT NULL OR req->'origin'->>'kind'='automation') THEN ids[1] END) AS source
              FROM (SELECT session_id, created_at, request::jsonb AS req FROM runs WHERE tenant_id=$1 AND id=t.source AND NOT (id=ANY(ids)) OFFSET 0) w
              UNION ALL
              SELECT DISTINCT t.created_at, NULL, request::jsonb->>'delegatingRunId' FROM runs

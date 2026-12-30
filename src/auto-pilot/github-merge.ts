@@ -7,8 +7,7 @@ const githubGraphqlConnectionMaximum = 100;
 const pullQuery = `query ReviewedPull($owner: String!, $repo: String!, $number: Int!, $gate: Boolean!, $after: String, $checksAfter: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      id state headRefOid baseRefOid isMergeQueueEnabled isInMergeQueue isDraft autoMergeRequest { enabledAt } createdAt headRefName headRepositoryOwner { login }
-      headRef { associatedPullRequests(last: ${githubGraphqlConnectionMaximum}) { nodes { number createdAt repository { nameWithOwner } } pageInfo { hasPreviousPage } } }
+      id state headRefOid baseRefOid isMergeQueueEnabled isInMergeQueue isDraft autoMergeRequest { enabledAt } headRefName headRepositoryOwner { login }
       ... @include(if: $gate) {
         mergeStateStatus
         statusCheckRollup {
@@ -129,15 +128,8 @@ async function pullPage(
           isInMergeQueue: boolean;
           isDraft: boolean;
           autoMergeRequest: { enabledAt: string } | null;
-          createdAt: string;
           headRefName: string;
           headRepositoryOwner: { login: string } | null;
-          headRef: {
-            associatedPullRequests: {
-              nodes: { number: number; createdAt: string; repository: { nameWithOwner: string } }[];
-              pageInfo: { hasPreviousPage: boolean };
-            };
-          } | null;
           mergeStateStatus: string;
           statusCheckRollup: { commit: { oid: string }; contexts: Page<Check> } | null;
           reviewThreads: Page<{ isResolved: boolean }>;

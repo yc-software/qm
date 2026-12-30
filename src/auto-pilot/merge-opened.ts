@@ -8,7 +8,7 @@ import { errorCategory, swallow } from "../util/errors.ts";
 import { untrustedText } from "../util/text.ts";
 import { chatBefore, chatBetween, everyPage, ownWordsBefore, type ChatSignals } from "./merge-chat.ts";
 import { personalRequest } from "./merge-context.ts";
-import type { MergeTarget, PullOrigin, ReviewedTarget } from "./merge-gate.ts";
+import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
 import { chatJudge } from "./merge-judge.ts";
 import { openedKey, type MergeQuestionStore } from "./merge-questions.ts";
 import { endingJson } from "./review.ts";
@@ -37,17 +37,17 @@ export async function recordOpening(tenant: Tenant, questions: MergeQuestionStor
   const key = openingKey(repo, head);
   const attempt = await questions.open(tenant, key, { threadRef, actorId: request.actor.id, replyRunId });
   return {
-    link: (target: ReviewedTarget) => questions.link(tenant, key, sameCase(target), { attempt }),
+    link: (target: ReviewedTarget) => questions.link(tenant, key, sameCase(target), attempt),
     forget: () => questions.forget(tenant, key, attempt),
   };
 }
 
-export const adoptOpening = (
+export const holdUnlinkedOpening = (
   tenant: Tenant,
   questions: MergeQuestionStore,
   target: ReviewedTarget,
-  origin: PullOrigin,
-) => questions.link(tenant, openingKey(target, origin.head), sameCase(target), origin);
+  head: string,
+) => questions.holdUnlinked(tenant, openingKey(target, head), sameCase(target));
 
 async function mergeNotes(
   tenant: Tenant,
