@@ -58,8 +58,8 @@ function fixture(used = true) {
     now: () => time,
     scheduler: {
       notifyChanged: (id: string) => scheduler.notifyChanged(id),
-      runNow: async (id: string) => {
-        const result = await scheduler.runNow(id);
+      runNow: async (...args: Parameters<typeof scheduler.runNow>) => {
+        const result = await scheduler.runNow(...args);
         if (result.started) settled.push(result.settled);
         return result;
       },
@@ -345,6 +345,30 @@ test("a refresh runs once per batch of dismissals and never while a run is in fl
   assert.equal((await f.service.get(tenant, "alice", [], { poll: true, refresh: true })).pending, true);
   await f.settle();
   assert.equal(f.calls.length, 2);
+});
+
+test("a slow dismissal refresh cannot duplicate a fire that finished after it read the history", async () => {
+  const f = fixture();
+  await f.service.get(tenant, "alice", []);
+  await f.settle();
+  f.advance(1_000);
+  await f.service.dismiss("alice", "app");
+  const slow = createSuggestedActivityService({
+    ...f.deps,
+    crons: {
+      ...f.crons,
+      async listFires(...args) {
+        const history = await f.crons.listFires(...args);
+        await f.service.get(tenant, "alice", []);
+        await f.settle();
+        return history;
+      },
+    },
+  });
+  assert.equal((await slow.get(tenant, "alice", [])).pending, true);
+  await f.settle();
+  assert.equal(f.calls.length, 2);
+  assert.equal((await f.service.get(tenant, "alice", [], { poll: true })).pending, false);
 });
 
 test("a task edited to ask for three suggestions still has its results served", async () => {
