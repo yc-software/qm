@@ -1549,7 +1549,7 @@ async function trustedLogin(
   const returnTo = sanitizeReturnTo(url.searchParams.get("returnTo") ?? pending ?? null, PUBLIC_URL, APPS_DOMAIN);
   const existing = currentSession(req);
   const signedIn = trustedSubject(existing, trustedOidc?.issuer);
-  if (signedIn && companyInstall.requestedCompany(returnTo) === undefined) {
+  if (signedIn && !companyInstall.isCompanyRetry(returnTo)) {
     res.writeHead(302, { location: returnTo, "cache-control": "no-store" });
     return void res.end();
   }

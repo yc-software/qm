@@ -630,10 +630,11 @@ test("a signed-in download names the company's workspace in its install token, o
         [native.t, native.sub, native.trustedSub, native.trustedEmail],
         [beta, session.sub, session.sub, "founder@acme.test"],
       );
-      const resumed = await navigate("/auth/trusted/login?returnTo=%2F", {
+      const target = "/api/desktop/download?company=42";
+      const resumed = await navigate(`/auth/trusted/login?returnTo=${encodeURIComponent(target)}`, {
         cookie: cookieFrom(result, "portal_session")!,
       });
-      assert.equal(resumed.location, "/");
+      assert.equal(resumed.location, target);
     }
     const app = "https://alpha-dash.apps.test/auth/desktop?company=43";
     const resume = await get(`/auth/trusted/login?returnTo=${encodeURIComponent(app)}`);
@@ -656,6 +657,8 @@ test("a signed-in download names the company's workspace in its install token, o
       const first = await get(path);
       const login = new URL(first.headers.get("location")!, origin);
       assert.deepEqual([first.status, login.pathname], [303, "/auth/trusted/login"]);
+      const refresh = await get(`${login.pathname}${login.search}`);
+      assert.equal(new URL(refresh.headers.get("location")!, origin).origin, upstreamUrl);
       return login.searchParams.get("returnTo")!;
     };
     const refused = await get(await refreshOnce("/api/desktop/download?company=99"));

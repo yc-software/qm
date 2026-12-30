@@ -23,11 +23,16 @@ const COMPANY_TARGETS = new Set([DESKTOP_DOWNLOAD_PATH, "/auth/desktop"]);
 const REFRESHED = "company_signin";
 
 export function createCompanyInstall(deps: CompanyInstallDeps) {
-  function requestedCompany(target: string): string | undefined {
-    const url = new URL(target, deps.publicUrl);
+  function requestedCompany(target: string | URL): string | undefined {
+    const url = typeof target === "string" ? new URL(target, deps.publicUrl) : target;
     return (
       (url.origin === deps.origin && COMPANY_TARGETS.has(url.pathname) && url.searchParams.get("company")) || undefined
     );
+  }
+
+  function isCompanyRetry(target: string): boolean {
+    const url = new URL(target, deps.publicUrl);
+    return url.searchParams.has(REFRESHED) && requestedCompany(url) !== undefined;
   }
 
   async function companySession(
@@ -84,5 +89,5 @@ export function createCompanyInstall(deps: CompanyInstallDeps) {
     return true;
   }
 
-  return { requestedCompany, companySession, download };
+  return { requestedCompany, isCompanyRetry, companySession, download };
 }
