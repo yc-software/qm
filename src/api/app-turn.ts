@@ -256,7 +256,7 @@ export function createTurnMethods(
   ): Promise<boolean> {
     if (!deps.signals) return false;
     const stopDeps = { sessions: deps.sessions, runs: deps.runs, signals: deps.signals };
-    const scope = tree ? undefined : "session";
+    const scope = tree ? undefined : ("session" as const);
     const reason = tree ? USER_STOP_ALL : USER_STOP;
     const stop = async () => {
       const session = await deps.sessions.getByThread(threadRef);
@@ -271,14 +271,14 @@ export function createTurnMethods(
         );
       if (!run || run.status === "done" || run.status === "failed" || (botRunsOnly && !run.request.botActor))
         return false;
-      if (!botRunsOnly) await stopDeps.signals.recordStop([run.id], threadRef, reason);
-      await stopDeps.signals.send(run.id, {
-        kind: "abort",
+      const signal = {
+        kind: "abort" as const,
         reason,
         pressedIn: threadRef,
         ...(scope ? { scope } : {}),
-        ...(botRunsOnly ? { botRunsOnly: true } : {}),
-      });
+        ...(botRunsOnly ? { botRunsOnly: true as const } : {}),
+      };
+      await stopDeps.signals.send(run.id, signal, botRunsOnly ? [] : [run.id]);
       if (run.status === "pending") await deps.runs.withdraw(run.id);
       return true;
     };

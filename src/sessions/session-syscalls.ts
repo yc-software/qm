@@ -656,17 +656,11 @@ const interruptible = (run: Run): boolean => !unstarted(run) || Boolean(run.requ
 
 type StopDeps = {
   runs: Pick<RunStore, "inFlightForThread" | "withdraw">;
-  signals: Pick<RunSignalStore, "send"> & Partial<Pick<RunSignalStore, "recordStop">>;
+  signals: Pick<RunSignalStore, "send">;
 };
 
-const recordPressed = (signals: StopDeps["signals"], runs: Run[], { pressedIn, botRunsOnly, reason }: StopRequest) =>
-  pressedIn && !botRunsOnly
-    ? signals.recordStop?.(
-        runs.map(({ id }) => id),
-        pressedIn,
-        reason,
-      )
-    : undefined;
+const pressedOn = (runs: Run[], { pressedIn, botRunsOnly }: Pick<StopRequest, "pressedIn" | "botRunsOnly">) =>
+  pressedIn && !botRunsOnly ? runs.map(({ id }) => id) : [];
 
 export async function stopSessionRuns(
   deps: StopDeps,
@@ -675,8 +669,7 @@ export async function stopSessionRuns(
   interrupt?: { by: string; mailbox: Pick<SessionMailbox, "send"> },
 ): Promise<{ id: string; withdrawn: boolean }[]> {
   const live = await deps.runs.inFlightForThread(session.threadRef);
-  await recordPressed(deps.signals, live, stop);
-  return signalStops(deps, session, live, stop, interrupt);
+  return signalStops(deps, session, live, stop, pressedOn(live, stop), interrupt);
 }
 
 async function signalStops(
@@ -684,6 +677,7 @@ async function signalStops(
   session: Session,
   live: Run[],
   stop: StopRequest,
+  unrecorded: string[],
   interrupt?: { by: string; mailbox: Pick<SessionMailbox, "send"> },
 ): Promise<{ id: string; withdrawn: boolean }[]> {
   const stopped: { id: string; withdrawn: boolean }[] = [];
@@ -701,13 +695,14 @@ async function signalStops(
         text: run.request.text,
         createdAt: run.createdAt,
       });
-    await deps.signals.send(run.id, {
-      kind: "abort",
+    const signal = {
+      kind: "abort" as const,
       ...(stop.reason ? { reason: stop.reason } : {}),
       ...(stop.scope ? { scope: stop.scope } : {}),
-      ...(stop.botRunsOnly ? { botRunsOnly: true } : {}),
+      ...(stop.botRunsOnly ? { botRunsOnly: true as const } : {}),
       ...(stop.pressedIn ? { pressedIn: stop.pressedIn } : {}),
-    });
+    };
+    await deps.signals.send(run.id, signal, unrecorded.splice(0));
     const withdrawn =
       run.status === "pending" && (await deps.runs.withdraw(run.id, { unstartedOnly: sparesDescendants(stop.scope) }));
     stopped.push({ id: run.id, withdrawn: withdrawn && !foreign });
@@ -774,7 +769,7 @@ export async function stopSessionTree(
 ): Promise<boolean> {
   const tree = (await treeSessions(deps.sessions, root)).filter((session) => session.scopeId === root.scopeId);
   const live = await deps.runs.inFlightForThreads(tree.map((session) => session.threadRef));
-  await recordPressed(deps.signals, live, { reason, botRunsOnly, ...(pressedIn ? { pressedIn } : {}) });
+  const unrecorded = pressedOn(live, { botRunsOnly, ...(pressedIn ? { pressedIn } : {}) });
   let stopped = false;
   for (const session of tree) {
     const stop: StopRequest =
@@ -782,7 +777,7 @@ export async function stopSessionTree(
         ? { reason, botRunsOnly, ...(pressedIn ? { pressedIn } : {}) }
         : { reason: ANCESTOR_STOP, scope: "ancestor", botRunsOnly, ...(pressedIn ? { pressedIn } : {}) };
     const runs = live.filter((run) => run.sessionId === session.threadRef);
-    if ((await signalStops(deps, session, runs, stop)).length) stopped = true;
+    if ((await signalStops(deps, session, runs, stop, unrecorded)).length) stopped = true;
   }
   return stopped;
 }

@@ -17,22 +17,24 @@ const CHANNEL = "run_signals";
 
 const stopKey = (kind: "run" | "chat", id: string) => `'work-stopped:${kind}:' || ${id}`;
 
-const RECORD_STOP = `WITH RECURSIVE stopped AS (
+const RECORD_STOP = `, stopped AS (
            SELECT id, session_id, request::jsonb->>'delegatingRunId' AS delegated, request::jsonb->>'continuesRunId' AS continued
-           FROM runs WHERE tenant_id=public.qm_bound_tenant() AND id=ANY($1::text[])
+           FROM runs WHERE tenant_id=public.qm_bound_tenant() AND id=ANY($7::text[])
            UNION
            SELECT r.id, r.session_id, r.request::jsonb->>'delegatingRunId', r.request::jsonb->>'continuesRunId' FROM stopped s
            JOIN runs r ON r.tenant_id=public.qm_bound_tenant() AND r.id IN (s.delegated, s.continued)
-         )
-         INSERT INTO idempotency (id, json)
-         SELECT key, jsonb_build_object('key',key,'at',$3::bigint,'reason',$4::text,'pressedIn',$2::text) FROM (
-           SELECT ${stopKey("run", "id")} AS key FROM stopped
-           UNION
-           SELECT ${stopKey("chat", "session_id")} FROM stopped WHERE id=ANY($1::text[])
-           UNION
-           SELECT ${stopKey("chat", "$2::text")}
-         ) keys ORDER BY key
-         ON CONFLICT (tenant_id, id) DO UPDATE SET json=EXCLUDED.json`;
+         ), recorded AS (
+           INSERT INTO idempotency (tenant_id, id, json)
+           SELECT public.qm_bound_tenant(), key, jsonb_build_object('key',key,'at',$5::bigint) || jsonb_strip_nulls(
+             jsonb_build_object('reason',$4::jsonb->'reason','pressedIn',$4::jsonb->'pressedIn')) FROM (
+             SELECT ${stopKey("run", "id")} AS key FROM stopped
+             UNION
+             SELECT ${stopKey("chat", "session_id")} FROM stopped WHERE id=ANY($7::text[])
+             UNION
+             SELECT ${stopKey("chat", "($4::jsonb->>'pressedIn')")}
+           ) keys ORDER BY key
+           ON CONFLICT (tenant_id, id) DO UPDATE SET json=EXCLUDED.json
+         )`;
 
 const STOPS = `stops AS (
            SELECT (json->>'at')::bigint AS at, json->>'reason' AS reason, json->>'pressedIn' AS pressed_in FROM idempotency
@@ -139,13 +141,13 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
   }
 
   return {
-    async send(runId, signal) {
+    async send(runId, signal, stoppedRunIds = []) {
       const { rows } = await q(
-        `WITH ins AS (
+        `WITH RECURSIVE ins AS (
            INSERT INTO run_signals(run_id, kind, text, payload, created_at, dedupe_key) VALUES ($1,$2,$3,$4,$5,$6)
            ON CONFLICT (tenant_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
            RETURNING id
-         )
+         )${stoppedRunIds.length ? RECORD_STOP : ""}
          SELECT id, pg_notify('${CHANNEL}', $1) FROM ins`,
         [
           runId,
@@ -154,13 +156,10 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
           jsonbStringify(signal),
           Date.now(),
           signal.dedupeKey ?? null,
+          ...(stoppedRunIds.length ? [stoppedRunIds] : []),
         ],
       );
       return rows[0] ? String(rows[0].id) : undefined;
-    },
-
-    async recordStop(runIds, pressedIn, reason) {
-      if (runIds.length) await q(RECORD_STOP, [runIds, pressedIn, Date.now(), reason ?? null]);
     },
 
     async runForDedupeKey(dedupeKey) {
