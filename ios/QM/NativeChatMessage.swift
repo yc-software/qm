@@ -12,8 +12,10 @@ struct NativeChatMessageView: View {
   var forking = false
   var streaming = false
   var slack: NativeSlackRowStyle? = nil
+  var pin: NativePromptPin? = nil
 
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var isUser: Bool { message.role == "user" }
 
@@ -64,18 +66,28 @@ struct NativeChatMessageView: View {
       .padding(.horizontal, isUser ? 14 : 0)
       .padding(.vertical, isUser ? 10 : 0)
       .background(
-        isUser ? QMTheme.surface.opacity(0.76) : .clear,
+        isUser ? QMTheme.surface.opacity(pin?.stuck == true ? 1 : 0.76) : .clear,
         in: RoundedRectangle(cornerRadius: 18)
       )
+      .shadow(color: .black.opacity(pin?.stuck == true ? 0.12 : 0), radius: 8, y: 2)
+      .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: pin?.stuck)
     }
     .tint(.brown)
     .contextMenu { if !streaming { messageActions } }
   }
 
+  private var text: some View {
+    MessageMarkdown(text: message.text, client: client, files: message.referencedFiles)
+      .lineSpacing(3)
+  }
+
   @ViewBuilder private var content: some View {
     if !message.text.isEmpty {
-      MessageMarkdown(text: message.text, client: client, files: message.referencedFiles)
-        .lineSpacing(3)
+      if let pin {
+        NativePinnedPromptText(pin: pin) { text }
+      } else {
+        text
+      }
     }
     if message.deleted || message.edited {
       Label(
