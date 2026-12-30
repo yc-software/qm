@@ -20,6 +20,7 @@ import {
 } from "discord.js";
 import { refusedStatus } from "../../delivery/relay.ts";
 import { responseBytes } from "../attachments.ts";
+import { safeChunks } from "../../slack/safe-cut.ts";
 import { GenericChatHttpError, type GenericChatClient, type GenericChatNativeFile } from "../generic-chat/client.ts";
 import type { GenericChatAction } from "../generic-chat/protocol.ts";
 
@@ -151,20 +152,6 @@ function buttonRows(actions: readonly GenericChatAction[] | undefined): MessageC
   return rows;
 }
 
-function splitContent(text: string, limit: number): string[] {
-  const chunks: string[] = [];
-  let rest = Array.from(text);
-  while (rest.length > limit) {
-    const window = rest.slice(0, limit);
-    const cut = Math.max(window.lastIndexOf("\n"), window.lastIndexOf(" "));
-    const end = cut > 0 ? cut : limit;
-    chunks.push(rest.slice(0, end).join(""));
-    rest = rest.slice(cut > 0 ? end + 1 : end);
-  }
-  if (rest.length) chunks.push(rest.join(""));
-  return chunks;
-}
-
 const bytesOf = (files: readonly GenericChatNativeFile[]) => files.reduce((sum, f) => sum + f.file.length, 0);
 
 export function planDiscordMessage(
@@ -181,9 +168,11 @@ export function planDiscordMessage(
     else groups.push([f]);
   }
   const notice = omitted.length ? `_(Not attached, over Discord's upload limit: ${omitted.join(", ")}.)_` : "";
-  const plan: DiscordMessagePlan[] = splitContent([body, notice].filter(Boolean).join("\n\n"), limits.content).map(
-    (content) => ({ content, files: [] }),
-  );
+  const text = [body, notice].filter(Boolean).join("\n\n");
+  const plan: DiscordMessagePlan[] = (text ? safeChunks(text, limits.content) : []).map((content) => ({
+    content,
+    files: [],
+  }));
   for (const [i, files] of groups.entries()) {
     const last = plan.at(-1);
     if (i === 0 && last) last.files = files;
