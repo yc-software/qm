@@ -799,6 +799,7 @@ test("an armed turn merges through the broker only the head core cleared", async
     ["PUT", `${gitlab}/issues/2`, '{"features":{"description":{"text":["/merge"]}}}'],
     ["POST", `${gitlab}/merge_requests/2/notes?body=/merge`, "{}"],
     ["POST", `${gitlab}/merge_requests/2/notes`, "body=/merge"],
+    ["PUT", `${gitlab}/merge_requests/2/packages`, "body=/merge"],
     ["POST", `${gitlab}/merge_requests/2/approve`, "{}"],
     ["POST", `${gitlab}/repository/commits`, "{}"],
     ["PUT", `${gitlab}/merge_requests/2/rebase`, "{}"],
@@ -826,6 +827,7 @@ test("an armed turn merges through the broker only the head core cleared", async
   assert.deepEqual(await call("gitlab", "POST", `${gitlab}/merge_requests/2/notes`, '{"body":"see a/merge"}'), ok);
   assert.deepEqual(await call("gitlab", "POST", `${gitlab}/releases`, '{"tag_name":"v1"}'), ok);
   assert.deepEqual(await call("gitlab", "PUT", "https://registry.gitlab.com/v2/g/r/manifests/v1", "layers"), ok);
+  assert.deepEqual(await call("gitlab", "PUT", `${gitlab}/packages/generic/app/1.0/a.txt?status=hidden`, "/merge"), ok);
   const commit = `${gitlab}/repository/commits/${cleared}`;
   for (const path of ["comments", "discussions", "discussions/d1/notes/3"])
     assert.deepEqual(await call("gitlab", "PUT", `${commit}/${path}`, '{"note":"x"}'), ok);

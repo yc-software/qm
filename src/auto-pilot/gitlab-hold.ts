@@ -46,6 +46,16 @@ function gitlabResource(path: string[]): string[] {
 
 const withoutFormat = (segment: string) => segment.split(".")[0]!;
 
+function gitlabRoute(url: URL) {
+  const route = gitlabResource(url.pathname.split("/").filter(Boolean).slice(2));
+  const path = segments(route.join("/")).map(withoutFormat);
+  return { route, path, resource: path[0] ?? "" };
+}
+
+const FILE_RESOURCES = ["packages", "secure_files", "terraform", "uploads", "wikis"];
+
+export const takesJson = (url: URL) => isGitLab(url) && !FILE_RESOURCES.includes(gitlabRoute(url).resource);
+
 function repositoryWrite(method: string, route: string[], body: string | undefined): "code" | "comment" | "other" {
   const [, kind = "", , action = ""] = route.map((segment) => withoutFormat(segments(segment).join("/")));
   if (method === "DELETE" && ["branches", "merged_branches", "tags"].includes(kind)) return "other";
@@ -61,9 +71,7 @@ const PUSH_ONLY =
 const APPROVAL_REFUSED = "an approval is a person's to give";
 
 export function gitlabHold(method: string, url: URL, body: string | undefined): string | undefined {
-  const route = gitlabResource(url.pathname.split("/").filter(Boolean).slice(2));
-  const path = segments(route.join("/")).map(withoutFormat);
-  const resource = path[0] ?? "";
+  const { route, path, resource } = gitlabRoute(url);
   if (method !== "DELETE" && (resource.endsWith("_tokens") || resource.endsWith("keys")))
     return "an access token or key made here would let this computer merge without QM";
   if (resource === "mcp") return "GitLab's MCP server has its own merge tool; make GitLab writes with the REST API";
@@ -73,6 +81,7 @@ export function gitlabHold(method: string, url: URL, body: string | undefined): 
   if (action === "approve") return APPROVAL_REFUSED;
   if (resource === "merge_trains" || action === "merge")
     return "auto-pilot merges only GitHub pull requests without a human";
+  if (!takesJson(url)) return undefined;
   const parsed = body ? json(body) : {};
   if (url.search || !parsed) return "put a GitLab write's parameters in one JSON object body, not in the URL or a form";
   if (resource === "releases" && "ref" in parsed) return PUSH_ONLY;
