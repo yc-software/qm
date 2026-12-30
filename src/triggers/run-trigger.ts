@@ -91,6 +91,7 @@ export interface TriggerSpec extends Pick<
   connectorSource?: Cron["connectorSource"];
   cronScript?: CronScript;
   cronScriptTrial?: boolean;
+  webhookOrigin?: true;
   shadow?: boolean;
   thinkingLevel?: string;
   readOnly?: boolean;
@@ -526,6 +527,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       origin: {
         kind: "automation",
         fire: true,
+        ...(spec.webhookOrigin || spec.surface === "webhook" ? { webhookOrigin: true } : {}),
         ...(spec.securityScreenData !== undefined ? { screenData: spec.securityScreenData } : {}),
         ...(spec.destination && deliverable ? { destination: spec.destination } : {}),
       },

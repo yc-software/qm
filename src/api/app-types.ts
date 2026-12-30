@@ -234,7 +234,7 @@ export interface CronCopy {
 
 export type VisibleCron = Cron & { scopeName?: string; copies?: CronCopy[]; sharedBy?: string };
 
-export type CronEditor = Pick<CapabilityClaims, "actorId" | "runId" | "botActor">;
+export type CronEditor = Pick<CapabilityClaims, "actorId" | "runId" | "botActor" | "origin">;
 
 export type SessionViewer = Pick<CapabilityClaims, "actorId" | "botActor"> | CapabilityClaims;
 

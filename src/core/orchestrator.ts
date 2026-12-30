@@ -369,7 +369,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   const originOf = async (session: Session | null) => {
     if (!session) return undefined;
     if (!session.parentSessionId && session.origin) return session.origin;
-    return deps.sessions.inheritedOrigin(session).catch(swallowAs("orchestrator: session origin", undefined));
+    return deps.sessions.inheritedOrigin(session);
   };
 
   async function approvalSummary(
@@ -1418,6 +1418,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : threadSession;
       screenSession.id = session.id;
       const origin = await originOf(session);
+      const webhookTurn =
+        origin === "webhook" ||
+        swarmBinding?.webhookOrigin === true ||
+        (input.origin.kind === "automation" && input.origin.webhookOrigin === true) ||
+        (delegatedOrigin?.kind === "automation" && delegatedOrigin.webhookOrigin === true);
       const fullAutonomy =
         autoPilot === "full" &&
         (await fullAutonomyTurn(
@@ -1674,7 +1679,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         turnTimezone,
         delivery,
         defaultDestination,
-        origin,
+        origin: webhookTurn ? "webhook" : origin,
         browserModel,
         sessionAuth,
         connectorEnv,
@@ -1768,7 +1773,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         egressTokenForTurn,
         egressTokenForPolicy,
         openResourceAccess: !external && (personAuthorityTurn || openOwnerKeychain),
-        webhookTurn: origin === "webhook",
+        webhookTurn,
         internalAudience,
         visibleSkillsForTurn,
         reviewGate,

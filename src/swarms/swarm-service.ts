@@ -14,7 +14,7 @@ import {
   type SandboxResources,
   preferredBackend,
 } from "../sandbox/sandbox-resources.ts";
-import type { SessionStore } from "../sessions/session-store.ts";
+import { sessionOrigin, type SessionStore } from "../sessions/session-store.ts";
 import { hiddenFromBotWork } from "../sessions/session-syscalls.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { sleep, withTimeout } from "../util/async.ts";
@@ -108,7 +108,7 @@ export interface SwarmService {
   binding(
     tenant: Tenant,
     input: OrchestratorInput,
-  ): Promise<{ sandboxId?: string; rootSessionId: string; member: SwarmMember } | null>;
+  ): Promise<{ sandboxId?: string; rootSessionId: string; member: SwarmMember; webhookOrigin?: true } | null>;
   botStartedWorker(session: { id: string; threadRef: string }): Promise<boolean>;
   queuedMessages(
     input: OrchestratorInput,
@@ -197,9 +197,12 @@ function ownerDirected(swarm: Swarm, actorId: string): boolean {
   return swarm.template.botActor === true || actorId === swarm.ownerId;
 }
 
-function assertOwnerDirects(auth: Authority, swarm: Swarm): void {
+function bindWorkAuthority(caller: SwarmCaller, auth: Authority, swarm: Swarm): void {
+  assertCallerMayDirect(caller, auth, swarm);
   if (!ownerDirected(swarm, auth.actorId))
     throw new Error("only the person who started this swarm can send or spawn work; its workers run as them");
+  if (caller.kind === "agent" && caller.claims.origin === "webhook")
+    swarm.template.origin = { kind: "automation", webhookOrigin: true };
 }
 
 function dispatchContract(input: OrchestratorInput) {
@@ -788,8 +791,7 @@ export function createSwarmService(deps: {
           swarm.settings = next;
           if (next.lifetimeMs !== undefined) swarm.expiresAt = swarm.createdAt + next.lifetimeMs;
         }
-        assertCallerMayDirect(caller, auth, swarm);
-        assertOwnerDirects(auth, swarm);
+        bindWorkAuthority(caller, auth, swarm);
         if (swarm.template.botActor && !(caller.kind === "agent" && caller.claims.botActor))
           throw new Error("a person's turn cannot add workers to a swarm a Slack bot started");
         assertSwarmOpen(swarm);
@@ -887,8 +889,7 @@ export function createSwarmService(deps: {
           if (previous.signature !== fingerprint) throw new Error("requestId reused with different content");
           return;
         }
-        assertCallerMayDirect(caller, auth, swarm);
-        assertOwnerDirects(auth, swarm);
+        bindWorkAuthority(caller, auth, swarm);
         assertSwarmOpen(swarm);
         if (swarm.messages.length >= (swarm.settings.messages ?? Infinity))
           throw new Error("swarm message budget exhausted");
@@ -1148,6 +1149,15 @@ export function createSwarmService(deps: {
       if (!member || member.state !== "ready" || member.sessionId !== session.id || session.scopeId !== swarm.scopeId)
         throw new NonRetryableTurnError("invalid swarm membership");
       if (controlState(swarm, member.id) === "stopped") throw new NonRetryableTurnError("swarm worker stopped");
+      const { origin, conversation } = swarm.template;
+      const webhookOrigin =
+        (origin.kind === "automation" && origin.webhookOrigin) || sessionOrigin(conversation.threadRef) === "webhook";
+      const binding = {
+        sandboxId: member.sandboxId,
+        rootSessionId: swarm.id,
+        member,
+        ...(webhookOrigin ? { webhookOrigin: true as const } : {}),
+      };
       if (!input.swarm) {
         if (
           !(await sessions.participantsOf(session.id)).includes(input.actor.id) ||
@@ -1160,7 +1170,7 @@ export function createSwarmService(deps: {
           }))
         )
           throw new NonRetryableTurnError("swarm session access denied");
-        return { sandboxId: member.sandboxId, rootSessionId: swarm.id, member };
+        return binding;
       }
       assertSwarmOpen(swarm);
       if (controlState(swarm, member.id) === "paused")
@@ -1211,7 +1221,7 @@ export function createSwarmService(deps: {
           if (notifications[member.id]?.state === "queued")
             notifications[member.id] = { state: "pending", runId: input.runId };
         });
-      return { sandboxId: member.sandboxId, rootSessionId: swarm.id, member };
+      return binding;
     },
   };
   return service;

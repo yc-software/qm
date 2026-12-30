@@ -241,6 +241,8 @@ Live runner:
 
 ## Tests
 
+- Webhook computer restrictions across script trials and fires: `test/cron-script.test.ts#script trials and scheduled work`. Across durable worker dispatch: `test/swarm-provenance.test.ts#worker bindings retain`.
+
 - The harness has its own unit tests in the root suite: the `test/live-slack-*.test.ts` files and `test/arga-provisioning.test.ts`, `test/arga-scopes.test.ts`. They need no Slack: they stub clients, mock `fetch` and timers, or start local HTTP servers.
 - `test/live-slack-release-policy.test.ts#the deployed release tier` pins the exact names of the scenarios tagged `release`; `test/live-slack-sandbox-providers.test.ts#every provider has its own parallel execution scenario` pins the backend names. Each is a hand-kept copy of a list kept elsewhere.
 - `test/live-slack-request-bounds.test.ts`: the QA Slack client makes one request on 429 or 500; core requests honor an abort signal. `test/live-slack-judge-endpoint.test.ts`: judge routing through `ANTHROPIC_API_KEY` or the gateway. `test/arga-provisioning.test.ts`: a failed twin is torn down, then retried once, and not retried when cleanup is unconfirmed.

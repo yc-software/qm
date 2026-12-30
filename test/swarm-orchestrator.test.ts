@@ -118,6 +118,41 @@ for (const kind of ["command", "security-screen"] as const) {
   });
 }
 
+test("a worker respects the computer policy of its webhook root", async () => {
+  const built = buildApp(testConfig());
+  try {
+    const home = personalScope("U1");
+    const member = { actsAsMember: true, internalAudience: true, webhook: false };
+    const asked = [undefined, undefined, undefined, undefined, true, member] as const;
+    built.sandbox.profile.actsAsCreator = true;
+    const box = await built.sandboxResources.create("U1", home, "sprites", "box", ...asked);
+    delete built.sandbox.profile.actsAsCreator;
+    const root = await built.app.turn({
+      surface: "webhook",
+      actor: { externalId: "U1" },
+      conversation: { kind: "dm", threadRef: "webhook:root" },
+      origin: { kind: "automation" },
+      text: "Coordinate work",
+    });
+    const [run] = await built.runs.list({ threadRef: "webhook:root" });
+    const caller = { kind: "human" as const, actorId: "U1", sessionId: root.sessionId!, runId: run!.id };
+    await built.app.swarms!.spawn(caller, { requestId: "one", text: "Check" });
+    await built.app.swarms!.sweep();
+    const worker = (await built.runs.list()).find((run) => run.request.swarm)!;
+    let checked = false;
+    exerciseTurn = async ({ tools }) => {
+      await assert.rejects(tools.execute("true", { sandboxId: box.id }), /acts as the person who created it/);
+      checked = true;
+    };
+    built.runtime.start();
+    assert.equal((await built.runs.waitFor(worker.id, 15_000)).result?.status, "ok");
+    assert.ok(checked);
+  } finally {
+    exerciseTurn = undefined;
+    await built.runtime.stop();
+  }
+});
+
 test("wired swarm outbox drives the real orchestrator, durable runs, and authenticated session viewer", async () => {
   const built = buildApp(
     testConfig({

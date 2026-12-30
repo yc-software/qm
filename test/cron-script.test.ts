@@ -40,6 +40,38 @@ async function setup() {
   return { built, control: { ...control, createCron: control.createCron.bind(control, testTenant) } };
 }
 
+test("script trials and scheduled work retain the caller's computer restrictions", async () => {
+  const { built, control } = await setup();
+  built.sandbox.profile.actsAsCreator = true;
+  const resources = built.sandboxResources.forTurn({ actorId: OWNER, scopeId: HOME, isCurrent: async () => true });
+  const member = { actsAsMember: true, internalAudience: true, webhook: false };
+  const asked = [undefined, undefined, undefined, undefined, true, member] as const;
+  const box = await resources.create(OWNER, HOME, built.sandbox.profile.backend, "box", ...asked);
+  const script = { command: "true", sandboxId: box.id };
+  const task = { schedule: { everyMs: 3_600_000 }, action: "check", session: false };
+  const webhook = { ...claims(), origin: "webhook" as const };
+  const trial = await control.createCron({ ...task, script }, webhook);
+  assert.match(trial.ok ? "" : trial.message, /acts as the person who created it/);
+  const own = await control.createCron({ ...task, script }, claims());
+  assert.ok(own.ok);
+  const edit = await control.patchCron(own.cron.id, { script: { ...script, command: "echo check" } }, webhook);
+  assert.match(edit.ok ? "" : edit.message, /acts as the person who created it/);
+  const latest = async () => (await built.crons.listFires(own.cron.id)).runs.at(-1);
+  const manual = await built.scheduler.runNow(own.cron.id, { webhookOrigin: true });
+  assert.ok(manual.started);
+  await manual.settled;
+  assert.match((await latest())?.note ?? "", /acts as the person who created it/);
+  await runNowSettled(built.scheduler, own.cron.id);
+  assert.equal((await latest())?.status, "silent");
+  assert.ok((await control.patchCron(own.cron.id, { action: "check again" }, webhook)).ok);
+  await runNowSettled(built.scheduler, own.cron.id);
+  assert.match((await latest())?.note ?? "", /acts as the person who created it/);
+  const ordinary = await control.createCron({ ...task, script: { command: "true" } }, webhook);
+  assert.ok(ordinary.ok && ordinary.cron.webhookOrigin);
+  const patch = await control.patchCron(ordinary.cron.id, { script }, claims());
+  assert.match(patch.ok ? "" : patch.message, /acts as the person who created it/);
+});
+
 async function fireOnce(script: CronScript) {
   const { built, control } = await setup();
   const created = await control.createCron(

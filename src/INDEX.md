@@ -82,6 +82,8 @@ Feature flags, teams and the rest
 
 ## State
 
+- Automation origins can carry a computer restriction across turns (`src/types.ts#webhookOrigin?: true`). It does not change the session's category or the turn's actor.
+
 - Environment variables: parsed once by `src/config.ts#loadConfig`. Read from `process.env` directly in these files: `src/config.ts#export function orgId` and the egress service (`src/egress-authz-main.ts#function main`). `startQm` and `apiServerDeps` read Slack, portal-session and managed-Slack settings from their `env` argument, not from `Config`. `Config.layerEnv` is a copy of the whole environment (`src/config.ts#layerEnv: { ...env }`).
 - Postgres tables written by files here: `feature_flags` (one row per feature name with an `enabledScopes` list; `src/wiring.ts#artifactMap<FeatureFlagRecord>("feature_flags")`), `idempotency` (a claim or a commit per key; `src/wiring.ts#"idempotency"`), `environments` and `environment_attachments` (`src/environments/environment-store.ts#INSERT INTO environments`), `teams`, `team_members`, `team_rooms` (`src/teams/teams.ts#INSERT INTO teams`). `removeTeamFlagTargets` edits `feature_flags` and bumps `durable_map_versions` with raw SQL (`src/feature-flags.ts#removeTeamFlagTargets`).
 - `buildApp` binds every JSON-row store to its table: `artifactMap("<table>")` for tenant-scoped rows, `processMap("<table>")` for rows shared by all tenants (`src/wiring.ts#const artifactMap`, `src/wiring.ts#const processMap`). To find the table behind a store, search `buildApp` for the store's constructor.

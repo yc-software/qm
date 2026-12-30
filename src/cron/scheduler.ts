@@ -1,5 +1,5 @@
 import { inGuestNamespace } from "../resolution/guest-audience.ts";
-import { cronTriggerAuthority } from "./authority.ts";
+import { cronTriggerAuthority, type TriggerAuthority } from "./authority.ts";
 import { runtimeForFire, type RuntimeCheck } from "./runtime.ts";
 import { WorkAdmissionClosed, type AdmittedWork } from "../util/admitted-work.ts";
 import { randomUUID } from "node:crypto";
@@ -37,7 +37,7 @@ const REPAIR_INTERVAL_MS = 60_000;
 
 type FireResult = { authzFailed: boolean; inFlight?: boolean; advanced?: boolean };
 
-export type ScriptTrialCron = Pick<Cron, "owner" | "ownerScopeId" | "botActor">;
+export type ScriptTrialCron = TriggerAuthority;
 
 type RunNowResult =
   | { started: true; fireKey: string; settled: Promise<void> }
@@ -62,7 +62,7 @@ export function describeRunNowRefusal(
 
 export interface Scheduler {
   tick(now?: number): Promise<void>;
-  runNow(cronId: string, opts?: { unlessFiredSince: number }): Promise<RunNowResult>;
+  runNow(cronId: string, opts?: { unlessFiredSince?: number; webhookOrigin?: true }): Promise<RunNowResult>;
   trialScript(cron: ScriptTrialCron, script: CronScript): Promise<TurnResult>;
   notifyChanged(cronId: string): void;
   start(intervalMs: number): void;
@@ -141,6 +141,9 @@ function fireNoteLine(note: CronFireNote | undefined): string[] {
       : `Notes from last fire agent (${utcMinute(note.at)}): ${text}`,
   ];
 }
+
+const manualFirePrefix = (cronId: string, webhookOrigin?: true) =>
+  `cron:${cronId}:manual:${webhookOrigin ? "webhook:" : ""}`;
 
 function cronFireThreadRef(cronId: string, fireKey: string): string {
   return `cron:${cronId}:fire:${hashId([fireKey], 12)}`;
@@ -272,7 +275,8 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       await recordEnded(cron.id, fireKey, t, scheduledAt, { status: "silent", note: skipped });
       return { authzFailed: false };
     }
-    return fireEnabled(current, t, fireKey, scheduledAt);
+    const webhookRun = fireKey.startsWith(manualFirePrefix(cron.id, true));
+    return fireEnabled(webhookRun ? { ...current, webhookOrigin: true } : current, t, fireKey, scheduledAt);
   }
 
   async function fireEnabled(cron: Cron, t: number, fireKey: string, scheduledAt?: number): Promise<FireResult> {
@@ -649,11 +653,11 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           const cron = await deps.crons.get(cronId);
           if (!cronEnabled(cron)) return { started: false, reason: "unavailable" };
           const t = now();
-          const fireKey = `cron:${cron.id}:manual:${randomUUID()}`;
+          const fireKey = `${manualFirePrefix(cron.id, opts?.webhookOrigin)}${randomUUID()}`;
           const begin = await deps.crons.beginFire(
             cronId,
             { fireKey, threadRef: cronFireThreadRef(cron.id, fireKey), firedAt: t, status: "running" },
-            { exclusive: true, ...opts },
+            { exclusive: true, unlessFiredSince: opts?.unlessFiredSince },
           );
           if (!begin.begun) {
             if (begin.alreadyFired) return { started: false, reason: "already_fired" };

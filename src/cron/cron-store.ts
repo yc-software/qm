@@ -47,6 +47,7 @@ export class WatchConflict extends Error {
 }
 
 export interface CreateCronInput extends CreateTriggerInput {
+  webhookOrigin?: true;
   connectorSource?: Cron["connectorSource"];
   watchCreatedAt?: number;
   watchedHeadSha?: string;
@@ -66,6 +67,7 @@ export interface CreateCronInput extends CreateTriggerInput {
 }
 
 export interface CronPatch {
+  webhookOrigin?: true;
   expectedAuthority?: Pick<Cron, "owner" | "ownerScopeId">;
   runtime?: Cron["runtime"];
   title?: string;
@@ -120,7 +122,11 @@ export interface CronStore {
   listFires(id: string, opts?: { limit?: number }): Promise<{ runs: CronFireLogEntry[]; total: number }>;
   firesByThreadRefs(threadRefs: readonly string[]): Promise<CronFireRecord[]>;
   latestFireForThread(id: string, threadRef: string): Promise<CronFireLogEntry | undefined>;
-  setFireNote(id: string, note: CronFireNote): Promise<"applied" | "superseded" | "missing">;
+  setFireNote(
+    id: string,
+    note: CronFireNote,
+    options?: { webhookOrigin?: true },
+  ): Promise<"applied" | "superseded" | "missing">;
   markFired(fired: Pick<Cron, "id" | "schedule">, at: number, scheduledAt?: number): Promise<void>;
   retireCompleted(fired: Pick<Cron, "id" | "schedule">): Promise<void>;
   markAttempted(id: string, at: number): Promise<void>;
@@ -174,6 +180,7 @@ function applyCronEdit(before: Cron, fields: Partial<Cron>, expected: CronPatch[
 
 function cronFields(patch: CronPatch): Partial<Cron> {
   const fields: Partial<Cron> = {};
+  if (patch.webhookOrigin) fields.webhookOrigin = true;
   if (patch.runtime !== undefined) fields.runtime = patch.runtime;
   if (patch.title !== undefined) fields.title = normalizeTitle(patch.title);
   if (patch.action !== undefined) fields.action = patch.action ?? undefined;
@@ -230,9 +237,11 @@ export function createCronStore(
               ...(input.runtime ? [contentPart(input.runtime)] : []),
               ...(input.script ? [contentPart(input.script)] : []),
               ...(input.sharedFrom ? [contentPart(input.sharedFrom)] : []),
+              ...(input.webhookOrigin ? ["webhook"] : []),
             ]);
       const cron = await createDeduped<Cron>(backing, contentId, (id) => ({
         ...buildTriggerBase(input, id, input.watchCreatedAt ?? now),
+        ...(input.webhookOrigin ? { webhookOrigin: true } : {}),
         ...(input.connectorSource ? { connectorSource: input.connectorSource } : {}),
         ...(key !== undefined ? { watchKey: key } : {}),
         ...(input.watchSubmitSha !== undefined ? { watchSubmitSha: input.watchSubmitSha } : {}),
@@ -257,6 +266,7 @@ export function createCronStore(
           cron.ownerScopeId !== input.ownerScopeId ||
           cron.sessionRef !== input.sessionRef ||
           !!cron.botActor !== !!input.botActor ||
+          !!cron.webhookOrigin !== !!input.webhookOrigin ||
           contentPart(cron.destination) !== contentPart(input.destination)
         )
           throw new WatchConflict(contentId, "ownership");
@@ -330,6 +340,7 @@ export function createCronStore(
               else Object.assign(next, { [key]: sourceNext[key] });
             }
             if (next.message !== undefined || !next.action?.trim()) delete next.runtime;
+            if (sourceNext.webhookOrigin) next.webhookOrigin = true;
             delete next.fullAutonomy;
             assertCronRuntime(next);
             return next;
@@ -364,11 +375,14 @@ export function createCronStore(
     listFires: (id, opts) => fires.listByCron(id, opts),
     firesByThreadRefs: (threadRefs) => fires.listByThreadRefs(threadRefs),
     latestFireForThread: (id, threadRef) => fires.latestForThread(id, threadRef),
-    async setFireNote(id, note) {
+    async setFireNote(id, note, options) {
       let applied = false;
       const apply = (cron: Cron): Cron => {
         applied = !(cron.lastFireNote && cron.lastFireNote.at > note.at);
-        return applied ? { ...cron, lastFireNote: note } : cron;
+        if (!applied) return cron;
+        const next = { ...cron, lastFireNote: note };
+        if (options?.webhookOrigin) next.webhookOrigin = true;
+        return next;
       };
       if ((await backing.update(id, apply)) === null) return "missing";
       return applied ? "applied" : "superseded";

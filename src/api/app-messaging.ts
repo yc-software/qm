@@ -312,7 +312,7 @@ export function createMessagingMethods(
     async setCronFireNote(id, note, by) {
       const before = await deps.crons.get(id);
       if (!before) return "missing";
-      const outcome = await deps.crons.setFireNote(id, note);
+      const outcome = await deps.crons.setFireNote(id, note, { webhookOrigin: by.origin === "webhook" || undefined });
       if (outcome === "applied") auditCron("cron_note", before, by);
       return outcome;
     },

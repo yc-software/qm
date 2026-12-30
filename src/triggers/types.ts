@@ -47,6 +47,7 @@ export interface CronFireNote {
 }
 
 export interface Cron extends TriggerBase {
+  webhookOrigin?: true;
   connectorSource?: Pick<ConnectorSource, "connector" | "messageId">;
   watchKey?: string;
   watchedHeadSha?: string;

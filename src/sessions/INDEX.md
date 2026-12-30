@@ -81,6 +81,8 @@ Tool output, retention, other:
 
 ## State
 
+- `src/sessions/session-syscalls.ts#sessionContextOf` keeps an automation's webhook computer restriction in the origin saved for subsequent work.
+
 - Table `sessions` (`src/sessions/postgres-session-store.ts#INSERT INTO sessions(`): one row per conversation. Holds scope, type, surface, title, parent (`parent_session_id`), fork provenance and `side_chat`, `spawn_meta`, `runtime`, `persona_id`, `origin`/`origin_id` derived from the thread ref, counters and previews. Counters and previews are updated by every item insert (`src/sessions/session-items.ts#const insertItems`).
 - Table `items` (`src/sessions/session-items.ts#INSERT INTO items(`): the transcript. Typed columns are listed in `src/sessions/items.ts#export const ITEM_COLUMNS`; everything else is in `body` (jsonb).
 - Table `participants` (`src/sessions/session-participants.ts#INSERT INTO participants(`): who may see a session, plus per-person title, `archived`, `color`, `read_at`, `notified_at`.

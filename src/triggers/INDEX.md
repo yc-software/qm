@@ -62,6 +62,8 @@ Connection watches:
 
 ## State
 
+- Webhook fires and triggers marked `webhookOrigin` set that restriction on the automation origin (`src/triggers/run-trigger.ts#spec.webhookOrigin`). Cron records and approval continuations retain it (`src/triggers/types.ts#webhookOrigin`, `src/triggers/approval-continuation.ts#origin?.webhookOrigin`).
+
 - No table is created here. `src/triggers/types.ts` gives the JSON row shapes of tables `crons`, `webhooks` and `monitors` (`src/wiring.ts#artifactMap<Cron>`); the optional `Cron.fullAutonomy` mark is described in `src/cron/INDEX.md`; `src/triggers/watchers.ts#Watcher` is the row of table `watchers`, a durable map with cursor and check times (`src/wiring.ts#createPostgresMap<Watcher>`).
 - Table `watch_receipts`, durable: message ids received for a watch and not yet handed to a turn (`run_key IS NULL`), a `claimed` flag for a batch being woken, then the run's key once woken (`src/triggers/watch-batches.ts#watch_receipts`). Watches to check are listed by the SQL function `claim_watchers`. Each watch's save and check hold the advisory lock `watch:<tenant>:<id>` (`src/triggers/watchers.ts#watch:${tenant.id}`).
 - Fire-key claims, durable, through `deps.idempotency` (table `idempotency`, `src/idempotency/idempotency-store.ts#createIdempotencyStore`). The turn also gets the fire key as its `idempotencyKey`; the expired-approval wake uses `approval:<requestId>:expired`.
@@ -71,7 +73,7 @@ Connection watches:
 
 ## Already here, don't rebuild
 
-- Starting any automated turn with owner checks, once-only firing and delivery: `src/triggers/run-trigger.ts#export async function runTrigger`, driven by a `TriggerSpec`. The owner, scope and bot fields of a spec from a stored row: `src/cron/authority.ts#cronTriggerAuthority`.
+- Starting any automated turn with owner checks, once-only firing and delivery: `src/triggers/run-trigger.ts#export async function runTrigger`, driven by a `TriggerSpec`. The owner, scope, bot and webhook-origin fields of a spec from a stored row: `src/cron/authority.ts#cronTriggerAuthority`.
 - "Can this actor still see this destination": `src/triggers/run-trigger.ts#export async function destinationVisible`.
 - Persona id from a persona-homed scope: `src/triggers/run-trigger.ts#ownerPersona`.
 - The home roster in the prompt: pass `spec.input` as a function; it receives the directory roster of a channel or group home (`src/triggers/run-trigger.ts#spec.input(roster)`).

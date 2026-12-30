@@ -456,6 +456,7 @@ export type TurnOrigin =
   | {
       kind: "automation";
       mixedAmbientBatch?: true;
+      webhookOrigin?: true;
       requiredGrantId?: string;
       watch?: WatchBinding;
       screenData?: string;

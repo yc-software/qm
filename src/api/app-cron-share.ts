@@ -218,6 +218,7 @@ export function createCronShareMethods(
         schedule: source.schedule,
         enabled: false,
         sharedFrom: linkedTo,
+        ...(source.webhookOrigin ? { webhookOrigin: true } : {}),
         title,
         ...(source.action !== undefined ? { action: source.action } : {}),
         ...(source.message !== undefined ? { message: source.message } : {}),
