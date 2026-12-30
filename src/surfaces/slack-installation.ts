@@ -775,11 +775,6 @@ export function createSlackInstallationStore(
         Boolean(input.saveOrgConfigToken),
         input.updatedBy,
       );
-      if (binding.personaWorkspace) {
-        const auth = await callSlack("auth.test", accessToken);
-        if (!matchesWorkspace(binding.personaWorkspace, auth.team_id, auth.enterprise_id))
-          throw new Error("The Slack configuration token does not match the organization's workspace.");
-      }
       const manifest = buildSlackAppManifest({
         name: input.name,
         description: input.description,

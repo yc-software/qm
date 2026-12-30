@@ -148,12 +148,14 @@ describe("unified slackInstallationStore provisioning", () => {
             },
           });
         }
-        if (url.endsWith("/auth.test"))
+        if (url.endsWith("/auth.test")) {
+          assert.ok(new Headers(init?.headers).get("authorization")?.startsWith("Bearer xoxb-"));
           return Response.json({
             ok: true,
             team_id: "T0TEAM",
             enterprise_id: new Headers(init?.headers).get("authorization") === "Bearer xoxb-grid" ? "E1" : undefined,
           });
+        }
         if (url.endsWith("/oauth.v2.access")) {
           return Response.json({
             ok: true,
@@ -286,11 +288,6 @@ describe("unified slackInstallationStore provisioning", () => {
       const legacy = await map.get(key);
       assert.ok(legacy && legacy.kind !== "config-token" && !legacy.disabled && legacy.personaId === "p-1");
       await rotated.set({ botToken: "xoxb-grid", teamId: "T0TEAM", updatedBy: "admin-1" });
-      await assert.rejects(
-        store.createApp({ workspace, personaId: "p-2", name: "Second", updatedBy: "owner-1" }),
-        /configuration token does not match/,
-      );
-      assert.equal(nextAppNum, 3);
       await map.put(key, { ...legacy, personaWorkspace: { teamId: "T0TEAM", enterpriseId: "E1" } });
       await worker.listPersonaApps(workspace);
       const grid = (team: string, id: string, top?: string) =>
