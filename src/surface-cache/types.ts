@@ -56,27 +56,13 @@ export interface ActiveThread {
   lastActivityAt: number;
 }
 
-export interface IngestEvent extends SurfaceKey {
+export interface IngestEvent extends Partial<
+  Omit<CachedMessage, "container" | "ts" | "sub" | "replyCount" | "deletedAt" | "memoryClaimed">
+> {
   container: string;
   ts: string;
   sub?: string | null;
-  broadcast?: boolean;
-  subtype?: string;
-  authorId?: string;
-  botId?: string;
-  authorName?: string;
-  text?: string;
   raw?: Record<string, unknown>;
-  mentions?: Record<string, string>;
-  self?: boolean;
-  bot?: boolean;
-  mentionsSelf?: boolean;
-  editedAt?: number;
-  deleted?: boolean;
-  handled?: boolean;
-  ambientClaimed?: boolean;
-  createdAt?: number;
-  files?: Array<{ fileId: string; name?: string; title?: string; size?: number; mimetype?: string }>;
   members?: string[];
   containerName?: string;
   kind?: "channel" | "dm" | "group";
@@ -105,7 +91,6 @@ export interface ReadMessagesOpts extends SurfaceKey {
   after?: string;
   before?: string;
   includeDeleted?: boolean;
-  noFallback?: boolean;
   self?: boolean;
   engaged?: boolean;
 }
@@ -165,8 +150,6 @@ export interface MemoryClaimTarget {
   ts: string;
   editedAt?: number;
 }
-
-export type LiveFallback = (container: string, opts: ReadMessagesOpts) => Promise<CachedMessage[] | null>;
 
 export type BeforeCommit = (client: PoolClient) => Promise<void>;
 

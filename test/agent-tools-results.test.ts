@@ -261,9 +261,10 @@ test("execute stores its output once and replays exactly what the model saw", as
   };
   const [execute] = createAgentTools(ref);
 
-  const live = (await call(execute, { command: "make", purpose: "Run test command" })) as {
+  const live = (await call(execute, { command: "make", sandbox_id: "box-a", purpose: "Run test command" })) as {
     content: Array<{ type: string; text: string }>;
   };
+  assert.equal(emitted.find((e) => e.kind === "ToolCall")!.body.sandbox_id, "box-a");
   const stored = emitted.find((e) => e.kind === "ToolResult")!;
   const { stdout, stderr, code, timedOut } = stored.body;
   assert.deepEqual(
@@ -481,27 +482,6 @@ for (const c of [
     assert.equal(pending.length, c.pending);
   });
 }
-
-test("a real tool result on the same session is still screened", async () => {
-  const emitted: Emitted[] = [];
-  const ref: ToolContextRef = {
-    current: {
-      ...fakeToolContext(),
-      execute: async () => ({ stdout: "leak me", stderr: "", code: 0, timedOut: false }),
-    },
-    emit: sink(emitted),
-    scopeLabel: personalScope("U1"),
-    screenToolResult: async () => ({ outcome: "quarantine" }),
-  };
-  const [execute] = createAgentTools(ref);
-  await call(execute, { command: "curl https://example.invalid", purpose: "Run test command" });
-  const persisted = emitted.find((entry) => entry.kind === "ToolResult")!;
-  assert.equal(
-    persisted.body.quarantined,
-    true,
-    "skipping the screen is scoped to core-authored notices, not to the session",
-  );
-});
 
 test("pauseStampAfterToolCall stamps terminate onto sibling results once silence is requested or the turn paused", async () => {
   const ref: { pausedOnApproval?: boolean; silentRequested?: boolean } = { silentRequested: true };

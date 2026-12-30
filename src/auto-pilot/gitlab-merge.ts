@@ -1,8 +1,9 @@
 import type { BrokerResult } from "../api/credential-broker.ts";
 import { read, type ForgeRequest, type ReadPull } from "./github-merge.ts";
 import type { MergeTarget } from "./merge-gate.ts";
-import { CONFIG_DEFAULTS } from "../config.ts";
-import { sleep } from "../util/async.ts";
+import { GITLAB } from "../credentials/git-remotes.ts";
+import { isCommit } from "../util/git.ts";
+import { pullNumber, segments } from "./broker-request.ts";
 
 const gitlabGraphqlPageMaximum = 100;
 const mergeRequestQuery = `query ReviewedMergeRequest($project: ID!, $iid: String!, $gate: Boolean!, $after: String) {
@@ -49,6 +50,64 @@ type Project = Pick<MergeTarget, "owner" | "repo">;
 
 const projectPath = ({ owner, repo }: Project) => `${owner}/${repo}`;
 const projectApi = (project: Project) => `/api/v4/projects/${encodeURIComponent(projectPath(project))}`;
+
+export function gitlabProject(url: URL) {
+  const [api, version, projects, project = "", resource, ...rest] = url.pathname.slice(1).split("/");
+  const groups = segments(project);
+  const repo = groups.pop();
+  if (
+    url.origin !== `https://${GITLAB.host}` ||
+    url.search ||
+    url.hash ||
+    `${api}/${version}/${projects}/${resource}` !== "api/v4/projects/merge_requests" ||
+    !repo ||
+    !groups.length ||
+    project.toLowerCase() !== encodeURIComponent([...groups, repo].join("/")).toLowerCase()
+  )
+    return null;
+  return { project: { host: GITLAB.host, owner: groups.join("/"), repo }, rest };
+}
+
+export function mergeRequestFromUrl(url: URL): Omit<MergeTarget, "sha"> | null {
+  const found = gitlabProject(url);
+  const number = pullNumber(found?.rest[0]);
+  return found && number && found.rest.length === 2 && found.rest[1] === "merge" ? { ...found.project, number } : null;
+}
+
+interface RestMergeRequest {
+  iid: number;
+  sha: string;
+  state: string;
+  draft: boolean;
+  target_branch: string;
+  source_project_id: number;
+  target_project_id: number;
+  references: { full: string };
+}
+
+export function restMergeRequest(project: Project, answer: unknown) {
+  const mr = answer as Partial<RestMergeRequest> | undefined;
+  if (
+    !mr ||
+    !Number.isSafeInteger(mr.iid) ||
+    !isCommit(mr.sha) ||
+    typeof mr.state !== "string" ||
+    typeof mr.draft !== "boolean" ||
+    !mr.target_branch ||
+    !mr.source_project_id ||
+    !mr.target_project_id ||
+    mr.references?.full?.toLowerCase() !== `${projectPath(project)}!${mr.iid}`.toLowerCase()
+  )
+    return;
+  return {
+    number: mr.iid!,
+    sha: mr.sha,
+    open: mr.state === "opened",
+    draft: mr.draft,
+    base: `refs/heads/${mr.target_branch}`,
+    sameProject: mr.source_project_id === mr.target_project_id,
+  };
+}
 
 async function mergeRequestPage(
   request: ForgeRequest,
@@ -107,37 +166,30 @@ async function pipelineHold(request: ForgeRequest, target: Project, pipeline: Pi
   const why = `the pipeline ran on ${ran}, not on ${head} or GitLab's merge of it into the target branch`;
   if (!MERGED_PIPELINES.includes(pipeline.mergeRequestEventType ?? "")) return why;
   const merged = read<{ parent_ids?: string[] }>(await request(`${projectApi(target)}/repository/commits/${ran}`));
-  if ("why" in merged) return merged.why;
+  if ("why" in merged) return `could not read the pipeline's commit ${ran}: ${merged.why}`;
   const parents = merged.json?.parent_ids;
   if (parents?.length !== 2 || parents[1] !== head) return why;
 }
 
 const STATES: Record<string, string> = { opened: "OPEN", merged: "MERGED", closed: "CLOSED" };
 
-async function usesTrain(request: ForgeRequest, target: Project) {
+async function usesTrain(request: ForgeRequest, target: Project): Promise<{ json: boolean } | { why: string }> {
   const project = read<{ merge_method?: string; merge_trains_enabled?: boolean }>(await request(projectApi(target)));
-  if ("why" in project) return project;
+  if ("why" in project) return { why: `could not read the project's merge settings: ${project.why}` };
   if (!project.json?.merge_method) return { why: "GitLab did not confirm how the project merges" };
   return { json: project.json.merge_trains_enabled === true };
 }
 
 const SETTLING = ["unchecked", "checking", "preparing", "approvals_syncing"];
 
-const SETTLE_MS = (CONFIG_DEFAULTS.execTimeoutDefaultSec * 1000) / 2;
-
-async function settleMergeStatus(request: ForgeRequest, target: Omit<MergeTarget, "sha">) {
-  const deadline = Date.now() + SETTLE_MS;
-  for (let wait = 1000; ; wait *= 2) {
-    const mr = read<{ detailed_merge_status?: string }>(
-      await request(`${projectApi(target)}/merge_requests/${target.number}`),
-    );
-    const status = "why" in mr ? "" : (mr.json?.detailed_merge_status ?? "");
-    if (!SETTLING.includes(status)) return mr;
-    const left = deadline - Date.now();
-    if (left <= 0)
-      return { why: `GitLab is still working out whether it can merge (${status}); send the merge again shortly` };
-    await sleep(Math.min(wait, left));
-  }
+async function settlingHold(request: ForgeRequest, target: Omit<MergeTarget, "sha">) {
+  const mr = read<{ detailed_merge_status?: string }>(
+    await request(`${projectApi(target)}/merge_requests/${target.number}`),
+  );
+  if ("why" in mr) return `could not read its merge status: ${mr.why}`;
+  const status = mr.json?.detailed_merge_status ?? "";
+  if (SETTLING.includes(status))
+    return `GitLab is still working out whether it can merge (${status}); wait a few seconds and send the merge again`;
 }
 
 export async function readMergeRequest(
@@ -147,8 +199,8 @@ export async function readMergeRequest(
 ): Promise<{ json: ReadPull } | { why: string }> {
   const train = head === undefined ? { json: false } : await usesTrain(request, target);
   if ("why" in train) return train;
-  const settled = head === undefined ? undefined : await settleMergeStatus(request, target);
-  if (settled && "why" in settled) return settled;
+  const settling = head === undefined ? undefined : await settlingHold(request, target);
+  if (settling) return { why: settling };
   const cursors = new Set<string>();
   let after: string | undefined;
   for (;;) {

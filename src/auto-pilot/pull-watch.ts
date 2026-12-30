@@ -1,5 +1,6 @@
 import type { Cron } from "../triggers/types.ts";
 import type { Tenant } from "../tenants/context.ts";
+import { GITHUB, GITLAB, GIT_REMOTES } from "../credentials/git-remotes.ts";
 import type { MergeTarget } from "./merge-gate.ts";
 import type { CreateCronInput, CronStore } from "../cron/cron-store.ts";
 import { isOneShotSchedule } from "../cron/schedule.ts";
@@ -9,25 +10,25 @@ import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 export const CI_WINDOW = 30 * 60_000;
 
 export function pullRef({ host, owner, repo, number }: Omit<MergeTarget, "sha">) {
-  return `${owner}/${repo}${host ? "!" : "#"}${number}`;
+  return `${owner}/${repo}${host === GITLAB.host ? "!" : "#"}${number}`;
 }
 
 export function pullLink({ host, owner, repo, number }: Omit<MergeTarget, "sha">) {
-  return host
+  return host === GITLAB.host
     ? `https://${host}/${owner}/${repo}/-/merge_requests/${number}`
-    : `https://github.com/${owner}/${repo}/pull/${number}`;
+    : `https://${host}/${owner}/${repo}/pull/${number}`;
 }
 
 export function pullWatchKey(target: Omit<MergeTarget, "sha">) {
-  return `${target.host ?? "github.com"}/${pullRef(target)}`.toLowerCase();
+  return `${target.host}/${pullRef(target)}`.toLowerCase();
 }
 
 export function isPullKey(valueKey: string) {
   const key = valueKey.toLowerCase();
   const [domain, ...path] = key.split("/");
-  const host = domain === "gitlab.com" ? domain : undefined;
-  const [repo, value] = (path.pop() ?? "").split(host ? "!" : "#");
-  if ((!host && (domain !== "github.com" || path.length !== 1)) || !path.length || !path.every(Boolean)) return false;
+  const host = GIT_REMOTES.find((remote) => remote.host === domain)?.host;
+  const [repo, value] = (path.pop() ?? "").split(host === GITLAB.host ? "!" : "#");
+  if (!host || (host === GITHUB.host && path.length !== 1) || !path.length || !path.every(Boolean)) return false;
   const owner = path.join("/");
   const number = Number(value);
   return !!repo && Number.isSafeInteger(number) && number > 0 && pullWatchKey({ host, owner, repo, number }) === key;

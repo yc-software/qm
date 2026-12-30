@@ -273,6 +273,7 @@ export interface ServiceCredentialStore extends ServiceCredentialReader {
     expectedUpdatedAt: number,
   ): Promise<number | null>;
   listServiceCredentials(orgScopeId: ScopeId): Promise<PublicServiceCredential[]>;
+  serviceCredentialHost(orgScopeId: ScopeId, slug: string): Promise<string | undefined>;
   deleteServiceCredential(orgScopeId: ScopeId, slug: string): Promise<void>;
   deleteServiceCredentialIfCurrent(orgScopeId: ScopeId, slug: string, expectedUpdatedAt: number): Promise<boolean>;
 }
@@ -421,6 +422,8 @@ export class KeychainError extends Error {
   }
 }
 
+export class GitLabLoginError extends KeychainError {}
+
 interface GrantListFilter {
   ownerId?: string;
   audienceScopeId?: ScopeId;
@@ -437,7 +440,8 @@ export interface Keychain extends ServiceCredentialStore, ConnectorTokenStore {
   ): Promise<CredentialFileSave>;
   refreshFiles(
     materialized: Extract<MaterializedCred, { kind: "file" }>,
-    refresh: (stored: CredentialFile[]) => Promise<CredentialFile[] | undefined>,
+    expiresAt: (files: CredentialFile[]) => number | undefined,
+    refresh: (stored: CredentialFile[], now: number) => Promise<CredentialFile[]>,
   ): Promise<CredentialFile[]>;
   writebackBaseline(
     source: FileCredentialSource,
@@ -849,6 +853,7 @@ export function createKeychain(deps: {
   const oauthId = (host: string, principalId: string, accountType?: string) =>
     credId(principalId, host.toLowerCase(), oauthSlot(accountType));
   const inflightRefreshes = new Map<string, Promise<string | null>>();
+  const inflightFileRefreshes = new Map<string, Promise<CredentialFile[]>>();
 
   const sameVersion = (a: KeychainCredential, b: KeychainCredential) =>
     a.updatedAt === b.updatedAt && a.fingerprint === b.fingerprint;
@@ -960,8 +965,8 @@ export function createKeychain(deps: {
     return msg.length > 500 ? `${msg.slice(0, 497)}...` : msg;
   }
 
-  const refreshDue = (rec: KeychainCredential) =>
-    rec.expiresAt !== undefined && now() >= rec.expiresAt - oauthRefreshMargin;
+  const refreshDue = ({ expiresAt }: { expiresAt?: number }) =>
+    expiresAt !== undefined && now() >= expiresAt - oauthRefreshMargin;
   const accessTokenOf = (rec: KeychainCredential) => tryDecrypt(rec, (r) => secrets.get(r.secretEnc));
   const unexpiredAccessToken = async (rec: KeychainCredential) =>
     oauthExpired(rec, now(), oauthSkew) ? null : accessTokenOf(rec);
@@ -1047,20 +1052,24 @@ export function createKeychain(deps: {
     });
   }
 
+  function joinRefresh<T>(inflight: Map<string, Promise<T>>, id: string, start: () => Promise<T>): Promise<T> {
+    const key = `${currentTenant()}\0${id}`;
+    const running = inflight.get(key);
+    if (running) return running;
+    const started = start().finally(() => inflight.delete(key));
+    inflight.set(key, started);
+    return started;
+  }
+
   async function connectorTokenForRecord(rec: KeychainCredential): Promise<string | null> {
     const refresh = deps.refreshConnector;
     if (refresh && rec.refresh?.refreshTokenEnc && rec.host && refreshDue(rec)) {
-      const refreshKey = `${currentTenant()}\0${rec.id}`;
-      let pending = inflightRefreshes.get(refreshKey);
-      if (!pending) {
-        pending = refreshAndStore(rec.id, rec.host, refresh).catch((e) => {
+      return joinRefresh(inflightRefreshes, rec.id, () =>
+        refreshAndStore(rec.id, rec.host!, refresh).catch((e) => {
           console.error(`[keychain] connector token refresh could not run for ${rec.host}: ${errMessage(e)}`);
           return unexpiredAccessToken(rec);
-        });
-        inflightRefreshes.set(refreshKey, pending);
-        void pending.finally(() => inflightRefreshes.delete(refreshKey));
-      }
-      return pending;
+        }),
+      );
     }
     return unexpiredAccessToken(rec);
   }
@@ -1364,14 +1373,16 @@ export function createKeychain(deps: {
       });
     },
 
-    async refreshFiles(materialized, refresh) {
-      return withStoredFiles(materialized, async (current, stored) => {
-        const fresh = await refresh(stored);
-        if (!fresh) return stored;
-        const next = checkedFiles(fresh);
-        await storeFiles(current, next);
-        return next;
-      });
+    async refreshFiles(materialized, expiresAt, refresh) {
+      if (!refreshDue({ expiresAt: expiresAt(materialized.files) })) return materialized.files;
+      return joinRefresh(inflightFileRefreshes, materialized.credentialId, () =>
+        withStoredFiles(materialized, async (current, stored) => {
+          if (!refreshDue({ expiresAt: expiresAt(stored) })) return stored;
+          const next = checkedFiles(await refresh(stored, now()));
+          await storeFiles(current, next);
+          return next;
+        }),
+      );
     },
 
     async writebackBaseline(source, fileHashes) {
@@ -1648,6 +1659,10 @@ export function createKeychain(deps: {
         .map(brokerToPublic);
     },
 
+    async serviceCredentialHost(orgScopeId, slug) {
+      return (await brokerRecord(orgScopeId, slug))?.host;
+    },
+
     async deleteServiceCredential(orgScopeId, slug) {
       await deleteDroppedSecrets(await deps.creds.take(brokerId(orgScopeId, slug)), null);
     },
@@ -1910,7 +1925,7 @@ function credentialLine(c: KeychainCredentialMeta, now: number): CredentialLine 
   const git = personalGitRemote(c);
   return {
     label: visibleCredentialLabel(c) ?? c.service,
-    use: git ? `${use}; git proxy ${git.host}` : use,
+    use: git ? `${use}; git proxy ${git.host} (github-gitlab skill), never a token in a remote URL` : use,
     expired: c.kind !== "file" && typeof c.expiresAt === "number" && c.expiresAt < now,
   };
 }
@@ -2109,7 +2124,7 @@ export function renderKeychainManifest(
     }
   const lines = [
     "## Credentials",
-    "Select handles in execute.credentials. Send tokens yourself (connectors as `Authorization: Bearer`); proxy handles via the use-shared-credential skill, and `git proxy` ones via the github-gitlab skill, never a token in a remote URL.",
+    "Select handles in execute.credentials. Send tokens yourself (connectors as `Authorization: Bearer`); proxy handles via the use-shared-credential skill.",
   ];
   const manifestEntries: KeychainManifestEntry[] = [];
   const owners = [...groups.keys()].sort(

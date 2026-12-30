@@ -94,7 +94,7 @@ function stubResources(defaults: Record<string, SandboxResource | null>, extra: 
       if (!r) throw new Error(`sandbox ${id} not found`);
       return r;
     },
-    use: async <T>(id: string, action: () => Promise<T>, lock?: "shared" | "exclusive") => {
+    use: async <T>({ id }: { id: string }, action: () => Promise<T>, lock?: "shared" | "exclusive") => {
       locks.push({ id, lock });
       held++;
       try {

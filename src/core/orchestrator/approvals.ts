@@ -19,7 +19,8 @@ import { stoppableRoot } from "../../sessions/session-syscalls.ts";
 import { principalEntitledToScope } from "../../resolution/context-filter.ts";
 import { errMessage, reportFailure, swallowAs } from "../../util/errors.ts";
 import { deleteApprovalCards } from "../../surfaces/approval-store.ts";
-import { headSlice, jsonbStringify, pgTextSafe } from "../../util/text.ts";
+import { jsonbStringify, pgTextSafe } from "../../util/text.ts";
+import { headSlice } from "../../../plugins/chassis/src/text.ts";
 import { approvalGrantId, replayableRequest } from "./turn-helpers.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import { approvalCardId, approvedCallId, isToolGrantKey } from "../approval-id.ts";
@@ -332,8 +333,9 @@ export async function createApprovalLedger(turn: {
   session: Session;
   resolution: Awaited<ReturnType<OrchestratorDeps["resolution"]["resolve"]>>;
   audit: ApprovalAudit;
+  fullAutonomy: { on: boolean };
 }) {
-  const { approvalGrantsFor, personAuthority, actor, session, resolution, audit } = turn;
+  const { approvalGrantsFor, personAuthority, actor, session, resolution, audit, fullAutonomy } = turn;
   const approvedCalls: ApprovedToolCall[] = [];
   const commandUses = new Map<string, number>();
   const standingUnits = new Set<string>();
@@ -348,10 +350,14 @@ export async function createApprovalLedger(turn: {
     commandUses.set(key, uses - 1);
     return true;
   };
-  const authorizeToolCall = (tool: string): boolean => consumeApproval(`tool:${tool}`);
-  const authorizeGatedCall = (callKey: string, grant?: ApprovalGrantOffer): boolean => {
+  const authorizeToolCall = (tool: string): boolean => commandUses.get(`tool:${tool}`) === Infinity;
+  const fullAutonomyAllows = (resource: string): boolean => {
+    if (fullAutonomy.on) audit({ action: "command_approval.full_autonomy", resource, status: "ok" });
+    return fullAutonomy.on;
+  };
+  const authorizeGatedCall = (tool: string, callKey: string, grant?: ApprovalGrantOffer): boolean => {
     if (consumeApproval(callKey)) return true;
-    if (!grant || !standingUnits.has(grant.key)) return false;
+    if (!grant || !standingUnits.has(grant.key)) return fullAutonomyAllows(tool);
     audit({ action: "command_approval.standing", resource: grant.covers, status: "ok" });
     return true;
   };
@@ -360,7 +366,7 @@ export async function createApprovalLedger(turn: {
     let key = approvalKey ?? command;
     if (approvalKey !== undefined && commandUses.has(approvalKey)) key = approvalKey;
     else if (!exactApprovalKey && commandUses.has(command)) key = command;
-    if (!consumeApproval(key)) return false;
+    if (!consumeApproval(key)) return !key.startsWith(SCREEN_RELEASE_PREFIX) && fullAutonomyAllows(command);
     consumedCommandKeys.set(command, key);
     return true;
   };

@@ -136,6 +136,7 @@ export function captureProviderResponse<T extends CaptureOptions | undefined>(
     },
     onProviderStreamEvent: async (data: unknown, eventModel: Model<Api>) => {
       servedTier = servedTierOf(api, data) ?? servedTier;
+      if (isRecord(data) && data.type === "error") failure = errorInfo(undefined, data);
       await options?.onProviderStreamEvent?.(data, eventModel);
     },
   } as T;

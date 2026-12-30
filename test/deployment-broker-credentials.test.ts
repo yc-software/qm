@@ -140,6 +140,7 @@ function memoryStore(): ServiceCredentialStore & { writes: string[] } {
             enabled: true,
           }
         : null,
+    serviceCredentialHost: async () => "db.example.com",
     listServiceCredentials: async () =>
       ["search", "stored"].map((slug) => ({
         slug,
@@ -190,6 +191,8 @@ test("deployment credentials win lookups in their org and reserve their slugs ag
   await assert.rejects(store.deleteServiceCredentialIfCurrent(ORG, "search", 1), /supplied by this deployment/);
   await store.setServiceCredential(ORG, { ...input, slug: "stored" });
   assert.deepEqual(stored.writes, ["set:stored"]);
+  const hosts = ["search", "stored"].map((slug) => store.serviceCredentialHost(ORG, slug));
+  assert.deepEqual(await Promise.all(hosts), ["api.search.example", "db.example.com"]);
 });
 
 function start(fetchImpl: BrokerFetch, admin = false, brokerCredentials = deploymentCreds()) {

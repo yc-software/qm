@@ -101,7 +101,7 @@ export async function judgeMergeConsent(
         const { reason } = decision;
         return {
           consent: false,
-          reason: "a later message may withdraw or change the approval",
+          reason: "another message may withdraw or change the approval",
           withdrawal: { reason: typeof reason === "string" ? reason : "", model: judged.model },
         };
       }

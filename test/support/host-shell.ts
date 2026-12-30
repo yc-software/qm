@@ -21,10 +21,13 @@ export function runOnHost(
   opts: { env?: NodeJS.ProcessEnv; input?: Buffer } = {},
 ): { stdout: Buffer; stderr: Buffer; exitCode: number } {
   mkdirSync(join(root, "tmp"), { recursive: true });
+  const host = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => key === "PATH" || key.startsWith("GIT_CONFIG_")),
+  );
   const r = spawnSync("sh", ["-c", script], {
     encoding: "buffer",
     maxBuffer: 128 * 1024 * 1024,
-    env: { ...process.env, ...opts.env, COPYFILE_DISABLE: "1" },
+    env: { ...host, ...opts.env, COPYFILE_DISABLE: "1" },
     input: opts.input,
   });
   return {

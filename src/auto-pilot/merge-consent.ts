@@ -7,7 +7,7 @@ import { compareRevisions } from "./revision-evidence.ts";
 import { describeMerge, judgeMergeConsent } from "./merge-judge.ts";
 import type { AskReviewer } from "./service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
-import { chatBefore, followUps, followUpTimeline, type ChatSignals } from "./merge-chat.ts";
+import { chatBefore, followUps, holdViews, unverifiedSender, type ChatSignals } from "./merge-chat.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
 import { delegatedAuthorization } from "../sessions/session-syscalls.ts";
@@ -71,13 +71,16 @@ export async function chatMergeConsent(
   const source = run.sessionId === replied.sessionId ? run : replied;
   const chat = await chatBefore(deps.sessions, replied);
   if (chat.why) return askAgain(chat.why, source);
+  if (await unverifiedSender(tenant, deps.signals, chat.unnamed))
+    return askAgain("an earlier message has no verified sender", source);
+  const asker = chat.questionRunId ? await deps.runs.get(chat.questionRunId) : null;
+  const askedAt = asker?.createdAt ?? chat.everyone[0]!.at;
   const matches = (id: string) => deps.questions.matches(tenant, question(id, replied.sessionId), replied.createdAt);
   let questionId = chat.questionRunId;
   let proposal = questionId ? await matches(questionId) : null;
   if (proposal === null && chat.questionRunId) {
-    const handback = await deps.runs.get(chat.questionRunId);
-    if (handback?.sessionId === replied.sessionId && handback.request.actor.id === claims.actorId) {
-      const parent = await delegatedAuthorization(handback.request, deps);
+    if (asker?.sessionId === replied.sessionId && asker.request.actor.id === claims.actorId) {
+      const parent = await delegatedAuthorization(asker.request, deps);
       if (parent?.chatReplyRunId && !parent.readOnly) {
         questionId = parent.chatReplyRunId;
         proposal = await matches(questionId);
@@ -109,14 +112,14 @@ export async function chatMergeConsent(
     if (!state) return;
     const reason =
       state === "withdrawn"
-        ? "a later message may have withdrawn or changed this approval"
+        ? "another message may have withdrawn or changed this approval"
         : "this reply already approved a merge";
     if (deps.questionOnly) return askAgain(reason, source, recorded.disclosure);
     return { refusal: { error: "consent_used", reason, message: `Ask again before merging: ${reason}.` } };
   };
   const prior = await spent();
   if (prior) return prior;
-  const initial = await followUps(tenant, deps, chat, run, replied);
+  const initial = await followUps(tenant, deps, chat, run, replied, undefined, askedAt);
   if ("why" in initial) return refuse(initial.why);
   const reply = initial.evidence[0]!.text;
   const started = Date.now();
@@ -130,8 +133,8 @@ export async function chatMergeConsent(
     question: proposal,
     questionAge,
   };
-  const judge = (pending: string) => judgeMergeConsent(ask, target, chat.text, reply, context, pending);
-  const decision = await judge("");
+  const judge = (before: string, pending: string) => judgeMergeConsent(ask, target, before, reply, context, pending);
+  const decision = await judge(chat.text, "");
   if (!decision.consent) return refuse(decision.reason);
   if (direct && decision.consent === "ask") return askAgain(decision.reason, source);
   const snapshot = async () => {
@@ -147,24 +150,24 @@ export async function chatMergeConsent(
     )
       return { why: "the original reply changed" };
     if (!validContinuation(live, original)) return { why: "the continuation expired before submission" };
-    return followUps(tenant, deps, chat, live, original);
+    return followUps(tenant, deps, chat, live, original, undefined, askedAt);
   };
   const concerns = new Set<string>();
   if (decision.consent === "ask") {
     if (recorded.disclosure) concerns.add(recorded.disclosure);
     concerns.add(decision.reason);
   }
-  const followUpHold = async (update: Parameters<typeof followUpTimeline>[2]) => {
-    const pending = await judge(await followUpTimeline(deps.sessions, chat.reply, update));
-    if (pending.consent === true) return;
-    if (!pending.withdrawal) return refuse(pending.reason);
-    await deps.questions.withdraw(tenant, replyId, recorded, pending.withdrawal);
-    return (await spent()) ?? refuse(pending.reason);
+  const followUpHold = async (update: Parameters<typeof holdViews>[2]) => {
+    for (const view of await holdViews(deps.sessions, chat, update)) {
+      const pending = await judge(view.chat, view.pending);
+      if (pending.consent === true) continue;
+      if (!pending.withdrawal) return refuse(pending.reason);
+      await deps.questions.withdraw(tenant, replyId, recorded, pending.withdrawal);
+      return (await spent()) ?? refuse(pending.reason);
+    }
   };
-  if (initial.evidence.length > 1) {
-    const held = await followUpHold(initial);
-    if (held) return held;
-  }
+  const held = await followUpHold(initial);
+  if (held) return held;
   if (direct && !(await direct.save())) return refuse(`conflicting request for ${describeMerge(target)}`);
   if (deps.questionOnly && !concerns.size)
     return {
@@ -196,7 +199,12 @@ export async function chatMergeConsent(
       for (const prior of verified) {
         while (i < latest.evidence.length && latest.evidence[i]!.id !== prior.id) i++;
         const current = latest.evidence[i++];
-        if (!current || current.text !== prior.text || (prior.confirmed && !current.confirmed))
+        if (
+          !current ||
+          current.text !== prior.text ||
+          current.from !== prior.from ||
+          (prior.confirmed && !current.confirmed)
+        )
           return refuse("the recorded approval changed");
       }
       if (Date.now() >= deadline) break;
@@ -209,6 +217,8 @@ export async function chatMergeConsent(
           latest.inputs,
           latest.lastUserItem,
           latest.completed,
+          askedAt,
+          latest.boundary,
         );
         if (claim === "expired") return refuse("the merge question or lease expired or changed before submission");
         if (claim === "claimed") return true;

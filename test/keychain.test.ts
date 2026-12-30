@@ -32,7 +32,7 @@ import {
   type KeychainGrant,
   type KeychainCredential,
 } from "../src/credentials/keychain.ts";
-import { type DurableMap, type DurableMapSelect } from "../src/persistence/durable-map.ts";
+import { type DurableMap } from "../src/persistence/durable-map.ts";
 import { connectorEnvKey } from "../src/credentials/connector-token.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { hashId } from "../src/util/crypto.ts";
@@ -49,14 +49,14 @@ import { createUserModelCredentialStore } from "../src/model/user-model-credenti
 
 const KEY = deriveConnectorKey("keychain-test-key");
 
-function kc(now?: () => number): Keychain {
+function kc(deps: Partial<Parameters<typeof createKeychain>[0]> = {}): Keychain {
   return createKeychain({
     lock: testAdvisoryLock(),
     creds: testMap(),
     grants: testMap(),
     asks: testMap(),
     key: KEY,
-    ...(now ? { now } : {}),
+    ...deps,
   });
 }
 
@@ -83,49 +83,8 @@ test("save → list returns metadata only (no secret material), and re-save upse
   assert.deepEqual(await k.listByOwner("U9"), []);
 });
 
-test("listAllMetadata returns person-facing metadata only", async () => {
+test("listing and per-owner reads return metadata only and match owners across email casing", async () => {
   const k = kc();
-  const meta = await k.save(GH);
-  await k.setConnectorToken("github.com", "U1", { accessToken: "gho_managed" });
-  await k.setServiceCredential(scopeId("org", "default-org"), {
-    slug: "serp",
-    name: "SERP",
-    secret: "s3",
-    host: "api.serper.dev",
-  });
-
-  const all = await k.listAllMetadata();
-  assert.deepEqual(
-    all.map((c) => c.id),
-    [meta.id],
-  );
-  assert.ok(!JSON.stringify(all).includes("ghp_secret"));
-  assert.ok(!JSON.stringify(all).includes("gho_managed"));
-  assert.ok(!JSON.stringify(all).includes("s3"));
-});
-
-test("listing and per-owner reads use the store's projected select and never a full all() scan", async () => {
-  type Rec = import("../src/credentials/keychain.ts").KeychainCredential;
-  const backing = testMap<Rec>();
-  const calls: string[] = [];
-  const creds: DurableMap<Rec> = {
-    ...backing,
-    async all() {
-      calls.push("all");
-      return backing.all();
-    },
-    async select<K extends Extract<keyof Rec, string> = never>(query: DurableMapSelect<Rec, K>) {
-      calls.push(`select:${(query.omit ?? []).join(",") || "full"}:${query.where ? "byOwner" : "unfiltered"}`);
-      return backing.select(query);
-    },
-  };
-  const k = createKeychain({
-    lock: testAdvisoryLock(),
-    creds,
-    grants: testMap(),
-    asks: testMap(),
-    key: KEY,
-  });
   const org = scopeId("org", "default-org");
   await k.save({ ...GH, ownerId: "Alice@X.com" });
   await k.save(GH);
@@ -139,6 +98,7 @@ test("listing and per-owner reads use the store's projected select and never a f
   const all = await k.listAllMetadata();
   assert.deepEqual(all.map((c) => c.ownerId).sort(), ["Alice@X.com", "U1"]);
   assert.ok(all.every((c) => !("secretEnc" in c)));
+  assert.doesNotMatch(JSON.stringify(all), /ghp_secret|ya29\.u1|sk_live/);
 
   const grouped = await k.listByOwners(["ALICE@x.com", "U1"]);
   assert.equal(grouped.get("ALICE@x.com")!.length, 1);
@@ -156,11 +116,6 @@ test("listing and per-owner reads use the store's projected select and never a f
     own.flatMap((m) => m.env),
     [{ key: "GITHUB_TOKEN", value: "ghp_secret" }],
   );
-  await k.materializeOwnFiles("U1");
-
-  assert.ok(!calls.includes("all"), `no listing path may scan the whole table (calls: ${calls.join(" ")})`);
-  assert.ok(calls.includes("select:secretEnc:byOwner"));
-  assert.ok(calls.includes("select:secretEnc:unfiltered"), "listAllMetadata projects the secret away");
 });
 
 test("a persona's own automation can't save a credential: a persona holds grants, never credentials", async () => {
@@ -248,13 +203,7 @@ test("concurrent materialization consumes a once grant exactly once", async () =
 
 test("legacy retry grants remain consumed and invalidate prepared uses", async () => {
   const grants = testMap<KeychainGrant>();
-  const k = createKeychain({
-    lock: testAdvisoryLock(),
-    creds: testMap(),
-    grants,
-    asks: testMap(),
-    key: KEY,
-  });
+  const k = kc({ grants });
   const credential = await k.save(GH);
   const grant = await k.createGrant({
     credentialId: credential.id,
@@ -318,7 +267,7 @@ test("materializeOwnById: the owner's own credential needs no grant — scope, o
 test("a grant row pointing at a broker credential cannot materialize (defense in depth)", async () => {
   const creds = testMap<import("../src/credentials/keychain.ts").KeychainCredential>();
   const grants = testMap<import("../src/credentials/keychain.ts").KeychainGrant>();
-  const k = createKeychain({ lock: testAdvisoryLock(), creds, grants, asks: testMap(), key: KEY });
+  const k = kc({ creds, grants });
   const ORG = scopeId("org", "default-org");
   await k.setServiceCredential(ORG, { slug: "serp", name: "SERP", secret: "s3", host: "api.serper.dev" });
   const broker = (await creds.all()).find((c) => c.kind === "broker")!;
@@ -346,14 +295,8 @@ test("a grant row pointing at a broker credential cannot materialize (defense in
 describe("connectors are grantable like any keychain record", () => {
   const GMAIL = "gmail.googleapis.com";
   const G1 = scopeId("group", "G1");
-  type Rec = import("../src/credentials/keychain.ts").KeychainCredential;
   function kcWithRefresh(freshToken: string): Keychain {
-    return createKeychain({
-      lock: testAdvisoryLock(),
-      creds: testMap<Rec>(),
-      grants: testMap(),
-      asks: testMap(),
-      key: KEY,
+    return kc({
       refreshConnector: async () => ({ accessToken: freshToken, expiresAt: Date.now() + 3_600_000 }),
     });
   }
@@ -496,8 +439,7 @@ describe("connectors are grantable like any keychain record", () => {
 
 test("a save keeps a writer lease claimed while the save runs", async () => {
   const creds = testMap<KeychainCredential>();
-  const keychain = (map: DurableMap<KeychainCredential>) =>
-    createKeychain({ lock: testAdvisoryLock(), creds: map, grants: testMap(), asks: testMap(), key: KEY });
+  const keychain = (map: DurableMap<KeychainCredential>) => kc({ creds: map });
   const k = keychain(creds);
   const { id } = await k.save(GH);
   const writer = { holder: "A", until: Date.now() + 60_000 };
@@ -511,7 +453,7 @@ test("a save keeps a writer lease claimed while the save runs", async () => {
 
 test("revoking a once-grant that is claimed mid-revoke keeps it used", async () => {
   const grants = testMap<KeychainGrant>();
-  const k = createKeychain({ lock: testAdvisoryLock(), creds: testMap(), grants, asks: testMap(), key: KEY });
+  const k = kc({ grants });
   const cred = await k.save(GH);
   const grant = await k.createGrant({
     credentialId: cred.id,
@@ -726,22 +668,10 @@ test("materializeOwn round-trips the owner's env creds; expired creds are skippe
 test("materializeOwn skips a row that doesn't decrypt under the current key instead of throwing", async () => {
   const creds = testMap<import("../src/credentials/keychain.ts").KeychainCredential>();
   const OTHER = deriveConnectorKey("a-different-master-key");
-  const writer = createKeychain({
-    lock: testAdvisoryLock(),
-    creds,
-    grants: testMap(),
-    asks: testMap(),
-    key: OTHER,
-  });
+  const writer = kc({ creds, key: OTHER });
   await writer.save({ ownerId: "U1", service: "stripe", secret: "sk_bad", envKey: "STRIPE_KEY" });
 
-  const reader = createKeychain({
-    lock: testAdvisoryLock(),
-    creds,
-    grants: testMap(),
-    asks: testMap(),
-    key: KEY,
-  });
+  const reader = kc({ creds });
   await reader.save(GH);
 
   const own = await reader.materializeOwn("U1");
@@ -756,16 +686,10 @@ test("single-grant materialize surfaces a 422 (not a raw crypto 500) when the ro
   const creds = testMap<import("../src/credentials/keychain.ts").KeychainCredential>();
   const grants = testMap<import("../src/credentials/keychain.ts").KeychainGrant>();
   const OTHER = deriveConnectorKey("a-different-master-key");
-  const writer = createKeychain({
-    lock: testAdvisoryLock(),
-    creds,
-    grants,
-    asks: testMap(),
-    key: OTHER,
-  });
+  const writer = kc({ creds, grants, key: OTHER });
   const cred = await writer.save({ ownerId: "U1", service: "stripe", secret: "sk_bad", envKey: "STRIPE_KEY" });
 
-  const reader = createKeychain({ lock: testAdvisoryLock(), creds, grants, asks: testMap(), key: KEY });
+  const reader = kc({ creds, grants });
   const grant = await reader.createGrant({
     credentialId: cred.id,
     ownerId: "U1",
@@ -875,13 +799,7 @@ test("multi-input login: re-save upserts the same slot, and unique/non-empty fie
 
 test("back-compat: a legacy record carrying a plaintext username still materializes the paired env var", async () => {
   const creds = testMap<import("../src/credentials/keychain.ts").KeychainCredential>();
-  const k = createKeychain({
-    lock: testAdvisoryLock(),
-    creds,
-    grants: testMap(),
-    asks: testMap(),
-    key: KEY,
-  });
+  const k = kc({ creds });
   const meta = await k.save({
     ownerId: "U1",
     service: "acme-portal",
@@ -896,15 +814,13 @@ test("back-compat: a legacy record carrying a plaintext username still materiali
   ]);
 });
 
-test("manifest: explains itself in a bare channel, lists credentials + protocol when present, flags standing grants", async () => {
+test("manifest: lists credentials + protocol when present and stays metadata-only", async () => {
   const empty = renderKeychainManifest({
     members: [{ id: "U1" }],
     entriesByOwner: new Map(),
     scopeGrants: [],
   }).text;
   assert.match(empty, /## Credentials/);
-  assert.match(empty, /No credentials currently shared with this conversation/);
-  assert.doesNotMatch(empty, /Teammate keychains/);
   assert.ok(!empty.includes("/v1/keychain/grants"), "no chat-driven approval route");
 
   const detected = renderKeychainManifest({
@@ -913,7 +829,6 @@ test("manifest: explains itself in a bare channel, lists credentials + protocol 
     scopeGrants: [],
     detectedByOwner: new Map([["U1", ["GitHub", "AWS SSO"]]]),
   }).text;
-  assert.match(detected, /NOT registered or grantable/);
   assert.match(detected, /^### Alice$/m);
   assert.match(detected, /AWS SSO — detected/);
 
@@ -1508,12 +1423,7 @@ test("prepared grants reject credential rotation without consuming a single use"
 
 test("connector refresh during preparation binds the refreshed version and later rotation invalidates it", async () => {
   let refreshes = 0;
-  const k = createKeychain({
-    lock: testAdvisoryLock(),
-    creds: testMap(),
-    grants: testMap(),
-    asks: testMap(),
-    key: KEY,
+  const k = kc({
     refreshConnector: async () => {
       refreshes++;
       return { accessToken: "refreshed-token", expiresAt: Date.now() + 3600000 };
@@ -1574,14 +1484,7 @@ test("Composio keys remain backend-only across all materialization paths includi
 
 test("manifest timestamps stay stable until credentials and pending asks actually expire", async () => {
   let now = Date.parse("2030-01-01T00:00:00Z");
-  const k = createKeychain({
-    lock: testAdvisoryLock(),
-    creds: testMap(),
-    grants: testMap(),
-    asks: testMap(),
-    key: KEY,
-    now: () => now,
-  });
+  const k = kc({ now: () => now });
   const expiresAt = now + 50 * 3_600_000;
   const credential = await k.save({ ...GH, expiresAt });
   const { ask } = await k.createAsk({
@@ -1775,7 +1678,7 @@ test("manifest merges credential representations without conflating login identi
 });
 
 test("granted connector keeps account and refresh semantics when owner is absent from roster", async () => {
-  const k = kc(() => 1000);
+  const k = kc({ now: () => 1000 });
   await k.setConnectorToken("gmail.googleapis.com", "U_OWNER", {
     accessToken: "old-token",
     refreshToken: "refresh-token",

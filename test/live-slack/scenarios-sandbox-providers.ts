@@ -4,7 +4,8 @@ import { REVIEW_GATE_ENV } from "../../src/sandbox/review-gate.ts";
 import type { SandboxBackendName } from "../../src/sandbox/sandbox-routing.ts";
 import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 import type { Item } from "../../src/sessions/items.ts";
-import { headSlice, tailSlice } from "../../src/util/text.ts";
+import { tailSlice } from "../../src/util/text.ts";
+import { headSlice } from "../../plugins/chassis/src/text.ts";
 import type { Scenario } from "./harness.ts";
 
 const providerCoverage: Record<SandboxBackendName, true> = {

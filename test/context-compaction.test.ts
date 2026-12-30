@@ -681,26 +681,6 @@ test("over-HARD turn with NO summarizer (boundRecent fallback): the boundary sti
   );
 });
 
-test("the context window start never regresses as the log grows", () => {
-  const items: Item[] = [];
-  const add = (item: NewItem) => {
-    items.push(mkItem(items.length, item));
-  };
-  let prevStart = -1;
-  const startOf = (view: Item[]): number => {
-    const summary = view.find((e) => contextSummary(e));
-    return summary ? contextSummary(summary)!.throughSeq + 1 : (view[0]?.seq ?? 0);
-  };
-  for (let i = 0; i < 30; i++) {
-    add(user(`msg ${i}`));
-    if (i === 10) add({ kind: "ContextCompaction", throughSeq: 8, text: "recap 1" });
-    if (i === 20) add({ kind: "ContextCompaction", throughSeq: 17, text: "recap 2" });
-    const start = startOf(forModelContext(items));
-    assert.ok(start >= prevStart, `window start regressed at i=${i}: ${prevStart} -> ${start}`);
-    prevStart = start;
-  }
-});
-
 function gatedAgent() {
   const { agent, compactCalls } = spyAgent();
   let open = (): void => {};

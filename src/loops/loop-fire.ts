@@ -15,7 +15,7 @@ import {
 } from "../triggers/run-trigger.ts";
 import { reachEnqueue } from "../reach/reach.ts";
 import { errMessage } from "../util/errors.ts";
-import { userFacingFailureClause } from "../core/failure-copy.ts";
+import { userFacingFailureClause } from "../../plugins/chassis/src/failure-copy.ts";
 import { isRunnable, type LoopStore } from "./loop-store.ts";
 import type { LoopItemLedger } from "./item-ledger.ts";
 import type { LoopOutputStore } from "./output-store.ts";

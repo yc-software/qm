@@ -44,9 +44,19 @@ export function classifySteerResult(steered: Pick<SteerResult, "terminal" | "out
 
 export type ChatInput = Pick<
   TurnRequest,
-  "origin" | "surface" | "sessionSenderId" | "delegatingRunId" | "botActor" | "envelopeWrapped" | "proactiveOpener"
+  | "origin"
+  | "surface"
+  | "sessionSenderId"
+  | "delegatingRunId"
+  | "botActor"
+  | "envelopeWrapped"
+  | "displayText"
+  | "typedOn"
+  | "proactiveOpener"
 > & {
-  kind: "steer" | "abort" | "unknown" | "pending" | "running" | "done";
+  id: number;
+  queued: boolean;
+  kind: "steer" | "abort" | "unknown" | "pending" | "running" | "done" | "earlier" | "unrecorded";
   runId: string;
   ts: string | null;
   createdAt: number;
@@ -65,6 +75,11 @@ export type ChatInput = Pick<
   isApproval: boolean;
 };
 
+export interface UnansweredBoundary {
+  through: number | null;
+  digest: string | null;
+}
+
 export interface RunSignalStore {
   send(runId: string, signal: RunSignal): Promise<string | undefined>;
   runForDedupeKey(dedupeKey: string): Promise<string | undefined>;
@@ -78,6 +93,13 @@ export interface RunSignalStore {
     threadRefs: string[],
     completed?: Record<string, number>,
   ): Promise<ChatInput[]>;
+  turnInputs(tenant: Tenant, runIds: string[]): Promise<ChatInput[]>;
+  unanswered(
+    tenant: Tenant,
+    runIds: string[],
+    threadRefs: string[],
+    askedAt: number,
+  ): Promise<{ inputs: ChatInput[]; boundary: UnansweredBoundary }>;
   pendingRuns(): Promise<ClaimedRow[]>;
   prune(olderThanMs: number): Promise<void>;
   onSignal(runId: string, cb: () => void): () => void;

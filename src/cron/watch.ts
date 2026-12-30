@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { canReconfigureCron } from "../../plugins/chassis/src/cron.ts";
+import { isPullKey } from "../auto-pilot/pull-watch.ts";
+import { GITLAB } from "../credentials/git-remotes.ts";
 import { isCommit } from "../util/git.ts";
 import type { TriggerSpec } from "../triggers/run-trigger.ts";
 import type { Cron } from "../triggers/types.ts";
@@ -12,16 +14,22 @@ export function isBangCommand(task: string): boolean {
   return /^!(run|scratch)\s/.test(task.trimStart());
 }
 
-const GITLAB_PROJECT_PATH_MAX_LENGTH = 255;
-export const WATCH_KEY_MAX_LENGTH =
-  "gitlab.com/".length + GITLAB_PROJECT_PATH_MAX_LENGTH + "!".length + String(Number.MAX_SAFE_INTEGER).length;
-export const INVALID_WATCH_KEY = `watchKey must be 1 to ${WATCH_KEY_MAX_LENGTH} printable ASCII characters without spaces`;
+const GITHUB_SIGNUP_LOGIN_MAX_LENGTH = 39;
+const GITHUB_NEW_REPOSITORY_NAME_MAX_LENGTH = 100;
+const WATCH_KEY_MAX_LENGTH =
+  "github.com/".length +
+  GITHUB_SIGNUP_LOGIN_MAX_LENGTH +
+  "/".length +
+  GITHUB_NEW_REPOSITORY_NAME_MAX_LENGTH +
+  "#".length +
+  String(Number.MAX_SAFE_INTEGER).length;
+export const INVALID_WATCH_KEY = `watchKey must be 1 to ${WATCH_KEY_MAX_LENGTH} printable ASCII characters without spaces, or gitlab.com/<group>/<project>!<number>`;
 
 export function validWatchKey(value: unknown): value is string {
   return (
     typeof value === "string" &&
     value.length > 0 &&
-    value.length <= WATCH_KEY_MAX_LENGTH &&
+    (value.length <= WATCH_KEY_MAX_LENGTH || (value.toLowerCase().startsWith(`${GITLAB.host}/`) && isPullKey(value))) &&
     [...value].every((c) => c >= "!" && c <= "~")
   );
 }

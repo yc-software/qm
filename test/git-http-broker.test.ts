@@ -88,33 +88,23 @@ function ctx(
 
 test("git HTTP broker streams a smart-HTTP request through the pinned service credential", async () => {
   let seen: { url: string; method: string; headers: Record<string, string>; body: string } | undefined;
-  const deps: ServerDeps = {
-    ...testCore(),
-    control: {} as ServerDeps["control"],
-    serviceCreds: {
-      getServiceCredentialSecret: async () => ({
-        slug: "gitlab",
-        name: "GitLab git",
-        secret: "dXNlcjp0b2tlbg==",
-        host: "gitlab.example",
-        injection: { scheme: "Basic " },
-        allowedMethods: ["GET", "POST"],
-        allowedPathPrefixes: ["/acme/repo.git"],
-        enabled: true,
-      }),
-    } as unknown as ServerDeps["serviceCreds"],
-    gitHttpFetch: async (url, init) => {
-      const chunks: Buffer[] = [];
-      if (init.body)
-        for await (const chunk of init.body) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
-      seen = { url, method: init.method, headers: init.headers, body: Buffer.concat(chunks).toString("utf8") };
-      return {
-        status: 200,
-        headers: { "content-type": "application/x-git-receive-pack-result" },
-        body: Readable.from(["0000"]),
-      };
+  const deps = gitDeps(
+    { secret: BASIC_AUTH, injection: { scheme: "Basic " }, allowedPathPrefixes: ["/acme/repo.git"] },
+    [],
+    {
+      gitHttpFetch: async (url, init) => {
+        const chunks: Buffer[] = [];
+        if (init.body)
+          for await (const chunk of init.body) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+        seen = { url, method: init.method, headers: init.headers, body: Buffer.concat(chunks).toString("utf8") };
+        return {
+          status: 200,
+          headers: { "content-type": "application/x-git-receive-pack-result" },
+          body: Readable.from(["0000"]),
+        };
+      },
     },
-  };
+  );
   const c = ctx("/v1/credentials/git/gitlab/acme/repo.git/git-receive-pack", "POST", deps, gzipSync("PACK"));
   c.req.headers["content-encoding"] = "gzip";
   await brokerGitHttp(c);
