@@ -1578,6 +1578,8 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
     [{ service: "deploy" }, hex, true],
     [{ service: "deploy", host: "Acme" }, JSON.stringify({ token: hex }), false],
     [{ service: "deploy", host: "GitLab" }, hex, true],
+    [{ service: "deploy", host: "GitLab" }, "plain", false],
+    [{ service: "deploy", host: "registry.gitlab.com" }, "plain", true],
     [{ service: "deploy", host: "not a host" }, hex, true],
     [{ service: "deploy" }, `${"aB3_".repeat(12)}.01.0w1a2b3c4`, true],
     [{ service: "deploy", host: "https://GitLab.com/acme" }, "anything", true],
@@ -1600,6 +1602,8 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
     ["deploy", "gitlab.com", "gitlab.com"],
     ["gitlab", "gitlab.acme.com", undefined],
     ["gitlab", "gitlab-internal", undefined],
+    ["forum", "forum.gitlab.com", undefined],
+    ["deploy", "api.github.com", "github.com"],
     ["gitlab", undefined, "gitlab.com"],
   ] as const)
     assert.equal(personalGitRemote({ kind: "env", envKey: "TOKEN", service, host })?.host, brokered);

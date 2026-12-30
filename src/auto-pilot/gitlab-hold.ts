@@ -54,6 +54,9 @@ function repositoryWrite(method: string, route: string[], body: string | undefin
   return dryRun ? "other" : "code";
 }
 
+const PUSH_ONLY =
+  "branches, tags and commits reach GitLab only by git push, past the review gate, never through the API";
+
 const APPROVAL_REFUSED = "an approval is a person's to give";
 
 export function gitlabHold(method: string, url: URL, body: string | undefined): string | undefined {
@@ -64,14 +67,14 @@ export function gitlabHold(method: string, url: URL, body: string | undefined): 
     return "an access token or key made here would let this computer merge without QM";
   if (resource === "mcp") return "GitLab's MCP server has its own merge tool; make GitLab writes with the REST API";
   const write = resource === "repository" ? repositoryWrite(method, route, body) : undefined;
-  if (write === "code")
-    return "branches, tags and commits reach GitLab only by git push, past the review gate, never through the repository API";
   const action = resource === "merge_requests" ? path.at(-1) : undefined;
+  if (write === "code" || action === "rebase" || resource === "suggestions") return PUSH_ONLY;
   if (action === "approve") return APPROVAL_REFUSED;
   if (resource === "merge_trains" || action === "merge")
     return "auto-pilot merges only GitHub pull requests without a human";
   const parsed = body ? json(body) : {};
   if (url.search || !parsed) return "put a GitLab write's parameters in one JSON object body, not in the URL or a form";
+  if (resource === "releases" && "ref" in parsed) return PUSH_ONLY;
   if (heldQuickAction(parsed, quickActionFields(resource, write === "comment")))
     return `a note may not carry the quick actions ${HELD_QUICK_ACTIONS.join(", ")}`;
   if ("reviewer_state" in parsed) return APPROVAL_REFUSED;

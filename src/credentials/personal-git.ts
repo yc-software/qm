@@ -23,11 +23,13 @@ function destinationOf(credential: { service?: string; host?: string }): { use: 
   const service = credential.service?.trim().toLowerCase() ?? "";
   const host = credential.host?.trim().toLowerCase() ?? "";
   const hostname = URL.parse(host.includes("://") ? host : `https://${host}`)?.hostname;
-  const named = GIT_REMOTES.find((remote) => remote.services.some((name) => name === service || name === hostname));
-  const remote = host ? gitRemoteAt(hostname ?? "") : named;
-  if (remote) return { use: "git", remote };
+  const named = GIT_REMOTES.find((remote) => remote.services.includes(service));
+  if (!host && named) return { use: "git", remote: named };
+  if (gitRemoteAt(hostname ?? ""))
+    return { use: "git", remote: GIT_REMOTES.find((remote) => [remote.host, remote.api.host].includes(hostname!)) };
   if (named) return { use: "misnamed" };
-  return { use: hostname ? "other" : "unstated" };
+  const nickname = GIT_REMOTES.some((remote) => remote.services.includes(hostname ?? ""));
+  return { use: hostname && !nickname ? "other" : "unstated" };
 }
 
 const credentialPaths = (credential: { target?: string; targets?: readonly string[] }): string[] =>
