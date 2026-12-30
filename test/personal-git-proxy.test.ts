@@ -1590,7 +1590,8 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
       use: "other",
       resolve: async () => ({ use: credentialUse(saved), ...(await resolve()) }),
     }).resolve!();
-    if (refused) await assert.rejects(placed, /deploy:3 (holds one|could be a GitLab login)/, value);
+    if (refused)
+      await assert.rejects(placed, /deploy:3 (holds one|could be a GitLab login|is named for one of them)/, value);
     else assert.equal((await placed).env[0]!.value, value);
   }
   for (const [service, host, brokered] of [

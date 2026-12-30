@@ -67,6 +67,9 @@ const gitTokenRefusal = (handle: string) =>
 const unstatedUseRefusal = (handle: string) =>
   `auto-pilot keeps raw GitHub and GitLab tokens off this computer, and ${handle} could be a GitLab login: nothing saved with it says which host it is for. Mint its owner a secret-drop link with that host to save it again, or have an organization credential delivered through the broker.`;
 
+const misnamedRefusal = (handle: string) =>
+  `auto-pilot keeps raw GitHub and GitLab tokens off this computer, and ${handle} is named for one of them but saved for another host. If it really is for that host, its owner can save it again under a name for that host.`;
+
 export function withoutGitTokens(credential: CommandCredential): CommandCredential {
   const { resolve } = credential;
   if (credential.use === "git") {
@@ -89,6 +92,7 @@ export function withoutGitTokens(credential: CommandCredential): CommandCredenti
       ];
       const use = resolved.use ?? credential.use;
       if (use === "git" || raw.some(carriesGitToken)) throw new Error(gitTokenRefusal(credential.handle));
+      if (use === "misnamed") throw new Error(misnamedRefusal(credential.handle));
       if (use !== "other" && raw.some(couldBeGitLabLogin)) throw new Error(unstatedUseRefusal(credential.handle));
       return resolved;
     },
