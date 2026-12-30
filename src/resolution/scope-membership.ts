@@ -311,15 +311,37 @@ export function createCanWriteScope(deps: ScopeMembershipDeps) {
   };
 }
 
-export function createCanWriteAnyScope(sources: Omit<ScopeMembershipSources, "teams"> & ScopeMembershipDeps) {
+type WriteMembership = Omit<ScopeMembershipSources, "teams"> & ScopeMembershipDeps;
+
+function createWriteCheckForScopes(sources: WriteMembership) {
   const single = createCanWriteScope(sources);
   const batch = {
     ...sources,
     teams: { memberTeams: (id: string, ids: readonly string[]) => currentTeamMemberships(sources, id, ids) },
   };
+  return async (principalId: string, scopes: readonly ScopeId[]) =>
+    scopes.length === 1 ? single : createCanWriteScope(await scopeMembershipSnapshot(batch, principalId, scopes));
+}
+
+export function createUsableSandboxScopes(
+  sources: WriteMembership,
+  isActiveMember: (principalId: string) => boolean,
+  isOrgAdmin: (principalId: string) => Promise<boolean>,
+) {
+  const writeCheck = createWriteCheckForScopes(sources);
+  return async (actorId: string, scopes: readonly ScopeId[]) => {
+    if (!scopes.length || !isActiveMember(actorId)) return [];
+    if (await isOrgAdmin(actorId)) return scopes;
+    const canWrite = await writeCheck(actorId, scopes);
+    const allowed = await Promise.all(scopes.map((scope) => canWrite(actorId, scope)));
+    return scopes.filter((_, i) => allowed[i]);
+  };
+}
+
+export function createCanWriteAnyScope(sources: WriteMembership) {
+  const writeCheck = createWriteCheckForScopes(sources);
   return async (principalId: string, scopes: ScopeId[]) => {
-    if (scopes.length === 1) return single(principalId, scopes[0]!);
-    const canWrite = createCanWriteScope(await scopeMembershipSnapshot(batch, principalId, scopes));
+    const canWrite = await writeCheck(principalId, scopes);
     for (const scope of scopes) if (await canWrite(principalId, scope)) return true;
     return false;
   };

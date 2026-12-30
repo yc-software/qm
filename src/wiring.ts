@@ -214,7 +214,7 @@ import {
   currentSharedScopesOf,
   currentTeamMemberships,
   rosterAdmits,
-  scopeMembershipSnapshot,
+  createUsableSandboxScopes,
   type CanReadScope,
   type CanManageScope,
   type ManagesArtifactHome,
@@ -1311,7 +1311,7 @@ export function buildApp(
     },
     canUseScope: Object.assign(
       async (actorId: string, scope: ScopeId) => (await usableSandboxScopes(actorId, [scope])).includes(scope),
-      { many: usableSandboxScopes },
+      { many: (actorId: string, scopes: readonly ScopeId[]) => usableSandboxScopes(actorId, scopes) },
     ),
   });
   const sandbox: Sandbox = createSandboxRouter({
@@ -2019,25 +2019,7 @@ export function buildApp(
   );
   membership.canReadScope = canReadScope;
   membership.canManageScope = canManageScope;
-  async function usableSandboxScopes(actorId: string, scopes: readonly ScopeId[]) {
-    if (!scopes.length || !identity.isInternal(identity.classify(actorId))) return [];
-    if (await isOrgAdmin(actorId)) return scopes;
-    const canWrite =
-      scopes.length === 1
-        ? canWriteScope
-        : createCanWriteScope(
-            await scopeMembershipSnapshot(
-              {
-                ...writeMembership,
-                teams: { memberTeams: (id, ids) => currentTeamMemberships(writeMembership, id, ids) },
-              },
-              actorId,
-              scopes,
-            ),
-          );
-    const allowed = await Promise.all(scopes.map((scope) => canWrite(actorId, scope)));
-    return scopes.filter((_, i) => allowed[i]);
-  }
+  const usableSandboxScopes = createUsableSandboxScopes(writeMembership, isActiveMember, isOrgAdmin);
   membership.managesArtifactHome = managesArtifactHome;
   const deliveries = withOffChatRecipients(
     withWebTranscriptDeliveries(createPostgresDeliveryStore(databaseUrl), sessions, runs, sessionStateBus),
