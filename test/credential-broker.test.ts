@@ -1042,7 +1042,9 @@ test("a reviewed GitLab merge request merges or joins the train only when every 
           if (path === `${project}/merge_requests/7`) answer = { detailed_merge_status: status };
           else if (path.endsWith("/graphql")) answer = gitlabMergeRequest(sha, fields);
           else if (path.includes("/commits/"))
-            answer = { parent_ids: path.endsWith("3") ? [sha] : [from, path.endsWith("1") ? sha : from] };
+            answer = {
+              parent_ids: { 1: [from, sha], 2: [from, from], 3: [sha], 4: ["b".repeat(40), sha] }[path.at(-1)!],
+            };
           else if (path.includes("/merge_base?")) answer = { id: mergeBase };
           else if (path.includes("/compare?")) answer = { diffs: [], compare_timeout: true };
           else if (init.method !== "GET") writes.push(`${init.method} ${path.slice(project.length)} ${init.body}`);
@@ -1084,6 +1086,7 @@ test("a reviewed GitLab merge request merges or joins the train only when every 
     [ran("1", "DETACHED"), /pipeline ran on 1{40}, not on/],
     [ran("2"), /pipeline ran on 2{40}, not on/],
     [ran("3"), /pipeline ran on 3{40}, not on/],
+    [ran("4"), /merge into b{40}, which is not on main/],
     [{ approvalsLeft: 1 }, /approvals are missing/],
     [{ approvalsLeft: null }, /approvals are missing/],
     [discussions({ resolvable: true, resolved: false }), /unresolved discussions/],

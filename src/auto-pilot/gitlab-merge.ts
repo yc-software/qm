@@ -160,7 +160,8 @@ function mergeHold(mr: MergeRequest, head: string, train: boolean): string | und
 
 const MERGED_PIPELINES = ["MERGED_RESULT", "MERGE_TRAIN"];
 
-async function pipelineHold(request: ForgeRequest, target: Project, pipeline: Pipeline, head: string) {
+async function pipelineHold(request: ForgeRequest, target: Project, mr: MergeRequest, head: string) {
+  const pipeline = mr.headPipeline!;
   const ran = pipeline.sha;
   if (ran === head) return;
   const why = `the pipeline ran on ${ran}, not on ${head} or GitLab's merge of it into the target branch`;
@@ -169,6 +170,10 @@ async function pipelineHold(request: ForgeRequest, target: Project, pipeline: Pi
   if ("why" in merged) return `could not read the pipeline's commit ${ran}: ${merged.why}`;
   const parents = merged.json?.parent_ids;
   if (parents?.length !== 2 || parents[1] !== head) return why;
+  const base = await mergeBaseGitLab(request, target, `refs/heads/${mr.targetBranch}`, parents[0]!);
+  if ("why" in base) return `could not check that ${parents[0]} is on ${mr.targetBranch}: ${base.why}`;
+  if (base.json.merge_base_commit.sha !== parents[0])
+    return `the pipeline ran on a merge into ${parents[0]}, which is not on ${mr.targetBranch}`;
 }
 
 const STATES: Record<string, string> = { opened: "OPEN", merged: "MERGED", closed: "CLOSED" };
@@ -209,7 +214,7 @@ export async function readMergeRequest(
     const mr = page.json;
     const why = head === undefined ? undefined : mergeHold(mr, head, train.json);
     if (why) return { why };
-    const stale = head && !after ? await pipelineHold(request, target, mr.headPipeline!, head) : undefined;
+    const stale = head && !after ? await pipelineHold(request, target, mr, head) : undefined;
     if (stale) return { why: stale };
     const next = mr.discussions?.pageInfo;
     if (next?.hasNextPage) {

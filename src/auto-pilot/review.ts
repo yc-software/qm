@@ -1,3 +1,4 @@
+import { repositoryName } from "../credentials/git-remotes.ts";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { DurableMap } from "../persistence/durable-map.ts";
@@ -139,8 +140,6 @@ export function cleared(record: ReviewRecord | null): boolean {
 export const mergeable = (record: Pick<ReviewRecord, "verdict" | "tier"> | null) =>
   record?.verdict === "accept" && record.tier?.decision === "low-risk";
 
-const GITLAB = "gitlab.com";
-
 export type CredentialHost = (handle: string) => Promise<string | undefined>;
 
 async function repoName(
@@ -166,8 +165,7 @@ async function repoName(
       `QM could not find the git credential ${decodeURIComponent(handle!)} named in remote.origin.url, so it cannot tell which host this repository is on. Point origin at a credential this person can use here`,
     );
   const host = named.trim().toLowerCase().split(":")[0]!;
-  if (host !== GITLAB && !host.endsWith(`.${GITLAB}`)) return parts.slice(-2).join("/");
-  return [GITLAB, ...(handle ? proxied : parts)].join("/");
+  return repositoryName(host, handle ? proxied : parts);
 }
 
 export function repoFacts(lines: readonly string[], repo: string): string[] {

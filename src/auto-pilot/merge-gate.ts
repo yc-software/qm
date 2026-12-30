@@ -1,4 +1,4 @@
-import { GITHUB, GITLAB, gitRemoteAt, type GitHost } from "../credentials/git-remotes.ts";
+import { GITHUB, GITLAB, gitRemoteAt, repositoryName, type GitHost } from "../credentials/git-remotes.ts";
 import { swallow } from "../util/errors.ts";
 import { json, pullNumber, segments } from "./broker-request.ts";
 import { gitlabHold, isGitLab } from "./gitlab-hold.ts";
@@ -208,8 +208,7 @@ export async function reviewedHead(
   const subject = record.subject;
   if (subject.kind !== "commit")
     return "auto-pilot holds this merge: QM's review covers a published app, not a commit.";
-  const slug =
-    host === GITLAB.host ? `${host}/${owner}/${repo}` : `${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const slug = repositoryName(host, [...owner.split("/"), repo].map(encodeURIComponent));
   if (subject.repo.toLowerCase() !== slug.toLowerCase())
     return `auto-pilot holds this merge: QM reviewed this commit for ${subject.repo}, not ${slug}.`;
   if (!subject.from)

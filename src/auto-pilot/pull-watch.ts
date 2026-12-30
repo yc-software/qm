@@ -23,15 +23,18 @@ export function pullWatchKey(target: Omit<MergeTarget, "sha">) {
   return `${target.host}/${pullRef(target)}`.toLowerCase();
 }
 
+const REPOSITORY_PATH_PART = /^[\w.-]+$/;
+
 export function isPullKey(valueKey: string) {
   const key = valueKey.toLowerCase();
   const [domain, ...path] = key.split("/");
   const host = GIT_REMOTES.find((remote) => remote.host === domain)?.host;
   const [repo, value] = (path.pop() ?? "").split(host === GITLAB.host ? "!" : "#");
-  if (!host || (host === GITHUB.host && path.length !== 1) || !path.length || !path.every(Boolean)) return false;
+  if (!host || (host === GITHUB.host && path.length !== 1) || !path.length) return false;
+  if (![...path, repo ?? ""].every((part) => REPOSITORY_PATH_PART.test(part))) return false;
   const owner = path.join("/");
   const number = Number(value);
-  return !!repo && Number.isSafeInteger(number) && number > 0 && pullWatchKey({ host, owner, repo, number }) === key;
+  return Number.isSafeInteger(number) && number > 0 && pullWatchKey({ host, owner, repo: repo!, number }) === key;
 }
 
 export function effectiveFire(watch: Pick<Cron, "schedule" | "nextFireAt" | "deferUntil">) {

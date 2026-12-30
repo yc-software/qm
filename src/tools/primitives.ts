@@ -1599,6 +1599,10 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
   if (deps.autoPilot)
     context.autoPilot = createAutoPilot({
       ...deps.autoPilot,
+      credentialHost: async (handle, actorId) => {
+        await pickCredentials([handle]);
+        return deps.autoPilot!.credentialHost(handle, actorId);
+      },
       actorId: deps.createdBy,
       run: async (sandboxId) => {
         const { handle } = await machine(sandboxId);
