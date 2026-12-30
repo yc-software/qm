@@ -362,12 +362,13 @@ test("helper calls run on the org's utility model and titles on Sonnet, not the 
 });
 
 test("helper calls made for a person run on that person's account while the shared gateway is out of budget", async () => {
+  let lookups = 0;
   const agent = createAgent({
     routes: createModelRoutes({
       defaultModelId: "gpt-6-astra",
       modelGateway: GATEWAY,
       personalKeysFor: async (actorId, account) =>
-        actorId === "U1" && account !== "company" ? { anthropic: "sk-personal" } : undefined,
+        ++lookups && actorId === "U1" && account !== "company" ? { anthropic: "sk-personal" } : undefined,
     }),
   });
   await withFetch(
@@ -377,6 +378,7 @@ test("helper calls made for a person run on that person's account while the shar
         await agent.oneShot!("system", "remember this").catch(() => undefined);
         await agent.generateTitle!("a transcript").catch(() => undefined);
       });
+      assert.equal(lookups, 1);
       const personal = calls.length;
       await withModelRequestContext({ actorId: "U1", modelAccount: "company" }, () =>
         agent.generateTitle!("a transcript").catch(() => undefined),

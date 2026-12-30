@@ -21,7 +21,7 @@ import {
   personalModelId,
   resolveModel,
 } from "./pi-models.ts";
-import { currentModelRequestContext } from "./request-context.ts";
+import { currentModelRequestContext, type ModelRequestContext } from "./request-context.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
 import type { ModelAccount } from "../resolution/config-store.ts";
 import { baseModelProviders, configuredModel, type Config } from "../config.ts";
@@ -192,10 +192,15 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
     }
     return undefined;
   };
-  const requestPersonalKeys = async () => {
-    const { actorId, modelAccount, personalKeys } = currentModelRequestContext();
-    if (personalKeys || !actorId || modelAccount === "company") return personalKeys;
-    return opts.personalKeysFor?.(actorId, modelAccount);
+  const resolvedPersonalKeys = new WeakMap<ModelRequestContext, Promise<ProviderKeys | undefined>>();
+  const requestPersonalKeys = () => {
+    const context = currentModelRequestContext();
+    const { actorId, modelAccount, personalKeys } = context;
+    if (personalKeys || !actorId || modelAccount === "company" || !opts.personalKeysFor)
+      return Promise.resolve(personalKeys);
+    const keys = resolvedPersonalKeys.get(context) ?? opts.personalKeysFor(actorId, modelAccount);
+    resolvedPersonalKeys.set(context, keys);
+    return keys;
   };
   const utility = async (modelId?: string) => {
     const personalKeys = await requestPersonalKeys();

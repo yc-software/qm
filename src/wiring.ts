@@ -1544,7 +1544,9 @@ export function buildApp(
     personalKeysFor: async (actorId, account) => {
       const chosen = account ?? (await configStore.getModelAccountDurable(actorId));
       if (chosen === "company") return undefined;
-      return (await loadPersonalModelAuth(userModelCredentials, actorId, chosen, undefined))?.keys;
+      const personal = await loadPersonalModelAuth(userModelCredentials, actorId, chosen, undefined);
+      if (!personal) throw new Error(`${actorId} chose the ${chosen} AI account but has no usable credential for it`);
+      return personal.keys;
     },
     ...(gatewayTransport ? { modelGateway: gatewayTransport } : {}),
     companyModelId: (id: string) => companyModelId(id, directProviderAvailability),
