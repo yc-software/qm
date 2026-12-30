@@ -123,7 +123,7 @@ Limits:
 ## Tests
 
 - Tests that use no database themselves: `test/turn-resume.test.ts`, `test/turn-outcome.test.ts`, `test/turn-origin.test.ts`, `test/steer-replay.test.ts`, `test/failure-copy.test.ts`, `test/image-downscale.test.ts` (fake `spawn`), `test/document-inputs.test.ts` (reads `test/fixtures/documents/`).
-- Members-only computers: `handleTurn` uses the same webhook restriction for sandbox access and signed capabilities. It checks the session origin, the automation and delegated origins, and the verified swarm binding (`src/core/orchestrator.ts#const webhookTurn`, `src/sandbox/INDEX.md`).
+- Members-only computers: `handleTurn` uses the same webhook restriction for sandbox access and signed capabilities. It checks the session origin, the automation and delegated origins, and the verified swarm binding (`src/core/orchestrator.ts#const webhookTurn`, `src/sandbox/INDEX.md`). An origin lookup failure stops the turn. Only optional model metadata for screening, titles and suggestions can omit that origin (`src/core/orchestrator.ts#modelRequestOrigin`).
 - `handleTurn` tests build a real orchestrator on Postgres stores with a mock or scripted agent and a fake sandbox. The dependency bag is `test/support/orchestrator-deps.ts#orchestratorTestDeps` and `test/support/single-process.ts#singleProcessDeps`.
 - Approvals: `test/orchestrator-approvals.test.ts` (pause, approve, deny, expire, grants, bot turns refused, withdraw); `test/approval-bot-requester.test.ts` (undeliverable and expired approvals settle once as declined; racing sweeps claim once).
 - Screening: `test/orchestrator-screening.test.ts` (flagged input waits for an `input` approval; screen errors and timeouts fail open; observe mode only records).

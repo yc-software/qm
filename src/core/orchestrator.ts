@@ -371,6 +371,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     if (!session.parentSessionId && session.origin) return session.origin;
     return deps.sessions.inheritedOrigin(session);
   };
+  const modelRequestOrigin = (session: Session | null) =>
+    originOf(session).catch(swallowAs("orchestrator: session origin", undefined));
 
   async function approvalSummary(
     tenant: Tenant,
@@ -423,7 +425,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         sessionId,
         actorId: actor.id,
         scopeId: scopeLabel,
-        origin: sessionId ? await originOf(session) : sessionOrigin(conversation.threadRef),
+        origin: sessionId ? await modelRequestOrigin(session) : sessionOrigin(conversation.threadRef),
       });
       const payloads = securityScreenPayloads({
         surface: "external",
@@ -506,7 +508,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         sessionId,
         actorId: principalId,
         scopeId: session.scopeId,
-        origin: await originOf(session),
+        origin: await modelRequestOrigin(session),
       });
       const items = (await transcripts.forViewer(sessionId, principalId)).items;
       if (items.length === 0) return null;
@@ -529,7 +531,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         sessionId,
         actorId: principalId,
         scopeId: session.scopeId,
-        origin: await originOf(session),
+        origin: await modelRequestOrigin(session),
       });
       return { suggestion: await nextPrompts.suggest(tenant, session, principalId) };
     },
