@@ -1,3 +1,11 @@
+import {
+  channelPair,
+  privateRoom,
+  seedChannels,
+  seedMembers,
+  testChannel,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
@@ -63,7 +71,7 @@ describe("surface-context pulls", async () => {
       const { requests } = (await res.json()) as { requests: Array<{ id: string; query: any }> };
       if (requests.length) {
         const r = requests[0]!;
-        const ok = await signedPost(`/v1/surface-context/${r.id}/result`, answer(r.query));
+        const ok = await signedPost(`/v1/surface-context/${r.id}/result`, await answer(r.query));
         assert.equal(ok.status, 200);
         return r.query;
       }
@@ -90,26 +98,24 @@ describe("surface-context pulls", async () => {
     });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
-    await built.app.upsertDirectory([
-      { principalId: "U1", displayName: "Una", type: "internal" },
-      { principalId: "U-member", displayName: "Mia", type: "internal" },
-    ]);
-    await built.app.upsertChannels(
+    await seedMembers(built.app, [testMember("U1", "Una"), testMember("U-member", "Mia")]);
+    await seedChannels(
+      built.app,
       [
-        { channelId: "C9", name: "current" },
-        { channelId: "C-ENG", name: "eng" },
-        { channelId: "CPUBLIC01", name: "general" },
-        { channelId: "C-SECRET", name: "warroom", isPrivate: true },
-        { channelId: "C-PRIV-SUB", name: "private-room", isPrivate: true },
+        testChannel("C9", "current"),
+        testChannel("C-ENG", "eng"),
+        testChannel("CPUBLIC01", "general"),
+        privateRoom("C-SECRET", "warroom"),
+        privateRoom("C-PRIV-SUB", "private-room"),
         { channelId: "C0EXTPUB1", name: "partner-pub", isExternal: true },
         { channelId: "C0EXTPRV1", name: "partner-prv", isPrivate: true, isExternal: true },
       ],
       [
-        { channelId: "C9", principalId: "U1" },
-        { channelId: "C9", principalId: "U-member" },
-        { channelId: "C-SECRET", principalId: "U-member" },
-        { channelId: "C-PRIV-SUB", principalId: "U-member" },
-        { channelId: "C0EXTPRV1", principalId: "U-member" },
+        channelPair("C9", "U1"),
+        channelPair("C9", "U-member"),
+        channelPair("C-SECRET", "U-member"),
+        channelPair("C-PRIV-SUB", "U-member"),
+        channelPair("C0EXTPRV1", "U-member"),
       ],
     );
   });
@@ -494,12 +500,14 @@ describe("surface-context pulls", async () => {
     assert.equal((await own).status, 200);
     const stale = await cap();
     const members = ["U1", "U-member", "U-guest"];
-    await built.app.upsertDirectory(
+    await seedMembers(
+      built.app,
       members.map((id) => ({ principalId: id, displayName: id, type: id === "U-guest" ? "guest" : "internal" })),
     );
-    await built.app.upsertChannels(
-      [{ channelId: "C9", name: "current" }],
-      members.map((principalId) => ({ channelId: "C9", principalId })),
+    await seedChannels(
+      built.app,
+      [testChannel("C9", "current")],
+      members.map((principalId) => channelPair("C9", principalId)),
       Date.now(),
       ["C9"],
       [],
@@ -538,12 +546,14 @@ describe("surface-context pulls", async () => {
     const [bCross, bWait, bSame] = await Promise.all([stage("cross"), stage("wait"), stage("same")]);
     const room = scopeId("channel", "C-BLOB");
     const setMembers = async (ids: string[]) => {
-      await built.app.upsertDirectory(
+      await seedMembers(
+        built.app,
         ids.map((id) => ({ principalId: id, displayName: id, type: id === "U-guest" ? "guest" : "internal" })),
       );
-      await built.app.upsertChannels(
-        [{ channelId: "C-BLOB", name: "blob-room", isPrivate: true }],
-        ids.map((principalId) => ({ channelId: "C-BLOB", principalId })),
+      await seedChannels(
+        built.app,
+        [privateRoom("C-BLOB", "blob-room")],
+        ids.map((principalId) => channelPair("C-BLOB", principalId)),
         Date.now(),
         ["C-BLOB"],
         [],
@@ -583,28 +593,20 @@ describe("surface-context pulls", async () => {
     assert.equal((await fetchDl(((await sameRes.json()) as any).download)).status, 200);
     await setMembers(["U1", "U-member"]);
     const raceAsk = post("/v1/surface-file", { channel: "#eng", ts: "2.0" }, { "x-agent-capability": await blobCap() });
-    for (let i = 0; i < 40; i++) {
-      const reqs = ((await (await signedGet(pendingPath())).json()) as { requests: Array<{ id: string }> }).requests;
-      if (!reqs.length) {
-        await new Promise((r) => setTimeout(r, 25));
-        continue;
-      }
+    await fulfillNext(async () => {
       await setMembers(["U1", "U-member", "U-guest"]);
-      await signedPost(`/v1/surface-context/${reqs[0]!.id}/result`, {
+      return {
         attachments: [{ blobId: bWait, name: "w.txt", sizeBytes: 4 }],
-      });
-      break;
-    }
+      };
+    });
     const raceRes = await raceAsk;
     assert.deepEqual([raceRes.status, ((await raceRes.json()) as any).error], [403, "internal_audience_required"]);
     const bPriv = await stage("priv");
     await setMembers(["U1", "U-member"]);
-    await built.app.upsertChannels(
-      [{ channelId: "C-PRIV-DL", name: "priv-dl", isPrivate: true }],
-      [
-        { channelId: "C-PRIV-DL", principalId: "U1" },
-        { channelId: "C-PRIV-DL", principalId: "U-member" },
-      ],
+    await seedChannels(
+      built.app,
+      [privateRoom("C-PRIV-DL", "priv-dl")],
+      [channelPair("C-PRIV-DL", "U1"), channelPair("C-PRIV-DL", "U-member")],
       Date.now(),
       ["C-PRIV-DL"],
       [],
@@ -623,16 +625,10 @@ describe("surface-context pulls", async () => {
     assert.deepEqual([privDenied.status, ((await privDenied.json()) as any).error], [403, "not_visible"]);
     await setMembers(["U1", "U-member"]);
     const errRace = post("/v1/surface-file", { channel: "#eng", ts: "4.0" }, { "x-agent-capability": await blobCap() });
-    for (let i = 0; i < 40; i++) {
-      const reqs = ((await (await signedGet(pendingPath())).json()) as { requests: Array<{ id: string }> }).requests;
-      if (!reqs.length) {
-        await new Promise((r) => setTimeout(r, 25));
-        continue;
-      }
+    await fulfillNext(async () => {
       await setMembers(["U1", "U-member", "U-guest"]);
-      await signedPost(`/v1/surface-context/${reqs[0]!.id}/result`, { error: "pick one: secret-plan.pdf" });
-      break;
-    }
+      return { error: "pick one: secret-plan.pdf" };
+    });
     const errRaceRes = await errRace;
     assert.deepEqual(
       [errRaceRes.status, ((await errRaceRes.json()) as any).error],
@@ -640,16 +636,10 @@ describe("surface-context pulls", async () => {
     );
     await setMembers(["U1", "U-member"]);
     const removedAsk = post("/v1/surface-context", { count: 2 }, { "x-agent-capability": await blobCap() });
-    for (let i = 0; i < 40; i++) {
-      const reqs = ((await (await signedGet(pendingPath())).json()) as { requests: Array<{ id: string }> }).requests;
-      if (!reqs.length) {
-        await new Promise((r) => setTimeout(r, 25));
-        continue;
-      }
+    await fulfillNext(async () => {
       await setMembers(["U-member"]);
-      await signedPost(`/v1/surface-context/${reqs[0]!.id}/result`, { messages: [{ ts: "1.0", text: "hi" }] });
-      break;
-    }
+      return { messages: [{ ts: "1.0", text: "hi" }] };
+    });
     const removedRes = await removedAsk;
     assert.deepEqual([removedRes.status, ((await removedRes.json()) as any).error], [403, "forbidden"]);
   });

@@ -13,6 +13,7 @@ import {
 import { cachedArtifactData } from "../files/artifact-data-cache.ts";
 import { collectBytes } from "../util/bytes.ts";
 import { swallow, swallowAs } from "../util/errors.ts";
+import { CHARS_PER_TOKEN } from "../util/tokens.ts";
 
 export const MAX_DOCUMENT_BYTES = 8_000_000;
 export const MAX_DOCUMENTS = 10;
@@ -93,7 +94,6 @@ export function isTextDocument(file: { name: string; mimeType?: string; mimetype
   return TEXT_EXTENSIONS.has(ext) || ["csv", "tsv", "iif"].includes(ext);
 }
 
-const DOCUMENT_BYTES_PER_TOKEN = 4;
 const PDF_PAGE_TOKENS = 3_000;
 
 export function estimateDocumentTokens(
@@ -108,7 +108,7 @@ export function estimateDocumentTokens(
   if (pages && documentExtension(file) === "pdf") return pages * PDF_PAGE_TOKENS;
   const bytes = Number.isFinite(file.sizeBytes) && file.sizeBytes > 0 ? file.sizeBytes : 0;
   const expanded = isTextDocument(file) ? Math.min(bytes, MAX_DOCUMENT_TEXT_CHARS) : bytes;
-  return Math.ceil(expanded / DOCUMENT_BYTES_PER_TOKEN);
+  return Math.ceil(expanded / CHARS_PER_TOKEN);
 }
 
 export function replayableDocumentMetas(payload: unknown): AttachmentMeta[] {

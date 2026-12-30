@@ -8,7 +8,8 @@ import { loadConfig, orgId as configOrgId } from "../src/config.ts";
 import { PROVIDERS } from "../src/connectors/oauth.ts";
 import { scopeId } from "../src/types.ts";
 import { buildGoogleWorkspaceReadSmokeCommand } from "./google-workspace-read-smoke-command.ts";
-import { deriveKey, seal } from "../plugins/portal/src/session.ts";
+import { seal } from "../plugins/chassis/src/sealed.ts";
+import { deriveKey } from "../plugins/portal/src/session.ts";
 import { freePort } from "./dev/lib/proc.ts";
 import { errMessage } from "../src/util/errors.ts";
 

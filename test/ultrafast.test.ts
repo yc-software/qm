@@ -37,12 +37,12 @@ for (const [baseId, shortCost, longCost] of [
     const oauth = { kind: "oauth", oauth: { accessToken: "test" } } as never;
     assert.equal(resolveIndividualAuthRouting(null, oauth, id), null);
     const apiKey = { kind: "apikey", apiKey: "test" } as never;
-    assert.equal(resolveIndividualAuthRouting(null, apiKey, id)?.model, id);
+    assert.equal(resolveIndividualAuthRouting(null, apiKey, id), null);
     assert.equal(resolveIndividualAuthRouting(apiKey, null, id), null);
   });
 
   for (const gateway of [false, true]) {
-    test(`${baseId} Ultrafast reaches the wire across every runtime call path (${gateway ? "gateway" : "direct"})`, async (t) => {
+    test(`${baseId} Ultrafast reaches the gateway, and an own key sends no service tier, on every runtime call path (${gateway ? "gateway" : "direct"})`, async (t) => {
       const config = gateway
         ? {
             url: "https://gateway.example.test/v1",
@@ -83,7 +83,7 @@ for (const [baseId, shortCost, longCost] of [
         const response = "result" in result ? await result.result() : await result;
         assert.ok(request, `${method}: ${response.errorMessage}`);
         assert.equal(request.body.model, gateway ? `router/${baseId}` : baseId);
-        assert.equal(request.body.service_tier, "ultrafast");
+        assert.equal(request.body.service_tier, gateway ? "ultrafast" : undefined);
         assert.deepEqual(request.body.metadata, { preserved: "yes" });
         assert.equal(response.model, id);
         if (gateway) assert.equal(request.headers.get("api-key"), "gateway-key");
@@ -91,3 +91,35 @@ for (const [baseId, shortCost, longCost] of [
     });
   }
 }
+
+test("an Ultrafast request served on another tier is charged what Pi charges the base model on that tier", async (t) => {
+  const runtime = await buildModelRuntime({ openai: "test-key" });
+  const originalFetch = globalThis.fetch;
+  t.after(() => (globalThis.fetch = originalFetch));
+  const tokens = { input_tokens: 12_000, output_tokens: 3_000, total_tokens: 15_000 };
+  for (const servedTier of ["flex", "priority", "default"]) {
+    globalThis.fetch = (async () => {
+      const response = { id: "resp_1", status: "completed", service_tier: servedTier, output: [], usage: tokens };
+      const body = [
+        { type: "response.created", response: { ...response, status: "in_progress" } },
+        { type: "response.completed", response },
+      ]
+        .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+        .join("");
+      return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+    }) as typeof fetch;
+    const stream = (id: string) =>
+      runtime
+        .stream(
+          getRequiredModel(id),
+          { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+          { transport: "sse", maxRetries: 0 },
+        )
+        .result();
+    const base = await stream("gpt-6-astra");
+    const ultrafast = await stream("gpt-6-astra-ultrafast");
+    const charged = piUsageToCallUsage(ultrafast.usage, getRequiredModel("gpt-6-astra-ultrafast"), false, servedTier)!;
+    assert.ok(base.usage.cost.total > 0);
+    assert.ok(Math.abs(charged.costUsd - base.usage.cost.total) < 1e-9, `${servedTier}: ${charged.costUsd}`);
+  }
+});

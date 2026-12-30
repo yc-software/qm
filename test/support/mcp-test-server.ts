@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { z } from "zod";
 import { addressGuardedFetch, type AddressFetch } from "../../src/util/network.ts";
+import type { McpSkill } from "../../src/mcp/mcp-client.ts";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {
@@ -9,6 +11,7 @@ import {
   ErrorCode,
   ListToolsRequestSchema,
   McpError,
+  ReadResourceRequestSchema,
   type CallToolResult,
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
@@ -57,7 +60,10 @@ export async function startMcpTestServer(
   t: { after(fn: () => Promise<void>): void },
   opts: {
     tools?: Tool[];
+    skills?: McpSkill[];
+    auxiliaryResources?: Pick<McpSkill, "uri" | "digest" | "size">[];
     pageSize?: number;
+    emptySkillPages?: number;
     json?: boolean;
     authorize?: (authorization: string | undefined) => boolean;
     clients?: Record<string, string>;
@@ -94,7 +100,7 @@ export async function startMcpTestServer(
         ...(opts.description ? { description: opts.description } : {}),
       },
       {
-        capabilities: { tools: { listChanged: true } },
+        capabilities: { tools: { listChanged: true }, ...(opts.skills ? { resources: {} } : {}) },
         ...(opts.instructions ? { instructions: opts.instructions } : {}),
       },
     );
@@ -103,6 +109,28 @@ export async function startMcpTestServer(
       const end = start + pageSize;
       return { tools: tools.slice(start, end), ...(end < tools.length ? { nextCursor: String(end) } : {}) };
     });
+    const skills = opts.skills;
+    if (skills) {
+      server.setRequestHandler(
+        z.object({ method: z.literal("skills/list"), params: z.object({ cursor: z.string().optional() }).optional() }),
+        (req) => {
+          const start = Number(req.params?.cursor ?? -(opts.emptySkillPages ?? 0));
+          if (start < 0) return { skills: [], nextCursor: String(start + 1) };
+          const end = start + (opts.pageSize ?? skills.length);
+          return {
+            skills: skills.slice(start, end).map(({ uri, name, digest, size }) => ({
+              uri,
+              frontmatter: { name },
+              resources: [{ uri, digest, size }, ...(opts.auxiliaryResources ?? [])],
+            })),
+            ...(end < skills.length ? { nextCursor: String(end) } : {}),
+          };
+        },
+      );
+      server.setRequestHandler(ReadResourceRequestSchema, (req) => ({
+        contents: skills.filter(({ uri }) => uri === req.params.uri).map(({ uri, text }) => ({ uri, text })),
+      }));
+    }
     server.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       const { name } = req.params;
       if (!tools.some((tool) => tool.name === name))

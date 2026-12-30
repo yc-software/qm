@@ -1,7 +1,8 @@
 import { wireRunResultDeliveries, runResultDelivery } from "../src/delivery/run-result-delivery.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { createControlService } from "../src/api/control-service.ts";
-import { deliveryCandidatesFor } from "../src/core/orchestrator/turn-helpers.ts";
+import { candidateDestinationsFor } from "../src/core/orchestrator/turn-helpers.ts";
 import { jsonbStringify } from "../src/util/text.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
 import { test } from "node:test";
@@ -21,12 +22,25 @@ import { deliverSubagentMail } from "../src/sessions/subagent-mail.ts";
 import { scopeId, type Conversation, type Principal, type ScopeId, type Session, personalScope } from "../src/types.ts";
 import type { Run, RunStore } from "../src/runs/run-store.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
-import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
-import { testAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-database.ts";
-import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
-import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
+import { testMap } from "./support/test-database.ts";
 import { actor, scope, conversation, rig, freshSession, testSessionSyscalls } from "./support/session-syscalls.ts";
 import type { InputExtra } from "./support/turn-extra.ts";
+
+async function finishChildBehindSilentParent(
+  r: Omit<Parameters<typeof deliverSubagentMail>[0], "maxAttempts" | "runs"> & { runs: RunStore },
+  runId: string,
+  parentThread: string,
+  reply = "done",
+) {
+  const claimed = await r.runs.claimById(runId, "w1", 60000);
+  await r.runs.complete(runId, claimed!.leaseToken!, { status: "ok", reply });
+  for (const pending of await r.runs.inFlightForThread(parentThread)) {
+    const parentTurn = await r.runs.claimById(pending.id, "parent", 60_000);
+    assert.ok(parentTurn);
+    await r.runs.complete(pending.id, parentTurn.leaseToken!, { status: "silent" });
+  }
+  await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(runId))!);
+}
 
 const unexpectedSteer: SessionSyscallDeps["steerRun"] = async () => {
   throw new Error("unexpected steer");
@@ -172,46 +186,41 @@ test("coordinators and their children can delegate", async () => {
   assert.ok((await childApi.open({ task: "Inspect an independent log" })).ok);
 });
 
-test("completion wakes preserve a spine trigger's delivery destination", async () => {
-  const r = await rig();
-  const destination = { type: "slack", target: "slack:C-trigger:100.1" };
-  const parent = await r.runs.enqueue({
-    sessionId: r.room.threadRef,
-    dedupKey: "trigger-parent",
-    maxAttempts: 3,
-    request: {
-      actor,
-      conversation,
-      surface: "slack",
-      surfaceTools: true,
-      origin: { kind: "automation", destination },
-      text: "inspect logs",
-    },
+for (const surface of ["slack", "secret-drop"])
+  test(`a ${surface} trigger's completion wake reports to its destination`, async () => {
+    const r = await rig();
+    const destination = { type: "slack", target: "slack:C-trigger:100.1" };
+    const parent = await r.runs.enqueue({
+      sessionId: r.room.threadRef,
+      dedupKey: "trigger-parent",
+      maxAttempts: 3,
+      request: {
+        actor,
+        conversation,
+        surface,
+        ...(surface === "slack" ? { surfaceTools: true } : {}),
+        origin: { kind: "automation", destination },
+        text: "inspect logs",
+      },
+    });
+    const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+      session: r.room,
+      scopeId: scope,
+      request: { ...parent.run.request, runId: parent.run.id },
+    });
+    const opened = await api.open({ task: "inspect logs" });
+    assert.ok(opened.ok);
+    const child = await freshSession(r.sessions, opened.sessionId);
+    const queued = (await r.runs.inFlightForThread(child.threadRef))[0]!;
+    await finishChildBehindSilentParent(r, queued.id, r.room.threadRef);
+    const wake = (await r.runs.inFlightForThread(r.room.threadRef)).find((run) => run.id !== parent.run.id)!;
+    assert.ok(wake);
+    assert.equal(wake.request.surfaceTools, surface === "slack" || undefined);
+    assert.equal(wake.request.deliveryTarget, undefined);
+    assert.deepEqual(wake.request.origin, { kind: "automation", destination, screenData: wake.request.text });
+    const delivery = runResultDelivery({ ...wake, result: { status: "ok", reply: "Booked." } });
+    assert.deepEqual(delivery?.destination, surface === "slack" ? undefined : destination);
   });
-  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
-    session: r.room,
-    scopeId: scope,
-    request: { ...parent.run.request, runId: parent.run.id },
-  });
-  const opened = await api.open({ task: "inspect logs" });
-  assert.ok(opened.ok);
-  const child = await freshSession(r.sessions, opened.sessionId);
-  const queued = (await r.runs.inFlightForThread(child.threadRef))[0]!;
-  const claimed = await r.runs.claimById(queued.id, "w1", 60000);
-  await r.runs.complete(queued.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
-  for (const pending of await r.runs.inFlightForThread(r.room.threadRef)) {
-    const parentTurn = await r.runs.claimById(pending.id, "parent", 60_000);
-    assert.ok(parentTurn);
-    await r.runs.complete(pending.id, parentTurn.leaseToken!, { status: "silent" });
-  }
-  await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(queued.id))!);
-  const wake = (await r.runs.inFlightForThread(r.room.threadRef)).find((run) => run.id !== parent.run.id)!;
-  assert.ok(wake);
-  assert.equal(wake.request.surfaceTools, true);
-  assert.equal(wake.request.deliveryTarget, undefined);
-  assert.ok(wake.request.origin.kind === "automation");
-  assert.deepEqual(wake.request.origin.destination, destination);
-});
 
 test("coordinator delegation follows the surface and excludes external actors", () => {
   const request = { surface: "slack", conversation };
@@ -377,13 +386,7 @@ test("completion wakes run Slack parents as coordinators unless the author is ex
     },
   ]) {
     const r = await delegatedHumanRig({ surfaceOrigin });
-    const claimed = await r.runs.claimById(r.run.id, "w1", 60000);
-    await r.runs.complete(r.run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
-    for (const pending of await r.runs.inFlightForThread(r.room.threadRef)) {
-      const parentTurn = await r.runs.claimById(pending.id, "parent", 60_000);
-      await r.runs.complete(pending.id, parentTurn!.leaseToken!, { status: "silent" });
-    }
-    await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(r.run.id))!);
+    await finishChildBehindSilentParent(r, r.run.id, r.room.threadRef);
     const wake = await r.runs.getByDedupKey(`subagent-return:${r.run.id}`);
     assert.ok(wake);
     assert.equal(wake.request.surfaceOrigin?.audience, surfaceOrigin.audience);
@@ -398,6 +401,7 @@ test("delegated human origin keeps its identity boundaries", async () => {
     origin: { kind: "human" },
     readOnly: false,
     chatReplyRunId: r.parent.id,
+    startedBy: [(await r.sessions.get(r.room.id))!],
   });
   const parentClaim = await r.runs.claimById(r.parent.id, "parent", 60_000);
   await r.runs.complete(r.parent.id, parentClaim!.leaseToken!, { status: "ok", reply: "done" });
@@ -417,6 +421,7 @@ test("delegated human origin keeps its identity boundaries", async () => {
     origin: r.parent.request.origin,
     readOnly: true,
     chatReplyRunId: r.parent.id,
+    startedBy: [(await r.sessions.get(r.room.id))!],
   });
   await r.sessions.setParentSession(r.child.id, null);
   assert.equal(await delegatedAuthorization(r.run.request, r), undefined);
@@ -515,14 +520,7 @@ test("a later participant cannot change a completion's actor or destination", as
       text: "unrelated",
     },
   });
-  const claimed = await r.runs.claimById(queued.id, "w1", 60000);
-  await r.runs.complete(queued.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
-  for (const pending of await r.runs.inFlightForThread(room.threadRef)) {
-    const parentTurn = await r.runs.claimById(pending.id, "parent", 60_000);
-    assert.ok(parentTurn);
-    await r.runs.complete(pending.id, parentTurn.leaseToken!, { status: "silent" });
-  }
-  await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(queued.id))!);
+  await finishChildBehindSilentParent(r, queued.id, room.threadRef);
   const wake = await r.runs.getByDedupKey(`subagent-return:${queued.id}`);
   assert.ok(wake);
   assert.equal(wake.request.actor.id, actor.id);
@@ -533,14 +531,7 @@ test("a later participant cannot change a completion's actor or destination", as
 for (const surface of ["slack", "web"] as const) {
   test(`${surface} completion wakes preserve live authorization for subsequent delegated steps`, async () => {
     const r = await delegatedHumanRig({ surface });
-    const claimed = await r.runs.claimById(r.run.id, "w1", 60000);
-    await r.runs.complete(r.run.id, claimed!.leaseToken!, { status: "ok", reply: "step one" });
-    for (const pending of await r.runs.inFlightForThread(r.room.threadRef)) {
-      const parentTurn = await r.runs.claimById(pending.id, "parent", 60_000);
-      assert.ok(parentTurn);
-      await r.runs.complete(pending.id, parentTurn.leaseToken!, { status: "silent" });
-    }
-    await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(r.run.id))!);
+    await finishChildBehindSilentParent(r, r.run.id, r.room.threadRef, "step one");
     const wake = (await r.runs.getByDedupKey(`subagent-return:${r.run.id}`))!;
     assert.ok(wake);
     assert.equal(wake.request.origin.kind, "human");
@@ -756,7 +747,7 @@ test("nested delegated work retains the reminder destination without exposing su
   const grandchild = await freshSession(r.sessions, second.sessionId);
   const request = (await r.runs.inFlightForThread(grandchild.threadRef))[0]!.request;
   assert.equal(request.surfaceTools, undefined);
-  const destinations = deliveryCandidatesFor(request, scope);
+  const destinations = candidateDestinationsFor(request, scope);
   const control = createControlService({
     isOpenScopeMember: async () => false,
     authorizesCapabilityScope: async () => true,
@@ -764,6 +755,7 @@ test("nested delegated work retains the reminder destination without exposing su
     createCron: async (input: unknown) => ({ id: "reminder", ...(input as object) }),
   } as never);
   const reminder = await control.createCron(
+    testTenant,
     { schedule: { firstFireAt: Date.now() + 60_000 }, text: "the result" },
     {
       actorId: actor.id,
@@ -780,7 +772,7 @@ test("nested delegated work retains the reminder destination without exposing su
 for (const status of ["ok", "pending_approval"] as const) {
   test(`child ${status} forwards files once without creating approval deliveries`, async () => {
     const r = await rig();
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const out = await r.syscallsFor(r.room).open({ task: "prepare the report" });
     assert.ok(out.ok);
     const child = await freshSession(r.sessions, out.sessionId);
@@ -808,7 +800,7 @@ for (const status of ["ok", "pending_approval"] as const) {
 
 test("file-only child completion is a result", async () => {
   const r = await rig();
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const out = await r.syscallsFor(r.room).open({ task: "make a chart" });
   assert.ok(out.ok);
   const child = await freshSession(r.sessions, out.sessionId);
@@ -871,7 +863,7 @@ for (const surface of ["slack", "web"] as const) {
   for (const nested of [false, true]) {
     test(`${surface}: ${nested ? "nested child" : "child"} results stay internal while files and parent replies deliver once`, async () => {
       const r = await rig();
-      const deliveries = createDeliveryStore();
+      const deliveries = createMemoryDeliveryStore();
       wireRunResultDeliveries(r.runs, deliveries);
       const request: OrchestratorInput = {
         surface,
@@ -947,17 +939,8 @@ test("children of a Slack group turn keep its source so external-workspace polic
   const policies = { ext: access };
   const admitted = (request: OrchestratorInput) =>
     externalSlackRequestAllowed({ ...request, surface: request.surface ?? "" }, policies);
-  const sessions = createPostgresSessionStore(testDatabaseUrl());
-  const { runs } = createPostgresRunStore(testDatabaseUrl());
-  const factory = testSessionSyscalls({
-    mailbox: createSessionMailbox(testMap<SessionMessage>()),
-    sessions,
-    runs,
-    signals: createPostgresRunSignalStore(testDatabaseUrl()),
-    steerRun: unexpectedSteer,
-    advisoryLock: testAdvisoryLock(),
-    maxAttempts: 3,
-  });
+  const { sessions, runs, ...r } = await rig();
+  const factory = testSessionSyscalls({ ...r, sessions, runs, steerRun: unexpectedSteer, maxAttempts: 3 });
   const cases = [
     {
       threadRef: "slack:group:G1",
@@ -994,8 +977,7 @@ test("children of a Slack group turn keep its source so external-workspace polic
 });
 
 test("sessions list shows only sidebar sessions the whole audience can see, and read-only or bot turns cannot create", async () => {
-  const sessions = createPostgresSessionStore(testDatabaseUrl());
-  const { runs } = createPostgresRunStore(testDatabaseUrl());
+  const { sessions, runs, ...r } = await rig();
   const started: Array<{ forkOf?: string; text?: string; title?: string; scopeId: ScopeId }> = [];
   const room = await sessions.getOrCreateByThread("web:U1:room", "dm", scope, undefined, "web");
   await sessions.updateTitle(room.id, "room");
@@ -1009,12 +991,10 @@ test("sessions list shows only sidebar sessions the whole audience can see, and 
   await sessions.addParticipant(room.id, colleague.id);
   await sessions.addParticipant(room.id, guest.id);
   const factory = testSessionSyscalls({
-    mailbox: createSessionMailbox(testMap<SessionMessage>()),
+    ...r,
     sessions,
     runs,
-    signals: createPostgresRunSignalStore(testDatabaseUrl()),
     steerRun: unexpectedSteer,
-    advisoryLock: testAdvisoryLock(),
     maxAttempts: 3,
     conversations: {
       list: async () => [
@@ -1131,12 +1111,14 @@ test("stopping a session tree tells its root who stopped it and its descendants 
   } as unknown as Session;
   const stopped = await stopSessionTree(
     {
-      sessions: { childrenOf: async (id: string) => (id === "root" ? [child] : []) },
+      sessions: {
+        descendantsOf: async () => [{ id: child.id, rootId: root.id, threadRef: child.threadRef, parentId: root.id }],
+        getMany: async () => [child],
+      },
       runs: {
-        inFlightForThread: async (threadRef: string) =>
-          [{ id: `run-${threadRef}`, status: "running" }] as unknown as Run[],
+        inFlightForThreads: async (threadRefs: readonly string[]) =>
+          threadRefs.map((threadRef) => ({ id: `run-${threadRef}`, sessionId: threadRef, status: "running" })) as Run[],
         withdraw: async () => true,
-        get: async () => null,
       },
       signals: {
         send: async (runId: string, signal: unknown) => {
@@ -1197,7 +1179,13 @@ test("detaching an ancestor revokes a descendant's delegated live authority", as
   assert.ok(opened.ok);
   const nested = (await r.sessions.get(opened.sessionId))!;
   const run = (await r.runs.list({ threadRef: nested.threadRef, limit: 1 }).then(([run]) => run))!;
-  assert.equal((await delegatedAuthorization(run.request, r))?.origin.kind, "human");
+  const authority = await delegatedAuthorization(run.request, r);
+  assert.equal(authority?.origin.kind, "human");
+  assert.deepEqual(
+    authority.startedBy.map(({ id }) => id),
+    [r.child.id, r.room.id],
+    "every session in the chain is named",
+  );
   await r.sessions.setParentSession(r.child.id, null);
   assert.equal(await delegatedAuthorization(run.request, r), undefined);
 });

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import { createWebhookReceiver, type DeliverResult } from "../src/webhooks/webhook-receiver.ts";
 import { createWebhookStore } from "../src/webhooks/webhook-store.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { scopeId, type TurnRequest, type TurnResult } from "../src/types.ts";
@@ -42,7 +42,7 @@ void _deliverStatusIsNot413;
 
 function agent(runResult: TurnResult = { status: "ok", reply: "DID-THE-WORK" }) {
   const webhooks = tracked(createWebhookStore(testMap(), testMap()));
-  const deliveries = tracked(createDeliveryStore());
+  const deliveries = tracked(createMemoryDeliveryStore());
   const identity = tracked(createIdentityService(testMap(), { externalMembers: testMap() }));
   const calls: TurnRequest[] = [];
   const run = async (req: TurnRequest): Promise<TurnResult> => {
@@ -422,7 +422,7 @@ test("an edited task applies to the next delivery at the same URL and secret", a
 
 test("a shutdown hand-off does not post a false error and redriveHandedOff delivers the real reply", async () => {
   const webhooks = tracked(createWebhookStore(testMap(), testMap()));
-  const deliveries = tracked(createDeliveryStore());
+  const deliveries = tracked(createMemoryDeliveryStore());
   const idempotency = tracked(createIdempotencyStore(testMap()));
   const identity = tracked(createIdentityService(testMap(), { externalMembers: testMap() }));
   const calls: TurnRequest[] = [];

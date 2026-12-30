@@ -45,17 +45,21 @@ export async function saveInstance(file, url, pendingCompany) {
   await rename(`${file}.tmp`, file);
 }
 
+export function redeem(session, instance, fields, cancel) {
+  const origin = new URL(instance).origin;
+  return session.fetch(new URL("/auth/desktop/redeem", origin).href, {
+    method: "POST",
+    redirect: "error",
+    credentials: "include",
+    headers: { "content-type": "application/x-www-form-urlencoded", origin },
+    body: new URLSearchParams(fields).toString(),
+    signal: AbortSignal.any([...(cancel ? [cancel] : []), AbortSignal.timeout(15_000)]),
+  });
+}
+
 export async function redeemInstall(session, { url, token }) {
-  const origin = new URL(url).origin;
   try {
-    const response = await session.fetch(new URL("/auth/desktop/redeem", origin).href, {
-      method: "POST",
-      redirect: "error",
-      credentials: "include",
-      headers: { "content-type": "application/x-www-form-urlencoded", origin },
-      body: new URLSearchParams({ install: token }).toString(),
-      signal: AbortSignal.timeout(15_000),
-    });
+    const response = await redeem(session, url, { install: token });
     if (!response.ok) {
       console.error("QM install sign-in was refused", response.status);
       return false;

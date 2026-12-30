@@ -6,6 +6,7 @@ import type { OrchestratorDeps } from "../src/core/orchestrator/types.ts";
 import type { AuditEvent } from "../src/audit/audit-log.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 import { personalScope } from "../src/types.ts";
+import { settle } from "./support/settle.ts";
 
 test("the security screen proxy sends the neutral classifier contract and maps its scores", async () => {
   const calls: Array<{ url: string; init: RequestInit }> = [];
@@ -369,8 +370,7 @@ test("observed screening returns immediately and audits each verdict once it set
   assert.ok(verdicts.every((verdict) => verdict?.decision === "auto" && !verdict.unscreened));
   assert.equal(events.length, 0);
   release();
-  const deadline = Date.now() + 2_000;
-  while (events.length < 20 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 1));
+  await settle(() => events.length >= 20, 2_000);
   assert.ok(events.every((event) => event.status === "would_block"));
   assert.equal(events.length, 20);
   const detail = JSON.parse(events.at(-1)!.detail!) as Record<string, unknown>;

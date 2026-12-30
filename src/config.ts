@@ -61,6 +61,7 @@ export interface Config extends SandboxSettings, DeploySettings {
   suggestedActivitiesContext?: string;
   swarmsEnabled?: boolean;
   swarmDefaults?: SwarmSettings;
+  sessionArchiveRetentionDays?: number;
   production: boolean;
   allowUnauthenticatedCore: boolean;
   port: number;
@@ -82,7 +83,6 @@ export interface Config extends SandboxSettings, DeploySettings {
   codexAuthCredential?: string;
   claudeAuthCredential?: string;
   titleModelId?: string;
-  judgeModelId?: string;
   anthropicApiKey?: string;
   openaiApiKey?: string;
   openrouterApiKey?: string;
@@ -141,7 +141,8 @@ export interface Config extends SandboxSettings, DeploySettings {
   secretsPrefix: string;
   apiBaseUrl?: string;
   publicUrl?: string;
-  gmailPubSub?: { topic: string; audience: string; serviceAccount: string };
+  gmailPubSub?: { topic?: string; audience: string; serviceAccount: string };
+  composioWebhookSecret?: string;
   publicWebUrl?: string;
   chatWebUrl?: string;
   slack?: SlackPluginConfig;
@@ -234,6 +235,7 @@ export function orgScope(): string {
 }
 
 export const CONFIG_DEFAULTS = {
+  sessionArchiveRetentionDays: 90,
   port: 8080,
   budgetWindowMs: 86_400_000,
   execTimeoutDefaultSec: 120,
@@ -351,7 +353,9 @@ export function modelGatewayFromEnv(env: NodeJS.ProcessEnv): ModelGatewayTranspo
     if (models[source]) throw new Error(`duplicate MODEL_GATEWAY_MODELS source: ${source}`);
     models[source] = target;
   }
+  const name = env.MODEL_GATEWAY_NAME?.trim();
   return {
+    ...(name ? { name } : {}),
     url: parseProviderBaseUrl("MODEL_GATEWAY_URL", env.MODEL_GATEWAY_URL!),
     apiKey: env.MODEL_GATEWAY_API_KEY!,
     apiKeyHeader,
@@ -642,7 +646,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ...(codexAuthCredential ? { codexAuthCredential } : {}),
     ...(claudeAuthCredential ? { claudeAuthCredential } : {}),
     ...(env.PI_TITLE_MODEL ? { titleModelId: env.PI_TITLE_MODEL } : {}),
-    ...(env.PI_JUDGE_MODEL ? { judgeModelId: env.PI_JUDGE_MODEL } : {}),
     ...(env.ANTHROPIC_API_KEY ? { anthropicApiKey: env.ANTHROPIC_API_KEY } : {}),
     ...(env.OPENAI_API_KEY ? { openaiApiKey: env.OPENAI_API_KEY } : {}),
     ...(env.OPENROUTER_API_KEY ? { openrouterApiKey: env.OPENROUTER_API_KEY } : {}),
@@ -688,6 +691,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       (numEnvStrict("EXEC_TIMEOUT_MAX_SEC", env.EXEC_TIMEOUT_MAX_SEC) ?? CONFIG_DEFAULTS.execTimeoutMaxSec) * 1000,
     turnWallClockMs,
     swarmsEnabled: boolEnvStrict("SWARMS_ENABLED", env.SWARMS_ENABLED) ?? true,
+    ...sessionArchiveSettings(env),
     swarmDefaults,
     runMaxAgeMs,
     runWaitMs: (turnWallClockMs > 0 ? turnWallClockMs : runMaxAgeMs) + 60_000,
@@ -748,10 +752,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     layerEnv: { ...env },
     ...(publicApiUrl ? { apiBaseUrl: publicApiUrl } : {}),
     ...(publicUrl ? { publicUrl } : {}),
-    ...(env.GMAIL_PUBSUB_TOPIC && env.GMAIL_PUBSUB_AUDIENCE && env.GMAIL_PUBSUB_SERVICE_ACCOUNT
+    composioWebhookSecret:
+      publicUrl && URL.canParse(publicUrl) && new URL(publicUrl).protocol === "https:"
+        ? env.COMPOSIO_WEBHOOK_SECRET?.trim() || undefined
+        : undefined,
+    ...(env.GMAIL_PUBSUB_AUDIENCE && env.GMAIL_PUBSUB_SERVICE_ACCOUNT
       ? {
           gmailPubSub: {
-            topic: env.GMAIL_PUBSUB_TOPIC,
+            topic: env.GMAIL_PUBSUB_TOPIC?.trim() || undefined,
             audience: env.GMAIL_PUBSUB_AUDIENCE,
             serviceAccount: env.GMAIL_PUBSUB_SERVICE_ACCOUNT,
           },
@@ -805,12 +813,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     processReaperIntervalMs:
       numEnvStrict("PROCESS_REAPER_INTERVAL_MS", env.PROCESS_REAPER_INTERVAL_MS) ??
       CONFIG_DEFAULTS.processReaperIntervalMs,
-    approvalSummaryTimeoutMs:
-      numEnvStrict("APPROVAL_SUMMARY_TIMEOUT_MS", env.APPROVAL_SUMMARY_TIMEOUT_MS) ??
-      CONFIG_DEFAULTS.approvalSummaryTimeoutMs,
+    approvalSummaryTimeoutMs: CONFIG_DEFAULTS.approvalSummaryTimeoutMs,
     securityScreenTimeoutMs,
     surfaceDebugFooter: boolEnvStrict("SURFACE_DEBUG_FOOTER", env.SURFACE_DEBUG_FOOTER) ?? false,
     ...sandbox,
     ...deploy,
   };
+}
+
+const MAX_ARCHIVE_RETENTION_DAYS = 36_500;
+
+function sessionArchiveSettings(env: NodeJS.ProcessEnv): Pick<Config, "sessionArchiveRetentionDays"> {
+  const days = numEnvStrict("SESSION_ARCHIVE_RETENTION_DAYS", env.SESSION_ARCHIVE_RETENTION_DAYS);
+  if (days !== undefined && !(Number.isSafeInteger(days) && days >= 0 && days <= MAX_ARCHIVE_RETENTION_DAYS))
+    throw new Error(
+      `SESSION_ARCHIVE_RETENTION_DAYS must be a whole number of days up to ${MAX_ARCHIVE_RETENTION_DAYS}, or 0 to keep archives forever`,
+    );
+  if (!boolEnvStrict("SESSION_ARCHIVES_ENABLED", env.SESSION_ARCHIVES_ENABLED)) return {};
+  return { sessionArchiveRetentionDays: days ?? CONFIG_DEFAULTS.sessionArchiveRetentionDays };
 }

@@ -1,3 +1,4 @@
+import { storeMembers } from "./support/directory-fixtures.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createPgPool, migrateDatabase } from "../src/persistence/pg-pool.ts";
@@ -13,7 +14,7 @@ test("0001-mark-earlier-links marks and holds earlier work of linked app sign-in
   const users = createPostgresUserStore(url);
   for (const id of ["U1", "U2"]) await users.record({ id, source: "turn", at: Date.now() });
   await users.markApps(["U2"]);
-  await directory.replace([{ principalId: "U2", displayName: "U2", type: "internal", isBot: false }]);
+  await storeMembers(directory, [{ principalId: "U2", displayName: "U2", type: "internal", isBot: false }]);
   await users.link({ principalId: "kit", canonicalId: "U2", evidence: "qa", linkedBy: "", createdAt: 1 });
   const scope = "channel:C1";
   const gates = { shipActions: ["send_email", "post_slack"].map((action) => ({ action, gate: "auto" as const })) };

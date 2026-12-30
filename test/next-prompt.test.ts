@@ -32,7 +32,7 @@ test("next-prompt suggestions run only for people with the flag, on the session'
   const turn = await built.app.turn({
     surface: "test",
     actor: { externalId: "U1" },
-    conversation: { kind: "dm", threadRef: "web:U1:next-prompt" },
+    conversation: { kind: "dm", threadRef: "web:U1:main:personal" },
     origin: { kind: "human" },
     text: "Open the PR for the sidebar fix",
   });
@@ -53,6 +53,33 @@ test("next-prompt suggestions run only for people with the flag, on the session'
   await built.app.suggestNextPrompt(testTenant, sessionId, "U1");
   assert.ok(transcripts[1]!.startsWith("<voice-profile>\nterse, lowercase\n</voice-profile>\n\n<conversation>"));
   assert.equal((await profileFiles()).files.length, 1);
+  const clears = await Promise.all([
+    built.app.clearMainChat(testTenant, sessionId, "U1"),
+    built.app.clearMainChat(testTenant, sessionId, "U1"),
+  ]);
+  assert.deepEqual(clears, [{ cleared: true }, { cleared: true }]);
+  const markers = (await built.sessions.getItems(sessionId)).filter((item) => item.kind === "ContextCompaction");
+  assert.equal(markers.length, 1);
+  assert.deepEqual(await built.app.sessionTails("U1", [sessionId]), [{ id: sessionId, preview: [], hasEarlier: true }]);
+  assert.equal(typeof markers[0]!.body.lastUserAt, "number");
+  assert.deepEqual(await built.app.suggestNextPrompt(testTenant, sessionId, "U1"), { suggestion: null });
+  let checks = 0;
+  const more = () => built.sessions.append({ sessionId }, { kind: "UserMessage", text: "one more thing" });
+  await more();
+  const late = async () => {
+    if (!checks++) await more();
+    return false;
+  };
+  assert.equal(
+    await built.sessions.appendClear(
+      testTenant,
+      { sessionId },
+      { text: "cleared", busy: late, carry: async () => ({}) },
+    ),
+    "cleared",
+  );
+  const marker = (await built.sessions.getItems(sessionId)).at(-1)!;
+  assert.deepEqual([checks, marker.kind, marker.throughSeq], [2, "ContextCompaction", marker.seq - 1]);
 
   assert.equal(
     await built.app.suggestNextPrompt(testTenant, sessionId, "stranger"),

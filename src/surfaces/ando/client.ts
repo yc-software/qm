@@ -5,7 +5,7 @@ import { tenantSettings } from "../../tenants/settings.ts";
 import { errMessage, httpFailure } from "../../util/errors.ts";
 import { publicFetch, type AddressFetch } from "../../util/network.ts";
 import {
-  GENERIC_CHAT_CLAIM_MS,
+  GENERIC_CHAT_REQUEST_TIMEOUT_MS,
   GenericChatHttpError,
   type GenericChatClient,
   type GenericChatNativeFile,
@@ -16,7 +16,6 @@ import { decodeAndoId, encodeAndoId, type AndoAgent } from "./ids.ts";
 
 const API_URL = "https://api.ando.so/v1";
 const MCP_URL = "https://mcp.ando.so/mcp";
-const REQUEST_TIMEOUT_MS = GENERIC_CHAT_CLAIM_MS / 4;
 const ANDO_ROSTER_PAGE_MAX = 100;
 const TYPING_SECONDS = 60;
 const TYPING_RENEW_MS = 45_000;
@@ -239,7 +238,7 @@ export function createAndoClient(
         ...(opts.idempotencyKey ? { "idempotency-key": opts.idempotencyKey } : {}),
       },
       ...(opts.body ? { body: JSON.stringify(opts.body) } : {}),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(GENERIC_CHAT_REQUEST_TIMEOUT_MS),
       redirect: "error",
     }).catch(unreachable);
     if (!res.ok) throw new GenericChatHttpError(res.status, `ando ${method} ${path}: ${await httpFailure(res)}`);
@@ -271,7 +270,7 @@ export function createAndoClient(
       .callTools((call) =>
         work(async (schema, name, args) => {
           calling = name;
-          const result = await call(name, args, AbortSignal.timeout(REQUEST_TIMEOUT_MS));
+          const result = await call(name, args, AbortSignal.timeout(GENERIC_CHAT_REQUEST_TIMEOUT_MS));
           const text = mcpResultText(result);
           const parsed = schema.safeParse(result.structuredContent ?? parseJson(text));
           if (!parsed.success) throw unexpected(`ando ${name}`, parsed.error, text);

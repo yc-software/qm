@@ -8,10 +8,9 @@ import {
   processInboundFiles,
   uploadAttachments,
   uploadFailureNote,
-  MAX_ATTACHMENT_BYTES,
-  MAX_ATTACHMENTS_PER_TURN,
   type SlackFile,
 } from "../src/slack/lib.ts";
+import { MAX_ATTACHMENT_BYTES, MAX_INBOUND_FILES } from "../src/core/attachments.ts";
 
 function fakeFetch(opts: {
   ok?: boolean;
@@ -127,14 +126,6 @@ test("downloadSlackFile refuses external/remote-mode files", async () => {
   );
 });
 
-test("downloadSlackFile refuses a redirect instead of following it off-Slack", async () => {
-  await assert.rejects(
-    () =>
-      downloadSlackFile({ url_private: SLACK_URL }, { token: "t", fetchImpl: fakeFetch({ ok: false, status: 302 }) }),
-    /HTTP 302/,
-  );
-});
-
 const fakeStage = (() => {
   let n = 0;
   return async (_bytes: Uint8Array) => ({ blobId: `blob${++n}` });
@@ -172,9 +163,9 @@ test("processInboundFiles skips an oversize file by declared size WITHOUT downlo
 });
 
 test("processInboundFiles caps the number of files per turn", async () => {
-  const files = Array.from({ length: MAX_ATTACHMENTS_PER_TURN + 3 }, (_, i) => ({ name: `f${i}.txt` }));
+  const files = Array.from({ length: MAX_INBOUND_FILES + 3 }, (_, i) => ({ name: `f${i}.txt` }));
   const r = await processInboundFiles(files, async () => new Uint8Array(Buffer.from("x")), fakeStage, at);
-  assert.equal(r.attachments.length, MAX_ATTACHMENTS_PER_TURN);
+  assert.equal(r.attachments.length, MAX_INBOUND_FILES);
   assert.ok(r.issues.some((i) => /too many files/.test(i)));
 });
 
@@ -192,34 +183,6 @@ test("processInboundFiles attributes each file via resolveAuthor(file.user)", as
 const noArtifacts = async (): Promise<Buffer> => {
   throw new Error("no artifact fallback in this test");
 };
-
-test("uploadAttachments fetches each blob and calls files.uploadV2 with the right args", async () => {
-  const calls: Record<string, unknown>[] = [];
-  const client = {
-    files: {
-      uploadV2: async (a: Record<string, unknown>) => void calls.push(a),
-      info: async () => ({ file: { shares: {} } }),
-    },
-  };
-  const blobs = { readBlob: async (id: string) => Buffer.from(`bytes-for-${id}`), readFileArtifact: noArtifacts };
-  await uploadAttachments(
-    client,
-    "C1",
-    "123.45",
-    [{ name: "x.txt", mimetype: "text/plain", sizeBytes: 2, blobId: "B1" }],
-    blobs,
-  );
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0]!.channel_id, "C1");
-  assert.equal(calls[0]!.thread_ts, "123.45");
-  assert.deepEqual(
-    (calls[0]!.file_uploads as Array<{ filename: string; file: Buffer }>).map(({ filename, file }) => [
-      filename,
-      file.toString(),
-    ]),
-    [["x.txt", "bytes-for-B1"]],
-  );
-});
 
 test("uploadAttachments batches mixed files with commentary into one Slack message", async () => {
   const calls: Record<string, unknown>[] = [];

@@ -9,7 +9,7 @@ import type { ScopeId } from "../src/types.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { personalScope } from "../src/types.ts";
-import { sse, textReplyEvents } from "./support/anthropic-sse.ts";
+import { sse, textReplyEvents } from "./support/gateway-stream.ts";
 
 const scope = personalScope("tester") as ScopeId;
 const NOTE = "(system note: your previous attempt at the request above was paused mid-turn and has resumed.)";

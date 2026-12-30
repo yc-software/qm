@@ -44,7 +44,7 @@ export function parseFrontmatter(raw: string): Frontmatter {
 export interface SkillFrontmatter {
   name: string;
   description: string;
-  requiredCapabilities?: string[];
+  requiredCapabilities: string[];
 }
 
 export const SKILL_NAME_RULE =
@@ -80,10 +80,5 @@ export function parseSkillFrontmatter(md: string, sourcePath: string): SkillFron
   ) {
     throw new Error(`${sourcePath}: frontmatter "requiredCapabilities" must be a YAML list`);
   }
-  return {
-    name,
-    description,
-    ...(requiredCapabilities.length ? { requiredCapabilities: requiredCapabilities as string[] } : {}),
-    body,
-  };
+  return { name, description, requiredCapabilities, body };
 }

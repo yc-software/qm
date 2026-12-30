@@ -15,7 +15,7 @@ import { adminPermissions } from "./admin/scope-config.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
 import { webNotificationsOn } from "../../notifications/reply-notifications.ts";
 import { personalScope, scopeId } from "../../types.ts";
-import { voiceUsable } from "./voice.ts";
+import { webVoiceCredential } from "./voice.ts";
 import { personIds } from "../../directory/person.ts";
 import { isUsableComposioKey } from "../../credentials/keychain.ts";
 import { botFirstEnabled } from "../../sessions/main-chat.ts";
@@ -37,7 +37,7 @@ export function webMeConfig(env: NodeJS.ProcessEnv): WebMeConfig {
 }
 
 async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
-  const [admin, preview, notifications, voice, botFirst] = await Promise.all([
+  const [admin, preview, notifications, voice, botFirst, autoPilot] = await Promise.all([
     ctx.actor?.imp
       ? null
       : adminPermissions(ctx.deps, tenantOf(ctx), { id: user, type: "internal" }).catch(
@@ -45,17 +45,20 @@ async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
         ),
     inboxPreviewEnabled(ctx.deps, user).catch(swallowAs("web: /me inbox preview flag", false)),
     webNotificationsOn(ctx.deps, user).catch(swallowAs("web: /me notifications flag", false)),
-    voiceUsable(ctx) &&
-      ctx.deps.featureFlags
-        ?.enabled("web_voice", scopeId("personal", user))
-        .catch(swallowAs("web: /me voice flag", false)),
+    webVoiceCredential(ctx),
     botFirstEnabled(ctx.deps.featureFlags, user).catch(swallowAs("web: /me bot-first flag", false)),
+    ctx.actor?.imp
+      ? false
+      : ctx.deps.featureFlags
+          .enabled("auto_pilot", personalScope(user))
+          .catch(swallowAs("web: /me auto-pilot flag", false)),
   ]);
   const permissions = [...(admin?.permissions ?? [])];
   if (preview) permissions.push("loops", "inbox");
   if (notifications) permissions.push("notifications");
   if (voice) permissions.push("voice");
   if (botFirst) permissions.push("bot-first");
+  if (autoPilot) permissions.push("auto-pilot");
   if (ctx.deps.apns) permissions.push("push");
   return permissions;
 }
@@ -89,6 +92,7 @@ async function me(ctx: ApiCtx): Promise<void> {
     personalScope: personalScope(user),
     org: orgId(),
     companyName: branding.orgName?.trim() || null,
+    ...(branding.greeting ? { greeting: branding.greeting } : {}),
     ...(branding.markUrl ? { companyLogoUrl: branding.markUrl } : {}),
     workspace: tenancyBooted() && !bootTenant() ? branding.orgName?.trim() || null : null,
     ...(config.analytics && !actor.imp ? { analytics: config.analytics } : {}),

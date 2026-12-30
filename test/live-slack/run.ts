@@ -1,6 +1,7 @@
 import { mkdir, writeFile, appendFile } from "node:fs/promises";
 import path from "node:path";
-import { actorTokens, SlackClient } from "./slack.ts";
+import { actorTokens, requireEnv, slackEventsUrl, SlackClient } from "./slack.ts";
+import { sleep } from "../../src/util/async.ts";
 import { CoreClient } from "./core.ts";
 import {
   Ctx,
@@ -20,12 +21,6 @@ import { startEventPump, TwinAdmin } from "./arga.ts";
 import { errMessage } from "../../src/util/errors.ts";
 
 const OUT_DIR = path.join(import.meta.dirname, "out");
-
-function requireEnv(name: string): string {
-  const v = process.env[name];
-  if (!v) throw new Error(`${name} is required`);
-  return v;
-}
 
 async function buildEnv(): Promise<Env> {
   const qa = new SlackClient(requireEnv("SLACK_QA_USER_TOKEN"));
@@ -69,8 +64,7 @@ async function buildEnv(): Promise<Env> {
 
 function maybeStartEventPump(env: Env): import("./arga.ts").EventPump | undefined {
   if (!env.twin) return undefined;
-  const port = process.env.SLACK_EVENTS_PORT ?? "8182";
-  const targetUrl = process.env.SLACK_EVENTS_TARGET_URL ?? `http://127.0.0.1:${port}/slack/events`;
+  const targetUrl = slackEventsUrl();
   const signingSecret = requireEnv("SLACK_SIGNING_SECRET");
   const pump = startEventPump({
     admin: env.twin,
@@ -84,7 +78,6 @@ function maybeStartEventPump(env: Env): import("./arga.ts").EventPump | undefine
 
 async function warmUp(env: Env, required = false): Promise<void> {
   const scratch = await env.qa.createChannel(`ci-${env.runId}-warmup`.toLowerCase().slice(0, 75));
-  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   try {
     await env.qa.invite(scratch, env.botUserId);
     for (const actor of env.actors.values()) await env.qa.invite(scratch, actor.userId);

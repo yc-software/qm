@@ -19,12 +19,15 @@ import { isObj } from "./shared.ts";
 import { tenantOf, type ApiCtx, type BaseCtx, type Route } from "./route.ts";
 import { sleep } from "../../util/async.ts";
 
-import { awaitContextOutcome, SURFACE_FILE_WAIT_MS } from "../surface-context-puller.ts";
+import {
+  awaitContextOutcome,
+  FULFILL_POLL_MS,
+  FULFILL_WAIT_MS,
+  SURFACE_FILE_WAIT_MS,
+} from "../surface-context-puller.ts";
 
 const SURFACE_CONTEXT_MAX_MESSAGES = 200;
 const SURFACE_CONTEXT_DEFAULT_MESSAGES = 100;
-const FULFILL_WAIT_MS = 25_000;
-const FULFILL_POLL_MS = 100;
 const PENDING_WAIT_CAP_MS = 20_000;
 const PENDING_POLL_MS = 100;
 
@@ -69,7 +72,7 @@ async function resolveSurfaceTarget(
   b: Record<string, unknown>,
 ): Promise<{
   source: string;
-  target: Pick<SurfaceContextQuery, "channelId" | "channelName" | "conversationTarget" | "searchRoom">;
+  target: Pick<SurfaceContextQuery, "channelId" | "channelName" | "conversationTarget" | "ownRoom" | "searchRoom">;
   requiresInternalRoom: boolean;
 } | null> {
   const { res, app, capability } = ctx;
@@ -155,7 +158,11 @@ async function resolveSurfaceTarget(
   const crossRoom = dest.audienceScopeId !== cap.scopeId;
   if (crossRoom && !(await app.roomAudience(cap)).internalRoom)
     return rejectExternalAudience(res, "reading another conversation requires an all-internal audience");
-  return { source: dest.type, target: { conversationTarget: dest.target }, requiresInternalRoom: crossRoom };
+  return {
+    source: dest.type,
+    target: { conversationTarget: dest.target, ownRoom: !crossRoom },
+    requiresInternalRoom: crossRoom,
+  };
 }
 
 async function rateLimitRecipient(ctx: ApiCtx): Promise<Pick<SurfaceContextQuery, "rateLimitRecipient">> {

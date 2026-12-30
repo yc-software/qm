@@ -3,7 +3,7 @@ import test from "node:test";
 import { createSuggestedActivityService, type SuggestedActivityProfile } from "../src/suggestions/activities.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import { createScheduler } from "../src/cron/scheduler.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { scopeId, type TurnRequest, personalScope } from "../src/types.ts";
@@ -26,7 +26,7 @@ function fixture(used = true) {
   const store = testMap<SuggestedActivityProfile>();
   const sessions = createPostgresSessionStore(testDatabaseUrl());
   const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const calls: TurnRequest[] = [];
   const settled: Promise<void>[] = [];
   const scheduler = createScheduler({
@@ -58,8 +58,8 @@ function fixture(used = true) {
     now: () => time,
     scheduler: {
       notifyChanged: (id: string) => scheduler.notifyChanged(id),
-      runNow: async (id: string) => {
-        const result = await scheduler.runNow(id);
+      runNow: async (...args: Parameters<typeof scheduler.runNow>) => {
+        const result = await scheduler.runNow(...args);
         if (result.started) settled.push(result.settled);
         return result;
       },
@@ -345,6 +345,30 @@ test("a refresh runs once per batch of dismissals and never while a run is in fl
   assert.equal((await f.service.get(tenant, "alice", [], { poll: true, refresh: true })).pending, true);
   await f.settle();
   assert.equal(f.calls.length, 2);
+});
+
+test("a slow dismissal refresh cannot duplicate a fire that finished after it read the history", async () => {
+  const f = fixture();
+  await f.service.get(tenant, "alice", []);
+  await f.settle();
+  f.advance(1_000);
+  await f.service.dismiss("alice", "app");
+  const slow = createSuggestedActivityService({
+    ...f.deps,
+    crons: {
+      ...f.crons,
+      async listFires(...args) {
+        const history = await f.crons.listFires(...args);
+        await f.service.get(tenant, "alice", []);
+        await f.settle();
+        return history;
+      },
+    },
+  });
+  assert.equal((await slow.get(tenant, "alice", [])).pending, true);
+  await f.settle();
+  assert.equal(f.calls.length, 2);
+  assert.equal((await f.service.get(tenant, "alice", [], { poll: true })).pending, false);
 });
 
 test("a task edited to ask for three suggestions still has its results served", async () => {

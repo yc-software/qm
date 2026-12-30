@@ -7,7 +7,7 @@ import type { Directory } from "./directory.ts";
 import { parseBlockAction, parseInteractionBody } from "./payloads.ts";
 import { updateSlackMessage } from "./messaging.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
-import { uuidSchema } from "../util/ids.ts";
+import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 import type { Tenant } from "../tenants/context.ts";
 
 const ACTIONS = ["deploy_access_approve", "deploy_access_decline"] as const;
@@ -20,7 +20,7 @@ export function parseDeployAccess(value: string): Request {
     !r ||
     Object.keys(r).length !== 2 ||
     typeof r.deploymentId !== "string" ||
-    !uuidSchema.safeParse(r.deploymentId).success ||
+    !isUuid(r.deploymentId) ||
     typeof r.requesterId !== "string" ||
     !/^[^\s\p{Cc}<>|:]{1,320}$/u.test(r.requesterId)
   )

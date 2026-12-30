@@ -1,6 +1,6 @@
 import { item } from "../item-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { mock } from "node:test";
 import { mountPage, tabText } from "./fixture.ts";
 
 const SCOPE = "personal:alice@example.com";
@@ -60,8 +60,10 @@ test("the org-wide landing lists newest sessions with scope tags, a scope filter
   );
   const search = doc.querySelector<HTMLInputElement>(".scope-filter input")!;
   search.value = "ali";
+  mock.timers.enable({ apis: ["setTimeout"] });
   search.dispatchEvent(new page.window.Event("input"));
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  mock.timers.tick(250);
+  mock.timers.reset();
   await page.settle();
   assert.equal(scopeReads().at(-1), "?view=picker&q=ali");
   [...doc.querySelectorAll<HTMLButtonElement>(".scope-filter .menu-option")].at(-1)!.click();
@@ -191,7 +193,9 @@ test("a developer reaches a person's sessions from Users and unlocks them with a
     href,
     {
       "/sessions": () =>
-        unlocked ? { sessions: [{ id: "s1", firstMessage: "hello" }] } : { status: 403, body: { error: "locked" } },
+        unlocked
+          ? { sessions: [{ id: "s1", firstMessage: "hello" }] }
+          : Response.json({ error: "locked" }, { status: 403 }),
       "POST /unlocks": ({ body }) => ((unlocked = body), {}),
     },
     { fullAdmin: false, developer: true },

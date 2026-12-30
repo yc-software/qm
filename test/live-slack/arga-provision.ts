@@ -1,15 +1,9 @@
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { provisionSlackTwin, seedTwinUsers, teardownTwin, TwinAdmin } from "./arga.ts";
-import { SlackClient } from "./slack.ts";
+import { requireEnv, SlackClient } from "./slack.ts";
 
 const ACTOR_NAMES = ["alice", "bob", "carol"];
-
-function requireEnv(name: string): string {
-  const v = process.env[name];
-  if (!v) throw new Error(`${name} is required`);
-  return v;
-}
 
 const SECRET_KEYS = new Set([
   "SLACK_BOT_TOKEN",

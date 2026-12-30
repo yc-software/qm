@@ -234,19 +234,11 @@ final class ChatScrollTests: XCTestCase {
     }
   }
 
-  func testOpeningConversationAtLatestAfterHistoryLoads() async throws {
+  func testLatestPositionFollowsToolCallsAfterDelayedHistory() async throws {
     try await withChat(delayedHistory: true) { model, scroll in
       XCTAssertTrue(model.hasLoadedTranscript)
       XCTAssertEqual(model.messages.last?.sequence, 60)
-      try await eventually(self.geometry(scroll)) {
-        abs(self.distanceFromBottom(scroll)) < 2
-      }
-    }
-  }
-
-  func testLatestPositionFollowsToolCallsAfterDelayedHistory() async throws {
-    try await withChat(delayedHistory: true) { model, scroll in
-      try await eventually { abs(self.distanceFromBottom(scroll)) < 2 }
+      try await eventually(self.geometry(scroll)) { abs(self.distanceFromBottom(scroll)) < 2 }
       model.activeRunID = "current"
       let oldHeight = scroll.contentSize.height
       model.items.append(

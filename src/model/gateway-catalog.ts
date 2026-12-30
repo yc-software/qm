@@ -33,7 +33,7 @@ function tokens(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
-function price(value: unknown): number | undefined {
+function perMillionTokens(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 && Number.isFinite(value * 1_000_000)
     ? value * 1_000_000
     : undefined;
@@ -59,8 +59,8 @@ function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): Gate
   if (info.mode !== "chat" || info.supports_function_calling !== true) return undefined;
   const contextWindow = tokens(info.max_input_tokens);
   const reportedMaxTokens = tokens(info.max_output_tokens);
-  const input = price(info.input_cost_per_token);
-  const output = price(info.output_cost_per_token);
+  const input = perMillionTokens(info.input_cost_per_token);
+  const output = perMillionTokens(info.output_cost_per_token);
   if (!contextWindow || !reportedMaxTokens || input === undefined || output === undefined) return undefined;
   const maxTokens =
     reportedMaxTokens < contextWindow
@@ -68,6 +68,7 @@ function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): Gate
       : Math.min(UNRELIABLE_OUTPUT_LIMIT_FALLBACK, Math.floor(contextWindow / 2));
   if (maxTokens < 1) return undefined;
   const providers = Array.isArray(info.providers) ? info.providers : [];
+  const [upstreamProvider, ...otherProviders] = new Set(providers);
   const anthropic = providers.length > 0 && providers.every((provider) => provider === "anthropic");
   const openai = providers.length > 0 && providers.every((provider) => provider === "openai" || provider === "azure");
   const pdf =
@@ -89,6 +90,7 @@ function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): Gate
     id: GATEWAY_MODEL_PREFIX + info.model_group,
     name: info.model_group,
     provider: GATEWAY_PROVIDER,
+    ...(typeof upstreamProvider === "string" && !otherProviders.length ? { upstreamProvider } : {}),
     api,
     baseUrl: anthropic ? gatewayRoot(baseUrl) : baseUrl,
     reasoning,
@@ -99,8 +101,8 @@ function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): Gate
     cost: {
       input,
       output,
-      cacheRead: price(info.cache_read_input_token_cost) ?? input,
-      cacheWrite: price(info.cache_creation_input_token_cost) ?? input,
+      cacheRead: perMillionTokens(info.cache_read_input_token_cost) ?? input,
+      cacheWrite: perMillionTokens(info.cache_creation_input_token_cost) ?? input,
     },
     compat: {
       supportsDeveloperRole: false,

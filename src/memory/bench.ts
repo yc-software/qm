@@ -1,23 +1,19 @@
+import { z } from "zod";
 import type { ScopeId } from "../types.ts";
 import type { MemoryStrategy } from "./strategy.ts";
 
-export interface BenchConversation {
-  id: string;
-  description: string;
-  turns: Array<{ input: string; reply: string }>;
-}
+const benchConversation = z.object({
+  id: z.string(),
+  description: z.string(),
+  turns: z.array(z.object({ input: z.string(), reply: z.string() })),
+});
+
+export type BenchConversation = z.infer<typeof benchConversation>;
 
 export function parseBenchConversation(raw: unknown, source: string): BenchConversation {
-  const o = raw as Partial<BenchConversation> | null;
-  if (!o || typeof o.id !== "string" || typeof o.description !== "string" || !Array.isArray(o.turns)) {
-    throw new Error(`malformed bench conversation in ${source}`);
-  }
-  for (const t of o.turns) {
-    if (typeof t?.input !== "string" || typeof t?.reply !== "string") {
-      throw new Error(`malformed turn in ${source} (${o.id})`);
-    }
-  }
-  return { id: o.id, description: o.description, turns: o.turns };
+  const parsed = benchConversation.safeParse(raw);
+  if (!parsed.success) throw new Error(`malformed bench conversation in ${source}`, { cause: parsed.error });
+  return parsed.data;
 }
 
 export async function replayConversation(

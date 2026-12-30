@@ -59,6 +59,9 @@ export function createToolKit(ref: ToolContextRef, opts?: AgentToolsOptions) {
       command: e.command,
       reason: e.approvalReason,
       kind: e.kind,
+      completeText: e.completeText,
+      incompleteInput: e.incompleteInput,
+      summary: e.summary,
       matched: e.matched,
       ...(purpose ? { purpose } : {}),
       ...(e.approvalKey ? { approvalKey: e.approvalKey } : {}),
@@ -84,6 +87,18 @@ export function createToolKit(ref: ToolContextRef, opts?: AgentToolsOptions) {
     );
   const isUnavailable = (r: unknown): r is { ok: false; code: "control_unavailable" } =>
     isObj(r) && r.code === "control_unavailable";
+  type Settled = { ok: true } | { ok: false; code: string; message: string };
+  const settled = <R extends Settled, Out>(
+    callId: string,
+    tool: string,
+    r: R,
+    done: (r: Extract<R, { ok: true }>) => Out,
+  ) => {
+    if (r.ok) return done(r as Extract<R, { ok: true }>);
+    const e = r as Extract<Settled, { ok: false }>;
+    if (isUnavailable(e)) return unavailable(callId, tool);
+    return recordResult(callId, { tool, error: e.code }, text(`[error] ${e.message}`), true);
+  };
   function requiredSuffix(operation: ToolDefinition): string {
     const required = ((operation.parameters as { required?: string[] }).required ?? []).filter(
       (key) => key !== "action",
@@ -168,6 +183,7 @@ export function createToolKit(ref: ToolContextRef, opts?: AgentToolsOptions) {
     approvalUnavailableResult,
     unavailable,
     isUnavailable,
+    settled,
     resourceTool,
   };
 }

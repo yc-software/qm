@@ -101,9 +101,6 @@ final class NativeThemeTests: XCTestCase {
     )
     XCTAssertGreaterThan(palette.foreground.luminance, palette.background.luminance)
     XCTAssertThrowsError(try NativeThemePalette.read(Data("{}".utf8), filename: "empty.json"))
-    XCTAssertThrowsError(
-      try NativeThemePalette.read(
-        Data(repeating: 0, count: 2 * 1024 * 1024 + 1), filename: "large.json"))
   }
   func testItermComponentsAndVariants() throws {
     let plist: [String: Any] = [

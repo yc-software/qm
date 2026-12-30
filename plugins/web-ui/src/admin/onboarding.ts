@@ -1,9 +1,9 @@
 import { html, nothing, render } from "lit";
 import { errMessage, swallowAs } from "../../../chassis/src/errors.ts";
 import type { AdminPage } from "./sections.ts";
+import { connectorName } from "../keychain-state.ts";
 type Data = Record<string, any>;
 type Context = Pick<AdminPage, "api" | "orgScope" | "host" | "href" | "current">;
-const connectorName = (id: string) => (id === "x" ? "X" : id.charAt(0).toUpperCase() + id.slice(1));
 const providerLabels: Record<string, string> = {
   anthropic: "Anthropic",
   openai: "OpenAI",
@@ -25,6 +25,29 @@ const flagLabels: Record<string, string> = {
   fastMode: "Model supports the Anthropic fast tier",
   auxiliary: "Eligible for auxiliary tasks",
 };
+const flagDefault = (key: string) => key === "base" || key === "webui";
+const slackStep = (slack: Data) => ({
+  text: slack.configured ? "Connected" : "Optional",
+  tone: slack.configured ? "ok" : "muted",
+  summary: slack.configured
+    ? "Connected to " + (slack.teamName || slack.teamId || "a Slack workspace") + "."
+    : "Create the Slack app, install it, then add its bot and Socket Mode tokens.",
+  url: slack.createUrl || "https://api.slack.com/apps?new_app=1",
+});
+const teamsStep = (teams: Data) => ({
+  text: teams.configured ? "Connected" : "Optional",
+  tone: teams.configured ? "ok" : "muted",
+  summary: teams.configured
+    ? "Connected to bot " + teams.appId + "."
+    : "Register your own Teams bot, connect it here, and add the generated app to Teams.",
+});
+const oauthStep = (configured: Data[]) => ({
+  text: configured.length ? configured.length + " configured" : "Optional",
+  tone: configured.length ? "ok" : "muted",
+  summary: configured.length
+    ? configured.map((item) => connectorName(item.provider)).join(", ") + " available in the web UI."
+    : "Add Google, GitHub, Notion, or other OAuth clients to make those connectors available.",
+});
 const errorText = (error: unknown) => errMessage(error, "Request failed.");
 function providerSavedMessage(modelId: string, selected: { ok: boolean; data?: Data }, moved: Data[] = []) {
   const switched = moved.length
@@ -65,22 +88,9 @@ export class Onboarding {
   advanced = false;
   steps: Data = {
     model: { text: "Not ready", tone: "muted", summary: "Add the key the agent will use for its base model." },
-    slack: {
-      text: "Optional",
-      tone: "muted",
-      summary: "Create the Slack app, install it, then add its bot and Socket Mode tokens.",
-      url: "https://api.slack.com/apps?new_app=1",
-    },
-    teams: {
-      text: "Optional",
-      tone: "muted",
-      summary: "Register your own Teams bot, connect it here, and add the generated app to Teams.",
-    },
-    oauth: {
-      text: "Optional",
-      tone: "muted",
-      summary: "Add Google, GitHub, Notion, or other OAuth clients to make those connectors available.",
-    },
+    slack: slackStep({}),
+    teams: teamsStep({}),
+    oauth: oauthStep([]),
   };
   request = 0;
   lookupRequest = 0;
@@ -92,7 +102,7 @@ export class Onboarding {
     if (this.context.host.isConnected) render(this.page(), this.context.host);
   }
   label(provider: string) {
-    return providerLabels[provider] || connectorName(provider);
+    return providerLabels[provider] || provider.charAt(0).toUpperCase() + provider.slice(1);
   }
   resetLookup() {
     this.lookupRequest++;
@@ -131,8 +141,7 @@ export class Onboarding {
       this.draft[field] = String(result.spec[field] ?? "");
     for (const field of ["input", "output", "cacheRead", "cacheWrite"])
       this.draft[field] = String(result.spec.cost?.[field] ?? "");
-    for (const field of Object.keys(flagLabels))
-      this.draft[field] = result.spec[field] ?? (field === "base" || field === "webui");
+    for (const field of Object.keys(flagLabels)) this.draft[field] = result.spec[field] ?? flagDefault(field);
     this.draft.tiers = JSON.stringify(result.spec.cost?.tiers ?? [], null, 2);
     this.advanced = false;
   }
@@ -191,29 +200,9 @@ export class Onboarding {
       this.provider = provider || this.providers[0]?.provider || "anthropic";
       this.model = this.firstModel();
     } else if (!this.model && !this.keepBaseModel) this.model = this.firstModel();
-    this.steps.slack = {
-      text: slack.data.configured ? "Connected" : "Optional",
-      tone: slack.data.configured ? "ok" : "muted",
-      summary: slack.data.configured
-        ? "Connected to " + (slack.data.teamName || slack.data.teamId || "a Slack workspace") + "."
-        : "Create the Slack app, install it, then add its bot and Socket Mode tokens.",
-      url: slack.data.createUrl || "https://api.slack.com/apps?new_app=1",
-    };
-    this.steps.teams = {
-      text: teams.data.configured ? "Connected" : "Optional",
-      tone: teams.data.configured ? "ok" : "muted",
-      summary: teams.data.configured
-        ? "Connected to bot " + teams.data.appId + "."
-        : "Register your own Teams bot, connect it here, and add the generated app to Teams.",
-    };
-    const configured = (catalog.data.catalog || []).filter((item: Data) => item.configured);
-    this.steps.oauth = {
-      text: configured.length ? configured.length + " configured" : "Optional",
-      tone: configured.length ? "ok" : "muted",
-      summary: configured.length
-        ? configured.map((item: Data) => connectorName(item.provider)).join(", ") + " available in the web UI."
-        : "Add Google, GitHub, Notion, or other OAuth clients to make those connectors available.",
-    };
+    this.steps.slack = slackStep(slack.data);
+    this.steps.teams = teamsStep(teams.data);
+    this.steps.oauth = oauthStep((catalog.data.catalog || []).filter((item: Data) => item.configured));
     this.draw();
     if (models.data.modelCatalogRefreshing)
       void this.context
@@ -223,7 +212,7 @@ export class Onboarding {
           this.mergeModels(fresh.data.models || []);
           this.draw();
         })
-        .catch(() => {});
+        .catch(swallowAs("admin: refresh model catalog", undefined));
   }
   keepsBaseModel() {
     return Boolean(this.baseModel) && !(this.models[this.provider] || []).some((m) => m.id === this.baseModel);
@@ -273,7 +262,7 @@ export class Onboarding {
       apiKey = this.apiKey.trim(),
       modelId = this.model;
     if (!apiKey) return this.say("Enter the provider API key.", "err");
-    this.providerMessage = "Validating with " + connectorName(provider) + "…";
+    this.providerMessage = "Validating with " + this.label(provider) + "…";
     this.providerTone = "saving";
     await this.busy(async () => {
       const saved = await this.context.api("PUT", "/api/model-providers/" + encodeURIComponent(provider), { apiKey });
@@ -291,7 +280,7 @@ export class Onboarding {
   async disableProvider() {
     if (this.providerBusy) return;
     const provider = this.provider;
-    if (!confirm("Disable the " + connectorName(provider) + " model key? Models from this provider will stop working."))
+    if (!confirm("Disable the " + this.label(provider) + " model key? Models from this provider will stop working."))
       return;
     await this.busy(async () => {
       const response = await this.context.api("DELETE", "/api/model-providers/" + encodeURIComponent(provider));
@@ -706,7 +695,7 @@ export class Onboarding {
                   ><input
                     id=${"model-registry-" + key}
                     type="checkbox"
-                    .checked=${this.draft[key] ?? (key === "base" || key === "webui")}
+                    .checked=${this.draft[key] ?? flagDefault(key)}
                     ?disabled=${this.registryBusy}
                     @change=${(e: Event) => {
                       this.draft[key] = (e.target as HTMLInputElement).checked;

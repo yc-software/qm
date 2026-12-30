@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { extractDirectives } from "../surfaces/reply-directives.ts";
-import type { SlackUser, ActorAssertion } from "./identity.ts";
+import type { SlackUser } from "./identity.ts";
+import type { ActorAssertion } from "../types.ts";
 import type { ExternalAudienceAccess } from "../surfaces/contract.ts";
 
 export type ExternalSlackAccess = ExternalAudienceAccess;

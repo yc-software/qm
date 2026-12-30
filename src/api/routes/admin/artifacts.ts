@@ -31,36 +31,41 @@ function adminCronDestination(v: unknown, current: Destination | undefined): Des
   };
 }
 
-export async function listAdminArtifacts(ctx: ApiCtx): Promise<void> {
-  const { res, app, deps, pathname } = ctx;
-  const resource = pathname.slice("/v1/admin/".length);
+export async function listAdminApps(ctx: ApiCtx): Promise<void> {
   const authz = await requireScopedAdmin(ctx);
   if (!authz) return;
   const { actor, scope } = authz;
-  audit(ctx, { principalId: actor.id, action: `${resource}.read`, resource, scopeLabel: scope });
+  const { app, deps } = ctx;
+  audit(ctx, { principalId: actor.id, action: "apps.read", resource: "apps", scopeLabel: scope });
   const visible = scopeOwnerFilter(scope).includes;
-  if (resource === "apps") {
-    const [apps, nameOf] = await Promise.all([app.listApps(), personNamer(app, deps)]);
-    const named = namer(nameOf);
-    const publishedApps = apps
-      .filter((d) => visible(d.ownerScopeId))
-      .map((d) => ({
-        id: d.id,
-        ownerScopeId: d.ownerScopeId,
-        name: d.displayName || d.name,
-        status: d.status,
-        currentVersion: d.currentVersion,
-        versions: d.versions.length,
-        createdBy: d.createdBy,
-        createdByName: named(d.createdBy),
-        createdAt: d.versions[0]?.createdAt,
-        lastAccessAt: d.lastAccessAt,
-        thumbnailAt: d.thumbnailAt,
-        publicUrl: app.appUrl(d),
-      }));
-    return sendJson(res, 200, { scopeId: scope, apps: publishedApps });
-  }
-  const [packs, allSkills] = await Promise.all([app.listSkillPacks(), app.listSkills()]);
+  const [apps, nameOf] = await Promise.all([app.listApps(), personNamer(app, deps)]);
+  const named = namer(nameOf);
+  const publishedApps = apps
+    .filter((d) => visible(d.ownerScopeId))
+    .map((d) => ({
+      id: d.id,
+      ownerScopeId: d.ownerScopeId,
+      name: d.displayName || d.name,
+      status: d.status,
+      currentVersion: d.currentVersion,
+      versions: d.versions.length,
+      createdBy: d.createdBy,
+      createdByName: named(d.createdBy),
+      createdAt: d.versions[0]?.createdAt,
+      lastAccessAt: d.lastAccessAt,
+      thumbnailAt: d.thumbnailAt,
+      publicUrl: app.appUrl(d),
+    }));
+  return sendJson(ctx.res, 200, { scopeId: scope, apps: publishedApps });
+}
+
+export async function listAdminSkills(ctx: ApiCtx): Promise<void> {
+  const authz = await requireScopedAdmin(ctx);
+  if (!authz) return;
+  const { actor, scope } = authz;
+  audit(ctx, { principalId: actor.id, action: "skills.read", resource: "skills", scopeLabel: scope });
+  const visible = scopeOwnerFilter(scope).includes;
+  const [packs, allSkills] = await Promise.all([ctx.app.listSkillPacks(), ctx.app.listSkills()]);
   const packsById = new Map(packs.map((p) => [p.id, p]));
   const skills = allSkills
     .filter((s) => visible(s.scopeId))
@@ -80,7 +85,7 @@ export async function listAdminArtifacts(ctx: ApiCtx): Promise<void> {
         ...(provenancePack ? { pack: { id: provenancePack.id, url: provenancePack.url } } : {}),
       };
     });
-  return sendJson(res, 200, { scopeId: scope, skills });
+  return sendJson(ctx.res, 200, { scopeId: scope, skills });
 }
 
 export async function putAdminCronRuntime(ctx: ApiCtx): Promise<void> {

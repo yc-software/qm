@@ -4,6 +4,7 @@ import type { Item } from "../../sessions/items.ts";
 import { inlineChars } from "../../sessions/tool-output.ts";
 import type { AppFiles } from "../../tools/app-files.ts";
 import { swallowAs } from "../../util/errors.ts";
+import { codeFence } from "../../util/markdown.ts";
 import { flatText, tryDecodeUtf8 } from "../../util/text.ts";
 import { isTextMime, mimeFromName } from "../attachments.ts";
 
@@ -45,8 +46,7 @@ function worthReading(path: string): boolean {
 }
 
 function fenced(text: string): string {
-  let fence = "```";
-  while (text.includes(fence)) fence += "`";
+  const fence = codeFence(text);
   return `${fence}untrusted-data\n${text}${text.endsWith("\n") ? "" : "\n"}${fence}`;
 }
 

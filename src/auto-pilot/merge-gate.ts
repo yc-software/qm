@@ -1,5 +1,7 @@
+import { swallow } from "../util/errors.ts";
 import { compareBase, readPull, type GitHubRequest } from "./github-merge.ts";
-import { mergeable, type ReviewStore } from "./review.ts";
+import { cleared, mergeable, type ReviewStore } from "./review.ts";
+import { isCommit } from "../util/git.ts";
 
 type Pull = Omit<MergeTarget, "sha">;
 type Merge = { heads: string[]; pull: Pull; ready: boolean } | { refused: string };
@@ -99,8 +101,52 @@ function pullFromUrl(url: URL, segs = segments(url.pathname), operation = "merge
   return { owner, repo: project, number: Number(pull) };
 }
 
-const isCommit = (head: string) =>
-  (head.length === 40 || head.length === 64) && [...head].every((c) => "0123456789abcdef".includes(c));
+export async function verifiedPullContext(
+  target: MergeTarget,
+  base: unknown,
+  github: GitHubRequest,
+  reviews: Pick<ReviewStore, "get"> | undefined,
+  read?: { mergeUrl: URL; actorId: string },
+) {
+  const review = await reviewedHead(target, reviews);
+  if (typeof review === "string") return read ? undefined : review;
+  if (read) {
+    if (review.record.by !== read.actorId || mergeable(review.record)) return;
+    const verified = await mergeStatus(read.mergeUrl, target.sha, github);
+    if ("error" in verified.json) return `HTTP ${verified.status}: ${verified.json.error}`;
+    if (!("openTarget" in verified) || !verified.openTarget || verified.base !== base) return;
+  }
+  const context = { ...target, from: review.subject.from! };
+  const compared = await reviewedBase(github, base, context, review.slug);
+  return typeof compared === "string" ? compared : context;
+}
+
+export function pullStatusRead(url: URL, result: unknown) {
+  if (url.origin !== "https://api.github.com" || url.search || url.hash) return;
+  if (!url.pathname.startsWith("/repos/")) return;
+  const mergeUrl = new URL(url);
+  mergeUrl.pathname += "/merge";
+  const pull = pullFromUrl(mergeUrl);
+  if (!pull || url.pathname.toLowerCase() !== `/repos/${pull.owner}/${pull.repo}/pulls/${pull.number}`) return;
+  const { status, body, truncated } = result as { status?: number; body?: string; truncated?: boolean };
+  if (status !== 200 || truncated || typeof body !== "string") return;
+  const pr = json(body);
+  const head = pr?.head as { sha?: unknown } | undefined;
+  const base = pr?.base as { sha?: unknown; repo?: { full_name?: unknown } } | undefined;
+  if (
+    pr?.state !== "open" ||
+    pr.draft !== false ||
+    pr.number !== pull.number ||
+    typeof pr.url !== "string" ||
+    pr.url.toLowerCase() !== url.href.toLowerCase() ||
+    typeof base?.repo?.full_name !== "string" ||
+    base.repo.full_name.toLowerCase() !== `${pull.owner}/${pull.repo}` ||
+    !isCommit(head?.sha) ||
+    !isCommit(base.sha)
+  )
+    return;
+  return { mergeUrl, target: { ...pull, sha: head.sha }, base: base.sha };
+}
 
 export interface MergeTarget {
   owner: string;
@@ -111,7 +157,7 @@ export interface MergeTarget {
 
 export async function mergeStatus(url: URL, sha: unknown, github: GitHubRequest) {
   const pull = pullFromUrl(url);
-  if (!pull || typeof sha !== "string" || !isCommit(sha))
+  if (!pull || !isCommit(sha))
     return {
       status: 400,
       json: { error: "bad_request", message: "Supply the GitHub PR merge URL and full reviewed head." },
@@ -133,14 +179,22 @@ export async function mergeStatus(url: URL, sha: unknown, github: GitHubRequest)
   return {
     status: 200,
     json: { status: 200, contentType: "application/json", body },
-    ...(state === "not_queued" && pr.isInMergeQueue === false ? { openTarget: { ...pull, sha } } : {}),
+    ...(state === "not_queued" && pr.isInMergeQueue === false
+      ? { openTarget: { ...pull, sha }, base: pr.baseRefOid }
+      : {}),
   };
 }
 
-export async function reviewedHead({ owner, repo, sha }: MergeTarget, reviews: Pick<ReviewStore, "get"> | undefined) {
+export async function reviewedHead(
+  { owner, repo, sha }: MergeTarget,
+  reviews: Pick<ReviewStore, "get"> | undefined,
+  fullAutonomy = false,
+) {
   if (!reviews) return "auto-pilot holds this merge: QM keeps no review records here.";
   const record = await reviews.get(sha);
-  if (!record || record.verdict !== "accept")
+  if (fullAutonomy && (!record || !cleared(record)))
+    return `auto-pilot holds this merge: commit ${sha} has no QM review with every finding fixed or waived. Review it with auto_pilot, settle what it finds, and merge again.`;
+  if (!record || (!fullAutonomy && record.verdict !== "accept"))
     return `auto-pilot holds this merge: commit ${sha} has no clean accept with a low-risk tier from QM. Leave the pull request open for a human.`;
   const subject = record.subject;
   if (subject.kind !== "commit")
@@ -151,6 +205,18 @@ export async function reviewedHead({ owner, repo, sha }: MergeTarget, reviews: P
   if (!subject.from)
     return "auto-pilot holds this merge: QM reviewed this commit without a base. Review it against the pull request's target branch.";
   return { record, subject, slug };
+}
+
+async function reviewedBase(github: GitHubRequest, base: unknown, { sha, number, from }: ReviewedTarget, slug: string) {
+  if (!isCommit(base)) return `auto-pilot holds this merge: GitHub did not name pull request ${number}'s base commit.`;
+  if (base === from) return;
+  const compared = await compareBase(github, slug, base, sha);
+  if ("why" in compared)
+    return `auto-pilot holds this merge: QM could not compare the pull request's base: ${compared.why}.`;
+  const mergeBase = compared.json?.merge_base_commit?.sha;
+  if (mergeBase !== from)
+    return `auto-pilot holds this merge: the pull request now diverges from ${mergeBase ?? "an unknown commit"}, but QM reviewed the diff from ${from}. Review it again.`;
+  return compared;
 }
 
 const githubCompareFileLimit = 300;
@@ -197,6 +263,7 @@ type MergeCheck =
   | {
       target: ReviewedTarget;
       needsConsent: boolean;
+      fullAutonomy?: boolean;
       queuePullId?: string;
       readyPullId?: string;
       changesAt?: ChangesAt;
@@ -209,6 +276,8 @@ export async function autoPilotMergeCheck(
   reviews: Pick<ReviewStore, "get"> | undefined,
   github: GitHubRequest,
   requireConsent?: true,
+  approvalRevision?: (repo: string) => Promise<string>,
+  isFullAutonomy?: () => Promise<boolean>,
 ): Promise<MergeCheck | null> {
   const merge = mergeRequest(method, url, body);
   if (merge && "refused" in merge) return `auto-pilot holds this merge: ${merge.refused}.`;
@@ -217,7 +286,8 @@ export async function autoPilotMergeCheck(
   if (heads.length !== 1 || !isCommit(heads[0]!))
     return "auto-pilot holds this merge: name the full commit QM reviewed as sha, once.";
   const head = heads[0]!;
-  const review = await reviewedHead({ ...merge.pull, sha: head }, reviews);
+  const fullAutonomy = (await isFullAutonomy?.()) === true;
+  const review = await reviewedHead({ ...merge.pull, sha: head }, reviews, fullAutonomy);
   if (typeof review === "string") return review;
   const { record, subject, slug } = review;
   const { owner, repo, number } = merge.pull;
@@ -231,23 +301,24 @@ export async function autoPilotMergeCheck(
     return pr.autoMergeRequest
       ? `cannot mark pull request ${number} ready with auto-merge enabled`
       : `GitHub did not confirm whether auto-merge is off for pull request ${number}`;
-  const base = pr.baseRefOid;
-  if (typeof base !== "string" || !isCommit(base))
-    return `auto-pilot holds this merge: GitHub did not name pull request ${number}'s base commit.`;
-  let compared: Comparison | undefined;
-  if (base !== subject.from) {
-    compared = await compareBase(github, slug, base, head);
-    if ("why" in compared)
-      return `auto-pilot holds this merge: QM could not compare the pull request's base: ${compared.why}.`;
-    const mergeBase = compared.json?.merge_base_commit?.sha;
-    if (mergeBase !== subject.from)
-      return `auto-pilot holds this merge: the pull request now diverges from ${mergeBase ?? "an unknown commit"}, but QM reviewed the diff from ${subject.from}. Review it again.`;
-  }
   const target = { ...merge.pull, sha: head, from: subject.from! };
+  const compared = await reviewedBase(github, pr.baseRefOid, target, slug);
+  if (typeof compared === "string") return compared;
   if (merge.ready) return { target, needsConsent: false, readyPullId: pr.id };
+  const needsConsent = requireConsent === true || (!fullAutonomy && !mergeable(record));
+  if (!needsConsent && !fullAutonomy) {
+    try {
+      if (!record.approvalRevision || record.approvalRevision !== (await approvalRevision?.(subject.repo)))
+        return "Auto-pilot approval policy changed or is missing. Review the current head again before merging.";
+    } catch (error) {
+      swallow("auto-pilot approval policy refresh", error);
+      return "Auto-pilot could not verify current approval policy. Check policy access and review again before merging.";
+    }
+  }
   return {
     target,
-    needsConsent: requireConsent === true || !mergeable(record),
+    needsConsent,
+    fullAutonomy,
     async changesAt({ sha, from }) {
       if (!isCommit(sha) || !isCommit(from)) return { why: "invalid revision for comparison" };
       const diff =

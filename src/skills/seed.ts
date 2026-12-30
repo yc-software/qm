@@ -1,8 +1,8 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import { isDeploymentJunkFile } from "../../cli/src/deployment-files.ts";
+import { isDeploymentJunkFile, isProbablyBinary } from "../../cli/src/deployment-files.ts";
 import type { ScopeId } from "../types.ts";
-import { parseSeedSkillFrontmatter } from "./frontmatter.ts";
+import { parseSkillFrontmatter } from "../../cli/src/frontmatter.ts";
 import {
   foreignSkillCollision,
   safeSkillFilePath,
@@ -12,11 +12,6 @@ import {
   type SkillManifest,
   type SkillStore,
 } from "./skill-store.ts";
-
-export function isProbablyBinary(bytes: Buffer): boolean {
-  if (bytes.includes(0)) return true;
-  return !Buffer.from(bytes.toString("utf8"), "utf8").equals(bytes);
-}
 
 function canonicalFilesKey(files: SkillFile[] | undefined): string {
   return [...(files ?? [])]
@@ -67,10 +62,6 @@ function readSkillFiles(skillDir: string): SkillFile[] {
     if (a.path > b.path) return 1;
     return 0;
   });
-}
-
-export function parseSeedSkill(raw: string, sourcePath: string): SkillManifest {
-  return parseSeedSkillFrontmatter(raw, sourcePath);
 }
 
 export type UpsertOutcome = "installed" | "updated" | "skipped" | "foreign";
@@ -125,8 +116,10 @@ export function readSeedSkills(dir: string, createdBy: string, reviewer: string)
       if (isDeploymentJunkFile(entry)) return [];
       const skillPath = join(dir, entry, "SKILL.md");
       if (!existsSync(skillPath) || !statSync(skillPath).isFile()) return [];
-      const manifest = parseSeedSkill(readFileSync(skillPath, "utf8"), skillPath);
-      manifest.files = readSkillFiles(join(dir, entry));
+      const manifest = {
+        ...parseSkillFrontmatter(readFileSync(skillPath, "utf8"), skillPath),
+        files: readSkillFiles(join(dir, entry)),
+      };
       return [{ manifest, createdBy, reviewer }];
     });
 }

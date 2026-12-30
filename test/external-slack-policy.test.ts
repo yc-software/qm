@@ -1,3 +1,4 @@
+import { testTenant } from "./support/test-tenant.ts";
 import { createSlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -123,6 +124,7 @@ test("external account directory lookups admit only company workspace DMs", asyn
       users: { info: async () => ({ user }) },
     };
     const directory = createDirectory({
+      tenant: testTenant,
       core: {} as SlackCoreClient,
       ids,
       externalAccess: policy,
@@ -247,10 +249,11 @@ test("handoff preserves request and participant list, runs in requester DM, and 
   await continueInPrivate(f.core, "source-run", "Create the invite using my calendar", lookup);
   assert.deepEqual(f.opened, ["UEMPLOYEE", "UEMPLOYEE"]);
   assert.equal(f.work.size, 1);
-  assert.equal(f.posts.length, 2);
-  assert.equal(f.posts[0]?.text, PRIVATE_CONTINUATION_ACK);
-  assert.equal(f.posts[1]?.channel, "DPRIVATE");
-  assert.equal(f.posts[1]?.text, "Synthetic private answer");
+  assert.deepEqual(
+    f.posts.map((post) => post.text),
+    [PRIVATE_CONTINUATION_ACK],
+    "the DM job owns the answer",
+  );
   const request = f.submissions[0]!;
   assert.equal(request.actor.externalId, f.source.actor.externalId);
   assert.equal(request.conversation.kind, "dm");

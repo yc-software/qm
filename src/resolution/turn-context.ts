@@ -20,7 +20,6 @@ import {
 import { deliveredCards, shownFacts } from "../memory/recall-delta.ts";
 import { brainCards } from "../memory/brain-card.ts";
 import type { Item } from "../sessions/items.ts";
-import { RECALL_MAX_CHARS } from "../memory/notebook.ts";
 import type { AclStore } from "../acl/acl-store.ts";
 import { parseRef } from "../acl/resource-ref.ts";
 import { entitledScopes, loadsScopeContext } from "./context-filter.ts";
@@ -38,7 +37,7 @@ import {
   type MemoryService,
 } from "../memory/memory-service.ts";
 import { connectorTool, uniqueTools, type McpToolDescriptor } from "../mcp/mcp-tool-service.ts";
-import type { MemoryFact } from "../memory/facts.ts";
+import { RECALL_MAX_CHARS, type MemoryFact } from "../memory/facts.ts";
 import { recallMemoryScopes, type MemoryPolicy } from "../memory/policy.ts";
 import type { SkillStore, GrantedSkillRef } from "../skills/skill-store.ts";
 import type { PersonaService } from "../personas/persona-service.ts";

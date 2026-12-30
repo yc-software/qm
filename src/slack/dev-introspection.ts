@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomUUID } from "node:crypto";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { json, readBody } from "../../plugins/chassis/src/http.ts";
-import { sleep } from "./lib.ts";
+import { sleep } from "../util/async.ts";
 
 const CANARY_PREFIX = "qm-canary:";
 
@@ -208,12 +208,7 @@ async function handleRequest(
 
 async function readJsonBody(req: IncomingMessage): Promise<any> {
   const raw = await readBody(req, 64 * 1024);
-  if (!raw) return {};
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return {};
-  }
+  return raw ? JSON.parse(raw) : {};
 }
 
 function numberOr(value: unknown, fallback: number): number {

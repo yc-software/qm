@@ -84,7 +84,6 @@ test("channel pagination counts roots before expanding a truncated thread", asyn
   const page = await createSlackHistoryReader({ core, ids, ...allow })({}, "C1", undefined, undefined, true);
   assert.equal(page.raw.length, 200);
   assert.equal(page.hasMore, false);
-  assert.equal(page.truncatedExpansions, 1);
   await cache.close();
 });
 

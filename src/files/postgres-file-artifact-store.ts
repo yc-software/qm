@@ -8,7 +8,7 @@ import { reportFailure } from "../util/errors.ts";
 import { editBlobKey, isEditBlobKey, type DurableByteStore } from "./durable-byte-store.ts";
 import {
   FileArtifactDeletedError,
-  clampLimit,
+  clampFilePageLimit,
   decodeCursor,
   encodeCursor,
   type FileArtifact,
@@ -79,7 +79,7 @@ export function createPostgresFileArtifactStore(
         ? sharedRefs.filter((ref) => ref.ownerScopeId === opts.ownerScope)
         : sharedRefs;
     if (owned.length === 0 && !refs?.length) return { files: [] };
-    const limit = clampLimit(opts?.limit);
+    const limit = clampFilePageLimit(opts?.limit);
     const cursor = opts?.cursor ? decodeCursor(opts.cursor) : null;
     const params: unknown[] = [owned as string[]];
     let access = "owner_scope_id = ANY($1::text[])";

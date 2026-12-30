@@ -1,5 +1,6 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { ProviderTurnError, TRANSIENT_ERROR_CODES, type ProviderErrorCode } from "../core/turn-error.ts";
+import type { ProviderErrorInfo } from "./provider-capture.ts";
 
 const AUTH_TYPES = new Set(["authentication_error", "permission_error", "invalid_api_key"]);
 const TRANSIENT_TYPES = new Set(["overloaded_error", "api_error", "timeout_error"]);
@@ -7,13 +8,36 @@ const CONTEXT_CODES = new Set(["context_length_exceeded"]);
 const NOT_FOUND_CODES = new Set(["model_not_found"]);
 const REFUSAL_STOP_REASONS = new Set(["refusal", "content_filter"]);
 const POLICY_CODES = new Set(["cyber_policy"]);
-const ACCOUNT_CODES = new Set(["insufficient_credits", "insufficient_quota"]);
+const ACCOUNT_CODES = new Set([
+  "insufficient_credits",
+  "insufficient_quota",
+  "usage_limit_reached",
+  "usage_not_included",
+]);
 const INVALID_REQUEST_ACCOUNT_MESSAGES = [
   "credit balance is too low",
   "you have reached your specified api usage limits",
   "you have reached your specified workspace api usage limits",
 ];
 const RETRYABLE_CODES = new Set<ProviderErrorCode>([...TRANSIENT_ERROR_CODES, "unknown"]);
+const DELIBERATE_STOP_REASONS = new Set([
+  ...REFUSAL_STOP_REASONS,
+  "sensitive",
+  "incomplete.content_filter",
+  "guardrail_intervened",
+  "content_filtered",
+  "SAFETY",
+  "RECITATION",
+  "BLOCKLIST",
+  "PROHIBITED_CONTENT",
+  "SPII",
+  "IMAGE_SAFETY",
+  "IMAGE_PROHIBITED_CONTENT",
+  "IMAGE_RECITATION",
+  "ESCALATION",
+  "PUP_LIMITED_DISABLED",
+  "MODEL_ARMOR",
+]);
 
 export interface ContextUsage {
   contextWindow?: number | undefined;
@@ -27,7 +51,7 @@ function nearWindow(usage: ContextUsage | undefined): boolean {
   return !!contextWindow && !!lastInputTokens && lastInputTokens >= contextWindow * NEAR_WINDOW_RATIO;
 }
 
-type ProviderFailure = Pick<AssistantMessage, "providerError" | "rawStopReason" | "errorMessage">;
+type ProviderFailure = Pick<AssistantMessage, "rawStopReason" | "errorMessage"> & { providerError?: ProviderErrorInfo };
 
 function isInvalidRequestAccountError(
   status: number | undefined,
@@ -50,7 +74,7 @@ function providerErrorCode(
   if (
     type === "billing_error" ||
     status === 402 ||
-    (code && ACCOUNT_CODES.has(code)) ||
+    [type, code].some((value) => value && ACCOUNT_CODES.has(value)) ||
     isInvalidRequestAccountError(status, type, bodyMessage)
   )
     return "account";
@@ -97,6 +121,7 @@ export function providerTurnError(reported: ProviderFailure, usage?: ContextUsag
     ? `Model provider API error${type ? ` (${type})` : ""}: ${bodyMessage}`
     : raw || "The agent stopped with an error";
   const retryable =
-    RETRYABLE_CODES.has(code) && !(code === "unknown" && (status !== undefined || failed.rawStopReason));
+    RETRYABLE_CODES.has(code) &&
+    !(code === "unknown" && (status !== undefined || DELIBERATE_STOP_REASONS.has(failed.rawStopReason ?? "")));
   return new ProviderTurnError(message, { code, retryable, status, raw });
 }

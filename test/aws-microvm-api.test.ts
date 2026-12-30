@@ -188,6 +188,18 @@ test("readiness reuses only the supplied observation and checks again on the nex
   await assert.rejects(client.ensureRunning("one", "endpoint", { microvmId: "two", state: "RUNNING" }), /another body/);
 });
 
+test("a failed resume is named when the daemon never comes up", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const { fetchImpl } = fakeFetch(() => ({ status: 503 }));
+  const resume = async () => Promise.reject(new Error("quota exceeded"));
+  const api = { createAuthToken: async () => "tok", resume } as unknown as AwsMicrovmApi;
+  const client = createMicrovmClient(api, { agentPort: 8080, tokenTtlMinutes: 30, fetchImpl });
+  const ready = client.ensureRunning("one", "endpoint", { microvmId: "one", state: "SUSPENDED" });
+  const failure = assert.rejects(ready, /after resume failed: quota exceeded: http 503/);
+  for (let i = 0; i < 40; i++) await new Promise<void>((r) => setImmediate(() => r(t.mock.timers.tick(5_000))));
+  await failure;
+});
+
 test("control-plane reads retry throttling and outages, and failures carry the AWS request id", async () => {
   const replies = [
     { status: 429, body: { message: "Rate exceeded" }, headers: { "retry-after": "0" } },

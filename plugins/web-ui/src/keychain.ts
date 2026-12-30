@@ -5,7 +5,7 @@ import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { connectorLogo } from "./connector-logo";
-import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
+import { deepLinkPath, syncViewUrl, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { appState } from "./shell";
 import { listBackLink, listGroupsTpl, listPageTpl, listRowsTpl } from "./list-page";
 import { tip } from "./tooltip";
@@ -104,10 +104,7 @@ function showToast(text: string): void {
 
 function syncUrl(push = false): void {
   if (navigationInFlight()) return;
-  const next = deepLinkPath(UI_BASE, "keychain", null, null, openId);
-  if (`${location.pathname}${location.search}` === next) return;
-  if (push) history.pushState(null, "", next);
-  else history.replaceState(null, "", next);
+  syncViewUrl("keychain", openId, push);
 }
 
 function rowOf(id: string | null): HTMLElement | undefined {
@@ -501,13 +498,13 @@ function draw(): void {
 export async function renderKeychain(): Promise<void> {
   if (appState.currentView !== "keychain") return;
   const seq = appState.viewRenderSeq;
-  const load = operations.beginLoad();
+  const load = ++operations.load;
   draw();
   const [connectors, overview] = await Promise.allSettled([
     api<{ providers?: Record<string, KeychainProvider> }>("/api/connectors"),
     api<Partial<Omit<KeychainData, "providers">>>("/api/keychain/overview"),
   ]);
-  if (seq !== appState.viewRenderSeq || !operations.isCurrentLoad(load) || appState.currentView !== "keychain") return;
+  if (seq !== appState.viewRenderSeq || load !== operations.load || appState.currentView !== "keychain") return;
   const next: KeychainData = data ?? {
     providers: {},
     credentials: [],
@@ -560,8 +557,9 @@ export async function renderKeychain(): Promise<void> {
 }
 
 async function runMutation(request: () => Promise<unknown>, done: string, failed: string): Promise<void> {
-  const operation = operations.beginMutation();
-  if (!operation) return;
+  if (operations.mutationInFlight) return;
+  operations.mutationInFlight = true;
+  const epoch = operations.epoch;
   notice = "";
   closeDialog();
   let failure = "";
@@ -570,7 +568,8 @@ async function runMutation(request: () => Promise<unknown>, done: string, failed
   } catch (error) {
     failure = errMessage(error, failed);
   }
-  if (!operations.finishMutation(operation)) return;
+  if (epoch !== operations.epoch) return;
+  operations.mutationInFlight = false;
   if (failure) notice = failure;
   else showToast(done);
   await renderKeychain();
@@ -638,8 +637,9 @@ async function createDrop(event: SubmitEvent): Promise<void> {
   event.preventDefault();
   const pending = draft;
   if (!pending) return;
-  const epoch = operations.beginDrop();
-  if (epoch === null) return;
+  if (operations.dropInFlight) return;
+  operations.dropInFlight = true;
+  const epoch = operations.epoch;
   pending.error = "";
   draw();
   try {
@@ -647,35 +647,35 @@ async function createDrop(event: SubmitEvent): Promise<void> {
       method: "POST",
       body: JSON.stringify({ service: pending.service, envKey: pending.envKey, purpose: pending.purpose }),
     });
-    if (!operations.isCurrentEpoch(epoch)) return;
+    if (epoch !== operations.epoch) return;
     if (!result.url) throw new Error("No one-time page URL was returned.");
     pending.dropUrl = result.url;
   } catch (error) {
-    if (!operations.isCurrentEpoch(epoch)) return;
+    if (epoch !== operations.epoch) return;
     pending.error = errMessage(error, "Could not create the one-time page.");
   } finally {
-    if (operations.isCurrentEpoch(epoch)) {
-      operations.finishDrop(epoch);
+    if (epoch === operations.epoch) {
+      operations.dropInFlight = false;
       draw();
     }
   }
 }
 
 async function startConnector(provider: string): Promise<void> {
-  const epoch = operations.captureEpoch();
+  const epoch = operations.epoch;
   notice = "";
   try {
     const result = await api<{ authorizeUrl?: string }>(`/api/connectors/${encodeURIComponent(provider)}/start`, {
       method: "POST",
     });
-    if (!operations.isCurrentEpoch(epoch)) return;
+    if (epoch !== operations.epoch) return;
     if (result.authorizeUrl) {
       location.href = result.authorizeUrl;
       return;
     }
     notice = "No authorization URL was returned.";
   } catch (error) {
-    if (!operations.isCurrentEpoch(epoch)) return;
+    if (epoch !== operations.epoch) return;
     notice = errMessage(error, "Could not start the connector.");
   }
   draw();

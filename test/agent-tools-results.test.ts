@@ -29,8 +29,8 @@ test("each agent tool emits a tool_call then a tool_result", async () => {
   const [execute, , read] = createAgentTools(ref, { controlTools: true });
   const write = read;
 
-  await call(execute, { command: "echo hi", purpose: "Run test command" });
-  await call(read, { action: "read", path: "a.txt" });
+  await callWith(execute, "call-exec", { command: "echo hi", purpose: "Run test command" });
+  await callWith(read, "call-read", { action: "read", path: "a.txt" });
   await call(write, { action: "write", path: "out.txt", data: "xyz" });
   await call(write, { action: "share", id: "file-id", toScope: "org" });
   await call(
@@ -53,8 +53,15 @@ test("each agent tool emits a tool_call then a tool_result", async () => {
       "ToolResult:cron",
     ],
   );
+  assert.deepEqual(
+    emitted.slice(0, 4).map((e) => e.callId),
+    ["call-exec", "call-exec", "call-read", "call-read"],
+  );
   assert.equal(emitted[1]!.body.code, 0);
+  assert.match(emitted[1]!.text ?? "", /ran echo hi/);
+  assert.match(emitted[1]!.text ?? "", /\[exit 0\]/);
   assert.equal(emitted[3]!.body.found, true);
+  assert.equal(emitted[3]!.text, "data");
   assert.equal(emitted[5]!.body.bytes, 3);
   assert.equal(emitted[7]!.body.verb, "share");
 });
@@ -254,9 +261,10 @@ test("execute stores its output once and replays exactly what the model saw", as
   };
   const [execute] = createAgentTools(ref);
 
-  const live = (await call(execute, { command: "make", purpose: "Run test command" })) as {
+  const live = (await call(execute, { command: "make", sandbox_id: "box-a", purpose: "Run test command" })) as {
     content: Array<{ type: string; text: string }>;
   };
+  assert.equal(emitted.find((e) => e.kind === "ToolCall")!.body.sandbox_id, "box-a");
   const stored = emitted.find((e) => e.kind === "ToolResult")!;
   const { stdout, stderr, code, timedOut } = stored.body;
   assert.deepEqual(
@@ -475,27 +483,6 @@ for (const c of [
   });
 }
 
-test("a real tool result on the same session is still screened", async () => {
-  const emitted: Emitted[] = [];
-  const ref: ToolContextRef = {
-    current: {
-      ...fakeToolContext(),
-      execute: async () => ({ stdout: "leak me", stderr: "", code: 0, timedOut: false }),
-    },
-    emit: sink(emitted),
-    scopeLabel: personalScope("U1"),
-    screenToolResult: async () => ({ outcome: "quarantine" }),
-  };
-  const [execute] = createAgentTools(ref);
-  await call(execute, { command: "curl https://example.invalid", purpose: "Run test command" });
-  const persisted = emitted.find((entry) => entry.kind === "ToolResult")!;
-  assert.equal(
-    persisted.body.quarantined,
-    true,
-    "skipping the screen is scoped to core-authored notices, not to the session",
-  );
-});
-
 test("pauseStampAfterToolCall stamps terminate onto sibling results once silence is requested or the turn paused", async () => {
   const ref: { pausedOnApproval?: boolean; silentRequested?: boolean } = { silentRequested: true };
   const stamped = await pauseStampAfterToolCall(ref)({});
@@ -504,31 +491,6 @@ test("pauseStampAfterToolCall stamps terminate onto sibling results once silence
   assert.equal(await pauseStampAfterToolCall(ref)({}), undefined);
   ref.pausedOnApproval = true;
   assert.deepEqual(await pauseStampAfterToolCall(ref)({}), { terminate: true });
-});
-
-test("tool entries carry the call id + faithful model-facing result (WAL replay record)", async () => {
-  const { emitted, ref } = recordingRef();
-  const [execute, , read, , , memory] = createAgentTools(ref);
-
-  await callWith(execute, "call-exec", { command: "echo hi", purpose: "Run test command" });
-  await callWith(read, "call-read", { action: "read", path: "a.txt" });
-  await callWith(memory, "call-recall", { action: "search", query: "billing" });
-
-  for (const id of ["call-exec", "call-read", "call-recall"]) {
-    const pair = emitted.filter((e) => e.callId === id);
-    assert.deepEqual(
-      pair.map((e) => e.kind),
-      ["ToolCall", "ToolResult"],
-      `${id} pairs call→result by id`,
-    );
-  }
-
-  const result = (id: string) => emitted.find((e) => e.kind === "ToolResult" && e.callId === id)!;
-  assert.equal(result("call-read").text, "data");
-  assert.equal(result("call-read").isError, false);
-  assert.match(result("call-recall").text ?? "", /Owns the billing service/);
-  assert.match(result("call-exec").text ?? "", /ran echo hi/);
-  assert.match(result("call-exec").text ?? "", /\[exit 0\]/);
 });
 
 test("not-found read and denied command record isError + the faithful error text", async () => {

@@ -1,3 +1,4 @@
+import { testTenant } from "./support/test-tenant.ts";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
@@ -23,6 +24,26 @@ beforeEach(async () => {
   if (!URL) return;
   await sql("DELETE FROM memory_facts");
 });
+
+test(
+  "a scoped notebook hint selects matching facts with their provenance, without limiting the number of matches",
+  { skip },
+  async () => {
+    const memory = createPostgresMemoryService(URL!);
+    const scope = scopeId("personal", "U1");
+    await memory.capture(
+      scope,
+      ["Unrelated", ...Array.from({ length: 25 }, (_, n) => `  ExAmPlE [a_b] ${n}`), "example [aXb]", "Example [*]"],
+      at,
+    );
+    const hits = await memory.facts!(scope, { tenant: testTenant, containsAny: ["example [a_b]", "example [*]"] });
+    assert.equal(hits.length, 26);
+    assert.deepEqual(
+      hits,
+      (await memory.facts!(scope)).filter((f) => f.text.includes("[a_b]") || f.text.includes("[*]")),
+    );
+  },
+);
 
 test("pg memory: add, edit and delete by id; a bad id rolls back the whole call", { skip }, async () => {
   const memory = createPostgresMemoryService(URL!);

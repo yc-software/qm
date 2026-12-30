@@ -4,6 +4,7 @@ export function fakeRes() {
   const out = { status: 0, body: undefined as unknown };
   return {
     res: {
+      setHeader() {},
       getHeader() {},
       writeHead(status: number) {
         out.status = status;

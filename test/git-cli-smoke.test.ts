@@ -103,7 +103,7 @@ exit 2
   assert.match(result.output, /git cli error: kind=host_unreachable tool=gh/);
 });
 
-test("git CLI smoke can require glab binary and auth explicitly", () => {
+test("git CLI smoke requiring glab auth also requires the glab binary", () => {
   const dir = fakeBin();
   writeExecutable(
     dir,
@@ -115,7 +115,7 @@ exit 2
 `,
   );
 
-  const missing = runSmokeCommand({ requireGlab: true }, dir);
+  const missing = runSmokeCommand({ requireGlabAuth: true }, dir);
   assert.equal(missing.code, 1);
   assert.match(missing.output, /git cli error: kind=binary_missing tool=glab/);
 

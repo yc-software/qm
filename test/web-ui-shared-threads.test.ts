@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, publicRoom, seedChannels } from "./support/directory-fixtures.ts";
 import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../plugins/chassis/src/portal-identity.ts";
 import "./support/auto-fake-sprites.ts";
 
@@ -71,13 +72,7 @@ async function waitForSession(user: string, threadRef: string): Promise<SessionR
 }
 
 test("a channel member can continue a teammate's shared web thread; outsiders and personal claims can't", async () => {
-  await built.app.upsertChannels(
-    [{ channelId: "C2", name: "sekrit", isPrivate: true }],
-    [
-      { channelId: "C2", principalId: "alice" },
-      { channelId: "C2", principalId: "bob" },
-    ],
-  );
+  await seedChannels(built.app, [privateRoom("C2", "sekrit")], [channelPair("C2", "alice"), channelPair("C2", "bob")]);
 
   const aliceTurn = await fetch(
     `${coreBase}/api/turn`,
@@ -172,10 +167,7 @@ test("a person's own chats stay writable whichever login started them; Slack thr
 });
 
 test("someone who can start a chat in a public channel can keep going in it", async () => {
-  await built.app.upsertChannels(
-    [{ channelId: "C4", name: "town-square", isPrivate: false }],
-    [{ channelId: "C4", principalId: "alice" }],
-  );
+  await seedChannels(built.app, [publicRoom("C4", "town-square")], [channelPair("C4", "alice")]);
   const first = await fetch(
     `${coreBase}/api/turn`,
     asUser("erin", {

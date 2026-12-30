@@ -12,7 +12,7 @@ import { watchBots } from "./bot-watch";
 import { openPersonaChat } from "./bot-chat";
 import { openSession, renderList, sessionsState, sessionTitle, startChatWithDraft } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
-import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
+import { parseDeepLink, syncViewUrl, UI_BASE } from "./deep-link";
 import { renderSidebarTop, switchView } from "./shell";
 import { navigationInFlight } from "./url-history";
 import { projectIconTpl } from "./project-icon";
@@ -266,7 +266,7 @@ function rosterSummary(statuses: readonly BotStatus[]): TemplateResult {
     ${counts.map(
       ({ state, count }) =>
         html`<span class="bot-roster-item" data-state=${state}
-          ><span class="bot-roster-dot" aria-hidden="true"></span
+          ><span class="bot-status-dot" aria-hidden="true"></span
           ><b>${count}</b> ${BOT_STATE_LABELS[state].toLowerCase()}</span
         >`,
     )}
@@ -426,10 +426,7 @@ export function routePersonasHistory(personaId: string | null): void {
 
 function syncPersonaUrl(personaId: string | null, push = false, manage = false): void {
   if (appState.currentView !== "personas" || navigationInFlight()) return;
-  const next = deepLinkPath(UI_BASE, "personas", null, null, personaId, manage ? "manage" : null);
-  if (`${location.pathname}${location.search}` === next) return;
-  if (push) history.pushState(null, "", next);
-  else history.replaceState(null, "", next);
+  syncViewUrl("personas", personaId, push, manage ? "manage" : null);
 }
 
 async function fetchPersona(id: string): Promise<PersonaDetail> {
@@ -536,7 +533,7 @@ async function openPersona(
 }
 
 export function personaName(personaId: string): string {
-  return personasState.list.find((p) => p.id === personaId)?.name ?? "Bot";
+  return personaById(personaId)?.name ?? "Bot";
 }
 
 export function sessionPersonaChip(
@@ -544,8 +541,8 @@ export function sessionPersonaChip(
 ): TemplateResult | typeof nothing {
   const personaId = session?.personaId;
   if (!session?.id || !personaId) return nothing;
-  const persona = personasState.list.find((p) => p.id === personaId);
-  const name = personaName(personaId);
+  const persona = personaById(personaId);
+  const name = persona?.name ?? "Bot";
   const bot = { id: personaId, icon: persona?.icon };
   return html`<span class="session-persona-badge" style=${botTintStyle(bot)}>
     <button

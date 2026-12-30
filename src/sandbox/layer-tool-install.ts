@@ -20,7 +20,7 @@ const STEP_TIMEOUT_SEC = 60;
 const PROBE_MISS_EXIT = 44;
 
 const failureDetail = (result: { code: number; stdout: string; stderr: string; timedOut?: boolean }): string =>
-  execFailureDetail({ ...result, timedOut: result.timedOut ?? false }, STEP_TIMEOUT_SEC).slice(0, 200);
+  execFailureDetail({ ...result, timedOut: result.timedOut ?? false }, STEP_TIMEOUT_SEC);
 
 const sha256 = (data: Uint8Array): string => createHash("sha256").update(data).digest("hex");
 

@@ -1,3 +1,4 @@
+import { channelPair, seedChannels, seedMembers, testChannel, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -7,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "./support/build-app.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import type { CronScript } from "../src/triggers/types.ts";
 import { scopeId } from "../src/types.ts";
@@ -35,7 +37,7 @@ async function setup() {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "cron-script-")) }));
   await selectDefaultSandbox(built, OWNER, HOME);
   const control = createControlService(built.app, built.scheduler);
-  return { built, control };
+  return { built, control: { ...control, createCron: control.createCron.bind(control, testTenant) } };
 }
 
 async function fireOnce(script: CronScript) {
@@ -105,8 +107,8 @@ test("a script needs a task cron and is removed by patch null or a switch to tex
 test("a script's trial runs in the cron's scope from any room and keeps it only on exit 0 or 1", async () => {
   const { built, control } = await setup();
   const c9 = scopeId("channel", "C9");
-  await built.app.upsertDirectory([{ principalId: OWNER, displayName: "Owner", type: "internal" }]);
-  await built.app.upsertChannels([{ channelId: "C9", name: "eng" }], [{ channelId: "C9", principalId: OWNER }]);
+  await seedMembers(built.app, [testMember(OWNER, "Owner")]);
+  await seedChannels(built.app, [testChannel("C9", "eng")], [channelPair("C9", OWNER)]);
   const elsewhere = { ...claims(), scopeId: c9, audienceScopeId: c9, destination: undefined, destinations: [] };
   const create = (command: string, from = claims()) =>
     control.createCron(

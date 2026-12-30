@@ -3,6 +3,7 @@ import type {
   CommandApprovalGrant,
   Destination,
   EgressPolicy,
+  OverheardMessage,
   Principal,
   ScopeId,
   TurnRequest,
@@ -15,6 +16,7 @@ import type { DeliveryStore } from "../../delivery/delivery-store.ts";
 import type { SkillBundle, SkillBundleStore } from "../../skills/skill-bundle-store.ts";
 import type { SkillResolution } from "../../skills/skill-store.ts";
 import { hostMatches } from "../../resolution/egress-policy.ts";
+import { samePerson } from "../../directory/person.ts";
 import { swallow } from "../../util/errors.ts";
 import { hashId } from "../../util/crypto.ts";
 import type { PersonaForTurn } from "../../personas/persona-service.ts";
@@ -157,37 +159,29 @@ export function renderNextPromptTranscript(items: Item[]): string | undefined {
   return `<conversation>\n${lines.join("\n\n")}\n</conversation>`;
 }
 
-const DELIVERY_NOTE_ITEM_MAX_CHARS = 200;
-
-export async function recentPrincipalDeliveryNote(
+export async function postsFromOtherConversations(
   deliveries: DeliveryStore,
   threadRef: string,
-  since = 0,
-): Promise<string> {
-  const recent = (await deliveries.listByRecipientThread(threadRef, { limit: 5 })).filter(
-    (d) => (d.deliveredAt ?? d.createdAt) > since,
-  );
-  if (!recent.length) return "";
-  const lines = recent.map((d) => {
-    const from = d.destination.onBehalfOf ? ` from ${d.destination.onBehalfOf}` : "";
+  since: number | undefined,
+): Promise<OverheardMessage[]> {
+  const posts = await deliveries.listByRecipientThread(threadRef, { since });
+  return posts.map((d) => {
+    const { onBehalfOf, target } = d.destination;
     const p = d.provenance;
     const title = p?.sourceTitle?.trim();
-    const meta = [
-      p?.trigger,
-      p?.sourceId ? `id=${p.sourceId}` : undefined,
-      title ? `title=${JSON.stringify(title)}` : undefined,
-      p?.sourceSessionId ? `session=${p.sourceSessionId}` : undefined,
-      p?.fireKey ? `fire=${p.fireKey}` : undefined,
-    ].filter(Boolean);
-    const tag = meta.length ? ` [${meta.join(" ")}]` : "";
-    const flattened = d.text.trim().replace(/\s+/g, " ");
-    const text =
-      flattened.length > DELIVERY_NOTE_ITEM_MAX_CHARS
-        ? `${flattened.slice(0, DELIVERY_NOTE_ITEM_MAX_CHARS)}…`
-        : flattened;
-    return `- ${new Date(d.deliveredAt ?? d.createdAt).toISOString()}${tag}${from}: ${text}`;
+    const name = [
+      `posted here from ${p?.trigger ?? "another conversation"}`,
+      p?.sourceId ? `id=${p.sourceId}` : "",
+      title ? `title=${JSON.stringify(title)}` : "",
+      p?.sourceSessionId ? `session=${p.sourceSessionId}` : "",
+      onBehalfOf && !samePerson(onBehalfOf, target) ? `for ${onBehalfOf}` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const files = d.attachments?.map((file) => file.name);
+    const ts = d.messageTs ?? String((d.deliveredAt ?? d.createdAt) / 1000);
+    return { ts, role: "self", name, text: d.text, ...(files ? { files } : {}) };
   });
-  return ["Delivered here since the user's last message (delivery events, not your turns):", ...lines].join("\n");
 }
 
 function principalAssertion(p: Principal): ActorAssertion {
@@ -196,6 +190,7 @@ function principalAssertion(p: Principal): ActorAssertion {
     ...(p.type === "guest" ? { isExternalGuest: true } : {}),
     ...(p.teamIds ? { teamIds: p.teamIds } : {}),
     ...(p.displayName ? { displayName: p.displayName } : {}),
+    ...(p.outsiderKey ? { outsiderKey: p.outsiderKey } : {}),
   };
 }
 
@@ -234,6 +229,7 @@ export function replayableRequest(input: OrchestratorInput): TurnRequest {
     ...(input.detectOpener ? { detectOpener: input.detectOpener } : {}),
     ...(input.attachments?.length ? { attachments: input.attachments } : {}),
     ...(input.inboundNotes?.length ? { inboundNotes: input.inboundNotes } : {}),
+    ...(input.modelAccount ? { modelAccount: input.modelAccount } : {}),
     ...(input.model ? { model: input.model } : {}),
     ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
     ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
@@ -314,7 +310,7 @@ export interface TurnPostKeys {
   seed(completed: number): void;
   take(): number;
   key(destination: Destination, seq: number): string;
-  isFinalPostKey(key: string): boolean;
+  postSlot(key: string): number | undefined;
   readonly postPrefix: string;
   readonly ackKey: string;
 }
@@ -332,16 +328,16 @@ export function turnPostKeys(turnKey: string): TurnPostKeys {
     key(destination, seq) {
       return `${postPrefix}${destination.type}:${destination.target}:${seq}`;
     },
-    isFinalPostKey(key) {
-      if (!key.startsWith(postPrefix)) return false;
+    postSlot(key) {
+      if (!key.startsWith(postPrefix)) return undefined;
       const slot = key.slice(key.lastIndexOf(":") + 1);
       const n = Number(slot);
-      return slot.length > 0 && Number.isInteger(n) && n >= 0 && String(n) === slot;
+      return slot.length > 0 && Number.isInteger(n) && n >= 0 && String(n) === slot ? n : undefined;
     },
   };
 }
 
-export function deliveryCandidatesFor(
+export function candidateDestinationsFor(
   request: Pick<Partial<TurnRequest>, "surface" | "deliveryTarget" | "deliveryCandidates">,
   sessionScopeId: ScopeId,
 ): { candidates: CandidateDestination[]; defaultKey?: string } {
@@ -378,7 +374,7 @@ export function resolveTurnDelivery(turn: {
   persona: PersonaForTurn | null;
 }) {
   const { deps, input, scopeId, persona } = turn;
-  const delivery = deliveryCandidatesFor(input, scopeId);
+  const delivery = candidateDestinationsFor(input, scopeId);
   if (input.surfaceOrigin)
     for (const candidate of delivery.candidates) candidate.account = accountOf(input.surfaceOrigin);
   const defaultCandidate = delivery.candidates.find((c) => c.key === delivery.defaultKey);

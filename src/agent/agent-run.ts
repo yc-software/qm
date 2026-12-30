@@ -17,7 +17,7 @@ import {
   type SteerIntake,
 } from "./turn-support.ts";
 import { createTurnDocumentInputs, type DocumentModel, type SourceMessage } from "./document-inputs.ts";
-import { guardOutputBudget, sanitizeLlmPayload, trimPayloadToByteBudget } from "./provider-payload.ts";
+import { billedTransport, guardOutputBudget, sanitizeLlmPayload, trimPayloadToByteBudget } from "./provider-payload.ts";
 import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,6 +30,7 @@ import {
   type AgentSession,
 } from "@earendil-works/pi-coding-agent";
 import {
+  getCurrentSystemPrompt,
   type Api,
   type AssistantMessage,
   type Model,
@@ -37,7 +38,6 @@ import {
   type ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import { CONFIG_DEFAULTS, type Config } from "../config.ts";
-import { currentModelRequestContext } from "../model/request-context.ts";
 import type { ConversationTurn, StopScope } from "../types.ts";
 import type { Item } from "../sessions/items.ts";
 import type { LlmCallUsage } from "../sessions/session-store.ts";
@@ -52,13 +52,21 @@ import {
   resolveModel,
   contextTokenBudgetForModel,
   modelHasPrices,
+  sendsServiceTier,
 } from "../model/pi-models.ts";
 import {
   modelGatewayRequest,
   type ModelGatewayTransportConfig,
   type ModelRequestPurpose,
 } from "../model/provider-endpoints.ts";
-import { createModelRoutes, routeLabel, type ModelRoute, type ModelRoutes } from "../model/model-route.ts";
+import {
+  createModelRoutes,
+  modelBilling,
+  routeLabel,
+  type ModelBilling,
+  type ModelRoute,
+  type ModelRoutes,
+} from "../model/model-route.ts";
 import {
   type Agent,
   type CompactInput,
@@ -72,20 +80,21 @@ import {
 } from "./agent.ts";
 import {
   coreToolOptions,
+  type CoreToolOptions,
   createAgentTools,
   endedOnPurpose,
   pauseStampAfterToolCall,
   type ToolContextRef,
 } from "./agent-tools.ts";
 import { startSignalPoll, type RunSignalStore } from "../runs/run-signal-store.ts";
+import { reconstructMessagesFromHistory, recordedMessageTimestamps, seedPriorTurns } from "./replay.ts";
 import {
-  reconstructMessagesFromHistory,
-  recordedMessageTimestamps,
-  seedPriorTurns,
-  legacyAssistant,
-  type PiReplayMessage,
-  type SeededMessage,
-} from "./replay.ts";
+  continuableContext,
+  dropFailedAssistant,
+  omitFromModelContext,
+  seedRawMessagesIntoSession,
+  toPiMessage,
+} from "./pi-context.ts";
 import { estimateHistoryTokens } from "./context-compaction.ts";
 import { answersBeforeRecordedSteers, createStepRecorder, recordingTools, type StepRecorder } from "./step-recorder.ts";
 import { restoreReplayImages, type ReplayImageLoader } from "./replay-images.ts";
@@ -141,27 +150,18 @@ import {
 import { createFloorCapPolicy, createGrindMeter, enforceGoal, goalFloorUnmet, type GovernorVerdict } from "./goal.ts";
 import { steeringCheckpoints } from "../decisions/steer.ts";
 
-export interface AgentOptions {
+export interface AgentOptions extends Omit<CoreToolOptions, "sessionTools" | "mcpTools" | "sandboxCapabilityTtlMs"> {
   routes?: ModelRoutes;
   titleModelId?: string;
-  judgeModelId?: string;
   tempDirPrefix?: string;
   captureRequests?: boolean;
-  controlTools?: boolean;
-  memorySizedBackends?: string[];
-  sandboxImages?: string[];
   turnWallClockMs?: number;
-  execTimeoutMs?: number;
-  execTimeoutCeilingMs?: number;
-  backgroundJobTtlMs?: number;
-  backgroundJobTtlMaxMs?: number;
   signals?: RunSignalStore;
 }
 
 export function agentConfigOptions(config: Config): AgentOptions {
   return {
     ...(config.titleModelId ? { titleModelId: config.titleModelId } : {}),
-    ...(config.judgeModelId ? { judgeModelId: config.judgeModelId } : {}),
     captureRequests: config.captureLlmRequests,
     ...coreToolOptions(config),
     turnWallClockMs: config.turnWallClockMs,
@@ -176,52 +176,11 @@ interface IsolatedResources {
   ephemeralCwd?: string;
 }
 
-export function continuableContext<M extends { role?: unknown }>(messages: readonly M[]): M[] | null {
-  let end = messages.length;
-  while (messages[end - 1]?.role === "assistant") end--;
-  const role = messages[end - 1]?.role;
-  return role === "user" || role === "toolResult" ? messages.slice(0, end) : null;
-}
-
-function continueAssistantTurn(session: AgentSession): Promise<void> {
-  return (session as unknown as { _runAgentPrompt(messages: readonly unknown[]): Promise<void> })._runAgentPrompt([]);
-}
-
-interface PiSeedTarget {
-  agent: { state: { messages: unknown[] } };
-  sessionManager: { appendMessage(message: unknown): unknown };
-}
-
-export function toPiMessage(m: SeededMessage): PiReplayMessage {
-  return m.role === "assistant"
-    ? legacyAssistant([{ type: "text", text: m.text }], Date.now())
-    : { role: "user", content: [{ type: "text", text: m.text }], timestamp: Date.now() };
-}
-
-export function seedRawMessagesIntoSession(session: unknown, messages: readonly PiReplayMessage[]): void {
-  const target = session as PiSeedTarget;
-  for (const message of messages) {
-    target.agent.state.messages.push(message);
-    try {
-      target.sessionManager.appendMessage(message);
-    } catch (e) {
-      swallow("pi: replay message append", e);
-    }
-  }
-}
-
 const DOCUMENTS_DROPPED_RETRY_NOTE =
   "[system] The previous request failed while it carried inline attachments; they have been replaced with notes on how to read them from saved files. Continue with the request.";
 
-function dropFailedAssistant(session: AgentSession, messagesBefore: number): void {
-  const state = session.agent.state;
-  for (let i = state.messages.length - 1; i >= messagesBefore; i--) {
-    const m = state.messages[i] as { role?: string; stopReason?: string } | undefined;
-    if (m?.role === "assistant" && m.stopReason === "error") {
-      state.messages = [...state.messages.slice(0, i), ...state.messages.slice(i + 1)];
-      break;
-    }
-  }
+function runActive(session: AgentSession): boolean {
+  return session.isStreaming || session.agent.state.isStreaming;
 }
 
 export function stableCwd(prefix: string): string {
@@ -240,7 +199,7 @@ async function createIsolatedResources(prefix: string, systemPrompt: string): Pr
     ephemeralCwd = cwd;
   }
   const agentDir = mkdtempSync(join(tmpdir(), `${prefix}-agent-`));
-  const settingsManager = SettingsManager.inMemory({}, { projectTrusted: false });
+  const settingsManager = SettingsManager.inMemory({ cacheWarming: "off" }, { projectTrusted: false });
   const resourceLoader = new DefaultResourceLoader({
     cwd,
     agentDir,
@@ -271,7 +230,7 @@ function removeIsolatedDirs(dirs: { agentDir: string; ephemeralCwd?: string }): 
 export async function oneShot(
   prefix: string,
   model: Model<Api>,
-  keys: ProviderKeys | string,
+  keys: ProviderKeys,
   systemPrompt: string,
   prompt: string,
   opts?: {
@@ -280,6 +239,7 @@ export async function oneShot(
     purpose?: ModelRequestPurpose;
     thinkingLevel?: ModelThinkingLevel;
     recordLlmRequest?: (rec: TurnLlmRequestRecord) => void | Promise<void>;
+    billing?: ModelBilling;
   },
 ): Promise<string | undefined> {
   const modelRuntime = await buildModelRuntime(keys, opts?.modelGateway, opts?.purpose);
@@ -287,6 +247,7 @@ export async function oneShot(
     prefix,
     systemPrompt,
   );
+  let created: AgentSession | undefined;
   try {
     const { session } = await createAgentSession({
       model,
@@ -294,12 +255,13 @@ export async function oneShot(
       resourceLoader,
       settingsManager,
       customTools: [],
-      noTools: "builtin",
+      tools: [],
       sessionManager: SessionManager.inMemory(),
       ...(opts?.thinkingLevel ? { thinkingLevel: opts.thinkingLevel } : {}),
       cwd,
       agentDir,
     });
+    created = session;
     const messagesBefore = session.messages.length;
     if (opts?.signal?.aborted) return undefined;
     const onAbort = () => {
@@ -314,7 +276,7 @@ export async function oneShot(
         const record = opts.recordLlmRequest;
         const call = event.message;
         const at = step++;
-        recorded = recorded.then(() => recordOneShotCall(record, call, at, model));
+        recorded = recorded.then(() => recordOneShotCall(record, call, at, model, opts.billing));
       }
     });
     try {
@@ -329,6 +291,7 @@ export async function oneShot(
     if (opts?.signal?.aborted) return undefined;
     return piLastAssistantTextOrThrow(session) ?? "";
   } finally {
+    created?.dispose();
     removeIsolatedDirs({ agentDir, ephemeralCwd });
   }
 }
@@ -338,6 +301,7 @@ async function recordOneShotCall(
   call: AssistantMessage,
   step: number,
   model: Model<Api>,
+  billing: ModelBilling | undefined,
 ): Promise<void> {
   try {
     await record({
@@ -345,6 +309,7 @@ async function recordOneShotCall(
       step,
       model: model.id,
       truncated: false,
+      ...(billing ? { transport: billedTransport(model, billing) } : {}),
       usage: piUsageToCallUsage(call.usage, model, false, (call as { serviceTier?: string }).serviceTier),
     });
   } catch (e) {
@@ -357,7 +322,7 @@ export function createAgent(opts?: AgentOptions): Agent {
   const baseModelId = routes.baseModelId;
   const servable = routes.servable;
   const sessionRoute = routes.session;
-  const utilityRoute = (modelId?: string) => routes.utility(modelId, currentModelRequestContext().personalKeys);
+  const utilityRoute = routes.utility;
   const fallbackRoute = routes.fallback;
   const tempDirPrefix = opts?.tempDirPrefix ?? "pi";
   const captureRequests = opts?.captureRequests ?? true;
@@ -368,22 +333,22 @@ export function createAgent(opts?: AgentOptions): Agent {
     return createAgentTools(ref, {
       sessionTools: Boolean(turn.tools.sessionSyscalls),
       delegateWork: turn.delegateWork === true,
-      ...(turn.mcpTools?.length ? { mcpTools: turn.mcpTools } : {}),
       controlTools,
-      ...(turn.surfaceTools ? { surfaceTools: true } : {}),
-      ...(turn.surfaceName ? { surfaceName: turn.surfaceName } : {}),
-      ...(turn.surfacePrompt ? { surfacePrompt: turn.surfacePrompt } : {}),
-      ...(turn.clientTools?.length ? { clientTools: turn.clientTools } : {}),
-      ...(turn.readOnly ? { readOnly: true } : {}),
-      ...(turn.ephemeral ? { ephemeral: true } : {}),
-      ...(turn.botActor ? { botActor: true } : {}),
-      ...(turn.memoryNotebookOnly ? { memoryNotebookOnly: true } : {}),
-      ...(opts?.execTimeoutMs !== undefined ? { execTimeoutMs: opts.execTimeoutMs } : {}),
-      ...(opts?.execTimeoutCeilingMs !== undefined ? { execTimeoutCeilingMs: opts.execTimeoutCeilingMs } : {}),
-      ...(opts?.backgroundJobTtlMs !== undefined ? { backgroundJobTtlMs: opts.backgroundJobTtlMs } : {}),
-      ...(opts?.backgroundJobTtlMaxMs !== undefined ? { backgroundJobTtlMaxMs: opts.backgroundJobTtlMaxMs } : {}),
-      ...(opts?.memorySizedBackends?.length ? { memorySizedBackends: opts.memorySizedBackends } : {}),
-      ...(opts?.sandboxImages?.length ? { sandboxImages: opts.sandboxImages } : {}),
+      mcpTools: turn.mcpTools,
+      surfaceTools: turn.surfaceTools,
+      surfaceName: turn.surfaceName || undefined,
+      surfacePrompt: turn.surfacePrompt,
+      clientTools: turn.clientTools,
+      readOnly: turn.readOnly,
+      ephemeral: turn.ephemeral,
+      botActor: turn.botActor,
+      memoryNotebookOnly: turn.memoryNotebookOnly,
+      execTimeoutMs: opts?.execTimeoutMs,
+      execTimeoutCeilingMs: opts?.execTimeoutCeilingMs,
+      backgroundJobTtlMs: opts?.backgroundJobTtlMs,
+      backgroundJobTtlMaxMs: opts?.backgroundJobTtlMaxMs,
+      memorySizedBackends: opts?.memorySizedBackends,
+      sandboxImages: opts?.sandboxImages,
     });
   }
   async function createTurnSession(
@@ -413,7 +378,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         resourceLoader,
         settingsManager,
         customTools: tools,
-        noTools: "builtin",
+        tools: tools.map((tool) => tool.name),
         sessionManager: SessionManager.inMemory(undefined, { id: sessionId }),
         cwd,
         agentDir,
@@ -440,7 +405,9 @@ export function createAgent(opts?: AgentOptions): Agent {
       ref.firstTokenPhase = startPhase("model.first_token");
       applyFastSpeed(payload, ref.fast, (model as { api?: string } | undefined)?.api);
       applyReasoningMode(payload, model as Model<Api>, ref.effortLevel);
-      const capturedPayload = ref.llmCapture ? sanitizeLlmPayload(payload, model) : undefined;
+      const gateway = modelGatewayRequest(route.gateway, model as Model<Api>);
+      const billing = modelBilling(!!gateway, route.billing === "personal_account");
+      const capturedPayload = ref.llmCapture ? sanitizeLlmPayload(payload, model, billing) : undefined;
       let finalPayload = await applyDocumentInputs(
         payload,
         model as DocumentModel,
@@ -456,7 +423,6 @@ export function createAgent(opts?: AgentOptions): Agent {
         );
       }
       try {
-        const gateway = modelGatewayRequest(route.gateway, model as Model<Api>);
         finalPayload = trimPayloadToByteBudget(finalPayload, gateway ? 9_000_000 : undefined);
       } catch (e) {
         swallow("pi: request byte budget", e);
@@ -478,9 +444,13 @@ export function createAgent(opts?: AgentOptions): Agent {
 
   const agent: Agent = {
     async runTurn(dispatched: AgentTurnInput): Promise<AgentTurnResult> {
-      const route = await sessionRoute(dispatched);
+      const route = dispatched.modelRoute ?? (await sessionRoute(dispatched));
       const desiredModelId = route.modelId;
-      const wantFast = wantsFastMode(dispatched.runtime?.fastMode, desiredModelId);
+      const wantFast = wantsFastMode(
+        dispatched.runtime?.fastMode,
+        desiredModelId,
+        sendsServiceTier(route.model.provider, route.billing === "model_gateway"),
+      );
       const ref = turnToolRef(dispatched);
       let activeSteps: StepRecorder | undefined;
       const tools = recordingTools(createTurnTools(ref, dispatched), () => activeSteps);
@@ -528,8 +498,9 @@ export function createAgent(opts?: AgentOptions): Agent {
         entry.ref.effortLevel = turn.runtime?.effortLevel ?? defaultThinkingLevel;
         applyTurnEffort(entry.agentSession, entry.ref.effortLevel);
 
-        const continued = turn.continueTurn ? continuableContext(entry.agentSession.agent.state.messages) : null;
-        if (continued) entry.agentSession.agent.state.messages = continued;
+        const live = entry.agentSession.agent.state.messages;
+        const continued = turn.continueTurn ? continuableContext(live) : null;
+        if (continued) omitFromModelContext(entry.agentSession, new Set(live.slice(continued.length)));
         else if (turn.continueTurn)
           console.log(`[pi] resume has no seeded context to continue; prompting the input session=${turn.session.id}`);
         const continueTurn = !!continued;
@@ -666,7 +637,7 @@ export function createAgent(opts?: AgentOptions): Agent {
                   onSteer: async (text, ts, request, acknowledge) => {
                     if (request?.approval) {
                       if (!turn.resolveSteeredApproval) return false;
-                      if (!entry.agentSession.isStreaming || toolAbort.signal.aborted) return false;
+                      if (!runActive(entry.agentSession) || toolAbort.signal.aborted) return false;
                       const decided = await turn.resolveSteeredApproval(request);
                       if (decided.kind === "ignored") return;
                       const settled = liveApprovalTail
@@ -681,7 +652,7 @@ export function createAgent(opts?: AgentOptions): Agent {
                             decided.kind === "run" && ran
                               ? approvedCallSteerNote(decided, ran, withResult)
                               : deniedCallSteerNote(decided);
-                          if (entry.agentSession.isStreaming) {
+                          if (runActive(entry.agentSession)) {
                             approvalSteers.set(note(true), note(false));
                             await entry.agentSession.steer(note(true));
                             steerWake.abort();
@@ -692,10 +663,10 @@ export function createAgent(opts?: AgentOptions): Agent {
                       return;
                     }
                     if (ts && steeredSeen.has(ts)) return;
-                    if (!entry.agentSession.isStreaming || toolAbort.signal.aborted) return false;
+                    if (!runActive(entry.agentSession) || toolAbort.signal.aborted) return false;
                     const prepared = await turn.prepareSteer?.(text, request);
                     const prompt = prepared?.text ?? text;
-                    if (!entry.agentSession.isStreaming || toolAbort.signal.aborted) return false;
+                    if (!runActive(entry.agentSession) || toolAbort.signal.aborted) return false;
                     const steer = {
                       text,
                       display: request?.displayText,
@@ -778,13 +749,17 @@ export function createAgent(opts?: AgentOptions): Agent {
           const fromId = (entry.agentSession.model as { id?: string } | undefined)?.id;
           if (!fromId) return false;
           refusedModelIds.add(fromId);
-          const fallback = await fallbackRoute(refusedModelIds, turn.providerKeys);
+          const fallback = await fallbackRoute(refusedModelIds, turn.providerKeys, failure.code);
           if (!fallback || !roomToReprompt()) return false;
           console.error(
             `[pi] provider ${failure.code} — retrying on fallback model ${fromId} -> ${fallback.modelId} session=${turn.session.id}: ${failure.message}`,
           );
           try {
-            const wantFast = wantsFastMode(fallback.runtime.fastMode ?? turn.runtime?.fastMode, fallback.modelId);
+            const wantFast = wantsFastMode(
+              fallback.runtime.fastMode ?? turn.runtime?.fastMode,
+              fallback.modelId,
+              sendsServiceTier(fallback.model.provider, fallback.billing === "model_gateway"),
+            );
             await entry.agentSession.setModel(
               withRequestHeaders(fallback.model, fallback.billing !== "model_gateway", wantFast),
             );
@@ -809,7 +784,7 @@ export function createAgent(opts?: AgentOptions): Agent {
               if (isCancelAbortError(e)) wallClock = "aborted";
               return false;
             }
-            fallbackFailure = fallbackFailed(failure, fallback, e);
+            fallbackFailure = fallbackFailed(failure, route, fallback, e);
             throw fallbackFailure;
           }
         };
@@ -857,7 +832,7 @@ export function createAgent(opts?: AgentOptions): Agent {
             : undefined;
           wallClock = await runPrompt(() =>
             continueTurn
-              ? continueAssistantTurn(entry.agentSession)
+              ? entry.agentSession.agent.continue()
               : entry.agentSession.prompt(modelPrompt, images ? { images } : undefined),
           );
           if (wallClock === "ok" && !entry.ref.runtimeHandoff) await recoverFailedRound();
@@ -988,7 +963,7 @@ export function createAgent(opts?: AgentOptions): Agent {
               wallClock = await reprompt(prompt);
             } finally {
               if (verdict.action === "retry") {
-                const reminder = entry.agentSession.agent.state.messages[before];
+                const reminder = entry.agentSession.agent.state.messages.slice(before).find((m) => m.role === "user");
                 if (reminder) retractedMessages.add(reminder);
               }
             }
@@ -1013,11 +988,10 @@ export function createAgent(opts?: AgentOptions): Agent {
           }
         } finally {
           if (retractedMessages.size) {
-            const kept = entry.agentSession.agent.state.messages.filter((m) => !retractedMessages.has(m));
             roundStartMessages -= entry.agentSession.agent.state.messages
               .slice(0, roundStartMessages)
               .filter((m) => retractedMessages.has(m)).length;
-            entry.agentSession.agent.state.messages = kept;
+            omitFromModelContext(entry.agentSession, retractedMessages);
           }
           turn.cancel?.removeEventListener("abort", onCancel);
           await stopSignalPoll?.();
@@ -1111,6 +1085,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         });
         return finished;
       } finally {
+        entry.agentSession.dispose();
         removeIsolatedDirs(entry);
       }
     },
@@ -1129,6 +1104,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         (await oneShot("pi-detect", route.model, route.keys, detectSystemPrompt, prompt, {
           modelGateway: route.gateway,
           purpose: "detect",
+          billing: route.billing,
           ...(detect.recordLlmRequest ? { recordLlmRequest: detect.recordLlmRequest } : {}),
         })) ?? ""
       ).trim();
@@ -1141,7 +1117,9 @@ export function createAgent(opts?: AgentOptions): Agent {
         return summarizeHistory(input.history, route.model, (summaryModel, context, options) => {
           input.recordModelCall({
             model: route.modelId,
-            inputTokens: countTokens(context.systemPrompt ?? "") + countTokens(JSON.stringify(context.messages)),
+            inputTokens:
+              countTokens(getCurrentSystemPrompt(context.messages)) +
+              countTokens(JSON.stringify(context.messages.filter((message) => message.role !== "system"))),
             entryCount: input.history.length,
           });
           return runtime.streamSimple(summaryModel, context, options);
@@ -1156,7 +1134,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         if (!(error instanceof ProviderTurnError)) throw error;
         const failure = routeFailed(error, primary);
         const fallback = FALLBACK_CODES.has(error.code)
-          ? await fallbackRoute(new Set([primary.modelId, primary.model.id]), input.providerKeys)
+          ? await fallbackRoute(new Set([primary.modelId, primary.model.id]), input.providerKeys, error.code)
           : undefined;
         if (!fallback) throw failure;
         console.error(
@@ -1165,7 +1143,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         try {
           return await summarize(fallback);
         } catch (fallbackError) {
-          throw fallbackFailed(failure, fallback, fallbackError);
+          throw fallbackFailed(failure, primary, fallback, fallbackError);
         }
       }
     },
@@ -1195,7 +1173,7 @@ export function createAgent(opts?: AgentOptions): Agent {
       signal?: AbortSignal,
       purpose: ModelRequestPurpose = "judge",
     ): Promise<string | undefined> {
-      const route = await utilityRoute(opts?.judgeModelId);
+      const route = await utilityRoute();
       if (!route) return undefined;
       return oneShot("pi-judge", route.model, route.keys, systemPrompt, prompt, {
         modelGateway: route.gateway,
@@ -1221,6 +1199,7 @@ export function createAgent(opts?: AgentOptions): Agent {
           model: route.modelId,
           promptEnvelope: { system: systemPrompt, messages: [{ role: "user", content: payload }] },
           truncated: false,
+          transport: billedTransport(route.model, route.billing),
         });
         return parseSecurityScreenVerdict(
           await oneShot("pi-security-screen", route.model, route.keys, systemPrompt, payload, {
@@ -1239,7 +1218,7 @@ export function createAgent(opts?: AgentOptions): Agent {
       if (!text.trim() || candidates.length === 0) return undefined;
       const route = await utilityRoute();
       if (!route) return undefined;
-      const prompt = `Candidates: ${candidates.join(", ")}\n\nMessage: ${text.slice(0, 2000)}`;
+      const prompt = `Candidates: ${candidates.join(", ")}\n\nMessage: ${text}`;
       const runtime = await buildModelRuntime(route.keys, route.gateway, "ack_emoji");
       const reply = await runtime.completeSimple(
         route.model,
@@ -1290,7 +1269,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         purpose ? `Agent's stated purpose: ${purpose}` : "",
         "",
         "Command:",
-        command.slice(0, 4000),
+        command,
       ].join("\n");
       const out = (
         await oneShot("pi-approval-summary", route.model, route.keys, APPROVAL_SUMMARY_PROMPT, prompt, {
@@ -1299,7 +1278,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         })
       )?.trim();
       if (!out || out === "NONE") return undefined;
-      return out.replace(/^["']|["']$/g, "").slice(0, 300);
+      return out.replace(/^["']|["']$/g, "");
     },
 
     async summarizeCronEdit(change: string, signal?: AbortSignal): Promise<string | undefined> {

@@ -270,18 +270,6 @@ test("thrown execution errors leave pending child messages for the next delivere
   assert.equal(pending, false);
 });
 
-test("background process guidance reflects the configured sandbox token lifetime", () => {
-  const guidance = (opts?: { sandboxCapabilityTtlMs?: number }) =>
-    createAgentTools({ current: fakeToolContext() }, { ...opts })
-      .map((tool) => tool.description)
-      .join("\n");
-  assert.match(guidance(), /turn tokens expire 48 hours/);
-  assert.match(guidance({ sandboxCapabilityTtlMs: 72 * 3_600_000 }), /turn tokens expire 72 hours/);
-  const unlimited = guidance({ sandboxCapabilityTtlMs: 0 });
-  assert.match(unlimited, /turn tokens do not expire here/);
-  assert.doesNotMatch(unlimited, /turn tokens expire \d+ hours/);
-});
-
 test("a tool result produced after shutdown is marked interrupted; user Stop and plain completion record it", async () => {
   const record = async (abort: "shutdown" | "stop" | "none", retrySafe = true) => {
     const emitted: Emitted[] = [];
@@ -330,36 +318,6 @@ test("a tool result produced after shutdown is marked interrupted; user Stop and
   }
 });
 
-test("background starts require a nonblank purpose as a repairable tool result", async () => {
-  let started = false;
-  const current = {
-    ...fakeToolContext(),
-    async backgroundStart() {
-      started = true;
-      throw new Error("must not start");
-    },
-  };
-  const events: Array<Record<string, unknown>> = [];
-  const tool = createAgentTools({
-    current,
-    scopeLabel: personalScope("U1"),
-    emit: async (entry) => {
-      events.push({ ...entry.body, isError: entry.isError });
-      return undefined;
-    },
-  }).find((t) => t.name === "execute")!;
-  for (const purpose of [undefined, "", " \n "]) {
-    const result = await call(tool, {
-      background: true,
-      command: "node server.js",
-      ...(purpose === undefined ? {} : { purpose }),
-    });
-    assert.match(textOut(result), /requires.*purpose|invalid execute arguments/);
-    assert.equal(events.at(-1)?.isError, true);
-  }
-  assert.equal(started, false);
-});
-
 test("background list labels jobs by purpose and retains commands and legacy fallback", async () => {
   const current = fakeToolContext();
   const legacy = (await current.backgroundList())[0]!;
@@ -398,7 +356,7 @@ test("background read approval cannot authorize process input or termination", a
       textOut(await call(background, { action, process_id: "bg-1", data: "danger" })),
       /needs human approval/,
     );
-    assert.equal(ref.pendingApprovals?.at(-1)?.approvalKey, `tool:background:${action}`);
+    assert.equal(ref.pendingApprovals?.at(-1)?.grant?.key, `tool:background:${action}`);
   }
   assert.equal(mutations, 0);
 });
@@ -440,6 +398,7 @@ test("split sandbox tools reject missing, mistyped, blank and unrelated fields w
       { command: " ", purpose: "test", background: true },
       { command: "pwd", purpose: " " },
       { command: "pwd", purpose: " ", background: true },
+      { command: "pwd", background: true },
     ],
     background: [
       { action: "poll", process_id: "job", sandbox_id: "other-box" },

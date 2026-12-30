@@ -14,14 +14,14 @@ import { loopbackFetch, startMcpTestServer } from "./support/mcp-test-server.ts"
 import { createMcpToolService } from "../src/mcp/mcp-tool-service.ts";
 import { discoverOAuth, registerPublicClient } from "../src/mcp/oauth-discovery.ts";
 import { errMessage } from "../src/util/errors.ts";
-import { testMap } from "./support/test-database.ts";
+import { mcpKey, testMap } from "./support/test-database.ts";
 
 const ADMIN = { "content-type": "application/json", "x-admin-actor": "admin-alice@default-org" };
 
 test("MCP admin validates and preserves credential scope, without returning secrets", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "mcp-admin-"));
   const built = buildApp(testConfig({ dataDir: dir }));
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const server = createInsecureTestServer(built.app, { ...testCore(built), mcpServers: store });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -96,10 +96,17 @@ test("MCP admin validates and preserves credential scope, without returning secr
   assert.equal((await store.get("crm"))?.credentialHost, "accounts.example.com");
   assert.equal((await store.get("crm"))?.credentialAccountType, "personal");
   assert.equal((await store.get("crm"))?.bearerToken, "catalog-secret");
-  assert.equal((await put({ credentialScope: "shared" })).status, 200);
+  const move = { url: "https://other.example.com/mcp", bearerToken: "replacement" };
+  for (const edit of [{ ...move, credentialScope: "shared" }, { credentialScope: "shared" }, move])
+    assert.equal((await put(edit)).status, 400);
+  assert.equal((await store.get("crm"))?.credentialScope, "per-user");
+  await store.delete("crm");
+  const member = { credentialScope: "per-user", credentialHost: "accounts.example.com" };
+  assert.equal((await put({ ...member, credentialScope: "shared", credentialAccountType: "personal" })).status, 200);
   assert.equal((await store.get("crm"))?.credentialScope, "shared");
   assert.equal((await store.get("crm"))?.credentialHost, undefined);
   assert.equal((await store.get("crm"))?.credentialAccountType, undefined);
+  assert.equal((await put({ ...move, ...member })).status, 400);
   assert.equal((await put({ approval: "sometimes" })).status, 400);
   assert.equal((await put({ approval: "all" })).status, 200);
   assert.equal((await store.get("crm"))?.approval, "all");
@@ -167,10 +174,25 @@ test("MCP admin validates and preserves credential scope, without returning secr
   for (const seed of seeds) {
     const record = { name: "N", about: "A", credentialScope: "shared", readOnly: false, enabled: true, ...seed };
     await store.put({ ...record, updatedAt: 0, updatedBy: "a" } as McpServer);
-    const edit = { method: "PUT", headers: ADMIN, body: JSON.stringify({ validate: false, readOnly: false }) };
-    assert.equal((await fetch(url.replace(/crm$/, seed.id), edit)).status, 200);
+    const target = url.replace(/crm$/, seed.id);
+    const update = (patch: object) =>
+      fetch(target, { method: "PUT", headers: ADMIN, body: JSON.stringify({ validate: false, ...patch }) });
+    assert.equal((await update({ readOnly: false })).status, 200);
     const after: Record<string, unknown> = { ...(await store.get(seed.id)) };
     assert.deepEqual(Object.fromEntries(Object.keys(record).map((k) => [k, after[k]])), record);
+    assert.equal((await update({ url: move.url })).status, 400);
+    if (seed.auth === "oauth-user") {
+      assert.equal(after.credentialAccountType, "default");
+      for (const field of ["oauthAuthorizeUrl", "oauthTokenUrl"])
+        assert.equal((await update({ [field]: move.url })).status, 400);
+      assert.equal((await update({ credentialHost: "new.example.com" })).status, 400);
+      assert.equal((await update({ auth: "none" })).status, 400);
+      assert.deepEqual(await store.get(seed.id), after);
+    } else {
+      const secret = seed.auth === "bearer" ? "bearerToken" : "clientSecret";
+      assert.equal((await update({ url: move.url, [secret]: "replacement" })).status, 200);
+      assert.equal((await store.get(seed.id))?.[secret], "replacement");
+    }
   }
 });
 
@@ -221,7 +243,7 @@ test("production wiring never uses operator fallback tokens for per-user MCP cal
 test("MCP admin accepts per-user OAuth servers, discovers endpoints only from public addresses, and never shadows built-in connectors", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "mcp-admin-oauth-"));
   const built = buildApp(testConfig({ dataDir: dir }));
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const server = createInsecureTestServer(built.app, { ...testCore(built), mcpServers: store });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -333,7 +355,7 @@ test("MCP admin accepts per-user OAuth servers, discovers endpoints only from pu
 test("MCP admin save takes the server's text from the probe, replacing an about saved before instructions had their own field", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "mcp-admin-about-"));
   const built = buildApp(testConfig({ dataDir: dir }));
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const service = createMcpToolService({ fetch: loopbackFetch, servers: store, refreshIntervalMs: 3600_000 });
   const remote = await startMcpTestServer(t, { instructions: "Search and update CRM records.\nAlways query first." });
   const server = createInsecureTestServer(built.app, {

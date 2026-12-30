@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { createPgPool, concurrentIndexName, pgMigrationChecksum } from "../src/persistence/pg-pool.ts";
 
 test("createPgPool is lazy: building it neither connects nor throws (no DB needed)", async () => {
@@ -10,7 +9,7 @@ test("createPgPool is lazy: building it neither connects nor throws (no DB neede
 });
 
 test("importing pg-pool does NOT pull `pg` into the runtime import graph (zero-dep seam)", () => {
-  const poolUrl = pathToUrl(fileURLToPath(new URL("../src/persistence/pg-pool.ts", import.meta.url)));
+  const poolUrl = new URL("../src/persistence/pg-pool.ts", import.meta.url).href;
   const loader =
     "data:text/javascript," +
     encodeURIComponent(
@@ -47,7 +46,3 @@ test("concurrentIndexName recognizes retryable concurrent index creation", () =>
   );
   assert.equal(concurrentIndexName("CREATE INDEX IF NOT EXISTS session_search ON sessions(id)"), undefined);
 });
-
-function pathToUrl(p: string): string {
-  return new URL(`file://${p}`).href;
-}

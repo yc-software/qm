@@ -1,9 +1,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { verifySignature, type SourceAuth, SOURCE_AUTH_REPLAY_WINDOW_MS } from "../auth/source-auth.ts";
 
-import { json as sendJson, sendBuffered } from "../../plugins/chassis/src/http.ts";
+import { json as sendJson, PayloadTooLargeError, readBody, sendBuffered } from "../../plugins/chassis/src/http.ts";
 
-export { sendJson };
+export { PayloadTooLargeError, sendJson };
 
 export function refuseImpersonated(res: ServerResponse): void {
   sendJson(res, 403, { error: "forbidden", message: "Unavailable while impersonating." });
@@ -101,24 +101,10 @@ export function headerValue(req: IncomingMessage, name: string): string | undefi
   return typeof v === "string" ? v : undefined;
 }
 
-export class PayloadTooLargeError extends Error {
-  constructor() {
-    super("request body too large");
-    this.name = "PayloadTooLargeError";
-  }
-}
-
 const MAX_BODY_BYTES = 1_000_000;
 
-export async function readRawBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<string> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > maxBytes) throw new PayloadTooLargeError();
-    chunks.push(chunk as Buffer);
-  }
-  return chunks.length === 0 ? "" : Buffer.concat(chunks).toString("utf8");
+export function readRawBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<string> {
+  return readBody(req, maxBytes);
 }
 
 export async function verifyOrReject(

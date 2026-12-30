@@ -21,7 +21,8 @@ Each procedure is a file beside this one. Read it when its moment comes, with `s
 | The rules every change must meet (`engage.md` sends you here)                                           | `generic-guardrails.md` |
 | The repo has no guardrails of its own, or someone asks to list, explain, add, edit, retire or share any | `guardrails.md`         |
 | Before every push and every app publish, and whenever the gate refuses one                              | `review.md`             |
-| Opening, updating or resuming this conversation's pull request                                          | `approve.md`            |
+| Opening, updating or resuming this conversation's PR; arming its `watchKey` before yielding             | `approve.md`            |
+| A scheduled pull request watch fires                                                                    | `wake.md`               |
 
 `<skill dir>` in those files is the directory reported when this skill is read. The scripts are in `<skill dir>/scripts/`.
 

@@ -4,7 +4,7 @@ import { createKeyedQueue, fetchWithRetry, sleep } from "../util/async.ts";
 import { withRequestId, swallowAs, errMessage } from "../util/errors.ts";
 import { NonRetryableTurnError } from "../core/turn-error.ts";
 import { shq } from "../util/shell.ts";
-import { commandScript } from "./sandbox-env.ts";
+import { commandScript, WORKSPACE_BASENAME } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import {
   createExecByteFiles,
@@ -38,7 +38,6 @@ import type {
 import { trimTrailingSlashes } from "../util/text.ts";
 
 const HOME_DIR = "/home/node";
-const WORKSPACE_BASENAME = "workspace";
 const INLINE_LIMIT = 128 * 1024;
 const MAX_EXEC_OUTPUT_BYTES = 16 * 1024 * 1024;
 const EXEC_SYNC_MAX_SEC = 240;

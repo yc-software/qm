@@ -1,6 +1,7 @@
+import type { WatchWrite } from "../cron/watch.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { isComposioHost, KeychainError } from "../credentials/keychain.ts";
-import { errMessage } from "../util/errors.ts";
+import { errMessage, errorCategory, swallow } from "../util/errors.ts";
 import { PrivateNetworkAddressError, publicFetch } from "../util/network.ts";
 import { createExactSecretValueMasker } from "../security/secret-masking.ts";
 import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
@@ -20,13 +21,18 @@ import { credentialInjectionError, credentialRequestHeaders } from "../credentia
 import {
   autoPilotMergeCheck,
   mergeStatus,
+  pullStatusRead,
   type ChangesAt,
+  type MergeTarget,
+  verifiedPullContext,
   reviewedHead,
   type ReviewedTarget,
 } from "../auto-pilot/merge-gate.ts";
 import { enqueuePull, markReady, type GitHubRequest } from "../auto-pilot/github-merge.ts";
-import { type ConsentCheck, describeMerge } from "../auto-pilot/merge-consent.ts";
+import { refusalStatus, type ConsentCheck } from "../auto-pilot/merge-consent.ts";
+import { describeMerge } from "../auto-pilot/merge-judge.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
+import { cronIdOf } from "../sessions/session-store.ts";
 
 export interface BrokerFetchResponse {
   status: number;
@@ -75,6 +81,7 @@ export type BrokerAudit = (e: {
 export interface BrokerResult {
   status: number;
   json: unknown;
+  mergeContext?: ReviewedTarget;
   mergeConsent?: ReviewedTarget;
   changesAt?: ChangesAt;
   mergeQuestion?: ReviewedTarget;
@@ -335,7 +342,10 @@ export async function admitBrokerDailyCall(
     if (!usage) throw new Error("no usage ledger");
     admitted = await usage.admitDailyCall(tenant, slug, rec.maxRequestsPerDay);
   } catch (err) {
-    console.error(`[credential-broker] daily cap check failed for ${slug}:`, errMessage(err));
+    console.error(
+      `[credential-broker] daily cap check failed for ${slug}:`,
+      usage ? errorCategory(err) : "no usage ledger",
+    );
     return {
       status: 503,
       code: "daily_cap_unavailable",
@@ -355,6 +365,7 @@ export async function admitBrokerDailyCall(
 
 export async function brokerCredentialCall(opts: {
   tenant: Tenant;
+  scheduledSubmission?: (id: string, target: ReviewedTarget, mode: WatchWrite) => Promise<true | string>;
   claims: CapabilityClaims;
   body: BrokerRequest;
   orgScopeId: ScopeId;
@@ -364,29 +375,36 @@ export async function brokerCredentialCall(opts: {
   usage?: CredentialUsageSink;
   audit?: BrokerAudit;
   reviews?: Pick<ReviewStore, "get">;
+  recordPullRead?: (verify: () => Promise<ReviewedTarget | undefined>) => Promise<void>;
+  approvalRevision?: (repo: string) => Promise<string>;
   approvedMerge?: ConsentCheck;
+  fullAutonomy?: () => Promise<boolean>;
 }): Promise<BrokerResult> {
   const { tenant, claims, body, orgScopeId, reader, fetchImpl } = opts;
   const slug = typeof body.credential === "string" ? body.credential : "";
   const method = (typeof body.method === "string" ? body.method : "GET").toUpperCase();
   const rawUrl = typeof body.url === "string" ? body.url : "";
 
-  const deny = (httpStatus: number, code: string, message: string, host: string): BrokerResult => {
+  const log = (status: "denied" | "error" | "ok", host: string, detail?: string, upstreamStatus?: number): void => {
     opts.usage?.record(tenant, {
       slug,
       host,
-      status: "denied",
+      status,
+      ...(upstreamStatus === undefined ? {} : { upstreamStatus }),
       scopeLabel: claims.scopeId,
       principalId: claims.actorId,
     });
     opts.audit?.({
       principalId: claims.actorId,
-      action: "credential.broker.denied",
+      action: `credential.broker.${status === "ok" ? "use" : status}`,
       resource: slug || "(none)",
       scopeLabel: claims.scopeId,
-      status: "denied",
-      detail: code,
+      status,
+      ...(detail === undefined ? {} : { detail }),
     });
+  };
+  const deny = (httpStatus: number, code: string, message: string, host: string): BrokerResult => {
+    log("denied", host, code);
     return { status: httpStatus, json: { error: code, message } };
   };
 
@@ -404,48 +422,26 @@ export async function brokerCredentialCall(opts: {
   }
   const policyDenial = brokerRequestDenial(rec, method, parsed, body.headers);
   if (policyDenial) return deny(policyDenial.status, policyDenial.code, policyDenial.message, policyDenial.host);
+  let scheduledWrite: { id: string; target: ReviewedTarget; mode: WatchWrite } | undefined;
   const request = async (url: URL, init: Parameters<BrokerFetch>[1]): Promise<BrokerResult> => {
     const capDenial = await admitBrokerDailyCall(tenant, slug, rec, opts.usage);
     if (capDenial) return deny(capDenial.status, capDenial.code, capDenial.message, capDenial.host);
+    if (scheduledWrite) {
+      const { id, target, mode } = scheduledWrite;
+      const decision = await opts.scheduledSubmission?.(id, target, mode);
+      if (decision !== true)
+        return deny(403, "auto_pilot_merge_held", decision ?? "Could not verify the PR watch.", rec.host);
+    }
     let resp: BrokerFetchResponse;
     try {
       resp = await fetchImpl(url.toString(), init);
     } catch (err) {
       if (err instanceof PrivateNetworkAddressError) return deny(403, "host_not_allowed", err.message, rec.host);
-      opts.usage?.record(tenant, {
-        slug,
-        host: rec.host,
-        status: "error",
-        scopeLabel: claims.scopeId,
-        principalId: claims.actorId,
-      });
-      opts.audit?.({
-        principalId: claims.actorId,
-        action: "credential.broker.error",
-        resource: slug,
-        scopeLabel: claims.scopeId,
-        status: "error",
-        detail: brokerAuditError(err, rec.secret),
-      });
+      log("error", rec.host, brokerAuditError(err, rec.secret));
       return UPSTREAM_UNREACHABLE;
     }
     const result = await relayedResult(resp);
-    opts.usage?.record(tenant, {
-      slug,
-      host: rec.host,
-      status: "ok",
-      upstreamStatus: resp.status,
-      scopeLabel: claims.scopeId,
-      principalId: claims.actorId,
-    });
-    opts.audit?.({
-      principalId: claims.actorId,
-      action: "credential.broker.use",
-      resource: slug,
-      scopeLabel: claims.scopeId,
-      status: "ok",
-      ...(claims.deployment ? { detail: `deployment:${claims.deployment}` } : {}),
-    });
+    log("ok", rec.host, claims.deployment ? `deployment:${claims.deployment}` : undefined, resp.status);
     return result;
   };
   const github: GitHubRequest = async (path, payload) => {
@@ -479,9 +475,26 @@ export async function brokerCredentialCall(opts: {
       mergeQuestion: { ...target, from: review.subject.from! },
     };
   }
+  const verifiedContext = async (target: MergeTarget, base: unknown, mergeUrl?: URL) => {
+    const mergeContext = await verifiedPullContext(
+      target,
+      base,
+      github,
+      opts.reviews,
+      mergeUrl ? { mergeUrl, actorId: claims.actorId } : undefined,
+    );
+    if (typeof mergeContext === "string") {
+      swallow(`auto-pilot: cannot bind PR context run=${claims.runId}`, brokerAuditError(mergeContext, rec.secret));
+      return;
+    }
+    return mergeContext;
+  };
   if (body.mergeStatusFor !== undefined) {
     if (method !== "GET") return deny(400, "bad_request", "Merge status is read-only. Use GET.", rec.host);
-    return mergeStatus(parsed, body.mergeStatusFor, github);
+    const status = await mergeStatus(parsed, body.mergeStatusFor, github);
+    if (!claims.autoPilot || !claims.chatReplyRunId || !("openTarget" in status) || !status.openTarget) return status;
+    const mergeContext = await verifiedContext(status.openTarget, status.base);
+    return mergeContext ? { status: status.status, json: status.json, mergeContext } : status;
   }
   const merge =
     claims.autoPilot || opts.approvedMerge
@@ -492,6 +505,8 @@ export async function brokerCredentialCall(opts: {
           opts.reviews,
           github,
           opts.approvedMerge ? true : undefined,
+          opts.approvalRevision,
+          opts.fullAutonomy,
         )
       : null;
   if (typeof merge === "string") return deny(403, "auto_pilot_merge_held", merge, rec.host);
@@ -509,11 +524,19 @@ export async function brokerCredentialCall(opts: {
     const current = await opts.approvedMerge(merge.target);
     if (current !== true) {
       const { error, message } = current.refusal;
-      return { ...deny(error === "consent_used" ? 409 : 403, error, message, rec.host), json: current.refusal };
+      return { ...deny(refusalStatus(current), error, message, rec.host), json: current.refusal };
     }
+  }
+  const cronId = cronIdOf(claims.threadRef);
+  if (merge && cronId) {
+    let mode: WatchWrite = "direct";
+    if (merge.readyPullId) mode = "ready";
+    else if (merge.queuePullId) mode = "queue";
+    scheduledWrite = { id: cronId, target: merge.target, mode };
   }
   let result: BrokerResult;
   let action = opts.approvedMerge ? "credential.broker.merge_consent" : undefined;
+  if (merge?.fullAutonomy) action ??= "credential.broker.full_autonomy_merge";
   if (merge?.readyPullId) {
     action = "credential.broker.ready";
     result = await markReady(github, merge.readyPullId, merge.target.sha);
@@ -526,6 +549,25 @@ export async function brokerCredentialCall(opts: {
       headers: brokerRequestHeaders(rec, callerHeaders(body.headers), actor),
       ...(typeof body.body === "string" ? { body: body.body } : {}),
     });
+  }
+  if (
+    method === "GET" &&
+    body.body === undefined &&
+    claims.autoPilot &&
+    claims.chatReplyRunId &&
+    claims.personAuthority &&
+    !claims.ephemeral &&
+    !claims.botActor &&
+    !claims.externalSlack &&
+    opts.recordPullRead &&
+    opts.reviews
+  ) {
+    try {
+      const read = pullStatusRead(parsed, result.json);
+      if (read) await opts.recordPullRead(() => verifiedContext(read.target, read.base, read.mergeUrl));
+    } catch (error) {
+      swallow(`auto-pilot: cannot bind PR read run=${claims.runId}`, brokerAuditError(error, rec.secret));
+    }
   }
   if (merge && action) {
     const status = upstreamStatus(result);

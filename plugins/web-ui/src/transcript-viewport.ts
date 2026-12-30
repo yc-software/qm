@@ -1,3 +1,5 @@
+import { messageEntrySeqs } from "./message-link.ts";
+
 const READING_BLOCKS = "qm-markdown :is(p, h1, h2, h3, h4, h5, h6, pre, li, table, blockquote)";
 
 interface ReadingAnchor {
@@ -376,7 +378,7 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
   }
 
   function earlierButton(): HTMLButtonElement | null {
-    return scroller?.querySelector<HTMLButtonElement>(".earlier-messages-btn:not(:disabled)") ?? null;
+    return scroller?.querySelector<HTMLButtonElement>(".earlier-messages-btn:not(:disabled, [data-manual])") ?? null;
   }
 
   function loadEarlier(): void {
@@ -576,5 +578,26 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
     if (scroller) sync(scroller);
   }
 
-  return { sync, refresh, follow, cancelFollow, hold, beforeRender, afterRender, dispose };
+  let openingTurn: number | undefined;
+
+  function open(messages: readonly { role: string }[]): void {
+    const prompt = messages.findLast((message) => message.role === "user");
+    openingTurn = prompt && messageEntrySeqs(prompt)[0];
+  }
+
+  function start(messages: readonly { role: string }[]): number {
+    if (openingTurn === undefined) return 0;
+    return Math.max(
+      0,
+      messages.findLastIndex((m) => m.role === "user" && messageEntrySeqs(m)[0] === openingTurn),
+    );
+  }
+
+  function reveal(seq: number): boolean {
+    if (openingTurn === undefined || seq >= openingTurn) return false;
+    openingTurn = undefined;
+    return true;
+  }
+
+  return { open, start, reveal, sync, refresh, follow, cancelFollow, hold, beforeRender, afterRender, dispose };
 }

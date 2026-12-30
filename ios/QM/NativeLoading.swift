@@ -102,3 +102,34 @@ struct NativeLoadingSection<Content: View>: View {
     .accessibilityLabel(label)
   }
 }
+
+struct NativeActionLabel: View {
+  let title: String
+  let busyTitle: String
+  let busy: Bool
+  var compact = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.scenePhase) private var scenePhase
+  @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 18
+
+  var body: some View {
+    let symbolSize = min(iconSize, compact ? 18 : 24)
+    HStack(spacing: 8) {
+      if busy {
+        Image(systemName: "arrow.triangle.2.circlepath")
+          .font(.system(size: symbolSize))
+          .symbolEffect(
+            .rotate, options: .repeating, isActive: !reduceMotion && scenePhase == .active
+          )
+          .symbolEffectsRemoved(reduceMotion || scenePhase != .active)
+          .frame(width: symbolSize * 1.5, height: symbolSize * 1.5)
+          .accessibilityHidden(true)
+      }
+      Text(busy ? busyTitle : title)
+        .lineLimit(compact ? 1 : nil)
+        .fixedSize(horizontal: false, vertical: !compact)
+        .dynamicTypeSize(...(compact ? DynamicTypeSize.xxxLarge : .accessibility5))
+    }
+    .accessibilityElement(children: .combine)
+  }
+}

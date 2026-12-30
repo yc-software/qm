@@ -1,9 +1,12 @@
+import { storeMembers, testMember } from "./support/directory-fixtures.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import "./support/auto-fake-sprites.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
+import { autoPilotMode } from "../src/auto-pilot/full-autonomy.ts";
 import { webMeConfig } from "../src/api/routes/web-me.ts";
 import { ADMIN_RESOURCES } from "../src/api/routes/admin-resources.ts";
 import { orgId, orgScope } from "../src/config.ts";
@@ -50,12 +53,13 @@ async function me(cookie: string, at = base): Promise<Record<string, unknown>> {
 }
 
 test("/me describes the signed-in person, the company and the web app's settings, in the relay's shape", async () => {
-  await built.app.setDirectoryWorkspace({
+  await built.app.setDirectoryWorkspace(testTenant, {
     workspaceUrl: "https://acme.slack.com",
     appIconUrl: "https://avatars.slack-edge.com/app_72.png",
   });
   await built.config.setBranding(orgScope() as ScopeId, {
     orgName: " Acme ",
+    greeting: " Welcome back ",
     markUrl: "https://acme.example/logo",
     supportSlackUrl: " https://acme.slack.com/archives/C1 ",
   });
@@ -65,6 +69,7 @@ test("/me describes the signed-in person, the company and the web app's settings
     personalScope: personalScope("bob@example.com"),
     org: orgId(),
     companyName: "Acme",
+    greeting: "Welcome back",
     companyLogoUrl: "https://acme.example/logo",
     workspace: null,
     analytics: { module: "https://cdn.example.com/analytics.js", options: { key: "public" } },
@@ -190,19 +195,19 @@ test("/me carries the activity seeds set on the organization, and a rejected wri
 
 test("/me names another person in the directory as the teammate, skipping the asker, bots and guests", async () => {
   const cookie = browserSessionCookie("bob@example.com", { name: "Bob" });
-  await built.directory.replace([
-    { principalId: "bob@example.com", displayName: "Bob", type: "internal" },
+  await storeMembers(built.directory, [
+    testMember("bob@example.com", "Bob"),
     { principalId: "BOT", displayName: "Abe Bot", type: "internal", isBot: true },
     { principalId: "guest@example.com", displayName: "Ada Guest", type: "guest" },
   ]);
   assert.equal((await me(cookie)).teammate, undefined);
-  await built.directory.replace([
-    { principalId: "bob@example.com", displayName: "Bob", type: "internal" },
-    { principalId: "zoe@example.com", displayName: "Zoe Park", type: "internal" },
-    { principalId: "cy@example.com", displayName: " Cy Lin ", type: "internal" },
+  await storeMembers(built.directory, [
+    testMember("bob@example.com", "Bob"),
+    testMember("zoe@example.com", "Zoe Park"),
+    testMember("cy@example.com", " Cy Lin "),
   ]);
   assert.equal((await me(cookie)).teammate, "Cy Lin");
-  await built.directory.replace([]);
+  await storeMembers(built.directory, []);
 });
 
 test("/me says whether the person ever typed in a web chat, not on other chat hosts or in prompts QM wrote", async () => {
@@ -262,4 +267,29 @@ test("/me sets appConnections only when the organization has a usable Composio k
     serve({ serviceCreds: { ...built.serviceCreds, listServiceCredentials: async () => [record] } as never });
   assert.equal((await me(cookie, await withKey(key))).appConnections, true);
   assert.equal((await me(cookie, await withKey({ ...key, enabled: false }))).appConnections, undefined);
+});
+
+test("only a person with Auto-pilot can turn on full autonomy, and only for themselves", async () => {
+  const send = async (cookie: string, init: RequestInit = {}) => {
+    const headers = { cookie, "content-type": "application/json", origin: browserSessionDeps.portalUrl };
+    const response = await fetch(`${base}/api/full-autonomy`, { headers, ...init });
+    const answer = (await response.json()) as { on?: boolean; error?: string };
+    return [response.status, answer.on ?? answer.error];
+  };
+  const turnOn = { method: "PUT", body: JSON.stringify({ on: true }) };
+  const forBob = { method: "PUT", body: JSON.stringify({ on: true, principalId: "bob@example.com" }) };
+  const alice = browserSessionCookie("alice@example.com");
+  assert.deepEqual(await send(alice), [200, false]);
+  assert.deepEqual(await send(alice, turnOn), [403, "auto_pilot_required"]);
+  for (const person of ["alice@example.com", "bob@example.com"])
+    await built.featureFlags.setEnabled("auto_pilot", personalScope(person), true, "admin");
+  assert.ok(((await me(alice)).permissions as string[]).includes("auto-pilot"));
+  assert.deepEqual(await send(alice), [200, false]);
+  assert.deepEqual(await send(alice, { method: "PUT", body: "{}" }), [400, "bad_request"]);
+  assert.deepEqual(await send(alice, forBob), [403, "forbidden"]);
+  assert.deepEqual(await send(alice, turnOn), [200, true]);
+  assert.equal(await autoPilotMode(built, "alice@example.com"), "full");
+  assert.equal(await autoPilotMode(built, "bob@example.com"), "reviewed");
+  await built.featureFlags.setEnabled("auto_pilot", personalScope("alice@example.com"), false, "admin");
+  assert.equal(await autoPilotMode(built, "alice@example.com"), "off");
 });

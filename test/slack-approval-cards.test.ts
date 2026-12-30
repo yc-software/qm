@@ -1,9 +1,15 @@
 import { test } from "node:test";
+import { inTurnSignOff, signOffForget } from "../src/tools/sign-off.ts";
+import { NeedsApproval } from "../src/tools/primitives.ts";
+import { createControlService } from "../src/api/control-service.ts";
+import { personalScope } from "../src/types.ts";
+import { withTenant } from "../src/tenants/context.ts";
+import { TEST_TENANT } from "./support/test-tenant-id.ts";
+import { approvalView } from "../src/core/orchestrator/approvals.ts";
 import assert from "node:assert/strict";
 import {
   approvalDecisionMessage,
   approvalMessage,
-  approvalCardDestination,
   recoveredApprovalContext,
   createApprovalRegistry,
 } from "../src/slack/lib.ts";
@@ -25,7 +31,13 @@ function cardLines(msg: { blocks: Array<Record<string, any>> }): string[] {
 }
 
 test("a card offers Allow, Always allow with no dialog, and Decline, and says what Always covers", () => {
-  const card = { requestId: "req-1", command: "git push", reason: "force push", grantCovers: "Commands matching git*" };
+  const card = {
+    requestId: "req-1",
+    completeText: "command" as const,
+    command: "git push",
+    reason: "force push",
+    grantCovers: "Commands matching git*",
+  };
   const value = approvalCardValue("req-1", ["req-1"]);
   assert.deepEqual(parseApprovalCardValue(value), { cardId: "req-1", shown: value.slice(6) });
   const open = approvalMessage([card]);
@@ -51,22 +63,13 @@ test("a card offers Allow, Always allow with no dialog, and Decline, and says wh
     assert.deepEqual(offered(card, { ...other, ...narrower }), ["hilo_allow_once", "hilo_deny"]);
 });
 
-test("a huge command and request stay within Slack's limits on the card, which can still be allowed", () => {
-  const huge = { requestId: "req-1", command: "x".repeat(60000), reason: "writes files" };
-  const msg = approvalMessage([{ ...huge, purpose: "because ".repeat(2000), summary: "y".repeat(5000) }]);
-  const texts = (value: unknown): string[] => {
-    if (typeof value === "string") return [value];
-    return value && typeof value === "object" ? Object.values(value).flatMap(texts) : [];
-  };
-  assert.ok([msg.text, ...texts(msg.blocks)].every((text) => text.length <= 3000));
-  assert.deepEqual(
-    buttons(msg).map((b) => b.action_id),
-    ["hilo_allow_once", "hilo_deny", "hilo_review"],
-  );
-});
-
 test("a command card leads with what the agent said it is for, then QM's reading, the command and why it was flagged", () => {
-  const push = { requestId: "req-1", command: "git push --force origin main", reason: "force push" };
+  const push = {
+    requestId: "req-1",
+    completeText: "command" as const,
+    command: "git push --force origin main",
+    reason: "force push",
+  };
   const purpose = "Overwrite the stale main after rebasing the hotfix";
   const summary = "Force-pushes local main over the remote branch.";
   const fact = "`git push --force origin main` · Flagged as: force push";
@@ -79,12 +82,121 @@ test("a command card leads with what the agent said it is for, then QM's reading
   assert.equal(bare.text, fact);
 });
 
+test("a sign-off binds the exact decision and never a replayable command", async () => {
+  const keys = new Set<string>();
+  const signOff = inTurnSignOff((_, key, exact) => {
+    assert.ok(exact && key && !keys.has(key));
+    keys.add(key);
+    return false;
+  });
+  const yes = async () => true;
+  const scopeId = "personal:U1";
+  const claims = {
+    actorId: "U1",
+    scopeId,
+    audienceScopeId: scopeId,
+    internalAudience: true,
+    personAuthority: true,
+    exp: 1,
+    destination: { type: "slack", target: "D1" },
+  } as const;
+  const control = createControlService({
+    authorizesCapabilityScope: yes,
+    authorizesAudienceScope: yes,
+    canManageApp: yes,
+    canManageArtifactHome: yes,
+    directoryMember: async (principalId: string) => ({ principalId, displayName: `Example ${principalId}` }),
+    administersScope: yes,
+    roomAudience: async () => ({ internalRoom: true }),
+    getArtifactHome: async () => ({
+      name: "demo",
+      id: "internal-id",
+      ownerScopeId: personalScope("U1"),
+      createdBy: "U1",
+    }),
+  } as unknown as Parameters<typeof createControlService>[0]);
+  const share = (permission: "read" | "write", move = false, scope = "personal:U2") =>
+    withTenant(TEST_TENANT, () =>
+      control.shareArtifact({ type: "deploy", id: "demo", scope, permission, move }, claims, signOff),
+    );
+  const hook = (secret: string, action = "x".repeat(550) + "end", extra = {}) =>
+    control.createWebhook(
+      { action, verification: { scheme: "github", secret }, filters: [{ path: "event", in: ["opened"], ...extra }] },
+      claims,
+      undefined,
+      signOff,
+    );
+  const publish = "Make app demo public";
+  const lend = "Lend app demo your connected apps: example.org";
+  for (const [request, expected] of [
+    [() => share("read"), /Share app .*demo.*with Example U2\n.*personal:U2.*"rights":"read"/],
+    [() => share("write"), /"rights":"write"/],
+    [
+      () => share("read", true),
+      /Move app .*demo.*\n.*personal:U1.*personal:U2.*"rights":"ownership".*"previousOwner":"write".*"otherAclGrants":"retained".*"clearPublicAccessIfSet":false.*"withdrawPublisherConnectorsIfLent":true/,
+    ],
+    [
+      () => share("read", true, scopeId),
+      /"previousOwner":"unchanged".*"clearPublicAccessIfSet":false.*"withdrawPublisherConnectorsIfLent":false/,
+    ],
+    [
+      () =>
+        withTenant(TEST_TENANT, () =>
+          control.shareArtifact({ type: "skill", id: "demo", scope: "org" }, claims, signOff),
+        ),
+      /Promote skill demo org-wide\n.*org:.*publish or replace org-owned copy/,
+    ],
+    [() => hook("private-value"), /xxxend.*personal:U1.*D1.*opened.*github.*supplied \(hidden\)/],
+    [() => hook("private-value-new"), /xxxend.*github/],
+    [() => hook("operation"), /xxxend.*github/],
+    [() => hook("opened")],
+    [() => hook("private-value", "notify", { nested: { "private-value": true } })],
+    [() => hook("private-value", "echo private-value")],
+    [() => hook("private-value", "--token other-private")],
+    [() => signOff(publish), publish],
+    [() => signOff(lend), lend],
+    [() => signOffForget(["17", "demo:42"], signOff), "Forget brain facts demo:42"],
+    [() => signOffForget(["demo:42 --token private-value"], signOff)],
+    [() => signOff("Make app --token private-value public")],
+    [() => signOff({ summary: "Share app demo", key: "share:demo", decision: null })],
+  ] as const) {
+    await assert.rejects(request(), (err) => {
+      assert.ok(err instanceof NeedsApproval);
+      const record = {
+        ...err,
+        sessionId: "s",
+        reason: err.approvalReason,
+        request: {
+          surface: "slack",
+          actor: { externalId: "U2" },
+          conversation: { kind: "dm", threadRef: "dm:D1" },
+          text: "share",
+        },
+      };
+      const fresh = approvalView("req", { ...record, request: undefined });
+      assert.doesNotMatch(JSON.stringify([fresh, err]), /private-value|other-private|internal-id/);
+      assert.equal(fresh.executesOnApprove, undefined);
+      assert.deepEqual(fresh.grantModes, { session: false, always: false });
+      if (expected) {
+        assert.equal(fresh.completeText, "signoff");
+        if (typeof expected === "string") assert.equal(fresh.command, expected);
+        else assert.match(fresh.command, expected);
+      } else {
+        assert.ok(fresh.incompleteInput);
+        assert.ok(!keys.has(err.approvalKey!));
+      }
+      return true;
+    });
+  }
+});
+
 test("recoveredApprovalContext carries the durable summary through a restart", () => {
   const ctx = recoveredApprovalContext(
     {
       command: "rm -rf build",
       reason: "recursive delete",
       summary: "Deletes the entire build/ directory and everything inside it.",
+      summaryDetail: "Removes 412 files.",
       request: {
         surface: "slack",
         actor: { externalId: "U2" },
@@ -96,6 +208,8 @@ test("recoveredApprovalContext carries the durable summary through a restart", (
   );
   assert.ok(ctx);
   assert.equal(ctx!.summary, "Deletes the entire build/ directory and everything inside it.");
+  assert.equal(ctx?.summaryDetail, "Removes 412 files.");
+  assert.equal(ctx && "request" in ctx, false);
 });
 
 test("a recovered approval from a linked principal is answerable by the Slack user who asked", () => {
@@ -113,15 +227,6 @@ test("a recovered approval from a linked principal is answerable by the Slack us
     { channel: "D1" },
   );
   assert.equal(ctx?.requesterId, "U2");
-});
-
-test("approvalCardDestination DMs the requester for a channel turn and stays in place for a DM", () => {
-  const channel = approvalCardDestination(true);
-  assert.equal(channel.toDm, true);
-  assert.match(channel.channelPointer, /DM/, "the channel gets a short pointer to the DM card");
-  const dm = approvalCardDestination(false);
-  assert.equal(dm.toDm, false);
-  assert.equal(dm.channelPointer, "");
 });
 
 test("recoveredApprovalContext rebuilds a button context from core's durable record", () => {
@@ -304,6 +409,25 @@ test("whatever the card cuts is whole behind Review: a long one-line command, a 
   assert.equal(buttons(cut).at(-1).action_id, "hilo_review");
   const wordy = { ...purposedCall, purpose: `${"why ".repeat(900)}the end` };
   assert.ok(!JSON.stringify(approvalMessage([wordy]).blocks).includes("the end"));
+  const texts = (value: unknown): string[] => {
+    if (typeof value === "string") return [value];
+    return value && typeof value === "object" ? Object.values(value).flatMap(texts) : [];
+  };
+  const huge = approvalMessage([
+    {
+      requestId: "req-1",
+      completeText: "command",
+      command: "x".repeat(60_000),
+      reason: "writes files",
+      purpose: wordy.purpose,
+      summary: "y".repeat(5_000),
+    },
+  ]);
+  assert.ok(texts(huge).every((text) => text.length <= 3000));
+  assert.deepEqual(
+    buttons(huge).map((b) => b.action_id),
+    ["hilo_allow_once", "hilo_deny", "hilo_review"],
+  );
   const modal = approvalReviewView([wordy, { ...wordy, requestId: "req-2" }], at) as any;
   assert.equal(JSON.stringify(modal.blocks).split("the end").length, 2, "the request the card cut is there once");
   const text = `${"status ".repeat(100)}ETA is ~2 weeks. ${"more ".repeat(300)}the last sentence`;

@@ -1,3 +1,4 @@
+import { storeMembers, testMember } from "./support/directory-fixtures.ts";
 import { randomUUID } from "node:crypto";
 import { signedHeaders, withSourceAuthNonce } from "../plugins/chassis/src/core-client.ts";
 import { mintSignedPayload, verifySignedPayload } from "../src/auth/signed-token.ts";
@@ -12,13 +13,14 @@ import type { AddressInfo } from "node:net";
 import { createInsecureTestServer, createServer } from "../src/api/server.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { INVITE_EMAIL_NOT_CONFIGURED, renderInviteEmail } from "../src/admin/invite-email.ts";
-import type { Mailer } from "../plugins/chassis/src/resend.ts";
+import { resendMailer, type Mailer } from "../plugins/chassis/src/resend.ts";
 import { adminStatusFromGrants } from "../src/admin/admin-service.ts";
-import { coreEmailAdmission, coreEmailAllowed } from "../plugins/chassis/src/external-members.ts";
+import { coreEmailAdmission } from "../plugins/chassis/src/external-members.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, CONTROL_PLANE_AUD } from "../src/auth/capability-token.ts";
 import { scopeId, type TurnRequest, personalScope } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
+import { withTenant } from "../src/tenants/context.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
 
 const ALICE = "admin-alice@default-org";
@@ -43,13 +45,12 @@ const externalMember = (
 
 type Sent = { to: string; subject: string; text: string; html: string };
 
-function stubMailer(fail?: string): { sent: Sent[]; mailer: Mailer } {
+function stubMailer(): { sent: Sent[]; mailer: Mailer } {
   const sent: Sent[] = [];
   return {
     sent,
     mailer: {
       async send(message) {
-        if (fail) throw new Error(fail);
         sent.push(message);
         return "msg-1";
       },
@@ -70,7 +71,6 @@ function start(
     ...testCore(built),
     portalUrl: PORTAL,
     portalIdentitySecret: SECRET,
-    replayDedupe: { durable: true, claim: built.replayDedupe.claim.bind(built.replayDedupe) },
     brandingDefault: { selfLabel: "Acme Bot" },
     ...(opts.mailer ? { inviteMailer: opts.mailer } : {}),
     ...(opts.emailAuthDomain ? { emailAuthDomain: opts.emailAuthDomain } : {}),
@@ -138,7 +138,7 @@ test("inviting an external user stores the record, lists it as active, audits, a
     assert.equal(d.member.expiresAt, Date.parse(expiresAt));
     assert.equal(d.emailSent, false);
     assert.equal(d.emailProblem, INVITE_EMAIL_NOT_CONFIGURED);
-    assert.equal(new URL(d.signInUrl).pathname, "/auth/invite");
+    assert.equal(d.signInUrl, `${PORTAL}/auth/login`);
 
     const list = await roster(s.base);
     assert.deepEqual(list.inviteEmail, {
@@ -154,6 +154,7 @@ test("inviting an external user stores the record, lists it as active, audits, a
     const again = await invite(s.base, { email: "pat@partner.example", expiresAt: Date.now() + 60 * DAY_MS });
     const updated: any = await again.json();
     assert.equal(updated.created, false);
+    assert.equal(updated.signInUrl, `${PORTAL}/auth/login`);
     assert.equal(updated.member.createdAt, d.member.createdAt);
     assert.equal(updated.member.inviteId, d.member.inviteId, "an update keeps the emailed link valid");
     assert.equal(updated.emailSent, false);
@@ -233,7 +234,7 @@ test("an address that already belongs to an org member cannot be invited", async
     const alice = s.built.admin.resolveActor(ALICE)!;
     for (const principalId of ["ceo@other.example", "anyone@corp.example"])
       await s.built.admin.createGrant(tenant, alice, { principalId, role: "org_admin", scopeId: ORG });
-    await s.built.directory.replace([{ principalId: "dana@slack.example", displayName: "Dana", type: "internal" }]);
+    await storeMembers(s.built.directory, [testMember("dana@slack.example", "Dana")]);
     const dm: TurnRequest = {
       surface: "test",
       actor: { externalId: "seen@elsewhere.example" },
@@ -259,7 +260,7 @@ test("an address that already belongs to an org member cannot be invited", async
     assert.deepEqual((await roster(s.base)).externalUsers, []);
 
     assert.equal((await invite(s.base, { email: "pat@partner.example", expiresAt })).status, 200);
-    await s.built.directory.replace([{ principalId: "pat@partner.example", displayName: "Pat", type: "internal" }]);
+    await storeMembers(s.built.directory, [testMember("pat@partner.example", "Pat")]);
     const resend = await invite(s.base, { email: "pat@partner.example", expiresAt, resendInvite: true });
     assert.equal(resend.status, 200, "an invited guest synced into the directory can still be re-invited");
     await s.built.admin.createGrant(tenant, alice, {
@@ -398,20 +399,77 @@ test("with a mailer the invitation goes out carrying the sign-in URL and brand; 
     await s.close();
   }
 
-  const broken = stubMailer("Resend rejected the message: HTTP 403 domain not verified");
-  const f = start({ mailer: broken.mailer });
+  let refusedText = "";
+  const mailer = resendMailer("test", "invite@corp.example", async (_, init) => {
+    refusedText = JSON.parse(String(init?.body)).text;
+    return Response.json({ name: init?.body, message: init?.body }, { status: 403 });
+  });
+  const f = start({ mailer });
   try {
     const r: any = await (
       await invite(f.base, { email: "sam@partner.example", expiresAt: Date.now() + DAY_MS })
     ).json();
     assert.equal(r.ok, true);
     assert.equal(r.emailSent, false);
-    assert.match(r.emailProblem, /HTTP 403 domain not verified/);
-    assert.equal(new URL(r.signInUrl).pathname, "/auth/invite");
+    assert.equal(r.emailProblem, "Invitation email delivery failed: HTTP 403 — see https://resend.com/logs");
+    assert.equal(r.signInUrl, `${PORTAL}/auth/login`);
     assert.equal(f.built.identity.externalMember("sam@partner.example")?.role, "member");
+    const rejected = await fetch(`${f.base}/v1/auth/invitations/redeem`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token: invitationToken(refusedText) }),
+    });
+    assert.deepEqual(await rejected.json(), { error: "invitation_used" });
   } finally {
     await f.close();
   }
+});
+
+test("an invitation needs provider acceptance and a durable receipt", async (t) => {
+  let token = "";
+  let receipt = "";
+  let pendingStatus = 0;
+  const s = start({
+    mailer: {
+      async send(message) {
+        token = invitationToken(message.text);
+        pendingStatus = (await redeem()).status;
+        if (receipt === "offline") throw Object.assign(new Error(message.text), { code: "ECONNRESET" });
+        if (receipt === "dns") throw new TypeError(message.text, { cause: { code: "ENOTFOUND" } });
+        return receipt;
+      },
+    },
+  });
+  t.after(s.close);
+  const redeem = () =>
+    fetch(`${s.base}/v1/auth/invitations/redeem`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token }),
+    });
+  const send = () =>
+    invite(s.base, { email: "waiting@partner.example", expiresAt: Date.now() + DAY_MS, resendInvite: true });
+  const missing = (await (await send()).json()) as any;
+  assert.equal(pendingStatus, 400);
+  assert.equal(missing.emailSent, false);
+  assert.equal((await redeem()).status, 400);
+  receipt = "offline";
+  const offline = (await (await send()).json()) as any;
+  assert.equal(offline.emailProblem, "Invitation email delivery failed: Error ECONNRESET");
+  assert.equal((await redeem()).status, 400);
+  receipt = "dns";
+  assert.partialDeepStrictEqual(await (await send()).json(), {
+    emailSent: false,
+    emailProblem: "Invitation email delivery failed: ENOTFOUND",
+  });
+  receipt = "msg-1";
+  t.mock.method(s.built.invitationReceipts, "record", async () => {
+    throw Object.assign(new Error("write failed"), { code: "ECONNRESET" });
+  });
+  const failed = (await (await send()).json()) as any;
+  assert.equal(failed.signInUrl, `${PORTAL}/auth/login`);
+  assert.match(failed.emailProblem, /activation failed/);
+  assert.equal((await redeem()).status, 400);
 });
 
 test("renderInviteEmail escapes HTML and names the sign-in URL and expiry", () => {
@@ -514,16 +572,20 @@ test("expiry classifies an external as guest, and the signed broker check answer
     assert.equal(s.built.identity.classify("live@partner.example").type, "internal");
     assert.equal(s.built.identity.classify("Gone@Partner.example").type, "guest");
 
-    assert.equal(await coreEmailAllowed(s.base, SECRET, "Live@Partner.example", "test"), true);
-    assert.equal(await coreEmailAllowed(s.base, SECRET, "gone@partner.example", "test"), false);
-    assert.equal(await coreEmailAllowed(s.base, SECRET, "stranger@partner.example", "test"), false);
-    assert.equal(await coreEmailAllowed(s.base, "wrong-secret".repeat(4), "live@partner.example", "test"), false);
-    assert.equal(await coreEmailAllowed("http://127.0.0.1:1", SECRET, "live@partner.example", "test"), false);
+    assert.deepEqual(await coreEmailAdmission(s.base, SECRET, "Live@Partner.example"), { allowed: true });
+    assert.deepEqual(await coreEmailAdmission(s.base, SECRET, "gone@partner.example"), { allowed: false });
+    assert.deepEqual(await coreEmailAdmission(s.base, SECRET, "stranger@partner.example"), { allowed: false });
+    assert.deepEqual(await coreEmailAdmission(s.base, "wrong-secret".repeat(4), "live@partner.example"), {
+      allowed: false,
+    });
+    assert.deepEqual(await coreEmailAdmission("http://127.0.0.1:1", SECRET, "live@partner.example"), {
+      allowed: false,
+    });
     const unsigned = await fetch(`${s.base}/v1/auth/broker/email-allowed?email=live%40partner.example`);
     assert.equal(unsigned.status, 401);
 
     await s.built.identity.deactivate("live@partner.example");
-    assert.equal(await coreEmailAllowed(s.base, SECRET, "live@partner.example", "test"), false);
+    assert.deepEqual(await coreEmailAdmission(s.base, SECRET, "live@partner.example"), { allowed: false });
     await s.built.identity.reactivate("live@partner.example");
 
     const list = await roster(s.base, { "x-agent-capability": await capFor("admin-alice") });
@@ -624,12 +686,12 @@ test("teammates receive permanent access and appear before their first session",
     const list = await roster(s.base);
     assert.ok(list.users.some((u: any) => u.principalId === "engineer@corp.example" && u.sessionCount === 0));
     assert.equal(list.externalUsers[0].status, "active");
-    assert.equal(await coreEmailAllowed(s.base, undefined, "engineer@corp.example", "test"), true);
+    assert.deepEqual(await coreEmailAdmission(s.base, undefined, "engineer@corp.example"), { allowed: true });
     assert.equal((await inviteTeammate(s.base, { email: "engineer@corp.example" })).status, 200);
     assert.equal(sent.length, 2);
     assert.equal((await roster(s.base)).externalUsers.length, 1);
     assert.equal((await revoke(s.base, "engineer@corp.example")).status, 200);
-    assert.equal(await coreEmailAllowed(s.base, undefined, "engineer@corp.example", "test"), false);
+    assert.deepEqual(await coreEmailAdmission(s.base, undefined, "engineer@corp.example"), { allowed: false });
     assert.equal(s.built.identity.classify("engineer@corp.example").type, "guest");
   } finally {
     await s.close();
@@ -649,7 +711,9 @@ test("teammate invitations validate expiry, require admin, and do not demote exi
     assert.equal(first.status, 200);
     const again = await inviteTeammate(s.base, { email: "a@corp.example", role: "member" });
     assert.equal(again.status, 200);
-    assert.equal(((await again.json()) as any).member.role, "org_admin");
+    const updated: any = await again.json();
+    assert.equal(updated.member.role, "org_admin");
+    assert.equal(updated.signInUrl, `${PORTAL}/auth/login`);
     assert.equal(adminStatusFromGrants(await s.built.admin.listGrants(tenant), "a@corp.example").isAdmin, true);
     assert.equal((await invite(s.base, { email: "a@corp.example", expiresAt: Date.now() + DAY_MS })).status, 400);
   } finally {
@@ -672,8 +736,19 @@ test("agent capabilities cannot create permanent teammate access", async () => {
   }
 });
 
-test("invitation links work without email delivery and are single use, scoped, and revocable", async () => {
-  const s = start();
+function invitationToken(text: string) {
+  const url = text
+    .replaceAll("\n", " ")
+    .split(" ")
+    .map((word) => URL.parse(word))
+    .find((link) => link?.origin === PORTAL && link.pathname === "/auth/invite");
+  assert.ok(url);
+  return new URLSearchParams(url.hash.slice(1)).get("token")!;
+}
+
+test("mailbox invitation links are single use, scoped, and revocable", async () => {
+  const { sent, mailer } = stubMailer();
+  const s = start({ mailer });
   const redeem = (token: string) =>
     fetch(`${s.base}/v1/auth/invitations/redeem`, {
       method: "POST",
@@ -681,17 +756,19 @@ test("invitation links work without email delivery and are single use, scoped, a
       body: JSON.stringify({ token }),
     });
   const issue = async () => {
-    const r = await invite(s.base, { email: "qa@corp.example", expiresAt: Date.now() + DAY_MS });
+    const r = await invite(s.base, { email: "qa@corp.example", expiresAt: Date.now() + DAY_MS, resendInvite: true });
     assert.equal(r.status, 200);
     const data: any = await r.json();
-    assert.equal(data.emailSent, false);
-    const url = new URL(data.signInUrl);
-    assert.equal(url.pathname, "/auth/invite");
-    return new URLSearchParams(url.hash.slice(1)).get("token")!;
+    assert.equal(data.emailSent, true);
+    assert.equal(data.signInUrl, undefined);
+    return invitationToken(sent.pop()!.text);
   };
   try {
     const token = await issue();
     const claims: any = await verifySignedPayload(token, SECRET);
+    for (const purpose of ["invite", "email-invite"]) {
+      assert.equal((await redeem(await mintSignedPayload({ ...claims, purpose }, SECRET))).status, 400);
+    }
     assert.equal((await redeem(token + "tampered")).status, 400);
     assert.equal((await redeem(await mintSignedPayload({ ...claims, exp: Date.now() - 1 }, SECRET))).status, 400);
     assert.equal((await redeem(await mintSignedPayload({ ...claims, org: "org:other" }, SECRET))).status, 400);
@@ -733,7 +810,7 @@ test("invitation redemption requires source authentication before consuming a va
     assert.equal(gone.status, 403);
     assert.match(((await gone.json()) as any).message, /Teammates/);
     const baseClaims = {
-      purpose: "invite",
+      purpose: "accepted-email-invite",
       org: ORG,
       t: tenant.id,
       aud: PORTAL,
@@ -752,6 +829,13 @@ test("invitation redemption requires source authentication before consuming a va
         body: raw,
       });
     };
+    assert.equal((await post(body)).status, 400);
+    const receipts = s.built.invitationReceipts;
+    await receipts.record(tenant, baseClaims.jti, baseClaims.exp);
+    const expired = randomUUID();
+    await receipts.record(tenant, expired, now - 1);
+    assert.equal(await receipts.consume(tenant, expired), false);
+    assert.equal(await withTenant(randomUUID(), (other) => receipts.consume(other, baseClaims.jti)), false);
     assert.equal((await post(body, false)).status, 401);
     const signed = await post(body);
     assert.equal(signed.status, 200);

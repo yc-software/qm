@@ -1,5 +1,6 @@
 import { externalAppSharingAllowed } from "../../feature-flags.ts";
 import { verifySignedPayload } from "../../auth/signed-token.ts";
+import { INVITE_PURPOSE, INVITE_TTL_MS } from "../../admin/invite-email.ts";
 import { AdminError, trustedSubjectPrincipal } from "../../admin/admin-service.ts";
 import { sendJson } from "../http.ts";
 import { deployRef, encodeRef } from "../../acl/resource-ref.ts";
@@ -60,7 +61,7 @@ function multitenant(): boolean {
   return !bootTenant();
 }
 
-async function rosterAdmits(ctx: ApiCtx, email: string, listed: boolean): Promise<boolean> {
+async function signInAdmits(ctx: ApiCtx, email: string, listed: boolean): Promise<boolean> {
   const { deps } = ctx;
   const tenant = ctx.tenant?.id;
   if (tenant && multitenant()) {
@@ -83,7 +84,7 @@ async function admission(ctx: ApiCtx, email: string, listed = false): Promise<Ad
   await deps.identity.refresh();
   if (deps.identity.deactivationSource(email) === "manual") return { allowed: false };
   const member = deps.identity.externalMember(email);
-  const configured = await rosterAdmits(ctx, email, listed);
+  const configured = await signInAdmits(ctx, email, listed);
   const allowed =
     deps.identity.classify(email).type === "internal" && (member ? externalMemberActive(member) : configured);
   if (allowed) return { allowed: true, expiresAt: member?.expiresAt };
@@ -164,7 +165,7 @@ async function orgTenant(ctx: ApiCtx): Promise<void> {
 
 async function appHostTenant(ctx: ApiCtx, host: string): Promise<string | undefined> {
   const label = labelOfAppHost(host, ctx.deps.deployAppsDomain);
-  return label && !label.includes(".") ? ctx.deps.directory.tenantForAppHost?.(label) : undefined;
+  return label && !label.includes(".") ? ctx.deps.sessions.tenantLookup.tenantFor("app_host", label) : undefined;
 }
 
 async function hostTenant(ctx: ApiCtx): Promise<void> {
@@ -192,8 +193,7 @@ async function brokerSession(ctx: ApiCtx): Promise<void> {
       return sendJson(res, 400, { error: "invalid_token" });
     return sendJson(res, 200, { session: await deps.brokerSessions.use(b.token) });
   }
-  if (typeof b.email !== "string" || b.email.length > 254 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(b.email))
-    return sendJson(res, 400, { error: "invalid_email" });
+  if (typeof b.email !== "string" || !validEmail(b.email)) return sendJson(res, 400, { error: "invalid_email" });
   const email = b.email.trim().toLowerCase();
   if (ctx.pathname.endsWith("/revoke")) {
     if (ctx.actor?.p.toLowerCase() !== email && !(await authorizeAdmin(ctx, orgScope()))) return;
@@ -335,7 +335,7 @@ async function redeemInvitation(ctx: ApiCtx): Promise<void> {
   const now = Date.now();
   if (
     !isObj(claims) ||
-    claims.purpose !== "invite" ||
+    claims.purpose !== INVITE_PURPOSE ||
     claims.org !== orgScope(deps) ||
     !isTenantId(claims.t) ||
     claims.aud !== trimTrailingSlashes(deps.portalUrl) ||
@@ -347,7 +347,7 @@ async function redeemInvitation(ctx: ApiCtx): Promise<void> {
     claims.iat > now + 5000 ||
     claims.exp <= now ||
     claims.exp <= claims.iat ||
-    claims.exp - claims.iat > 86400000 ||
+    claims.exp - claims.iat > INVITE_TTL_MS ||
     typeof claims.jti !== "string" ||
     !/^[a-f0-9-]{36}$/.test(claims.jti)
   )
@@ -355,7 +355,6 @@ async function redeemInvitation(ctx: ApiCtx): Promise<void> {
   const email = claims.email;
   const inviteId = claims.inviteId;
   const jti = claims.jti;
-  const exp = claims.exp;
   return inTenant(claims.t, async (bound) => {
     await deps.identity.refresh(true);
     const member = deps.identity.externalMember(email);
@@ -367,7 +366,7 @@ async function redeemInvitation(ctx: ApiCtx): Promise<void> {
       deps.identity.classify(email).type !== "internal"
     )
       return sendJson(res, 403, { error: "invitation_revoked" });
-    if (!(await deps.replayDedupe.claim(`invite:${jti}`, exp))) return sendJson(res, 400, { error: "invitation_used" });
+    if (!(await deps.invitationReceipts.consume(bound, jti))) return sendJson(res, 400, { error: "invitation_used" });
     audit(
       { deps, tenant: bound, actor: ctx.actor },
       {

@@ -179,7 +179,9 @@ apps({ action: "share", id: "status-board", toScope: "org", permission: "read" }
   only after the publisher asks you to lend them (`POST /v1/apps/:id/connectors`).
   Its server calls `/v1/credentials/broker` with `{connector, url, method, body}`, and
   every call acts as the publisher, so gate actions on the signed-in viewer
-  (`x-portal-identity`). A publish by anyone else withdraws the loan.
+  (`x-portal-identity`). A publish by anyone else withdraws the loan. An app homed in a
+  channel or group needs no loan for a connection someone standing-granted to that
+  conversation: the same broker call uses the grant, as a turn there would.
 - **Publishing/rollback/rename are writes.** Confirm before rolling back or renaming
   something others rely on, same as any consequential action.
 

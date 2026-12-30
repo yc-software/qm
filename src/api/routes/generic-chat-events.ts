@@ -1,5 +1,5 @@
 import { SIGNATURE_HEADER, TIMESTAMP_HEADER } from "../../surfaces/generic-chat/protocol.ts";
-import { headerValue, PayloadTooLargeError, readRawBody, sendJson } from "../http.ts";
+import { headerValue, readRawBody, sendJson } from "../http.ts";
 import type { BaseCtx, Route } from "./route.ts";
 
 type Handle = (rawBody: string) => Promise<{ status: number; body: Record<string, unknown> }>;
@@ -12,13 +12,7 @@ function hostEvents(pick: (ctx: BaseCtx) => Handle | undefined) {
       req.resume();
       return sendJson(res, 404, { error: "not_found" });
     }
-    let rawBody: string;
-    try {
-      rawBody = await readRawBody(req);
-    } catch (e) {
-      if (e instanceof PayloadTooLargeError) return sendJson(res, 413, { error: "payload_too_large" });
-      throw e;
-    }
+    const rawBody = await readRawBody(req);
     const out = await handle(rawBody);
     return sendJson(res, out.status, out.body);
   };

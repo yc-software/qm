@@ -2,7 +2,6 @@ import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { MemoryFactsMissing, MemoryForgetRefused } from "../../memory/facts.ts";
 import { MemoryDisclosureDenied } from "../../memory/disclosure.ts";
-import { RECALL_CHECKED } from "../../memory/cross-scope.ts";
 import { MAX_FACTS_PER_WRITE, problemLine } from "../../memory/provider-outcome.ts";
 import { quotedData } from "../../util/text.ts";
 import { NeedsApproval } from "../../tools/primitives.ts";
@@ -102,10 +101,7 @@ export function recallTools(kit: ToolKit) {
             if (found === null) return unavailable();
             const { hits, replayHits, problems } = found;
             const render = (rows: string[]) =>
-              [
-                ...problems.map(problemLine),
-                ...(rows.length ? [RECALL_CHECKED, quotedData(rows.join("\n"))] : []),
-              ].join("\n");
+              [...problems.map(problemLine), ...(rows.length ? [quotedData(rows.join("\n"))] : [])].join("\n");
             return recordResult(
               callId,
               { tool: "memory", action, query, count: hits.length, ...(problems.length ? { problems } : {}) },
@@ -123,7 +119,7 @@ export function recallTools(kit: ToolKit) {
             return recordResult(
               callId,
               { tool: "memory", action, chars: body.length },
-              text(body.trim() ? `${RECALL_CHECKED}\n${body}` : "(you have nothing remembered here yet)"),
+              text(body.trim() ? body : "(you have nothing remembered here yet)"),
             );
           }
           case "add": {
