@@ -190,14 +190,12 @@ async function spawnWebSession(ctx: ApiCtx): Promise<void> {
     mainChatBot?: unknown;
     restoreArchived?: unknown;
   };
-  if (typeof b.principalId !== "string" || !b.principalId)
-    return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId required" });
-  const scope = b.scopeId ?? personalScope(b.principalId);
-  if (typeof scope !== "string" || !scope)
-    return sendJson(ctx.res, 400, { error: "bad_request", message: "scopeId must be a string" });
+  if (ctx.actor?.token) b.scopeId ??= personalScope(ctx.actor.p);
+  if (typeof b.principalId !== "string" || !b.principalId || typeof b.scopeId !== "string" || !b.scopeId)
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId and scopeId required" });
   if (b.mainChatBot !== undefined)
-    return spawnMainChat(ctx, b.principalId, scope, b.mainChatBot, b.restoreArchived === true);
-  const out = await ctx.app.spawnSession(b.principalId, { scopeId: scope });
+    return spawnMainChat(ctx, b.principalId, b.scopeId, b.mainChatBot, b.restoreArchived === true);
+  const out = await ctx.app.spawnSession(b.principalId, { scopeId: b.scopeId });
   if (!out) return sendJson(ctx.res, 403, { error: "forbidden", message: "you can't start a conversation there" });
   return sendJson(ctx.res, 201, out);
 }
