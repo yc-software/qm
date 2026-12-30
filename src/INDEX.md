@@ -28,7 +28,7 @@ This index describes the files directly in `src/` and the one-file directories (
 
 ## Can and can't
 
-- `src/wiring.ts#memberCheck` refreshes identity once per chat roster and supplies a synchronous membership check shared by partner chat, Discord, Teams and Ando.
+- `src/surfaces/generic-chat/membership.ts#memberCheck` refreshes identity before classifying each chat roster and supplies a synchronous membership check shared by partner chat, Discord, Teams and Ando.
 
 Boot and configuration
 
@@ -98,7 +98,7 @@ Feature flags, teams and the rest
 
 - Surrogate-safe cuts shared with the web UI: `plugins/chassis/src/text.ts#headSlice`, `plugins/chassis/src/text.ts#snippet`. Core-only text helpers are in `src/util/INDEX.md`.
 - Periodic background work: inside `buildApp`, `createSweeper` is a wrapper that runs each tick through `admittedWork`, so ticks are refused while background work is paused (`src/wiring.ts#const createSweeper`, `src/util/admitted-work.ts#WorkAdmissionClosed`). Most periodic jobs are listed once in `src/wiring.ts#const periodicWorkers`, which `src/wiring.ts#startBackground` starts and `src/wiring.ts#stopBackground` stops; the run worker, run-preemption sweeper, monitor poller and skill sync engine are started and stopped by name in those two functions.
-- A chat host that speaks the generic-chat protocol: `src/wiring.ts#function chatRuntime` gives the partner surface, Ando, Teams and Discord the same turns, inbound handler and delivery relay. Only the partner surface's vouch also clears a directory-sync deactivation (`src/wiring.ts#liftDirectorySyncDeactivation`).
+- A chat host that speaks the generic-chat protocol: `src/wiring.ts#function chatRuntime` gives the partner surface, Ando, Teams and Discord the same turns, inbound handler and delivery relay. Only the partner surface's vouch also clears a directory-sync deactivation (`src/surfaces/generic-chat/membership.ts#liftDirectorySyncDeactivation`).
 - Run-at-most-once by key with a renewed lease: `src/idempotency/idempotency-store.ts#createIdempotencyStore`.
 - Shutdown with a forced-exit backstop: `src/wiring.ts#stopWithBackstop`.
 - Scope id helpers: `scopeId`, `parseScopeId`, `personalScope`, `scopeActor`, `actingScope`, `isSystemActor`, `canonicalScopeId`, `scopeLabel`, `isSharedScope`, `isRecallRoom`, `scopeOwnerFilter` (`src/types.ts#export function parseScopeId`).
