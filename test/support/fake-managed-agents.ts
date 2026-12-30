@@ -44,6 +44,7 @@ interface FakeRecord {
 
 export interface FakeManagedAgents {
   client: ManagedAgentsClient;
+  sessionEnv: NodeJS.ProcessEnv;
   current(name: string): { sessionId: string; sandboxId: string; state: ManagedAgentsSessionState } | null;
   createdCount(name: string): number;
   homeDir(name: string): string;
@@ -67,6 +68,7 @@ export interface FakeManagedAgents {
 export function installFakeManagedAgents(): FakeManagedAgents {
   const root = mkdtempSync(join(tmpdir(), "fake-managed-agents-"));
   const records = new Map<string, FakeRecord>();
+  const sessionEnv: NodeJS.ProcessEnv = {};
   const execScripts: string[] = [];
   const pauseCalls: string[] = [];
   const resumeCalls: string[] = [];
@@ -146,7 +148,9 @@ export function installFakeManagedAgents(): FakeManagedAgents {
         throw new ManagedAgentsHitlRejectedError(r.sessionId);
       }
       execScripts.push(command);
-      const run = runOnHost(r.guestRoot, hostScript(command, r.home, GUEST_ROOT_PREFIX, r.guestRoot));
+      const run = runOnHost(r.guestRoot, hostScript(command, r.home, GUEST_ROOT_PREFIX, r.guestRoot), {
+        env: sessionEnv,
+      });
       return {
         stdout: unmap(r, run.stdout.toString("utf8")),
         stderr: unmap(r, run.stderr.toString("utf8")),
@@ -260,6 +264,7 @@ export function installFakeManagedAgents(): FakeManagedAgents {
 
   return {
     client,
+    sessionEnv,
     current: (name) => {
       const r = byName(name);
       return r && !gone(r.state) ? { sessionId: r.sessionId, sandboxId: r.sandboxId, state: r.state } : null;

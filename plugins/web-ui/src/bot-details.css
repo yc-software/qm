@@ -24,9 +24,20 @@
   flex: none;
   gap: 2px;
 }
-.bot-details-actions .session-menu-btn {
+.bot-details-actions .session-menu-btn,
+.bot-details-heading .session-menu-btn {
   flex: none;
   opacity: 1;
+}
+.bot-details-heading .session-menu-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.bot-details-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 3px;
 }
 .bot-details h2 {
   display: flex;
@@ -74,7 +85,7 @@
 }
 .bot-details-section h3,
 .bot-details > .archived-toggle {
-  margin: 0 0 3px;
+  margin: 0;
   color: var(--muted-foreground);
   font-size: var(--font-13);
   font-weight: 500;

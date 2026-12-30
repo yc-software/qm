@@ -5,7 +5,7 @@ import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { connectorLogo } from "./connector-logo";
-import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
+import { deepLinkPath, syncViewUrl, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { appState } from "./shell";
 import { listBackLink, listGroupsTpl, listPageTpl, listRowsTpl } from "./list-page";
 import { tip } from "./tooltip";
@@ -104,10 +104,7 @@ function showToast(text: string): void {
 
 function syncUrl(push = false): void {
   if (navigationInFlight()) return;
-  const next = deepLinkPath(UI_BASE, "keychain", null, null, openId);
-  if (`${location.pathname}${location.search}` === next) return;
-  if (push) history.pushState(null, "", next);
-  else history.replaceState(null, "", next);
+  syncViewUrl("keychain", openId, push);
 }
 
 function rowOf(id: string | null): HTMLElement | undefined {

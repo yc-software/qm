@@ -127,7 +127,8 @@ PR watch:
 - `test/auto-pilot-review.test.ts` also pins `readApprovalPolicy` refusals, `approvalMemory` and the stored `approvalRevision`; `test/control-service.test.ts` pins `watchSubmissionHold`; `test/personal-git-proxy.test.ts` pins `merge_request_recorded` and, in "a live personal PR creation arms one bounded watch only for the author's reviewed head", PR watch enrollment; `test/credential-broker.test.ts` "a scheduled merge must clear its current watch after GitHub checks and before the write" pins the scheduled-write check.
 - Full autonomy mode: `test/orchestrator-approvals.test.ts` and `test/action-approval.test.ts` pin where it applies, `test/credential-broker.test.ts` what it may merge, `test/orchestrator-screening.test.ts` that blocked content stays blocked.
 - `test/credential-broker.test.ts` holds the merge gate cases, from "an armed turn merges through the broker only the head core cleared" on: held merges, ready calls and the merge queue.
-- `test/personal-git-proxy.test.ts`: about two thirds of the file is one test of chat merge consent through `POST /v1/credentials/broker`; it also pins the claim statement and `chatBefore`. Uses fake Sprites and a stubbed upstream fetch.
+- `test/personal-git-proxy.test.ts`: about half of the file is one test of chat merge consent through `POST /v1/credentials/broker`. Uses fake Sprites and a stubbed upstream fetch.
+- `test/auto-pilot-merge-questions.test.ts`: the claim statement, `unverifiedSender`, scope reassessment and `chatBefore`, on Postgres.
 - `test/publish-primitive.test.ts`: the publish gate holds until the exact bundle has a cleared review.
 
 ## Traps

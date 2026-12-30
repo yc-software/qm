@@ -172,7 +172,10 @@ export async function openShare(
       if (label) rememberLabel(entry.scopeId, label);
     }
   };
-  const botRoleOf = (scope: string): PersonaRole => botAccess.find((entry) => entry.scopeId === scope)?.role ?? "read";
+  const roleOf = (grant: Grant): string => {
+    if (type === "bot") return botAccess.find((entry) => entry.scopeId === grant.scope)?.role ?? "read";
+    return grant.permission === "write" ? "manage" : "view";
+  };
   const updateBotShare = async (scope: string, value: string, confirmed = false): Promise<Grant[]> => {
     if (chatOnly) {
       const response = await api<{ access: PersonaAccessInput[] }>(`/api/personas/${encodeURIComponent(id)}/access`, {
@@ -547,12 +550,10 @@ export async function openShare(
               </div>`;
             })}${rows.map(({ grant, avatar, label }) => {
               const shown = shownByScope.get(grant.scope) ?? label;
-              const nonBotRole = grant.permission === "write" ? "manage" : "view";
-              const roleValue = type === "bot" ? botRoleOf(grant.scope) : nonBotRole;
               return html`<div class="permission-row">
                 ${avatar}<span class="permission-person-label" dir="auto">${shown}</span
                 >${connections(grant.scope)}${grant.status ? html`<span class="badge">${COPY_STATUS[grant.status].label}</span>` : nothing}${permissionMenu(
-                  roleValue,
+                  roleOf(grant),
                   `Access for ${shown}`,
                   (value) => void change(grant.scope, value),
                   true,
@@ -604,9 +605,8 @@ export async function openShare(
                     ${(() => {
                       const grant = generalAccess() === "org" ? orgGrant() : undefined;
                       if (grant) {
-                        const nonBotRole = grant.permission === "write" ? "manage" : "view";
                         return permissionMenu(
-                          type === "bot" ? botRoleOf(grant.scope) : nonBotRole,
+                          roleOf(grant),
                           `Access for ${orgName()}`,
                           (value) => void change(grant.scope, value),
                           false,

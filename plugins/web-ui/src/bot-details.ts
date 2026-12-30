@@ -1,7 +1,8 @@
 import "./bot-details.css";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { ChevronDown, ChevronRight, Clock, Lock, MessagesSquare, Settings2, X } from "lucide";
+import { ChevronDown, ChevronRight, Clock, Lock, MessagesSquare, Plus, Settings2, X } from "lucide";
 import { errMessage, swallow } from "../../chassis/src/errors";
+import { startPersonaChat } from "./bot-chat";
 import { BOT_STATE_LABELS, botAvatarTpl, botState, type BotState } from "./bot-presence";
 import { ROLE_LABELS, type PersonaView } from "./bot-types";
 import { reportHandledError } from "./browser-errors";
@@ -40,7 +41,7 @@ import {
   PERSONAL_BOT,
   RECENT_BOT_SESSIONS,
 } from "../../chassis/src/main-chat";
-import { startPrivateChat } from "./new-chat";
+import { openStartedChat, startPrivateChat } from "./new-chat";
 export { PERSONAL_BOT };
 const PANEL_AVATAR = 36;
 const HEADER_AVATAR = 30;
@@ -53,7 +54,7 @@ export interface RailBot {
   name: string;
 }
 
-let opening: string | null = null;
+let opening: { bot: string; fresh: boolean } | null = null;
 let openError = "";
 let detailsOpen = true;
 let displayedBot: RailBot | null = null;
@@ -203,7 +204,7 @@ export function botHeaderTpl(bot: RailBot): TemplateResult {
 
 export async function openBot(bot: RailBot, replacing?: CoreSession): Promise<void> {
   if (opening) return;
-  opening = bot.key;
+  opening = { bot: bot.key, fresh: false };
   openError = "";
   if (!replacing) {
     detailsOpen = true;
@@ -217,13 +218,32 @@ export async function openBot(bot: RailBot, replacing?: CoreSession): Promise<vo
       current?.canContinue && (current.personaId ?? PERSONAL_BOT) === bot.key
         ? current
         : await startPrivateChat(bot.key, true);
-    if (appState.me?.user !== user || opening !== bot.key || (replacing && !onlyChat(replacing))) return;
+    if (appState.me?.user !== user || opening?.bot !== bot.key || (replacing && !onlyChat(replacing))) return;
     await openSession(session, undefined, undefined, replacing ? "replace" : "push");
   } catch (error) {
     reportHandledError("web:open_bot_chat", error);
     openError = errMessage(error, `Couldn't open your chat with ${bot.name}.`);
   } finally {
     opening = null;
+    renderList();
+  }
+}
+
+async function startSession(bot: RailBot): Promise<void> {
+  if (opening) return;
+  const started = (opening = { bot: bot.key, fresh: true });
+  openError = "";
+  renderList();
+  try {
+    const user = appState.me?.user;
+    const session = await (bot.persona ? startPersonaChat(bot.persona.id) : startPrivateChat());
+    if (appState.me?.user !== user || opening !== started) return;
+    await openStartedChat(session);
+  } catch (error) {
+    reportHandledError("web:start_bot_session", error);
+    openError = errMessage(error, `Couldn't start a session with ${bot.name}.`);
+  } finally {
+    if (opening === started) opening = null;
     renderList();
   }
 }
@@ -260,7 +280,7 @@ function sessionRows(sessions: readonly CoreSession[], live: ReadonlySet<string>
 }
 
 function mainChatTpl(bot: RailBot, main: CoreSession | undefined, live: ReadonlySet<string>): TemplateResult {
-  const current = main ? isActiveRow(main) : opening === bot.key;
+  const current = main ? isActiveRow(main) : opening?.bot === bot.key && !opening.fresh;
   return html`<button
     class="bot-main-chat ${current ? "current" : ""}"
     type="button"
@@ -380,20 +400,28 @@ function detailsTpl(bot: RailBot, sessions: readonly CoreSession[], live: Readon
         : nothing
     }
     ${mainChatTpl(bot, main, live)}
-    ${
-      listed.length
-        ? html`<section class="bot-details-section">
-            <h3>Sessions</h3>
-            ${sessionRows(listed, live)}
-          </section>`
-        : nothing
-    }
+    <section class="bot-details-section">
+      <div class="bot-details-heading">
+        <h3>Sessions</h3>
+        <button
+          class="session-menu-btn"
+          type="button"
+          aria-label=${`New session with ${bot.name}`}
+          ?disabled=${opening !== null}
+          ${tip("New session")}
+          @click=${() => void startSession(bot)}
+        >
+          ${icon(Plus, 16)}
+        </button>
+      </div>
+      ${sessionRows(listed, live)}
+    </section>
     ${botSessionFooter(bot.key)} ${routinesTpl(bot)}
   `;
 }
 
 export function syncBotDetails(bots: readonly RailBot[], sessionsOf: (key: string) => CoreSession[]): string | null {
-  let key = opening;
+  let key = opening?.bot ?? null;
   if (!key && appState.currentView === "chats")
     key = bots.find((bot) => sessionsOf(bot.key).some(isActiveRow))?.key ?? null;
   if (key !== PERSONAL_BOT) personalRoutines = null;

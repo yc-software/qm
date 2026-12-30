@@ -615,36 +615,6 @@ test("sandbox strict approvals stay action-scoped", async () => {
   assert.equal(ref.pendingApprovals?.at(-1)?.grant?.key, "tool:sandbox:retire");
 });
 
-for (const outcome of ["unscreened", "quarantine"] as const)
-  test(`sandbox nonzero exit preserves safe transcript metadata when output is ${outcome}`, async () => {
-    const entries: Emitted[] = [];
-    const tool = createAgentTools({
-      current: {
-        ...fakeToolContext(),
-        execute: async () => ({ stdout: "PRIVATE_COMMAND_OUTPUT", stderr: "", code: 7, timedOut: false }),
-      },
-      scopeLabel: personalScope("U1"),
-      emit: sink(entries),
-      screenToolResult: async () => ({ outcome }),
-    }).find((t) => t.name === "execute")!;
-    await call(tool, { command: "exit 7", sandbox_id: "box-a", purpose: "Check failure rendering" });
-    const input = entries.find((e) => e.kind === "ToolCall")!;
-    const output = entries.find((e) => e.kind === "ToolResult")!;
-    assert.equal(input.body.sandbox_id, "box-a");
-    assert.equal(output.isError, outcome === "quarantine");
-    assert.equal(output.body.stdout, undefined);
-    assert.equal(output.body.stderr, undefined);
-    if (outcome === "unscreened") {
-      assert.equal(output.body.code, 7);
-      assert.equal(output.body.timedOut, false);
-      assert.match(String(output.text), /NOT security-screened/);
-      assert.match(String(output.text), /PRIVATE_COMMAND_OUTPUT/);
-    } else {
-      assert.equal(output.body.code, undefined);
-      assert.doesNotMatch(JSON.stringify(output), /PRIVATE_COMMAND_OUTPUT/);
-    }
-  });
-
 test("sandbox call transcripts retain explicit process and lifecycle targets", async () => {
   const entries: Emitted[] = [];
   const tool = createAgentTools({

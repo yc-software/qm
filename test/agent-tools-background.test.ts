@@ -318,36 +318,6 @@ test("a tool result produced after shutdown is marked interrupted; user Stop and
   }
 });
 
-test("background starts require a nonblank purpose as a repairable tool result", async () => {
-  let started = false;
-  const current = {
-    ...fakeToolContext(),
-    async backgroundStart() {
-      started = true;
-      throw new Error("must not start");
-    },
-  };
-  const events: Array<Record<string, unknown>> = [];
-  const tool = createAgentTools({
-    current,
-    scopeLabel: personalScope("U1"),
-    emit: async (entry) => {
-      events.push({ ...entry.body, isError: entry.isError });
-      return undefined;
-    },
-  }).find((t) => t.name === "execute")!;
-  for (const purpose of [undefined, "", " \n "]) {
-    const result = await call(tool, {
-      background: true,
-      command: "node server.js",
-      ...(purpose === undefined ? {} : { purpose }),
-    });
-    assert.match(textOut(result), /requires.*purpose|invalid execute arguments/);
-    assert.equal(events.at(-1)?.isError, true);
-  }
-  assert.equal(started, false);
-});
-
 test("background list labels jobs by purpose and retains commands and legacy fallback", async () => {
   const current = fakeToolContext();
   const legacy = (await current.backgroundList())[0]!;
@@ -428,6 +398,7 @@ test("split sandbox tools reject missing, mistyped, blank and unrelated fields w
       { command: " ", purpose: "test", background: true },
       { command: "pwd", purpose: " " },
       { command: "pwd", purpose: " ", background: true },
+      { command: "pwd", background: true },
     ],
     background: [
       { action: "poll", process_id: "job", sandbox_id: "other-box" },

@@ -26,7 +26,6 @@ import { testConfig } from "./support/test-config.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { runNowSettled } from "./support/settle.ts";
 import { failedTurnError } from "./support/failed-turn.ts";
-import { testTenant as tenant } from "./support/test-tenant.ts";
 
 const SECRET = "control-service-test";
 
@@ -625,7 +624,7 @@ test("a channel cron belongs to its creator: members see it, only the owner or a
     action: "tidy",
   });
   assert.ok((await control.patchCron(conversational.id, { title: "renamed" }, chanClaims("U2"))).ok);
-  await built.app.grant(tenant, {
+  await built.app.grant(testTenant, {
     ownerScopeId: chanScope,
     ref: `cron:${conversational.id}`,
     granteeScopeId: scopeId("personal", "U9"),
@@ -653,7 +652,7 @@ test("a channel cron belongs to its creator: members see it, only the owner or a
     "bad_request",
     "a personal cron runs with the whole keychain",
   );
-  await built.app.grant(tenant, {
+  await built.app.grant(testTenant, {
     ownerScopeId: personal.cron.ownerScopeId,
     ref: `cron:${personal.cron.id}`,
     granteeScopeId: scopeId("personal", "U2"),
@@ -933,7 +932,9 @@ test("a note from the cron's own fire is anonymous and stamped with that fire's 
   assert.ok(afterLateFire.ok);
   assert.equal(afterLateFire.cron.lastFireNote?.text, "skip the Smith account");
 
-  const noteAudit = (await built.auditLog.events(tenant)).filter((e) => e.action === "cron_note" && e.resource === id);
+  const noteAudit = (await built.auditLog.events(testTenant)).filter(
+    (e) => e.action === "cron_note" && e.resource === id,
+  );
   assert.equal(noteAudit.length, 2, "a superseded write leaves no audit row");
   assert.deepEqual(
     noteAudit.map((e) => e.principalId),
@@ -1165,7 +1166,7 @@ test("a Slack bot's turn can't change a channel cron or webhook it doesn't own, 
   assert.equal(cleared?.action, "triage the event");
   const member = chanClaims("U2", { personAuthority: true });
   assert.ok((await control.setWebhookEnabled(hook.webhook.id, false, member, approved)).ok);
-  const audit = (await built.auditLog.events(tenant)).find(
+  const audit = (await built.auditLog.events(testTenant)).find(
     (e) => e.action === "webhook_disable" && e.resource === hook.webhook.id,
   );
   assert.equal(audit?.principalId, "U2");
@@ -1357,7 +1358,7 @@ test("a persona's writers give it a webhook and a file; its readers get them and
   assert.ok((await share("U1", home, true)).ok);
   assert.equal((await built.files.get(file.id))?.ownerScopeId, home);
   const sees = async (who: string) => {
-    const page = await built.app.listFilesForViewer(tenant, who);
+    const page = await built.app.listFilesForViewer(testTenant, who);
     return [page.owned, page.shared].map((files) => files.some((f) => f.id === file.id));
   };
   assert.deepEqual(await Promise.all(["U1", "U2", "U3", "U4"].map(sees)), [
@@ -1424,7 +1425,7 @@ test("deactivated actor loses own-fire cron notes and own-DM shares, and updateW
       claims("U1", personalScope("U1"), { threadRef: `cron:${cron.cron.id}:fire:x` }),
     ),
     await control.shareArtifact({ type: "file", id: file.artifact.id, scope: personalScope("U2") }, u1),
-    await control.shareAccess("file", file.artifact.id, u1, tenant),
+    await control.shareAccess("file", file.artifact.id, u1, testTenant),
   ])
     assert.deepEqual([r.ok, r.ok ? "" : r.code], [false, "not_found"]);
 });

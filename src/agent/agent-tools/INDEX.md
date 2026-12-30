@@ -123,7 +123,6 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
 - `test/code-tool.test.ts` calls `codeTools(createToolKit(ref))` directly, without the wrappers, in a temp dir; it needs `sh` and `git`. It pins read numbering, paging and image limits; edit exact replace, kept permissions and the stale-file refusal; write in commands under 128 KiB; git-aware grep and find; one-time guide attachment; one checkpoint commit per repository per turn.
 - `test/card-tool.test.ts` is a pure unit test of `checkCard` with a fake API function: per card kind, the API state decides between the card, "already done" and an error.
 - `test/scope-pins.test.ts` builds `sessionTools` directly with a hand-made kit and uses the database; it asserts on the result wording of `sessions` pin, list and unpin.
-- `test/public-architecture-docs.test.ts` asserts on the source text of the `TOOL_APPROVAL_EXEMPT` line in `src/agent/agent-tools/wrappers.ts`; changing the set or reformatting the line fails it.
 - Most other behavior here is exercised through `createAgentTools`, not these factories, for example `test/agent-tools-results.test.ts`, `test/agent-tools-sandbox.test.ts` and `test/goal-tools.test.ts`.
 
 ## Traps
