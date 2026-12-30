@@ -64,8 +64,8 @@ class PersonalTokens extends LitElement {
         <div class="settings-row-copy">
           <div class="settings-row-title">Start QM from a script</div>
           <div class="settings-row-note">
-            Use it with <code>qm chat</code> or the QM API. It acts as you, but can’t approve actions or reach your
-            computer.
+            Use it with <code>qm chat</code> or the QM API to start, read and continue your sessions. If you’re an
+            admin, it can only read them.
           </div>
           <label class="project-name-field"
             ><span>Name</span><input name="name" required placeholder="Laptop scripts"

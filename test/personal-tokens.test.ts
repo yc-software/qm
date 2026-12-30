@@ -5,6 +5,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { answersPersonInChat, mayDriveDesktop, sessionTurnOrigin } from "../src/core/turn-origin.ts";
+import { API_ALIASES } from "../src/api/browser-session.ts";
 import { startQm } from "../src/start.ts";
 import { freePort } from "../scripts/dev/lib/proc.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
@@ -12,7 +13,7 @@ import { testConfig } from "./support/test-config.ts";
 
 const cli = promisify(execFile);
 
-test("a personal token starts and continues sessions as its owner, and nothing that needs them present", async (t) => {
+test("a personal token starts, reads and continues its owner's web sessions, and nothing else", async (t) => {
   const [port, publicPort] = await Promise.all([freePort(), freePort()]);
   const url = `http://127.0.0.1:${publicPort}`;
   const secrets = { signingSecret: "s".repeat(40), portalIdentitySecret: "i".repeat(40) };
@@ -33,8 +34,8 @@ test("a personal token starts and continues sessions as its owner, and nothing t
       headers: { cookie: browserSessionCookie(user), origin: url, "content-type": "application/json" },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
-  const issue = async (expiresAt: number) =>
-    signedIn("alice", "POST", "/api/personal-tokens", {
+  const issue = async (expiresAt: number, user = "alice") =>
+    signedIn(user, "POST", "/api/personal-tokens", {
       name: "Laptop",
       expiresAt: new Date(expiresAt).toISOString(),
     });
@@ -60,21 +61,39 @@ test("a personal token starts and continues sessions as its owner, and nothing t
   const seen = await (await signedIn("alice", "GET", `/api/sessions/${session}`)).text();
   assert.ok(seen.includes("Hello") && seen.includes("Again"));
 
+  const allowed = [
+    "GET /api/sessions",
+    "GET /api/sessions/:id",
+    "GET /api/sessions/:id/items/:seq",
+    "POST /api/sessions",
+    "GET /api/runs/:id",
+    "GET /api/runs/:id/events",
+    "POST /api/turn",
+  ];
+  for (const route of API_ALIASES.keys()) {
+    if (allowed.includes(route)) continue;
+    const [method, path] = route.split(" ") as [string, string];
+    const status = await call(method, path.replaceAll(":", ""), method === "GET" ? undefined : {});
+    assert.ok(status === 403 || status === 401, `${route} answered ${status}`);
+  }
   assert.equal(await call("GET", "/api/sessions?principalId=bob"), 403);
-  for (const [method, path, body] of [
-    ["GET", "/api/personal-tokens"],
-    ["POST", "/api/personal-tokens", {}],
-    ["GET", "/api/admin/whoami"],
-    ["POST", "/api/approvals/any", { approved: true }],
-    ["POST", "/api/turn", { approval: { requestId: "any", approved: true } }],
-    ["POST", "/api/turn", { text: "Hi", declinePendingApprovals: true }],
-    ["POST", "/api/turn", { text: "Hi", midTurn: "steer" }],
-    ["POST", "/api/keychain/approvals/any", { decision: "once" }],
-    ["POST", "/api/desktop/calls/any/claim", {}],
-    ["POST", "/api/runs/any/signal", { kind: "steer", text: "Use my Mac" }],
-  ] as const)
-    assert.equal(await call(method, path, body), 403, `${method} ${path}`);
-  assert.equal(await call("GET", "/api/desktop/download"), 401);
+  const { threadRef } = (JSON.parse(seen) as { session: { threadRef: string } }).session;
+  for (const extra of [
+    { threadRef: "slack:C1:1.2" },
+    { threadRef: undefined },
+    { approval: { requestId: "any", approved: true } },
+    { declinePendingApprovals: true },
+    { midTurn: "steer" },
+    { clientTools: [] },
+  ])
+    assert.equal(await call("POST", "/api/turn", { text: "Hi", threadRef, ...extra }), 403, JSON.stringify(extra));
+
+  const admin = ((await (await issue(Date.now() + 86_400_000, "admin-alice")).json()) as { token: string }).token;
+  assert.equal(await call("GET", "/api/sessions", undefined, admin), 200);
+  assert.equal(await call("POST", "/api/sessions", {}, admin), 403);
+  assert.equal(await call("POST", "/api/turn", { text: "Hi", threadRef: "web:admin-alice:a" }, admin), 403);
+  assert.equal(await call("GET", `/api/sessions/${session}`, undefined, admin), 404);
+
   assert.equal(await call("GET", "/api/sessions", undefined, "qm_pat_forged.token"), 401);
   const viaToken = { kind: "human", viaToken: true } as const;
   assert.equal(mayDriveDesktop({ origin: sessionTurnOrigin(viaToken, "") }), false);

@@ -314,7 +314,7 @@ export async function browserIdentity(
   req: IncomingMessage,
   method: string,
   deps: ServerDeps,
-  embeddable: boolean,
+  route: Pick<Route, "browser" | "personalToken"> | undefined,
   tenant: Tenant | undefined,
 ): Promise<PortalIdentity | BrowserRefusal> {
   const now = Date.now();
@@ -329,7 +329,20 @@ export async function browserIdentity(
     const opened = openPersonalToken(req.headers.authorization, secret);
     const owner =
       opened && tenant?.id === opened.tenant ? await deps.personalTokens?.identity(tenant, opened.id) : undefined;
-    return owner ?? { status: 401, error: "unauthorized", message: "invalid, expired or revoked personal token" };
+    if (!owner) return { status: 401, error: "unauthorized", message: "invalid, expired or revoked personal token" };
+    if (!route?.personalToken)
+      return {
+        status: 403,
+        error: "sign_in_required",
+        message: "A personal token can't do this. Sign in to QM instead.",
+      };
+    if (method !== "GET" && (await deps.admin?.adminStatusOf(tenant!, { id: owner.p, type: "internal" }))?.isAdmin)
+      return {
+        status: 403,
+        error: "read_only_token",
+        message: "An admin's personal token can only read sessions. Sign in to QM to send messages.",
+      };
+    return owner;
   }
   const cookies = req.headers.cookie;
   const session = openSession(
@@ -346,7 +359,9 @@ export async function browserIdentity(
   if (session.appOnly)
     return { status: 403, error: "app_only_session", message: "this sign-in only permits access to shared apps" };
   const listedOrigin =
-    embeddable && typeof req.headers.origin === "string" && apiOrigins?.has(req.headers.origin) === true;
+    route?.browser === "embed" &&
+    typeof req.headers.origin === "string" &&
+    apiOrigins?.has(req.headers.origin) === true;
   if (method !== "GET" && method !== "HEAD" && !listedOrigin && !sameOriginRequest(req, originOf(deps.portalUrl!)))
     return { status: 403, error: "forbidden", message: "cross-origin request refused" };
   await deps.identity?.refresh();

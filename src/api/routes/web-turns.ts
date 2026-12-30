@@ -13,7 +13,7 @@ import type { TurnRequest } from "../../types.ts";
 import { desktopInstallationOfTurn } from "../../surfaces/desktop-calls.ts";
 import { cleanDisplayName } from "../../identity/user-store.ts";
 import type { Meeting } from "../../sessions/session-meetings.ts";
-import { refuseImpersonated, refuseUnlessPresent, sendJson } from "../http.ts";
+import { refuseImpersonated, sendJson } from "../http.ts";
 import { inboxView } from "./inbox.ts";
 import { meetingHeader, meetingIdOf, meetingResource } from "../meeting-header.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
@@ -247,19 +247,30 @@ async function maySendToLinkedChat(ctx: ApiCtx, user: string, threadRef: string)
   );
 }
 
+const TOKEN_TURN_FIELDS = new Set(["text", "threadRef", "scopeId", "idempotencyKey"]);
+
 async function webTurn(ctx: ApiCtx): Promise<void> {
   const user = ctx.actor?.p;
   if (!user) return sendJson(ctx.res, 401, { error: "unauthorized" });
   const p = isObj(ctx.body) ? ctx.body : {};
+  if (ctx.actor?.token) {
+    const refused = Object.keys(p).find((field) => !TOKEN_TURN_FIELDS.has(field));
+    if (refused)
+      return sendJson(ctx.res, 403, { error: "sign_in_required", message: `A personal token can't send ${refused}.` });
+    if (!webThreadRef(p.threadRef))
+      return sendJson(ctx.res, 403, {
+        error: "read_only_session",
+        message: "A personal token can only send to a session that lives on the web.",
+      });
+    p.midTurn = "queue";
+  }
   const text = String(p.text ?? "");
   const linkedRef =
     typeof p.threadRef === "string" && p.threadRef.startsWith(`${GENERIC_CHAT}:`) ? p.threadRef : undefined;
   const threadRef = linkedRef ?? webThreadRef(p.threadRef) ?? `web:${user}:default`;
   const attachments = attachmentsOf(p.attachments);
   const approval = approvalOf(p.approval);
-  const declines = p.declinePendingApprovals === true;
-  const needsPerson = approval || (ctx.actor?.token && (declines || p.midTurn === "steer"));
-  if (needsPerson && refuseUnlessPresent(ctx.actor, ctx.res)) return;
+  if (approval && ctx.actor?.imp) return refuseImpersonated(ctx.res);
   const proactiveOpener = p.proactiveOpener === true;
   if (!text.trim() && attachments.length === 0 && !approval && !proactiveOpener)
     return sendJson(ctx.res, 400, { error: "empty message" });
@@ -291,7 +302,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
         idempotencyKey,
         midTurn: "queue",
         ...modelOptions,
-        ...(declines ? { declinePendingApprovals: true } : {}),
+        ...(p.declinePendingApprovals === true ? { declinePendingApprovals: true } : {}),
       },
       { linkedWebContinuation: true },
     );
@@ -330,7 +341,6 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
   const typedOn = desktopClientId
     ? { desktopApp: true as const, window: desktopClientId, ...(installationId ? { installationId } : {}) }
     : { desktopApp: false as const };
-  const midTurn = ctx.actor?.token ? "queue" : p.midTurn;
   const surfaceBriefing = isObj(p.surfaceBriefing) && !Array.isArray(p.surfaceBriefing) ? p.surfaceBriefing : undefined;
   return submitTurn(
     ctx,
@@ -341,14 +351,14 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
       ...(privateConversation && surfaceBriefing ? { surfaceBriefing } : {}),
       ...(attachments.length ? { attachments } : {}),
       ...(approval ? { approval } : {}),
-      ...(declines && !approval && !ctx.actor?.imp ? { declinePendingApprovals: true } : {}),
+      ...(p.declinePendingApprovals === true && !approval && !ctx.actor?.imp ? { declinePendingApprovals: true } : {}),
       ...(ephemeral ? { ephemeral: true } : {}),
       ...(fireAndForget ? { fireAndForget: true } : {}),
       ...(proactiveOpener ? { proactiveOpener: true } : {}),
       ...(desktopClientId && !proactiveOpener ? { desktopClientId } : {}),
       ...(typeof p.desktopName === "string" ? { desktopName: p.desktopName } : {}),
       ...(idempotencyKey ? { idempotencyKey } : {}),
-      ...(midTurn ? { midTurn } : {}),
+      ...(p.midTurn ? { midTurn: p.midTurn } : {}),
     } as TurnRequest,
     own ? { typedOn } : {},
   );
@@ -369,7 +379,7 @@ async function webApproval(ctx: ApiCtx): Promise<void> {
   const { res } = ctx;
   const user = ctx.actor?.p;
   if (!user) return sendJson(res, 401, { error: "unauthorized" });
-  if (refuseUnlessPresent(ctx.actor, res)) return;
+  if (ctx.actor?.imp) return refuseImpersonated(res);
   const requestId = ctx.params.requestId!;
   if (!requestId || requestId.includes("/")) return sendJson(res, 404, { error: "not_found" });
   const p = isObj(ctx.body) ? ctx.body : {};
@@ -414,7 +424,7 @@ async function webRunSignal(ctx: ApiCtx): Promise<void> {
   if (!user) return sendJson(ctx.res, 401, { error: "unauthorized" });
   const p = isObj(ctx.body) ? ctx.body : {};
   const kind = typeof p.kind === "string" ? p.kind : "";
-  if ((kind === "steer" || kind === "client_result") && refuseUnlessPresent(ctx.actor, ctx.res)) return;
+  if ((kind === "steer" || kind === "client_result") && ctx.actor?.imp) return refuseImpersonated(ctx.res);
   const text = typeof p.text === "string" ? p.text : undefined;
   const threadRef = webThreadRef(p.threadRef);
   let request: TurnRequest | undefined;
@@ -452,7 +462,15 @@ async function webDeleteEphemeral(ctx: ApiCtx): Promise<void> {
 }
 
 export const webTurnRoutes: ReadonlyArray<Route<ApiCtx>> = [
-  { method: "POST", path: "/v1/web/turn", browser: "embed", actor: "person", auth: "source", handle: webTurn },
+  {
+    method: "POST",
+    path: "/v1/web/turn",
+    browser: "embed",
+    personalToken: true,
+    actor: "person",
+    auth: "source",
+    handle: webTurn,
+  },
   {
     method: "DELETE",
     path: "/v1/web/ephemeral",

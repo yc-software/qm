@@ -31,9 +31,7 @@ export async function runChat(text: string | undefined, sessionId: string | unde
   };
   const { session } = sessionId
     ? await call<{ session: Session }>(`/api/sessions/${encodeURIComponent(sessionId)}?tailTurns=1`)
-    : await call<{ session: Session }>("/api/sessions", {
-        scopeId: (await call<{ personalScope: string }>("/me")).personalScope,
-      });
+    : await call<{ session: Session }>("/api/sessions", {});
   const link = new URL(`/s/${session.id}`, QM_URL).href;
   console.error(dim(`session ${session.id} · ${link}`));
   const turn = await call<TurnResult & { runId?: string }>("/api/turn", {

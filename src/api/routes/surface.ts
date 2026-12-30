@@ -190,11 +190,14 @@ async function spawnWebSession(ctx: ApiCtx): Promise<void> {
     mainChatBot?: unknown;
     restoreArchived?: unknown;
   };
-  if (typeof b.principalId !== "string" || !b.principalId || typeof b.scopeId !== "string" || !b.scopeId)
-    return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId and scopeId required" });
+  if (typeof b.principalId !== "string" || !b.principalId)
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId required" });
+  const scope = b.scopeId ?? personalScope(b.principalId);
+  if (typeof scope !== "string" || !scope)
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "scopeId must be a string" });
   if (b.mainChatBot !== undefined)
-    return spawnMainChat(ctx, b.principalId, b.scopeId, b.mainChatBot, b.restoreArchived === true);
-  const out = await ctx.app.spawnSession(b.principalId, { scopeId: b.scopeId });
+    return spawnMainChat(ctx, b.principalId, scope, b.mainChatBot, b.restoreArchived === true);
+  const out = await ctx.app.spawnSession(b.principalId, { scopeId: scope });
   if (!out) return sendJson(ctx.res, 403, { error: "forbidden", message: "you can't start a conversation there" });
   return sendJson(ctx.res, 201, out);
 }
@@ -1708,7 +1711,14 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     { method: "POST", path: "/v1/sessions/:id/title", browser: true, auth: "source", handle: regenerateSessionTitle },
     { method: "POST", path: "/v1/sessions/:id/next-prompt", browser: true, auth: "source", handle: suggestNextPrompt },
     { method: "POST", path: "/v1/sessions/:id/expand", browser: true, auth: "source", handle: expandSideChat },
-    { method: "POST", path: "/v1/sessions", browser: true, auth: "source", handle: spawnWebSession },
+    {
+      method: "POST",
+      path: "/v1/sessions",
+      browser: true,
+      personalToken: true,
+      auth: "source",
+      handle: spawnWebSession,
+    },
     { method: "POST", path: "/v1/sessions/:id/fork", browser: true, auth: "source", handle: forkSession },
     { method: "POST", path: "/v1/sessions/:id/detach", browser: true, auth: "source", handle: detachSession },
     { method: "POST", path: "/v1/sessions/:id/clear", browser: true, auth: "source", handle: clearMainChat },
@@ -1738,7 +1748,7 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     { method: "GET", path: "/v1/sessions/:id/side-chats", browser: true, auth: "source", handle: listSideChats },
     { method: "GET", path: "/v1/resources/search", browser: true, auth: "source", handle: searchResources },
     { method: "GET", path: "/v1/sessions/search", browser: true, auth: "source", handle: searchSessions },
-    { method: "GET", path: "/v1/sessions", browser: true, auth: "source", handle: listSessions },
+    { method: "GET", path: "/v1/sessions", browser: true, personalToken: true, auth: "source", handle: listSessions },
     { method: "GET", path: "/v1/sessions/row", browser: true, auth: "source", handle: getSessionRow },
     { method: "GET", path: "/v1/sessions/:id/children", browser: true, auth: "source", handle: listSessionChildren },
     { method: "GET", path: "/v1/contexts", browser: true, auth: "either", handle: listContexts },
@@ -1760,8 +1770,15 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
       auth: "source",
       handle: getSessionBackgroundOutput,
     },
-    { method: "GET", path: "/v1/sessions/:id/items/:seq", browser: true, auth: "source", handle: getSessionItem },
-    { method: "GET", path: "/v1/sessions/:id", browser: true, auth: "source", handle: getSession },
+    {
+      method: "GET",
+      path: "/v1/sessions/:id/items/:seq",
+      browser: true,
+      personalToken: true,
+      auth: "source",
+      handle: getSessionItem,
+    },
+    { method: "GET", path: "/v1/sessions/:id", browser: true, personalToken: true, auth: "source", handle: getSession },
     { method: "GET", path: "/v1/files", browser: true, auth: "either", handle: listFiles },
   ]),
 ];

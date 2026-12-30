@@ -6,7 +6,7 @@ import { approvalCallText } from "../agent/agent-tools/wrappers.ts";
 import { carriesPersonAuthority } from "./artifact-share.ts";
 import { answersPersonInChat } from "../core/turn-origin.ts";
 import { API_ACTION_TOOL, approvedReplays } from "./contract.ts";
-import { refuseUnlessPresent, sendJson } from "./http.ts";
+import { sendJson } from "./http.ts";
 import type { ApiCtx } from "./routes/route.ts";
 
 interface ApiAction {
@@ -33,7 +33,7 @@ export async function actionApproved(
   card: { summary: string | (() => Promise<string>); shownBody?: unknown; approvalContext?: unknown },
 ): Promise<boolean> {
   const claims = ctx.capability;
-  if (!claims) return !(ctx.actor?.token && refuseUnlessPresent(ctx.actor, ctx.res));
+  if (!claims) return true;
   const { deps, res } = ctx;
   const action = requestAction(ctx);
   if (card.approvalContext !== undefined) action.approvalContext = card.approvalContext;

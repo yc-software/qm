@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { answerDesktopCall, claimDesktopCall, desktopInstallationIdOf } from "../../surfaces/desktop-calls.ts";
 import { cleanDisplayName } from "../../identity/user-store.ts";
-import { refuseUnlessPresent, sendJson } from "../http.ts";
+import { refuseImpersonated, sendJson } from "../http.ts";
 import { CLIENT_RESULT_MAX_BODY_BYTES, clientResultSchema, zodMessage } from "./turns.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
@@ -15,7 +15,7 @@ const resultSchema = claimSchema.extend({ result: clientResultSchema.shape.resul
 async function claim(ctx: ApiCtx): Promise<void> {
   const user = ctx.actor?.p;
   if (!user) return sendJson(ctx.res, 401, { error: "unauthorized" });
-  if (refuseUnlessPresent(ctx.actor, ctx.res)) return;
+  if (ctx.actor?.imp) return refuseImpersonated(ctx.res);
   const parsed = claimSchema.safeParse(ctx.body);
   if (!parsed.success)
     return sendJson(ctx.res, 400, { error: "bad_request", message: zodMessage("claim", parsed.error) });
@@ -30,7 +30,7 @@ async function claim(ctx: ApiCtx): Promise<void> {
 async function result(ctx: ApiCtx): Promise<void> {
   const user = ctx.actor?.p;
   if (!user) return sendJson(ctx.res, 401, { error: "unauthorized" });
-  if (refuseUnlessPresent(ctx.actor, ctx.res)) return;
+  if (ctx.actor?.imp) return refuseImpersonated(ctx.res);
   const { uiState, signals } = ctx.deps;
   if (!uiState || !signals) return sendJson(ctx.res, 503, { error: "not_available" });
   const parsed = resultSchema.safeParse(ctx.body);
