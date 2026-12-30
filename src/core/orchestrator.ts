@@ -104,6 +104,7 @@ import { tenantSettings } from "../tenants/settings.ts";
 import { GENERIC_CHAT } from "../surfaces/generic-chat/protocol.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
 import { deriveTurnOutcome } from "./turn-outcome.ts";
+import { autoPilotMode, FULL_AUTONOMY_NOTE, fullAutonomyTurn } from "../auto-pilot/full-autonomy.ts";
 import { applyPromptVars, loadProtocolFile, type PromptVars } from "../resolution/prompt-vars.ts";
 import { cleanBrandingLabel, resolveBranding } from "../resolution/branding.ts";
 import { resolveTurnContext } from "../resolution/turn-context.ts";
@@ -327,6 +328,7 @@ const ACTIVITY_KINDS = new Set<ItemKind>([
 
 const SHARED_CORE_MD = loadProtocolFile("shared-core");
 const AUTO_PILOT_MD = loadProtocolFile("auto-pilot");
+const FULL_AUTONOMY_MD = loadProtocolFile("full-autonomy");
 const MODE_CONVERSATION_MD = loadProtocolFile("mode-conversation");
 const REPLY_DELIVERY_MD = loadProtocolFile("reply-delivery");
 const MODE_AUTONOMOUS_MD = loadProtocolFile("mode-autonomous");
@@ -1304,16 +1306,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         attributes: countSkills,
       });
       void skillSources.catch(() => undefined);
-      const [configuredProviders, reviewGate] = await Promise.all([
+      const readAutoPilotMode = async () =>
+        deps.signingSecret && deps.apiBaseUrl && deps.featureFlags
+          ? autoPilotMode({ featureFlags: deps.featureFlags, uiState: deps.uiState }, actor.id)
+          : "off";
+      const [configuredProviders, autoPilot] = await Promise.all([
         !external && deps.resolveConnectorClient
           ? configuredConnectorProviders(deps.resolveConnectorClient).catch(
               swallowAs("orchestrator: configured connector providers", []),
             )
           : [],
-        deps.signingSecret && deps.apiBaseUrl && deps.featureFlags
-          ? deps.featureFlags.enabled("auto_pilot", personalScope(actor.id))
-          : false,
+        readAutoPilotMode(),
       ]);
+      const reviewGate = autoPilot !== "off";
       const {
         aclGrantedServiceCredSlugs,
         orgWideAudience,
@@ -1413,6 +1418,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : threadSession;
       screenSession.id = session.id;
       const origin = await originOf(session);
+      const fullAutonomy =
+        autoPilot === "full" &&
+        (await fullAutonomyTurn(
+          {
+            personAuthority: personAuthorityTurn,
+            readOnly: strictReadOnly,
+            posture: securityPolicy.posture,
+            actorId: actor.id,
+            session,
+            startedBy: delegated?.startedBy ?? [],
+          },
+          deps,
+        ));
       Object.assign(currentModelRequestContext(), { sessionId: session.id, origin });
       const ephemeral = Boolean(session.ephemeral);
       const recordSessionLlmRequest = async (rec: TurnLlmRequestRecord): Promise<void> => {
@@ -1537,6 +1555,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       });
 
       let releasedToolOutput: PendingApprovalRecord["screenedOutput"];
+      const liveAutonomy = { on: fullAutonomy };
       const {
         approvedCalls,
         commandUses,
@@ -1553,6 +1572,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         session,
         resolution,
         audit,
+        fullAutonomy: liveAutonomy,
       });
       const credentialCatalog = await createCredentialCatalog({
         tenant,
@@ -1660,6 +1680,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         connectorEnv,
         turnContextBlocks,
         reviewGate,
+        fullAutonomy,
       });
       const egressTokenForTurn = await egressTokenForPolicy(resolution.egress);
       await tracePhase("turn.credentials", () =>
@@ -2098,7 +2119,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const turnMcpTools = connectorTurn ? context.mcpTools(personAuthority, mcpToolsReady) : undefined;
         const baseTools = createToolContext({
           tenant,
-          ...(reviewGate ? { autoPilot: deps.autoPilot } : {}),
+          ...(reviewGate ? { autoPilot: { ...deps.autoPilot, fullAutonomy: liveAutonomy } } : {}),
           desktopCall: mayDriveDesktop(input)
             ? desktopCallFor(
                 {
@@ -3095,18 +3116,29 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                     authorizeCommand,
                     audit,
                     quarantineReleaseApprovals,
+                    fullAutonomy: liveAutonomy,
                   }),
                 }
               : {}),
             ...(botRequester ? { approvalUnavailable: BOT_REQUESTER_APPROVAL_NOTE } : {}),
+            ...(fullAutonomy
+              ? {
+                  approvalUnavailable: FULL_AUTONOMY_NOTE,
+                  refreshApprovals: async () => {
+                    liveAutonomy.on = (await readAutoPilotMode()) === "full";
+                    return liveAutonomy.on ? FULL_AUTONOMY_NOTE : undefined;
+                  },
+                }
+              : {}),
             toolApprovalGate: (tool: string, callKey?: string, grant?: ApprovalGrantOffer) => {
-              if (callKey) return authorizeGatedCall(callKey, grant);
+              if (callKey) return authorizeGatedCall(tool, callKey, grant);
               return securityPolicy.toolApprovals !== "all" || authorizeToolCall(tool);
             },
             systemPrompt: [
               promptSnapshot.frame,
               promptSnapshot.body,
               tools.autoPilot && !strictReadOnly && AUTO_PILOT_MD,
+              fullAutonomy && FULL_AUTONOMY_MD,
             ]
               .filter(Boolean)
               .join("\n\n"),

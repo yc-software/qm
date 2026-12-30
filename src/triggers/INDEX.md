@@ -62,7 +62,7 @@ Connection watches:
 
 ## State
 
-- No table is created here. `src/triggers/types.ts` gives the JSON row shapes of tables `crons`, `webhooks` and `monitors` (`src/wiring.ts#artifactMap<Cron>`); `src/triggers/watchers.ts#Watcher` is the row of table `watchers`, a durable map with cursor and check times (`src/wiring.ts#createPostgresMap<Watcher>`).
+- No table is created here. `src/triggers/types.ts` gives the JSON row shapes of tables `crons`, `webhooks` and `monitors` (`src/wiring.ts#artifactMap<Cron>`); the optional `Cron.fullAutonomy` mark is described in `src/cron/INDEX.md`; `src/triggers/watchers.ts#Watcher` is the row of table `watchers`, a durable map with cursor and check times (`src/wiring.ts#createPostgresMap<Watcher>`).
 - Table `watch_receipts`, durable: message ids received for a watch and not yet handed to a turn (`run_key IS NULL`), a `claimed` flag for a batch being woken, then the run's key once woken (`src/triggers/watch-batches.ts#watch_receipts`). Watches to check are listed by the SQL function `claim_watchers`. Each watch's save and check hold the advisory lock `watch:<tenant>:<id>` (`src/triggers/watchers.ts#watch:${tenant.id}`).
 - Fire-key claims, durable, through `deps.idempotency` (table `idempotency`, `src/idempotency/idempotency-store.ts#createIdempotencyStore`). The turn also gets the fire key as its `idempotencyKey`; the expired-approval wake uses `approval:<requestId>:expired`.
 - Deliveries, durable, enqueued under keys `<fireKey>`, `<fireKey>:err`, `ask:<id>:<status>:fallback`, `drop:<id>:fallback` and `cron-edit-notice:<cronId>:<uuid>`.

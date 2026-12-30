@@ -193,6 +193,7 @@ export function withToolApprovalGate(
       let declaredReason: string | undefined;
       let grantUnit: ApprovalGrantUnit | undefined;
       try {
+        if (ref.refreshApprovals) ref.approvalUnavailable = await ref.refreshApprovals();
         declaredReason = await declaredApprovalReason(tool, written);
         grantUnit =
           declaredReason && isObj(written)

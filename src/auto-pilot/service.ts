@@ -33,6 +33,7 @@ export interface AutoPilotTurn {
   store: ReviewStore;
   ask: AskReviewer;
   actorId: string;
+  fullAutonomy?: { on: boolean };
   run(sandboxId?: string): Promise<Run>;
   collect(dir: string, sandboxId?: string): Promise<DeployFile[]>;
   ownNotebook(): Promise<string>;
@@ -136,7 +137,7 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
     const asked = await ask(REVIEWER_PROMPT, reviewPrompt(source));
     const review = parseReview(asked.answer);
     const tier =
-      commit && review.verdict === "accept"
+      commit && review.verdict === "accept" && !turn.fullAutonomy?.on
         ? await decide(commit.checkout, commit.references, commit.approval)
         : undefined;
     const record: ReviewRecord = {
@@ -223,7 +224,13 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
           ...record,
           waivers: [
             ...(record.waivers ?? []),
-            ...waivers.map((w) => ({ finding: w.finding, reason: w.reason.trim(), by: turn.actorId, at: now })),
+            ...waivers.map((w) => ({
+              finding: w.finding,
+              reason: w.reason.trim(),
+              by: turn.actorId,
+              at: now,
+              ...(turn.fullAutonomy?.on ? { fullAutonomy: true as const } : {}),
+            })),
           ],
         };
       });

@@ -62,6 +62,7 @@ export interface CreateCronInput extends CreateTriggerInput {
   sessionRef?: string;
   script?: CronScript;
   sharedFrom?: string;
+  fullAutonomy?: true;
 }
 
 export interface CronPatch {
@@ -79,6 +80,7 @@ export interface CronPatch {
   script?: CronScript | null;
   forkedAt?: number;
   sharedFrom?: null;
+  fullAutonomy?: true | null;
 }
 
 const DEFAULT_FIRE_RUNNING_STALE_MS = 24 * 60 * 60 * 1000;
@@ -190,6 +192,7 @@ function cronFields(patch: CronPatch): Partial<Cron> {
   if (patch.script !== undefined) fields.script = patch.script ?? undefined;
   if (patch.forkedAt !== undefined) fields.forkedAt = patch.forkedAt;
   if (patch.sharedFrom === null) fields.sharedFrom = undefined;
+  if (patch.fullAutonomy !== undefined) fields.fullAutonomy = patch.fullAutonomy ?? undefined;
   return fields;
 }
 
@@ -245,6 +248,7 @@ export function createCronStore(
         ...(input.runtime ? { runtime: input.runtime } : {}),
         ...(input.script ? { script: input.script } : {}),
         ...(input.sharedFrom ? { sharedFrom: input.sharedFrom } : {}),
+        ...(input.fullAutonomy ? { fullAutonomy: true as const } : {}),
       }));
       if (key !== undefined) {
         if (
@@ -326,6 +330,7 @@ export function createCronStore(
               else Object.assign(next, { [key]: sourceNext[key] });
             }
             if (next.message !== undefined || !next.action?.trim()) delete next.runtime;
+            delete next.fullAutonomy;
             assertCronRuntime(next);
             return next;
           },

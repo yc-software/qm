@@ -608,7 +608,7 @@ export interface ToolContextDeps {
   personAuthority?: boolean;
   toolOutput?: ToolOutputStore;
   sessionId?: string;
-  autoPilot?: Pick<AutoPilotTurn, "store" | "ask">;
+  autoPilot?: Pick<AutoPilotTurn, "store" | "ask" | "fullAutonomy">;
 }
 
 const scratchOnlyHandles = (credentials: readonly CommandCredential[]): string =>
