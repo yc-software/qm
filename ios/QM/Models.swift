@@ -319,7 +319,6 @@ struct RunResult: Decodable {
   var sessionId: String? = nil
 }
 
-struct ActiveRun: Decodable { let runId: String? }
 struct Submission: Decodable {
   let runId: String?
   let status: String?
