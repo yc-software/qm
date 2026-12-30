@@ -178,7 +178,7 @@ async function webTurnSaid(
   const body = isObj(ctx.body) ? ctx.body : {};
   if (body.spoken !== true || !text.trim()) return webTurnBase(ctx, user, conversation, threadRef, text);
   const prompt = spokenPrompt(text, body.remark === true);
-  return { ...(await webTurnBase(ctx, user, conversation, threadRef, prompt)), displayText: text };
+  return { ...(await webTurnBase(ctx, user, conversation, threadRef, prompt)), displayText: text, spoken: true };
 }
 
 function submitTurn(

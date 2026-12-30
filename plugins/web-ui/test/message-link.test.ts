@@ -76,16 +76,19 @@ test("a linked row is focused, centered and highlighted afresh on every visit", 
   assert.equal(highlightMessage(host, 999), false);
 });
 
-test("the highlight lasts until its own flash ends", () => {
-  const dom = new JSDOM('<main><article class="message-row" data-entry-seqs="120"><p></p></article></main>');
+test("the highlight covers every row of the message, each until its own flash ends", () => {
+  const bubble = '<article class="message-row" data-entry-seqs="120"><p></p></article>';
+  const dom = new JSDOM(`<main>${bubble}${bubble}</main>`);
   const host = dom.window.document.querySelector("main")!;
-  const row = host.querySelector("article")!;
+  const rows = [...host.querySelectorAll("article")];
+  const row = rows[0]!;
+  const lit = () => rows.map((each) => each.classList.contains("linked-message"));
   row.scrollIntoView = () => {};
   const end = (target: Element, animationName: string) =>
     target.dispatchEvent(Object.assign(new dom.window.Event("animationend", { bubbles: true }), { animationName }));
   highlightMessage(host, 120);
   end(row.querySelector("p")!, "tok-in");
-  assert.equal(row.classList.contains("linked-message"), true);
+  assert.deepEqual(lit(), [true, true]);
   end(row, "linked-message-flash");
-  assert.equal(row.classList.contains("linked-message"), false);
+  assert.deepEqual(lit(), [false, true]);
 });

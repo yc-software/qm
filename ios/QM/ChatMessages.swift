@@ -163,6 +163,7 @@ struct ChatMessage: Identifiable {
   var createdAt: Double?
   var activity: [Item] = []
   var steered = false
+  var spoken = false
   var slackTimestamp: String?
   var edited = false
   var deleted = false
@@ -254,7 +255,9 @@ private struct ChatMessageBuilder {
         ChatMessage(
           id: entry.id, role: "user", text: text, files: entry.body?.attachments ?? [],
           speaker: entry.body?.name, speakerID: entry.details?["speakerId"]?.string,
-          steered: entry.steered == true, slackTimestamp: entry.messageTs))
+          steered: entry.steered == true,
+          spoken: entry.details?["source"]?["spoken"] == .bool(true),
+          slackTimestamp: entry.messageTs))
     }
   }
 

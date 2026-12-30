@@ -185,4 +185,19 @@ final class NativeTranscriptContractTests: XCTestCase {
     XCTAssertEqual(messages.map(\.text), ["Visible attachment", "Recorded answer"])
     XCTAssertEqual(messages.first?.files.first?.artifactId, "report")
   }
+
+  func testWordsSaidInACallAreMarkedSpokenAndTypedOnesAreNot() throws {
+    let web: [String: Any] = ["surface": "web", "client": "ios"]
+    let items = try decode(
+      [Item].self,
+      [
+        item(
+          "UserMessage", text: "Voice request: One.\n\nTwo.",
+          body: ["display": "One.\n\nTwo.", "source": web.merging(["spoken": true]) { $1 }]),
+        item("UserMessage", seq: 2, text: "Typed", body: ["source": web]),
+      ])
+    let messages = chatMessages(items)
+    XCTAssertEqual(messages.map(\.spoken), [true, false])
+    XCTAssertEqual(messages.first?.text, "One.\n\nTwo.")
+  }
 }

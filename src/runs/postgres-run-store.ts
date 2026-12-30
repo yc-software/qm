@@ -289,7 +289,7 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
 
     async editPendingText(runId: string, text: string, expectedText: string): Promise<boolean> {
       const { rowCount } = await q(
-        `UPDATE runs SET request = (request::jsonb || jsonb_build_object('text', $2::text, 'displayText', $2::text))::text
+        `UPDATE runs SET request = (request::jsonb - 'spoken' || jsonb_build_object('text', $2::text, 'displayText', $2::text))::text
          WHERE id = $1 AND status = 'pending' AND attempts = 0 AND turn_user_seq IS NULL
          AND COALESCE(request::jsonb ->> 'displayText', request::jsonb ->> 'text') = $3`,
         [runId, pgTextSafe(text), pgTextSafe(expectedText)],

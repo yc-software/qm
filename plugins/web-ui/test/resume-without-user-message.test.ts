@@ -36,6 +36,7 @@ test("a pending run restores its input without consuming the previous reply", ()
     runId: "pending",
     seq: null,
     text: "repeat",
+    spoken: true,
     createdAt: 20,
     attachments: [{ name: "notes.txt", mimetype: "text/plain", sizeBytes: 50 }],
   });
@@ -46,6 +47,7 @@ test("a pending run restores its input without consuming the previous reply", ()
     runId: "pending",
     content: "repeat",
     timestamp: 20,
+    spoken: true,
     attachments: [{ id: "pending:0", type: "document", fileName: "notes.txt", mimeType: "text/plain", size: 50 }],
   });
 });
