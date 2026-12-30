@@ -797,6 +797,8 @@ test("an armed turn merges through the broker only the head core cleared", async
     ["POST", `${gitlab}/merge_requests/2/approve`, "{}"],
     ["POST", `${gitlab}/repository/commits`, "{}"],
     ["POST", `${gitlab}/repository/commits/a%2Fcomments/cherry_pick`, '{"branch":"main"}'],
+    ["POST", `${gitlab}/repository/commits/a/revert?dry_run=false`, '{"branch":"main","dry_run":true}'],
+    ["DELETE", `${gitlab}/repository/files/branches`, '{"branch":"main"}'],
     ["POST", `${gitlab}/repository/commits/${cleared}/comments`, '{"note":"/tag v1"}'],
     ["POST", "https://gitlab.com/api/v4/projects/user/7", '{"merge_requests_template":"/merge"}'],
     ["PUT", `${gitlab}/repository/commits/${cleared}/discussions/d1/notes/3`, '{"body":"/tag v1"}'],
@@ -813,7 +815,10 @@ test("an armed turn merges through the broker only the head core cleared", async
   const commit = `${gitlab}/repository/commits/${cleared}`;
   for (const path of ["comments", "discussions", "discussions/d1/notes/3"])
     assert.deepEqual(await call("gitlab", "PUT", `${commit}/${path}`, '{"note":"x"}'), ok);
-  assert.deepEqual(await call("gitlab", "DELETE", `${commit}/discussions/d1/notes/3`, undefined), ok);
+  for (const path of [`commits/${cleared}/discussions/d1/notes/3`, "branches/old%2Fone", "tags/v1"])
+    assert.deepEqual(await call("gitlab", "DELETE", `${gitlab}/repository/${path}`, undefined), ok);
+  for (const action of ["cherry_pick", "revert"])
+    assert.deepEqual(await call("gitlab", "POST", `${commit}/${action}`, '{"branch":"main","dry_run":true}'), ok);
   assert.match(
     audited.findLast(Boolean)!,
     /^auto_pilot_merge_held: .* may only read GitHub and GitLab through GraphQL/,

@@ -45,9 +45,13 @@ function gitlabResource(path: string[]): string[] {
 
 const withoutFormat = (segment: string) => segment.split(".")[0]!;
 
-function isCommitComment(route: string[]): boolean {
-  const [resource, kind, , comments] = route.map((segment) => withoutFormat(segments(segment).join("/")));
-  return resource === "repository" && kind === "commits" && (comments === "comments" || comments === "discussions");
+function repositoryWrite(method: string, route: string[], body: string | undefined): "code" | "comment" | "other" {
+  const [, kind = "", , action = ""] = route.map((segment) => withoutFormat(segments(segment).join("/")));
+  if (method === "DELETE" && ["branches", "merged_branches", "tags"].includes(kind)) return "other";
+  if (kind !== "commits") return "code";
+  if (action === "comments" || action === "discussions") return "comment";
+  const dryRun = ["cherry_pick", "revert"].includes(action) && json(body ?? "")?.dry_run === true;
+  return dryRun ? "other" : "code";
 }
 
 const APPROVAL_REFUSED = "an approval is a person's to give";
@@ -59,8 +63,8 @@ export function gitlabHold(method: string, url: URL, body: string | undefined): 
   if (method !== "DELETE" && (resource.endsWith("_tokens") || resource.endsWith("keys")))
     return "an access token or key made here would let this computer merge without QM";
   if (resource === "mcp") return "GitLab's MCP server has its own merge tool; make GitLab writes with the REST API";
-  const comment = isCommitComment(route);
-  if (resource === "repository" && !comment)
+  const write = resource === "repository" ? repositoryWrite(method, route, body) : undefined;
+  if (write === "code")
     return "code leaves this computer only by git push, past the review gate, never by writing commits through the API";
   const action = resource === "merge_requests" ? path.at(-1) : undefined;
   if (action === "approve") return APPROVAL_REFUSED;
@@ -68,7 +72,7 @@ export function gitlabHold(method: string, url: URL, body: string | undefined): 
     return "auto-pilot merges only GitHub pull requests without a human";
   const parsed = body ? json(body) : {};
   if (url.search || !parsed) return "put a GitLab write's parameters in one JSON object body, not in the URL or a form";
-  if (heldQuickAction(parsed, quickActionFields(resource, comment)))
+  if (heldQuickAction(parsed, quickActionFields(resource, write === "comment")))
     return `a note may not carry the quick actions ${HELD_QUICK_ACTIONS.join(", ")}`;
   if ("reviewer_state" in parsed) return APPROVAL_REFUSED;
 }
