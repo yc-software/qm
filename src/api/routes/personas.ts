@@ -1,6 +1,6 @@
 import { sendJson } from "../http.ts";
 import { samePerson } from "../../directory/person.ts";
-import { errMessage } from "../../util/errors.ts";
+import { errMessage, swallow } from "../../util/errors.ts";
 import { audit, isObj, isOrgAdmin, orgScope, requireOrgAdmin, requirePersonAuthority } from "./shared.ts";
 import { slackWorkspaceSource } from "../../slack/web-client.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
@@ -604,19 +604,17 @@ async function deletePersonaSlack(ctx: ApiCtx): Promise<void> {
       updatedBy: principalId,
       deleteRemote,
     });
-    auditPersona(ctx, principalId, persona.id, "persona-slack.delete", "persona-slack");
-    sendJson(
-      ctx.res,
-      200,
-      await ctx.deps.slackInstallation.appStatus(
-        persona.id,
-        persona.name,
-        slackWorkspaceSource(ctx.deps, tenantOf(ctx)),
-      ),
-    );
   } catch (error) {
-    sendJson(ctx.res, 400, { error: "slack_app_delete_failed", message: errMessage(error) });
+    return sendJson(ctx.res, 400, { error: "slack_app_delete_failed", message: errMessage(error) });
   }
+  auditPersona(ctx, principalId, persona.id, "persona-slack.delete", "persona-slack");
+  const status = await ctx.deps.slackInstallation
+    .appStatus(persona.id, persona.name, slackWorkspaceSource(ctx.deps, tenantOf(ctx)))
+    .catch((error: unknown) => {
+      swallow("slack: refresh status after persona disconnect", error);
+      return ctx.deps.slackInstallation.appStatus(persona.id, persona.name);
+    });
+  sendJson(ctx.res, 200, status);
 }
 
 export const personaRoutes: ReadonlyArray<Route<ApiCtx>> = [

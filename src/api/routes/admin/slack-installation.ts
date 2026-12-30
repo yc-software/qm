@@ -224,6 +224,7 @@ export async function slackOAuthCallback(ctx: ApiCtx): Promise<void> {
     });
     return redirectTo("slack=connected");
   } catch (error) {
+    reportFailure("slack-installation: complete OAuth", error);
     return redirectTo(`slack_error=${encodeURIComponent(errMessage(error))}`);
   }
 }

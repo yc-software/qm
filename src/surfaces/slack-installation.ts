@@ -886,12 +886,16 @@ export function createSlackInstallationStore(
         const workspace = await requireWorkspace(input.workspace);
         const auth = await callSlack("auth.test", botToken);
         const enterpriseId = exchanged.enterprise?.id ?? exchanged.enterprise_id ?? auth.enterprise_id;
-        if (
-          !matchesWorkspace(workspace, auth.team_id, auth.enterprise_id) ||
-          !matchesWorkspace(workspace, teamId, enterpriseId) ||
-          !matchesWorkspace(rec.personaWorkspace, teamId, enterpriseId)
-        )
-          throw new Error("Slack OAuth did not install in the organization's workspace.");
+        if (!matchesWorkspace(workspace, auth.team_id, auth.enterprise_id))
+          throw new Error(
+            auth.team_id !== workspace.teamId
+              ? "Slack OAuth bot team differs from the organization's workspace."
+              : "Slack OAuth bot enterprise differs from the organization's workspace.",
+          );
+        if (!matchesWorkspace(workspace, teamId, enterpriseId))
+          throw new Error("Slack OAuth exchange disagrees with the bot's verified workspace.");
+        if (!matchesWorkspace(rec.personaWorkspace, teamId, enterpriseId))
+          throw new Error("Slack workspace changed since the app was created.");
       }
       const teamName = teamObj?.name ?? (typeof exchanged.team === "string" ? exchanged.team : undefined);
       const updatedAt = Date.now();
