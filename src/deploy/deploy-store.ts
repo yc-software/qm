@@ -21,6 +21,7 @@ import {
 } from "./deploy-git-store.ts";
 
 export interface AppVersion {
+  supersededDraft?: Pick<AppDraft, "commit" | "savedAt">;
   botActor?: true;
   version: number;
   createdAt: number;
@@ -156,7 +157,6 @@ export interface AppThumbnail {
 }
 
 export interface AppDraft {
-  baseVersion?: number;
   deploymentId: string;
   commit: string;
   entrypoint: string;
@@ -171,8 +171,8 @@ export interface AppDraft {
 export function activeDraft(d: PublishedApp, draft: AppDraft | null): AppDraft | null {
   const current = currentVersionOf(d);
   if (!current || !draft) return null;
-  if (draft.baseVersion !== undefined) return draft.baseVersion === d.currentVersion ? draft : null;
-  return current.commit === draft.commit || current.createdAt <= draft.savedAt ? draft : null;
+  const replaced = current.supersededDraft;
+  return replaced?.commit === draft.commit && replaced.savedAt === draft.savedAt ? null : draft;
 }
 
 export function currentVersionOf(d: PublishedApp | null): AppVersion | undefined {
@@ -205,7 +205,12 @@ export interface DeployStore {
   findSeeded(createdBy: string, seed: string): Promise<PublishedApp | null>;
   setSeedHash(id: string, seedHash: string): Promise<void>;
   addVersion(id: string, input: VersionInput): Promise<AppVersion>;
-  addVersionFromCommit(id: string, commit: string, botActor?: boolean): Promise<AppVersion | null>;
+  addVersionFromCommit(
+    id: string,
+    commit: string,
+    botActor?: boolean,
+    draft?: AppDraft | null,
+  ): Promise<AppVersion | null>;
   get(id: string): Promise<PublishedApp | null>;
   getByName(name: string): Promise<PublishedApp | null>;
   list(): Promise<PublishedApp[]>;
@@ -401,7 +406,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
       await updateVersionRef(id, v);
       return v;
     },
-    async addVersionFromCommit(id, commit, botActor) {
+    async addVersionFromCommit(id, commit, botActor, draft) {
       let v: AppVersion | null = null;
       const d = await backingMap.update(id, (d) => {
         const current = currentVersionOf(d);
@@ -409,6 +414,9 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
         const version = d.versions.length + 1;
         v = {
           version,
+          ...(draft && draft.commit !== commit
+            ? { supersededDraft: { commit: draft.commit, savedAt: draft.savedAt } }
+            : {}),
           ...((botActor ?? current?.botActor) ? { botActor: true } : {}),
           createdAt: Date.now(),
           entrypoint: current?.entrypoint ?? "",
@@ -570,8 +578,9 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     drafts: () => backing.drafts.all(),
     claimDraftTenants: () => backing.drafts.claimTenants(),
     refOf: (id, ref) => git.refOf(id, ref),
-    async restoreCurrentRef(id, previous, registering) {
-      const target = registering ? ((await backing.drafts.get(id))?.commit ?? previous) : previous;
+    async restoreCurrentRef(before, previous, registering) {
+      const id = before.id;
+      const target = registering ? (activeDraft(before, await backing.drafts.get(id))?.commit ?? previous) : previous;
       if ((await git.refOf(id, deployCurrentGitRef)) !== target)
         await updateAppliedRef(id, target ?? undefined, registering);
     },

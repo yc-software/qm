@@ -1,3 +1,4 @@
+import { createCommitPublication } from "./commit-publication.ts";
 import { createAppChangePolicy, DeployAccessError, type AppChange } from "./app-change.ts";
 export { DeployAccessError, type DeployAccessErrorCode, type AppChange } from "./app-change.ts";
 import { EXTERNAL_APP_SHARING_OFF } from "../feature-flags.ts";
@@ -389,14 +390,13 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     await deps.deployStore.setAppliedVersion(id, version, placedCommit);
   };
 
+  const publication = { deployStore: deps.deployStore, recordAudit, applyVersion, markVersionRunning };
+  const { publishCommit, restorePublication } = createCommitPublication(publication);
   const liveEdits = createLiveEdits({
-    deployStore: deps.deployStore,
+    ...publication,
     provider: deps.provider,
-    recordAudit,
     leaderLease,
     withDeployLock,
-    applyVersion: (id, version) => applyVersion(id, version),
-    markVersionRunning,
     withAppEnv,
   });
 
@@ -958,7 +958,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       return withLockedId(id, async (before) => {
         await assertAppActor(before, actor, change);
         const previous = await deps.deployStore.refOf(id, deployCurrentGitRef);
-        const restore = (registering = false) => liveEdits.restorePublication(before, previous, registering);
+        const restore = (registering = false) => restorePublication(before, previous, registering);
         const { result, ok } = await runReceivePack().catch(async (error: unknown) => {
           await restore();
           throw error;
@@ -970,7 +970,9 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         let registering = false;
         try {
           const pushed = await deps.deployStore.refOf(id, deployCurrentGitRef);
-          if (!pushed || pushed === previous || pushed === (await liveEdits.savedHeadOf(before))?.commit) return result;
+          if (!pushed || pushed === previous) return result;
+          const head = await liveEdits.savedHeadOf(before);
+          if (pushed === head?.commit) return result;
           const tree = await deps.deployStore.commitTreeOf(id, pushed);
           assertAppSize(
             tree.map((f) => f.size),
@@ -978,10 +980,12 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           );
           const version = await prepareVersion(before, actor, change);
           registering = true;
-          if (await liveEdits.save(before, actor ?? before.createdBy, { commit: pushed }, version)) return result;
-          await liveEdits.publishCommit(
+          if (await liveEdits.save(before, actor ?? before.createdBy, { commit: pushed, tree, head }, version))
+            return result;
+          await publishCommit(
             before,
             pushed,
+            head?.draft ?? null,
             { principalId: before.createdBy, action: "deploy_git_push" },
             version,
           );
@@ -1037,12 +1041,16 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         const liveEdit = await liveEdits.save(before, actor, change, version);
         if (liveEdit) return { ...done, liveEdit };
         const commit = await change.next.commit();
-        const published = await liveEdits
-          .publishCommit(before, commit, { principalId: actor, action: "deploy_version" }, version)
-          .catch(async (error: unknown) => {
-            await liveEdits.restorePublication(before, saved.commit, true);
-            throw error;
-          });
+        const published = await publishCommit(
+          before,
+          commit,
+          saved.draft,
+          { principalId: actor, action: "deploy_version" },
+          version,
+        ).catch(async (error: unknown) => {
+          await restorePublication(before, saved.commit, true);
+          throw error;
+        });
         return { ...done, version: published?.version ?? before.currentVersion };
       });
     },

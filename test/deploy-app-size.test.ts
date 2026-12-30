@@ -73,6 +73,16 @@ for (const failUpdate of [false, true])
         execFileSync("git", ["push", "--quiet", (await deploy.gitRepoPath(d.id))!, "HEAD:current"], { cwd: work });
         return { result: true, ok: true };
       });
+    const stale = {
+      deploymentId: d.id,
+      commit: d.versions[0]!.commit!,
+      entrypoint: owner.entrypoint,
+      hot: false,
+      savedBy: owner.createdBy,
+      savedAt: Date.now(),
+      reloads: 0,
+    };
+    if (failUpdate) await store.putDraft(stale);
     await push();
     assert.equal(applies(), failUpdate ? 2 : 1);
     const after = (await store.get(d.id))!;
@@ -81,25 +91,20 @@ for (const failUpdate of [false, true])
     assert.equal(after.versions.length, failUpdate ? 2 : 1);
     assert.equal(await store.refOf(d.id, deployCurrentGitRef), after.versions[0]!.commit);
     if (failUpdate) {
+      assert.deepEqual(await store.draftOf(d.id), stale);
       await push();
       assert.equal(applies(), 3);
       assert.equal((await store.get(d.id))!.appliedVersion, 3);
       assert.equal(await store.refOf(d.id, deployCurrentGitRef), after.versions[1]!.commit);
-      const stale = {
-        baseVersion: 1,
-        deploymentId: d.id,
-        commit: after.versions[0]!.commit!,
-        entrypoint: owner.entrypoint,
-        hot: false,
-        savedBy: owner.createdBy,
-        savedAt: Date.now(),
-        reloads: 0,
-      };
       await store.putDraft(stale);
       assert.equal((await deploy.source(d.id))!.commit, after.versions[1]!.commit);
       await store.putDraft({ ...stale, publishAt: Date.now() - 1 });
       assert.equal(await deploy.publishDueLiveEdits(), 0, "a stale draft cannot replace the applied push");
       assert.equal(await store.draftOf(d.id), null);
       assert.equal((await store.get(d.id))!.currentVersion, 3);
+      await store.putDraft({ ...stale, savedAt: stale.savedAt + 1, publishAt: Date.now() - 1 });
+      await store.addVersionFromCommit(d.id, stale.commit);
+      assert.equal(await deploy.publishDueLiveEdits(), 1, "finish an interrupted draft publication");
+      assert.equal((await store.get(d.id))!.appliedVersion, 4);
     }
   });

@@ -1,20 +1,12 @@
 import { z } from "zod";
-import type { AuditEvent } from "../audit/audit-log.ts";
+import type { PublicationDeps } from "./commit-publication.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { errMessage, reportFailure } from "../util/errors.ts";
 import { bytes, gitBlobSha, normalizeRelPath } from "./deploy-fs.ts";
 import type { DeployProvider } from "./deploy-provider.ts";
 import type { DeployGitTreeFile } from "./deploy-git-store.ts";
-import {
-  activeDraft,
-  currentVersionOf,
-  type DeployEndpoint,
-  type DeployStore,
-  type PublishedApp,
-  type AppDraft,
-  type AppVersion,
-} from "./deploy-store.ts";
+import { activeDraft, currentVersionOf, type PublishedApp, type AppDraft, type AppVersion } from "./deploy-store.ts";
 
 export const LIVE_EDIT_PUBLISH_DELAY_MS = 2 * 60_000;
 
@@ -30,22 +22,18 @@ export interface LiveEditSaved {
   previousFailure?: string;
 }
 
-interface LiveEditDeps {
-  deployStore: DeployStore;
+interface LiveEditDeps extends PublicationDeps {
   provider: DeployProvider;
-  recordAudit: (e: AuditEvent) => void;
   leaderLease: LeaderLease;
   publishDelayMs?: number;
   withDeployLock<T>(id: string, fn: () => Promise<T>): Promise<T>;
-  applyVersion(id: string, version: AppVersion): Promise<DeployEndpoint>;
-  markVersionRunning(id: string, version: number, endpoint: DeployEndpoint): Promise<void>;
   withAppEnv(d: PublishedApp, version: AppVersion): Promise<AppVersion>;
 }
 
 type AppFile = { path: string; data: Uint8Array };
 type SavedSource =
   | { files: ReadonlyArray<{ path: string; data: string | Uint8Array }> }
-  | { commit: string }
+  | { commit: string; tree: DeployGitTreeFile[]; head: Pick<SavedApp, "draft" | "commit"> | null }
   | { written: readonly AppFile[]; deletedPaths: readonly string[] };
 
 export interface SavedApp {
@@ -87,43 +75,6 @@ export function createLiveEdits(deps: LiveEditDeps) {
   const store = deps.deployStore;
   const publishDelayMs = deps.publishDelayMs ?? LIVE_EDIT_PUBLISH_DELAY_MS;
 
-  async function restorePublication(before: PublishedApp, previous: string | null, registering: boolean) {
-    const id = before.id;
-    try {
-      if (registering) {
-        const latest = await store.get(id);
-        if (latest && latest.currentVersion !== before.currentVersion) {
-          if (latest.currentVersion === latest.appliedVersion) return;
-          await store.setCurrentVersion(id, before.currentVersion, before.botRollback);
-        }
-      }
-      await store.restoreCurrentRef(before, previous, registering);
-    } catch (error) {
-      reportFailure("deploy: restore publication", error, `deployment=${id}`);
-    }
-  }
-
-  async function publishCommit(
-    before: PublishedApp,
-    commit: string,
-    audit: { principalId: string; action: "deploy_git_push" | "deploy_version" },
-    version: { botActor: boolean; beforeApply: () => Promise<void> },
-  ): Promise<AppVersion | null> {
-    await version.beforeApply();
-    const v = await store.addVersionFromCommit(before.id, commit, version.botActor);
-    if (!v) return null;
-    const endpoint = await deps.applyVersion(before.id, v);
-    await deps.markVersionRunning(before.id, v.version, endpoint);
-    await store.deleteDraft(before.id);
-    deps.recordAudit({
-      at: Date.now(),
-      ...audit,
-      resource: `${before.id}@v${v.version}`,
-      scopeLabel: before.ownerScopeId,
-    });
-    return v;
-  }
-
   async function draftFor(d: PublishedApp) {
     return activeDraft(d, await store.draftOf(d.id));
   }
@@ -140,8 +91,11 @@ export function createLiveEdits(deps: LiveEditDeps) {
     return commit ? { draft, commit } : null;
   }
 
-  async function savedOf(d: PublishedApp): Promise<SavedApp | null> {
-    const head = await savedHeadOf(d);
+  async function savedOf(
+    d: PublishedApp,
+    knownHead?: Pick<SavedApp, "draft" | "commit"> | null,
+  ): Promise<SavedApp | null> {
+    const head = knownHead === undefined ? await savedHeadOf(d) : knownHead;
     return head ? { ...head, tree: await store.commitTreeOf(d.id, head.commit) } : null;
   }
 
@@ -164,7 +118,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
       };
     }
     if ("commit" in source) {
-      const tree = new Map((await store.commitTreeOf(id, source.commit)).map((f) => [f.path, f.sha]));
+      const tree = new Map(source.tree.map((f) => [f.path, f.sha]));
       return {
         tree,
         read: async (paths) =>
@@ -203,7 +157,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
     const current = currentVersionOf(before);
     const liveEdit = deps.provider.liveEdit;
     if (!liveEdit || before.status !== "running" || !current?.commit || botActor !== !!current.botActor) return null;
-    const base = "next" in source ? source.saved : await savedOf(before);
+    const base = "next" in source ? source.saved : await savedOf(before, "head" in source ? source.head : undefined);
     if (!base) return null;
     const change = "next" in source ? source : await changeOf(before.id, base, source);
     const { next, deletedPaths } = change;
@@ -240,7 +194,6 @@ export function createLiveEdits(deps: LiveEditDeps) {
     const now = Date.now();
     const publishAt = now + publishDelayMs;
     const saved: AppDraft = {
-      baseVersion: before.currentVersion,
       deploymentId: before.id,
       commit: committed.value,
       entrypoint: target.entrypoint,
@@ -281,7 +234,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
       if (!d || d.status !== "running" || !draft?.publishAt || draft.publishAt > Date.now()) return false;
       const current = currentVersionOf(d);
       if (!current || !activeDraft(d, draft)) {
-        await store.deleteDraft(id);
+        if (d.currentVersion === d.appliedVersion) await store.deleteDraft(id);
         return false;
       }
       try {
@@ -343,8 +296,6 @@ export function createLiveEdits(deps: LiveEditDeps) {
 
   return {
     draftFor,
-    publishCommit,
-    restorePublication,
     runningVersion,
     savedHeadOf,
     savedOf,
