@@ -22,9 +22,9 @@ export type CredentialUse = "git" | "misnamed" | "other" | "unstated";
 function destinationOf(credential: { service?: string; host?: string }): { use: CredentialUse; remote?: GitRemote } {
   const service = credential.service?.trim().toLowerCase() ?? "";
   const host = credential.host?.trim().toLowerCase() ?? "";
-  const hostname = URL.parse(host.includes("://") ? host : `https://${host}`)?.hostname;
+  const hostname = URL.parse(host.includes("://") ? host : `https://${host}`)?.hostname.replace(/^www\./, "");
   const named = GIT_REMOTES.find((remote) => remote.services.includes(service));
-  if (!host && named) return { use: "git", remote: named };
+  if (named && (!host || named.services.includes(hostname ?? ""))) return { use: "git", remote: named };
   if (gitRemoteAt(hostname ?? ""))
     return { use: "git", remote: GIT_REMOTES.find((remote) => [remote.host, remote.api.host].includes(hostname!)) };
   if (named) return { use: "misnamed" };

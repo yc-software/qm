@@ -1604,6 +1604,9 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
     ["gitlab", "gitlab-internal", undefined],
     ["forum", "forum.gitlab.com", undefined],
     ["deploy", "api.github.com", "github.com"],
+    ["gh", "https://www.GitHub.com/acme", "github.com"],
+    ["github", "GitHub", "github.com"],
+    ["github", "gitlab", undefined],
     ["gitlab", undefined, "gitlab.com"],
   ] as const)
     assert.equal(personalGitRemote({ kind: "env", envKey: "TOKEN", service, host })?.host, brokered);
