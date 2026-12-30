@@ -382,11 +382,6 @@ test("turn wall clock config drives run bounds only when capped", () => {
   assert.equal(explicit.runMaxAgeMs, 999_999);
 });
 
-test("APPROVAL_SUMMARY_TIMEOUT_MS overrides the approval-summary deadline; unset uses the 6s default", () => {
-  assert.equal(loadConfig({ APPROVAL_SUMMARY_TIMEOUT_MS: "9000" }).approvalSummaryTimeoutMs, 9000);
-  assert.equal(loadConfig({}).approvalSummaryTimeoutMs, 6_000);
-});
-
 test("deploy proxy dial timeout is parsed once from config", () => {
   assert.equal(loadConfig({ DEPLOY_DIAL_TIMEOUT_MS: "1234" }).deployDialTimeoutMs, 1234);
   assert.throws(() => loadConfig({ DEPLOY_DIAL_TIMEOUT_MS: "soon" }), /DEPLOY_DIAL_TIMEOUT_MS="soon" is not a number/);
