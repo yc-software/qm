@@ -25,18 +25,6 @@ import { signedPortalHeaders } from "./support/browser-session.ts";
 
 const CATALOG_HOSTS = Object.values(PROVIDERS).flatMap((p) => p.hosts);
 
-test("C3 — no catalog host appears in serviceHosts / egressServiceHosts (least privilege)", () => {
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "c3-")) }));
-  return Promise.all(CATALOG_HOSTS.map((h) => built.connectorTokens.connectorAccessToken(h, "nobody"))).then(
-    (tokens) => {
-      assert.ok(
-        tokens.every((t) => t === null),
-        "a catalog host must have no shared/service token by default",
-      );
-    },
-  );
-});
-
 test("C3 — a catalog host wrongly listed as a service host is detectable via the real token-store contract", async () => {
   const offending = CATALOG_HOSTS[0]!;
 
@@ -45,9 +33,9 @@ test("C3 — a catalog host wrongly listed as a service host is detectable via t
   process.env[envName] = "shared-service-token";
   try {
     const ok = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "c3-ok-")) }));
-    assert.equal(
-      await ok.connectorTokens.connectorAccessToken(offending, "nobody"),
-      null,
+    assert.deepEqual(
+      await Promise.all(CATALOG_HOSTS.map((h) => ok.connectorTokens.connectorAccessToken(h, "nobody"))),
+      CATALOG_HOSTS.map(() => null),
       "default wiring must hand out NO shared token for an unconnected catalog host",
     );
 

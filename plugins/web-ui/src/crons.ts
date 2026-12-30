@@ -15,7 +15,7 @@ import { listBackLink, listPageTpl } from "./list-page";
 import { contextsState, ensureContexts, scopeChip } from "./contexts";
 import { appState } from "./shell";
 import { startNewChat } from "./sessions";
-import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
+import { deepLinkPath, syncViewUrl, isPlainLeftClick, UI_BASE } from "./deep-link";
 import {
   type CronTimingView,
   cronNextFire,
@@ -124,10 +124,7 @@ export function openCronById(id: string): void {
 
 function syncCronUrl(cronId: string | null, push = false): void {
   if (appState.currentView !== "crons") return;
-  const next = deepLinkPath(UI_BASE, "crons", null, null, cronId);
-  if (`${location.pathname}${location.search}` === next) return;
-  if (push) history.pushState(null, "", next);
-  else history.replaceState(null, "", next);
+  syncViewUrl("crons", cronId, push);
 }
 
 function findCron(id: string | null): CronView | undefined {

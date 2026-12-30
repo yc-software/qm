@@ -2,20 +2,21 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createPgPool } from "../persistence/pg-pool.ts";
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import { subscribePostgresChannel } from "../persistence/postgres-listener.ts";
-import type { ChatInput, RunSignal, RunSignalStore, SignalOutcome, SignalReplayOutcome } from "./run-signal-store.ts";
+import type {
+  ChatInput,
+  RunSignal,
+  RunSignalStore,
+  SignalOutcome,
+  SignalReplayOutcome,
+  UnansweredBoundary,
+} from "./run-signal-store.ts";
 import { spokenByPerson } from "../core/turn-origin.ts";
 import { claimRows } from "../tenants/claim.ts";
 
 const CHANNEL = "run_signals";
 
-export const CHAT_INPUTS = `WITH active AS (
-           SELECT id, seq, status, request::jsonb AS req, created_at
-           FROM runs WHERE tenant_id=$1 AND session_id=ANY($3::text[]) AND status IN ('pending','running')
-             AND NOT (id=ANY($2::text[]))
-           UNION ALL
-           SELECT id, seq, status, request::jsonb, created_at FROM runs
-           JOIN jsonb_each_text($4::jsonb) t ON id=t.key AND turn_user_seq=t.value::bigint
-           WHERE tenant_id=$1 AND session_id=($3::text[])[1] AND status='done' AND NOT (id=ANY($2::text[]))
+const chatInputs = (turns: string, signaled = "ARRAY(SELECT id FROM active)") => `WITH active AS (
+           ${turns}
          ), inputs AS (
            SELECT id, run_id, CASE WHEN kind IN ('steer','abort') THEN kind ELSE 'unknown' END AS kind,
                   text, payload->>'ts' AS ts, consumed_at IS NULL AS pending,
@@ -24,18 +25,52 @@ export const CHAT_INPUTS = `WITH active AS (
                   payload->'botRunsOnly' AS "botRunsOnly", payload->>'queuedSeq' AS "queuedSeq",
                   CASE WHEN consumed_at IS NOT NULL AND replay_outcome->>'kind'='replayed' THEN replay_outcome->>'runId' END AS "replayedTo"
            FROM run_signals WHERE tenant_id=$1 AND kind <> 'client_result'
-             AND run_id=ANY($2::text[] || ARRAY(SELECT id FROM active))
+             AND run_id=ANY(${signaled})
+             AND NOT ((kind='abort' OR COALESCE(replay_outcome->>'kind'='replayed' AND replay_outcome->>'runId'<>'',false))
+                      AND run_id=ANY(ARRAY(SELECT id FROM active WHERE status='earlier')))
            UNION ALL
-           SELECT seq, id, status, CASE WHEN status='done' THEN req->>'text' ELSE COALESCE(req->>'displayText',req->>'text') END, NULL, status<>'done', req, req->'origin', true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL FROM active
+           SELECT seq, id, status, CASE WHEN status='done' THEN req->>'text' ELSE COALESCE(req->>'displayText',req->>'text') END, NULL, status IN ('pending','running'), req, req->'origin', true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL FROM active
          )
-         SELECT run_id AS "runId", kind, text, ts, pending, scope, reason, "queuedRunId", "botRunsOnly", "queuedSeq", "replayedTo", created_at::float8 AS "createdAt", origin, req->>'surface' AS surface,
+         SELECT id::float8 AS id, queued, run_id AS "runId", kind, text, ts, pending, scope, reason, "queuedRunId", "botRunsOnly", "queuedSeq", "replayedTo", created_at::float8 AS "createdAt", origin, req->>'surface' AS surface,
                 req->'actor'->>(CASE WHEN queued THEN 'id' ELSE 'externalId' END) AS "actorId",
                 req->'conversation'->>'threadRef' AS "threadRef", req->'conversation'->>'kind' AS "conversationKind",
                 req->>'sessionSenderId' AS "sessionSenderId", req->>'delegatingRunId' AS "delegatingRunId",
                 req->'approval' IS NOT NULL AS "isApproval", req->'botActor' AS "botActor",
-                req->'envelopeWrapped' AS "envelopeWrapped", req->'proactiveOpener' AS "proactiveOpener",
+                req->'envelopeWrapped' AS "envelopeWrapped", req->>'displayText' AS "displayText", req->'typedOn' AS "typedOn", req->'proactiveOpener' AS "proactiveOpener",
                 COALESCE(req->'attachments','[]'::jsonb) <> '[]'::jsonb AS attachments
          FROM inputs ORDER BY queued, id`;
+
+export const CHAT_INPUTS = chatInputs(
+  `SELECT id, seq, status, request::jsonb AS req, created_at
+           FROM runs WHERE tenant_id=$1 AND session_id=ANY($3::text[]) AND status IN ('pending','running')
+             AND NOT (id=ANY($2::text[]))
+           UNION ALL
+           SELECT id, seq, status, request::jsonb, created_at FROM runs
+           JOIN jsonb_each_text($4::jsonb) t ON id=t.key AND turn_user_seq=t.value::bigint
+           WHERE tenant_id=$1 AND session_id=($3::text[])[1] AND status='done' AND NOT (id=ANY($2::text[]))`,
+  "$2::text[] || ARRAY(SELECT id FROM active)",
+);
+
+const TURN_INPUTS = chatInputs(
+  `SELECT id, seq, 'done' AS status, request::jsonb AS req, created_at FROM runs WHERE tenant_id=$1 AND id=ANY($2::text[])`,
+);
+
+const unansweredTurns = (askedAt: string) => `
+           FROM runs r, (SELECT seq FROM runs WHERE tenant_id=$1 AND id=($2::text[])[1]) reply
+           WHERE r.tenant_id=$1 AND r.session_id=($3::text[])[1] AND r.status IN ('done','failed') AND r.turn_user_seq IS NULL
+             AND (r.seq > reply.seq OR r.created_at > ${askedAt}::bigint) AND NOT (r.id=ANY($2::text[]))`;
+
+export const unansweredBoundary = (askedAt: string) => `
+         SELECT jsonb_build_object('through',max(t.seq),'digest',
+                  md5(string_agg(concat_ws(':',t.id,s.id,s.consumed_at,s.replay_outcome),',' ORDER BY t.seq,s.id))) AS boundary
+         FROM (SELECT r.id, r.seq ${unansweredTurns(askedAt)}) t
+         LEFT JOIN run_signals s ON s.tenant_id=$1 AND s.run_id=t.id AND s.kind <> 'client_result'`;
+
+const UNANSWERED_PAGE = chatInputs(
+  `SELECT r.id, r.seq, CASE WHEN r.seq > reply.seq THEN 'unrecorded' ELSE 'earlier' END AS status, r.request::jsonb AS req, r.created_at
+           ${unansweredTurns("$4")} AND r.seq > $5 AND r.seq <= $6
+           ORDER BY r.seq LIMIT 100`,
+);
 
 export function createPostgresRunSignalStore(connectionString: string): RunSignalStore {
   const pg = createPgPool(connectionString);
@@ -104,6 +139,26 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
         .forTenant(tenant)
         .q(CHAT_INPUTS, [tenant.id, runIds, threadRefs, jsonbStringify(completed)]);
       return rows as ChatInput[];
+    },
+
+    async turnInputs(tenant, runIds) {
+      if (!runIds.length) return [];
+      return (await pg.forTenant(tenant).q(TURN_INPUTS, [tenant.id, runIds])) as ChatInput[];
+    },
+
+    async unanswered(tenant, runIds, threadRefs, askedAt) {
+      const db = pg.forTenant(tenant);
+      const about = [tenant.id, runIds, threadRefs, askedAt];
+      const [row] = await db.q(unansweredBoundary("$4"), about);
+      const boundary = row!.boundary as UnansweredBoundary;
+      const through = boundary.through ?? 0;
+      const inputs: ChatInput[] = [];
+      for (let after = 0; after < through;) {
+        const page = (await db.q(UNANSWERED_PAGE, [...about, after, through])) as ChatInput[];
+        inputs.push(...page);
+        after = Number(page.at(-1)?.queuedSeq ?? through);
+      }
+      return { inputs, boundary };
     },
 
     async pending(runId) {

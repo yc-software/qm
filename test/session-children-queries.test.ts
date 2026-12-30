@@ -12,9 +12,25 @@ import { buildApp } from "../src/wiring.ts";
 import type { Principal, Session } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
+import { fullAutonomyTurn } from "../src/auto-pilot/full-autonomy.ts";
 import { testCore } from "./support/build-app.ts";
 
 const refs = (sessions: Session[]) => sessions.map((s) => s.threadRef);
+
+async function queriesOf(run: () => Promise<void>): Promise<number> {
+  let count = 0;
+  const query = pg.Client.prototype.query;
+  pg.Client.prototype.query = function (this: pg.Client, ...args: Parameters<typeof query>) {
+    count++;
+    return query.apply(this, args);
+  } as typeof query;
+  try {
+    await run();
+  } finally {
+    pg.Client.prototype.query = query;
+  }
+  return count;
+}
 
 async function childrenQueries(children: number, busyTrees: number, busyEvery = 5): Promise<number> {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "children-")), seedSkills: false }));
@@ -67,22 +83,13 @@ async function childrenQueries(children: number, busyTrees: number, busyEvery = 
       return new Map(body.sessions.map((s) => [s.threadRef, s]));
     };
     await list();
-    let count = 0;
-    const query = pg.Client.prototype.query;
-    pg.Client.prototype.query = function (this: pg.Client, ...args: Parameters<typeof query>) {
-      count++;
-      return query.apply(this, args);
-    } as typeof query;
-    try {
+    return await queriesOf(async () => {
       const rows = await list();
       const absent = all.filter((s) => !rows.has(s.threadRef));
       assert.deepEqual(refs(absent.filter((s) => live.has(s))), []);
       assert.ok(absent.length <= Math.max(0, children - 500));
       assert.equal(rows.get(all.at(-1)!.threadRef)?.approvals?.pending, 1);
-    } finally {
-      pg.Client.prototype.query = query;
-    }
-    return count;
+    });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await built.runtime.stop();
@@ -117,6 +124,61 @@ test("a session's same-scope ancestors come back nearest first, skipping ancesto
       "nearest ancestor first",
     );
     assert.deepEqual(await built.sessions.sameScopeAncestors([root.threadRef]), []);
+  } finally {
+    await built.runtime.stop();
+  }
+});
+
+test("full autonomy eligibility costs the same number of queries for a chain of 2 sessions or 12, over shared or distinct roots", async () => {
+  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "autonomy-")), seedSkills: false }));
+  try {
+    const own = personalScope("U1");
+    const under = async (rootRef: string, leaf: string) => {
+      let session = await built.sessions.getOrCreateByThread(rootRef, "dm", own, undefined, "web");
+      for (const ref of [`subagent:${leaf}:1`, `subagent:${leaf}:2`]) {
+        const child = await built.sessions.getOrCreateByThread(ref, "dm", own, undefined, "web");
+        await built.sessions.setParentSession(child.id, session.id);
+        session = (await built.sessions.get(child.id))!;
+      }
+      return session;
+    };
+    const schedule = async (action: string, fullAutonomy?: true) => {
+      const cron = await built.crons.create({
+        owner: "U1",
+        ownerScopeId: own,
+        createdBy: "U1",
+        schedule: { everyMs: 3_600_000 },
+        action,
+        ...(fullAutonomy ? { fullAutonomy } : {}),
+      });
+      return `cron:${cron.id}:fire:1`;
+    };
+    const eligible = (chain: Session[]) =>
+      fullAutonomyTurn(
+        {
+          personAuthority: true,
+          readOnly: false,
+          posture: "auto",
+          actorId: "U1",
+          session: chain[0]!,
+          startedBy: chain.slice(1),
+        },
+        built,
+      );
+    const queries = (chain: Session[]) => queriesOf(async () => assert.equal(await eligible(chain), true));
+    const shared = await schedule("shared", true);
+    const distinct: Session[] = [];
+    const repeated: Session[] = [];
+    for (let i = 0; i < 12; i++) {
+      distinct.push(await under(await schedule(`check ${i}`, true), `distinct${i}`));
+      repeated.push(await under(shared, `shared${i}`));
+    }
+    assert.equal(new Set((await built.crons.list()).map(({ id }) => id)).size, 13);
+    await eligible(distinct);
+    const short = await queries(distinct.slice(0, 2));
+    assert.ok(short > 0);
+    assert.deepEqual([await queries(distinct), await queries(repeated)], [short, short]);
+    assert.equal(await eligible([...distinct, await under(await schedule("unmarked"), "unmarked")]), false);
   } finally {
     await built.runtime.stop();
   }
