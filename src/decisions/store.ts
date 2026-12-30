@@ -1,7 +1,6 @@
 import type { PoolClient } from "pg";
 import { createPgPool } from "../persistence/pg-pool.ts";
 import { checkRuleSet, type DecisionHook, type DecisionProvider, type DecisionRule } from "./decisions.ts";
-import { tenantKeyed } from "../tenants/cache.ts";
 import type { Tenant } from "../tenants/context.ts";
 
 interface DecisionWriter {
@@ -28,69 +27,33 @@ const toRule = (r: Record<string, unknown>): DecisionRule => ({
 });
 
 const RULES = "SELECT * FROM decision_rules WHERE tenant_id = $1";
-const CACHE_MS = 10_000;
-const MAX_STORED_RULES = 100;
-const MAX_PROVIDERS = 20;
 
 export function createPostgresDecisionStore(connectionString: string): DecisionStore {
   const pg = createPgPool(connectionString);
-  type TenantCache = {
-    active: Map<DecisionHook, { at: number; rules: Promise<DecisionRule[]> }>;
-    known: { at: number; providers: Promise<DecisionProvider[]> } | undefined;
-  };
-  const cache = tenantKeyed((): TenantCache => ({ active: new Map(), known: undefined }));
-  const write = async (tenant: Tenant, fn: (db: PoolClient) => Promise<unknown>) => {
-    await pg.forTenant(tenant).transaction(async (db) => {
+  const write = (tenant: Tenant, fn: (db: PoolClient) => Promise<unknown>) =>
+    pg.forTenant(tenant).transaction(async (db) => {
       await db.query("LOCK TABLE decision_rules IN SHARE ROW EXCLUSIVE MODE");
       await fn(db);
     });
-    const entry = cache(tenant);
-    entry.active.clear();
-    entry.known = undefined;
-  };
   return {
     async providers(tenant, ids) {
-      const entry = cache(tenant);
-      let known = entry.known;
-      if (!known || Date.now() - known.at >= CACHE_MS) {
-        const providers = pg
-          .forTenant(tenant)
-          .q("SELECT * FROM decision_providers WHERE tenant_id = $1 ORDER BY provider_id", [tenant.id])
-          .then((rows) =>
-            rows.map((r) => ({
-              id: r.provider_id as string,
-              protocol: r.protocol as DecisionProvider["protocol"],
-              ...(r.base_url ? { baseUrl: r.base_url as string, credential: r.credential as string } : {}),
-            })),
-          );
-        const fresh = { at: Date.now(), providers };
-        known = entry.known = fresh;
-        providers.catch(() => entry.known === fresh && (entry.known = undefined));
-      }
-      const all = await known.providers;
+      const rows = await pg
+        .forTenant(tenant)
+        .q("SELECT * FROM decision_providers WHERE tenant_id = $1 ORDER BY provider_id", [tenant.id]);
+      const all = rows.map((r) => ({
+        id: r.provider_id as string,
+        protocol: r.protocol as DecisionProvider["protocol"],
+        ...(r.base_url ? { baseUrl: r.base_url as string, credential: r.credential as string } : {}),
+      }));
       return ids ? all.filter((p) => ids.includes(p.id)) : all;
     },
     async rules(tenant, hook) {
       const db = pg.forTenant(tenant);
       if (!hook) return (await db.q(`${RULES} ORDER BY rule_id`, [tenant.id])).map(toRule);
-      const { active } = cache(tenant);
-      const hit = active.get(hook);
-      if (hit && Date.now() - hit.at < CACHE_MS) return hit.rules;
-      const rules = db
-        .q(`${RULES} AND hook = $2 AND mode <> 'off' ORDER BY rule_id`, [tenant.id, hook])
-        .then((r) => r.map(toRule));
-      active.set(hook, { at: Date.now(), rules });
-      rules.catch(() => active.get(hook)?.rules === rules && active.delete(hook));
-      return rules;
+      return (await db.q(`${RULES} AND hook = $2 AND mode <> 'off' ORDER BY rule_id`, [tenant.id, hook])).map(toRule);
     },
     saveProvider: (tenant, p, by) =>
       write(tenant, async (db) => {
-        const { rows } = await db.query(
-          "SELECT count(*)::int AS n FROM decision_providers WHERE tenant_id = $1 AND provider_id <> $2",
-          [tenant.id, p.id],
-        );
-        if (rows[0].n >= MAX_PROVIDERS)
-          throw new Error(`at most ${MAX_PROVIDERS} decision providers; remove one first`);
         await db.query(
           `INSERT INTO decision_providers (tenant_id, provider_id, protocol, base_url, credential, updated_by, updated_at)
            VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -111,12 +74,6 @@ export function createPostgresDecisionStore(connectionString: string): DecisionS
     },
     saveRule: (tenant, rule, by) =>
       write(tenant, async (db) => {
-        const { rows } = await db.query(
-          "SELECT count(*)::int AS n FROM decision_rules WHERE tenant_id = $1 AND rule_id <> $2",
-          [tenant.id, rule.id],
-        );
-        if (rows[0].n >= MAX_STORED_RULES)
-          throw new Error(`at most ${MAX_STORED_RULES} decision rules; remove one first`);
         const others = await db.query(`${RULES} AND rule_id <> $2 AND mode <> 'off' ORDER BY rule_id`, [
           tenant.id,
           rule.id,

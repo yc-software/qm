@@ -23,6 +23,12 @@ const HOOK_TIMEOUT_MS = 5_000;
 export const hookSignal = (turn: Pick<DecisionTurn, "cancel">, ms = HOOK_TIMEOUT_MS): AbortSignal =>
   AbortSignal.any([AbortSignal.timeout(ms), ...(turn.cancel ? [turn.cancel] : [])]);
 
+const turnContext = (turn: { surfaceName?: string; runtimePurpose?: string }) => [
+  "Turn context:",
+  `- surface: ${turn.surfaceName ?? "unknown"}`,
+  `- purpose: ${turn.runtimePurpose ?? "interactive"}`,
+];
+
 export function turnStartState(turn: {
   input: string;
   surfaceName?: string;
@@ -36,9 +42,7 @@ export function turnStartState(turn: {
 }): string {
   const requested = turn.runtime?.modelId ? turn.runtime.modelId : "none (org default applies)";
   return [
-    "Turn context:",
-    `- surface: ${turn.surfaceName ?? "unknown"}`,
-    `- purpose: ${turn.runtimePurpose ?? "interactive"}`,
+    ...turnContext(turn),
     `- scope: ${turn.scopeLabel.split(":")[0]}`,
     ...(turn.conversation ? [`- conversation: ${turn.conversation}`] : []),
     `- requested runtime: ${requested}`,
@@ -73,9 +77,7 @@ export function turnEndState(turn: {
 }): string {
   const guidance = turn.guidance?.trim();
   return [
-    "Turn context:",
-    `- surface: ${turn.surfaceName ?? "unknown"}`,
-    `- purpose: ${turn.runtimePurpose ?? "interactive"}`,
+    ...turnContext(turn),
     "",
     "Guidance for this conversation:",
     guidance || "(none)",
