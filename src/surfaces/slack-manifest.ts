@@ -68,12 +68,13 @@ export function slackBotManifestCreationUrl(name?: string): string {
   return url.toString();
 }
 
-export function slackOAuthAuthorizeUrl(clientId: string, redirectUri: string, state: string): string {
+export function slackOAuthAuthorizeUrl(clientId: string, redirectUri: string, state: string, teamId?: string): string {
   const scopes = loadTemplate().oauth_config?.scopes?.bot ?? [];
   const url = new URL("https://slack.com/oauth/v2/authorize");
   url.searchParams.set("client_id", clientId);
   url.searchParams.set("scope", scopes.join(","));
   url.searchParams.set("redirect_uri", redirectUri);
   url.searchParams.set("state", state);
+  if (teamId) url.searchParams.set("team", teamId);
   return url.toString();
 }

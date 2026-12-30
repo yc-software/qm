@@ -210,6 +210,13 @@ describe("unified slackInstallationStore provisioning", () => {
       });
       assert.equal(await setIcon("bosun", "missing"), null);
       assert.equal(personaCreated.appId, "A0APP2");
+      assert.equal(new URL(personaCreated.oauthAuthorizeUrl).searchParams.get("team"), "T0TEAM");
+      const cold = createSlackInstallationStore("org-1", map, "test-key", {
+        fetchImpl: async () => {
+          throw new Error("offline");
+        },
+      });
+      assert.equal(await cold.hasPersonaApp("p-1", workspace), false);
       const personaState = new URL(personaCreated.oauthAuthorizeUrl).searchParams.get("state")!;
       const key = "org-1:persona:p-1";
       const pending = await map.get(key);
@@ -360,8 +367,12 @@ describe("unified slackInstallationStore provisioning", () => {
         publicUrl: "https://qm.example.com",
         fetchImpl: async (_, init) => {
           const token = new Headers(init?.headers).get("authorization");
-          if (token === "Bearer xoxb-down" || (token === "Bearer xoxb-base" && ++baseLookups === 1))
-            throw new Error("unavailable");
+          if (token === "Bearer xoxb-down") throw new Error("unavailable");
+          if (token === "Bearer xoxb-base" && ++baseLookups === 1)
+            return Response.json(
+              { ok: false, error: "ratelimited" },
+              { status: 429, headers: { "retry-after": "15" } },
+            );
           return Response.json({
             ok: true,
             team_id: token === "Bearer xoxb-other" ? "T2" : "T0BYO",
@@ -376,8 +387,8 @@ describe("unified slackInstallationStore provisioning", () => {
       const statusFor = () => store.appStatus(manual.personaId, undefined, workspace);
       assert.equal((await store.appStatus(manual.personaId)).workspaceRequired, true);
       const now = t.mock.method(Date, "now", () => 1_800_000_000_000);
-      await assert.rejects(statusFor(), /unavailable/);
-      await assert.rejects(statusFor(), /unavailable/);
+      await assert.rejects(statusFor(), /ratelimited/);
+      await assert.rejects(statusFor(), /ratelimited/);
       assert.equal(baseLookups, 1);
       now.mock.mockImplementation(() => 1_800_000_016_000);
       baseReads = 0;

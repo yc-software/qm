@@ -4,7 +4,6 @@ import type { Receiver } from "@slack/bolt";
 import { BASE_TARGET, createSlackHttpReceivers } from "./slack-http-receivers.ts";
 import {
   createWorkspacePolicy,
-  SLACK_API_TIMEOUT_MS,
   isActiveConnected,
   isInstallationRecord,
   matchesWorkspace,
@@ -305,10 +304,14 @@ export function createSlackInstallationStore(
       method: "POST",
       headers,
       ...(body !== undefined ? { body: payload } : {}),
-      signal: AbortSignal.timeout(SLACK_API_TIMEOUT_MS),
+      signal: AbortSignal.timeout(15_000),
     });
     const data = (await res.json()) as SlackApiResult;
-    if (!res.ok || !data.ok) throw Object.assign(new Error(formatSlackError(method, data)), { code: data.error });
+    if (!res.ok || !data.ok)
+      throw Object.assign(new Error(formatSlackError(method, data)), {
+        code: data.error,
+        retryAfter: Number(res.headers.get("retry-after")),
+      });
     return data;
   };
 
@@ -499,7 +502,7 @@ export function createSlackInstallationStore(
     if (record.pending) {
       const oauthAuthorizeUrl =
         record.clientId && record.oauthState && redirectUri
-          ? slackOAuthAuthorizeUrl(record.clientId, redirectUri, record.oauthState)
+          ? slackOAuthAuthorizeUrl(record.clientId, redirectUri, record.oauthState, record.personaWorkspace?.teamId)
           : undefined;
       return {
         status: "pending_install",
@@ -822,7 +825,12 @@ export function createSlackInstallationStore(
       };
       await map.put(storageKey, record);
       await deleteDroppedInstallSecrets(previous, record);
-      const oauthAuthorizeUrl = slackOAuthAuthorizeUrl(creds.client_id, redirectUri, oauthState);
+      const oauthAuthorizeUrl = slackOAuthAuthorizeUrl(
+        creds.client_id,
+        redirectUri,
+        oauthState,
+        binding.personaWorkspace?.teamId,
+      );
       const status = await toProvisionStatus(record, input.name);
       return { status, oauthAuthorizeUrl, appId, ...(iconWarning ? { iconWarning } : {}) };
     },
@@ -986,7 +994,7 @@ export function createSlackInstallationStore(
     },
 
     async hasPersonaApp(personaId, source) {
-      return isActiveConnected((await personaRecord(personaId, source)).record);
+      return isActiveConnected((await personaRecord(personaId, source, "delivery")).record);
     },
 
     ...createSlackHttpReceivers(pendingVerifications, personaRecord, async (personaId) => {

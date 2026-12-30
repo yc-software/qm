@@ -5,8 +5,6 @@ import { swallowAs } from "../util/errors.ts";
 import { tenantKeyed } from "../tenants/cache.ts";
 import { workspaceFallbackToken, type SlackWorkspaceSource } from "../slack/web-client.ts";
 
-export const SLACK_API_TIMEOUT_MS = 15_000;
-
 export interface SlackWorkspace {
   teamId: string;
   enterpriseId?: string;
@@ -126,7 +124,11 @@ export function createWorkspacePolicy(
       if (cache.result === result && workspace) cache.ready = workspace;
       return workspace;
     } catch (error) {
-      if (cache.result === result) cache.retryAt = Date.now() + SLACK_API_TIMEOUT_MS;
+      if (cache.result === result) {
+        const seconds = isObj(error) && typeof error.retryAfter === "number" ? error.retryAfter : 0;
+        if (Number.isSafeInteger(seconds) && seconds > 0) cache.retryAt = Date.now() + seconds * 1000;
+        else delete cache.result;
+      }
       throw error;
     }
   };
@@ -138,11 +140,14 @@ export function createWorkspacePolicy(
         throw new Error("Connect the organization's Slack workspace first.");
       return workspace;
     },
-    async personaRecord(personaId: string, source?: SlackWorkspaceSource, purpose?: "status" | "event") {
+    async personaRecord(personaId: string, source?: SlackWorkspaceSource, purpose?: "status" | "event" | "delivery") {
       const rows = await map.getMany([keyFor(), keyFor(personaId)]);
       const record = rows.find((item) => isInstallationRecord(item) && item.personaId === personaId);
       const base = rows.find((item) => isInstallationRecord(item) && !item.personaId);
-      const app = isInstallationRecord(record) && !record.disabled ? record : null;
+      const app =
+        isInstallationRecord(record) && !record.disabled && (purpose !== "delivery" || isActiveConnected(record))
+          ? record
+          : null;
       const workspace =
         purpose === "status" || app ? await approvedWorkspace(source, base ?? null, purpose === "event") : undefined;
       const reason = app && personaBindingError(app, workspace);
@@ -162,7 +167,10 @@ export function createWorkspacePolicy(
         const reason = personaBindingError(record, workspace);
         if (!reason) return true;
         const id = record.personaId!;
-        if (reported.get(id) !== reason) console.warn(`[slack] persona=${id} inactive: ${reason}`);
+        if (reported.get(id) !== reason)
+          console.warn(
+            `[slack] persona=${id} app=${record.appId ?? "unknown"} team=${record.teamId ?? "unknown"} inactive: ${reason}`,
+          );
         inactive.set(id, reason);
         return false;
       });
