@@ -1635,7 +1635,9 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   const hex = "0f".repeat(32);
   for (const [saved, value, refused] of [
     [{ service: "deploy" }, hex, true],
-    [{ service: "deploy", host: "Acme" }, JSON.stringify({ token: hex }), true],
+    [{ service: "deploy", host: "Acme" }, JSON.stringify({ token: hex }), false],
+    [{ service: "deploy", host: "GitLab" }, hex, true],
+    [{ service: "deploy", host: "not a host" }, hex, true],
     [{ service: "deploy" }, `${"aB3_".repeat(12)}.01.0w1a2b3c4`, true],
     [{ service: "deploy", host: "https://GitLab.com/acme" }, "anything", true],
     [{ service: "deploy", host: "api.acme.com" }, hex, false],
