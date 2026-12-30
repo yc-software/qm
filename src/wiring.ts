@@ -146,6 +146,7 @@ import type { SurfaceContextRequest } from "./reach/reach.ts";
 import { personalScope, scopeId } from "./types.ts";
 import { narrowEgressPolicies } from "./resolution/egress-policy.ts";
 import { createPostgresAuditLog } from "./admin/postgres-audit-log.ts";
+import { recordAuditManyInBinding } from "./audit/audit-log.ts";
 import { createPostgresAppPageViewLog, type AppPageViewLog } from "./deploy/page-views.ts";
 import type { BudgetTracker } from "./ratelimit/budget.ts";
 import { createPostgresBudgetTracker } from "./ratelimit/postgres-budget.ts";
@@ -230,7 +231,7 @@ import {
   type MemoryRegistryStore,
 } from "./memory/registry.ts";
 import { createPostgresMemoryService } from "./memory/postgres-memory-service.ts";
-import { createMcpServerStore, type McpServer } from "./mcp/mcp-server-store.ts";
+import { createMcpServerStore, type StoredMcpServer } from "./mcp/mcp-server-store.ts";
 import { createMcpToolService, mcpServerAuth } from "./mcp/mcp-tool-service.ts";
 import { createMcpClient } from "./mcp/mcp-client.ts";
 import { createMcpPackFetcher } from "./skills/mcp-pack-fetcher.ts";
@@ -448,7 +449,7 @@ import { createPersonaHandover } from "./personas/persona-handover.ts";
 import { createPersonaService } from "./personas/persona-service.ts";
 import { createPostgresPersonaStore } from "./personas/persona-store.ts";
 import { recordErrorInBinding, withErrorReporting, type ErrorEvent } from "./admin/error-log.ts";
-import { createPostgresReplayDedupe, type ReplayDedupe } from "./auth/replay-dedupe.ts";
+import { createInvitationReceipts, createPostgresReplayDedupe, type ReplayDedupe } from "./auth/replay-dedupe.ts";
 import { emptyDeploymentLayer, loadDeploymentLayer, type BrokeredLayerTool } from "./deployment/load-layer.ts";
 import {
   createDeploymentLayerStore,
@@ -479,6 +480,7 @@ import { createGenericChatApprovals, genericChatApprovalCardRoute } from "./surf
 import { createGenericChatNotices, genericChatRunNotice } from "./surfaces/generic-chat/notices.ts";
 import { GENERIC_CHAT, genericChatOrganizationBearer } from "./surfaces/generic-chat/protocol.ts";
 import { automationDestination } from "./core/turn-origin.ts";
+import { loadPersonalModelAuth } from "./core/individual-auth-routing.ts";
 import { type probeModel, type ProviderKeys } from "./model/model-runtime.ts";
 import type { InProcessApi } from "./tools/self-api.ts";
 
@@ -581,6 +583,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   featureFlags: FeatureFlagStore;
   decisions: DecisionStore;
   replayDedupe: ReplayDedupe;
+  invitationReceipts: ReturnType<typeof createInvitationReceipts>;
   selfServe?: SelfServe;
   brokerSessions?: BrokerSessionStore;
   appPageViews?: AppPageViewLog;
@@ -925,7 +928,10 @@ export function buildApp(
     }),
     (scope) => memoryTidy.ensure(scope),
   );
-  const mcpServers = createMcpServerStore(artifactMap<McpServer>("mcp_servers"));
+  const mcpServers = createMcpServerStore(
+    artifactMap<StoredMcpServer>("mcp_servers"),
+    deriveConnectorKey(connectorSecretKey, "mcp-servers"),
+  );
   const errors = withErrorReporting(createPostgresErrorLog(databaseUrl));
   const recordAmbientError = (event: Omit<ErrorEvent, "ts">, error?: unknown): void =>
     recordErrorInBinding(errors, event, error);
@@ -1240,6 +1246,7 @@ export function buildApp(
   const sandboxResources = createSandboxResources({
     records: sandboxRecords,
     images: config.sandboxImages,
+    closedBackends: config.closedSandboxBackends,
     loads: artifactMap<LoadSample>("sandbox_loads"),
     defaults: sandboxDefaults,
     upgrade: async () => {
@@ -1542,6 +1549,13 @@ export function buildApp(
     ...(configDefault ? { defaultModelId: configDefault } : {}),
     resolveProviderKeys: resolveCompanyProviderKeys,
     ownProviders: ownModelProviders,
+    personalKeysFor: async (actorId, account) => {
+      const chosen = account ?? (await configStore.getModelAccountDurable(actorId));
+      if (chosen === "company") return undefined;
+      const personal = await loadPersonalModelAuth(userModelCredentials, actorId, chosen, undefined);
+      if (!personal) throw new Error(`${actorId} chose the ${chosen} AI account but has no usable credential for it`);
+      return personal.keys;
+    },
     ...(gatewayTransport ? { modelGateway: gatewayTransport } : {}),
     companyModelId: (id: string) => companyModelId(id, directProviderAvailability),
     resolveFallbackRuntime: () => configStore.getPurposeRuntime("fallback"),
@@ -2702,6 +2716,20 @@ export function buildApp(
     }
   };
   const genericChatNotices = createGenericChatNotices({ deliveries });
+  async function liftDirectorySyncDeactivation(email: string): Promise<void> {
+    await identity.refresh(true);
+    const { reactivated } = await identity.recordDirectorySync([], [email]);
+    recordAuditManyInBinding(
+      auditLog,
+      reactivated.map((principalId) => ({
+        at: Date.now(),
+        principalId,
+        action: "principal.reactivate",
+        resource: "host-vouch",
+        scopeLabel: orgScope,
+      })),
+    );
+  }
   function chatRuntime(
     client: import("./surfaces/generic-chat/client.ts").GenericChatClient,
     accountTenant: (account: string) => Promise<string | undefined>,
@@ -2725,6 +2753,8 @@ export function buildApp(
         if (!email.includes("@")) return false;
         if (!vouchedByHost) return vouchedInternalEmail(email);
         await identity.refresh();
+        if (client.surface === GENERIC_CHAT && identity.deactivationSource(email) === "directory-sync")
+          await liftDirectorySyncDeactivation(email);
         return identity.isInternal(identity.classify(email, false, true));
       },
       unansweredReply: genericChatNotices.unanswered,
@@ -3474,6 +3504,7 @@ export function buildApp(
     featureFlags,
     decisions,
     replayDedupe,
+    invitationReceipts: createInvitationReceipts(pgArtifactMap.pool),
     selfServe,
     brokerSessions,
     appPageViews,

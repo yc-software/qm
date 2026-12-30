@@ -1,12 +1,19 @@
 import type { IncomingMessage } from "node:http";
+import type { ApiCtx } from "../../src/api/routes/route.ts";
+import { approvalCardId } from "../../src/core/approval-id.ts";
+import type { PendingApprovalRecord } from "../../src/types.ts";
 import { API_ACTION_TOOL, approvedReplays } from "../../src/api/contract.ts";
 import type { Item } from "../../src/sessions/items.ts";
 import { createSelfApiCall, type InProcessApi, type SelfApiCall } from "../../src/tools/self-api.ts";
 
-export interface ApiAction {
-  method: string;
-  path: string;
-  body?: unknown;
+import type { ApiAction } from "../../src/api/action-approval.ts";
+
+export function issuedDecision(records: PendingApprovalRecord[], card: string) {
+  const record = records.find((item) => item.approvalKey && approvalCardId(item.approvalKey) === card);
+  if (record?.call?.tool !== API_ACTION_TOOL || !record.call.input.decision) throw new Error("Missing issued decision");
+  const { decision, signOffId } = record.call.input;
+  if (typeof signOffId !== "string") throw new Error("Missing sign-off identity");
+  return { body: record.call.input.body, decision, signOffId };
 }
 
 interface ItemSource {
@@ -42,7 +49,7 @@ export function signOffs<S extends ItemSource>(sessions: S) {
           call: {
             requestId: id,
             tool: API_ACTION_TOOL,
-            input: action.body === undefined ? { method: action.method, path: action.path } : action,
+            input: action,
           },
         },
       },
@@ -50,10 +57,24 @@ export function signOffs<S extends ItemSource>(sessions: S) {
     ] as unknown as Item[]);
     return id;
   };
-  return { sessions: store, approve };
+  const runApproved = async (ctx: ApiCtx, handle: (ctx: ApiCtx) => Promise<void>) => {
+    await handle(ctx);
+    const claims = ctx.capability;
+    if (!claims?.runId || !claims.sessionId) return;
+    const [record] = (await ctx.deps.approvals?.all()) ?? [];
+    if (record?.call?.tool !== API_ACTION_TOOL) return;
+    const { method, path, ...rest } = record.call.input;
+    if (typeof method !== "string" || typeof path !== "string") throw new Error("Missing approved HTTP action");
+    const id = approve(
+      { actorId: claims.actorId, sessionId: claims.sessionId, runId: claims.runId },
+      { method, path, ...rest },
+    );
+    await handle({ ...ctx, req: approvedRequest(id, ctx.req.headers) });
+  };
+  return { sessions: store, approve, runApproved };
 }
 
-export function approvedRequest(id: string | undefined, headers: Record<string, string> = {}): IncomingMessage {
+export function approvedRequest(id: string | undefined, headers: IncomingMessage["headers"] = {}): IncomingMessage {
   const req = { headers } as unknown as IncomingMessage;
   if (id) approvedReplays.set(req, id);
   return req;

@@ -71,10 +71,9 @@ export function cronName(cron: Row | null | undefined) {
 
 function background(row: Row) {
   if (row.origin?.kind === "cron") return cronName(row.origin.cron);
-  const kind = String(row.kind || row.type);
   if (row.origin?.label) return row.origin.label;
+  const kind = String(row.kind);
   if (kind === "dm") return "DM";
-  if (["cron_monologue", "cron_wake", "cron"].includes(kind)) return "Cron";
   return kind.replaceAll("_", " ").replace(/\b\w/g, (m) => m.toUpperCase());
 }
 

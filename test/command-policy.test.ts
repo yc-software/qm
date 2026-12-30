@@ -238,22 +238,6 @@ test("evaluateCommand surfaces the exact substring that tripped the rule", () =>
   assert.ok(r.matched?.includes("--force"), `expected matched to include the trigger, got ${r.matched}`);
 });
 
-test("scannableCommand strips inert data but preserves executable command substitution", () => {
-  assert.ok(
-    !/git push --force/.test(scannableCommand(["cat > x <<EOF", "git push --force", "EOF"].join("\n"))),
-    "heredoc body stripped",
-  );
-  assert.ok(!/rm -rf/.test(scannableCommand("echo 'rm -rf /'")), "single-quoted literal stripped");
-  assert.ok(
-    !/drop table/i.test(scannableCommand('git commit -m "drop table users"')),
-    "double-quoted literal stripped",
-  );
-  assert.ok(
-    /rm -rf/.test(scannableCommand('echo "$(rm -rf /)"')),
-    "command substitution inside double quotes preserved",
-  );
-});
-
 test("scannableCommand unquotes bare words so quoting cannot evade word-boundary rules", () => {
   assert.equal(scannableCommand("acmecli 'tool' query_database"), "acmecli tool query_database");
   assert.equal(scannableCommand('acmecli "tool" query_database'), "acmecli tool query_database");

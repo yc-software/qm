@@ -361,17 +361,30 @@ test("helper calls run on the org's utility model and titles on Sonnet, not the 
   );
 });
 
-test("helper calls in a person's turn run on that person's account while the shared gateway is out of budget", async () => {
+test("helper calls made for a person run on that person's account while the shared gateway is out of budget", async () => {
+  let lookups = 0;
   const agent = createAgent({
-    routes: createModelRoutes({ defaultModelId: "gpt-6-astra", modelGateway: GATEWAY }),
+    routes: createModelRoutes({
+      defaultModelId: "gpt-6-astra",
+      modelGateway: GATEWAY,
+      personalKeysFor: async (actorId, account) =>
+        ++lookups && actorId === "U1" && account !== "company" ? { anthropic: "sk-personal" } : undefined,
+    }),
   });
   await withFetch(
     (url) => (url.includes("gateway.example") ? budgetRejection() : errorReply(400, "invalid_request_error", "stop")),
     async (calls) => {
-      await withModelRequestContext({ personalKeys: { anthropic: "sk-personal" } }, async () => {
+      await withModelRequestContext({ actorId: "U1" }, async () => {
         await agent.oneShot!("system", "remember this").catch(() => undefined);
         await agent.generateTitle!("a transcript").catch(() => undefined);
       });
+      assert.equal(lookups, 1);
+      const personal = calls.length;
+      await withModelRequestContext({ actorId: "U1", modelAccount: "company" }, () =>
+        agent.generateTitle!("a transcript").catch(() => undefined),
+      );
+      assert.ok(calls.slice(personal).every((call) => call.host !== "api.anthropic.com"));
+      const judged = calls.length;
       await withModelRequestContext({ personalKeys: { "openai-codex": CHATGPT_LOGIN } }, () =>
         agent.judge!("system", "verdict?").catch(() => undefined),
       );
@@ -379,8 +392,8 @@ test("helper calls in a person's turn run on that person's account while the sha
         { host: "api.anthropic.com", model: "claude-haiku-5-5" },
         { host: "api.anthropic.com", model: "claude-sonnet-5-5" },
       ]);
-      assert.ok(calls.slice(2).length > 0);
-      assert.ok(calls.slice(2).every((call) => call.host === "chatgpt.com"));
+      assert.ok(calls.slice(judged).length > 0);
+      assert.ok(calls.slice(judged).every((call) => call.host === "chatgpt.com"));
     },
   );
 });
