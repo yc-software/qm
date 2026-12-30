@@ -136,7 +136,7 @@ async function createWebhook(ctx: ApiCtx): Promise<void> {
       },
       capability,
       deps.publicUrl,
-      ({ summary, shown }) => actionApproved(ctx, { summary, shownBody: shown }),
+      (step) => actionApproved(ctx, step),
     );
     if (res.writableEnded) return;
     if (!result.ok)

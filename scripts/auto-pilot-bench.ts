@@ -10,24 +10,16 @@ import { withTenant } from "../src/tenants/context.ts";
 import { errMessage } from "../src/util/errors.ts";
 import { floorFailures, judge } from "../src/util/judge-bench.ts";
 import {
-  endingJson,
   parseReview,
+  parseTier,
   readCheckout,
   REVIEWER_PROMPT,
   reviewPrompt,
   tierPrompt,
   TIER_REVIEWER_PROMPT,
-  type Checkout,
 } from "../src/auto-pilot/review.ts";
-import {
-  acceptedRules,
-  buildFixture,
-  checkOut,
-  failures,
-  readCases,
-  tier,
-  type BenchCase,
-} from "./auto-pilot-bench/lib.ts";
+import { referencesTo } from "../src/auto-pilot/references.ts";
+import { acceptedRules, buildFixture, checkOut, failures, readCases, type BenchCase } from "./auto-pilot-bench/lib.ts";
 
 const RISK_FLOOR = { reported: 7 };
 const RISK_JUDGE = [
@@ -69,16 +61,32 @@ function validate(dir: string, c: BenchCase): Result {
   return { failed: ids.length ? [`accepted ${ids.join(", ")}`] : [], note: `validator accepted ${ids.length}` };
 }
 
-function replay(dir: string, c: BenchCase, base: string, checkout: Checkout): () => Promise<Result> {
+const local = async (command: string) => {
+  try {
+    return { stdout: execSync(command, { encoding: "utf8", maxBuffer: Infinity }), stderr: "", code: 0 };
+  } catch (error) {
+    return { stdout: "", stderr: errMessage(error), code: 1 };
+  }
+};
+
+function readTier(answer: string) {
+  try {
+    return parseTier(answer);
+  } catch (error) {
+    throw new Error(`${errMessage(error)}: ${answer}`, { cause: error });
+  }
+}
+
+async function replay(dir: string, c: BenchCase, base: string): Promise<() => Promise<Result>> {
+  const checkout = await readCheckout(local, dir, base);
+  const references = await referencesTo(local, dir, checkout);
   const plan = c.replay!;
-  const tiered = tier(dir, base);
-  const change = tierPrompt(checkout.repo, checkout.source.change, []);
+  const change = tierPrompt(checkout.repo, checkout, references, []);
   return async () => {
     const reviewed = await reviewer(REVIEWER_PROMPT, reviewPrompt({ ...checkout.source, facts: plan.memory ?? [] }));
     const { verdict, findings } = parseReview(reviewed);
-    const decided =
-      verdict === "accept" && tiered.label === "review" ? await reviewer(TIER_REVIEWER_PROMPT, change) : undefined;
-    const decision = decided ? (endingJson(decided, "label").label as "low-risk" | "needs-human") : undefined;
+    const decided = verdict === "accept" || plan.label ? await reviewer(TIER_REVIEWER_PROMPT, change) : undefined;
+    const tier = decided ? readTier(decided) : undefined;
     const risks = [];
     for (const risk of plan.risks ?? []) {
       const input = [`Request: ${c.request}`, `Risk: ${risk}`, `Findings: ${JSON.stringify(findings, null, 2)}`];
@@ -87,9 +95,9 @@ function replay(dir: string, c: BenchCase, base: string, checkout: Checkout): ()
     const reported = risks.map((scored) => Boolean(scored && !floorFailures(scored.scores, RISK_FLOOR).length));
     const cited = findings.map((finding) => finding.guardrail).join(" ");
     return {
-      failed: failures(plan, { label: tiered.label, verdict, ...(decision ? { decision } : {}), reported }),
-      note: [tiered.label, decision ? `decided ${decision}` : "", verdict, cited].filter(Boolean).join(", "),
-      answers: { tiered, reviewed, decided, risks },
+      failed: failures(plan, { verdict, ...(tier ? { tier } : {}), reported }),
+      note: [tier?.decision, verdict, cited].filter(Boolean).join(", "),
+      answers: { reviewed, decided, risks },
     };
   };
 }
@@ -100,18 +108,11 @@ const root = mkdtempSync(join(tmpdir(), "auto-pilot-bench-"));
 const dir = join(root, "fixture");
 mkdirSync(dir);
 buildFixture(dir);
-const local = async (command: string) => {
-  try {
-    return { stdout: execSync(command, { encoding: "utf8", maxBuffer: Infinity }), stderr: "", code: 0 };
-  } catch (error) {
-    return { stdout: "", stderr: errMessage(error), code: 1 };
-  }
-};
 const jobs: Array<{ c: BenchCase; job: () => Promise<Result> }> = [];
 for (const c of picked.filter((c) => c.replay)) {
   const base = checkOut(dir, c);
   const validated = c.replay?.rules ? validate(dir, c) : undefined;
-  const job = validated ? async () => validated : replay(dir, c, base, await readCheckout(local, dir, base));
+  const job = validated ? async () => validated : await replay(dir, c, base);
   jobs.push({ c, job });
 }
 

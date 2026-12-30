@@ -8,7 +8,12 @@ const CONTEXT_CODES = new Set(["context_length_exceeded"]);
 const NOT_FOUND_CODES = new Set(["model_not_found"]);
 const REFUSAL_STOP_REASONS = new Set(["refusal", "content_filter"]);
 const POLICY_CODES = new Set(["cyber_policy"]);
-const ACCOUNT_CODES = new Set(["insufficient_credits", "insufficient_quota"]);
+const ACCOUNT_CODES = new Set([
+  "insufficient_credits",
+  "insufficient_quota",
+  "usage_limit_reached",
+  "usage_not_included",
+]);
 const INVALID_REQUEST_ACCOUNT_MESSAGES = [
   "credit balance is too low",
   "you have reached your specified api usage limits",
@@ -69,7 +74,7 @@ function providerErrorCode(
   if (
     type === "billing_error" ||
     status === 402 ||
-    (code && ACCOUNT_CODES.has(code)) ||
+    [type, code].some((value) => value && ACCOUNT_CODES.has(value)) ||
     isInvalidRequestAccountError(status, type, bodyMessage)
   )
     return "account";

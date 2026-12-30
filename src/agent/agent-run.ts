@@ -38,7 +38,6 @@ import {
   type ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import { CONFIG_DEFAULTS, type Config } from "../config.ts";
-import { currentModelRequestContext } from "../model/request-context.ts";
 import type { ConversationTurn, StopScope } from "../types.ts";
 import type { Item } from "../sessions/items.ts";
 import type { LlmCallUsage } from "../sessions/session-store.ts";
@@ -323,7 +322,7 @@ export function createAgent(opts?: AgentOptions): Agent {
   const baseModelId = routes.baseModelId;
   const servable = routes.servable;
   const sessionRoute = routes.session;
-  const utilityRoute = (modelId?: string) => routes.utility(modelId, currentModelRequestContext().personalKeys);
+  const utilityRoute = routes.utility;
   const fallbackRoute = routes.fallback;
   const tempDirPrefix = opts?.tempDirPrefix ?? "pi";
   const captureRequests = opts?.captureRequests ?? true;

@@ -127,7 +127,7 @@ export interface CapabilityClaims {
   externalSlack?: true;
   actorId: string;
   browserModel?: string;
-  browserAccount?: "company" | "personal" | "openai" | "anthropic";
+  modelAccount?: "company" | "personal" | "openai" | "anthropic";
   aud?: string;
   scopeId: ScopeId;
   audienceScopeId?: ScopeId;
@@ -163,6 +163,7 @@ export interface CapabilityClaims {
   surface?: string;
   liveReplies?: boolean;
   autoPilot?: true;
+  fullAutonomy?: true;
   exp: number;
 }
 
@@ -235,8 +236,8 @@ export async function verifyCapabilityToken(
     return null;
   }
   if (
-    claims.browserAccount !== undefined &&
-    !["company", "personal", "openai", "anthropic"].includes(claims.browserAccount)
+    claims.modelAccount !== undefined &&
+    !["company", "personal", "openai", "anthropic"].includes(claims.modelAccount)
   )
     return null;
   if (claims.browserModel !== undefined && (typeof claims.browserModel !== "string" || !claims.browserModel))
@@ -256,6 +257,7 @@ export async function verifyCapabilityToken(
   if (claims.personAuthority !== undefined && typeof claims.personAuthority !== "boolean") return null;
   if (claims.liveReplies !== undefined && typeof claims.liveReplies !== "boolean") return null;
   if (claims.autoPilot !== undefined && claims.autoPilot !== true) return null;
+  if (claims.fullAutonomy !== undefined && claims.fullAutonomy !== true) return null;
   if (claims.chatReplyRunId !== undefined && typeof claims.chatReplyRunId !== "string") return null;
   if (claims.botActor !== undefined && typeof claims.botActor !== "boolean") return null;
   if (claims.actAsActor !== undefined && typeof claims.actAsActor !== "boolean") return null;

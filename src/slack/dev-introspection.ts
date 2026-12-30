@@ -208,12 +208,7 @@ async function handleRequest(
 
 async function readJsonBody(req: IncomingMessage): Promise<any> {
   const raw = await readBody(req, 64 * 1024);
-  if (!raw) return {};
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return {};
-  }
+  return raw ? JSON.parse(raw) : {};
 }
 
 function numberOr(value: unknown, fallback: number): number {

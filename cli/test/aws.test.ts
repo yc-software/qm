@@ -4763,11 +4763,11 @@ test("shared ALB validates company routes while rejecting sibling overlap", (t) 
     if (["valid", "apps", "sibling-apps"].includes(variant))
       assert.equal(assertAwsPublicRouting(selected, services).get("core-public"), primary);
     else assert.throws(() => assertAwsPublicRouting(selected, services), /shared ALB/);
-    assert.throws(
-      () => assertAwsPublicRouting({ ...company, aws: { ...company.aws, sharedAlb: false } }, services),
-      /unknown services/,
-    );
   }
+  assert.throws(
+    () => assertAwsPublicRouting({ ...company, aws: { ...company.aws, sharedAlb: false } }, services),
+    /unknown services/,
+  );
 });
 
 test("shared ALB finds the front door's target group through core's targetGroup", (t) => {

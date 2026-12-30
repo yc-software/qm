@@ -6,7 +6,7 @@ import type { SkillItem } from "./composer";
 import { openPersonaChat } from "./bot-chat";
 import { contextsState, ensureContexts } from "./contexts";
 import { api } from "./core-fetch";
-import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
+import { deepLinkPath, syncViewUrl, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { focusDialogCancel, restoreDialogFocus, trapDialogFocus } from "./dialog-focus";
 import { icon } from "./icons";
 import { listPageTpl } from "./list-page";
@@ -84,10 +84,7 @@ export function routeSkillsHistory(skillId: string | null): void {
 
 function syncSkillUrl(skillId: string | null, push = false): void {
   if (appState.currentView !== "skills") return;
-  const next = deepLinkPath(UI_BASE, "skills", null, null, skillId);
-  if (`${location.pathname}${location.search}` === next) return;
-  if (push) history.pushState(null, "", next);
-  else history.replaceState(null, "", next);
+  syncViewUrl("skills", skillId, push);
 }
 
 function rowName(skillId: string | null): HTMLElement | null {

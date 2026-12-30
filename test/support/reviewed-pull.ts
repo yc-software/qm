@@ -9,7 +9,7 @@ export const clearedReview = (cleared: string, from: string) => ({
           verdict: "accept",
           findings: [],
           approvalRevision: "current",
-          tier: { label: "review", decision: "low-risk", reasons: [] },
+          tier: { decision: "low-risk", reason: "" },
           answer: "",
           model: "test",
           by: "U1",
