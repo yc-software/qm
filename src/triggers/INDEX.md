@@ -115,7 +115,7 @@ Connection watches:
 - The "delivery skipped" note says "cron owner" on every surface (`src/triggers/run-trigger.ts#notVisibleNote`).
 - With no directory wired and a person as owner, `destinationVisible` returns true for channel and group rooms and for `principal` targets. `web` threads and DMs are still checked.
 - `TriggerSpec.shadow` and `TriggerSpec.turnWallClockMs` are read by `runTrigger`, but no caller sets them, tests included.
-- A `personaId` on the spec is dropped by the turn unless the surface is `cron`, `webhook` or `loop` (`src/api/app-turn.ts#["cron", "webhook", "loop"].includes(req.surface)`).
+- A `personaId` on the spec is dropped by the turn unless the surface is `cron`, `webhook` or `loop` (`src/api/app-turn.ts#AUTOMATION_SESSION_SURFACES.has(req.surface)`).
 - With no `spec.threadRef`, the fire key is the thread ref. Both are parsed by prefix elsewhere: `src/triggers/provenance.ts#parseWakeFireKey`, `src/sessions/session-store.ts#sessionOrigin`, `src/monitors/monitor-store.ts#finalWakeMonitorId`.
 - The approval continuation returns `{ status: "queued" }` before the trigger has run; a failure is reported, not returned (`src/triggers/approval-continuation.ts#void runTrigger`).
 - `createExpiredApprovalWake` calls `deps.run` directly, not `runTrigger`: no owner re-check here and no fire-key claim, and its origin has no `fire: true`.
