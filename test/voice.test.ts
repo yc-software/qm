@@ -3,7 +3,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import { createLiveVoice, transcribe, VoiceProviderError } from "../src/voice/voice.ts";
+import { createLiveVoice, transcribe } from "../src/voice/openai.ts";
+import { VoiceProviderError } from "../src/voice/provider.ts";
 import { openaiApiKey } from "../src/voice/openai-credential.ts";
 
 const caller = {

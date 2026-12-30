@@ -44,12 +44,15 @@ export function highlightMessage(host: HTMLElement, seq: number): boolean {
   row.tabIndex = -1;
   row.focus({ preventScroll: true });
   row.scrollIntoView({ block: "center", behavior: "instant" });
-  row.classList.add("linked-message");
-  const flashed = (event: AnimationEvent) => {
-    if (event.animationName !== "linked-message-flash") return;
-    row.classList.remove("linked-message");
-    row.removeEventListener("animationend", flashed);
-  };
-  row.addEventListener("animationend", flashed);
+  const rows = host.querySelectorAll<HTMLElement>(`.message-row[data-entry-seqs="${row.dataset.entrySeqs}"]`);
+  for (const each of rows) {
+    each.classList.add("linked-message");
+    const flashed = (event: AnimationEvent) => {
+      if (event.animationName !== "linked-message-flash") return;
+      each.classList.remove("linked-message");
+      each.removeEventListener("animationend", flashed);
+    };
+    each.addEventListener("animationend", flashed);
+  }
   return true;
 }

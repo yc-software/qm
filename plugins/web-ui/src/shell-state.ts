@@ -29,6 +29,7 @@ export interface Me {
   supportSlackUrl?: string;
   teammate?: string;
   permissions?: string[];
+  audioRecipients?: { dictation: string[]; live: string[] };
 }
 
 const VIEWS = [

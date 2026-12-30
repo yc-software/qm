@@ -1,4 +1,4 @@
-import { DEFAULT_LIVE_VOICE, LIVE_VOICES } from "../voice/voice.ts";
+import { DEFAULT_LIVE_VOICE, LIVE_VOICES } from "../voice/openai.ts";
 
 export const INBOX_FILTERS = ["human", "all", "triaged"] as const;
 export const DEFAULT_INBOX_FILTER = "human";

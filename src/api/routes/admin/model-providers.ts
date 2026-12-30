@@ -6,6 +6,8 @@ import type { ApiCtx } from "../route.ts";
 import { audit, requireOrgAdmin, orgScope } from "../shared.ts";
 import { moveGatewayDefaultsToProvider } from "../../../model/own-provider-defaults.ts";
 import type { ScopeId } from "../../../types.ts";
+import { VOICE_CAPABILITIES, type KeyCheck, type VoiceProvider } from "../../../voice/provider.ts";
+import { isCredentialProvider, voiceOnlyProvider, type CredentialProvider } from "../../../voice/providers.ts";
 
 export const VALIDATION_REQUESTS: Record<
   ModelProvider,
@@ -28,22 +30,27 @@ export const VALIDATION_REQUESTS: Record<
   },
 };
 
-function validationUrl(provider: ModelProvider): string {
+function keyCheck(provider: CredentialProvider, apiKey: string): KeyCheck {
+  if (!isModelProvider(provider)) return voiceOnlyProvider(provider).apiKey.check(apiKey);
   const request = VALIDATION_REQUESTS[provider];
-  return `${providerBaseUrl(provider) ?? request.baseUrl}${request.path}`;
+  return {
+    url: `${providerBaseUrl(provider) ?? request.baseUrl}${request.path}`,
+    init: { headers: request.headers(apiKey) },
+  };
 }
 
 export async function providerKeyRejection(
   ctx: ApiCtx,
-  provider: ModelProvider,
+  provider: CredentialProvider,
   apiKey: string,
 ): Promise<{ status: number; body: { error: string; message: string } } | null> {
+  const { url, init, accepted } = keyCheck(provider, apiKey);
   try {
-    const response = await (ctx.deps.modelCredentialFetch ?? fetch)(validationUrl(provider), {
-      headers: VALIDATION_REQUESTS[provider].headers(apiKey),
+    const response = await (ctx.deps.modelCredentialFetch ?? fetch)(url, {
+      ...init,
       signal: AbortSignal.timeout(5_000),
     });
-    if (response.ok) return null;
+    if (response.ok || accepted?.includes(response.status)) return null;
     if (response.status === 401 || response.status === 403)
       return { status: 400, body: { error: "invalid_api_key", message: `${provider} rejected this API key` } };
     throw new Error(`key validation returned HTTP ${response.status}`);
@@ -73,7 +80,11 @@ export async function getModelProviders(ctx: ApiCtx): Promise<void> {
     cached?.models ?? selectableModelCatalog(ctx.deps.modelCredentialFetch),
   ]);
   return sendJson(ctx.res, 200, {
-    providers,
+    providers: providers.map((status) => {
+      if (isModelProvider(status.provider)) return status;
+      const provider: VoiceProvider = voiceOnlyProvider(status.provider);
+      return { ...status, name: provider.name, voice: VOICE_CAPABILITIES.filter((use) => provider[use]) };
+    }),
     models,
     ...(cached?.refreshing ? { modelCatalogRefreshing: true } : {}),
     ...(ctx.deps.companySubscriptionAuth ? { subscriptionAuth: { provider: ctx.deps.companySubscriptionAuth } } : {}),
@@ -84,7 +95,7 @@ export async function putModelProvider(ctx: ApiCtx): Promise<void> {
   const authorized = await requireOrgAdmin(ctx);
   if (!authorized) return;
   const provider = ctx.params.provider;
-  if (!isModelProvider(provider)) return sendJson(ctx.res, 404, { error: "not_found" });
+  if (!isCredentialProvider(provider)) return sendJson(ctx.res, 404, { error: "not_found" });
   const apiKey = (ctx.body as { apiKey?: unknown }).apiKey;
   if (typeof apiKey !== "string" || !apiKey.trim()) {
     return sendJson(ctx.res, 400, { error: "bad_request", message: "API key is required" });
@@ -92,14 +103,15 @@ export async function putModelProvider(ctx: ApiCtx): Promise<void> {
   const rejection = await providerKeyRejection(ctx, provider, apiKey.trim());
   if (rejection) return sendJson(ctx.res, rejection.status, rejection.body);
   await ctx.deps.modelCredentials.set(provider, apiKey.trim(), authorized.id);
-  const moved = ctx.deps.modelRoutes.gateway
-    ? await moveGatewayDefaultsToProvider(
-        ctx.deps.config,
-        ctx.deps.modelRoutes,
-        provider,
-        orgScope(ctx.deps) as ScopeId,
-      )
-    : [];
+  const moved =
+    ctx.deps.modelRoutes.gateway && isModelProvider(provider)
+      ? await moveGatewayDefaultsToProvider(
+          ctx.deps.config,
+          ctx.deps.modelRoutes,
+          provider,
+          orgScope(ctx.deps) as ScopeId,
+        )
+      : [];
   audit(ctx, {
     principalId: authorized.id,
     action: "model-providers.update",
@@ -115,7 +127,7 @@ export async function deleteModelProvider(ctx: ApiCtx): Promise<void> {
   const authorized = await requireOrgAdmin(ctx);
   if (!authorized) return;
   const provider = ctx.params.provider;
-  if (!isModelProvider(provider)) return sendJson(ctx.res, 404, { error: "not_found" });
+  if (!isCredentialProvider(provider)) return sendJson(ctx.res, 404, { error: "not_found" });
   await ctx.deps.modelCredentials.delete(provider, authorized.id);
   audit(ctx, {
     principalId: authorized.id,

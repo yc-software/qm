@@ -1385,6 +1385,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
             const {
               attachments: _attachments,
               displayText: _display,
+              spoken: _spoken,
               envelopeWrapped: _wrapped,
               typedOn: _typedOn,
               ...base
@@ -1426,6 +1427,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
               approval: _approval,
               attachments: _attachments,
               displayText: _display,
+              spoken: _spoken,
               clientTools: _clientTools,
               desktopClientId: _desktopClientId,
               ...request

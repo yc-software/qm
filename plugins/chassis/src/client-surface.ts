@@ -17,7 +17,8 @@ export interface ClientSurfaceSnapshot {
   desktopName?: string;
 }
 
-export type MessageSource = { surface: "web"; client?: ClientSurface } | { surface: string; client?: never };
+export type MessageSource =
+  { surface: "web"; client?: ClientSurface; spoken?: true } | { surface: string; client?: never; spoken?: never };
 
 export type SurfaceClient =
   { surface: "web"; clientSurface?: ClientSurface } | { surface?: string; clientSurface?: never };
@@ -26,8 +27,9 @@ export function isClientSurface(value: unknown): value is ClientSurface {
   return typeof value === "string" && (CLIENT_SURFACES as readonly string[]).includes(value);
 }
 
-export function messageSource(request: SurfaceClient): MessageSource | undefined {
-  if (request.clientSurface) return { surface: request.surface, client: request.clientSurface };
+export function messageSource(request: SurfaceClient & { spoken?: boolean }): MessageSource | undefined {
+  if (request.clientSurface)
+    return { surface: request.surface, client: request.clientSurface, ...(request.spoken ? { spoken: true } : {}) };
   return request.surface ? { surface: request.surface } : undefined;
 }
 
@@ -37,9 +39,11 @@ export function surfaceClient(surface: string, client: ClientSurface | undefined
 
 export function readMessageSource(stored: unknown): MessageSource | undefined {
   if (!stored || typeof stored !== "object") return undefined;
-  const { surface, client } = stored as { surface?: unknown; client?: unknown };
+  const { surface, client, spoken }: { surface?: unknown; client?: unknown; spoken?: unknown } = stored;
   if (typeof surface !== "string" || !surface) return undefined;
-  return surface === "web" && isClientSurface(client) ? { surface, client } : { surface };
+  return surface === "web" && isClientSurface(client)
+    ? { surface, client, ...(spoken === true ? { spoken: true } : {}) }
+    : { surface };
 }
 
 export function conversationSource(firstUserSource: unknown, surface: string | null | undefined) {

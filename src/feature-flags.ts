@@ -42,7 +42,7 @@ export const FEATURES = {
   web_voice: {
     label: "Web and desktop voice and Mac Live Control (experimental)",
     personalOnly: true,
-    hint: "Shows the selected people dictation and Talk to QM on web and desktop. Also enables Mac Live Control, including text-only requests. OpenAI receives microphone audio if enabled and, for Live Control, snapshots of the selected window and its pop-ups. All require an OpenAI credential. On iPhone, dictation and Talk to QM do not require this flag. Turning it off blocks new Live Control sessions and hides web voice controls on reload. Temporary rollout through 2027-01-15.",
+    hint: "Shows the selected people dictation and Talk to QM on web and desktop. Also enables Mac Live Control, including text-only requests. Dictation audio goes to the provider of the model each person picks. OpenAI receives Talk to QM audio and, for Live Control, audio if enabled and snapshots of the selected window and its pop-ups. Dictation requires an OpenAI or ElevenLabs credential; Talk to QM and Live Control require an OpenAI credential. On iPhone, dictation and Talk to QM do not require this flag. Turning it off blocks new Live Control sessions and hides web voice controls on reload. Temporary rollout through 2027-01-15.",
   },
 } as const satisfies Record<string, { label: string; personalOnly?: boolean; orgOnly?: boolean; hint?: string }>;
 export type FeatureName = keyof typeof FEATURES;

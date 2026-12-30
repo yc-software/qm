@@ -4,7 +4,7 @@ import { ref } from "lit/directives/ref.js";
 import { styleMap } from "lit/directives/style-map.js";
 import { AudioLines, Check, Mic, MicOff, X } from "lucide";
 import { icon } from "./icons";
-import { can } from "./shell-state";
+import { appState, can } from "./shell-state";
 import { tip } from "./tooltip";
 import { brandName, sheenLabel } from "./ui";
 import { voiceCallSupported, type VoiceCall } from "./voice/call";
@@ -227,7 +227,9 @@ export function composerVoice(host: ComposerVoiceHost): ComposerVoice {
       <canvas class="voice-mark" aria-hidden="true" ${ref(markRef)}></canvas>
       <div class="voice-call-text">
         <span class="voice-call-status" role="status">${callStatus(active)}</span>
-        <span class="voice-call-note">Audio goes to OpenAI while connected. Tasks stay in ${brandName()}.</span>
+        <span class="voice-call-note"
+          >Audio goes to ${active.provider} while connected. Tasks stay in ${brandName()}.</span
+        >
       </div>
       <button
         class="icon-btn"
@@ -249,9 +251,10 @@ export function composerVoice(host: ComposerVoiceHost): ComposerVoice {
   return {
     active: () => dictating() || calling(),
     buttons(blocked) {
-      if (!can("voice")) return nothing;
+      const recipients = appState.me?.audioRecipients;
+      if (!can("voice") || !recipients) return nothing;
       return html`${
-        dictationSupported()
+        recipients.dictation.length && dictationSupported()
           ? html`<button
               class="icon-btn composer-voice-btn"
               type="button"
@@ -264,7 +267,7 @@ export function composerVoice(host: ComposerVoiceHost): ComposerVoice {
             </button>`
           : nothing
       }${
-        voiceCallSupported() && host.talkable()
+        recipients.live.length && voiceCallSupported() && host.talkable()
           ? html`<button
               class="icon-btn composer-voice-btn"
               type="button"

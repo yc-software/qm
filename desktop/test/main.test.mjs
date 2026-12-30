@@ -198,6 +198,14 @@ test(
         [["audio"], "voice", false],
       ])
         assert.equal(await microphone(mediaTypes, permissions, requestingUrl), expected);
+      const { liveWindow } = await import("../live-window.mjs");
+      const opening = liveWindow.open(() => {});
+      for (const { resolve } of requests.splice(0))
+        resolve({
+          ok: true,
+          json: async () => ({ permissions: ["voice"], audioRecipients: { dictation: ["ElevenLabs"], live: [] } }),
+        });
+      await assert.rejects(opening, /Live Control needs voice access/);
       const platform = Object.getOwnPropertyDescriptor(process, "platform");
       Object.defineProperty(process, "platform", { value: "darwin" });
       assert.equal(await microphone(["audio"], ["voice"]), false);

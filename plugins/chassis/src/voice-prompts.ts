@@ -6,7 +6,9 @@ export const VOICE_PROMPTS = {
     "\n\nYour final answer will be read aloud: give the outcome first in one to three sentences, with no code, links, tables, or long lists.",
   greeting: "Greet the user briefly and ask what they want to work on.",
   resumed:
-    "The call dropped and the user reconnected. Welcome them back in a few words and pick up where you left off; do not repeat results you already gave.",
+    "The user is back on this call. Welcome them back in a few words and pick up where you left off; do not repeat results you already gave.",
+  missed:
+    "The user is back on this call and has not heard this yet. Welcome them back in a few words, then tell them: {result}",
   started: "I'm on it.",
   unconfirmed:
     "I could not confirm what happened to that request. Tell the user to check this conversation on screen before asking again; do not say it succeeded or failed.",
@@ -27,6 +29,8 @@ export const VOICE_PROMPTS = {
 };
 
 export type VoicePrompts = typeof VOICE_PROMPTS;
+
+export const UTTERANCE_BREAK = "\n\n";
 
 export function spokenPrompt(words: string, remark: boolean): string {
   return remark ? VOICE_PROMPTS.remark + words : VOICE_PROMPTS.request + words + VOICE_PROMPTS.spokenNote;

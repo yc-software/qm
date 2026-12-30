@@ -475,10 +475,11 @@ test(`noteTurnUserSeq records the turn boundary once and never overwrites it`, a
   assert.equal(await runs.noteTurnUserSeq("missing-run", 1), false);
 });
 
-test("editing pending text preserves identity, order, attachments and rejects stale or started edits", async () => {
+test("editing pending text preserves identity, order, attachments, is no longer spoken and rejects stale or started edits", async () => {
   const runs = store();
   const request = {
     ...turn("original"),
+    spoken: true,
     attachments: [{ name: "notes.txt", mimetype: "text/plain", sizeBytes: 5, blobId: "notes-blob" }],
   };
   const first = (await runs.enqueue({ sessionId: "edits", request, dedupKey: "edit-key" })).run;
@@ -487,7 +488,7 @@ test("editing pending text preserves identity, order, attachments and rejects st
   assert.equal(await runs.editPendingText(first.id, "stale", "original"), false);
   const saved = await runs.get(first.id);
   assert.equal(saved?.request.text, "revised");
-  assert.equal(saved?.request.displayText, "revised");
+  assert.deepEqual([saved?.request.displayText, saved?.request.spoken], ["revised", undefined]);
   assert.deepEqual(saved?.request.attachments, request.attachments);
   assert.equal(saved?.dedupKey, "edit-key");
   assert.deepEqual(
