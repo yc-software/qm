@@ -42,13 +42,13 @@ A tenant is one workspace's partition of the database: a row in `tenants` with a
 - Table `tenants` (`id`, `created_at`, `settings` jsonb; `db/schema.sql#CREATE TABLE public.tenants`): written by `src/tenants/operator.ts#createTenant`, `src/tenants/operator.ts#setTenantSetting`, and SQL functions called from here (`db/schema.sql#qm_self_serve_tenant`, `db/schema.sql#qm_self_serve_provisioned`) and from other directories (`qm_set_tenant_handle`, `qm_set_tenant_teams`, `qm_set_discord_settings`); read by `src/tenants/settings.ts#loadTenantSettings`.
 - A database built from `db/schema.sql` starts with one `tenants` row (`db/schema.sql#INSERT INTO public.tenants DEFAULT VALUES`), so it has a boot tenant until a second tenant is created.
 - Table `tenant_external_orgs`: binds an external `(issuer, org id)` to one tenant, written inside `qm_self_serve_tenant`. A self-serve tenant starts with `brandName`, a claimed `handle`, `serving: false` and `deploymentModelKey: false`; `qm_self_serve_provisioned` stamps `provisioned_at` and sets `modelGatewayKey` and `serving: true`.
-- In process, lost on restart: the boot tenant id (`src/tenants/boot.ts#bootRead`); values made by `perTenant` and `tenantKeyed`, held in a map keyed by tenant id that nothing removes from (`src/tenants/cache.ts#byTenantId`); each tenant's loaded settings (`src/tenants/settings.ts#const loaded`); the registered loaders (`src/tenants/cache.ts#tenantLoads`).
+- In process, lost on restart: the boot tenant id (`src/tenants/boot.ts#bootRead`); values made by `perTenant`, held in a map keyed by tenant id that nothing removes from (`src/tenants/cache.ts#perTenant`); each tenant's loaded settings (`src/tenants/settings.ts#const loaded`); the registered loaders (`src/tenants/cache.ts#tenantLoads`).
 - Settings freshness: there is no timer. A `loadTenant()` call made 30 s or more after the tenant's last load starts `loadTenantSettings` again in the background (`src/tenants/cache.ts#refreshing`, `src/tenants/settings.ts#TENANT_SETTINGS_REFRESH_MS`).
 - Where settings are consumed: sandbox keys in `src/sandbox/tenant-sandbox-shape.ts#tenantSandboxChoice`; `modelGatewayKey` and `deploymentModelKey` in `src/model/provider-endpoints.ts#gatewayKey`; `serving` only in SQL.
 
 ## Already here, don't rebuild
 
-- A cache or listener set that must not leak between tenants: `src/tenants/cache.ts#perTenant` (reads the binding), `src/tenants/cache.ts#tenantKeyed` (takes a `Tenant` token), `src/tenants/cache.ts#tenantListeners`.
+- A cache or listener set that must not leak between tenants: `src/tenants/cache.ts#perTenant` (reads the binding), `src/tenants/cache.ts#tenantListeners`.
 - Run something once per tenant before its work starts (again after a failed load, and every `refreshMs` when one is given): `src/tenants/cache.ts#onTenantLoad` plus `src/tenants/claim.ts#inTenant`.
 - Cross-tenant background work: `src/tenants/claim.ts#claimThenBind` (one callback per claimed row) and `src/tenants/claim.ts#claimThenLoad` (one load per tenant; rows come back in claim order with `tenantId`, and claimed ids the load does not return are dropped).
 - Host name to app: `src/tenants/app-handle.ts#labelOfAppHost` strips the apps domain, `src/tenants/app-handle.ts#appNameFromLabel` strips the tenant handle, `src/tenants/app-handle.ts#appHostLabel` builds the label.
@@ -62,7 +62,7 @@ A tenant is one workspace's partition of the database: a row in `tenants` with a
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | `src/tenants/context.ts`      | Re-exports the tenant binding from `plugins/chassis/src/tenant.ts`; adds `currentTenant`.                                                  |
 | `src/tenants/boot.ts`         | Boot tenant: `readBootTenant`, `bindBootTenant`, `bootTenant`, `tenancyBooted`, `inBootTenant`.                                            |
-| `src/tenants/cache.ts`        | `perTenant`, `tenantKeyed`, `tenantListeners`, `onTenantLoad`, `loadTenant`.                                                               |
+| `src/tenants/cache.ts`        | `perTenant`, `tenantListeners`, `onTenantLoad`, `loadTenant`.                                                                              |
 | `src/tenants/claim.ts`        | `claimRows`, `claimThenBind`, `claimThenLoad`, `inTenant`, `ClaimedRow`.                                                                   |
 | `src/tenants/lookup.ts`       | `tenantLookup`: tenant from a Slack team, webhook, app host, external org, Gmail address and other keys, through SQL functions.            |
 | `src/tenants/settings.ts`     | `tenantSettingsSchema`, `TENANT_SETTING_KEYS`, `loadTenantSettings`, the sync readers, `tenantAllowsEmail`, `noteTenantAppHandle`.         |
@@ -84,7 +84,7 @@ A tenant is one workspace's partition of the database: a row in `tenants` with a
 
 ## Traps
 
-- `scripts/tenant-ratchet.ts#SITES` counts calls to this directory's `currentTenant`, `perTenant`, `tenantListeners`, `onTenantLoad` and `bootTenant` (and to chassis `withTenant`, `boundTenant`, `ambientTenant`); adding a call can fail `npm run lint:tenancy` (rules: `scripts/INDEX.md`). `tenantKeyed`, `inTenant` and `explicitTenantId` are not counted.
+- `scripts/tenant-ratchet.ts#SITES` counts calls to this directory's `currentTenant`, `perTenant`, `tenantListeners`, `onTenantLoad` and `bootTenant` (and to chassis `withTenant`, `boundTenant`, `ambientTenant`); adding a call can fail `npm run lint:tenancy` (rules: `scripts/INDEX.md`). `inTenant` and `explicitTenantId` are not counted.
 - `tenantSettings()` returns `{}` before the tenant's settings have loaded, so a missing setting and an unloaded tenant look the same (`src/tenants/settings.ts#tenantSettings`).
 - `tenantSettings()`, `loadedTenantSettings()`, every `perTenant` getter and `tenantListeners.emit` throw when no tenant is bound, and `loadTenant()` throws synchronously (`src/tenants/cache.ts#perTenant`); `tenantAppHandle()` checks first and returns `undefined`. `tenantListeners.add` with no tenant bound registers the listener for every tenant (`src/tenants/cache.ts#everyTenant`).
 - `externalOrgId` sends its `tenant === undefined` case to `tenantSettings()`, so with a boot tenant but nothing bound it throws `No tenant is bound to this work` instead of returning the deployment org id (`src/tenants/external-org.ts#tenant === undefined || tenant === boot`).
