@@ -949,12 +949,15 @@ test("a chat with any member neither the deployment nor the host vouches for, or
     vouched.message.user = founder;
     vouched.chat.members.push(vouched.message.user);
     assert.equal((await deliver(vouched)).body.ignored, undefined);
+    const beforeSync = Math.floor(Date.now() / 1000);
     await withTenant(TEST_TENANT, () => built.identity.deactivate("founder@startup.dev", "directory-sync"));
     const denied = event({ body: "!post denied", mentions: true, eventId: "ev-denied-sync", messageId: "1045" });
     const deniedActor = { ...founder, member: false };
     denied.message.user = deniedActor;
     denied.chat.members.push(founder);
-    const observed = Math.floor(Date.now() / 1000);
+    const observed = Math.floor(Date.now() / 1000) + 3;
+    const replay = { ...vouched, event_id: "ev-sync-replay", message: { ...vouched.message, id: "1048" } };
+    assert.equal((await deliver(replay, beforeSync)).body.ignored, "unvouched_participants");
     assert.equal((await deliver(denied, observed)).body.ignored, "unvouched_participants");
     const stale = { ...vouched, event_id: "ev-stale-sync", message: { ...vouched.message, id: "1046" } };
     assert.equal((await deliver(stale, observed - 1)).body.ignored, "stale_roster");

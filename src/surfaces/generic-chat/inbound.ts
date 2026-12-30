@@ -67,8 +67,8 @@ export function createGenericChatInbound(deps: {
   storageFetch?: AddressFetch;
   app: InboundApp;
   surfaceCache: Pick<SurfaceCache, "readMessages"> & Partial<Pick<SurfaceCache, "observeGroupMembers">>;
-  memberCheck: () => Promise<(email: string) => boolean>;
-  onVouchedMembers?: (emails: string[]) => Promise<void>;
+  memberCheck: (observedAt: number) => Promise<(email: string) => boolean>;
+  onVouchedMembers?: (emails: string[], observedAt: number) => Promise<void>;
   unansweredReply: (result: TurnResult, destination: Destination, idempotencyKey: string) => Promise<void>;
   guestReply: (destination: Destination, idempotencyKey: string) => Promise<void>;
   turns: Pick<GenericChatTurns, "start">;
@@ -204,7 +204,7 @@ export function createGenericChatInbound(deps: {
     }
     let humans: ActorAssertion[];
     try {
-      const isInternalEmail = await deps.memberCheck();
+      const isInternalEmail = await deps.memberCheck(observedAt);
       const classifyHuman = (user: GenericChatUser) =>
         genericChatPrincipal(surface, user, user.member === true && isInternalEmail(normEmail(user.email) ?? ""));
       humans = members.map(classifyHuman);
@@ -228,7 +228,7 @@ export function createGenericChatInbound(deps: {
     }
     if (deps.onVouchedMembers) {
       try {
-        await deps.onVouchedMembers(internalIds(humans));
+        await deps.onVouchedMembers(internalIds(humans), observedAt);
       } catch (error) {
         await recordGroup([]).catch((e) => swallow("generic-chat: invalidate group on reactivation failure", e));
         throw error;
