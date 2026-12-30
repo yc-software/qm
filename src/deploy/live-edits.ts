@@ -164,7 +164,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
     )
       return null;
     const base = "next" in source ? source.saved : await savedOf(before, "head" in source ? source.head : undefined);
-    if (!base || (base.draft?.failure && base.draft.publishAt !== undefined)) return null;
+    if (!base) return null;
     const change = "next" in source ? source : await changeOf(before.id, base, source);
     const { next, deletedPaths } = change;
     const { draft } = base;
@@ -202,11 +202,6 @@ export function createLiveEdits(deps: LiveEditDeps) {
     const saved: AppDraft = {
       deploymentId: before.id,
       commit: committed.value,
-      ...(edited.status === "rejected"
-        ? { failure: errMessage(edited.reason) }
-        : !edited.value
-          ? { failure: "The saved edit has not been applied" }
-          : {}),
       entrypoint: target.entrypoint,
       hot,
       savedBy: actor,
@@ -228,7 +223,6 @@ export function createLiveEdits(deps: LiveEditDeps) {
     if (!edited.value) {
       const endpoint = await deps.applyVersion(before.id, { ...target, commit: saved.commit });
       await store.setEndpoint(before.id, endpoint);
-      await store.putDraft({ ...saved, failure: undefined });
     }
     return {
       changed: changed.length + deletedPaths.length,
@@ -257,9 +251,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
       }
       try {
         const endpoint =
-          draft.hot || draft.failure !== undefined || d.currentVersion !== d.appliedVersion || !d.endpoint
-            ? await deps.applyVersion(id, { ...current, commit: draft.commit })
-            : d.endpoint;
+          draft.hot || !d.endpoint ? await deps.applyVersion(id, { ...current, commit: draft.commit }) : d.endpoint;
         const v = (await store.addVersionFromCommit(id, draft.commit)) ?? current;
         await deps.markVersionRunning(id, v.version, endpoint);
         await store.deleteDraft(id, draft);
