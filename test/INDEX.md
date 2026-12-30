@@ -14,8 +14,6 @@ Covers: `test/`
 
 `test/slack-verified-channel.test.ts#roster refresh bounds` checks concurrent Slack lookups and repeated IDs at two roster sizes.
 
-`test/sandbox-resources.test.ts#harness sessions follow` checks listing, reading, commands and waiting through the signed API when the backing computer's permissions change. `test/sandbox-resources.test.ts#checking harness computers` measures Postgres query counts across owning scopes.
-
 `test/reach-app.test.ts#reach refuses Slack Connect` checks the named-channel audience gate against Postgres, including a roster confirmed during the context request and one that stays unconfirmed.
 
 Running tests:
@@ -31,7 +29,7 @@ What test files call:
 - `test/support/mock-agent.ts#createMockAgent`: a full `Agent` driven by `!command` turn text. `test/support/mock-agent.ts#mockHeldTurns` reads or releases a turn parked by `!hold <name>`.
 - `test/support/test-database.ts#testDatabaseUrl`, `test/support/test-database.ts#testMap`: a new database, or a new durable-map table, per call.
 - Tenant binding: `test/support/tenant-test.ts#tenantTest` (a test bound to `TEST_TENANT`), `test/support/unbound-test.ts` (`node:test` registrars that run with no tenant bound), `test/support/two-tenants.ts#describeTwoTenants`. Database URLs: `test/support/test-tenant.ts#boundUrl` adds the role and test-tenant bindings; `test/support/test-tenant.ts#appUrl` is `boundUrl` with the app role and no tenant.
-- Sandbox fakes: `import "./support/auto-fake-sprites.ts"` (side effect) and the `installFake…` functions listed under Files.
+- Sandbox fakes: `import "./support/auto-fake-sprites.ts"` (side effect) and the `installFake…` functions listed under Files. `test/sandbox-resources.test.ts#checking harness computers` uses the fake provider and real Postgres to check query counts across owning scopes. `test/sandbox-resources.test.ts#harness sessions follow` checks the signed API when computer access changes.
 - `test/support/model-overlay-server.ts`: a script, forked by `test/model-overlay-postgres.test.ts#model-overlay-server.ts`; it boots the production `buildApp` and reports its URL with `process.send`.
 - Bench data: `npm run bench:compaction` and `npm run bench:memory` (`scripts/compaction-bench.ts#compaction-bench/cases`, `scripts/memory-bench.ts#memory-bench/conversations`) read the JSON cases; `test/compaction-bench.test.ts` and `test/memory-bench.test.ts` load the same directories.
 
