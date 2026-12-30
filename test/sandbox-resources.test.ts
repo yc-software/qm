@@ -1,4 +1,9 @@
 import { spawnSync } from "node:child_process";
+import type { AddressInfo } from "node:net";
+import { createServer } from "../src/api/server.ts";
+import { mintCapabilityToken, CAPABILITY_TTL_MS } from "../src/auth/capability-token.ts";
+import { buildApp } from "./support/build-app.ts";
+import { testConfig, TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { defaultSandboxLoadLine, sandboxLoadLine } from "../src/core/orchestrator/prompt-blocks.ts";
 import type { LoadSample } from "../src/sandbox/load-probe.ts";
 import { createBackgroundBroker } from "../src/connectors/background-exec-broker.ts";
@@ -136,6 +141,53 @@ function fixture(configure?: (backend: Sandbox) => void, legacyScopes = ["person
   };
   return { records, defaults, routes, resources, router, provisioned, backend, options, marker, upgrade, renamed };
 }
+
+test("harness sessions follow the current computer permissions", async (t) => {
+  const { resources, records } = fixture();
+  const actorId = "alice",
+    scopeId = "personal:alice",
+    threadRef = "thread";
+  const box = await resources.create(actorId, scopeId, "local");
+  const built = buildApp(testConfig({ signingSecret: "test-harness-".repeat(3) }));
+  const server = createServer(built.app, { ...built, sandboxResources: resources });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/harness-sessions`;
+  const session = await built.harness.create({
+    owner: actorId,
+    ownerScopeId: scopeId,
+    createdBy: actorId,
+    threadRef,
+    sandboxId: box.id,
+    harness: "claude-code",
+    purpose: "test",
+  });
+  const token = await mintCapabilityToken(
+    { actorId, scopeId, threadRef, internalAudience: true, exp: Date.now() + CAPABILITY_TTL_MS },
+    TEST_CAPABILITY_SECRET,
+  );
+  const headers = { "x-agent-capability": token, "content-type": "application/json" };
+  const list = async () => {
+    const result = await fetch(url, { headers });
+    assert.equal(result.status, 200);
+    return ((await result.json()) as { sessions: { id: string }[] }).sessions.map((s) => s.id);
+  };
+  const read = () => fetch(`${url}/${session.id}`, { headers });
+  assert.deepEqual(await list(), [session.id]);
+  assert.equal((await read()).status, 200);
+  await records.put(box.id, { ...box, internalOnly: true });
+  assert.deepEqual(await list(), []);
+  assert.equal((await read()).status, 404);
+  for (const [path, data] of Object.entries({ commands: { type: "stop" }, wait: { timeoutSeconds: 0 } })) {
+    const result = await fetch(`${url}/${session.id}/${path}`, { method: "POST", headers, body: JSON.stringify(data) });
+    assert.equal(result.status, 404);
+  }
+  assert.equal((await built.harness.get(session.id))?.commandSeq, 0);
+  await records.put(box.id, { ...box, ownerScopeId: "personal:bob" });
+  assert.deepEqual(await list(), []);
+  await records.put(box.id, { ...box, state: "retired" });
+  assert.equal((await read()).status, 404);
+});
 
 test("blank sandbox identities coexist and default changes never copy files or redirect existing handles", async () => {
   const { resources, router } = fixture();

@@ -14,6 +14,8 @@ Covers: `test/`
 
 `test/slack-verified-channel.test.ts#roster refresh bounds` checks concurrent Slack lookups and repeated IDs at two roster sizes.
 
+`test/sandbox-resources.test.ts#harness sessions follow` checks listing, reading, commands and waiting through the signed API when the backing computer's permissions change.
+
 `test/reach-app.test.ts#reach refuses Slack Connect` checks the named-channel audience gate against Postgres, including a roster confirmed during the context request and one that stays unconfirmed.
 
 Running tests:

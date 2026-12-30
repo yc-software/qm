@@ -5,6 +5,7 @@ import {
   HARNESS_COMMAND_TYPES,
   HARNESS_PERMISSION_MODES,
   HARNESS_WAIT_DEFAULT_SECONDS,
+  type HarnessSession,
 } from "../../harness/harness-sessions.ts";
 import { harnessLaunchScript, HARNESS_SYNC_PATH } from "../../harness/harness-launch.ts";
 import {
@@ -16,7 +17,11 @@ import {
   sessionArchiveBody,
   type SessionArchive,
 } from "../../harness/session-archive.ts";
-import { capabilityComputerRefusal, SandboxAccessError } from "../../sandbox/sandbox-resources.ts";
+import {
+  capabilityComputerRefusal,
+  SandboxAccessError,
+  type SandboxResource,
+} from "../../sandbox/sandbox-resources.ts";
 import { sendJson } from "../http.ts";
 import { scopeAuthorized, uploadScope } from "./file-uploads.ts";
 import { audit } from "./shared.ts";
@@ -58,6 +63,13 @@ const syncBody = z.strictObject({
   wait: z.boolean().default(false),
 });
 
+function harnessComputerRefusal(computer: SandboxResource, capability: NonNullable<ApiCtx["capability"]>) {
+  return (
+    capabilityComputerRefusal(computer, capability) ??
+    (computer.state === "retired" ? "sandbox has been retired" : undefined)
+  );
+}
+
 async function create(ctx: ApiCtx) {
   const { capability, deps, res } = ctx;
   if (!capability?.threadRef) return sendJson(res, 403, { error: "conversation_token_required" });
@@ -75,7 +87,7 @@ async function create(ctx: ApiCtx) {
       : deps.sandboxResources.resolve(capability.scopeId)
   )
     .then((found) => {
-      const refusal = found && capabilityComputerRefusal(found, capability);
+      const refusal = found && harnessComputerRefusal(found, capability);
       return refusal ? new SandboxAccessError(refusal) : found;
     })
     .catch((e: unknown) => {
@@ -133,9 +145,21 @@ async function create(ctx: ApiCtx) {
   res.end(script);
 }
 
+async function visibleSessions({ capability, deps }: ApiCtx, sessions: HarnessSession[]) {
+  if (!capability?.threadRef || !capability.internalAudience) return [];
+  const scoped = sessions.filter((session) => session.ownerScopeId === capability.scopeId);
+  const ids = scoped.flatMap((session) => (session.sandboxId ? [session.sandboxId] : []));
+  if (!ids.length) return [];
+  const computers = await deps.sandboxResources.accessible(capability.actorId, ids);
+  const usable = new Set(
+    computers.filter((computer) => !harnessComputerRefusal(computer, capability)).map((computer) => computer.id),
+  );
+  return scoped.filter((session) => session.sandboxId && usable.has(session.sandboxId));
+}
+
 async function owned(ctx: ApiCtx) {
   const session = await ctx.deps.harness.get(ctx.params.id!);
-  if (!session || !ctx.capability || session.ownerScopeId !== ctx.capability.scopeId) {
+  if (!session || !(await visibleSessions(ctx, [session])).length) {
     sendJson(ctx.res, 404, { error: "not_found" });
     return null;
   }
@@ -144,7 +168,8 @@ async function owned(ctx: ApiCtx) {
 
 async function list(ctx: ApiCtx) {
   if (!ctx.capability) return sendJson(ctx.res, 403, { error: "forbidden" });
-  return sendJson(ctx.res, 200, { sessions: await ctx.deps.harness.list(ctx.capability.scopeId) });
+  const sessions = await ctx.deps.harness.list(ctx.capability.scopeId);
+  return sendJson(ctx.res, 200, { sessions: await visibleSessions(ctx, sessions) });
 }
 
 async function read(ctx: ApiCtx) {

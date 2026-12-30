@@ -120,6 +120,7 @@ export interface SandboxResources {
   eachJobComputer(work: (computer: SandboxResource) => Promise<void>): Promise<void>;
   retireJobComputer(id: string, seenState: SandboxResource["state"]): Promise<void>;
   access(actorId: string, id: string): Promise<SandboxResource>;
+  accessible(actorId: string, ids: readonly string[]): Promise<SandboxResource[]>;
   status(actorId: string, id: string): Promise<ComputerStatus>;
   restart(actorId: string, id: string, memoryGb?: number): Promise<void>;
   imageFor(backingScopeId: string): Promise<string | undefined>;
@@ -333,9 +334,11 @@ export function createSandboxResources(opts: {
     requireTenantSeparation(name);
     return opts.backends[name];
   };
+  const canUseScope = async (actorId: string, scopeId: ScopeId) =>
+    !!parseScopeId(scopeId).kind && (await opts.canUseScope(actorId, scopeId));
+  const scopeRefusal = "sandbox access requires permission to use its owning scope";
   const authorize = async (actorId: string, scopeId: ScopeId): Promise<void> => {
-    if (!parseScopeId(scopeId).kind || !(await opts.canUseScope(actorId, scopeId)))
-      throw new SandboxAccessError("sandbox access requires permission to use its owning scope");
+    if (!(await canUseScope(actorId, scopeId))) throw new SandboxAccessError(scopeRefusal);
   };
   const get = async (id: string): Promise<SandboxResource> => {
     await initialize();
@@ -343,11 +346,20 @@ export function createSandboxResources(opts: {
     if (!record) throw new SandboxAccessError(`sandbox not found: ${id}`);
     return record;
   };
+  const agentRefusal = async (
+    actorId: string,
+    record: SandboxResource,
+    canUse: (scope: ScopeId) => Promise<boolean>,
+    retiring = false,
+  ) => {
+    if (record.jobOnly) return JOB_ONLY_REFUSAL;
+    if (!retiring && actsAsAnother(record, actorId)) return ACTS_AS_CREATOR_REFUSAL;
+    if (!(await canUse(record.ownerScopeId))) return scopeRefusal;
+  };
   const agentRecord = async (actorId: string, id: string, retiring = false): Promise<SandboxResource> => {
     const record = await get(id);
-    if (record.jobOnly) throw new SandboxAccessError(JOB_ONLY_REFUSAL);
-    if (!retiring && actsAsAnother(record, actorId)) throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
-    await authorize(actorId, record.ownerScopeId);
+    const refusal = await agentRefusal(actorId, record, (scope) => canUseScope(actorId, scope), retiring);
+    if (refusal) throw new SandboxAccessError(refusal);
     return record;
   };
   const destroy = async (current: SandboxResource): Promise<void> => {
@@ -535,6 +547,13 @@ export function createSandboxResources(opts: {
       });
     },
     access: agentRecord,
+    async accessible(actorId, ids) {
+      await initialize();
+      const canUse = memoizedScopeCheck((scope) => canUseScope(actorId, scope));
+      const records = await opts.records.getMany(ids);
+      const refusals = await Promise.all(records.map((record) => agentRefusal(actorId, record, canUse)));
+      return records.filter((_, i) => !refusals[i]);
+    },
     async status(actorId, id) {
       const record = await agentRecord(actorId, id);
       const backend = provider(record.backend);
