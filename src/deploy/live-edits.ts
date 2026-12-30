@@ -7,6 +7,7 @@ import { bytes, gitBlobSha, normalizeRelPath } from "./deploy-fs.ts";
 import type { DeployProvider } from "./deploy-provider.ts";
 import type { DeployGitTreeFile } from "./deploy-git-store.ts";
 import {
+  activeDraft,
   currentVersionOf,
   type DeployEndpoint,
   type DeployStore,
@@ -96,7 +97,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
           await store.setCurrentVersion(id, before.currentVersion, before.botRollback);
         }
       }
-      await store.restoreCurrentRef(id, previous, registering);
+      await store.restoreCurrentRef(before, previous, registering);
     } catch (error) {
       reportFailure("deploy: restore publication", error, `deployment=${id}`);
     }
@@ -123,14 +124,18 @@ export function createLiveEdits(deps: LiveEditDeps) {
     return v;
   }
 
+  async function draftFor(d: PublishedApp) {
+    return activeDraft(d, await store.draftOf(d.id));
+  }
+
   async function runningVersion(d: PublishedApp): Promise<AppVersion | undefined> {
     const current = currentVersionOf(d);
-    const draft = current && deps.provider.liveEdit ? await store.draftOf(d.id) : null;
+    const draft = current && deps.provider.liveEdit ? await draftFor(d) : null;
     return current && draft ? draftVersion(current, draft) : current;
   }
 
   async function savedHeadOf(d: PublishedApp) {
-    const draft = await store.draftOf(d.id);
+    const draft = await draftFor(d);
     const commit = draft?.commit ?? currentVersionOf(d)?.commit;
     return commit ? { draft, commit } : null;
   }
@@ -235,6 +240,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
     const now = Date.now();
     const publishAt = now + publishDelayMs;
     const saved: AppDraft = {
+      baseVersion: before.currentVersion,
       deploymentId: before.id,
       commit: committed.value,
       entrypoint: target.entrypoint,
@@ -274,7 +280,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
       const draft = await store.draftOf(id);
       if (!d || d.status !== "running" || !draft?.publishAt || draft.publishAt > Date.now()) return false;
       const current = currentVersionOf(d);
-      if (!current || (current.commit !== draft.commit && current.createdAt > draft.savedAt)) {
+      if (!current || !activeDraft(d, draft)) {
         await store.deleteDraft(id);
         return false;
       }
@@ -335,5 +341,15 @@ export function createLiveEdits(deps: LiveEditDeps) {
     return published ?? 0;
   }
 
-  return { publishCommit, restorePublication, runningVersion, savedHeadOf, savedOf, changeOf, save, publishDue };
+  return {
+    draftFor,
+    publishCommit,
+    restorePublication,
+    runningVersion,
+    savedHeadOf,
+    savedOf,
+    changeOf,
+    save,
+    publishDue,
+  };
 }

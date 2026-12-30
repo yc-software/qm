@@ -929,7 +929,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     async liveEditOf(idOrName) {
       if (!deps.provider.liveEdit) return null;
       const d = await getApp(idOrName);
-      return d ? { draft: await deps.deployStore.draftOf(d.id) } : null;
+      return d ? { draft: await liveEdits.draftFor(d) } : null;
     },
 
     async reachApp(idOrName, principalId, opts = {}): Promise<Reach> {
@@ -1096,7 +1096,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           if (
             app.id !== expected.id ||
             app.currentVersion !== expected.version ||
-            (await deps.deployStore.draftOf(app.id))?.commit !== expected.draftCommit
+            (await liveEdits.draftFor(app))?.commit !== expected.draftCommit
           )
             throw new Error(`App ${target} or its saved edits changed. Check the changes before publishing.`);
           const renameOnly = renameFrom !== undefined && !files.length;

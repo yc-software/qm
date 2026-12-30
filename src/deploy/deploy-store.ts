@@ -156,6 +156,7 @@ export interface AppThumbnail {
 }
 
 export interface AppDraft {
+  baseVersion?: number;
   deploymentId: string;
   commit: string;
   entrypoint: string;
@@ -165,6 +166,13 @@ export interface AppDraft {
   publishAt?: number;
   reloads: number;
   failure?: string;
+}
+
+export function activeDraft(d: PublishedApp, draft: AppDraft | null): AppDraft | null {
+  const current = currentVersionOf(d);
+  if (!current || !draft) return null;
+  if (draft.baseVersion !== undefined) return draft.baseVersion === d.currentVersion ? draft : null;
+  return current.commit === draft.commit || current.createdAt <= draft.savedAt ? draft : null;
 }
 
 export function currentVersionOf(d: PublishedApp | null): AppVersion | undefined {
@@ -234,7 +242,7 @@ export interface DeployStore {
   drafts(): Promise<AppDraft[]>;
   claimDraftTenants(): Promise<ClaimedRow[]>;
   refOf(id: string, ref: string): Promise<string | null>;
-  restoreCurrentRef(id: string, previous: string | null, registering: boolean): Promise<void>;
+  restoreCurrentRef(before: PublishedApp, previous: string | null, registering: boolean): Promise<void>;
   repoUrl(id: string): Promise<string>;
 }
 
