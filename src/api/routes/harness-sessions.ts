@@ -84,7 +84,7 @@ async function create(ctx: ApiCtx) {
   const computer = await (
     sandboxId
       ? deps.sandboxResources.access(capability.actorId, sandboxId)
-      : deps.sandboxResources.resolve(capability.scopeId)
+      : deps.sandboxResources.resolve(capability.scopeId, capability.actorId)
   )
     .then((found) => {
       const refusal = found && harnessComputerRefusal(found, capability);

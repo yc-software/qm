@@ -135,7 +135,7 @@ export interface SandboxResources {
   load(id: string): Promise<LoadSample | null>;
   release(id: string, runId: string | undefined, isLive: (runId: string) => Promise<boolean>): Promise<boolean>;
   setDefault(actorId: string, scopeId: ScopeId, id: string | null): Promise<void>;
-  resolve(scopeId: ScopeId): Promise<SandboxResource | null>;
+  resolve(scopeId: ScopeId, actorId?: string): Promise<SandboxResource | null>;
   get(id: string): Promise<SandboxResource>;
   getMany(ids: readonly string[]): Promise<SandboxResource[]>;
   defaultBackend(): Promise<SandboxBackendName>;
@@ -575,10 +575,11 @@ export function createSandboxResources(opts: {
         "exclusive",
       );
     },
-    async resolve(scopeId) {
+    async resolve(scopeId, actorId) {
       await initialize();
       const route = await opts.defaults.get(scopeId);
-      return route?.sandboxId ? get(route.sandboxId) : null;
+      if (!route?.sandboxId) return null;
+      return actorId === undefined ? get(route.sandboxId) : agentRecord(actorId, route.sandboxId);
     },
     async list(actorId, scopeId) {
       await authorize(actorId, scopeId);

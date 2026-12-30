@@ -148,6 +148,7 @@ test("harness sessions follow the current computer permissions", async (t) => {
   const { resources, records } = fixture();
   const box = await resources.create("alice", "personal:alice", "local");
   const { createdBy: actorId, ownerScopeId: scopeId } = box;
+  await resources.setDefault(actorId, scopeId, box.id);
   const threadRef = "thread";
   const built = buildApp(testConfig({ signingSecret: "test-harness-".repeat(3) }));
   const server = createServer(built.app, { ...built, sandboxResources: resources });
@@ -186,6 +187,10 @@ test("harness sessions follow the current computer permissions", async (t) => {
   assert.equal((await built.harness.get(session.id))?.commandSeq, 0);
   await records.put(box.id, { ...box, ownerScopeId: "personal:bob" });
   assert.deepEqual(await list(), []);
+  const body = JSON.stringify({ purpose: "test", cwd: "/workspace", model: "main", smallModel: "small" });
+  const create = await fetch(url, { method: "POST", headers, body });
+  assert.equal(create.status, 400);
+  assert.equal(((await create.json()) as { error: string }).error, "unknown_computer");
   await records.put(box.id, { ...box, state: "retired" });
   assert.equal((await read()).status, 404);
 });
