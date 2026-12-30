@@ -175,6 +175,7 @@ export interface RunStore {
 
   get(runId: string): Promise<Run | null>;
 
+  firstRequest(tenant: Tenant, threadRef: string): Promise<OrchestratorInput | null>;
   requestSources(
     tenant: Tenant,
     runIds: readonly string[],

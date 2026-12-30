@@ -1,11 +1,14 @@
 import { meetingIdOf } from "../api/meeting-header.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
+import { isSessionTurn } from "../core/turn-origin.ts";
 import type { CronStore } from "../cron/cron-store.ts";
 import { personKey } from "../directory/person.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import type { RunStore } from "../runs/run-store.ts";
 import { cronIdOf, sessionOrigin, type SessionStore } from "../sessions/session-store.ts";
+import { delegatedAuthorization } from "../sessions/session-syscalls.ts";
 import { uiStateId, type UiStateStore } from "../surfaces/ui-state.ts";
+import type { Tenant } from "../tenants/context.ts";
 import { personalScope, type Session } from "../types.ts";
 import { liveBrokerRun } from "./broker-chat-run.ts";
 
@@ -27,27 +30,11 @@ export async function autoPilotMode(deps: ModeDeps, actorId: string): Promise<"o
 const carriesOthersWords = (threadRef: string): boolean =>
   meetingIdOf(threadRef) !== undefined || threadRef.startsWith("slack-account:");
 
-export async function fullAutonomyTurn(
-  turn: {
-    personAuthority: boolean;
-    readOnly: boolean;
-    posture: string;
-    actorId: string;
-    session: Session;
-    startedBy: Session[];
-  },
-  deps: {
-    sessions: Pick<SessionStore, "sameScopeAncestors">;
-    crons?: Pick<CronStore, "list">;
-  },
-): Promise<boolean> {
-  if (!turn.personAuthority || turn.readOnly || turn.posture === "strict") return false;
-  const chain = [turn.session, ...turn.startedBy];
-  if (chain.some((session) => session.scopeId !== personalScope(turn.actorId))) return false;
+async function rootsOf(chain: Session[], sessions: Pick<SessionStore, "sameScopeAncestors">) {
   const children = chain.filter((session) => session.parentSessionId).map((session) => session.threadRef);
-  const ancestors = children.length ? await deps.sessions.sameScopeAncestors([...new Set(children)]) : [];
+  const ancestors = children.length ? await sessions.sameScopeAncestors([...new Set(children)]) : [];
   const known = new Map([...chain, ...ancestors].map((session) => [session.id, session]));
-  const cronIds = new Set<string>();
+  const roots: Session[] = [];
   for (const session of chain) {
     const seen = new Set<string>();
     let root: Session | undefined = session;
@@ -55,10 +42,54 @@ export async function fullAutonomyTurn(
       seen.add(root.id);
       root = known.get(root.parentSessionId);
     }
-    if (!root || root.parentSessionId) return false;
-    const cronId = cronIdOf(root.threadRef);
-    if (cronId) cronIds.add(cronId);
-    else if (sessionOrigin(root.threadRef) !== "conversation" || carriesOthersWords(root.threadRef)) return false;
+    if (!root || root.parentSessionId) return;
+    roots.push(root);
+  }
+  return roots;
+}
+
+export async function fullAutonomyTurn(
+  tenant: Tenant,
+  turn: {
+    personAuthority: boolean;
+    automated: boolean;
+    readOnly: boolean;
+    posture: string;
+    actorId: string;
+    session: Session;
+    startedBy: Session[];
+  },
+  deps: {
+    sessions: Pick<SessionStore, "sameScopeAncestors" | "get" | "getByThread">;
+    runs: Pick<RunStore, "get" | "firstRequest">;
+    crons?: Pick<CronStore, "list">;
+  },
+): Promise<boolean> {
+  if (!turn.personAuthority || turn.readOnly || turn.posture === "strict") return false;
+  const cronIds = new Set<string>();
+  const visited = new Set<string>();
+  let chain = [turn.session, ...turn.startedBy];
+  let automated = turn.automated;
+  for (;;) {
+    if (chain.some((session) => session.scopeId !== personalScope(turn.actorId))) return false;
+    const roots = await rootsOf(chain, deps.sessions);
+    if (!roots?.length) return false;
+    for (const root of roots) {
+      const cronId = cronIdOf(root.threadRef);
+      if (cronId) cronIds.add(cronId);
+      else if (sessionOrigin(root.threadRef) !== "conversation" || carriesOthersWords(root.threadRef)) return false;
+    }
+    const starter = roots.at(-1)!;
+    if (!automated || cronIdOf(starter.threadRef)) break;
+    if (visited.has(starter.id)) return false;
+    visited.add(starter.id);
+    const first = await deps.runs.firstRequest(tenant, starter.threadRef);
+    if (!first || first.actor.id !== turn.actorId) return false;
+    if (!isSessionTurn(first)) break;
+    const opening = await delegatedAuthorization(first, deps);
+    if (!opening || opening.readOnly) return false;
+    chain = opening.startedBy;
+    automated = opening.origin.kind === "automation";
   }
   if (!cronIds.size) return true;
   const marked = (await deps.crons?.list([...cronIds]))?.filter((cron) => cron.fullAutonomy === true);

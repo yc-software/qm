@@ -1003,8 +1003,52 @@ test("a turn that PAUSED on an approval keeps a blocking card even when it carri
   assert.equal(followUp.status, "ok", "the card never holds up the next message");
 });
 
+test("automated continuations respect the authority of the conversation's initiating chain", async () => {
+  const { app, runs, sessions, uiState, featureFlags } = freshApp(signedConfig());
+  const own = scopeId("personal", "U1");
+  await featureFlags.setEnabled("auto_pilot", own, true, "U1");
+  await uiState.put(fullAutonomyKey("U1"), { value: true, updatedAt: 1 });
+  const origin = { kind: "automation" as const };
+  const send = '!declared {"to":"a@example.com"}';
+  for (const threadRef of ["webhook:w:1", "loop:l:1", "web:U1:ordinary"]) {
+    const ordinary = threadRef === "web:U1:ordinary";
+    const source = await app.turn(
+      dm("start", {
+        conversation: { kind: "dm", threadRef },
+        origin: ordinary ? { kind: "human" } : origin,
+      }),
+    );
+    const [run] = await runs.list({ threadRef });
+    const { session } = (await app.spawnSession("U1", { scopeId: own }))!;
+    const conversation = { kind: "dm" as const, threadRef: session.threadRef };
+    const opened = await app.turn({
+      ...dm("continue", { conversation, origin: run!.request.origin }),
+      surface: "web",
+      spawned: true,
+      sessionSenderId: source.sessionId,
+      delegatingRunId: run!.id,
+    });
+    assert.equal(opened.status, "ok");
+    const wake = await app.turn({ surface: "monitor", actor: internalActor, conversation, origin, text: send });
+    const expected = ordinary ? "ok" : "pending_approval";
+    assert.equal(wake.status, expected, threadRef);
+    const [parent] = await runs.list({ threadRef: session.threadRef });
+    const child = await sessions.getOrCreateByThread(`agent:main:subagent:${session.id}`, "dm", own);
+    await sessions.setParentSession(child.id, session.id);
+    const reply = await app.turn({
+      ...dm(send, { conversation, origin }),
+      surface: "web",
+      spawned: true,
+      sessionSenderId: child.id,
+      delegatingRunId: parent!.id,
+    });
+    assert.equal(reply.status, expected, `child return in ${threadRef}`);
+    assert.equal((await app.turn(dm(send, { conversation, origin: { kind: "human" } }))).status, "ok");
+  }
+});
+
 test("full autonomy mode runs approval-gated work in the person's own conversation, and nowhere else", async () => {
-  const { app, config, featureFlags, uiState, auditLog } = freshApp(signedConfig());
+  const { app, config, featureFlags, uiState, auditLog, runs, sessions } = freshApp(signedConfig());
   const turnSwitch = (value: boolean) => uiState.put(fullAutonomyKey("U1"), { value, updatedAt: 1 });
   const own = scopeId("personal", "U1");
   await config.setCommandPolicy(scopeId("org", "default-org"), {
@@ -1034,17 +1078,17 @@ test("full autonomy mode runs approval-gated work in the person's own conversati
       ids.map((id) => ({ id, fullAutonomy: id === "mine" || undefined }) as Cron),
   };
   const root = { ref: "web:U1:t" };
-  const sessions = { sameScopeAncestors: async () => [at(root.ref)] };
-  const deps = { crons, sessions };
+  const deps = { crons, runs, sessions: { ...sessions, sameScopeAncestors: async () => [at(root.ref)] } };
   const turn = {
     personAuthority: true,
+    automated: false,
     readOnly: false,
     posture: "auto",
     actorId: "U1",
     session: at("web:U1:t"),
     startedBy: [],
   };
-  const on = (extra = {}) => fullAutonomyTurn({ ...turn, ...extra }, deps);
+  const on = (extra = {}) => fullAutonomyTurn(tenant, { ...turn, ...extra }, deps);
   for (const ref of [root.ref, "dm:D1:1.2"]) assert.ok(await on({ session: at(ref) }), ref);
   assert.ok(await on({ session: at("cron:mine:fire:1") }));
   const outsiders = [`web:U1:meeting:${randomUUID()}`, "slack-account:T1:dm:D1"];

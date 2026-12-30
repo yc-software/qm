@@ -14,6 +14,7 @@ import { testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
 import { fullAutonomyTurn } from "../src/auto-pilot/full-autonomy.ts";
 import { testCore } from "./support/build-app.ts";
+import { testTenant as tenant } from "./support/test-tenant.ts";
 
 const refs = (sessions: Session[]) => sessions.map((s) => s.threadRef);
 
@@ -155,8 +156,10 @@ test("full autonomy eligibility costs the same number of queries for a chain of 
     };
     const eligible = (chain: Session[]) =>
       fullAutonomyTurn(
+        tenant,
         {
           personAuthority: true,
+          automated: true,
           readOnly: false,
           posture: "auto",
           actorId: "U1",

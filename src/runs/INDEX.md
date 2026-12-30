@@ -117,6 +117,7 @@ A run is one queued agent turn: a row in Postgres table `runs` holding the turn 
 - `withdraw` deletes only the `runs` row; `withdrawPendingForThreads` also deletes the runs' `run_activity` and `run_signals` rows.
 - `fail` writes nothing and returns `requeued: false` when the lease token no longer matches (`src/runs/postgres-run-store.ts#run.leaseToken !== leaseToken`).
 - `SessionWatch.changed` resolves at once on its first call (`src/runs/run-watch.ts#let changed = true`).
+- `src/runs/run-reads.ts#async firstRequest` reads the earliest `(created_at, seq)` request for one exact tenant and thread, not its related task or status threads.
 - `list` with a `threadRef` and no `surface` also returns runs of threads whose ref starts with that ref plus `:task:` or `:status:` (`src/runs/run-reads.ts#:task:`).
 - `CRASHED` is an abort reason, not a `RunStop` (`src/runs/run-store.ts#CRASHED`).
 - `src/runs/worker-main.ts` imports `./instrument.ts` first, so error reporting is initialized before the app modules load. When a signing secret and API base URL are set it calls `createServer` without listening; see `src/api/INDEX.md` (Traps).
