@@ -5,6 +5,7 @@ import type { Tenant } from "../tenants/context.ts";
 import type { PoolClient } from "../persistence/pg-pool.ts";
 import type { ScopeId, Session, SessionType, SpawnMeta } from "../types.ts";
 import type { GoalRecord } from "../agent/goal.ts";
+import type { ModelBilling } from "../model/model-route.ts";
 import type { FoundMeeting, Meeting, MeetingSearch, NewMeeting } from "./session-meetings.ts";
 import { isUserItem, placedSeq, ROOM_SOURCES_FIELD, type Item, type NewItem } from "./items.ts";
 import { plainMentions } from "./mention-text.ts";
@@ -70,7 +71,8 @@ export interface GetItemsOptions {
   sinceClear?: boolean;
   seqs?: readonly number[];
   targetSeqs?: readonly number[];
-  messagesOnly?: boolean | "user" | "chat";
+  createdThrough?: number;
+  messagesOnly?: boolean | "user" | "assistant" | "chat";
   resultsFor?: readonly string[];
   transcript?: boolean;
   turnId?: string;
@@ -111,6 +113,8 @@ export interface SpendRow {
   scopeId: ScopeId;
   origin: SessionOrigin;
   cronId: string | null;
+  billing: ModelBilling | null;
+  provider: string | null;
   calls: number;
   costUsd: number;
   input: number;
@@ -131,6 +135,8 @@ export interface LlmCallUsage {
 export interface LlmTransportMeta {
   modelId?: string;
   headers?: Record<string, string>;
+  billing?: ModelBilling;
+  provider?: string;
 }
 
 export interface LlmRequestRecord {
@@ -646,7 +652,7 @@ export interface SessionStore {
 
   listParticipants(): Promise<Participant[]>;
 
-  distinctParticipants(): Promise<string[]>;
+  distinctParticipants(only?: { tenant: Tenant; ids: readonly string[] }): Promise<string[]>;
 
   participantsOf(sessionId: string): Promise<string[]>;
   participantsOfMany(sessionIds: readonly string[]): Promise<Map<string, string[]>>;

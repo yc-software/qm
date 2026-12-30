@@ -30,6 +30,7 @@ export const SANDBOX_CAPABILITY_TTL_MS = parseSandboxCapabilityTtlMs(undefined);
 
 export const BROWSER_MODEL_AUD = "browser-model";
 export const SANDBOX_MODEL_AUD = "sandbox-model";
+export const HARNESS_BRIDGE_AUD = "harness-bridge";
 
 export const CONTROL_PLANE_AUD = "control-plane";
 export const OAUTH_CONSENT_AUD = "oauth-consent";
@@ -126,7 +127,7 @@ export interface CapabilityClaims {
   externalSlack?: true;
   actorId: string;
   browserModel?: string;
-  browserAccount?: "company" | "personal" | "openai" | "anthropic";
+  modelAccount?: "company" | "personal" | "openai" | "anthropic";
   aud?: string;
   scopeId: ScopeId;
   audienceScopeId?: ScopeId;
@@ -155,12 +156,14 @@ export interface CapabilityClaims {
   runAttempt?: number;
   runLeaseToken?: string;
   deployment?: string;
+  harness?: string;
   botActor?: boolean;
   actAsActor?: boolean;
   threadRef?: string;
   surface?: string;
   liveReplies?: boolean;
   autoPilot?: true;
+  fullAutonomy?: true;
   exp: number;
 }
 
@@ -233,8 +236,8 @@ export async function verifyCapabilityToken(
     return null;
   }
   if (
-    claims.browserAccount !== undefined &&
-    !["company", "personal", "openai", "anthropic"].includes(claims.browserAccount)
+    claims.modelAccount !== undefined &&
+    !["company", "personal", "openai", "anthropic"].includes(claims.modelAccount)
   )
     return null;
   if (claims.browserModel !== undefined && (typeof claims.browserModel !== "string" || !claims.browserModel))
@@ -254,6 +257,7 @@ export async function verifyCapabilityToken(
   if (claims.personAuthority !== undefined && typeof claims.personAuthority !== "boolean") return null;
   if (claims.liveReplies !== undefined && typeof claims.liveReplies !== "boolean") return null;
   if (claims.autoPilot !== undefined && claims.autoPilot !== true) return null;
+  if (claims.fullAutonomy !== undefined && claims.fullAutonomy !== true) return null;
   if (claims.chatReplyRunId !== undefined && typeof claims.chatReplyRunId !== "string") return null;
   if (claims.botActor !== undefined && typeof claims.botActor !== "boolean") return null;
   if (claims.actAsActor !== undefined && typeof claims.actAsActor !== "boolean") return null;
@@ -275,6 +279,7 @@ export async function verifyCapabilityToken(
         EGRESS_PROXY_AUD,
         SANDBOX_MODEL_AUD,
         AUTO_PILOT_REVIEW_AUD,
+        HARNESS_BRIDGE_AUD,
       ].includes(claims.aud ?? "")
     )
       return null;

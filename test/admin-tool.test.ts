@@ -52,11 +52,11 @@ test("admin sends only fixed routes with encoded identifiers and preserves HTTP 
       { action: "configure", scope: "org:test", resource: "..", value: {} },
       { action: "whoami", path: "/grants", method: "POST" },
       { action: "invite_external", value: { email: "user@example.test", expiresAt: 1, role: "org_admin" } },
-      { action: "session", scope: "org:test", id: "test", limit: 201 },
       { action: "configure", scope: "org:test", resource: "service-credentials", value: {} },
       { action: "session_llm", scope: "org:test", id: "test", turnSeq: "1" },
     ])
       await assert.rejects(() => call(args));
+    await assert.rejects(() => call({ action: "session", scope: "org:test", id: "t", limit: 201 }), /\/limit /);
     assert.equal(requests.length, 1);
   } finally {
     server.closeAllConnections();
@@ -143,7 +143,7 @@ test("admin error diagnostics retain request evidence and redact secrets", async
 
 test("strict approval of an admin read cannot authorize an admin mutation", async () => {
   const calls: string[] = [];
-  const approvals: Array<{ approvalKey?: string }> = [];
+  const approvals: Array<{ grant?: { key: string } }> = [];
   const tool = createAgentTools(
     {
       current: {
@@ -169,7 +169,7 @@ test("strict approval of an admin read cannot authorize an admin mutation", asyn
     {} as never,
   );
   assert.deepEqual(calls, ["whoami"]);
-  assert.equal(approvals[0]?.approvalKey, "tool:admin:delete_memory");
+  assert.equal(approvals[0]?.grant?.key, "tool:admin:delete_memory");
   assert.match((blocked.content[0] as { text: string }).text, /needs human approval/);
 });
 

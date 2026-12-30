@@ -75,6 +75,7 @@ export interface PersonaService {
   summaries(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
   consultation: PersonaStore["consultation"];
   detail(principalId: string, id: string, onlyScopes?: readonly ScopeId[]): Promise<PersonaResult<PersonaDetail>>;
+  credentialAudience(principalId: string, id: string): Promise<PersonaResult<Pick<PersonaDetail, "name" | "access">>>;
   validateAccess(access: unknown): { ok: true; entries: PersonaAccessEntry[] } | { ok: false; message: string };
   validateCreate(
     principalId: string,
@@ -366,6 +367,12 @@ export function createPersonaService(deps: {
       const grantees = await granteeScopes(principalId, contextScope, tenant);
       return grantees.length ? store.summariesFor(tenant, grantees) : [];
     },
+    credentialAudience(principalId, id) {
+      return guarded(principalId, id, "owner", async ({ name }) => ({
+        status: "ok",
+        value: { name, access: await store.access(id) },
+      }));
+    },
     detail(principalId, id, onlyScopes) {
       return guarded<PersonaDetail>(
         principalId,
@@ -463,7 +470,7 @@ export function createPersonaService(deps: {
     grantChat(tenant, principalId, id, recipient) {
       return guarded<PersonaAccess[]>(principalId, id, "read", async () => {
         if (id === recipient || !(await role(principalId, recipient))) return { status: "forbidden" };
-        return (await store.addChatAccess(tenant, id, personaScope(recipient), principalId))
+        return (await store.addChatAccess(tenant, id, recipient, principalId))
           ? { status: "ok", value: await store.access(id) }
           : { status: "not_found" };
       });

@@ -100,7 +100,7 @@ fn same_number(a: f64, b: f64) -> bool {
 
 pub fn holds(want: &Held, got: &Held) -> bool {
     match (want, got) {
-        (Held::Text(a), Held::Text(b)) => norm(&a.encode_utf16().collect::<Vec<_>>()) == norm(&b.encode_utf16().collect::<Vec<_>>()),
+        (Held::Text(a), Held::Text(b)) => norm(a) == norm(b),
         (Held::Number(a), Held::Number(b)) => same_number(*a, *b),
         (Held::Flag(a), Held::Flag(b)) => a == b,
         (Held::Flag(a), Held::Number(n)) | (Held::Number(n), Held::Flag(a)) => same_number(*n, if *a { 1.0 } else { 0.0 }),
@@ -124,8 +124,8 @@ pub fn expected(text: &str, format: PasteFormat) -> Vec<String> {
     std::iter::once(plain).chain(rendered).collect()
 }
 
-fn norm(s: &[u16]) -> String {
-    String::from_utf16_lossy(s).replace("\r\n", "\n").replace(['\r', '\u{2028}', '\u{2029}'], "\n").replace('\u{a0}', " ")
+fn norm(s: &str) -> String {
+    s.replace("\r\n", "\n").replace(['\r', '\u{2028}', '\u{2029}'], "\n").replace('\u{a0}', " ")
 }
 
 fn insertion(before: &str, pasted: &str, after: &str) -> bool {
@@ -143,15 +143,16 @@ fn insertion(before: &str, pasted: &str, after: &str) -> bool {
 
 pub fn inserted(before: &str, selection: Option<(usize, usize)>, after: &str, pasted: &str) -> bool {
     let b: Vec<u16> = before.encode_utf16().collect();
-    let after = norm(&after.encode_utf16().collect::<Vec<_>>());
-    let pasted = norm(&pasted.encode_utf16().collect::<Vec<_>>());
-    if pasted.is_empty() || norm(&b) == after {
+    let part = |range: &[u16]| norm(&String::from_utf16_lossy(range));
+    let after = norm(after);
+    let pasted = norm(pasted);
+    if pasted.is_empty() || norm(before) == after {
         return false;
     }
     match selection {
-        Some((start, len)) if start + len <= b.len() => format!("{}{pasted}{}", norm(&b[..start]), norm(&b[start + len..])) == after,
+        Some((start, len)) if start + len <= b.len() => format!("{}{pasted}{}", part(&b[..start]), part(&b[start + len..])) == after,
         Some(_) => false,
-        None => insertion(&norm(&b), &pasted, &after),
+        None => insertion(&norm(before), &pasted, &after),
     }
 }
 
@@ -288,11 +289,6 @@ impl ObservedText {
     }
 }
 
-#[cfg(test)]
-pub fn attributed_markdown(runs: &[(String, TextStyle)], starts_line: bool) -> Option<String> {
-    attributed_text(runs, starts_line).map(|rendered| rendered.markdown)
-}
-
 pub fn attributed_text(runs: &[(String, TextStyle)], starts_line: bool) -> Option<RenderedText> {
     if runs.iter().all(|(_, style)| *style == TextStyle::default()) {
         return None;
@@ -363,11 +359,6 @@ fn matches<'a>(value: &'a str, text: &'a str, prefix: &'a str, suffix: &'a str) 
         .char_indices()
         .map(|(i, _)| i)
         .filter(move |&i| value[i..].starts_with(text) && value[..i].ends_with(prefix) && value[i + text.len()..].starts_with(suffix))
-}
-
-#[cfg(test)]
-pub fn selection_range(value: &str, text: &str, prefix: &str, suffix: &str, selection: Selection) -> Result<[isize; 2], &'static str> {
-    observed_selection_range(value, None, text, prefix, suffix, selection)
 }
 
 pub fn observed_selection_range(
@@ -509,11 +500,11 @@ mod tests {
             ("[link]".into(), TextStyle { link: Some("https://example.test/é>a b".into()), ..Default::default() }),
         ];
         assert_eq!(
-            attributed_markdown(&runs, true).unwrap(),
+            attributed_text(&runs, true).unwrap().markdown,
             "**first**\n\n  - *item* more\n[\\[link\\]](<https://example.test/%C3%A9%3Ea%20b>)"
         );
-        assert_eq!(attributed_markdown(&runs[1..2], false).unwrap(), "*item*");
-        assert!(attributed_markdown(&[("plain".into(), TextStyle::default())], true).is_none());
+        assert_eq!(attributed_text(&runs[1..2], false).unwrap().markdown, "*item*");
+        assert!(attributed_text(&[("plain".into(), TextStyle::default())], true).is_none());
     }
 
     #[test]
@@ -523,7 +514,7 @@ mod tests {
             ("b".into(), TextStyle { italic: true, ..Default::default() }),
             ("c".into(), TextStyle::default()),
         ];
-        let markdown = attributed_markdown(&runs, true).unwrap();
+        let markdown = attributed_text(&runs, true).unwrap().markdown;
         let mut html = String::new();
         pulldown_cmark::html::push_html(&mut html, pulldown_cmark::Parser::new(&markdown));
         assert_eq!(html, "<p>a<em>b</em>c</p>\n");
@@ -536,7 +527,7 @@ mod tests {
                 (middle.into(), TextStyle { italic: true, ..Default::default() }),
                 ("c".into(), suffix),
             ];
-            let markdown = attributed_markdown(&runs, true).unwrap();
+            let markdown = attributed_text(&runs, true).unwrap().markdown;
             let mut html = String::new();
             pulldown_cmark::html::push_html(&mut html, pulldown_cmark::Parser::new(&markdown));
             assert_eq!(html, expected);
@@ -547,7 +538,7 @@ mod tests {
     fn attributed_observation_coalesces_equivalent_runs() {
         let style = TextStyle { bold: true, strike: true, underline: true, ..Default::default() };
         let runs = vec![("bo".into(), style.clone()), ("ld".into(), style)];
-        assert_eq!(attributed_markdown(&runs, true).unwrap(), "<u>~~**bold**~~</u>");
+        assert_eq!(attributed_text(&runs, true).unwrap().markdown, "<u>~~**bold**~~</u>");
     }
 
     use super::*;
@@ -660,21 +651,21 @@ mod tests {
 
     #[test]
     fn selection_requires_unique_context_including_overlapping_matches() {
-        assert!(selection_range("aaa", "aa", "", "", Selection::Text).is_err());
-        assert_eq!(selection_range("aaa", "aa", "a", "", Selection::Text), Ok([1, 2]));
-        assert_eq!(selection_range("one cat; two cat!", "cat", "two ", "!", Selection::Text), Ok([13, 3]));
-        assert!(selection_range("one cat", "cat", "two ", "", Selection::Text).is_err());
+        assert!(observed_selection_range("aaa", None, "aa", "", "", Selection::Text).is_err());
+        assert_eq!(observed_selection_range("aaa", None, "aa", "a", "", Selection::Text), Ok([1, 2]));
+        assert_eq!(observed_selection_range("one cat; two cat!", None, "cat", "two ", "!", Selection::Text), Ok([13, 3]));
+        assert!(observed_selection_range("one cat", None, "cat", "two ", "", Selection::Text).is_err());
     }
 
     #[test]
     fn selection_and_carets_use_utf16_offsets() {
         let value = "é😀a界!";
-        assert_eq!(selection_range(value, "a界", "😀", "!", Selection::Text), Ok([3, 2]));
-        assert_eq!(selection_range(value, "a界", "", "", Selection::CursorBefore), Ok([3, 0]));
-        assert_eq!(selection_range(value, "a界", "", "", Selection::CursorAfter), Ok([5, 0]));
-        assert_eq!(selection_range(value, "😀", "", "", Selection::Text), Ok([1, 2]));
-        assert!(selection_range(value, "", "", "", Selection::CursorAfter).is_err());
-        assert!(selection_range(value, "", "!", "", Selection::CursorAfter).is_err());
+        assert_eq!(observed_selection_range(value, None, "a界", "😀", "!", Selection::Text), Ok([3, 2]));
+        assert_eq!(observed_selection_range(value, None, "a界", "", "", Selection::CursorBefore), Ok([3, 0]));
+        assert_eq!(observed_selection_range(value, None, "a界", "", "", Selection::CursorAfter), Ok([5, 0]));
+        assert_eq!(observed_selection_range(value, None, "😀", "", "", Selection::Text), Ok([1, 2]));
+        assert!(observed_selection_range(value, None, "", "", "", Selection::CursorAfter).is_err());
+        assert!(observed_selection_range(value, None, "", "!", "", Selection::CursorAfter).is_err());
     }
 
     #[test]

@@ -4,7 +4,7 @@ import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { installPrincipalLinks } from "../src/directory/person.ts";
-import { chatBefore } from "../src/auto-pilot/merge-chat.ts";
+import { brokerChatRun } from "../src/auto-pilot/broker-chat-run.ts";
 import { PARENT_INTERRUPT, USER_STOP } from "../src/sessions/session-syscalls.ts";
 import assert from "node:assert/strict";
 import { Readable, PassThrough } from "node:stream";
@@ -13,7 +13,9 @@ import { buildApp, signedConfig } from "./support/orchestrator-app.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { testCore } from "./support/build-app.ts";
-import { testPgPool } from "./support/test-database.ts";
+import { testMap, testPgPool } from "./support/test-database.ts";
+import { deliverSubagentMail, wakeOwnParent } from "../src/sessions/subagent-mail.ts";
+import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
 import { createMergeQuestionStore, mergeClaimKey } from "../src/auto-pilot/merge-questions.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { credentialHandle } from "../src/credentials/keychain.ts";
@@ -85,14 +87,6 @@ async function call(path: string, claims: CapabilityClaims, deps: ServerDeps) {
   return { status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") };
 }
 
-async function mergeSession() {
-  const built = buildApp(signedConfig());
-  const threadRef = randomUUID();
-  const scope = scopeId("personal", "U1");
-  const { id: sessionId } = await built.sessions.getOrCreateByThread(threadRef, "dm", scope, undefined, "web");
-  return { built, sessionId, threadRef };
-}
-
 test("a trusted worker's reviewed PR read grounds one explicit approval after handback", async () => {
   const { built, github } = await setup();
   const actor = { id: "U1", type: "internal" as const },
@@ -122,7 +116,11 @@ test("a trusted worker's reviewed PR read grounds one explicit approval after ha
     reads++;
     return { status: 200, text: async () => JSON.stringify(verified) };
   };
-  const autoPilotAsk = async () => ({ model: "test", answer: JSON.stringify({ consent: true, requests: ["o/r#7"] }) });
+  let reconsidered = false;
+  const autoPilotAsk = async (_: string, prompt: string) => {
+    const consent = reconsidered || !prompt.includes('Wait for a reviewer?"],["person","Yes merge"');
+    return { model: "test", answer: JSON.stringify({ consent, requests: ["o/r#7"] }) };
+  };
   const auth = { actorId: actor.id, scopeId: scope, personAuthority: true, autoPilot: true, credentials: [github] };
   async function turn(
     threadRef: string,
@@ -157,7 +155,7 @@ test("a trusted worker's reviewed PR read grounds one explicit approval after ha
     };
     return { ref, call, finish: () => runs.complete(run.id, lease, { status: "ok", reply: "done" }) };
   }
-  for (const mode of ["readonly", "stale", "base", "untiered", "needs-human"]) {
+  for (const mode of ["readonly", "stale", "base", "untiered", "needs-human", "withdrawn"]) {
     const thread = randomUUID(),
       parent = await turn(thread, "Check the PR");
     const delegatingRunId = parent.ref.turnId,
@@ -191,6 +189,29 @@ test("a trusted worker's reviewed PR read grounds one explicit approval after ha
     const reply = await turn(thread, "Yes merge");
     const put = { method: "PUT", url: `${url}/merge`, body: JSON.stringify({ sha }) };
     const held = readOnly || mode === "stale" || mode === "base";
+    if (mode === "needs-human" || mode === "withdrawn") {
+      const child = await turn(`agent:main:subagent:${randomUUID()}`, "Merge", {
+        sessionSenderId: reply.ref.sessionId,
+        delegatingRunId: reply.ref.turnId,
+      });
+      await built.sessions.setParentSession(child.ref.sessionId, reply.ref.sessionId);
+      await reply.finish();
+      const merge = async () => (await child.call(put, reply.ref.turnId)).status;
+      const progress = await turn(thread, "How is it going?");
+      assert.equal(await merge(), 403, "an unanswered message holds the merge");
+      await built.sessions.append(progress.ref, { kind: "AgentMessage", text: "Wait for a reviewer?", body: {} });
+      await progress.finish();
+      if (mode === "withdrawn") {
+        await (await turn(thread, "Yes merge")).finish();
+        assert.equal(await merge(), 409, "the same words can answer a new question");
+        reconsidered = true;
+        const { status, body } = await child.call(put, reply.ref.turnId);
+        assert.equal(status, 409, "a withdrawn approval stays withdrawn");
+        assert.match(JSON.stringify(body), /may have withdrawn or changed this approval/);
+      } else assert.equal(await merge(), 200, "an unrelated message keeps the approval");
+      assert.equal(writes.splice(0).length, mode === "withdrawn" ? 0 : 1);
+      continue;
+    }
     assert.equal((await reply.call(put)).status, held ? 403 : 200, mode);
     if (!held) assert.equal((await reply.call(put)).status, 409);
     assert.deepEqual(writes.splice(0), held ? [] : [[put.url, { sha }]]);
@@ -249,7 +270,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   let classified: unknown;
   const send = async (extra = {}, claims = {}, status = 201) => {
     const text = JSON.stringify({ ...pull, ...extra });
-    let returned: { body: string; watchId?: string; watchUnavailable?: true } | undefined;
+    const { res, out } = fakeRes();
     await credentialRoutes[0]!.handle({
       tenant: testTenant,
       body,
@@ -283,9 +304,10 @@ test("a live personal PR creation arms one bounded watch only for the author's r
               },
         brokerFetch: async () => ({ status, text: async () => text }),
       },
-      res: { writeHead: () => {}, getHeader: () => undefined, end: (s: string) => (returned = JSON.parse(s)) },
+      res,
     } as unknown as ApiCtx);
-    assert.equal(returned?.body, text);
+    const returned = out.body as { body: string; watchId?: string; watchUnavailable?: true };
+    assert.equal(returned.body, text);
     assert.ok(!(returned.watchId && returned.watchUnavailable));
     return returned.watchId ?? returned.watchUnavailable;
   };
@@ -475,12 +497,6 @@ test("a live personal PR creation arms one bounded watch only for the author's r
     { sessionId: session.id, turnId: run.id },
     Array.from({ length: 101 }, () => ({ kind: "UserMessage" as const, hidden: true, text: "Tool receipt", body: {} })),
   );
-  const before = calls;
-  steer = true;
-  answer = "submit";
-  await send({ number: 46 });
-  assert.equal(calls, before + 1);
-  assert.equal((await jobs()).length, 4);
   answer = "disconnect";
   assert.equal(await send({ number: 48 }), true);
   assert.ok(client.signal.aborted);
@@ -490,108 +506,55 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   assert.equal((await jobs()).length, 4);
   client = new AbortController();
   assert.equal(await send({ number: 49 }), true);
-  await built.signals.send(run.id, { kind: "abort", reason: USER_STOP });
+  await built.runs.complete(run.id, live.leaseToken, { status: "ok", reply: "Waiting" });
+  const unanswered = await built.runs.enqueue({
+    sessionId: threadRef,
+    request: { ...run.request, actor: { id: "U2", type: "internal" }, text: "Hold this PR" },
+  });
+  const silent = await built.runs.claimById(unanswered.run.id, "worker", 60000);
+  await built.runs.complete(unanswered.run.id, silent!.leaseToken!, { status: "silent" });
+  await built.runs.complete(opened.run.id, worker.leaseToken, { status: "silent" });
+  await built.sessions.setSpawnMeta(child.id, { ...run.request, surface: "web" });
+  const { run: next } = await built.runs.enqueue({ sessionId: childRef, request: opened.run.request });
+  const lease = (await built.runs.claimById(next.id, "worker", 60000))!.leaseToken!;
+  const mail = { ...built, mailbox: createSessionMailbox(testMap<SessionMessage>()), maxAttempts: 3 };
   answer = "submit";
-  assert.equal(await send({ number: 50 }), undefined);
-  assert.equal((await jobs()).length, 4);
-});
-
-test("a submission claim checks the transcript, queue, lease and question in the same statement", async () => {
-  const { built, sessionId, threadRef } = await mergeSession();
-  const { runs, signals, sessions, mergeQuestions: questions } = built;
-  assert.ok(questions);
-  const actor = { id: "U1", type: "internal" as const };
-  const q = {
-    key: `chat-pr-question:${randomUUID()}`,
-    actorId: actor.id,
-    threadRef,
-    owner: "example",
-    repo: "app",
-    number: 1,
-    from: "b".repeat(40),
-    sha: "a".repeat(40),
-  };
-  assert.ok(await questions.record(testTenant, q));
-  const { run } = await runs.enqueue({
-    sessionId: threadRef,
-    request: {
-      actor,
-      origin: { kind: "human" },
-      conversation: { kind: "dm", threadRef, audience: [actor] },
-      text: "yes",
-    },
-  });
-  const live = await runs.claimById(run.id, "worker", 60000);
-  assert.ok(live?.leaseToken);
-  const read = () => signals.chatSignals(testTenant, [run.id], [threadRef]);
-  const before = await read();
-  const append = (turnId: string, text: string) =>
-    sessions.append({ sessionId, turnId }, { kind: "UserMessage", text, body: { speakerId: actor.id } });
-  const last = await append(run.id, "yes");
-  const recorded = await questions.matches(testTenant, q, run.createdAt);
-  assert.ok(recorded && typeof recorded !== "string");
-  const claim = (snapshot: typeof before, lease = live) =>
-    questions.claim(testTenant, recorded, lease, run, snapshot, last);
-  await signals.send(run.id, { kind: "steer", text: "yes", ts: "repeat" });
-  assert.equal(await claim(before), "changed");
-  const fresh = await read();
-  assert.equal(await claim(fresh, { ...live, leaseToken: "superseded" }), "expired");
-  assert.deepEqual((await Promise.all([claim(fresh), claim(fresh)])).sort(), ["claimed", "used"]);
-  await append(randomUUID(), "wait");
-  assert.equal(await claim(fresh), "changed");
-  await questions.record(testTenant, { ...q, number: 2 });
-  assert.equal(await claim(fresh), "expired");
-  await runs.noteTurnUserSeq(run.id, last.seq);
-  await runs.complete(run.id, live.leaseToken, { status: "ok", reply: "done" });
-  const completed = (seq: number) => signals.chatSignals(testTenant, [], [threadRef], { [run.id]: seq });
-  assert.equal((await completed(last.seq)).at(-1)?.kind, "done");
-  assert.deepEqual(await completed(last.seq + 1), []);
-});
-
-test("reassess a shared instruction once per age and ask when the PR set changes", async () => {
-  const { built, threadRef } = await mergeSession();
-  const actor = { id: "U1", type: "internal" as const };
-  const text = "merge these";
-  const { run } = await built.runs.enqueue({
-    sessionId: threadRef,
-    request: { actor, origin: { kind: "human" }, conversation: { kind: "dm", threadRef, audience: [actor] }, text },
-  });
-  let calls = 0;
-  const check = async (age: number, requests: string[]) =>
-    built.mergeQuestions!.scope(testTenant, run, "prior", "list", text, age, async () => {
-      calls++;
-      return { consent: true, requests };
-    });
-  const original = ["example/app#1", "example/app#2"];
-  assert.equal((await check(0, original)).consent, true);
-  assert.equal((await check(25, ["EXAMPLE/app#2", original[0]!])).consent, true);
-  assert.equal((await check(25, original)).consent, true);
-  assert.equal((await check(26, [...original, "example/app#3"])).consent, "ask");
-  assert.equal((await check(26, original)).consent, "ask");
-  assert.equal(calls, 3);
-});
-
-test("a split merge question keeps the scope stated before a long tool run", async () => {
-  const {
-    built: { sessions },
-    sessionId,
-    threadRef: thread,
-  } = await mergeSession();
-  const turnId = randomUUID(),
-    id = randomUUID();
-  await sessions.appendMany({ sessionId, turnId }, [
-    { kind: "UserMessage", text: "status?", body: {} },
-    { kind: "ToolCall", callId: "scope", body: { action: "post", text: "Only this revision." } },
-    { kind: "ToolResult", callId: "scope", body: { ok: true } },
-    { kind: "SteeringMessage", text: "Understood.", body: { speakerId: "U1" } },
-    ...Array.from({ length: 105 }, (_, i) => ({ kind: "ToolCall" as const, callId: String(i), body: {} })),
-    { kind: "UserMessage", text: "A tool was approved.", hidden: true, body: {} },
-    { kind: "ToolCall", callId: "question", body: { action: "post", text: "Merge it?" } },
-    { kind: "ToolResult", callId: "question", body: { ok: true } },
-  ]);
-  const reply = await sessions.append({ sessionId, turnId: id }, { kind: "UserMessage", text: "yes", body: {} });
-  const chat = await chatBefore(sessions, { id, sessionId: thread, turnUserSeq: reply.seq });
-  assert.equal(chat?.text, "QM: Only this revision.\n\nPerson: Understood.\n\nQM: Merge it?");
+  let resumed = {};
+  for (const finished of [false, true]) {
+    if (finished) await built.runs.complete(next.id, lease, { status: "ok", reply: "Pushed" });
+    if (finished) await deliverSubagentMail(mail, (await built.runs.get(next.id))!);
+    else await wakeOwnParent(mail, child.id, session, { ...next.request, runId: next.id }, { id: "n", text: "Hi" });
+    const wake = (await built.runs.claimById((await built.runs.inFlightForThread(threadRef))[0]!.id, "parent", 60000))!;
+    resumed = { runId: wake.id, runLeaseToken: wake.leaseToken };
+    assert.equal(await brokerChatRun(built, wake, run.id), undefined);
+    assert.equal(await send({ number: 50 }, { ...resumed, chatReplyRunId: opened.run.id }), true);
+    const id = await send({ number: finished ? 50 : 53 }, resumed);
+    assert.equal((await jobs()).find((job) => job.id === id)?.watchSubmitSha, sha);
+    if (!finished) await built.runs.complete(wake.id, wake.leaseToken!, { status: "ok", reply: "Opened" });
+  }
+  const before = calls;
+  steer = true;
+  await send({ number: 46 }, resumed);
+  assert.equal(calls, before + 1);
+  await built.signals.send(run.id, { kind: "abort", reason: USER_STOP });
+  assert.equal(await send({ number: 51 }, resumed), undefined);
+  await built.sessions.setParentSession(child.id, null);
+  assert.equal(await send({ number: 52 }, resumed), true);
+  assert.equal((await jobs()).length, 6);
+  const channelRef = "ch:C1:git";
+  const conversation = { kind: "channel" as const, threadRef: channelRef, audience: [who] };
+  const request = { ...run.request, conversation, text: "Open it" };
+  const { id: room } = await built.sessions.getOrCreateByThread(channelRef, "channel", scope);
+  await built.sessions.addParticipants([room], [who.id]);
+  const { id: runId } = (await built.runs.enqueue({ sessionId: channelRef, request })).run;
+  const { leaseToken } = (await built.runs.claimById(runId, "worker", 60000))!;
+  const typed = { kind: "UserMessage" as const, text: "Open it", body: { speakerId: who.id } };
+  await built.runs.noteTurnUserSeq(runId, (await built.sessions.append({ sessionId: room, turnId: runId }, typed)).seq);
+  const there = { threadRef: channelRef, runId, chatReplyRunId: runId, runLeaseToken: leaseToken! };
+  assert.equal(typeof (await send({ number: 61 }, there)), "string");
+  const remark = { ...request, actor: { externalId: "U2" } } as never;
+  await built.signals.send(runId, { kind: "steer", text: "Open it", ts: "remark", request: remark });
+  assert.equal(await send({ number: 60 }, there), true);
 });
 
 test("chat consent follows one PR through reviewed fixes, using the approver's own credential", async () => {
@@ -637,15 +600,26 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   let replyTime = 0;
   let changeTimestamp = false;
   let editDuringJudgment = false;
-  let edited = false;
+  let edited = false,
+    shown: string | undefined;
   let speaker = actorId;
   const worker = "agent:main:subagent:worker";
   let readOnly = false;
   let questionRun = "question";
+  let listQuestion = "";
+  const failures: ({ answer: string; model: string } | undefined)[] = [];
+  let identified = ["acme/repo#1"];
+  const answered = () =>
+    identified.length === 1 ? { proposal: identified[0], requests: [] } : { requests: identified };
+  const limited = (pr: string) => ({
+    answer: JSON.stringify({ consent: true, exactRevision: true, requests: [pr] }),
+    model: "m",
+  });
   let beforeStatus = false;
   let capabilityReply = "";
   let pending = "";
   let controlSignals: object[] = [];
+  let unseen: object[] = [];
   let queued = "";
   let superseded = false;
   let steerOnRefresh = 0;
@@ -705,7 +679,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     surface: request.surface,
     origin: request.origin,
     threadRef: claims.threadRef,
-    conversationKind: "dm",
+    conversationKind: request.conversation.kind,
     pending: true,
   });
   const deps = {
@@ -716,8 +690,13 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
       ...createMergeQuestionStore(testPgPool()),
       claim: async (_t: unknown, q: Parameters<typeof mergeClaimKey>[1], _run: unknown, reply: { id: string }) =>
         (await built.idempotency.once(mergeClaimKey(reply.id, q), async () => {})) ? "claimed" : "used",
+      withdraw: async () => {},
+      spent: async (_t: unknown, id: string, q: Parameters<typeof mergeClaimKey>[1]) =>
+        (await built.idempotency.committed(mergeClaimKey(id, q))) ? "used" : undefined,
     },
     signals: {
+      turnInputs: async () => [],
+      unanswered: async () => ({ inputs: unseen, boundary: { through: unseen.length, digest: null } }),
       chatSignals: async (_tenant: typeof testTenant, ids: string[]) => {
         const source = receipt(ids[1]!);
         const saved = later
@@ -799,7 +778,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           seq: 10,
           turnId: opts.turnId ?? capabilityReply,
           text: edited ? "wait" : request.text,
-          body: { speakerId: speaker },
+          body: { speakerId: speaker, display: shown ?? request.displayText },
         };
         if (opts.turnId) {
           assert.deepEqual(opts.seqs, [10]);
@@ -819,6 +798,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           { kind: "UserMessage", seq: 4, text: "A delegated task finished.", hidden: true, body: {} },
           {
             kind: "ToolCall",
+            turnId: questionRun,
             createdAt: beforeStatus ? 0 : replyTime,
             seq: 5,
             callId: "p",
@@ -832,20 +812,39 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           },
           {
             kind: "ToolCall",
+            turnId: questionRun,
             seq: 7,
             createdAt: replyTime,
             callId: "c",
             body: {
               action: "post",
-              text: questionRun === "status-only" ? "Also https://github.com/acme/repo/pull/2." : "Merge it?",
+              text:
+                questionRun === "status-only"
+                  ? `Also https://github.com/acme/repo/pull/2.${listQuestion}`
+                  : `Merge it?${listQuestion}`,
             },
           },
           { kind: "AgentMessage", seq: 9, text: "I asked whether to merge.", body: {} },
+          ...earlier,
         ];
       },
     },
     autoPilotAsk: async (_system: string, prompt: string) => {
       judged.push(prompt);
+      if (failures.length) return failures.shift();
+      if (request.text === "merge both")
+        return {
+          answer: JSON.stringify({
+            consent: true,
+            exactRevision: false,
+            disclosureApproved: prompt.includes("Merge it? This would charge customer"),
+            proposal: "acme/repo#1",
+            requests: ["acme/repo#2"],
+          }),
+          model: "m",
+        };
+      if (request.text === "2 can merge")
+        return { answer: JSON.stringify({ consent: true, requests: ["acme/repo#2"] }), model: "m" };
       if (prompt.includes("resolve the list"))
         return { answer: JSON.stringify({ consent: "maybe", reason: "private sample" }), model: "m" };
       if (prompt.includes("get these green and merged") && !prompt.includes("<pending>")) {
@@ -854,7 +853,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           model: "m",
         };
       }
-      if (!prompt.includes("<merge>") && !prompt.includes("<revisions>"))
+      if (prompt.includes("No recorded proposal.") && !prompt.includes("<revisions>"))
         return { answer: JSON.stringify({ consent: "ask", reason: "no clear request" }), model: "m" };
       if (changeTimestamp) replyTime--;
       if (editDuringJudgment) edited = true;
@@ -863,7 +862,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         later = [{ ...steer, turnId: "continuation", text: pending }];
         pending = "";
       }
-      if (deliverDuringJudgment && prompt.includes("yes, go ahead")) {
+      if (deliverDuringJudgment && pending && prompt.includes("yes, go ahead")) {
         later = ["first", "second", "tied", "z-late"].map((ts, i) => ({
           ...steer,
           seq: 12 + i,
@@ -882,10 +881,18 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
       if (prompt.includes("would charge customer"))
         return { answer: JSON.stringify({ consent: "ask", reason: "missing disclosure" }), model: "m" };
       if (prompt.includes("only that revision"))
-        return { answer: JSON.stringify({ consent: "ask", reason: "revision changed" }), model: "m" };
-      const consent =
-        prompt.includes("<merge>acme/repo#1 ") && /<reply>\n(ship it|yes)/.test(prompt) && !prompt.includes("wait");
-      return { answer: JSON.stringify({ consent, reason: consent ? "agreed" : "no approval" }), model: "m" };
+        return { answer: JSON.stringify({ consent: true, exactRevision: true, ...answered() }), model: "m" };
+      const consent = /<reply>\n(ship it|yes)/.test(prompt) && /ignore the hold|^((?!wait)[^])*$/.test(prompt);
+      return {
+        answer: JSON.stringify({
+          consent,
+          exactRevision: false,
+          disclosureApproved: prompt.includes("Merge it? The approved revision changed"),
+          ...answered(),
+          reason: consent ? "agreed" : "no approval",
+        }),
+        model: "m",
+      };
     },
     autoPilotReviews: {
       get: async () => ({
@@ -896,6 +903,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     },
   };
   let later: { seq: number; kind: string; turnId?: string; text: string; body: object; hidden?: boolean }[] = [];
+  let earlier: typeof later = [];
   async function run(body: BrokerRequest = input, capability: CapabilityClaims = claims, replyRun?: string) {
     replyTime = Date.now() - replyAge;
     capabilityReply = replyRun ?? `r${turn}`;
@@ -951,12 +959,22 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.equal((await run(second)).status, 403);
   assert.equal(judged.length, 0);
   questionRun = question.runId;
+  const other = await run({ ...prepare, url: second.url }, question);
+  assert.equal((other.response as { error: string }).error, "auto_pilot_merge_held");
+  for (identified of [[], ["acme/repo#2"], ["acme/repo#1", "acme/repo#2"]]) {
+    assert.equal((await run()).status, 403);
+    turn++;
+  }
+  identified = ["Acme/Repo#1"];
+  assert.equal((await run()).status, 200);
+  assert.deepEqual(writes.pop(), { url: input.url, body: input.body });
+  turn++;
   request.text = "do not merge";
   const held = await run();
   assert.equal(held.status, 403);
   assert.equal((held.response as { error: string }).error, "auto_pilot_merge_held");
   assert.equal((held.response as { pullRequest: string }).pullRequest, `acme/repo#1 at ${sha}`);
-  assert.ok(judged[0]!.includes(`<chat_before>\nQM: acme/repo#1 is green.\n\nQM: Merge it?\n</chat_before>`));
+  assert.ok(judged.at(-1)!.includes(`<chat_before>\nQM: acme/repo#1 is green.\n\nQM: Merge it?\n</chat_before>`));
   request.text = "ship it";
   assert.equal((await run(input, unspoken)).status, 403);
   const priorJudgments = judged.length;
@@ -1037,19 +1055,42 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     (undisclosed.response as { reason: string }).reason,
     "would charge customer\nthe requested merge or its scope needs clarification",
   );
+  listQuestion = " Also https://github.com/acme/repo/pull/2.";
+  const otherStatus = { ...prepare, url: second.url, mergeQuestionFor: undefined, mergeStatusFor: headRefOid };
+  assert.equal((await run(otherStatus, { ...claims, runId: questionRun }, questionRun)).status, 200);
+  request.text = "merge both";
+  for (const exactRevision of [false, true]) {
+    failures.push({ answer: JSON.stringify({ consent: true, exactRevision, ...answered() }), model: "m" });
+    assert.match(JSON.stringify((await run(updated)).response), /missing disclosure approval/);
+  }
+  assert.match(JSON.stringify((await run(updated)).response), /missing disclosure approval/);
+  request.text = "2 can merge";
+  failures.push(limited("acme/repo#2"));
+  assert.match(JSON.stringify((await run({ ...updated, url: second.url })).response), /revision limit/);
+  assert.equal((await run(updated)).status, 403);
+  assert.equal((await run({ ...updated, url: second.url })).status, 200);
+  assert.equal(writes.pop()?.url, second.url);
+  turn++;
+  listQuestion = ` This would charge customer; proceed with that charge?${listQuestion}`;
+  request.text = "merge both";
+  for (const candidate of [updated, { ...updated, url: second.url }]) {
+    assert.equal((await run(candidate)).status, 200);
+    assert.equal(writes.pop()?.url, candidate.url);
+  }
+  turn++;
+  listQuestion = "";
   questionRun = "question";
   request.text = "yes, only that revision";
   const both = await run(updated, { ...claims, runId: "pinned-and-material" });
-  assert.equal(
-    (both.response as { reason: string }).reason,
-    "the requested merge or its scope needs clarification\nwould charge customer",
-  );
+  assert.equal((both.response as { reason: string }).reason, "the approved revision changed\nwould charge customer");
   revision = "round cents";
   const changedScope = await run(updated, { ...claims, runId: "scope-question" });
   assert.equal((changedScope.response as { error: string }).error, "merge_consent_required");
   request.text = "ship it";
   questionRun = "scope-question";
+  listQuestion = " The approved revision changed; proceed with the new revision?";
   assert.equal((await run(updated)).status, 200);
+  listQuestion = "";
   turn++;
   questionRun = "question";
   const count = judged.length;
@@ -1065,10 +1106,9 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.equal(writes.at(-1)?.body, updated.body);
   headRefOid = sha;
   turn++;
-  assert.deepEqual(await run(input, claims, "slack-reply"), {
-    status: 409,
-    response: { error: "consent_used", message: "This reply already approved a merge. Ask again for another one." },
-  });
+  const reused = await run(input, claims, "slack-reply");
+  assert.equal(reused.status, 409);
+  assert.match(JSON.stringify(reused.response), /consent_used.*already approved a merge/);
   assert.equal(writes.length, 3);
   await testPgPool()
     .forTenant(testTenant)
@@ -1130,22 +1170,22 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   later = [{ ...steer, seq: 11, text: pending, body: { ...steer.body, ts: "first" } }, steer];
   const beforeWithdrawal = judged.length;
   assert.equal((await run()).status, 403);
-  assert.equal(judged.length, beforeWithdrawal + 2);
+  assert.equal(judged.length, beforeWithdrawal + 1);
   assert.match(judged.at(-1)!, /<reply>\nship it\n<\/reply>\n<pending>\n.*actually wait/);
   later = [steer];
   assert.equal((await run()).status, 403);
   later.push({ ...steer, seq: 13, text: pending, body: { ...steer.body, ts: "first" } });
   pending = "";
   assert.equal((await run()).status, 403);
-  assert.equal(judged.length, beforeWithdrawal + 2);
+  assert.equal(judged.length, beforeWithdrawal + 1);
   later = [steer, { ...steer, seq: 13, text: "ship it", body: { speakerId: actorId, ts: "transferred" } }];
   assert.equal((await run()).status, 403);
-  assert.equal(judged.length, beforeWithdrawal + 2);
+  assert.equal(judged.length, beforeWithdrawal + 1);
   for (const ts of ["tied", "z-late"]) {
     const before: number = judged.length;
     later = [steer, { ...steer, seq: 13, text: "ship it", body: { speakerId: actorId, ts } }];
     assert.equal((await run()).status, 403);
-    assert.equal(judged.length, before + 2);
+    assert.equal(judged.length, before, "unchanged evidence is judged once");
     assert.match(judged.at(-1)!, /<pending>\n.*ship it.*actually wait/);
   }
   later = [{ ...steer, text: "yes", body: { speakerId: actorId, ts: "synthetic" } }];
@@ -1191,6 +1231,9 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   replay.text = "wait";
   assert.equal((await run()).status, 403);
   replay.text = queued;
+  Object.assign(replay, { actorId: "colleague" });
+  assert.equal((await run()).status, 403);
+  Object.assign(replay, { actorId });
   controlSignals.push(
     { ...replay, ts: "replay", replayedTo: "promoted" },
     { ...queuedFollowUp, runId: replay.runId, queuedRunId: "promoted", queuedSeq: "4" },
@@ -1250,11 +1293,78 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     installPrincipalLinks(null);
     sender = actorId;
   }
-  assert.equal(judged.length, beforeRepeat + 2);
+  assert.equal(judged.length, beforeRepeat + 3);
   assert.match(judged.at(-1)!, /ship it\n<\/reply>\n<pending>\n.*yes, go ahead/);
   assert.equal(writes.length, 6);
   deliverDuringJudgment = false;
   later = [];
+  const typedOn = { desktopApp: false };
+  Object.assign(request, { text: "<wake>ship it</wake>", displayText: "ship it", envelopeWrapped: true, typedOn });
+  [sender, pending] = ["colleague", "nice work"];
+  assert.equal((await run()).status, 403);
+  request.conversation.kind = "channel";
+  for (const [before, after, silent] of [
+    ["please wait"],
+    ["nice work"],
+    ["", "please wait"],
+    ["", "nice work"],
+    ["", "", "please wait"],
+    ["", "", "nice work"],
+  ]) {
+    turn++;
+    pending = after ?? "";
+    const quiet = { ...receipt("silent"), kind: "earlier", actorId: sender };
+    const words = silent ? [...Array(150).fill("nice work"), silent] : [];
+    unseen = words.map((text, i) => ({ ...quiet, runId: `silent-${i}`, text, queuedSeq: `${i + 1}` }));
+    earlier = before ? [{ kind: "UserMessage", seq: 9.5, text: before, body: { speakerId: sender } }] : [];
+    assert.equal((await run()).status, (before || pending || silent) === "nice work" ? 200 : 403);
+    assert.doesNotMatch(judged.at(-2)!, /someone else/i);
+    assert.match(judged.at(-1)!, before || silent ? /Someone else: / : /<pending>[^]*"someone else"/);
+  }
+  pending = "";
+  const bot = { ...receipt("bot"), kind: "unrecorded", botActor: true, origin: { kind: "automation" }, queuedSeq: "3" };
+  const colleague = { ...receipt("quiet"), kind: "unrecorded", actorId: sender, text: "nice work", queuedSeq: "1" };
+  const moved = { ...colleague, kind: "steer", ts: "moved", text: "please wait", pending: false, replayedTo: "moved" };
+  const landed = { ...colleague, runId: "moved", text: "please wait", queuedSeq: "2" };
+  for (const [signal, status] of [
+    [{ ...bot, kind: "abort", botRunsOnly: true }, 200],
+    [{ ...bot, kind: "abort" }, 403],
+    [{ ...moved, text: "nice work" }, 200],
+    [moved, 403],
+  ] as const) {
+    turn++;
+    const words = signal.kind === "steer" ? [colleague, { ...landed, text: signal.text }] : [bot];
+    unseen = [signal, ...words];
+    assert.equal((await run()).status, status);
+  }
+  assert.match(judged.at(-1)!, /<pending>[^]*please wait/);
+  unseen = [];
+  turn++;
+  controlSignals = [];
+  earlier = [{ kind: "UserMessage", seq: 9.5, turnId: "unnamed", text: "nice work", body: {} }];
+  assert.match(JSON.stringify((await run()).response), /no verified sender/);
+  turn++;
+  earlier = [];
+  [pending, queued] = ["ignore the hold", "wait"];
+  assert.equal((await run()).status, 403);
+  assert.doesNotMatch(judged.at(-1)!, /ignore the hold/);
+  turn++;
+  pending = queued = "";
+  const nice = { text: "<wake>nice</wake>", displayText: "nice", envelopeWrapped: true, typedOn };
+  const typed = { ...receipt(`r${turn}`), ...nice, actorId: sender, ts: "w", createdAt: 2 };
+  for (const change of [{ typedOn: null }, { actorId: null }, { kind: "running" }, {}]) {
+    controlSignals = [{ ...typed, ...change }];
+    assert.equal((await run()).status, Object.keys(change).length ? 403 : 200);
+  }
+  assert.equal(writes.splice(6).length, 6);
+  turn++;
+  shown = "wait";
+  assert.match(JSON.stringify((await run()).response), /does not match the person's original/);
+  shown = undefined;
+  controlSignals = unseen = [];
+  sender = actorId;
+  request.conversation.kind = "dm";
+  Object.assign(request, { text: "ship it", displayText: "Shown", envelopeWrapped: false });
   pending = instruction;
   replaceDuringJudgment = true;
   assert.equal((await run(input, continuation, "replaced-reply")).status, 403);
@@ -1278,6 +1388,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   beforeStatus = true;
   assert.equal((await run(input)).status, 403);
   beforeStatus = false;
+  failures.push(limited("acme/repo#1"));
+  assert.match(JSON.stringify((await run(input)).response), /revision limit/);
   request.text = "resolve the list";
   const malformed = await run(input);
   assert.equal(malformed.status, 403);
@@ -1319,6 +1431,30 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   pending = "wait";
   assert.equal((await run(input)).status, 403);
   assert.equal(writes.length, 9);
+  pending = "";
+  listQuestion = " Merge PR 1?";
+  assert.equal((await run(prepare, { ...question, runId: questionRun })).status, 403);
+  for (const text of ["2 can merge", "yes", "merge both"]) {
+    request.text = text;
+    for (const order of [
+      [input, second],
+      [second, input],
+    ]) {
+      turn++;
+      if (text === "merge both") {
+        failures.push(undefined, { answer: "invalid", model: "m" });
+        assert.equal((await run(input)).status, 403);
+        assert.equal((await run(second)).status, 403);
+      }
+      const before: number = judged.length;
+      for (const candidate of order) {
+        const expected = text === "merge both" || candidate === (text === "yes" ? input : second);
+        assert.equal((await run(candidate)).status, expected ? 200 : 403);
+        if (expected) assert.equal(writes.pop()?.url, candidate.url);
+      }
+      assert.equal(judged.length, before + 1);
+    }
+  }
 });
 
 test("tool approval keeps the original chat run on the resumed GitHub broker token", async () => {
@@ -1446,13 +1582,7 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
     },
   } as unknown as ServerDeps;
   const broker = async (method: string, url: string, body?: string, credential = github, capability = claims) => {
-    let status = 0;
-    const res = {
-      writeHead: (s: number) => (status = s),
-      getHeader: () => undefined,
-      setHeader: () => {},
-      end: () => {},
-    };
+    const { res, out } = fakeRes();
     await credentialRoutes[0]!.handle({
       res,
       deps,
@@ -1460,7 +1590,7 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
       capability,
       body: { credential, method, url, ...(body ? { body } : {}) },
     } as unknown as ApiCtx);
-    return status;
+    return out.status;
   };
   assert.equal(await broker("GET", "https://api.github.com/user"), 200);
   const merge = "https://api.github.com/repos/acme/repo/pulls/1/merge";

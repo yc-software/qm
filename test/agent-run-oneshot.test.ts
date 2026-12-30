@@ -201,7 +201,13 @@ test(
       assert.equal(rows.length, outputs.length);
       for (const [step, output] of outputs.entries()) {
         const { usage, ...row } = rows[step]!;
-        assert.deepEqual(row, { turnSeq: null, step, model: "claude-haiku-4-5", truncated: false });
+        assert.deepEqual(row, {
+          turnSeq: null,
+          step,
+          model: "claude-haiku-4-5",
+          truncated: false,
+          transport: { billing: "model_gateway", provider: "anthropic" },
+        });
         const { costUsd, ...tokens } = usage!;
         assert.deepEqual(tokens, { input: 1200, output, cacheRead: 0, cacheWrite: 0, totalTokens: 1200 + output });
         assert.ok(Math.abs(costUsd - (1200 * card.input + output * card.output) / 1_000_000) < 1e-12);
@@ -223,7 +229,7 @@ test("oneShot removes its temp dirs even when the session call throws", async ()
 
   const fakeModel = { id: "claude-sonnet-4-5" } as unknown as Parameters<typeof oneShot>[1];
 
-  await assert.rejects(oneShot(prefix, fakeModel, "test-key", "system", "prompt"));
+  await assert.rejects(oneShot(prefix, fakeModel, { anthropic: "test-key" }, "system", "prompt"));
 
   const after = countTempDirs(`${prefix}-agent-`);
   assert.equal(after, before, "oneShot must leave no agent dirs behind");
@@ -241,7 +247,7 @@ test("oneShot completes an authenticated Pi turn", async (t) => {
   assert(baseModel);
   const model = { ...baseModel, baseUrl: url };
 
-  assert.equal(await oneShot("pi-positive-test", model, "test-key", "system", "hello"), "working");
+  assert.equal(await oneShot("pi-positive-test", model, { anthropic: "test-key" }, "system", "hello"), "working");
   assert.equal(apiKey, "test-key");
   assert.match(requestBody, /system/);
   assert.match(requestBody, /hello/);
@@ -277,7 +283,9 @@ test("oneShot routes configured models through the model gateway without mutatin
   );
 
   assert.equal(
-    await oneShot("pi-direct-test", directModel, "direct-provider-key", "system", "hello", { modelGateway }),
+    await oneShot("pi-direct-test", directModel, { anthropic: "direct-provider-key" }, "system", "hello", {
+      modelGateway,
+    }),
     "gateway",
   );
   assert.deepEqual(requests, [
@@ -336,7 +344,7 @@ test("oneShot stops a request whose abort lands before Pi starts its run", { tim
     controller.abort();
   }) as AbortSignal["addEventListener"];
 
-  const outcome = await oneShot("pi-abort-test", model, "test-key", "system", "hello", { signal }).then(
+  const outcome = await oneShot("pi-abort-test", model, { anthropic: "test-key" }, "system", "hello", { signal }).then(
     (text) => ({ text }),
     (error: unknown) => ({ error }),
   );

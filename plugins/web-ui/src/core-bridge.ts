@@ -6,7 +6,7 @@ import { api, ApiError, NetworkError, webFetch, withBase } from "./core-fetch.ts
 import { streamedAnswer } from "./timeline.ts";
 import { fetchServerSentEvents } from "@tanstack/ai-client";
 import { postCallText, postResultOk } from "./surface-post.ts";
-import type { RuntimeChange, RuntimeConfig } from "./runtime-config-cache.ts";
+import type { ModelAccount, RuntimeChange, RuntimeConfig } from "./runtime-config-cache.ts";
 import type { ChatBrowseStatus } from "./session-list.ts";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { Attachment } from "@earendil-works/pi-web-ui";
@@ -639,6 +639,7 @@ export interface RunPoll {
   finishedAt?: number | null;
 }
 export interface TurnOptions {
+  modelAccount?: ModelAccount;
   effortLevel?: string;
   fastMode?: boolean;
   scopeId?: string | null;
@@ -651,7 +652,9 @@ export interface TurnOptions {
 export async function deleteEphemeralSession(threadRef: string, keepalive = false): Promise<void> {
   const path = `/api/ephemeral?threadRef=${encodeURIComponent(threadRef)}`;
   if (keepalive) {
-    void webFetch(withBase(path), { method: "DELETE", keepalive: true }).catch(() => {});
+    void webFetch(withBase(path), { method: "DELETE", keepalive: true }).catch((e) =>
+      swallow("web-ui: delete ephemeral session", e),
+    );
     return;
   }
   await api<{ deleted?: boolean }>(path, { method: "DELETE" }).catch((e) =>
@@ -869,7 +872,7 @@ const CHAT_PREF_DEFAULTS: Record<ChatPrefKey, boolean> = {
 const CHAT_PREF_CACHE_PREFIX = "chat-pref:";
 
 const chatPrefValues = new Map<ChatPrefKey, boolean>();
-const chatPrefTouched = new Set<ChatPrefKey>();
+const chatPrefChosenAt = new Map<ChatPrefKey, number>();
 const chatPrefListeners = new Set<() => void>();
 
 function cachedChatPref(key: ChatPrefKey): boolean {
@@ -905,9 +908,10 @@ function applyChatPref(key: ChatPrefKey, value: boolean): void {
 }
 
 function writeChatPref(key: ChatPrefKey, value: boolean): void {
-  chatPrefTouched.add(key);
+  const at = Date.now();
+  chatPrefChosenAt.set(key, at);
   applyChatPref(key, value);
-  void putUiState(key, value, Date.now()).catch((error: unknown) => reportHandledError("web:save_chat_pref", error));
+  void putUiState(key, value, at).catch((error: unknown) => reportHandledError("web:save_chat_pref", error));
 }
 
 export function pinLatestPrompt(): boolean {
@@ -926,6 +930,10 @@ export function setAlwaysSteer(value: boolean): void {
   writeChatPref(ALWAYS_STEER_KEY, value);
 }
 
+export function reloadChatPref(key: string | undefined): void {
+  if (key && Object.hasOwn(CHAT_PREF_DEFAULTS, key)) void loadChatPrefs();
+}
+
 export function onChatPrefsChange(listener: () => void): () => void {
   chatPrefListeners.add(listener);
   return () => chatPrefListeners.delete(listener);
@@ -936,7 +944,7 @@ export async function loadChatPrefs(): Promise<void> {
     (Object.keys(CHAT_PREF_DEFAULTS) as ChatPrefKey[]).map(async (key) => {
       try {
         const rec = await fetchUiState(key);
-        if (chatPrefTouched.has(key)) return;
+        if (rec.updatedAt < (chatPrefChosenAt.get(key) ?? 0)) return;
         applyChatPref(key, typeof rec.value === "boolean" ? rec.value : CHAT_PREF_DEFAULTS[key]);
       } catch (error) {
         reportHandledError("web:load_chat_pref", error);
@@ -1005,6 +1013,7 @@ export interface SteerContext {
   channelName?: string | null;
   remark?: boolean;
   spoken?: boolean;
+  modelAccount?: ModelAccount;
 }
 
 export async function signalLiveRun(
@@ -1024,6 +1033,7 @@ export async function signalLiveRun(
           ...(context.channelName ? { channelName: context.channelName } : {}),
           ...(context.remark ? { remark: true } : {}),
           ...(context.spoken ? { spoken: true } : {}),
+          ...(context.modelAccount ? { modelAccount: context.modelAccount } : {}),
         }
       : {};
   try {
@@ -1210,15 +1220,10 @@ async function driveApproval(
   onWork?: WorkObserver,
   slot?: RunSlot,
 ): Promise<void> {
-  const gen = beginSubmit(slot);
   const partial = placeholderAssistant(model);
   const work: WorkBlock = { status: "thinking", activity: [] };
-  (partial as AssistantWork).work = work;
-  const notify = (): void => onWork?.(work);
-  try {
-    notify();
-    stream.push({ type: "start", partial });
-    stream.push({ type: "text_start", contentIndex: 0, partial });
+  const onError = (e: unknown): void => fail(stream, partial, approvalFailureMessage(e));
+  await placeholderTurn(stream, partial, work, onWork, slot, onError, async (notify, gen) => {
     const submit = await api<{ status?: string; runId?: string; reply?: string; reason?: string }>(
       `/api/approvals/${encodeURIComponent(decision.requestId)}`,
       {
@@ -1237,15 +1242,37 @@ async function driveApproval(
     if (submit.status === "pending_approval") {
       throw new Error(submit.reason?.trim() ? submit.reason : APPROVAL_NOT_APPLIED_MESSAGE);
     }
-    work.status = "complete";
-    work.finishedAt = Date.now();
-    notify();
+    settle(work, notify, "complete");
     finish(stream, partial, { acc: "", startOffset: 0, lastProgressAt: now() }, submit.reply ?? "");
-  } catch (e) {
-    work.status = "failed";
-    work.finishedAt = Date.now();
+  });
+}
+
+function settle(work: WorkBlock, notify: () => void, status: "complete" | "failed"): void {
+  work.status = status;
+  work.finishedAt = Date.now();
+  notify();
+}
+
+async function placeholderTurn(
+  stream: AssistantMessageEventStream,
+  partial: AssistantMessage,
+  work: WorkBlock,
+  onWork: WorkObserver | undefined,
+  slot: RunSlot | undefined,
+  onError: (e: unknown) => void,
+  body: (notify: () => void, gen: number) => Promise<void>,
+): Promise<void> {
+  const gen = beginSubmit(slot);
+  (partial as AssistantWork).work = work;
+  const notify = (): void => onWork?.(work);
+  try {
     notify();
-    fail(stream, partial, approvalFailureMessage(e));
+    stream.push({ type: "start", partial });
+    stream.push({ type: "text_start", contentIndex: 0, partial });
+    await body(notify, gen);
+  } catch (e) {
+    settle(work, notify, "failed");
+    onError(e);
   } finally {
     dropStopForGeneration(slot, gen);
   }
@@ -1286,6 +1313,7 @@ function turnRequestBody(
     threadRef,
     ...(thinkingLevel && model ? { model, thinkingLevel } : {}),
     ...(typeof turnOptions.fastMode === "boolean" ? { fastMode: turnOptions.fastMode } : {}),
+    ...(turnOptions.modelAccount ? { modelAccount: turnOptions.modelAccount } : {}),
     ...(timezone ? { timezone } : {}),
     ...(turnOptions.scopeId ? { scopeId: turnOptions.scopeId } : {}),
     ...(turnOptions.channelName ? { channelName: turnOptions.channelName } : {}),
@@ -1308,8 +1336,8 @@ export function submitTurn<T>(
 }
 
 export async function fireTurn(threadRef: string, text: string, selection: ComposerSubmission): Promise<void> {
-  const { model, thinkingLevel, fastMode, attachments } = selection;
-  const turn = turnRequestBody(threadRef, text, model, () => ({ effortLevel: thinkingLevel, fastMode }), {
+  const { model, thinkingLevel, fastMode, modelAccount, attachments } = selection;
+  const turn = turnRequestBody(threadRef, text, model, () => ({ effortLevel: thinkingLevel, fastMode, modelAccount }), {
     idempotencyKey: mintSendKey(),
     attachments,
   });
@@ -1347,21 +1375,19 @@ async function drive(
   slot?: RunSlot,
   onSendIssues?: SendIssueObserver,
 ): Promise<void> {
-  const gen = beginSubmit(slot);
   const partial = placeholderAssistant(model);
   const work: WorkBlock = { status: "thinking", activity: [] };
-  (partial as AssistantWork).work = work;
-  const notify = (): void => onWork?.(work);
-  try {
-    notify();
-    stream.push({ type: "start", partial });
-    stream.push({ type: "text_start", contentIndex: 0, partial });
-
+  const onError = (e: unknown): void => {
+    if (!(e instanceof NetworkError)) return fail(stream, partial, errChain(e));
+    const errorMessage = "Message wasn’t sent. Check your connection and try again.";
+    const message = latestUserMessage(agent);
+    if (message) message.sendFailure = errorMessage;
+    fail(stream, partial, errorMessage, true);
+  };
+  await placeholderTurn(stream, partial, work, onWork, slot, onError, async (notify, gen) => {
     const { text, attachments, idempotencyKey, issues, droppedIds, retryable } = await latestUserTurn(agent);
     if ((!text.trim() && attachments.length === 0) || retryable.length > 0) {
-      work.status = "failed";
-      work.finishedAt = Date.now();
-      notify();
+      settle(work, notify, "failed");
       if (issues.length) {
         (partial as AssistantWork).sendFailed = "attachments";
         (partial as AssistantWork).droppedAttachmentIds = droppedIds;
@@ -1388,33 +1414,15 @@ async function drive(
     }
 
     if (submit.status === "pending_approval") {
-      work.status = "failed";
-      work.finishedAt = Date.now();
-      notify();
+      settle(work, notify, "failed");
       (partial as AssistantWork).sendBlocked = "pending_approval";
       fail(stream, partial, submit.reason ?? PENDING_APPROVAL_REASON);
       return;
     }
 
-    work.status = "complete";
-    work.finishedAt = Date.now();
-    notify();
+    settle(work, notify, "complete");
     finish(stream, partial, { acc: "", startOffset: 0, lastProgressAt: now() }, submit.reply ?? "");
-  } catch (e) {
-    work.status = "failed";
-    work.finishedAt = Date.now();
-    notify();
-    if (e instanceof NetworkError) {
-      const errorMessage = "Message wasn’t sent. Check your connection and try again.";
-      const message = latestUserMessage(agent);
-      if (message) message.sendFailure = errorMessage;
-      fail(stream, partial, errorMessage, true);
-      return;
-    }
-    fail(stream, partial, errChain(e));
-  } finally {
-    dropStopForGeneration(slot, gen);
-  }
+  });
 }
 
 async function resumeDrive(
@@ -1428,7 +1436,6 @@ async function resumeDrive(
   seedText?: string,
   seedWork?: Pick<WorkBlock, "startedAt" | "activity">,
 ): Promise<void> {
-  const gen = beginSubmit(slot);
   const partial = placeholderAssistant(model);
   const baseline = (run: RunPoll | undefined): string =>
     (run?.partial?.length ?? 0) > (seedText?.length ?? 0) ? run!.partial! : (seedText ?? "");
@@ -1436,19 +1443,13 @@ async function resumeDrive(
   const work: WorkBlock = seedWork
     ? { status: "working", startedAt: seedWork.startedAt, activity: seedWork.activity }
     : { status: "thinking", activity: [] };
-  (partial as AssistantWork).work = work;
-  const notify = (): void => onWork?.(work);
-  try {
-    notify();
-    stream.push({ type: "start", partial });
-    stream.push({ type: "text_start", contentIndex: 0, partial });
+  const onError = (e: unknown): void => fail(stream, partial, errChain(e));
+  await placeholderTurn(stream, partial, work, onWork, slot, onError, async (notify, gen) => {
     const st: Acc = { acc: "", startOffset: 0, lastProgressAt: now() };
     if (seedText?.trim()) pushDelta(stream, partial, st, seedText);
     const located = typeof target === "string" ? { runId: target, run: knownRun } : await target;
     if (!located) {
-      work.status = "complete";
-      work.finishedAt = Date.now();
-      notify();
+      settle(work, notify, "complete");
       finish(stream, partial, st, st.acc);
       return;
     }
@@ -1456,14 +1457,7 @@ async function resumeDrive(
     (partial as AssistantWork).streamingBaseline = baseline(initialRun);
     if (initialRun && applyRun(stream, partial, st, initialRun, notify) === "terminal") return;
     await followRun(stream, partial, located.runId, signal, notify, st, slot, gen);
-  } catch (e) {
-    work.status = "failed";
-    work.finishedAt = Date.now();
-    notify();
-    fail(stream, partial, errChain(e));
-  } finally {
-    dropStopForGeneration(slot, gen);
-  }
+  });
 }
 
 async function followRun(
@@ -1479,7 +1473,8 @@ async function followRun(
   try {
     if (slot && slot.stopGeneration === gen) {
       slot.runId = runId;
-      void signalLiveRun(slot, "abort", undefined, { threadRef: null }).catch(() => {
+      void signalLiveRun(slot, "abort", undefined, { threadRef: null }).catch((error: unknown) => {
+        reportHandledError("web:request_stop", error);
         if (slot.generation !== gen || slot.stopGeneration !== gen) return;
         slot.stopGeneration = null;
         slot.onStopError?.("Could not request stop. Try again.");

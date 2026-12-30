@@ -11,6 +11,11 @@ export const FEATURES = {
     hint: "Each bot opens a private main chat that can work directly or start separate sessions. Phone widths keep the sessions sidebar. Turning this off restores the ordinary sidebar on reload and ordinary chat behavior on the next turn. Trial: review by 2027-01-15 and remove the flag when the layout is settled.",
   },
   inbox_loops: { label: "Inbox Loops", personalOnly: true },
+  watch_without_approval: {
+    label: "Allow private watches without an approval card",
+    personalOnly: true,
+    hint: "Skip confirmation for private watches on existing feeds. Shared watches, feed registration and connection changes still require approval. This does not grant access to any account.",
+  },
   meeting_recorder: {
     label: "Meeting recorder",
     personalOnly: true,
@@ -21,7 +26,7 @@ export const FEATURES = {
   auto_pilot: {
     label: "Auto-pilot",
     personalOnly: true,
-    hint: "Shows the selected people's agent the auto-pilot skill and holds their code on the agent's computers until it is reviewed: a git push or an app publish from one is refused until a review of that exact content is recorded. With a steer decision rule saved, it also adds the guardrails that fit their current work to their agent's tool results. Applies on their next turn. Temporary, for rollout: by 2026-12-16 the flag is deleted and the hold applies to everyone.",
+    hint: "Shows the selected people's agent the auto-pilot skill and holds their code on the agent's computers until it is reviewed: a git push or an app publish from one is refused until a review of that exact content is recorded. It also gives them a Full autonomy switch in their own settings, which skips their approvals. With a steer decision rule saved, it also adds the guardrails that fit their current work to their agent's tool results. Applies on their next turn. Temporary, for rollout: by 2026-12-16 the flag is deleted and the hold applies to everyone.",
   },
   team_scopes: { label: "Team scopes", orgOnly: true },
   ui_canvas: {

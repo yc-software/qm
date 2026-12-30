@@ -9,6 +9,7 @@ import { personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { brokerConnectorCall } from "../connector-broker.ts";
 import { watchCreatedPull, watchFailure } from "../../auto-pilot/watch-created-pull.ts";
 import { watchSubmissionHold } from "../../auto-pilot/watch-submission.ts";
+import { fullAutonomyCall } from "../../auto-pilot/full-autonomy.ts";
 import { sendJson } from "../http.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { orgId as configOrgId } from "../../config.ts";
@@ -18,7 +19,7 @@ import { brokerCredentialReader, personalCredentialId } from "../../credentials/
 import { readApprovalPolicy } from "../../auto-pilot/approval-policy.ts";
 import { memoryForRequest } from "./memory-access.ts";
 import { recordMergeContext } from "../../auto-pilot/merge-context.ts";
-import { chatMergeConsent, type ConsentCheck } from "../../auto-pilot/merge-consent.ts";
+import { chatMergeConsent, refusalStatus, type ConsentCheck } from "../../auto-pilot/merge-consent.ts";
 
 export function appBorrows(ctx: BaseCtx): (deployment: string, slug: string) => Promise<boolean> {
   return async (deployment, slug) => {
@@ -89,6 +90,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
         : {}),
       ...(deps.autoPilotReviews ? { reviews: deps.autoPilotReviews } : {}),
       ...(approvedMerge ? { approvedMerge } : {}),
+      fullAutonomy: () => fullAutonomyCall(deps, capability),
     });
   const result = await call();
   if (capability && upstreamStatus(result) === 201) {
@@ -121,7 +123,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
     capability,
     target,
   );
-  if ("refusal" in decision) return sendJson(res, 403, decision.refusal);
+  if ("refusal" in decision) return sendJson(res, refusalStatus(decision), decision.refusal);
   if (!result.mergeConsent) return sendJson(res, result.status, result.json);
   const personal = personalScope(capability.actorId);
   if (

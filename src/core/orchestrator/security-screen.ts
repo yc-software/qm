@@ -7,7 +7,7 @@ import { estimateCostUsd } from "../../ratelimit/budget.ts";
 import type { TurnLlmRequestRecord } from "../../agent/agent.ts";
 import { errMessage, swallow, swallowAs } from "../../util/errors.ts";
 import { sleep } from "../../util/async.ts";
-import { headSlice } from "../../util/text.ts";
+import { headSlice } from "../../../plugins/chassis/src/text.ts";
 import { SECURITY_FLAGGED, type AuditEvent } from "../../audit/audit-log.ts";
 import {
   recordedMessageTimestamps,
@@ -670,6 +670,7 @@ export interface ToolResultScreenTurn {
   authorizeCommand: ApprovalLedger["authorizeCommand"];
   audit: InboundScreenTurn["audit"];
   quarantineReleaseApprovals: ApprovalLedger["quarantineReleaseApprovals"];
+  fullAutonomy: { on: boolean };
 }
 
 export function createToolResultScreen(turn: ToolResultScreenTurn) {
@@ -682,6 +683,7 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
     authorizeCommand,
     audit,
     quarantineReleaseApprovals,
+    fullAutonomy,
   } = turn;
   return async ({
     tool,
@@ -734,6 +736,7 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
       });
       if (
         !turnLocal &&
+        !fullAutonomy.on &&
         input.botActor !== true &&
         !quarantineReleaseApprovals.some(
           (qa) =>

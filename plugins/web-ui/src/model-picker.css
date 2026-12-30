@@ -212,8 +212,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.loadout-name {
   color: var(--foreground);
   font-weight: 400;
 }
@@ -225,6 +223,10 @@
   font-size: 11px;
   line-height: 14px;
   white-space: nowrap;
+}
+.loadout-source {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .loadout-details .loadout-bolt {
   align-self: center;
@@ -318,7 +320,8 @@
   margin-right: 26px;
 }
 .loadout-make-default,
-.loadout-default-star {
+.loadout-default-star,
+.loadout-remove {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -333,19 +336,14 @@
   border-radius: 6px;
   background: transparent;
   color: var(--muted-foreground);
-  font: inherit;
-  font-size: 11px;
   cursor: pointer;
   opacity: 0;
   pointer-events: none;
 }
-.loadout-row:hover .loadout-make-default,
-.loadout-row:has(:focus-visible) .loadout-make-default {
-  opacity: 1;
-  pointer-events: auto;
-}
 .loadout-make-default:hover,
-.loadout-make-default:focus-visible {
+.loadout-make-default:focus-visible,
+.loadout-remove:hover,
+.loadout-remove:focus-visible {
   background: var(--secondary);
   color: var(--foreground);
 }
@@ -366,47 +364,21 @@
 .loadout-default-star svg {
   fill: currentColor;
 }
-@media (hover: none) {
-  .loadout-make-default,
-  .loadout-default-star {
-    opacity: 1;
-    pointer-events: auto;
-  }
-}
 .loadout-remove {
-  position: absolute;
-  top: 50%;
   right: 8px;
-  margin-top: -13px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
   padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted-foreground);
-  cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
 }
-.loadout-row:hover .loadout-remove,
-.loadout-row:has(:focus-visible) .loadout-remove {
+.loadout-row:is(:hover, :has(:focus-visible)) :is(.loadout-make-default, .loadout-remove) {
   opacity: 1;
   pointer-events: auto;
 }
 @media (hover: none) {
+  .loadout-make-default,
+  .loadout-default-star,
   .loadout-remove {
     opacity: 1;
     pointer-events: auto;
   }
-}
-.loadout-remove:hover,
-.loadout-remove:focus-visible {
-  background: var(--secondary);
-  color: var(--foreground);
 }
 .loadout-shortcut {
   flex: none;

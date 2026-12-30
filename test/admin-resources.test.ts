@@ -143,12 +143,14 @@ test("branding governance validates, round-trips through surface-config, clears,
     assert.equal((await brand({ accent: "#abcde" })).status, 400);
     assert.equal((await brand({ accent: "#aabbccddee" })).status, 400);
     assert.equal(
-      (await brand({ accent: "#6366f1", mark: "Q", selfLabel: "{{qm}}", orgName: "Acme Corp" })).status,
+      (await brand({ accent: "#6366f1", mark: "Q", selfLabel: "{{qm}}", orgName: "Acme Corp", greeting: "Hi {there}" }))
+        .status,
       200,
     );
     const readBack = (await srv.read(ORG)).branding;
     assert.equal(readBack?.accent, "#6366f1");
     assert.equal(readBack?.orgName, "Acme Corp");
+    assert.equal(readBack?.greeting, "Hi there");
     assert.deepEqual(await surfaceBranding(), { orgName: "Acme Corp", accent: "#6366f1", mark: "Q", selfLabel: "qm" });
     assert.equal((await brand({ mark: "<b>xy" })).status, 200);
     assert.equal((await surfaceBranding())?.mark, "bx");

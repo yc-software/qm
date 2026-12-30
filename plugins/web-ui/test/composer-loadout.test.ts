@@ -16,25 +16,15 @@ import {
 } from "../src/composer-loadout.ts";
 import type { ModelOption } from "../src/model-options.ts";
 
-test("saved loadouts migrate harness prefixes once and keep every model across default and account preferences", () => {
+test("saved loadouts keep every model across default and account preferences", () => {
   const dom = new JSDOM("", { url: "http://localhost/" });
   const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: dom.window.localStorage });
   try {
     for (const key of ["web-ui:loadout", "web-ui:loadout:account:a", "web-ui:loadout:account:b"]) {
       const others = ["provider:model", "c", "d", "e", "f", "g", "h"].map((id) => entry(id, "medium"));
-      localStorage.setItem(
-        key,
-        JSON.stringify([
-          entry("pi:alpha", "high", true),
-          entry("claude:alpha", "low"),
-          entry("pi:gpt-6.1-sol-ultrafast", "xhigh"),
-          ...others,
-        ]),
-      );
       const expected = [entry("alpha", "high", true), entry("gpt-6.1-sol-ultrafast", "xhigh"), ...others];
-      assert.deepEqual(loadLoadout(key), expected);
-      assert.deepEqual(JSON.parse(localStorage.getItem(key)!), expected);
+      localStorage.setItem(key, JSON.stringify([...expected, entry("alpha", "low")]));
       assert.deepEqual(loadLoadout(key), expected);
     }
   } finally {
@@ -237,5 +227,14 @@ test("picker models group by provider label, branded providers first and the res
       ["Abliteration", ["custom"], 1],
       ["Gateway", ["gateway/wafer/glm-5.3", "gateway/router/grok", "gateway/bedrock/glm"], 2],
     ],
+  );
+  const sourced = [
+    { ...as("a", "OpenAI", "openai"), source: "Shared gateway" },
+    { ...as("b", "OpenAI", "openai"), source: "Company OpenAI key" },
+    { ...as("c", "Anthropic", "anthropic"), source: "Shared gateway" },
+  ];
+  assert.deepEqual(
+    groupModelsByProvider(sourced).map(({ label }) => label),
+    ["Company OpenAI key", "Shared gateway · Anthropic", "Shared gateway · OpenAI"],
   );
 });

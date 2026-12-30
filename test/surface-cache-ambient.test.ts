@@ -1081,6 +1081,17 @@ test("a solicited ask in a group DM runs as the asking person via group-membersh
     assert.equal(session!.scopeId, `group:${container}`, "and it lives at the group scope");
     const participants = await built.sessions.participantsOf(session!.id);
     assert.deepEqual(participants, ["alice@acme.com"], "the turn ran as the asking person, not the system actor");
+    const conversation = { kind: "group" as const, threadRef: "grp:edited", channelRef: container, audience: [] };
+    const actor = { externalId: "alice@acme.com" };
+    const origin = { kind: "human" as const, messageTs: "500.1" };
+    await built.app.turn({ surface: "slack", conversation, actor, origin, text: "@bot group solicited reply" });
+    const edited = await built.sessions.getItems((await built.sessions.getByThread("grp:edited"))!.id);
+    assert.ok(
+      edited.some(
+        (e) =>
+          e.kind === "UserMessage" && e.text?.includes('given: "!post group solicited reply". Its work has finished'),
+      ),
+    );
   } finally {
     await built.runtime.stop();
   }

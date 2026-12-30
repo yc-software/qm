@@ -226,6 +226,11 @@ function trimmed(raw: unknown, max: number): string | undefined {
   return typeof raw === "string" && raw.trim() ? raw.trim().slice(0, max) : undefined;
 }
 
+function pickedAccount(raw: unknown) {
+  if (raw !== "company" && raw !== "anthropic" && raw !== "openai") return {};
+  return { modelAccount: raw } as const;
+}
+
 async function maySendToLinkedChat(ctx: ApiCtx, user: string, threadRef: string): Promise<boolean> {
   if (
     ctx.actor?.imp ||
@@ -258,6 +263,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     return sendJson(ctx.res, 400, { error: "empty message" });
   const timezone = trimmed(p.timezone, 64);
   const modelOptions = {
+    ...pickedAccount(p.modelAccount),
     ...(typeof p.model === "string" && p.model ? { model: p.model } : {}),
     ...(typeof p.thinkingLevel === "string" && p.thinkingLevel ? { thinkingLevel: p.thinkingLevel } : {}),
     ...(typeof p.fastMode === "boolean" ? { fastMode: p.fastMode } : {}),
@@ -413,7 +419,10 @@ async function webRunSignal(ctx: ApiCtx): Promise<void> {
     const scope = typeof p.scopeId === "string" && p.scopeId ? p.scopeId : undefined;
     const resolved = await resolveWebConversation(ctx, user, threadRef, scope, trimmed(p.channelName, 200));
     if ("error" in resolved) return sendJson(ctx.res, 403, resolved);
-    request = await webTurnSaid(ctx, user, resolved.conversation, threadRef, text);
+    request = {
+      ...(await webTurnSaid(ctx, user, resolved.conversation, threadRef, text)),
+      ...pickedAccount(p.modelAccount),
+    };
   }
   return postRunSignal({
     ...ctx,

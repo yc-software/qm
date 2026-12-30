@@ -105,7 +105,7 @@ final class ForegroundSyncTests: XCTestCase {
       configuration: configuration())
     let client = try XCTUnwrap(model.client)
     try client.saveSession("test")
-    addTeardownBlock { @MainActor in model.signOut() }
+    addTeardownBlock { @MainActor in client.signOut() }
     return (model, client)
   }
 

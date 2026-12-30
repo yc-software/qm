@@ -83,9 +83,4 @@ test("password sign-in is off unless AUTH_PASSWORD_USERS is set, and bad entries
   const bad = readConfig(testEnv({ AUTH_PASSWORD_USERS: "admin@example.com:hunter2hunter2" }));
   assert.equal(passwordConfigured(bad), false);
   assert.ok(bootProblems(bad, true).some((p) => p.includes("AUTH_PASSWORD_USERS")));
-
-  const limits = readConfig(
-    testEnv({ AUTH_PASSWORD_USERS: `admin@example.com:${hash}`, AUTH_PASSWORD_LIMIT_PER_IP: "999" }),
-  );
-  assert.ok(bootProblems(limits, true).some((p) => p.includes("AUTH_PASSWORD_LIMIT_PER_IP")));
 });

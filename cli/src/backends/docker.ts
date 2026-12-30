@@ -17,6 +17,7 @@ import {
   sleep,
   streamLabeled,
   tailString,
+  templatePath,
   which,
 } from "../util.ts";
 import { manifestRef, sandboxBaseRef } from "../manifest.ts";
@@ -93,12 +94,6 @@ const pgVolume = (ctx: DockerCtx): string => `${ctx.prefix}-pgdata`;
 const localSandboxImage = (config: QmConfig): string =>
   config.sandbox?.image ?? `${dockerPrefix(config).toLowerCase()}-sandbox-local:latest`;
 
-function localAgentSource(): Buffer {
-  const source = new URL("../../templates/aws/microvm-agent/agent.mjs", import.meta.url);
-  const packaged = new URL("../../../templates/aws/microvm-agent/agent.mjs", import.meta.url);
-  return readFileSync(existsSync(source) ? source : packaged);
-}
-
 function builtFrom(image: string): string | undefined {
   try {
     return capture("docker", [
@@ -120,7 +115,7 @@ function ensureLocalSandboxImage(config: QmConfig): string {
   if (builtFrom(image) === base) return image;
   const dir = mkdtempSync(join(tmpdir(), "qm-local-sandbox-"));
   try {
-    writeFileSync(join(dir, "agent.mjs"), localAgentSource());
+    writeFileSync(join(dir, "agent.mjs"), readFileSync(templatePath("aws/microvm-agent/agent.mjs")));
     writeFileSync(
       join(dir, "Dockerfile"),
       `ARG BASE\nFROM \${BASE}\nCOPY agent.mjs /opt/qm/agent.mjs\nENV HOME=/root\nWORKDIR /root\nEXPOSE 8080\nCMD ["node", "/opt/qm/agent.mjs"]\n`,

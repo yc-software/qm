@@ -83,20 +83,18 @@ export function notificationPrompt(): TemplateResult | typeof nothing {
     return nothing;
   return html`
     <div class="top-banner notify" role="status">
-      <span
-        >Get a notification when someone mentions you or ${brandName()} needs you in a conversation you aren't
-        viewing.</span
-      >
+      <span>${notificationPitch()}</span>
       <button class="top-banner-action" type="button" @click=${() => void turnOnNotifications()}>Turn on</button>
       <button class="top-banner-action" type="button" @click=${dismissPrompt}>Not now</button>
     </div>
   `;
 }
 
+const notificationPitch = (): string =>
+  `Get a notification when someone mentions you or ${brandName()} needs you in a conversation you aren't viewing.`;
+
 const notificationNote = (): string =>
-  Notification.permission === "granted"
-    ? "On in this app."
-    : `Get a notification when someone mentions you or ${brandName()} needs you in a conversation you aren't viewing.`;
+  Notification.permission === "granted" ? "On in this app." : notificationPitch();
 
 export function notificationsSettingsRow(): TemplateResult | typeof nothing {
   if (!offered()) return nothing;
