@@ -1,7 +1,7 @@
 import { meetingIdOf } from "../api/meeting-header.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
-import type { CronStore } from "../cron/cron-store.ts";
-import { personKey } from "../directory/person.ts";
+import { ownerCronContext, type CronStore } from "../cron/cron-store.ts";
+import { personKey, samePerson } from "../directory/person.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import type { RunStore } from "../runs/run-store.ts";
 import { cronIdOf, sessionOrigin, type SessionStore } from "../sessions/session-store.ts";
@@ -56,12 +56,16 @@ export async function fullAutonomyTurn(
       root = known.get(root.parentSessionId);
     }
     if (!root || root.parentSessionId) return false;
+    const origin = root.spawnMeta?.origin;
+    if (origin?.kind === "automation" && origin.requireCronApprovals) return false;
     const cronId = cronIdOf(root.threadRef);
     if (cronId) cronIds.add(cronId);
     else if (sessionOrigin(root.threadRef) !== "conversation" || carriesOthersWords(root.threadRef)) return false;
   }
   if (!cronIds.size) return true;
-  const marked = (await deps.crons?.list([...cronIds]))?.filter((cron) => cron.fullAutonomy === true);
+  const marked = (await deps.crons?.list([...cronIds]))?.filter(
+    (cron) => cron.fullAutonomy === true && samePerson(turn.actorId, cron.owner) && ownerCronContext(cron),
+  );
   return marked?.length === cronIds.size;
 }
 
