@@ -112,7 +112,6 @@ export function createSessionAdminReads(
          WHERE s.tenant_id = ${TENANT} AND s.scope_id = $1 AND ${lastActivityExpr("s")} >= $3
          ORDER BY c.created_at, c.session_id, c.seq`,
         [scope, sandboxId, since],
-        { timeoutMs: ADMIN_READ_TIMEOUT_MS },
       );
       return rows.map((row) => ({
         sessionId: row.session_id as string,
