@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-const bridge = fileURLToPath(new URL("../skills-seed/harness/scripts/bridge.mjs", import.meta.url));
+const scripts = fileURLToPath(new URL("../skills-seed/harness/scripts/", import.meta.url));
 
 const collector = fileURLToPath(new URL("../skills-seed/harness/scripts/collect-logs.mjs", import.meta.url));
 
@@ -44,7 +44,7 @@ test("the bridge restarts after a crash, replays its log after core was down and
   const root = mkdtempSync(join(tmpdir(), "harness-bridge-"));
   const sdk = join(root, "bin/node_modules/@anthropic-ai/claude-agent-sdk");
   mkdirSync(sdk, { recursive: true });
-  copyFileSync(bridge, join(root, "bin/bridge.mjs"));
+  for (const file of ["bridge.mjs", "claude-code.mjs"]) copyFileSync(join(scripts, file), join(root, "bin", file));
   copyFileSync(collector, join(root, "bin/collect-logs.mjs"));
   writeFileSync(
     join(sdk, "package.json"),
@@ -63,7 +63,7 @@ test("the bridge restarts after a crash, replays its log after core was down and
       archived = { ...(JSON.parse(raw) as { report: string; logs: string }), auth: req.headers.authorization };
       return res.writeHead(201, { "content-type": "application/json" }).end("{}");
     }
-    if (++calls <= 2) return res.writeHead(503).end("down");
+    if (++calls > 1 && calls <= 3) return res.writeHead(503).end("down");
     const body = JSON.parse(raw) as { events: Array<Record<string, unknown> & { seq: number }>; commandCursor: number };
     for (const e of body.events) received.set(e.seq, e);
     for (const e of received.values())
@@ -82,7 +82,13 @@ test("the bridge restarts after a crash, replays its log after core was down and
       commands.push({ seq: 4, type: "stop" });
     const ackedSeq = Math.max(0, ...received.keys());
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ ackedSeq, commands: commands.filter((c) => (c.seq as number) > body.commandCursor) }));
+    res.end(
+      JSON.stringify({
+        harness: "claude-code",
+        ackedSeq,
+        commands: commands.filter((c) => (c.seq as number) > body.commandCursor),
+      }),
+    );
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const { port } = server.address() as { port: number };
@@ -98,7 +104,7 @@ test("the bridge restarts after a crash, replays its log after core was down and
     MODEL_GATEWAY_URL: "http://127.0.0.1:9",
   };
   const sync = `http://127.0.0.1:${port}/sync`;
-  execFileSync(
+  await promisify(execFile)(
     "node",
     [
       script,

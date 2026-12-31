@@ -3,10 +3,13 @@ import { HARNESS_BRIDGE_AUD, mintCapabilityToken, SANDBOX_MODEL_AUD } from "../.
 import { samePerson } from "../../directory/person.ts";
 import {
   HARNESS_COMMAND_TYPES,
-  HARNESS_PERMISSION_MODES,
+  HARNESS_KINDS,
   HARNESS_WAIT_DEFAULT_SECONDS,
+  HARNESSES,
 } from "../../harness/harness-sessions.ts";
 import { harnessLaunchScript, HARNESS_SYNC_PATH } from "../../harness/harness-launch.ts";
+import { personalScope } from "../../types.ts";
+import { carriesPersonAuthority } from "../artifact-share.ts";
 import {
   HARNESS_ARCHIVE_PATH,
   releaseNoticeBody,
@@ -27,12 +30,16 @@ const archivesOff = (ctx: Pick<ApiCtx, "res">) =>
 
 const createBody = z.strictObject({
   purpose: z.string().trim().min(1),
-  harness: z.literal("claude-code").default("claude-code"),
+  harness: z.enum(HARNESS_KINDS).default("claude-code"),
   sandboxId: z.string().min(1).optional(),
   cwd: z.string().min(1),
-  model: z.string().min(1),
-  smallModel: z.string().min(1),
+  model: z.string().min(1).optional(),
+  smallModel: z.string().min(1).optional(),
   archivePaths: z.array(z.string().min(1)).default([]),
+  resume: z
+    .string()
+    .regex(/^[\w.-]{1,128}$/)
+    .optional(),
 });
 
 const commandBody = z.strictObject({
@@ -42,7 +49,8 @@ const commandBody = z.strictObject({
   behavior: z.enum(["allow", "deny"]).optional(),
   message: z.string().optional(),
   answers: z.record(z.string(), z.string()).optional(),
-  mode: z.enum(HARNESS_PERMISSION_MODES).optional(),
+  option: z.string().min(1).optional(),
+  value: z.string().min(1).optional(),
   reason: z.string().optional(),
 });
 
@@ -61,14 +69,26 @@ const syncBody = z.strictObject({
 async function create(ctx: ApiCtx) {
   const { capability, deps, res } = ctx;
   if (!capability?.threadRef) return sendJson(res, 403, { error: "conversation_token_required" });
-  if (!capability.internalAudience)
-    return sendJson(res, 403, {
-      error: "model_access_required",
-      message: "Claude Code runs on the company's models, which this conversation cannot use",
-    });
   const parsed = createBody.safeParse(ctx.body);
   if (!parsed.success) return sendJson(res, 400, { error: "bad_request", message: parsed.error.message });
-  const { sandboxId, cwd, model, smallModel, archivePaths, ...fields } = parsed.data;
+  const { sandboxId, cwd, model, smallModel, archivePaths, resume, ...fields } = parsed.data;
+  const { harness } = fields;
+  const { name, billing, companyModels } = HARNESSES[harness];
+  if (!capability.internalAudience)
+    return sendJson(res, 403, {
+      error: "internal_audience_required",
+      message: `${name} sessions start only from all-internal conversations`,
+    });
+  if (
+    !companyModels &&
+    (!carriesPersonAuthority(capability) || capability.scopeId !== personalScope(capability.actorId))
+  )
+    return sendJson(res, 403, {
+      error: "personal_conversation_required",
+      message: `${name} runs on the person's own ${billing}, so it starts only from their own 1:1 conversation`,
+    });
+  if (companyModels && (!model || !smallModel))
+    return sendJson(res, 400, { error: "bad_request", message: `${name} sessions need model and smallModel` });
   const computer = await (
     sandboxId
       ? deps.sandboxResources.access(capability.actorId, sandboxId)
@@ -86,6 +106,11 @@ async function create(ctx: ApiCtx) {
     return sendJson(res, 400, {
       error: "unknown_computer",
       message: computer?.message ?? "this conversation has no default computer; pass sandboxId",
+    });
+  if (!companyModels && computer.ownerScopeId !== capability.scopeId)
+    return sendJson(res, 403, {
+      error: "personal_computer_required",
+      message: `${name} keeps the person's own sign-in on its computer, so it runs only on one of their own`,
     });
   const session = await deps.harness.create({
     owner: capability.actorId,
@@ -114,14 +139,17 @@ async function create(ctx: ApiCtx) {
     );
   const script = harnessLaunchScript({
     sessionId: session.id,
+    harness,
     bridgeSource: await deps.harness.bridgeSource(),
+    driverSource: await deps.harness.bridgeSource(`${harness}.mjs`),
     ...(deps.sessionArchives ? { collectorSource: await deps.sessionArchives.collectorSource() } : {}),
     cwd,
-    model,
-    smallModel,
+    ...(model ? { model } : {}),
+    ...(smallModel ? { smallModel } : {}),
+    ...(resume ? { resume } : {}),
     archivePaths,
     token: await sessionToken(HARNESS_BRIDGE_AUD),
-    modelToken: await sessionToken(SANDBOX_MODEL_AUD),
+    ...(companyModels ? { modelToken: await sessionToken(SANDBOX_MODEL_AUD) } : {}),
   });
   audit(ctx, {
     principalId: capability.actorId,
@@ -155,6 +183,12 @@ async function read(ctx: ApiCtx) {
 async function command(ctx: ApiCtx) {
   const session = await owned(ctx);
   if (!session) return;
+  const { name, billing, companyModels } = HARNESSES[session.harness];
+  if (!companyModels && !carriesPersonAuthority(ctx.capability!))
+    return sendJson(ctx.res, 403, {
+      error: "personal_conversation_required",
+      message: `${name} runs on the person's own ${billing}, so only their own turns can drive it`,
+    });
   const parsed = commandBody.safeParse(ctx.body);
   if (!parsed.success) return sendJson(ctx.res, 400, { error: "bad_request", message: parsed.error.message });
   const added = await ctx.deps.harness.command(session.id, {

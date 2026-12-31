@@ -42,13 +42,13 @@ const GRANT_ROUTES: AgentApiRoute[] = [
 
 const FAMILIES: AgentApiFamily[] = [
   {
-    guidance: "Read the harness skill before driving Claude Code or saving a coding session's logs.",
+    guidance: "Read the harness skill before driving Claude Code or Antigravity, or saving a coding session's logs.",
     routes: [
       {
         method: "POST",
         path: "/v1/harness-sessions",
         summary:
-          "{purpose, cwd, model, smallModel, sandboxId?, archivePaths?} records a Claude Code session driven from this conversation and returns a shell script; pipe it to bash on that computer to install and start the session's bridge. Its questions, finished turns, errors and crash exits wake this conversation once it is between turns. On stop the bridge saves the transcript, its own log and any archivePaths changed during the session to Files and links them in this thread.",
+          "{purpose, harness?: claude-code|antigravity, cwd, model?, smallModel?, sandboxId?, archivePaths?, resume?} records a coding-agent session driven from this conversation and returns a shell script; pipe it to bash on that computer to install and start the session's bridge (model and smallModel are required for Claude Code). Antigravity runs on the person's own Google AI subscription, only from their 1:1 conversation and on their own computer. Its questions, permission requests, finished turns, errors and crash exits wake this conversation once it is between turns. On stop the bridge saves the transcript, its own log and any archivePaths changed during the session to Files and links them in this thread.",
       },
       { method: "GET", path: "/v1/harness-sessions", summary: "this scope's live harness sessions" },
       {
@@ -60,7 +60,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/harness-sessions/:id/commands",
         summary:
-          "{type: send|steer|interrupt|answer|set_mode|stop, text?, requestId?, behavior?: allow|deny, message?, answers?, mode?} queues a command for the bridge",
+          "{type: send|steer|interrupt|answer|set_option|stop, text?, requestId?, behavior?: allow|deny, message?, answers?, option?, value?} queues a command for the bridge",
       },
       {
         method: "POST",

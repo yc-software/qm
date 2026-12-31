@@ -1288,7 +1288,7 @@ export function buildApp(
       if ((await processes?.listLive())?.some((process) => process.sandboxId === record.id))
         throw new Error("stop this sandbox's background jobs before retiring it");
       if ((await harnessStore.entries()).some(([, session]) => session.enabled && session.sandboxId === record.id))
-        throw new Error("stop the Claude Code session running on this sandbox before retiring it");
+        throw new Error("stop the harness session running on this sandbox before retiring it");
       await sessionArchives
         ?.beforeRetire(record)
         .catch((error) => reportFailure("session archive: before retire", error, record.id));
@@ -2887,7 +2887,7 @@ export function buildApp(
     commandBus: createPostgresNotifyBus<{ id: string }>(databaseUrl, "qm_harness_command", "harness commands"),
     eventBus: createPostgresNotifyBus<{ id: string }>(databaseUrl, "qm_harness_event", "harness events"),
     busy: async (threadRef) => (await runs.inFlightForThread(threadRef)).length > 0,
-    bridgeSource: () => readFile(join(config.skillsSeedDir, "harness/scripts/bridge.mjs"), "utf8"),
+    bridgeSource: (file = "bridge.mjs") => readFile(join(config.skillsSeedDir, "harness/scripts", file), "utf8"),
   });
   const archiveExpiries = artifactMap<ArchiveExpiry>("session_archive_expiries");
   const sessionArchives =
