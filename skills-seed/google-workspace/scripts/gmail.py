@@ -87,10 +87,10 @@ def send(method: str, url: str, what: str, body: dict | str | None = None,
         os.unlink(head.name)
         ACCOUNT = ACCOUNT or (seen[-1] if seen else None)
     if res.returncode != 0:
-        sys.exit(f"gmail api unreachable on {what}: {res.stderr.strip()[:500]}")
+        sys.exit(f"gmail api unreachable on {what}: {res.stderr.strip()}")
     text, _, status = res.stdout.rpartition("\n")
     if not status.startswith("2"):
-        sys.exit(f"gmail api {status} on {what}: {text[:500]}")
+        sys.exit(f"gmail api {status} on {what}: {text}")
     return status, text
 
 
@@ -102,7 +102,7 @@ def call(method: str, path: str, body: dict | None = None, query: dict | None = 
     try:
         return json.loads(text)
     except ValueError:
-        sys.exit(f"gmail api {status} on {method} {path}: non-json response: {text[:500]}")
+        sys.exit(f"gmail api {status} on {method} {path}: non-json response: {text}")
 
 
 def batch_get(paths: dict[str, str]) -> dict[str, tuple[int, str]]:
