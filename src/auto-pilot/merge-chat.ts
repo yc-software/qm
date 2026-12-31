@@ -8,6 +8,7 @@ import { visibleMessages } from "../sessions/session-share.ts";
 import { PARENT_INTERRUPT } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
+import { countTokensUntilOverBudget } from "../util/tokens.ts";
 
 const CHAT_PAGE = 50;
 const speaker = (own: boolean) => (own ? "person" : "someone else");
@@ -54,14 +55,19 @@ async function recordedMessage(
 export async function requestChat(
   sessions: Pick<SessionStore, "getByThread" | "getItems">,
   run: Parameters<typeof recordedMessage>[1],
+  room: number,
 ) {
   const found = await recordedMessage(sessions, run);
   if (found.why !== undefined) return { why: found.why };
   const { session, reply } = found;
   const said: Item[] = [];
+  let tokens = 0;
   for (let beforeSeq = reply.seq, page: Item[]; ; beforeSeq = page[0]!.seq) {
     page = await sessions.getItems(session.id, { beforeSeq, limit: CHAT_PAGE * 10, messagesOnly: "chat" });
     said.unshift(...page);
+    tokens += countTokensUntilOverBudget(page.map(({ text }) => text ?? "").join("\n\n"), room - tokens);
+    if (tokens > room)
+      return { why: `the conversation before this request is longer than the ${room} tokens the judge reads` };
     if (page.length < CHAT_PAGE * 10) break;
   }
   const items = [...said, ...(await postResults(sessions, session.id, said, reply.seq))];

@@ -45,7 +45,8 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
     if (created) answer = { number, state: "open", draft: true, base: { repo }, head: { repo, sha } };
     return { status: created ? 201 : 200, text: async () => JSON.stringify(answer) };
   };
-  const autoPilotAsk = async (_: string, prompt: string) => {
+  let room: number | undefined;
+  const judge = async (_: string, prompt: string) => {
     asks++;
     let answer: object = { consent: /<reply>\n.*merge it when green/.test(prompt), requests: [`o/r#${number}`] };
     if (prompt.includes("show me first")) answer = { consent: "ask" };
@@ -58,6 +59,7 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
     }
     return { model: "test", answer: JSON.stringify(answer) };
   };
+  const autoPilotAsk = Object.assign(judge, { room: async () => room });
   const kickoff = async (text: string, earlier = 0, speakerId: string | undefined = actor.id) => {
     number++;
     const threadRef = randomUUID();
@@ -174,7 +176,15 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
     assert.equal((await old.merge()) === "merged", allowed, "a request counts while its Stops are still kept");
   }
   assert.equal(await (await kickoff(ASKED, 60)).merge(), "merged", "history longer than a page is read whole");
+  room = 100_000;
   assert.equal(await (await kickoff(ASKED, 2_001)).merge(), "merged", "however many pages it takes");
+  room = 1_000;
+  assert.match(
+    await (await kickoff(ASKED, 2_001)).merge(),
+    /longer than the 1000 tokens/,
+    "until the judge can't read it",
+  );
+  room = undefined;
   assert.match(await (await kickoff(ASKED, 1, "")).merge(), /no verified sender/);
 
   const unlinked = await kickoff(ASKED);

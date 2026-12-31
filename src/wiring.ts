@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { createMergeQuestionStore } from "./auto-pilot/merge-questions.ts";
 import type { ReviewRecord } from "./auto-pilot/review.ts";
-import { assertReviewFits } from "./auto-pilot/service.ts";
+import { assertReviewFits, reviewRoom } from "./auto-pilot/service.ts";
 import type { LoadSample } from "./sandbox/load-probe.ts";
 import type { PromptSnapshot } from "./core/orchestrator/prompt-snapshot.ts";
 import { onTenantLoad } from "./tenants/cache.ts";
@@ -1569,16 +1569,19 @@ export function buildApp(
     credentialHost: (handle: string, actorId: string) =>
       gitCredentialHost(handle, actorId, { serviceCreds, keychain }, scopeId("org", config.orgId)),
     ...(config.apiBaseUrl ? { gitProxy: `${trimTrailingSlashes(config.apiBaseUrl)}${GIT_HTTP_BROKER_PREFIX}` } : {}),
-    ask: async (system: string, prompt: string, signal?: AbortSignal) => {
-      const route = await modelRoutes.route(modelRoutes.baseModelId());
-      assertReviewFits(system, prompt, route.model.contextWindow);
-      const answer = await oneShot("auto-pilot-review", route.model, route.keys, system, prompt, {
-        ...(route.gateway ? { modelGateway: route.gateway } : {}),
-        purpose: "judge",
-        ...(signal ? { signal } : {}),
-      });
-      return answer === undefined ? undefined : { answer, model: route.modelId };
-    },
+    ask: Object.assign(
+      async (system: string, prompt: string, signal?: AbortSignal) => {
+        const route = await modelRoutes.route(modelRoutes.baseModelId());
+        assertReviewFits(system, prompt, route.model.contextWindow);
+        const answer = await oneShot("auto-pilot-review", route.model, route.keys, system, prompt, {
+          ...(route.gateway ? { modelGateway: route.gateway } : {}),
+          purpose: "judge",
+          ...(signal ? { signal } : {}),
+        });
+        return answer === undefined ? undefined : { answer, model: route.modelId };
+      },
+      { room: async () => reviewRoom((await modelRoutes.route(modelRoutes.baseModelId())).model.contextWindow) },
+    ),
   };
   const backendsThat = (can: (profile: Sandbox["profile"]) => boolean | undefined): string[] =>
     Object.entries(sandboxBackends)
