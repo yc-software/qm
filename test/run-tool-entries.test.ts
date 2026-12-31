@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { buildApp } from "./support/build-app.ts";
 import type { TurnRequest } from "../src/types.ts";
 import type { Item } from "../src/sessions/items.ts";
+import { settle } from "./support/settle.ts";
 import { testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
 
@@ -108,6 +109,7 @@ test("each tool entry nudges the run stream once it is durable", async () => {
   const log: string[] = [];
   const append = built.sessions.append.bind(built.sessions);
   built.sessions.append = async (writer, entry) => {
+    if (log.at(-1)?.startsWith("Tool")) await settle(() => log.at(-1) === "refresh");
     const appended = await append(writer, entry);
     log.push(appended.kind);
     return appended;

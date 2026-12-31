@@ -415,11 +415,13 @@ test("a concurrent duplicate intake is silent and does not record a failed fire"
   const s = service(HAPPY);
   const loop = await makeLoop(s.loops);
   let release!: () => void;
-  const blocked = new Promise<void>((resolve) => {
-    release = resolve;
+  let owner!: Promise<boolean>;
+  await new Promise<void>((claimed) => {
+    owner = s.idempotency.once("concurrent:intake", () => {
+      claimed();
+      return new Promise<void>((resolve) => (release = resolve));
+    });
   });
-  const owner = s.idempotency.once("concurrent:intake", async () => blocked);
-  await new Promise<void>((resolve) => setImmediate(resolve));
   const duplicate = await s.fire.fire(loop.id, "concurrent");
   release();
   await owner;
@@ -567,8 +569,8 @@ test("revoking an auto grant during work leaves the output held", async () => {
   const grants = createShipGrantStore(testMap());
   let grantId = "";
   const s = service(
-    (req) => {
-      if (stage(req) === "judge") void grants.revoke(grantId, "reviewer");
+    async (req) => {
+      if (stage(req) === "judge") await grants.revoke(grantId, "reviewer");
       return HAPPY(req);
     },
     { grants },
@@ -586,9 +588,9 @@ test("a policy version bump during work leaves the output held", async () => {
   const grants = createShipGrantStore(testMap());
   let loopId = "";
   const s = service(
-    (req) => {
+    async (req) => {
       if (stage(req) === "judge")
-        void s.loops.update(loopId, { playbookEdit: { playbook: "new policy", by: "reviewer" } });
+        await s.loops.update(loopId, { playbookEdit: { playbook: "new policy", by: "reviewer" } });
       return HAPPY(req);
     },
     { grants },
