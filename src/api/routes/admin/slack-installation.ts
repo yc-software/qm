@@ -207,7 +207,7 @@ export async function slackOAuthCallback(ctx: ApiCtx): Promise<void> {
   const state = ctx.url.searchParams.get("state") ?? "";
   const dot = state.indexOf(".");
   const target = dot > 0 ? state.slice(0, dot) : "base";
-  const destPath = target === "base" ? "/settings/slack-settings" : `/personas/${encodeURIComponent(target)}`;
+  const destPath = target === "base" ? "/settings/slack-settings" : `/bots/${encodeURIComponent(target)}/manage`;
   const base = (ctx.deps.publicUrl ?? ctx.deps.portalUrl ?? "").replace(/\/+$/, "");
   const redirectTo = (query: string) => {
     ctx.res.writeHead(302, { location: `${base}${destPath}?${query}` });
