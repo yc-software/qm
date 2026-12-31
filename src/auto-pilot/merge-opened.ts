@@ -118,10 +118,10 @@ export async function upFrontRequest(
     let found = await read(page, newer > 0);
     if ("why" in found) return found;
     let items = page;
-    const { seq } = found.start;
-    if (newer || items.some((item) => item.seq < seq)) {
-      if (newer) items = (await olderChat(deps.sessions, before.reply, before.reply.seq, page.length + newer)).items;
-      items = items.filter((item) => item.seq >= seq);
+    if (newer) {
+      const { seq } = found.start;
+      const since = await olderChat(deps.sessions, before.reply, before.reply.seq, page.length + newer);
+      items = since.items.filter((item) => item.seq >= seq);
       found = await read(items).catch(tooLong);
       if ("why" in found) return no(found.why, found.unread ? { unread: true } : {});
     }

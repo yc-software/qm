@@ -1,12 +1,5 @@
 import type { PullEvidence, ReviewedTarget } from "./merge-gate.ts";
-import {
-  brokerRun,
-  liveBrokerRun,
-  brokerChatRun,
-  continuedChatRun,
-  originalChatReply,
-  openingChatRun,
-} from "./broker-chat-run.ts";
+import { brokerRun, liveBrokerRun, brokerChatRun, originalChatReply, openingChatRun } from "./broker-chat-run.ts";
 import { requestEvidence, pullIdentity } from "./merge-context.ts";
 import { pullRef } from "./pull-watch.ts";
 import { heldElsewhere, upFrontRequest, type NoUpFrontApproval } from "./merge-opened.ts";
@@ -106,8 +99,7 @@ export async function chatMergeConsent(
       const session = await deps.sessions.getByThread(live.sessionId);
       return session && (await sessionTreeRoot(deps.sessions, session)).threadRef;
     }
-    const { chatReplyRunId: reply } = claims;
-    return (await (reply ? openingChatRun(deps, live, reply) : continuedChatRun(deps.runs, live)))?.sessionId;
+    return claims.chatReplyRunId && (await openingChatRun(deps, live, claims.chatReplyRunId))?.sessionId;
   };
   const fromOpened = async (): Promise<Consent | NoUpFrontApproval> => {
     if (deps.watch?.hold && !deps.questionOnly) return refuse(deps.watch.hold);

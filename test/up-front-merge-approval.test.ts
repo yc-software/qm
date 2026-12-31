@@ -48,7 +48,6 @@ test("an up-front merge request approves the PR it opened once, and nothing else
     const background = await kickoff(MERGE_REQUEST, "low-risk");
     await background.say("hold off");
     assert.equal(await background.live("thanks"), 409, `so is one opened by a background ${woken}`);
-    assert.equal(await (await kickoff(MERGE_REQUEST)).resumed(), 200, "and a job that continues the request may merge");
   }
   world.woken = false;
   world.lost = true;

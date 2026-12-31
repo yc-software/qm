@@ -281,10 +281,6 @@ export async function upFrontMerges(t: TestContext) {
     };
     return {
       id: first.run.id,
-      resumed: async () => {
-        const extra = { origin: { kind: "automation" }, continuesRunId: first.run.id };
-        return (await submit(await start("Job done", extra, randomUUID()))).status;
-      },
       sessionId: session.id,
       run: first.run,
       before: before?.run,
