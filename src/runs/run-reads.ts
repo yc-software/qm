@@ -56,19 +56,17 @@ function openingChain(pg: PgPool): RunStore["openingChain"] {
       [tenant.id, session.id, session.scopeId],
     );
     const sessions = new Map<string, Session>();
-    const byThread = new Map<string, Session>();
     const runs = new Map<string, DelegatingRun>();
     const openings = new Map<string, Run["request"]>();
     for (const row of rows) {
       const s = rowToSession(row);
       sessions.set(s.id, s);
-      byThread.set(s.threadRef, s);
       if (typeof row.run_id !== "string" || typeof row.request !== "string") continue;
       const request: Run["request"] = JSON.parse(row.request);
       runs.set(row.run_id, { id: row.run_id, sessionId: s.threadRef, request });
       if (row.opening) openings.set(s.threadRef, request);
     }
-    return { sessions, byThread, runs, openings };
+    return { sessions, runs, openings };
   };
 }
 

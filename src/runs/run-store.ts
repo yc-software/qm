@@ -127,13 +127,8 @@ export interface ApprovalDecisionsInFlight {
 
 export type DelegatingRun = Pick<Run, "id" | "sessionId" | "request">;
 
-export interface DelegationReader {
-  get(id: string): Promise<DelegatingRun | null>;
-}
-
 export interface OpeningChain {
   sessions: Map<string, Session>;
-  byThread: Map<string, Session>;
   runs: Map<string, DelegatingRun>;
   openings: Map<string, OrchestratorInput>;
 }

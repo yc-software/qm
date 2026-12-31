@@ -35,7 +35,7 @@ import { filterSessionsByParticipants } from "./session-participants.ts";
 import { openRuntime, parentRuntime } from "./subagent-runtime.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
 import type { OrchestratorInput } from "../core/orchestrator/types.ts";
-import type { DelegationReader, Run, RunStore } from "../runs/run-store.ts";
+import type { DelegatingRun, Run, RunStore } from "../runs/run-store.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import {
   classifySteerResult,
@@ -84,7 +84,10 @@ export function isPersonFire(request: Pick<OrchestratorInput, "origin" | "botAct
 
 export async function delegatedAuthorization(
   request: OrchestratorInput,
-  deps: { runs: DelegationReader; sessions: Pick<SessionStore, "get" | "getByThread"> },
+  deps: {
+    runs: { get(id: string): Promise<DelegatingRun | null> };
+    sessions: Pick<SessionStore, "get" | "getByThread">;
+  },
 ): Promise<
   | {
       origin: OrchestratorInput["origin"];

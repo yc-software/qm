@@ -93,7 +93,7 @@ export async function fullAutonomyTurn(
       runs: { get: async (id) => snapshot.runs.get(id) ?? null },
       sessions: {
         get: async (id) => snapshot.sessions.get(id) ?? null,
-        getByThread: async (ref) => snapshot.byThread.get(ref) ?? null,
+        getByThread: async (ref) => [...snapshot.sessions.values()].find((s) => s.threadRef === ref) ?? null,
       },
     });
     if (!opening || opening.readOnly || opening.startedBy.some((s) => s.scopeId !== personalScope(turn.actorId)))
