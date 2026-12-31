@@ -7,6 +7,7 @@ import {
 } from "../credential-broker.ts";
 import { personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { brokerConnectorCall } from "../connector-broker.ts";
+import { openPull } from "../../auto-pilot/opened-pull.ts";
 import { watchCreatedPull, watchFailure } from "../../auto-pilot/watch-created-pull.ts";
 import { watchSubmissionHold } from "../../auto-pilot/watch-submission.ts";
 import { fullAutonomyCall } from "../../auto-pilot/full-autonomy.ts";
@@ -92,7 +93,9 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       ...(approvedMerge ? { approvedMerge } : {}),
       fullAutonomy: () => fullAutonomyCall(deps, capability),
     });
+  const opening = capability && (await openPull(tenantOf(ctx), deps, capability, body as BrokerRequest));
   const result = await call();
+  const recorded = await opening?.answered(upstreamStatus(result), result);
   if (capability && upstreamStatus(result) === 201) {
     const enrollment = await watchCreatedPull(
       tenantOf(ctx),
@@ -100,6 +103,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       capability,
       body as BrokerRequest,
       result,
+      recorded,
       policyFor,
       ctx.req && "signal" in ctx.req && ctx.req.signal instanceof AbortSignal ? ctx.req.signal : undefined,
     ).catch((error: unknown) => watchFailure(error, capability.runId));

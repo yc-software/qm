@@ -4,11 +4,19 @@ import { createPgPool, type PoolClient } from "../persistence/pg-pool.ts";
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import { isObj } from "../util/objects.ts";
 import type { TurnResult } from "../types.ts";
-import type { EnqueueInput, EnqueueResult, ReapEvent, Run, RunStop, RunStore } from "./run-store.ts";
-import { countedClaims, isTerminal, runPriority, stopErrorCode, withTraceCarrier } from "./run-store.ts";
+import type { EnqueueInput, EnqueueResult, LinkedRun, ReapEvent, Run, RunStop, RunStore } from "./run-store.ts";
+import {
+  LINKED_REQUEST_FIELDS,
+  countedClaims,
+  isTerminal,
+  runPriority,
+  stopErrorCode,
+  withTraceCarrier,
+} from "./run-store.ts";
 import { createRunWatch, NOTIFY_SESSION_AVAILABLE } from "./run-watch.ts";
 import { createRunReturns } from "./run-returns.ts";
 import { createRunReads } from "./run-reads.ts";
+import { runLineage } from "./run-lineage.ts";
 import { parked, rowToRun, turnOrder } from "./run-rows.ts";
 import { claimRows, claimThenBind, claimThenLoad, type ClaimedRow } from "../tenants/claim.ts";
 
@@ -303,6 +311,22 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
         [runId, Boolean(opts?.unstartedOnly)],
       );
       return (rowCount ?? 0) > 0;
+    },
+
+    async lineage(tenant, runId) {
+      const rows = await pg.forTenant(tenant).q(
+        `WITH RECURSIVE ${runLineage("runs r WHERE r.tenant_id=$1 AND r.id=$2")}
+           SELECT runs.id, runs.session_id, runs.created_at,
+             (SELECT jsonb_object_agg(key, value) FROM jsonb_each(work.req) WHERE key = ANY($3)) AS request
+           FROM work JOIN runs ON runs.tenant_id=work.tenant_id AND runs.id=work.id`,
+        [tenant.id, runId, LINKED_REQUEST_FIELDS],
+      );
+      return rows.map((r) => ({
+        id: r.id as string,
+        sessionId: r.session_id as string,
+        createdAt: Number(r.created_at),
+        request: r.request as LinkedRun["request"],
+      }));
     },
 
     async withdrawPendingForThreads(tenant, threadRefs): Promise<number> {
