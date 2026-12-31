@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { MERGE_REQUEST, upFrontMerges, type Kickoff } from "./support/up-front-merges.ts";
+import { createGoalRecord } from "../src/agent/goal.ts";
 import { PARENT_INTERRUPT } from "../src/sessions/session-syscalls.ts";
 
 const TIERS = ["needs-human", "low-risk"] as const;
@@ -41,11 +42,13 @@ test("an up-front merge request approves the PR it opened once, and nothing else
   await draft.say("hold off");
   assert.equal(await draft.live("thanks"), 409, "a PR that got no watch is still tied to its request");
   world.drafted = false;
-  world.woken = true;
-  assert.equal(await (await kickoff(MERGE_REQUEST)).live("thanks"), 200);
-  const background = await kickoff(MERGE_REQUEST, "low-risk");
-  await background.say("hold off");
-  assert.equal(await background.live("thanks"), 409, "so is one opened after a background job finished");
+  for (const woken of ["job", "helper"] as const) {
+    world.woken = woken;
+    assert.equal(await (await kickoff(MERGE_REQUEST)).live("thanks"), 200);
+    const background = await kickoff(MERGE_REQUEST, "low-risk");
+    await background.say("hold off");
+    assert.equal(await background.live("thanks"), 409, `so is one opened by a background ${woken}`);
+  }
   world.woken = false;
   world.lost = true;
   for (const tier of TIERS)
@@ -115,6 +118,14 @@ test("a person's Stop anywhere in the conversation withdraws an up-front merge",
   const halts: Record<string, (kicked: Kickoff) => Promise<unknown>> = {
     "the request": ({ run }) => stop(run),
     "its helper": async ({ run, delegate }) => stop((await delegate(run)).run),
+    "its goal, by cancelling it": async ({ start, sessionId }) => {
+      const turn = await start("keep going");
+      await built.sessions.setGoal({ sessionId }, createGoalRecord({ objective: "ship" }));
+      const cancelling = built.app.cancelSessionGoal(sessionId, "U1");
+      while (!(await built.signals.pending(turn.run.id)).length) await new Promise((r) => setTimeout(r, 5));
+      await turn.finish();
+      assert.partialDeepStrictEqual(await cancelling, { cancelled: true });
+    },
     "a queued helper the Stop deleted": async ({ run, delegate }) => stopQueued((await delegate(run)).run),
     "a scheduled check of it": async ({ queue, watchId }) => {
       const { continuesRunId } = (await built.crons.get(watchId))!;

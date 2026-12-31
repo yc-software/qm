@@ -52,7 +52,7 @@ export async function upFrontMerges(t: TestContext) {
     drafted: boolean;
     lost: boolean;
     autonomous: boolean;
-    woken: boolean;
+    woken: false | "job" | "helper";
     onGitLab: boolean;
     enrolled?: unknown;
     aged?: string | undefined;
@@ -250,14 +250,18 @@ export async function upFrontMerges(t: TestContext) {
     const create = { method: "POST", url: forge.pulls };
     if (world.woken) await first.finish();
     const wake = { origin: { kind: "automation" }, continuesRunId: first.run.id };
-    const opener = world.woken ? await start("Job done", wake, `agent:main:subagent:${randomUUID()}`) : first;
+    const job = world.woken === "helper" ? await queue("Job done", wake, `agent:main:subagent:${randomUUID()}`) : first;
+    const helped = { origin: { kind: "automation" }, delegatingRunId: job.run.id };
+    const opener = world.woken
+      ? await start("Job done", world.woken === "helper" ? helped : wake, `agent:main:subagent:${randomUUID()}`)
+      : first;
     const opened = await opener.call(
       { ...create, body: JSON.stringify({ [world.onGitLab ? "source_branch" : "head"]: `b${number}` }) },
       world.woken ? undefined : first.run.id,
     );
     const { watchId } = opened.body as { watchId: string };
     if (world.autonomous || world.tooLong === Infinity)
-      assert.equal(!watchId, world.drafted || world.lost || world.woken, JSON.stringify(opened));
+      assert.equal(!watchId, world.drafted || world.lost || !!world.woken, JSON.stringify(opened));
     await (world.woken ? opener : first).finish();
     const put = {
       method: "PUT",
@@ -272,6 +276,7 @@ export async function upFrontMerges(t: TestContext) {
     };
     return {
       id: first.run.id,
+      sessionId: session.id,
       run: first.run,
       before: before?.run,
       past,
