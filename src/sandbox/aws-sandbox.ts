@@ -91,8 +91,6 @@ export interface AwsSandboxOptions extends BlobStagingOptions {
   rotateAfterSeconds?: number;
   snapshotIntervalMs?: number;
   defaultTimeoutSec?: number;
-  cpus?: number;
-  diskGb?: number;
   store: DurableMap<StoredMicrovm>;
   advisoryLock: AdvisoryLock;
   extraTools?: string[];
@@ -140,9 +138,6 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
   const maxIdleDurationSeconds = opts.maxIdleDurationSeconds ?? 900;
   const rotateAfterMs = (opts.rotateAfterSeconds ?? 27_000) * 1000;
   const snapshotIntervalMs = opts.snapshotIntervalMs ?? 0;
-  const cpus = opts.cpus ?? 4;
-  const memoryMb = 8192;
-  const diskGb = opts.diskGb ?? 8;
   const credentialPaths = opts.credentialPaths ?? [];
   const installLayerTools = createLayerToolInstaller(opts.layerToolFiles ?? (() => []));
 
@@ -364,9 +359,6 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
       get notInstalled() {
         return visibleNotInstalled(["gcloud", "kubectl", "glab"], opts.extraTools ?? []);
       },
-      cpus,
-      memoryMb,
-      diskGb,
       homeDir: HOME_DIR,
       workdir: WORKSPACE_DIR,
     },

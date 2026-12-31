@@ -6259,3 +6259,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0078-w
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0079-watch-receipts-health-index', '30a8f94757c2b7876b958c587ee61456d88e73b92b24bfc9d4d1d40979118641');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0080-merge-question-host', 'c6fe3a42a754cfe52bcbb21a3653abd520fc4e8f38f5da6f0e356dbd348ed6df');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0081-personal-access-tokens', 'c1c9c28ee13ca617841822b42c1cbab89cbac1e6a6930a2206b782c6de3989b2');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0082-clear-aws-computer-sizes', 'ffd5d7791bfe84c0a492240a753150d3beaa5bf13d8aa1d51c97b8f4ae642a48');

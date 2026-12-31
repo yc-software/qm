@@ -352,3 +352,14 @@ test("migration 0073 refuses unmigrated Render apps, then drops render_app_stora
     await pool.end();
   }
 });
+
+test("migration 0081 clears the sizes saved on AWS computers alone", async () => {
+  const pool = createPgPool(databaseUrl);
+  const old = { memoryGb: 8, spec: { cpus: 4, memoryMb: 8192, diskGb: 8 } };
+  const add = "INSERT INTO sandbox_resources(tenant_id, id, json) SELECT id, $1, $2 FROM tenants LIMIT 1";
+  for (const backend of ["aws", "modal"]) await pool.q(add, [backend, { backend, ...old }]);
+  await pool.q(readFileSync("db/migrations/0082-clear-aws-computer-sizes.sql", "utf8"));
+  const rows = await pool.q("SELECT json - 'backend' AS json FROM sandbox_resources ORDER BY id");
+  await pool.close();
+  assert.deepEqual(rows, [{ json: { spec: {} } }, { json: old }]);
+});
