@@ -376,23 +376,23 @@ export function workPrompt(
   similar: LoopItem[] = [],
   voiceProfile?: string,
 ): StageInput {
-  const data = JSON.stringify({
-    sourceKey: promptText(item.sourceKey),
-    loopId: loop.id,
-    itemId: item.id,
-    ...(item.sourceSummary ? { sourceSummary: promptText(item.sourceSummary) } : {}),
-    ...(similar.length
-      ? {
-          similarItems: similar.map((member) => ({
-            sourceKey: promptText(member.sourceKey),
-            ...(member.sourceSummary ? { sourceSummary: promptText(member.sourceSummary) } : {}),
-          })),
-        }
-      : {}),
-    ...(item.sourcePayload
-      ? { sourcePayload: JSON.parse(promptText(JSON.stringify(agentSourcePayload(item.sourcePayload)))) }
-      : {}),
-  });
+  const data = promptText(
+    JSON.stringify({
+      sourceKey: item.sourceKey,
+      loopId: loop.id,
+      itemId: item.id,
+      ...(item.sourceSummary ? { sourceSummary: item.sourceSummary } : {}),
+      ...(similar.length
+        ? {
+            similarItems: similar.map((member) => ({
+              sourceKey: member.sourceKey,
+              ...(member.sourceSummary ? { sourceSummary: member.sourceSummary } : {}),
+            })),
+          }
+        : {}),
+      ...(item.sourcePayload ? { sourcePayload: agentSourcePayload(item.sourcePayload) } : {}),
+    }),
+  );
   const input = [
     "[Loop work]",
     `You are working ONE item of the loop "${promptText(loop.name)}".`,
