@@ -287,8 +287,11 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
   await assert.rejects(provider.setAlwaysOn!(app, false), /Cannot replace sealed/);
   assert.equal((await provider.resolveEndpoint!(app, v3))?.host, unsealed.host);
   await assert.rejects(provider.apply(app, { ...v2, env: activeEnv }), /Cannot replace sealed/);
-  assert.equal((await provider.resolveEndpoint!(app, v3))?.host, unsealed.host);
+  await store.put(app.id, { ...sealed, sandboxId: undefined });
+  await assert.rejects(provider.destroy(app), /Cannot replace sealed/);
   await store.put(app.id, unsealed);
+  assert.equal((await fake.client.get(unsealed.sandboxId!))?.status, "running");
+  assert.equal((await provider.resolveEndpoint!(app, v3))?.host, unsealed.host);
   await provider.setAlwaysOn!(app, false);
   assert.partialDeepStrictEqual(creations.at(-1), { timeoutSeconds: 0, idleTimeoutSeconds: 600 });
   const deadId = (await store.get(app.id))!.sandboxId!;

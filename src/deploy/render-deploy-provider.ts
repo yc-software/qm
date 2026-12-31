@@ -564,6 +564,7 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
 
     destroy: (app) =>
       serialized(app.id, async () => {
+        await opts.store.requireWritable(app.id);
         const record = await opts.store.get(app.id);
         if (record?.runtime?.nonce) readyCache.delete(record.runtime.nonce);
         if (record && !record.suspended && record.sandboxId) {

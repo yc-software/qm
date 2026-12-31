@@ -239,7 +239,10 @@ export function createLiveEdits(deps: LiveEditDeps) {
         await store.deleteDraft(id);
         return false;
       }
+      let placing = false;
       try {
+        await store.requireWritable(id);
+        placing = true;
         const endpoint =
           draft.hot || !d.endpoint ? await deps.applyVersion(id, { ...current, commit: draft.commit }) : d.endpoint;
         const v = (await store.addVersionFromCommit(id, draft.commit)) ?? current;
@@ -254,10 +257,12 @@ export function createLiveEdits(deps: LiveEditDeps) {
         });
         return true;
       } catch (e) {
-        const restore = await deps.applyVersion(id, draftVersion(current, draft)).then(
-          () => [],
-          (r: unknown) => [r],
-        );
+        const restore = placing
+          ? await deps.applyVersion(id, draftVersion(current, draft)).then(
+              () => [],
+              (r: unknown) => [r],
+            )
+          : [];
         const failure = [e, ...restore].map(errMessage).join("; putting the saved edits back also failed: ");
         deps.recordAudit({
           at: Date.now(),
@@ -269,7 +274,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
           detail: failure,
         });
         await store
-          .putDraft({ ...draft, publishAt: undefined, failure, reloads: draft.reloads + 1 })
+          .putDraft({ ...draft, publishAt: undefined, failure, reloads: draft.reloads + Number(placing) })
           .catch((put: unknown) => {
             throw new AggregateError([e, ...restore, put], "publishing the saved edits failed and recording it failed");
           });

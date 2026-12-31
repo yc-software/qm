@@ -9,10 +9,13 @@ import { flyConfigSecrets } from "../src/deploy/fly-deploy-provider.ts";
 import { renderDeploySecrets } from "../src/deploy/render-deploy-provider.ts";
 import { createPostgresMap } from "../src/persistence/durable-map.ts";
 import { scopeId } from "../src/types.ts";
+import { stubDeployProvider, testDeployService } from "./support/deploy-service.ts";
 import { testDeployBackings } from "./support/test-database.ts";
 
 const deploySecretKey = deriveConnectorKey(randomBytes(32), "deploy-secrets");
 const seal = (value: string) => encryptSecret(value, deploySecretKey);
+const file = { path: "app.js", data: "" };
+const mark = { deploySecretsSealed: true };
 const refused = (change: Promise<unknown>) => assert.rejects(change, /Cannot replace sealed/);
 
 test("only marked deployments open, and header rotation preserves the stored format", async () => {
@@ -36,7 +39,6 @@ test("only marked deployments open, and header rotation preserves the stored for
   };
   await backing.deployments.put(id, marked);
   assert.deepEqual(await store.getByName("notes"), legacy);
-  assert.deepEqual(await store.list(), [legacy]);
   assert.deepEqual(await store.versionOf(id, 1), legacy.versions[0]);
   await refused(store.create({ ...input, id }));
   await refused(store.addVersion(id, version));
@@ -55,6 +57,47 @@ test("only marked deployments open, and header rotation preserves the stored for
   const invalid = { ...marked, deploySecretsSealed: false };
   await backing.deployments.put(id, invalid);
   await assert.rejects(store.get(id), /Cannot open sealed/);
+});
+
+test("a sealed app refuses every publish before its app, saved edits or record change", async () => {
+  const { deployments, ...backing } = testDeployBackings();
+  const deployStore = { ...createDeployStore({ ...backing, deployments, deploySecretKey }), filesOf: async () => [] };
+  const apply = async () => assert.fail("the running app changed");
+  const { deploy } = testDeployService({ deployStore, provider: { ...stubDeployProvider(), apply } });
+  const app = { ownerScopeId: scopeId("personal", "U1"), createdBy: "U1", entrypoint: "x", snapshotDir: "/snap" };
+  const { id } = await deployStore.create({ ...app, name: "notes" });
+  const draft = { deploymentId: id, commit: "c", entrypoint: "dev", hot: true, savedBy: "U1", savedAt: 0, reloads: 0 };
+  await deployStore.putDraft({ ...draft, publishAt: 1 });
+  const connectors = ["www.googleapis.com"];
+  await deployments.merge(id, { ...mark, status: "running", connectors });
+  const sealed = await deployments.get(id);
+  const change = { ...app, files: [], actor: "U2" };
+  const expected = { id, version: 1, draftCommit: "c" };
+  await refused(deploy.redeploy(id, change));
+  await refused(deploy.deployOrUpdate({ ...change, name: "renamed", renameFrom: "notes", files: [file], expected }));
+  await refused(deploy.editSource(id, "U2", () => assert.fail("the source was edited")));
+  await refused(deploy.pushGit(id, () => assert.fail("the push was received"), "U2"));
+  assert.deepEqual(await deployStore.draftOf(id), { ...draft, publishAt: 1 });
+  assert.equal(await deploy.publishDueLiveEdits(), 0);
+  assert.deepEqual(await deployStore.draftOf(id), { ...draft, failure: "Cannot replace sealed deployment secrets" });
+  assert.deepEqual(await deployments.get(id), sealed);
+});
+
+test("an app whose sealed record cannot be opened stays listed and fails background work alone", async (t) => {
+  const { deployments, ...backing } = testDeployBackings();
+  const deployStore = createDeployStore({ ...backing, deployments });
+  const { deploy } = testDeployService({ deployStore });
+  const app = { ownerScopeId: scopeId("personal", "U1"), createdBy: "U1", entrypoint: "x", snapshotDir: "/snap" };
+  for (const id of ["a", "b"]) await deployStore.create({ ...app, id, env: { SAMPLE: seal("a") } });
+  await deployments.merge("a", { ...mark, status: "running" });
+  await deployStore.setStatus("b", "running");
+  const listed = (await deploy.listApps()).map((d) => d.id + d.versions[0]!.env);
+  assert.deepEqual(listed, ["aundefined", "bundefined"]);
+  const errors = t.mock.method(console, "error", () => {});
+  assert.equal(await deploy.reapIdleApps(0), 1);
+  assert.match(String(errors.mock.calls[0]?.arguments[0]), /deployment=a.*Cannot open sealed/);
+  assert.equal((await deployStore.get("b"))!.status, "stopped");
+  await assert.rejects(deploy.getApp("a"), /Cannot open sealed/);
 });
 
 test("provider reads open sealed fields but replacements cannot downgrade them", async () => {

@@ -168,6 +168,14 @@ export function currentVersionOf(d: PublishedApp | null): AppVersion | undefined
   return d?.versions.find((v) => v.version === d.currentVersion);
 }
 
+function withoutSecrets(app: PublishedApp): PublishedApp {
+  return {
+    ...app,
+    versions: app.versions.map(({ env: _, ...version }) => version),
+    endpoint: app.endpoint && { ...app.endpoint, proxyHeaders: undefined },
+  };
+}
+
 interface VersionInput {
   entrypoint: string;
   snapshotDir: string;
@@ -191,6 +199,7 @@ export interface DeployStore {
   ): Promise<PublishedApp>;
   findSeeded(createdBy: string, seed: string): Promise<PublishedApp | null>;
   setSeedHash(id: string, seedHash: string): Promise<void>;
+  requireWritable(id: string): Promise<void>;
   addVersion(id: string, input: VersionInput): Promise<AppVersion>;
   addVersionFromCommit(id: string, commit: string): Promise<AppVersion | null>;
   get(id: string): Promise<PublishedApp | null>;
@@ -302,8 +311,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
   const access = createPgDeployAccess(backing.pg);
   const lastTouch = new Map<string, number>();
 
-  function withAccess(d: PublishedApp, at: number | null | undefined): PublishedApp {
-    const app = records.open(d);
+  function withAccess(app: PublishedApp, at: number | null | undefined): PublishedApp {
     return at == null ? app : { ...app, lastAccessAt: at };
   }
 
@@ -379,6 +387,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
       await updateVersionRef(d.id, v);
       return d;
     },
+    requireWritable: records.requireWritable,
     async addVersion(id, input) {
       const d = await backingMap.get(id);
       if (!d) throw new Error(`unknown app: ${id}`);
@@ -422,18 +431,18 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     },
     async get(id) {
       const d = await backingMap.get(id);
-      return d ? withAccess(d, await access.readOne(id)) : null;
+      return d ? withAccess(records.open(d), await access.readOne(id)) : null;
     },
     async getByName(name) {
       const d = access.findByName
         ? await access.findByName(name)
         : ((await backingMap.all()).find((x) => x.name === name) ?? null);
-      return d ? withAccess(d, await access.readOne(d.id)) : null;
+      return d ? withAccess(records.open(d), await access.readOne(d.id)) : null;
     },
     async findSeeded(createdBy, seed) {
       const mine = await backingMap.select({ where: { field: "createdBy", anyOfFold: [createdBy] } });
       const d = mine.find((x) => x.seed === seed && samePerson(x.createdBy, createdBy));
-      return d ? withAccess(d, await access.readOne(d.id)) : null;
+      return d ? withAccess(records.open(d), await access.readOne(d.id)) : null;
     },
     claimTenants() {
       return backingMap.claimTenants();
@@ -451,7 +460,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     },
     async list() {
       const [ds, accessAt] = await Promise.all([backingMap.all(), access.readAll()]);
-      return ds.map((d) => withAccess(d, accessAt.get(d.id)));
+      return ds.map((d) => withAccess(withoutSecrets(d), accessAt.get(d.id)));
     },
     async setCurrentVersion(id, version) {
       await backingMap.update(id, (d) => {
