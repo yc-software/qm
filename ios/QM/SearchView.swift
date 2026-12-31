@@ -92,7 +92,7 @@ final class NativeWorkspaceSearchModel {
 
   var groups: [ResourceSearchGroup] {
     ResourceSearchKind.allCases.compactMap { kind in
-      let matching = resources.filter { $0.kind == kind.rawValue }
+      let matching = Array(resources.filter { $0.kind == kind.rawValue }.prefix(3))
       return matching.isEmpty ? nil : ResourceSearchGroup(kind: kind, hits: matching)
     }
   }
@@ -104,7 +104,8 @@ final class NativeWorkspaceSearchModel {
       let kinds = failedResourceKinds.map(ResourceSearchKind.label).joined(separator: ", ")
       notes.append("Could not search \(kinds).")
     }
-    if resourcesLimited { notes.append("Showing first results.") }
+    let shown = groups.reduce(0) { $0 + $1.hits.count }
+    if resourcesLimited || shown < resources.count { notes.append("Showing first results.") }
     return notes.isEmpty ? nil : notes.joined(separator: " ")
   }
 
