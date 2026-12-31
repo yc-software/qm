@@ -23,6 +23,13 @@ export const openedKey = (target: Omit<MergeTarget, "sha">) => `chat-pr-opened:$
 
 export const mergeClaimKey = (id: string, q: Omit<MergeTarget, "sha">) => `chat-merge:${id}:${pullRef(q)}`;
 
+type ChatEvidence = {
+  inputs: ChatInput[];
+  lastUserItem: Pick<Item, "sessionId" | "seq">;
+  completed: Record<string, number>;
+  boundary?: UnansweredBoundary;
+};
+
 export type MergeQuestionStore = ReturnType<typeof createMergeQuestionStore>;
 
 export function createMergeQuestionStore(pg: PgPool) {
@@ -112,11 +119,8 @@ export function createMergeQuestionStore(pg: PgPool) {
       question: MergeQuestion & { at: number },
       live: Run,
       reply: Run,
-      inputs: ChatInput[],
-      lastUserItem: Pick<Item, "sessionId" | "seq">,
-      completed: Record<string, number>,
+      { inputs, lastUserItem, completed, boundary }: ChatEvidence,
       askedAt: number,
-      boundary: UnansweredBoundary | undefined,
     ) {
       const key = mergeClaimKey(reply.id, question);
       const [row] = await pg.forTenant(tenant).q(
