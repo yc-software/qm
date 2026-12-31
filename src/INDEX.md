@@ -145,7 +145,6 @@ Feature flags, teams and the rest
 - Postgres: `test/idempotency-store.test.ts`, `test/feature-flags.test.ts`, `test/postgres-teams.test.ts` (skipped without `DATABASE_URL`), `test/environment-store.test.ts`, `test/playground.test.ts`, `test/onboarding.test.ts`.
 - Boot: `test/start-qm.test.ts`; `test/shutdown-sequencing.test.ts` (listeners close only after `shutdownDrainMs`); `test/keychain-unconfigured.test.ts` (no connector key, `buildApp` throws); `test/migrate-main.test.ts` and `test/pre-baseline-refusal.test.ts` spawn `node src/migrate-main.ts` and are skipped without `DATABASE_URL`.
 - Most full-app tests build through `test/support/build-app.ts#export function buildApp`. Test files that import `src/wiring.ts` directly get the real agent wiring, no claim gate and no automatic stop unless they add them.
-- Tests that assert on wording or source text: `test/onboarding.test.ts` and `test/onboarding-slack-contract.test.ts` match phrases of `PROACTIVE_OPENER_PROMPT`.
 - `test/core-cli-import-closure.test.ts` fails when the import closure of `src/config.ts` reaches `@renderinc/sdk`, `modal`, `e2b` or `@aws-sdk/client-s3`, or when a `cli/src` file reachable from `src/egress-authz-main.ts` is not copied by `deploy/egress-proxy/Dockerfile#COPY cli/src/`. It also checks the core image's copy list (rule in `deploy/INDEX.md`).
 
 ## Traps
