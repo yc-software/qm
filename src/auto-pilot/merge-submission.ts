@@ -5,7 +5,7 @@ import type { Tenant } from "../tenants/context.ts";
 import { followUps, holdViews, type ChatSignals } from "./merge-chat.ts";
 import type { ChangesAt, ReviewedTarget } from "./merge-gate.ts";
 import { describeMerge, type Chat, type chatJudge, type Recorded } from "./merge-judge.ts";
-import type { MergeQuestionStore } from "./merge-questions.ts";
+import type { MergeQuestionStore, OpenedPull } from "./merge-questions.ts";
 import { pullRef } from "./pull-watch.ts";
 import { compareRevisions } from "./revision-evidence.ts";
 import type { AskReviewer } from "./service.ts";
@@ -26,7 +26,7 @@ type SubmissionDeps = {
 };
 
 interface Approval {
-  recorded: Recorded;
+  recorded: Recorded | (OpenedPull & { key: string });
   replied: Run;
   chat: Chat;
   judge: ReturnType<typeof chatJudge>;
@@ -79,16 +79,41 @@ export async function settleApproval(
         message: `The person already requested ${pullRef(target)}. No merge attempted. Once green, submit the latest reviewed head without asking again.`,
       },
     };
-  if (recorded.sha !== target.sha || recorded.from !== target.from) {
+  const from = "at" in recorded ? recorded : undefined;
+  const change = async ({ evidence }: FollowUps) => {
+    if (from && from.sha === target.sha && from.from === target.from) return;
     if (!deps.changesAt) return refuse("cannot compare the reviewed revisions");
-    const work = `${chat.text}\n${initial.evidence[0]!.text}`;
-    const result = await compareRevisions(deps.changesAt, recorded, target, deps.ask, work, deadline);
-    if (result !== true) {
+    const [asked, ...later] = evidence.filter((said) => said.from === "person").map(({ text }) => text);
+    const work = from ? `${chat.text}\n${asked}` : JSON.stringify({ before: chat.text, request: asked, later });
+    const { changesAt } = deps;
+    const compare = () => compareRevisions(changesAt, from, target, deps.ask, work, deadline);
+    if (from) {
+      const result = await compare();
+      if (result === true) return;
       if ("hold" in result) return refuse(result.hold);
       concerns.add(result.why);
+      return;
     }
-  }
-  if (concerns.size) return approval.askAgain([...concerns].join("\n"));
+    let unsettled = "the comparison is no longer recorded";
+    const compared = async (): Promise<Record<string, unknown>> => {
+      const result = await compare();
+      if (result === true) return { consent: true };
+      if ("why" in result && result.model)
+        return { consent: false, withdrawal: { reason: result.why, model: result.model } };
+      unsettled = "hold" in result ? result.hold : result.why;
+      return {};
+    };
+    const range = JSON.stringify(target);
+    const found = await deps.questions.scope(tenant, replied, "change", null, work, range, 0, compared);
+    if (found.consent === true) return;
+    if (!found.withdrawal) return refuse(unsettled);
+    const wider = found.withdrawal as { reason: string; model: string };
+    concerns.add(wider.reason);
+    await deps.questions.withdraw(tenant, replied.id, recorded, wider);
+  };
+  const raise = async () => (concerns.size ? approval.askAgain([...concerns].join("\n")) : undefined);
+  const wider = (await change(initial)) ?? (await raise());
+  if (wider) return wider;
   const snapshot = async (): Promise<Read> => {
     const current = await approval.current();
     if ("why" in current) return current;
@@ -117,7 +142,7 @@ export async function settleApproval(
           if (claim === "expired") return refuse("the merge question or lease expired or changed before submission");
           if (claim === "used") return (await spent()) ?? refuse("the approval record disappeared before submission");
         } else {
-          const hold = await messages(latest);
+          const hold = (await messages(latest)) ?? (from ? undefined : ((await change(latest)) ?? (await raise())));
           if (hold) return hold;
         }
         verified = latest.evidence;

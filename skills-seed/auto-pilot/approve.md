@@ -89,6 +89,8 @@ Open the pull request (`POST .../pulls`) and read its state (`GET .../pulls/<num
 
 ## 3. Ask the person, or leave it for a maintainer
 
+An instruction given with the work, such as “build X and merge it when green”, already covers a PR you opened here to do that work. In a live chat turn, submit it without asking again. The broker checks that message, every later one, any Stop and the finished change, and returns `merge_consent_required` if the person still needs to decide. This does not apply to scheduled turns.
+
 A short answer requires a registered merge question. A direct instruction like “merge these” requires the same prior binding to the person, conversation, reviewed head and base, from a broker-verified status list instead of a question. The broker checks the visible references against that registration and the PRs independently identified from the person's instruction. Neither the list nor a bare “yes” grants permission. Without prior evidence, ask even if the person supplied a URL.
 
 Never ask an unrecorded merge question. Pick one PR per turn and name it explicitly. Use `mergeStatusFor` for the rest of a status list. A rejected read-only preparation is not a second registered question: it cannot change the first PR or issue permission to ask about another one. The broker checks both the immutable registration and the single PR independently identified from the visible question and reply. If they differ, neither PR can use that answer. Conflicting submissions and disclosure changes still invalidate the question.

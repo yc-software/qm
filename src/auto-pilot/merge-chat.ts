@@ -10,6 +10,7 @@ import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 
 const CHAT_PAGE = 50;
+const MOST_HISTORY_ITEMS = 2_000;
 const speaker = (own: boolean) => (own ? "person" : "someone else");
 const LABEL = { QM: "QM", person: "Person", "someone else": "Someone else" };
 type Said = { from: keyof typeof LABEL; text: string; at: number };
@@ -33,7 +34,13 @@ async function postResults(
   return sessions.getItems(sessionId, { resultsFor, sinceSeq: page[0]!.seq, ...range });
 }
 
-export async function chatBefore(
+const saidBy = (messages: ReturnType<typeof visibleMessages>, person: string | null | undefined) =>
+  messages.map((m) => {
+    const from: Said["from"] = m.role === "assistant" ? "QM" : speaker(samePerson(m.speakerId, person));
+    return { ...m, from, at: m.createdAt };
+  });
+
+async function recordedMessage(
   sessions: Pick<SessionStore, "getByThread" | "getItems">,
   { sessionId, id, turnUserSeq }: Pick<Run, "sessionId" | "id" | "turnUserSeq">,
 ) {
@@ -42,6 +49,36 @@ export async function chatBefore(
   if (!session) return { why: "the original conversation is unavailable" } as const;
   const [reply] = await sessions.getItems(session.id, { turnId: id, seqs: [turnUserSeq], messagesOnly: true });
   if (!reply || !spoke(reply)) return { why: "the original reply is not a visible personal message" } as const;
+  return { session, reply };
+}
+
+export async function requestChat(
+  sessions: Pick<SessionStore, "getByThread" | "getItems">,
+  run: Parameters<typeof recordedMessage>[1],
+) {
+  const found = await recordedMessage(sessions, run);
+  if (found.why !== undefined) return { why: found.why };
+  const { session, reply } = found;
+  const said = await sessions.getItems(session.id, {
+    beforeSeq: reply.seq,
+    limit: MOST_HISTORY_ITEMS + 1,
+    messagesOnly: "chat",
+  });
+  if (said.length > MOST_HISTORY_ITEMS) return { why: "the conversation before this request is too long to check" };
+  const items = [...said, ...(await postResults(sessions, session.id, said, reply.seq))];
+  const unnamed = said.filter((item) => spoke(item) && !typedBy(item));
+  const everyone = saidBy(visibleMessages(items.sort((a, b) => a.seq - b.seq)), typedBy(reply));
+  const text = quote(everyone.filter(({ from }) => from !== "someone else"));
+  return { sessionId: session.id, reply, everyone, text, unnamed };
+}
+
+export async function chatBefore(
+  sessions: Pick<SessionStore, "getByThread" | "getItems">,
+  run: Parameters<typeof recordedMessage>[1],
+) {
+  const found = await recordedMessage(sessions, run);
+  if (found.why !== undefined) return { why: found.why };
+  const { session, reply } = found;
   const items: Item[] = [];
   const include = async (page: Item[]) => {
     const results = await postResults(sessions, session.id, page, reply.seq);
@@ -67,10 +104,7 @@ export async function chatBefore(
       const start = shown.findIndex((message) => message.turnId === questionRunId && message.role === "assistant");
       if (start < 0) return { why: "the question disappeared when reading the full turn" } as const;
       const context = shown.slice(start);
-      const everyone = context.map((m) => {
-        const from: Said["from"] = m.role === "assistant" ? "QM" : speaker(samePerson(m.speakerId, typedBy(reply)));
-        return { ...m, from, at: m.createdAt };
-      });
+      const everyone = saidBy(context, typedBy(reply));
       const own = everyone.filter(({ from }) => from !== "someone else");
       const unnamed = items
         .slice(items.findIndex(({ turnId }) => turnId === questionRunId))
@@ -230,7 +264,8 @@ export async function followUps(
   );
   const replays = new Map<string, ChatInput>();
   for (const input of received) {
-    const { kind, runId, ts, origin, replayedTo } = input;
+    const { runId, ts, origin, replayedTo } = input;
+    const kind = input.kind === "running" && runId === run.id ? "done" : input.kind;
     const target = active.get(runId);
     if (kind === "abort") {
       if (input.botRunsOnly === true && target?.botActor === true) continue;

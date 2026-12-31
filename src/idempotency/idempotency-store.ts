@@ -25,7 +25,7 @@ export interface IdempotencyStoreOptions {
   now?: () => number;
 }
 
-const DEFAULT_RETENTION_MS = 14 * 24 * 60 * 60_000;
+export const DEFAULT_RETENTION_MS = 14 * 24 * 60 * 60_000;
 const DEFAULT_PRUNE_INTERVAL_MS = 60 * 60_000;
 
 export function createIdempotencyStore(
