@@ -573,13 +573,11 @@ async function deletePersonaSlack(ctx: ApiCtx): Promise<void> {
   if (!principalId) return;
   const persona = await authorizePersonaSlack(ctx, principalId);
   if (!persona) return;
-  const deleteRemote =
-    ctx.url.searchParams.get("deleteRemote") === "true" || (isObj(ctx.body) && ctx.body.deleteRemote === true);
   try {
     await ctx.deps.slackInstallation.deleteApp({
       personaId: persona.id,
       updatedBy: principalId,
-      deleteRemote,
+      deleteRemote: isObj(ctx.body) && ctx.body.deleteRemote === true,
     });
     auditPersona(ctx, principalId, persona.id, "persona-slack.delete", "persona-slack");
     sendJson(ctx.res, 200, await ctx.deps.slackInstallation.appStatus(persona.id, persona.name));

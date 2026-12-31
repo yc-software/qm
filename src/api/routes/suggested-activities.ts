@@ -2,7 +2,10 @@ import { samePerson } from "../../directory/person.ts";
 import { sendJson } from "../http.ts";
 import { tenantOf, type Route } from "./route.ts";
 import { starterActivities } from "../../suggestions/company-seeds.ts";
-import { isObj, orgScope } from "./shared.ts";
+import { isObj, orgScope, validTimezone } from "./shared.ts";
+
+const withPrincipal = (body: unknown): body is Record<string, unknown> & { principalId: string } =>
+  isObj(body) && typeof body.principalId === "string" && !!body.principalId && body.principalId.length <= 200;
 
 export const suggestedActivityRoutes: Route[] = [
   {
@@ -21,17 +24,10 @@ export const suggestedActivityRoutes: Route[] = [
     handle: async (ctx) => {
       const { res, deps, body, actor } = ctx;
       if (!deps.suggestedActivities) return sendJson(res, 404, { error: "not_found" });
-      if (!isObj(body) || typeof body.principalId !== "string" || !body.principalId || body.principalId.length > 200) {
-        return sendJson(res, 400, { error: "bad_request" });
-      }
+      if (!withPrincipal(body)) return sendJson(res, 400, { error: "bad_request" });
       if (actor && !samePerson(actor.p, body.principalId)) return sendJson(res, 403, { error: "forbidden" });
       const timezone = body.timezone ?? "UTC";
-      if (typeof timezone !== "string" || timezone.length > 100) return sendJson(res, 400, { error: "bad_request" });
-      try {
-        new Intl.DateTimeFormat("en-US", { timeZone: timezone });
-      } catch {
-        return sendJson(res, 400, { error: "bad_request" });
-      }
+      if (!validTimezone(timezone)) return sendJson(res, 400, { error: "bad_request" });
       const starters = await starterActivities(
         { ...deps, fallback: deps.web?.me.suggestedActivities ?? [] },
         orgScope(deps),
@@ -55,14 +51,7 @@ export const suggestedActivityRoutes: Route[] = [
     auth: "source",
     handle: async ({ res, deps, body, actor }) => {
       if (!deps.suggestedActivities) return sendJson(res, 404, { error: "not_found" });
-      if (
-        !isObj(body) ||
-        typeof body.principalId !== "string" ||
-        !body.principalId ||
-        body.principalId.length > 200 ||
-        typeof body.id !== "string" ||
-        body.id.length > 64
-      ) {
+      if (!withPrincipal(body) || typeof body.id !== "string" || body.id.length > 64) {
         return sendJson(res, 400, { error: "bad_request" });
       }
       if (actor && !samePerson(actor.p, body.principalId)) return sendJson(res, 403, { error: "forbidden" });
