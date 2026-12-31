@@ -1787,7 +1787,8 @@ export function createChatSurface(
       empty: !messages.length,
       draft: Boolean(ctx.composer.state.draft),
     });
-    const showWelcome = !chatState.ephemeral && !ctx.inbox && !editingApp && welcome.show;
+    const showWelcome =
+      !appState.me?.impersonatedBy && !chatState.ephemeral && !ctx.inbox && !editingApp && welcome.show;
     if (showWelcome) captureWelcomeShown(welcome.variant);
     let messageContent: Array<TemplateResult | typeof nothing> | TemplateResult | typeof nothing = nothing;
     const inheritedOffset = chatState.inheritedExpanded ? chatState.inheritedMessages.length : 0;
@@ -2613,7 +2614,8 @@ export function createChatSurface(
     return assistantDisplayText(isStreaming && work ? streamedAnswer(text, work) : text);
   }
 
-  function setupCard(card: SetupCard): TemplateResult {
+  function setupCard(card: SetupCard): TemplateResult | typeof nothing {
+    if (appState.me?.impersonatedBy) return nothing;
     return html`<qm-onboarding-welcome
       class="inline-setup"
       .me=${appState.me}

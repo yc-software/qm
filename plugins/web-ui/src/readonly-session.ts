@@ -63,7 +63,10 @@ export function createReadOnlySession(deps: ReadOnlySessionDeps): ReadOnlySessio
     currentSession = s;
     pendingApprovals = [];
     const priorReply = sameSession ? container.querySelector<SlackReply>("qm-slack-reply") : null;
-    replyEl = repliesAsViewer(s) ? (priorReply ?? (document.createElement("qm-slack-reply") as SlackReply)) : null;
+    replyEl =
+      repliesAsViewer(s) && !appState.me?.impersonatedBy
+        ? (priorReply ?? (document.createElement("qm-slack-reply") as SlackReply))
+        : null;
     if (replyEl) {
       replyEl.sessionId = s.id;
       replyEl.user = appState.me?.user ?? "";

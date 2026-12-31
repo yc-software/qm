@@ -705,6 +705,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function composerForm(agent: Agent, header: TemplateResult | typeof nothing = nothing): TemplateResult {
+    if (appState.me?.impersonatedBy)
+      return html`<div class="readonly-banner">You can’t send messages while impersonating.</div>`;
     const slack = options.slack;
     const activeRuntimeConfig = getRuntimeConfig(scopeKey());
     const selectedModel = currentModelOption();
@@ -1231,7 +1233,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function composerApprovalPanel(approvals: PendingApproval[], docked = false): TemplateResult {
     const resolving = ctx.chat.state.resolvingApprovals;
-    const busy = resolving.size > 0;
+    const busy = resolving.size > 0 || Boolean(appState.me?.impersonatedBy);
     const decide = (decision: ApprovalAnswer): void => {
       if (resolving.has(decision.requestId)) return;
       widened.delete(cardKey(approvals));

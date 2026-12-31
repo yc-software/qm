@@ -571,6 +571,8 @@ function generalPane(): TemplateResult {
 }
 
 function connectionsPane(): TemplateResult {
+  if (appState.me?.impersonatedBy)
+    return html`<p class="readonly-banner">Connections are unavailable while impersonating.</p>`;
   return html`
     <div class="settings-general">
       <div class="settings-connections">
