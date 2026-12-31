@@ -183,7 +183,7 @@ export interface ControlService {
     tenant: Tenant,
     req: CronCreateRequest,
     claims: ActionClaims,
-    enrollment?: { watchCreatedAt: number; watchedHeadSha?: string },
+    enrollment?: { watchCreatedAt: number; watchedHeadSha?: string; continuesRunId: string },
   ): Promise<CronCreateResult>;
   listCrons(claims: ActionClaims, tenant: Tenant): Promise<{ crons: Cron[]; visible: VisibleCron[] }>;
   getCron(
@@ -642,8 +642,10 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       }
 
       const input: CreateCronInput = {
-        ...(enrollment ? { watchCreatedAt: enrollment.watchCreatedAt, watchedHeadSha: enrollment.watchedHeadSha } : {}),
-        ...(req.watchKey !== undefined ? { watchKey: req.watchKey } : {}),
+        ...enrollment,
+        ...(req.watchKey !== undefined
+          ? { watchKey: req.watchKey, continuesRunId: enrollment?.continuesRunId ?? capability.runId }
+          : {}),
         ...(req.watchSubmitSha !== undefined ? { watchSubmitSha: req.watchSubmitSha } : {}),
         schedule: withDefaultTimezone(req.schedule, capability),
         ...(req.runtime !== undefined ? { runtime: req.runtime } : {}),
