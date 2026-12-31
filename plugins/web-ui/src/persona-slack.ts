@@ -110,10 +110,11 @@ export function personaSlackSection(
     });
 
   const onAddClick = () => {
-    if (current.status?.hasOrgConfigToken && current.status.publicUrlConfigured) {
+    if (!current.showSetup && current.status?.hasOrgConfigToken && current.status.publicUrlConfigured) {
       void runCreate();
     } else {
       current.showSetup = !current.showSetup;
+      current.showManual = false;
       current.error = "";
       redraw();
     }

@@ -853,6 +853,13 @@ test("a failed Slack install explains itself on the bot's page, and an admin can
   button(section(), "Reconnect").click();
   assert.ok(section().querySelector('input[name="botToken"]'));
   assert.equal(section().querySelector('[role="alert"]'), null);
+  button(section(), "Cancel").click();
+  await settle();
+  assert.ok(button(section(), "Reconnect"));
+  assert.equal(
+    calls.some((c) => c.path.endsWith("/slack/create")),
+    false,
+  );
 
   personasModule.openPersonaById("p-ada");
   await personasModule.renderPersonasPage();
