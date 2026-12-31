@@ -145,7 +145,11 @@ export function personaSlackSection(
     const createBody = raw.startsWith("xoxe.") ? { configToken: raw } : { refreshToken: raw };
     await act("Couldn't save config token.", async () => {
       if (isOrgAdmin && form.has("saveOrg")) {
-        await api("/api/admin/slack-config-token", { method: "PUT", body: JSON.stringify(tokenBody) });
+        const saved = await api<{ warning?: string }>("/api/admin/slack-config-token", {
+          method: "PUT",
+          body: JSON.stringify(tokenBody),
+        });
+        if (saved.warning) throw new Error(saved.warning);
         await runCreate({});
       } else {
         await runCreate(createBody);

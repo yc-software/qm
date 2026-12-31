@@ -242,7 +242,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "PUT",
         path: "/v1/admin/slack-config-token",
         summary:
-          "org admin: {refreshToken?,accessToken?} saves and auto-rotates the workspace Slack App Configuration Token from https://api.slack.com/apps",
+          "org admin: {refreshToken?,accessToken?} saves and auto-rotates the workspace Slack App Configuration Token from https://api.slack.com/apps; a warning in the reply means the token cannot manage persona apps",
       },
       {
         method: "DELETE",

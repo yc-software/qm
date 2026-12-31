@@ -105,7 +105,7 @@ describe("unified slackInstallationStore provisioning", () => {
     assert.deepEqual(manifest.oauth_config.redirect_urls, ["https://qm.example.com/v1/slack/oauth/callback"]);
   });
 
-  it("provisions the base app and binds persona provisioning to the explicitly authorized workspace", () =>
+  it("provisions the base app and binds persona provisioning to the explicitly authorized workspace", (t) =>
     withTenant("00000000-0000-0000-0000-000000000001", async (tenant) => {
       const map = tenantMap<StoredSlackInstallation>();
       const calls: Array<{ url: string; body?: string }> = [];
@@ -153,7 +153,7 @@ describe("unified slackInstallationStore provisioning", () => {
           });
         }
         if (url.endsWith("/auth.test")) {
-          assert.ok(new Headers(init?.headers).get("authorization")?.startsWith("Bearer xoxb-"));
+          assert.match(new Headers(init?.headers).get("authorization")!, /^Bearer (xoxb-|xoxe\.xoxp-)/);
           if (throttleAuth) return new Response("busy", { status: 429, headers: { "retry-after": "3" } });
           return Response.json({
             ok: true,
@@ -239,6 +239,7 @@ describe("unified slackInstallationStore provisioning", () => {
       await assert.rejects(store.completeOAuth({ code: "unused", state: personaState }), /Re-create/);
       await map.put(key, pending);
       throttleAuth = true;
+      const errors = t.mock.method(console, "error", () => {});
       const callback = mockRes();
       await slackOAuthCallback({
         url: new URL(`https://qm.example.com/callback?code=busy&state=${encodeURIComponent(personaState)}`),
@@ -249,6 +250,8 @@ describe("unified slackInstallationStore provisioning", () => {
       const landed = new URL(String(callback.res.getHeader("location")));
       assert.equal(landed.pathname, "/bots/p-1/manage");
       assert.equal(landed.searchParams.get("slack_error"), "ratelimited");
+      assert.equal(errors.mock.callCount(), 1);
+      errors.mock.restore();
       throttleAuth = false;
       await assert.rejects(store.completeOAuth({ workspace, code: "wrong-team", state: personaState }), {
         code: "wrong_workspace",
@@ -506,9 +509,15 @@ describe("unified slackInstallationStore provisioning", () => {
       const orgTokenCalls: string[] = [];
       let rotateOk = true;
       let duringRotation: (() => Promise<unknown>) | undefined;
+      let configOwner: Record<string, unknown> | undefined;
       const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
         const method = String(input).split("/").pop()!;
-        if (method === "auth.test") return Response.json({ ok: true, team_id: "T0BYO", bot_id: "B0BYO" });
+        if (method === "auth.test") {
+          const bearer = new Headers(init?.headers).get("authorization")!;
+          if (configOwner && bearer.startsWith("Bearer xoxe.")) return Response.json(configOwner);
+          const enterprise_id = bearer.endsWith("-grid") ? "E1" : undefined;
+          return Response.json({ ok: true, team_id: "T0BYO", bot_id: "B0BYO", enterprise_id });
+        }
         if (method === "bots.info") return Response.json({ ok: true, bot: { app_id: "A0BYO" } });
         if (method === "tooling.tokens.rotate") {
           await duringRotation?.();
@@ -553,5 +562,22 @@ describe("unified slackInstallationStore provisioning", () => {
       await assert.rejects(create(), /changed during rotation/);
       assert.equal((await store.configTokenStatus()).configured, false);
       assert.deepEqual(orgTokenCalls, ['apps.manifest.delete {"app_id":"A0BYO"}']);
+      duringRotation = undefined;
+      const save = async (owner: Record<string, unknown>, token: object = { refreshToken: "xoxe-1-next" }) => {
+        configOwner = owner;
+        const { warning } = await store.setConfigToken({ ...enroll, ...token });
+        assert.equal((await store.configTokenStatus()).configured, true);
+        const usable = (await store.appStatus("p-2", undefined, enroll.workspace)).hasOrgConfigToken;
+        assert.equal(usable, !warning);
+        return warning;
+      };
+      assert.match((await save({ ok: true, team_id: "T2" }))!, /different Slack workspace/);
+      assert.match((await save({ ok: true, team_id: "T2" }, { accessToken: "xoxe.xoxp-x" }))!, /different Slack/);
+      assert.match((await save({ ok: true, team_id: "T0BYO", enterprise_id: "E1" }))!, /different Slack workspace/);
+      assert.match((await save({ ok: false, error: "fatal_error" }))!, /didn't confirm/);
+      assert.equal(await save({ ok: true, team_id: "T0BYO" }), undefined);
+      await store.set({ botToken: "xoxb-grid", teamId: "T0BYO", updatedBy: "admin" });
+      assert.equal(await save({ ok: true, team_id: "T0BYO", enterprise_id: "E1" }), undefined);
+      assert.match((await save({ ok: true, team_id: "T0BYO" }))!, /different Slack workspace/);
     }));
 });

@@ -226,6 +226,8 @@ export async function slackOAuthCallback(ctx: ApiCtx): Promise<void> {
     return redirectTo("slack=connected");
   } catch (error) {
     const code = isObj(error) && typeof error.code === "string" ? error.code : "failed";
+    if (target !== "base" && code !== "invalid_state")
+      reportFailure("slack-installation: complete persona OAuth", error, `persona=${target}`);
     return redirectTo(`slack_error=${encodeURIComponent(target === "base" ? errMessage(error) : code)}`);
   }
 }
