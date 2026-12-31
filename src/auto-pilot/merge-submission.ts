@@ -126,7 +126,7 @@ function approvalReview(
   const raise = async (): Promise<Refusal | undefined> => {
     if (!concerns.size) return;
     const disclosure = [...concerns].join("\n");
-    return { ...(await askAgain(disclosure, source, disclosure)), cause: "a change beyond the request" };
+    return { ...(await askAgain(disclosure, source, disclosure)), cause: disclosure };
   };
   return { concerns, withdraw, spent, messages, change, raise };
 }

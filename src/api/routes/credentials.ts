@@ -89,7 +89,10 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
     pull: PullEvidence | undefined,
     watch?: SubmittingWatch,
   ): ReturnType<ConsentCheck> => {
-    if (!deps.mergeQuestions) return { absent: "no approval records are configured" };
+    if (!deps.mergeQuestions) {
+      const message = "Leave the PR open: approval records are unavailable.";
+      return { refusal: { error: "auto_pilot_merge_held", message } };
+    }
     const options = { pull, lowRisk: true as const, ...(watch ? { watch } : {}) };
     const decision = await consentFor(deps.mergeQuestions, target, options);
     return "refusal" in decision ? decision : decision.consent(target, pull, watch);
