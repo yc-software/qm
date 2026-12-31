@@ -135,6 +135,7 @@ Limits:
 
 ## Traps
 
+- `src/core/orchestrator.ts#deps.personas.forTurn` and `routedPersonaTurn` both need the turn tenant to select the persona’s Slack app. A consultation also carries its access chain.
 - `src/core/document-text-worker.ts` has no importer; `documentText` loads it by URL (`src/core/documents.ts#document-text-worker.ts`); nothing else references it.
 - `src/wiring.ts` assigns `control`, `runtime`, `validateScheduledRuntime`, `surfaceContext`, `channelPolicy` and `surfaceCache` on the deps object after `createOrchestrator` has returned (`src/wiring.ts#orchestratorDeps.control`). `handleTurn` reads `deps.*` at turn time; code that copies or destructures `deps` at construction does not see those fields.
 - `deps.memoryStrategy` falls back to a per-turn strategy built with defaults (`src/core/orchestrator.ts#createPerTurnStrategy`). `src/wiring.ts#createMemoryStrategy` always passes one, so the fallback runs only with hand-built deps.

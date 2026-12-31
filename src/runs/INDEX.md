@@ -103,6 +103,7 @@ A run is one queued agent turn: a row in Postgres table `runs` holding the turn 
 
 ## Traps
 
+- `src/runs/worker-main.ts#slackEnvTenant` resolves the eligible environment Slack tenant after boot binding, just as the API process does.
 - `runs.session_id` and `Run.sessionId` hold the thread ref, not a `sessions.id` (`src/wiring.ts#sessions.getByThread(input.sessionId)`).
 - Apart from the cross-tenant claim paths listed above, `RunStore` methods without a `tenant` parameter rely on the bound tenant; see tenant scoping in `src/persistence/INDEX.md`. `processRun` binds the run's tenant for the turn.
 - The claim predicate exists three times. The batch `claim` runs SQL function `db/schema.sql#claim_runs`, which has its own copy, as does `db/schema.sql#claim_waiting_runs`. The TypeScript `claimable` feeds only `claimById` and `personWaitingIn`, and `claimById` has no caller outside tests. Other TypeScript queries copied into SQL functions are listed in `db/INDEX.md`.

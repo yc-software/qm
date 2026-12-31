@@ -14,6 +14,7 @@ import { createDecisionHooks, createReplyCheck, routeTurnRuntime } from "./decis
 import { createDecisionBackend } from "./decisions/providers.ts";
 import { builtInSteerRule, createSteering, STEER_GATEWAY_PROVIDER } from "./decisions/steer.ts";
 import { createPostgresDecisionStore, type DecisionStore } from "./decisions/store.ts";
+import { slackWorkspaceSource } from "./slack/web-client.ts";
 import type { SlackSessionStatusState } from "./slack/session-status.ts";
 import {
   availableRuntimeError,
@@ -660,6 +661,7 @@ export function buildApp(
     modelVerificationProbe?: typeof probeModel;
     agent?: Agent;
     canClaimRuns?: () => boolean;
+    slackEnv?: () => { slackEnvTenant?: string; slackEnvBotToken?: string };
   } = {},
 ): Core {
   const admittedWork = createAdmittedWork();
@@ -1990,7 +1992,8 @@ export function buildApp(
           suggestModel: (system, prompt) => agent.oneShot!(system, prompt, "persona_suggest"),
         }
       : {}),
-    hasApp: (personaId) => slackInstallation.hasPersonaApp(personaId),
+    hasApp: (personaId, tenant) =>
+      slackInstallation.hasPersonaApp(personaId, slackWorkspaceSource(overrides.slackEnv?.() ?? {}, tenant)),
   });
   const personaHandover = createPersonaHandover({
     store: personaStore,

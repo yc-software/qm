@@ -63,6 +63,7 @@ let personaPins: Record<
 > = {};
 let patchGate: Promise<unknown> = Promise.resolve();
 let personaVersion = 3;
+let slackStatus: Record<string, unknown> | null = {};
 
 const json = (body: unknown, status = 200) => Promise.resolve(Response.json(body, { status }));
 
@@ -149,6 +150,9 @@ const { vite, dom, close } = await browserEnv({
         return json({ error: "confirm_credential_exposure", message: confirmExposure }, 409);
       return json({ credential: { grantId: "g-2" } });
     }
+    if (path === "/api/admin/slack-config-token") return json({ configured: true, warning: "Wrong workspace." });
+    if (path.startsWith("/api/personas/") && path.endsWith("/slack"))
+      return slackStatus ? json(slackStatus) : json({ error: "internal", message: "Slack is unavailable" }, 500);
     if (path.startsWith("/api/personas/") && path.endsWith("/access")) {
       const body = calls.at(-1)!.body;
       if (confirmExposure && body?.confirmPublicCredentialAccess !== true)
@@ -835,6 +839,37 @@ test("when Slack refuses the bot's new icon for its Slack app, saving says so an
   assert.equal(
     storedDraft(newChatDraftKey("tester")),
     "Fix the Slack app icon for the Ada bot. Slack app icon not set.",
+  );
+});
+
+test("a failed Slack install explains itself on the bot's page, and an admin can reconnect an inactive app", async () => {
+  const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
+  appState.me = { ...appState.me, permissions: ["admin"] };
+  slackStatus = null;
+  window.history.replaceState(null, "", "/bots/p-ada/manage?slack_error=ratelimited");
+  const { main } = await mountPage("p-ada");
+  await settle();
+  const section = () => main.querySelector(".persona-slack-section")!;
+  assert.match(section().querySelector('[role="alert"]')!.textContent!, /Wait a minute, then install again/);
+  slackStatus = { status: "unconnected", inactive: true, hasOrgConfigToken: true, publicUrlConfigured: true };
+  button(section(), "Reload Slack status").click();
+  await settle();
+  assert.equal(section().querySelector('[role="alert"]'), null);
+  button(section(), "Reconnect").click();
+  assert.ok(section().querySelector('input[name="botToken"]'));
+  button(section(), "Cancel").click();
+  assert.ok(button(section(), "Reconnect"));
+  slackStatus = { status: "unconnected", hasOrgConfigToken: false, publicUrlConfigured: true };
+  await mountPage("p-ada");
+  await settle();
+  button(section(), "Add Slack app").click();
+  section().querySelector<HTMLInputElement>('input[name="token"]')!.value = "xoxe-1-other";
+  button(section(), "Create app").click();
+  await settle();
+  assert.equal(section().querySelector('[role="alert"]')?.textContent, "No bot app was created. Wrong workspace.");
+  assert.equal(
+    calls.some((c) => c.path.endsWith("/slack/create")),
+    false,
   );
 });
 

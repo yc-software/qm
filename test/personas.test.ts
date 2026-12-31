@@ -611,8 +611,17 @@ test("a Slack channel can only be given read access to a persona", async () => {
   );
 });
 
-test("what a persona conversation posts carries the persona, so Slack can name it", async () => {
-  const { built, personas, sysprompt } = setup();
+test("what a persona conversation posts carries the persona, so Slack can name it", async (t) => {
+  let baseLookups = 0;
+  const slack = t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, "https://slack.com/api/auth.test");
+    if (new Headers(init.headers).get("authorization") === "Bearer xoxb-base") baseLookups++;
+    return Response.json({ ok: true, team_id: "T1", app_id: "A1" });
+  });
+  const { built, personas, sysprompt } = setup({
+    slackEnv: () => ({ slackEnvTenant: TEST_TENANT, slackEnvBotToken: "xoxb-base" }),
+  });
+  slack.mock.restore();
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   let captured: ProvisionOptions | undefined;
   const provision = built.sandbox.provision.bind(built.sandbox);
@@ -690,7 +699,13 @@ test("what a persona conversation posts carries the persona, so Slack can name i
   assert.deepEqual(card?.destination.persona, worn, "its approval card is the persona's too");
   assert.equal(card?.destination.account, undefined, "a persona with no app of its own names none");
 
-  built.slackInstallation.hasPersonaApp = async (id) => id === ada.id;
+  await built.slackInstallation.attachHttpApp({
+    personaId: ada.id,
+    botToken: "xoxb-persona",
+    signingSecret: "test-signature",
+    updatedBy: ALICE,
+    workspace: { tenant: testTenant, envBotToken: "xoxb-base" },
+  });
   const app = { id: `persona:${ada.id}` };
   const wornWithApp = { ...worn, app: app.id };
   const named = (d: { destination?: Destination } | undefined) => [d?.destination?.persona, d?.destination?.account];
@@ -731,6 +746,7 @@ test("what a persona conversation posts carries the persona, so Slack can name i
   });
   const cards = (await built.deliveries.pending("principal")).filter((d) => d.destination.commandApprovalId);
   assert.deepEqual(named(cards.at(-1)), [wornWithApp, app], "and so does its approval card");
+  assert.equal(baseLookups, 1);
 });
 
 test("a persona pinned in a channel is worn by every conversation there until it's unpinned", async () => {
@@ -1782,14 +1798,14 @@ test("org-only persona grants apply only to active internal people while linked 
       ok(await personas.list(actor, [ch, scopeId("org", orgId())])).map((p) => p.id),
       [chanBot.id],
     );
-    assert.equal(typeof (await personas.forTurn(orgBot.id, actor, ch)), "string");
+    assert.equal(typeof (await personas.forTurn(orgBot.id, actor, ch, { tenant: testTenant })), "string");
     assert.equal(
       (await unsharedAppRefusal(personas, { surface: "slack", personaId: orgBot.id }, actor, ch))?.status,
       "refused",
     );
     assert.equal(await personas.role(actor, chanBot.id, ch), "read");
-    assert.equal(typeof (await personas.forTurn(chanBot.id, actor, ch)), "object");
-    assert.equal(typeof (await personas.forTurn(undefined, actor, ch)), "object");
+    assert.equal(typeof (await personas.forTurn(chanBot.id, actor, ch, { tenant: testTenant })), "object");
+    assert.equal(typeof (await personas.forTurn(undefined, actor, ch, { tenant: testTenant })), "object");
     assert.equal(await unsharedAppRefusal(personas, { surface: "slack", personaId: chanBot.id }, actor, ch), undefined);
     assert.deepEqual(
       (await personas.summaries(testTenant, actor, ch)).map((b) => b.id),
@@ -2001,6 +2017,10 @@ test("persona HTTP routes scope room-bound capabilities and keep management in p
         ["PATCH", `/v1/personas/${priv.id}`, { description: "dm-ok" }, 200],
         ["POST", `/v1/personas/${priv.id}/versions/1/restore`, {}, 200],
         ["GET", `/v1/personas/${priv.id}/slack`, undefined, 200],
+        ["PUT", `/v1/personas/${priv.id}/slack`, { botToken: "t", signingSecret: "s" }, 403],
+        ["POST", `/v1/personas/${priv.id}/slack/create`, { configToken: "t" }, 403],
+        ["POST", `/v1/personas/${priv.id}/slack/create`, { refreshToken: "t" }, 403],
+        ["POST", `/v1/personas/${priv.id}/slack/create`, {}, 400],
       ]);
       await check(undefined, [
         ["PATCH", `/v1/personas/${priv.id}`, { principalId: ALICE, description: "api-ok" }, 200],

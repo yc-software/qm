@@ -193,6 +193,7 @@ History, context and search
 
 ## Traps
 
+- `src/slack/web-client.ts#slackWorkspaceSource` includes the environment token only for its assigned tenant. Any stored base installation, even pending or disabled, blocks that fallback.
 - The Bolt app runs with `ignoreSelf: false`: the bot's own messages reach the handlers and are filtered by `shouldProcessMessage` and `isOwnStatusEvent` (`src/slack/index.ts#ignoreSelf`).
 - The `message` handler forwards every plain human message (no subtype, not hidden, not bot-authored) to `core.inboxSlackMessage` before it checks the allow-list; external-access accounts skip this (`src/slack/events.ts#deps.inboxMessage?.(`). When `channel_type` is missing it calls `conversations.info` and throws if that fails, which withholds the envelope ack (`src/slack/events.ts#Slack message channel lookup unavailable`).
 - `dedupeKey` uses `channel:ts` whenever both exist and ignores `event_id` then (`src/slack/message-gating.ts#dedupeKey`). `dedupedRun` forgets the key when the handler throws, and `dispatch` forgets it when the ack gate fails, so a redelivery runs again (`src/slack/turn-handler.ts#deduper.forget`). A key already seen is not run and its ack is withheld (`src/slack/turn-handler.ts#already in flight on this instance`).

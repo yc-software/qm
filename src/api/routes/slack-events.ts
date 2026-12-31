@@ -2,7 +2,8 @@ import { request } from "node:http";
 import { sendJson } from "../http.ts";
 import { relayStream } from "../../../plugins/chassis/src/http.ts";
 import { proxyHeaders } from "../../util/http-proxy.ts";
-import type { BaseCtx, Route } from "./route.ts";
+import { tenantOf, type BaseCtx, type Route } from "./route.ts";
+import { slackWorkspaceSource } from "../../slack/web-client.ts";
 
 function receiverPort(port: number | undefined): number | null {
   return typeof port === "number" && Number.isInteger(port) && port > 0 && port <= 65_535 ? port : null;
@@ -56,7 +57,12 @@ async function handleSlackAppEvents(ctx: BaseCtx): Promise<void> {
     sendJson(ctx.res, 404, { error: "not_found" });
     return;
   }
-  await ctx.deps.slackInstallation.handleHttpEvent(target, ctx.req, ctx.res);
+  await ctx.deps.slackInstallation.handleHttpEvent(
+    target,
+    ctx.req,
+    ctx.res,
+    slackWorkspaceSource(ctx.deps, tenantOf(ctx)),
+  );
 }
 
 export const slackEventRawRoutes: ReadonlyArray<Route<BaseCtx>> = [

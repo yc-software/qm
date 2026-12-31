@@ -224,6 +224,8 @@ Credential brokers, context and meetings
 
 ## Traps
 
+- `src/api/app-cron-share.ts#lendPersona` checks the sharer’s persona role without looking up a Slack account. Message delivery resolves the account from the sending actor’s grant.
+
 - `createAppHelpers` and `createAmbientHelpers` receive `app` while it is still an empty object; its methods exist only after `src/api/app.ts#createApp` finishes, so code in the slices may touch `app.*` only inside functions called later.
 - Guards for deps that wiring always passes (`src/wiring.ts#const appDeps: AppDeps`) are reachable only with a hand-built `AppDeps`; deps that can really be absent: `ambientJudge`, `inviteMailer`, `processes`, `linkedWebContinuation`, and the server's `portalSession`.
 - `src/api/surface-context-puller.ts#refreshes` shares in-flight roster requests per puller, tenant, surface and channel. Polls back off within the configured request deadline. Settled pulls are removed immediately so a retry can refresh the single channel again. Failed requests and timeouts are logged before returning. Reach always rechecks directory coverage; this cache never grants access. Scheduled sends can return `src/api/control-service.ts#internal_audience_required`.

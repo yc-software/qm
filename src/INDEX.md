@@ -10,7 +10,7 @@ This index describes the files directly in `src/` and the one-file directories (
 - `src/config.ts#loadConfig`: parses an environment object into `Config` and throws on invalid or missing settings. The egress service does not use it.
 - `src/start.ts#startQm`: `buildApp` → `migrateDatabase` → `installCronQueue` → bind the boot tenant → `createServer` → listen on `config.port` → front door → `built.runtime.start({ resume, standDown })`. Returns `{ built, server, releaseInFlightRuns, stop }`. Also called by smoke scripts (`scripts/api-livetest.ts#startQm`) and the live-Slack test harness (`test/live-slack/local-provider.ts#startQm`).
 - `src/start.ts#apiServerDeps`: `Core` plus the Slack, OpenAI and portal-session settings `createServer` takes; the Slack and portal-session ones are read from its `env` argument. Called by `startQm` and `src/runs/worker-main.ts#apiServerDeps`.
-- `src/wiring.ts#buildApp`: the composition root. Callers outside tests: `src/start.ts#buildApp(config, overrides)`, `src/migrate-main.ts#buildApp`, `src/runs/worker-main.ts#buildApp`. `overrides` injects an agent, security screener, decision backend, credential brokers, fetch functions, a model-verification probe and a `canClaimRuns` gate.
+- `src/wiring.ts#buildApp`: the composition root. Callers outside tests: `src/start.ts#buildApp(config, {`, `src/migrate-main.ts#buildApp`, `src/runs/worker-main.ts#buildApp`. `overrides` injects an agent, security screener, decision backend, credential brokers, fetch functions, a model-verification probe and a `canClaimRuns` gate.
 - `src/wiring.ts#createInvitationReceipts` shares the PostgreSQL pool between invitation activation and redemption. Only sending needs a configured `src/wiring.ts#inviteMailer`.
 - `Core.runtime` (`src/wiring.ts#const runtime: Runtime`): `start(services)` subscribes to deployment-layer changes and, when background work is enabled, runs `src/wiring.ts#startBackground` (run worker plus every periodic job) and `drain.start(services)`. `stop(opts)` stops them, drains admitted work and the worker, releases in-flight runs, calls `opts.beforeClose`, then closes the event buses.
 - `node src/migrate-main.ts` (`cli/src/backends/aws.ts#src/migrate-main.ts`, `scripts/check-published-upgrade.sh#src/migrate-main.ts`): builds the app, runs `migrateDatabase` and `installCronQueue`, runs `checkReadiness` in the boot tenant, then stops. Serves nothing.
@@ -148,6 +148,8 @@ Feature flags, teams and the rest
 - `test/core-cli-import-closure.test.ts` fails when the import closure of `src/config.ts` reaches `@renderinc/sdk`, `modal`, `e2b` or `@aws-sdk/client-s3`, or when a `cli/src` file reachable from `src/egress-authz-main.ts` is not copied by `deploy/egress-proxy/Dockerfile#COPY cli/src/`. It also checks the core image's copy list (rule in `deploy/INDEX.md`).
 
 ## Traps
+
+- `src/start.ts#reconcilePersonas` starts receivers only for workspace-bound apps, passing the installation version so a replaced receiver cannot deliver events.
 
 - `orgId()` and `orgScope()` read `process.env.ORG_ID` at call time, not the `Config` passed around (`src/config.ts#export function orgId`). `loadConfig(env)` with a different `env` gives a `config.orgId` that disagrees with them; the feature-flag store and the environment store use `orgId()`, `buildApp` uses `config.orgId`.
 - `startQm` reads Slack, portal-session and managed-Slack settings from its `env` option, which defaults to `{}`, not `process.env` (`src/start.ts#env = {}`). A caller that passes only a `Config` gets none of them.

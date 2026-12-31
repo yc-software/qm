@@ -14,7 +14,7 @@ import {
   slackPluginConfigFromEnv,
   startSlackPlugin,
 } from "./slack/index.ts";
-import { slackWebClientFactory } from "./slack/web-client.ts";
+import { slackWebClientFactory, slackWorkspaceSource } from "./slack/web-client.ts";
 import { createSlackRuntimeReconciler } from "./surfaces/slack-runtime.ts";
 import { createTenantSlackRuntimes } from "./surfaces/slack-tenants.ts";
 import type { SlackPluginConfig } from "./slack/config.ts";
@@ -109,7 +109,11 @@ export async function startQm(
   config: Config,
   { env = {}, ...overrides }: Parameters<typeof buildApp>[1] & { env?: NodeJS.ProcessEnv } = {},
 ) {
-  const built = buildApp(config, overrides);
+  const slackConfig = slackPluginConfigFromEnv(env);
+  const built = buildApp(config, {
+    ...overrides,
+    slackEnv: () => ({ slackEnvTenant: tenant, slackEnvBotToken: slackConfig?.botToken }),
+  });
   if (config.databaseUrl) await migrateDatabase(config.databaseUrl);
   if (config.databaseUrl)
     await installCronQueue(config.databaseUrl).catch((error: unknown) => {
@@ -125,7 +129,6 @@ export async function startQm(
     config.backgroundWorkEnabled ? () => slackRuntime.reconcile() : undefined,
   );
   const { managedSlack } = serverDeps;
-  const slackConfig = slackPluginConfigFromEnv(env);
   const draining = new AbortController();
   const web =
     config.publicPort === undefined
@@ -237,7 +240,7 @@ export async function startQm(
     let inFlight: Promise<void> | null = null;
     const reconcilePersonas = async (): Promise<void> => {
       if (!running) return;
-      const connected = await built.slackInstallation.listPersonaApps();
+      const connected = await built.slackInstallation.listPersonaApps(slackWorkspaceSource(serverDeps, slackTenant));
       const desired = new Map(connected.filter((a) => a.personaId && a.signingSecret).map((a) => [a.personaId!, a]));
       for (const [personaId, active] of personas.entries()) {
         const next = desired.get(personaId);
@@ -255,7 +258,8 @@ export async function startQm(
             personaId,
             coreSingleton: false,
             ...(env.PUBLIC_WEB_URL ? { webUiPublicUrl: env.PUBLIC_WEB_URL } : {}),
-            receiverFactory: (staging) => built.slackInstallation.receiver(personaId, app.signingSecret!, staging),
+            receiverFactory: (staging) =>
+              built.slackInstallation.receiver(personaId, app.signingSecret!, staging, app.version),
           },
           slackTenant,
         );

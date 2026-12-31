@@ -2,10 +2,11 @@ import { sendJson } from "../../http.ts";
 import { activeAdminOutranks, audit, authorizeAdmin, orgScope, type AuthorizedAdmin } from "../shared.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
 import { errMessage, reportFailure } from "../../../util/errors.ts";
+import { isObj } from "../../../util/objects.ts";
 import { validateSlackInstallation } from "../../../surfaces/slack-installation.ts";
 import { SlackInstallStartError } from "../../../surfaces/slack-managed.ts";
 import { slackBotManifestCreationUrl } from "../../../surfaces/slack-manifest.ts";
-import { envSlackEligible } from "../../../slack/web-client.ts";
+import { envSlackEligible, slackWorkspaceSource } from "../../../slack/web-client.ts";
 import { resolveBranding } from "../../../resolution/branding.ts";
 
 async function outranked(ctx: ApiCtx, actor: AuthorizedAdmin): Promise<boolean> {
@@ -207,7 +208,7 @@ export async function slackOAuthCallback(ctx: ApiCtx): Promise<void> {
   const state = ctx.url.searchParams.get("state") ?? "";
   const dot = state.indexOf(".");
   const target = dot > 0 ? state.slice(0, dot) : "base";
-  const destPath = target === "base" ? "/settings/slack-settings" : `/personas/${encodeURIComponent(target)}`;
+  const destPath = target === "base" ? "/settings/slack-settings" : `/bots/${encodeURIComponent(target)}/manage`;
   const base = (ctx.deps.publicUrl ?? ctx.deps.portalUrl ?? "").replace(/\/+$/, "");
   const redirectTo = (query: string) => {
     ctx.res.writeHead(302, { location: `${base}${destPath}?${query}` });
@@ -217,10 +218,17 @@ export async function slackOAuthCallback(ctx: ApiCtx): Promise<void> {
   const code = ctx.url.searchParams.get("code") ?? "";
   if (!code || !state) return redirectTo("slack_error=missing_oauth_params");
   try {
-    await ctx.deps.slackInstallation.completeOAuth({ code, state });
+    await ctx.deps.slackInstallation.completeOAuth({
+      code,
+      state,
+      workspace: slackWorkspaceSource(ctx.deps, tenantOf(ctx)),
+    });
     return redirectTo("slack=connected");
   } catch (error) {
-    return redirectTo(`slack_error=${encodeURIComponent(errMessage(error))}`);
+    const code = isObj(error) && typeof error.code === "string" ? error.code : "failed";
+    if (target !== "base" && code !== "invalid_state")
+      reportFailure("slack-installation: complete persona OAuth", error, `persona=${target}`);
+    return redirectTo(`slack_error=${encodeURIComponent(target === "base" ? errMessage(error) : code)}`);
   }
 }
 
@@ -238,6 +246,7 @@ export async function putSlackConfigToken(ctx: ApiCtx): Promise<void> {
   const body = (ctx.body ?? {}) as { accessToken?: unknown; refreshToken?: unknown };
   try {
     const status = await ctx.deps.slackInstallation.setConfigToken({
+      ...(actor.role === "org_admin" ? { workspace: slackWorkspaceSource(ctx.deps, tenantOf(ctx)) } : {}),
       ...(typeof body.accessToken === "string" ? { accessToken: body.accessToken } : {}),
       ...(typeof body.refreshToken === "string" ? { refreshToken: body.refreshToken } : {}),
       updatedBy: actor.id,
