@@ -2902,7 +2902,6 @@ export function buildApp(
       ? undefined
       : createSessionArchives({
           files,
-          deliveries,
           expiries: archiveExpiries,
           retentionDays: config.sessionArchiveRetentionDays,
           webUrl: config.publicWebUrl ?? config.publicUrl,
