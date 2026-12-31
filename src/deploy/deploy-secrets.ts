@@ -3,6 +3,8 @@ import type { DurableMap } from "../persistence/durable-map.ts";
 
 export type SecretFields<T> = (value: T, each: (secret: string) => string) => T;
 
+export type DeployRecords<T extends object> = ReturnType<typeof deployRecords<T>>;
+
 export function mapSecrets(values: Record<string, string>, each: (secret: string) => string): Record<string, string> {
   return Object.fromEntries(Object.entries(values).map(([name, value]) => [name, each(value)]));
 }
@@ -30,6 +32,10 @@ export function deployRecords<T extends object>(
   return {
     open,
     writable,
+    async requireWritable(id: string) {
+      const value = await map.get(id);
+      if (value) writable(value);
+    },
     async get(id: string) {
       const value = await map.get(id);
       return value && open(value);

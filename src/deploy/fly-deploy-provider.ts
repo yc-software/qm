@@ -9,7 +9,7 @@ import { sleep } from "../util/async.ts";
 import { swallow, swallowAs } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
-import { mapSecrets, type SecretFields } from "./deploy-secrets.ts";
+import { mapSecrets, type DeployRecords, type SecretFields } from "./deploy-secrets.ts";
 import {
   appBoot,
   appGone,
@@ -337,7 +337,7 @@ export interface FlyDeployProviderOptions {
   org: string;
   region?: string;
   dataVolumeSizeGb?: number;
-  configStore?: Pick<DurableMap<FlyMachineConfig>, "get" | "put">;
+  configStore?: DeployRecords<FlyMachineConfig>;
   machineStartTimeoutMs?: number;
   appReadyTimeoutMs?: number;
   pollIntervalMs?: number;
@@ -530,6 +530,7 @@ export function createFlyDeployProvider(opts: FlyDeployProviderOptions): DeployP
 
     async setAlwaysOn(d, alwaysOn): Promise<void> {
       ensureConfigured();
+      await opts.configStore?.requireWritable(d.id);
       const appName = appNameFor(d);
       if (!(await api.assertOwnedApp(appName, opts.org))) throw new Error(`fly app ${appName} is missing`);
       const machines = await appMachines(d);
@@ -560,6 +561,7 @@ export function createFlyDeployProvider(opts: FlyDeployProviderOptions): DeployP
 
     async apply(d: PublishedApp, version: AppVersion): Promise<DeployEndpoint> {
       ensureConfigured();
+      if (opts.dataVolumeSizeGb) await opts.configStore!.requireWritable(d.id);
       const appName = appNameFor(d);
       const bundle = await bundleBase64(version);
       if (opts.sharedAppName) {

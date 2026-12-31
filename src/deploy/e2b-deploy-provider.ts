@@ -16,8 +16,7 @@ import {
 } from "./shared-deploy-provider.ts";
 import { makeTar } from "../sandbox/tar.ts";
 import { E2bSandboxGoneError, runE2bScript, type E2bClient, type E2bSession } from "../sandbox/e2b-client.ts";
-import type { DurableMap } from "../persistence/durable-map.ts";
-import type { SecretFields } from "./deploy-secrets.ts";
+import type { DeployRecords, SecretFields } from "./deploy-secrets.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { shq } from "../util/shell.ts";
@@ -54,7 +53,7 @@ export interface E2bDeployProviderOptions {
   readyWindowSec?: number;
   idleTimeoutSec?: number;
   resolveCacheMs?: number;
-  store: Pick<DurableMap<StoredE2bDeployBody>, "get" | "put" | "delete" | "deleteIf">;
+  store: DeployRecords<StoredE2bDeployBody>;
   advisoryLock: AdvisoryLock;
   onError?: AppErrorSink;
 }
@@ -159,6 +158,7 @@ export function createE2bDeployProvider(opts: E2bDeployProviderOptions): DeployP
           await killStrays(d, existing.stored.sandboxId);
           return endpointOf(existing.stored);
         }
+        await store.requireWritable(d.id);
         await killStrays(d);
         const session = await client.create({
           metadata: { name: `${prefix}-app-${d.id.slice(0, 12).toLowerCase()}`, [DEPLOY_TAG]: d.id },

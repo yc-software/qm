@@ -1,8 +1,7 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { LRUCache } from "lru-cache";
 import { ClientError, SandboxEndedError, SandboxNotFoundError } from "@renderinc/sdk";
-import type { DurableMap } from "../persistence/durable-map.ts";
-import type { SecretFields } from "./deploy-secrets.ts";
+import type { DeployRecords, SecretFields } from "./deploy-secrets.ts";
 import { createNoopAdvisoryLock, type AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createSdkRenderClient, type RenderClient } from "../sandbox/render-client.ts";
 import { makeTar } from "../sandbox/tar.ts";
@@ -86,7 +85,7 @@ export const renderDeploySecrets: SecretFields<StoredRenderDeploy> = (body, each
 export interface RenderDeployProviderOptions {
   apiKey: string;
   workspaceId: string;
-  store: Pick<DurableMap<StoredRenderDeploy>, "get" | "put" | "putIfAbsent">;
+  store: DeployRecords<StoredRenderDeploy>;
   appEnv?: (app: PublishedApp) => Promise<Record<string, string>>;
   artifacts: RenderDeployArtifacts;
   sandboxClient?: RenderClient;
@@ -317,6 +316,7 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
     const stored = await opts.store.get(app.id);
     let record: StoredRenderDeploy;
     if (stored?.suspended && stored.sandboxId) {
+      await opts.store.requireWritable(app.id);
       await terminateAppSandboxes(app.id, stored);
       await opts.artifacts.revoke(app.id);
       record = inactiveRecord(app.id, stored, true);
@@ -384,6 +384,7 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
       );
       unhealthySandbox = true;
     }
+    await opts.store.requireWritable(app.id);
     const artifact = await opts.artifacts.prepare(app, version);
     const nonce = randomBytes(32).toString("base64url");
     const manifest = Buffer.from(

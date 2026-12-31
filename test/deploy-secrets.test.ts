@@ -13,6 +13,7 @@ import { testDeployBackings } from "./support/test-database.ts";
 
 const deploySecretKey = deriveConnectorKey(randomBytes(32), "deploy-secrets");
 const seal = (value: string) => encryptSecret(value, deploySecretKey);
+const refused = (change: Promise<unknown>) => assert.rejects(change, /Cannot replace sealed/);
 
 test("only marked deployments open, and header rotation preserves the stored format", async () => {
   const backing = testDeployBackings();
@@ -37,9 +38,9 @@ test("only marked deployments open, and header rotation preserves the stored for
   assert.deepEqual(await store.getByName("notes"), legacy);
   assert.deepEqual(await store.list(), [legacy]);
   assert.deepEqual(await store.versionOf(id, 1), legacy.versions[0]);
-  await assert.rejects(store.create({ ...input, id }), /Cannot replace sealed/);
-  await assert.rejects(store.addVersion(id, version), /Cannot replace sealed/);
-  await assert.rejects(store.addVersionFromCommit(id, "other"), /Cannot replace sealed/);
+  await refused(store.create({ ...input, id }));
+  await refused(store.addVersion(id, version));
+  await refused(store.addVersionFromCommit(id, "other"));
   assert.deepEqual(await backing.deployments.get(id), marked);
   await store.setDisplayName(id, "Notes");
   const rotated = { ...endpoint, proxyHeaders: { sample: "changed" } };
@@ -67,38 +68,17 @@ test("provider reads open sealed fields but replacements cannot downgrade them",
     await raw.put("app", marked);
     assert.deepEqual(await reader.get("app"), value);
     assert.deepEqual(await reader.putIfAbsent("app", value), value);
-    await assert.rejects(reader.put("app", value), /Cannot replace sealed/);
-    await assert.rejects(
-      reader.deleteIf("app", () => true),
-      /Cannot replace sealed/,
-    );
-    await assert.rejects(reader.delete("app"), /Cannot replace sealed/);
+    await refused(reader.put("app", value));
+    await refused(reader.deleteIf("app", () => true));
+    await refused(reader.delete("app"));
     assert.deepEqual(await raw.get("app"), marked);
   }
-  const deploymentId = "app";
-  await verify(
-    "render_deploy_bodies",
-    renderDeploySecrets,
-    { deploymentId, token: "sample", suspended: false },
-    { token: seal("sample") },
-  );
-  await verify(
-    "e2b_deploy_bodies",
-    e2bDeploySecrets,
-    { deploymentId, sandboxId: "box", host: "app.invalid", trafficAccessToken: "sample", createdAtMs: 0 },
-    { trafficAccessToken: seal("sample") },
-  );
-  await verify(
-    "fly_deploy_configs",
-    flyConfigSecrets,
-    {
-      image: "image",
-      env: { SAMPLE: "sample" },
-      guest: { cpu_kind: "shared", cpus: 1, memory_mb: 256 },
-      files: [],
-      services: [],
-      init: { exec: [] },
-    },
-    { env: { SAMPLE: seal("sample") } },
-  );
+  const token = "sample";
+  const render = { deploymentId: "app", token, suspended: false };
+  await verify("render_deploy_bodies", renderDeploySecrets, render, { token: seal(token) });
+  const e2b = { deploymentId: "app", sandboxId: "box", host: "app.invalid", trafficAccessToken: token, createdAtMs: 0 };
+  await verify("e2b_deploy_bodies", e2bDeploySecrets, e2b, { trafficAccessToken: seal(token) });
+  const guest = { cpu_kind: "shared", cpus: 1, memory_mb: 256 };
+  const fly = { image: "image", env: { SAMPLE: token }, guest, files: [], services: [], init: { exec: [] } };
+  await verify("fly_deploy_configs", flyConfigSecrets, fly, { env: { SAMPLE: seal(token) } });
 });
