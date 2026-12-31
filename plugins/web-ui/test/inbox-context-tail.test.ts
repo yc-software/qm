@@ -1,26 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { JSDOM } from "jsdom";
-import { testViteServer } from "./vite-server.ts";
+import { createInboxFixture } from "./inbox-composer-fixture.ts";
 
 test("long Slack conversations show the latest messages and reveal earlier ones on request", async () => {
-  const dom = new JSDOM('<!doctype html><div id="app"></div><main id="main"></main>', {
-    url: "http://localhost/web-ui/",
-  });
-  Object.defineProperty(dom.window, "matchMedia", {
-    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-  });
-  for (const key of ["window", "document", "location", "history", "localStorage", "navigator", "HTMLElement", "Node"])
-    Object.defineProperty(globalThis, key, {
-      configurable: true,
-      value: key === "window" ? dom.window : dom.window[key as keyof typeof dom.window],
-    });
-  const vite = await testViteServer();
+  const { vite, host, close } = await createInboxFixture({ dom: { url: "http://localhost/web-ui/" } });
   try {
     await vite.ssrLoadModule("/src/shell.ts");
     const { contextTpl, toInboxItem, CONTEXT_TAIL } = await vite.ssrLoadModule("/src/inbox.ts");
     const { render } = await vite.ssrLoadModule("lit");
-    const host = dom.window.document.getElementById("main")!;
     const texts = (): string[] => [...host.querySelectorAll(".inbox-context-text")].map((el) => el.textContent!.trim());
     const item = (id: string, count: number) =>
       toInboxItem({
@@ -64,6 +51,6 @@ test("long Slack conversations show the latest messages and reveal earlier ones 
     assert.equal(texts()[0], "m0");
     assert.equal(host.querySelector(".inbox-earlier"), null);
   } finally {
-    await vite.close();
+    await close();
   }
 });
