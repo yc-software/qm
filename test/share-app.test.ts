@@ -180,7 +180,7 @@ test("manage endpoints (rename/display-name/archive): agent capability is owner-
 });
 
 test("app detail is viewer-gated and fixes the permission/gitUrl wire contract", async () => {
-  const { app } = apiHarness();
+  const { app } = apiHarness({ directory: createPostgresDirectoryStore(testDatabaseUrl()) });
   const d = await app.deploy({
     ownerScopeId: scopeId("personal", "U1"),
     createdBy: "U1",
