@@ -66,7 +66,6 @@ export function newApprovalRecord(
     createdAt: Date.now(),
     request: {
       ...replayableRequest(input),
-      ...(input.runId ? { continuesRunId: input.runId } : {}),
       ...(linkedWebContinuation ? { linkedWebContinuation } : {}),
     },
     ...(personAuthority ? { personAuthority } : {}),

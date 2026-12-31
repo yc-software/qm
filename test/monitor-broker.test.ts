@@ -48,7 +48,6 @@ function brokerFor(
     owner: "U1",
     ownerScopeId: scopeId("personal", "U1"),
     threadRef: "thread-1",
-    runId: "arming",
     graceMs: 1000,
     ...options,
   });
@@ -70,7 +69,6 @@ test("watch arms a monitor inheriting the turn's owner, scope, thread, and desti
   assert.equal(m?.owner, "U1");
   assert.equal(m?.ownerScopeId, personalScope("U1"));
   assert.equal(m?.threadRef, "thread-1");
-  assert.equal(m?.runId, "arming");
   assert.equal(m?.destination?.target, "D1");
   assert.equal(m?.cursor, 7);
   assert.equal(m?.pattern, "FAIL");

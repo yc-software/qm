@@ -172,7 +172,6 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
       fireKey,
       surface: "monitor",
       threadRef: m.threadRef,
-      ...(m.runId ? { continuesRunId: m.runId } : {}),
       redrivesHandOff: true,
       ...(m.destination ? { destination: m.destination } : {}),
       ...(withErrorNotice

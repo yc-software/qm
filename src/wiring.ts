@@ -375,7 +375,7 @@ import { createPostgresRunStore } from "./runs/postgres-run-store.ts";
 import { ambientTenant, boundTenant, type Tenant, withTenant } from "./tenants/context.ts";
 import { claimThenBind } from "./tenants/claim.ts";
 import { expireStaleApprovals } from "./core/approval-requester.ts";
-import { SIGNAL_RETENTION_MS, type RunSignalStore } from "./runs/run-signal-store.ts";
+import type { RunSignalStore } from "./runs/run-signal-store.ts";
 import { createPostgresRunSignalStore } from "./runs/postgres-run-signal-store.ts";
 import { isTerminal, type EnqueueInput, type EnqueueResult, type Run, type RunStore } from "./runs/run-store.ts";
 import { createRunPreemption, createWorker, SHUTDOWN_RELEASE_MS } from "./runs/worker.ts";
@@ -2821,7 +2821,7 @@ export function buildApp(
       });
       if (Date.now() - lastSignalPrune > 60 * 60_000) {
         lastSignalPrune = Date.now();
-        await runSignals.prune(SIGNAL_RETENTION_MS);
+        await runSignals.prune(7 * 24 * 60 * 60_000);
       }
     },
     config.reaperIntervalMs,

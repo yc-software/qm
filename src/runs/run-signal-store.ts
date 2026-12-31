@@ -5,8 +5,6 @@ import type { ClaimedRow } from "../tenants/claim.ts";
 
 type RunSignalKind = "abort" | "steer" | "client_result";
 
-export const SIGNAL_RETENTION_MS = 7 * 24 * 60 * 60_000;
-
 export interface RunSignal {
   kind: RunSignalKind;
   text?: string;
@@ -20,7 +18,6 @@ export interface RunSignal {
   reason?: string;
   scope?: StopScope;
   botRunsOnly?: true;
-  pressedIn?: string;
 }
 
 export type SignalReplayOutcome =
@@ -59,7 +56,7 @@ export type ChatInput = Pick<
 > & {
   id: number;
   queued: boolean;
-  kind: "steer" | "abort" | "unknown" | "pending" | "running" | "done" | "earlier" | "unrecorded";
+  kind: "steer" | "abort" | "stop" | "unknown" | "pending" | "running" | "done" | "earlier" | "unrecorded";
   runId: string;
   ts: string | null;
   createdAt: number;
@@ -68,7 +65,6 @@ export type ChatInput = Pick<
   replayedTo: string | null;
   botRunsOnly: boolean | null;
   scope: StopScope | null;
-  pressedIn?: string | null;
   reason: string | null;
   text: string | null;
   pending: boolean;
@@ -85,7 +81,7 @@ export interface UnansweredBoundary {
 }
 
 export interface RunSignalStore {
-  send(runId: string, signal: RunSignal, stoppedRunIds?: string[]): Promise<string | undefined>;
+  send(runId: string, signal: RunSignal, stoppedThreads?: string[]): Promise<string | undefined>;
   runForDedupeKey(dedupeKey: string): Promise<string | undefined>;
   pending(runId: string): Promise<Array<{ id: string; signal: RunSignal }>>;
   acknowledge(runId: string, id: string, replayOutcome?: SignalReplayOutcome): Promise<void>;

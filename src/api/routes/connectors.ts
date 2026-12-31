@@ -202,7 +202,6 @@ async function oauthCallback(ctx: ApiCtx): Promise<void> {
         connector: oauthProvider(provider)?.label ?? provider,
         linkId: `oauth:${state.nonce}`,
         sessionId: returnPathSession(state.returnTo),
-        ...(state.runId ? { runId: state.runId } : {}),
       });
     if (state.consentLinkId && deps.consentLinks) {
       await deps.consentLinks.redeem(state.consentLinkId).catch(swallowAs("connectors: redeem consent link", null));
@@ -279,7 +278,6 @@ async function consentRedeem(ctx: ApiCtx): Promise<void> {
     returnTo: safeReturnTo(url.searchParams.get("returnTo")) ?? rec.returnTo,
     accountType: rec.accountType,
     consentLinkId: linkId,
-    runId: rec.runId,
   });
   if (!consentUrl) return;
   audit(ctx, {
@@ -355,7 +353,6 @@ async function consentMint(ctx: ApiCtx): Promise<void> {
     accountType,
     redirectUri,
     ...(returnTo ? { returnTo } : {}),
-    ...(capability.runId ? { runId: capability.runId } : {}),
   });
   audit(ctx, {
     principalId: capability.actorId,
@@ -379,11 +376,10 @@ interface OAuthStart {
   returnTo: string | undefined;
   accountType: AccountType;
   consentLinkId?: string;
-  runId?: string | undefined;
 }
 
 async function oauthAuthorizeUrl(ctx: ApiCtx, start: OAuthStart): Promise<string | null> {
-  const { provider, principalId, redirectUri, accountType, returnTo, consentLinkId, runId } = start;
+  const { provider, principalId, redirectUri, accountType, returnTo, consentLinkId } = start;
   let client;
   try {
     client = await ctx.deps.resolveClient(provider, { accountType });
@@ -406,7 +402,6 @@ async function oauthAuthorizeUrl(ctx: ApiCtx, start: OAuthStart): Promise<string
     ...(returnTo ? { returnTo } : {}),
     ...(codeVerifier ? { codeVerifier } : {}),
     ...(consentLinkId ? { consentLinkId } : {}),
-    ...(runId ? { runId } : {}),
   });
   return authorizeUrl(provider, {
     redirectUri,

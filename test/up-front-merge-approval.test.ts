@@ -1,6 +1,7 @@
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { MERGE_REQUEST, upFrontMerges, type Kickoff } from "./support/up-front-merges.ts";
 import { PARENT_INTERRUPT } from "../src/sessions/session-syscalls.ts";
@@ -79,41 +80,26 @@ test("a later hold, a wider change or an unreadable answer stops an up-front mer
   }
 });
 
-test("a person's Stop withdraws an up-front merge only when it hit that work", async (t) => {
+test("a person's Stop anywhere in the conversation withdraws an up-front merge", async (t) => {
   const { built, kickoff, stop, stopQueued, worked } = await upFrontMerges(t);
   const halts: Record<string, (kicked: Kickoff) => Promise<unknown>> = {
     "the request": ({ run }) => stop(run),
     "its helper": async ({ run, delegate }) => stop((await delegate(run)).run),
     "a queued helper the Stop deleted": async ({ run, delegate }) => stopQueued((await delegate(run)).run),
-    "a scheduled check of it": async ({ queue, watchLineage }) =>
-      stopQueued(
-        (await queue("Check", { ...automation, continuesRunId: await watchLineage() }, "cron:check:fire:1")).run,
-      ),
+    "a scheduled check of it": async ({ queue, watchId }) =>
+      stopQueued((await queue("Check", automation, `cron:${watchId}:fire:1`)).run),
     "a background wake of its helper": async ({ run, queue, delegate }) => {
-      const { threadRef, runId } = await worked(delegate(run));
-      await stopQueued((await queue("Job done", { ...automation, continuesRunId: runId }, threadRef)).run);
+      const { threadRef } = await worked(delegate(run));
+      await stopQueued((await queue("Job done", automation, threadRef)).run);
     },
+    "work it asked another conversation for": async ({ run, queue }) =>
+      stopQueued((await queue("Do this", { ...automation, delegatingRunId: run.id }, randomUUID())).run),
   };
   const spares: Record<string, (kicked: Kickoff) => Promise<unknown>> = {
-    "other work in a reused helper": async ({ run, start, delegate }) => {
-      const { threadRef } = await worked(delegate(run));
-      const other = await start("research something else");
-      await other.finish();
-      await stopQueued((await delegate(other.run, threadRef)).run);
-      await stop((await delegate(other.run, threadRef)).run);
-    },
-    "an unrelated automation and its helper": async ({ run, queue, delegate }) => {
-      const { threadRef } = await worked(delegate(run));
-      await stopQueued((await queue("Issue filed", automation, threadRef)).run);
-      const { run: fired } = await queue("Issue filed", automation);
-      await stopQueued((await delegate(fired)).run);
-      await built.runs.withdraw(fired.id);
-    },
-    "a helper of overheard chatter": async ({ start, delegate }) => {
-      const other = await start("lunch?", { origin: { kind: "ambient" } });
-      await other.finish();
-      await stopQueued((await delegate(other.run)).run);
-    },
+    "another conversation": async ({ queue }) =>
+      stopQueued((await queue("research something else", {}, randomUUID())).run),
+    "an unrelated scheduled task": async ({ queue }) =>
+      stopQueued((await queue("Issue filed", automation, `cron:${randomUUID()}:fire:1`)).run),
     "a helper its parent agent interrupted": async ({ run, delegate }) => {
       const { run: helper } = await delegate(run);
       await built.signals.send(helper.id, { kind: "abort", reason: PARENT_INTERRUPT, scope: "run" });
@@ -131,6 +117,28 @@ test("a person's Stop withdraws an up-front merge only when it hit that work", a
       for (const [what, act] of Object.entries(spares))
         assert.equal(await attempt(act), MERGED[submit], `stopping ${what} does not`);
     }
+});
+
+test("a low-risk merge from another conversation honours the one that opened the PR", async (t) => {
+  const { world, kickoff, stop } = await upFrontMerges(t);
+  for (const asked of [MERGE_REQUEST, "Build it and open a PR"])
+    assert.equal(await (await kickoff(asked, "low-risk")).elsewhere(), 200);
+  const held = await kickoff(MERGE_REQUEST, "low-risk");
+  await held.say("hold off");
+  assert.notEqual(await held.elsewhere(), 200, "a hold given there");
+  const halted = await kickoff(MERGE_REQUEST, "low-risk");
+  await stop(halted.run);
+  assert.notEqual(await halted.elsewhere(), 200, "a Stop pressed there");
+  world.lost = true;
+  assert.notEqual(await (await kickoff(MERGE_REQUEST, "low-risk")).elsewhere(), 200, "a link lost there");
+});
+
+test("full autonomy watches its PR without reading the chat for a merge request", async (t) => {
+  const { world, kickoff } = await upFrontMerges(t);
+  world.autonomous = true;
+  world.tooLong = 1;
+  await kickoff("Use the second option", "low-risk", MERGE_REQUEST, "Use blue");
+  assert.equal(world.enrolled, undefined, "the watch decides from the instructions alone, as it did before");
 });
 
 test("an earlier message can carry the merge request, however far back", async (t) => {
@@ -174,7 +182,7 @@ test("an earlier message can carry the merge request, however far back", async (
       const asked = await later("low-risk", MERGE_REQUEST, more);
       queries.mock.resetCalls();
       assert.equal(await asked[submit]("thanks"), MERGED[submit]);
-      reads.push(queries.mock.calls.filter(({ arguments: [q] }) => JSON.stringify(q).includes("WITH stops AS")).length);
+      reads.push(queries.mock.calls.filter(({ arguments: [q] }) => JSON.stringify(q).includes("work-stopped:")).length);
     }
     assert.ok(reads[0]);
     assert.equal(reads[0], reads[1], "earlier messages add no Stop queries");
@@ -199,10 +207,20 @@ test("a message or Stop that arrives during submission is seen before the write"
       assert.notEqual(await last[submit]("thanks"), MERGED[submit], "or inside the claim");
     }
   const talking = await kickoff(MERGE_REQUEST);
-  world.claiming = () => talking.say("thanks");
-  assert.match(await talking.watch(), /another message arrived/, "a message stops the write");
-  world.claiming = undefined;
-  assert.equal(await talking.watch(), "merged", "and does not use up the approval");
+  const during = (said: string) => async () => {
+    world.claiming = undefined;
+    await talking.say(said);
+  };
+  world.claiming = during("thanks");
+  assert.equal(await talking.watch(), "merged", "a harmless message is read and the merge goes on");
+  const widened = await kickoff(MERGE_REQUEST);
+  world.claiming = async () => {
+    world.claiming = undefined;
+    world.within = false;
+    await widened.say("Use blue");
+  };
+  assert.match(await widened.watch(), /adds billing/, "one that changes the work is checked against it");
+  world.within = true;
   const halted = await kickoff(MERGE_REQUEST);
   world.claiming = () => stop(halted.run);
   assert.match(await halted.watch(), /stopped by user/);
@@ -211,7 +229,7 @@ test("a message or Stop that arrives during submission is seen before the write"
   assert.match(await halted.watch(), /stopped by user/, "the Stop is remembered");
   const ended = await kickoff("Use the second option", "low-risk", MERGE_REQUEST);
   await stop(ended.run);
-  assert.match(await ended.watch(), /stopped after this merge was asked for/);
+  assert.match(await ended.watch(), /stopped by user/);
   await forgetSignals(ended.run);
   assert.notEqual(await ended.watch(), "merged", "and so is one after an earlier request");
 });

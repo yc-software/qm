@@ -35,8 +35,7 @@ type Query = TenantDb["q"];
 export const mergeClaimKey = (id: string, q: Pick<MergeQuestion, "owner" | "repo" | "number">) =>
   `chat-merge:${id}:${pullRef(q)}`;
 
-export const openedKey = (threadRef: string, target: MergeTarget) =>
-  `chat-pr-opened:${threadRef}:${pullIdentity(target)}`;
+export const openedKey = (target: MergeTarget) => `chat-pr-opened:${pullIdentity(target)}`;
 
 export type MergeQuestionStore = ReturnType<typeof createMergeQuestionStore>;
 
@@ -44,7 +43,7 @@ export function createMergeQuestionStore(pg: PgPool) {
   const resolving = new Map<string, Promise<Record<string, unknown>>>();
   async function matches(
     tenant: Tenant,
-    question: MergeQuestion | Pick<MergeQuestion, "key" | "threadRef">,
+    question: Pick<MergeQuestion, "key"> & Partial<MergeQuestion>,
     repliedAt: number,
   ) {
     const [row] = await pg.forTenant(tenant).q(

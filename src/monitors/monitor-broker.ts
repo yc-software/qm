@@ -105,7 +105,6 @@ export interface MonitorBrokerDeps {
   ownerScopeId: ScopeId;
   botActor?: boolean;
   threadRef: string;
-  runId?: string;
   destination?: Destination;
   returnsToParent?: boolean;
   graceMs?: number;
@@ -165,7 +164,6 @@ export function createMonitorBroker(deps: MonitorBrokerDeps): MonitorBroker {
         command: rec.command,
         ...(rec.purpose ? { purpose: rec.purpose } : {}),
         threadRef: deps.threadRef,
-        ...(deps.runId ? { runId: deps.runId } : {}),
         ...(opts?.instructions !== undefined ? { instructions: opts.instructions } : {}),
         ...(opts?.pattern !== undefined ? { pattern: opts.pattern } : {}),
         ...(opts?.sinceCursor !== undefined ? { cursor: opts.sinceCursor } : {}),

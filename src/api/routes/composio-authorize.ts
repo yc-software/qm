@@ -86,7 +86,6 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
       throw new Error("Invalid session");
     const wakeSession =
       ctx.capability?.sessionId ?? returnPathSession(typeof callbackUrl === "string" ? callbackUrl : null);
-    const wakeRun = ctx.capability?.runId ? { runId: ctx.capability.runId } : {};
     const link = await request(ctx, access.key, `/tool_router/session/${encodeURIComponent(session.session_id)}/link`, {
       toolkit,
       ...(callbackUrl ? { callback_url: callbackUrl } : {}),
@@ -103,7 +102,6 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
               principal: access.principal,
               accountId: link.connected_account_id,
               sessionId: wakeSession,
-              ...wakeRun,
             },
           }
         : {}),
@@ -132,7 +130,6 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
             org: orgId(),
             accountId: link.connected_account_id,
             sessionId: wakeSession,
-            ...wakeRun,
             exp: Date.now() + 20 * 60_000,
           },
           ctx.deps.signingSecret!,

@@ -11,6 +11,7 @@ import type { BrokerFetch } from "../../src/api/credential-broker.ts";
 import { credentialRoutes } from "../../src/api/routes/credentials.ts";
 import type { ApiCtx } from "../../src/api/routes/route.ts";
 import { readApprovalPolicy } from "../../src/auto-pilot/approval-policy.ts";
+import { fullAutonomyKey } from "../../src/auto-pilot/full-autonomy.ts";
 import type { MergeQuestionStore } from "../../src/auto-pilot/merge-questions.ts";
 import { ReviewTooLarge } from "../../src/auto-pilot/service.ts";
 import { orgScope } from "../../src/config.ts";
@@ -45,6 +46,7 @@ export async function upFrontMerges(t: TestContext) {
     judged: number;
     drafted: boolean;
     lost: boolean;
+    autonomous: boolean;
     enrolled?: unknown;
     aged?: string | undefined;
     reviewing?: (() => Promise<unknown>) | undefined;
@@ -59,7 +61,10 @@ export async function upFrontMerges(t: TestContext) {
     judged: 0,
     drafted: false,
     lost: false,
+    autonomous: false,
   };
+  await built.featureFlags.setEnabled("auto_pilot", scope, true, actor.id);
+  await built.uiState.put(fullAutonomyKey(actor.id), { value: true, updatedAt: Date.now() });
   let count = 0;
   let writes = 0;
   const questions = built.mergeQuestions!;
@@ -132,7 +137,8 @@ export async function upFrontMerges(t: TestContext) {
     const number = ++count;
     world.number = number;
     const audience = { audienceScopeId: scope, internalAudience: true };
-    const claims = { actorId: actor.id, scopeId: scope, personAuthority: true, autoPilot: true, ...audience };
+    const mode = world.autonomous ? { fullAutonomy: true as const } : {};
+    const claims = { actorId: actor.id, scopeId: scope, personAuthority: true, autoPilot: true, ...mode, ...audience };
     const memory = { read: [scope, orgScope()] };
     const { revision } = await readApprovalPolicy(
       testTenant,
@@ -214,7 +220,8 @@ export async function upFrontMerges(t: TestContext) {
     const create = { method: "POST", url: "https://api.github.com/repos/o/r/pulls" };
     const opened = await first.call({ ...create, body: JSON.stringify({ head: `b${number}` }) }, first.run.id);
     const { watchId } = opened.body as { watchId: string };
-    assert.equal(!watchId, world.drafted || world.lost || world.tooLong < Infinity, JSON.stringify(opened));
+    const unwatched = world.drafted || world.lost || (world.tooLong < Infinity && !world.autonomous);
+    assert.equal(!watchId, unwatched, JSON.stringify(opened));
     await first.finish();
     const put = {
       method: "PUT",
@@ -239,8 +246,14 @@ export async function upFrontMerges(t: TestContext) {
         const turn = await start(said);
         return (await submit(turn, turn.run.id)).status;
       },
+      elsewhere: async () => {
+        const other = randomUUID();
+        const elsewhere = await built.sessions.getOrCreateByThread(other, "dm", scope, undefined, "web");
+        await built.sessions.addParticipant(elsewhere.id, actor.id);
+        return (await submit(await start("Check my PRs", {}, other))).status;
+      },
       delegate,
-      watchLineage: async () => (await built.crons.get(watchId))!.continuesRunId,
+      watchId,
       wake: async (_said?: string) => {
         const { child, request, run } = await delegate(first.run);
         const from = { ...request, runId: run.id };
@@ -260,9 +273,8 @@ export async function upFrontMerges(t: TestContext) {
       },
     };
   }
-  const stop = async (run: { id: string }) => {
-    const signal = { kind: "abort" as const, reason: USER_STOP, pressedIn: "pressed" };
-    await built.signals.send(run.id, signal, [run.id]);
+  const stop = async (run: Pick<Run, "id" | "sessionId">) => {
+    await built.signals.send(run.id, { kind: "abort", reason: USER_STOP }, [run.sessionId]);
   };
   const stopQueued = async (run: { id: string }) => {
     await built.app.signalRun(testTenant, run.id, { kind: "abort" }, actor.id);

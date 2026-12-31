@@ -10,7 +10,6 @@ interface NewConnection {
   connector: string;
   linkId: string;
   sessionId?: string | null;
-  runId?: string;
 }
 
 export type ConnectionWake = (connection: NewConnection) => void;
@@ -66,7 +65,6 @@ export function createConnectionWake(deps: TriggerDeps & { sessions: WakeSession
           fireKey: `connection:${connection.linkId}`,
           surface: "connection",
           threadRef,
-          ...(connection.runId ? { continuesRunId: connection.runId } : {}),
         }),
       )
       .then((outcome) => {

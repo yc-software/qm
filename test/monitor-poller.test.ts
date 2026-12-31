@@ -136,12 +136,11 @@ async function agent(opts?: {
 
 test("new output wakes the agent as a first-class live turn in the arming conversation", async () => {
   const h = await agent();
-  const m = await h.arm({ runId: "arming" });
+  const m = await h.arm();
   h.append("p-1", "compiling...\n");
   await h.poller.tick();
 
   assert.equal(h.calls.length, 1);
-  assert.equal(h.calls[0]?.continuesRunId, "arming");
   assert.equal(h.calls[0]?.surface, "monitor");
   assert.equal(h.calls[0]?.conversation.kind, "dm");
   assert.equal(h.calls[0]?.conversation.threadRef, "thread-1");

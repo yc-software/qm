@@ -1092,8 +1092,8 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
     brokerCredentialCall({
       ...options,
       reviews: requiresConsent,
-      consented: true,
-      approval: async () => (current ? true : { refusal: { error: "auto_pilot_merge_held", message: "withdrawn" } }),
+      approvedMerge: async () =>
+        current ? true : { refusal: { error: "auto_pilot_merge_held", message: "withdrawn" } },
     });
   const upstream = async () => {
     const result = (await queue()).json as { status: number; body: string };

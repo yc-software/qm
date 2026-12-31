@@ -71,7 +71,7 @@ Connection watches:
 
 ## Already here, don't rebuild
 
-- Starting any automated turn with owner checks, once-only firing and delivery: `src/triggers/run-trigger.ts#export async function runTrigger`, driven by a `TriggerSpec`. The owner, scope and bot fields of a spec from a stored row: `src/cron/authority.ts#cronTriggerAuthority`. A caller resuming earlier work passes that run as `continuesRunId`; loops, webhooks and crons other than watches start new work and pass none.
+- Starting any automated turn with owner checks, once-only firing and delivery: `src/triggers/run-trigger.ts#export async function runTrigger`, driven by a `TriggerSpec`. The owner, scope and bot fields of a spec from a stored row: `src/cron/authority.ts#cronTriggerAuthority`.
 - "Can this actor still see this destination": `src/triggers/run-trigger.ts#export async function destinationVisible`.
 - Persona id from a persona-homed scope: `src/triggers/run-trigger.ts#ownerPersona`.
 - The home roster in the prompt: pass `spec.input` as a function; it receives the directory roster of a channel or group home (`src/triggers/run-trigger.ts#spec.input(roster)`).

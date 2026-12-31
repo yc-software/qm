@@ -52,7 +52,6 @@ export interface CreateCronInput extends CreateTriggerInput {
   watchedHeadSha?: string;
   watchKey?: string;
   watchSubmitSha?: string;
-  continuesRunId?: string;
   runtime?: Cron["runtime"];
   enabled?: boolean;
   schedule: Cron["schedule"];
@@ -238,7 +237,6 @@ export function createCronStore(
         ...(key !== undefined ? { watchKey: key } : {}),
         ...(input.watchSubmitSha !== undefined ? { watchSubmitSha: input.watchSubmitSha } : {}),
         ...(input.watchedHeadSha !== undefined ? { watchedHeadSha: input.watchedHeadSha } : {}),
-        ...(input.continuesRunId ? { continuesRunId: input.continuesRunId } : {}),
         enabled: input.sharedFrom ? false : input.enabled !== false,
         schedule,
         ...(nextFireAt !== undefined ? { nextFireAt } : {}),

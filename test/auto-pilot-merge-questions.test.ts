@@ -139,7 +139,7 @@ test("a submission claim checks the transcript, queue, lease and question in the
   await press();
   const stops = await signals.chatSignals(testTenant, [yes.id, yes.id], [threadRef, threadRef], {});
   assert.ok(
-    stops.some(({ kind }) => kind === "abort"),
+    stops.some(({ kind }) => kind === "stop"),
     "and one after it reaches the yes",
   );
 });

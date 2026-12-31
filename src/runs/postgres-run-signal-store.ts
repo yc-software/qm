@@ -15,33 +15,33 @@ import { claimRows } from "../tenants/claim.ts";
 
 const CHANNEL = "run_signals";
 
-const stopKey = (kind: "run" | "chat", id: string) => `'work-stopped:${kind}:' || ${id}`;
-
-const RECORD_STOP = `, stopped AS (
-           SELECT id, session_id, request::jsonb->>'delegatingRunId' AS delegated, request::jsonb->>'continuesRunId' AS continued
-           FROM runs WHERE tenant_id=public.qm_bound_tenant() AND id=ANY($7::text[])
+const RECORD_STOP = `, stopped(thread, source) AS (
+           SELECT pressed, r.request::jsonb->>'delegatingRunId' FROM unnest($7::text[]) pressed
+           LEFT JOIN runs r ON r.tenant_id=public.qm_bound_tenant() AND r.session_id=pressed AND r.status IN ('pending','running')
            UNION
-           SELECT r.id, r.session_id, r.request::jsonb->>'delegatingRunId', r.request::jsonb->>'continuesRunId' FROM stopped s
-           JOIN runs r ON r.tenant_id=public.qm_bound_tenant() AND r.id IN (s.delegated, s.continued)
+           SELECT came.thread, came.source FROM stopped, LATERAL (
+             SELECT asked.session_id AS thread, asked.request::jsonb->>'delegatingRunId' AS source FROM runs asked
+             WHERE asked.tenant_id=public.qm_bound_tenant() AND asked.id=stopped.source
+             UNION ALL
+             SELECT parent.thread_ref, NULL FROM sessions child
+             JOIN sessions parent ON parent.tenant_id=child.tenant_id AND parent.id=child.parent_session_id
+             WHERE child.tenant_id=public.qm_bound_tenant() AND child.thread_ref=stopped.thread
+             UNION ALL
+             SELECT json->>'sessionRef', NULL FROM crons
+             WHERE tenant_id=public.qm_bound_tenant() AND stopped.thread LIKE 'cron:%'
+               AND id=split_part(stopped.thread,':',2) AND json ? 'watchKey'
+           ) came WHERE came.thread IS NOT NULL
          ), recorded AS (
            INSERT INTO idempotency (tenant_id, id, json)
-           SELECT public.qm_bound_tenant(), key, jsonb_build_object('key',key,'at',$5::bigint) || jsonb_strip_nulls(
-             jsonb_build_object('reason',$4::jsonb->'reason','pressedIn',$4::jsonb->'pressedIn')) FROM (
-             SELECT ${stopKey("run", "id")} AS key FROM stopped
-             UNION
-             SELECT ${stopKey("chat", "session_id")} FROM stopped WHERE id=ANY($7::text[])
-             UNION
-             SELECT ${stopKey("chat", "($4::jsonb->>'pressedIn')")}
-           ) keys ORDER BY key
+           SELECT DISTINCT public.qm_bound_tenant(), 'work-stopped:' || thread,
+             jsonb_build_object('key','work-stopped:' || thread,'at',$5::bigint,'reason',$4::jsonb->>'reason') FROM stopped ORDER BY 2
            ON CONFLICT (tenant_id, id) DO UPDATE SET json=EXCLUDED.json
          )`;
 
 const STOPS = `stops AS (
-           SELECT (json->>'at')::bigint AS at, json->>'reason' AS reason, json->>'pressedIn' AS pressed_in FROM idempotency
-           WHERE tenant_id=$1 AND (
-             id=ANY(ARRAY(SELECT ${stopKey("run", "asked")} FROM unnest(($2::text[])[1] || ($2::text[])[3:]) asked))
-             OR (id=${stopKey("chat", "($3::text[])[1]")} AND (json->>'at')::bigint >=
-               (SELECT min(created_at) FROM runs WHERE tenant_id=$1 AND id=ANY(($2::text[])[1] || ($2::text[])[3:]))))
+           SELECT (json->>'at')::bigint AS at, json->>'reason' AS reason FROM idempotency
+           WHERE tenant_id=$1 AND id='work-stopped:' || ($3::text[])[1] AND (json->>'at')::bigint >=
+             (SELECT min(created_at) FROM runs WHERE tenant_id=$1 AND id=ANY(($2::text[])[1] || ($2::text[])[3:]))
          ), `;
 
 const chatInputs = (
@@ -56,21 +56,21 @@ const chatInputs = (
                   payload->'request' AS req, payload->'request'->'origin' AS origin,
                   false AS queued, created_at, payload->>'scope' AS scope, payload->>'reason' AS reason, payload->>'queuedRunId' AS "queuedRunId",
                   payload->'botRunsOnly' AS "botRunsOnly", payload->>'queuedSeq' AS "queuedSeq",
-                  CASE WHEN consumed_at IS NOT NULL AND replay_outcome->>'kind'='replayed' THEN replay_outcome->>'runId' END AS "replayedTo", payload->>'pressedIn' AS "pressedIn"
+                  CASE WHEN consumed_at IS NOT NULL AND replay_outcome->>'kind'='replayed' THEN replay_outcome->>'runId' END AS "replayedTo"
            FROM run_signals WHERE tenant_id=$1 AND kind <> 'client_result'
              AND (${signaled})
              AND NOT ((kind='abort' OR COALESCE(replay_outcome->>'kind'='replayed' AND replay_outcome->>'runId'<>'',false))
                       AND run_id=ANY(ARRAY(SELECT id FROM active WHERE status='earlier')))
            UNION ALL
-           SELECT seq, id, status, CASE WHEN status='done' OR id=ANY($2::text[]) THEN req->>'text' ELSE COALESCE(req->>'displayText',req->>'text') END, NULL, status IN ('pending','running'), req, req->'origin', true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL, NULL FROM active${
+           SELECT seq, id, status, CASE WHEN status='done' OR id=ANY($2::text[]) THEN req->>'text' ELSE COALESCE(req->>'displayText',req->>'text') END, NULL, status IN ('pending','running'), req, req->'origin', true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL FROM active${
              stops
                ? `
            UNION ALL
-           SELECT at, 'stop', 'abort', NULL, NULL, false, NULL, NULL, false, at, NULL, reason, NULL, NULL, NULL, NULL, pressed_in FROM stops`
+           SELECT at, 'stop', 'stop', NULL, NULL, false, NULL, NULL, false, at, NULL, reason, NULL, NULL, NULL, NULL FROM stops`
                : ""
            }
          )
-         SELECT id::float8 AS id, queued, run_id AS "runId", kind, text, ts, pending, scope, reason, "queuedRunId", "botRunsOnly", "queuedSeq", "replayedTo", "pressedIn", created_at::float8 AS "createdAt", origin, req->>'surface' AS surface,
+         SELECT id::float8 AS id, queued, run_id AS "runId", kind, text, ts, pending, scope, reason, "queuedRunId", "botRunsOnly", "queuedSeq", "replayedTo", created_at::float8 AS "createdAt", origin, req->>'surface' AS surface,
                 req->'actor'->>(CASE WHEN queued THEN 'id' ELSE 'externalId' END) AS "actorId",
                 req->'conversation'->>'threadRef' AS "threadRef", req->'conversation'->>'kind' AS "conversationKind",
                 req->>'sessionSenderId' AS "sessionSenderId", req->>'delegatingRunId' AS "delegatingRunId",
@@ -141,13 +141,13 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
   }
 
   return {
-    async send(runId, signal, stoppedRunIds = []) {
+    async send(runId, signal, stoppedThreads = []) {
       const { rows } = await q(
         `WITH RECURSIVE ins AS (
            INSERT INTO run_signals(run_id, kind, text, payload, created_at, dedupe_key) VALUES ($1,$2,$3,$4,$5,$6)
            ON CONFLICT (tenant_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
            RETURNING id
-         )${stoppedRunIds.length ? RECORD_STOP : ""}
+         )${stoppedThreads.length ? RECORD_STOP : ""}
          SELECT id, pg_notify('${CHANNEL}', $1) FROM ins`,
         [
           runId,
@@ -156,7 +156,7 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
           jsonbStringify(signal),
           Date.now(),
           signal.dedupeKey ?? null,
-          ...(stoppedRunIds.length ? [stoppedRunIds] : []),
+          ...(stoppedThreads.length ? [stoppedThreads] : []),
         ],
       );
       return rows[0] ? String(rows[0].id) : undefined;

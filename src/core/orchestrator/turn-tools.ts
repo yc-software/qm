@@ -94,7 +94,6 @@ export function createTurnBrokers(turn: {
           ...(input.botActor ? { botActor: true } : {}),
           threadRef: conversation.threadRef,
           ...(defaultDestination ? { destination: defaultDestination } : {}),
-          ...(input.runId ? { runId: input.runId } : {}),
           returnsToParent: isSubagentThreadRef(conversation.threadRef) && Boolean(session.parentSessionId),
           assertComputerUsable: assertDefaultUsable,
         })

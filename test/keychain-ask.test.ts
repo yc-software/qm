@@ -576,7 +576,7 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
     getByThread: async (ref: string) => (ref === sub.threadRef ? sub : null),
     sameScopeAncestors: async () => chain,
   });
-  const subagent = { ...ask, requesterThreadRef: sub.threadRef, requesterRunId: "asking" };
+  const subagent = { ...ask, requesterThreadRef: sub.threadRef };
   const root = { id: "s0", threadRef: "ch:C1-t" } as Session;
   for (const chain of [
     [{ ...root, id: "s1", parentSessionId: "s0" }, root],
@@ -598,7 +598,6 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
       reached ? [root.threadRef] : [],
       "the top of the chain in the ask's scope wakes, never the subagent",
     );
-    assert.equal(seen[0]?.continuesRunId, reached ? "asking" : undefined);
     assert.deepEqual(await texts(deps), reached ? ["ok"] : [fallback], "the conversation hears it either way");
     if (reached) assert.match(seen[0]!.text, /subagent "Push fix" asked for it \(purpose: "clone the payments repo"\)/);
   }

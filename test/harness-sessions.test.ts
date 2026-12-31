@@ -39,7 +39,6 @@ function setup(now = Date.now) {
       ownerScopeId: scopeId("personal", "U1"),
       destination: { type: "slack", target: "D1:1.1", audienceScopeId: scopeId("personal", "U1") },
       threadRef: "thread-1",
-      runId: "opening",
       harness: "claude-code",
       purpose: "fix the flaky test",
     });
@@ -71,7 +70,6 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
   await until(() => calls.length > 0);
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.conversation.threadRef, "thread-1");
-  assert.equal(calls[0]!.continuesRunId, "opening");
   assert.match(calls[0]!.text, /Which test\?/);
 
   const waiting = harness.sync((await harness.get(s.id))!, { events, commandCursor: 0, wait: true });
@@ -173,34 +171,17 @@ test("news that arrives while the conversation is busy wakes it once when it fre
     { seq: 3, kind: "turn_done" },
   ]);
   await sync(s.id, [{ seq: 4, kind: "question", requestId: "r1", tool: "AskUserQuestion" }]);
-  await harness.command(s.id, { type: "send", text: "next", by: "U1" }, "later");
   await harness.sweep();
   assert.equal(calls.length, 0);
   thread.busy = false;
   await harness.threadFreed("thread-1");
   assert.equal(calls.length, 1);
   assert.match(calls[0]!.text, /turn_done[\s\S]*question/);
-  assert.equal(calls[0]!.continuesRunId, "opening", "a later command does not relabel earlier news");
 
   thread.busy = true;
-  await sync(s.id, [{ seq: 5, kind: "turn_done" }]);
-  await harness.command(s.id, { type: "send", text: "more", by: "U1" }, "last");
-  await sync(s.id, [{ seq: 6, kind: "turn_done" }]);
-  await harness.sweep();
-  assert.equal(calls.length, 1);
-  thread.busy = false;
-  await harness.threadFreed("thread-1");
-  await harness.threadFreed("thread-1");
-  assert.deepEqual(
-    calls.splice(1).map((call) => call.continuesRunId),
-    ["later", "last"],
-    "news from two requests wakes separately",
-  );
-
-  thread.busy = true;
-  await sync(s.id, [{ seq: 7, kind: "answered", requestId: "r1" }]);
+  await sync(s.id, [{ seq: 5, kind: "answered", requestId: "r1" }]);
   const waited = harness.wait(s.id, undefined, 5_000);
-  await sync(s.id, [{ seq: 8, kind: "turn_done" }]);
+  await sync(s.id, [{ seq: 6, kind: "turn_done" }]);
   const { events, timedOut } = (await waited)!;
   assert.deepEqual([events.map((e) => e.kind), timedOut], [["answered", "turn_done"], false]);
   thread.busy = false;

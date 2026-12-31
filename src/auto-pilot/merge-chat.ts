@@ -5,7 +5,7 @@ import type { ChatInput, RunSignalStore, UnansweredBoundary } from "../runs/run-
 import type { Run } from "../runs/run-store.ts";
 import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
 import { visibleMessages } from "../sessions/session-share.ts";
-import { PARENT_INTERRUPT } from "../sessions/session-syscalls.ts";
+import { PARENT_INTERRUPT, USER_STOP, USER_STOP_ALL } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 
@@ -48,14 +48,16 @@ export async function olderChat(
 export const hasFiles = ({ body: { attachments } }: Item) =>
   attachments != null && (!Array.isArray(attachments) || attachments.length > 0);
 
-export function stopIn(inputs: ChatInput[]): { why: string; stopped?: true } | undefined {
-  for (const { kind, runId, scope, reason, botRunsOnly, pressedIn } of inputs) {
+function stopIn(inputs: ChatInput[]): { why: string; stopped?: true } | undefined {
+  const pressed = inputs.find(({ kind }) => kind === "stop");
+  if (pressed) return { why: `the work was stopped ${pressed.reason}`, stopped: true };
+  for (const { kind, runId, scope, reason, botRunsOnly } of inputs) {
     if (kind !== "abort") continue;
     const target = inputs.find((i) => i.runId === runId && ["pending", "running", "unrecorded"].includes(i.kind));
     if (botRunsOnly === true && target?.botActor === true) continue;
     const automated = target?.origin && runStarter(target, false) !== "person";
     if (automated && scope === "run" && reason === PARENT_INTERRUPT) continue;
-    if (pressedIn) return { why: `the work was stopped ${reason}`, stopped: true };
+    if (reason === USER_STOP || reason === USER_STOP_ALL) return { why: reason, stopped: true };
     return { why: "the run was stopped" };
   }
 }
@@ -286,7 +288,7 @@ export async function followUps(
     const { runId, ts, origin, replayedTo } = input;
     const kind = input.kind === "running" && runId === run.id ? "done" : input.kind;
     const target = active.get(runId);
-    if (kind === "abort") continue;
+    if (kind === "abort" || kind === "stop") continue;
     if (kind === "unknown") return { why: "unverified steering receipt" };
     const item = kind === "done" ? byTurn.get(runId) : recorded[index];
     const saved = item && (kind === "done" || (ts && messageTs(item) === ts));

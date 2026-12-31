@@ -13,7 +13,6 @@ import { buildApp, signedConfig } from "./support/orchestrator-app.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { testCore } from "./support/build-app.ts";
-import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { testMap, testPgPool } from "./support/test-database.ts";
 import { deliverSubagentMail, wakeOwnParent } from "../src/sessions/subagent-mail.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
@@ -36,9 +35,7 @@ import type { BrokerFetch, BrokerRequest } from "../src/api/credential-broker.ts
 const actor = { externalId: "U1" };
 
 async function setup() {
-  const config = signedConfig();
-  const built = buildApp(config);
-  const db = createPgPool(config.databaseUrl!).forTenant(testTenant);
+  const built = buildApp(signedConfig());
   await selectDefaultSandbox(built, "U1", scopeId("personal", "U1"));
   const github = await built.keychain!.save({
     ownerId: "U1",
@@ -66,7 +63,7 @@ async function setup() {
     assert.equal(seen.length, 1);
     return seen[0]!;
   };
-  return { built, db, github: credentialHandle(github), openai: credentialHandle(openai), execute, seen };
+  return { built, github: credentialHandle(github), openai: credentialHandle(openai), execute, seen };
 }
 
 async function call(path: string, claims: CapabilityClaims, deps: ServerDeps) {
@@ -487,6 +484,8 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   assert.equal(await send({ number: 45 }, delegated), true);
   const deferred = await childControl.createCron(testTenant, extraCheck, childClaims);
   assert.ok(!deferred.ok && !deferred.message.includes(monitored.id) && deferred.message.includes(uncertain.id));
+  await built.signals.send(opened.run.id, { kind: "abort", reason: USER_STOP });
+  assert.equal(await send({ number: 77 }, delegated), undefined);
   answer = "offline";
   const warnings = t.mock.method(console, "warn", () => {});
   assert.equal(await send({ number: 47 }), true);
@@ -538,43 +537,24 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   steer = true;
   await send({ number: 46 }, resumed);
   assert.equal(calls, before + 1);
-  await built.signals.send(run.id, { kind: "abort", reason: USER_STOP, pressedIn: threadRef });
+  await built.signals.send(run.id, { kind: "abort", reason: USER_STOP });
   assert.equal(await send({ number: 51 }, resumed), undefined);
   await built.sessions.setParentSession(child.id, null);
   assert.equal(await send({ number: 52 }, resumed), true);
   assert.equal((await jobs()).length, 6);
-  await built.sessions.setParentSession(child.id, session.id);
-  const { runId, runLeaseToken } = resumed as { runId: string; runLeaseToken: string };
-  await built.runs.complete(runId, runLeaseToken, { status: "ok", reply: "Opened" });
-  const { run: again } = await built.runs.enqueue({ sessionId: threadRef, request: run.request });
-  await built.runs.claimById(again.id, "worker", 60000);
-  const said = { kind: "UserMessage" as const, text: run.request.text, body: { speakerId: who.id } };
-  const { seq } = await built.sessions.append({ sessionId: session.id, turnId: again.id }, said);
-  await built.runs.noteTurnUserSeq(again.id, seq);
-  const request = { ...opened.run.request, delegatingRunId: again.id };
-  const { run: last } = await built.runs.enqueue({ sessionId: childRef, request });
-  const lastLease = (await built.runs.claimById(last.id, "worker", 60000))!.leaseToken!;
-  const stopped = { threadRef: childRef, runId: last.id, runLeaseToken: lastLease, chatReplyRunId: again.id };
-  assert.equal(typeof (await send({ number: 76 }, stopped)), "string", "an earlier Stop does not reach a new request");
-  await built.signals.send(last.id, { kind: "abort", reason: USER_STOP, pressedIn: childRef });
-  assert.equal(await send({ number: 77 }, stopped), undefined);
-  assert.equal((await jobs()).length, 7);
   const channelRef = "ch:C1:git";
   const conversation = { kind: "channel" as const, threadRef: channelRef, audience: [who] };
-  const asked = { ...run.request, conversation, text: "Open it" };
+  const request = { ...run.request, conversation, text: "Open it" };
   const { id: room } = await built.sessions.getOrCreateByThread(channelRef, "channel", scope);
   await built.sessions.addParticipants([room], [who.id]);
-  const { id: asking } = (await built.runs.enqueue({ sessionId: channelRef, request: asked })).run;
-  const { leaseToken } = (await built.runs.claimById(asking, "worker", 60000))!;
+  const { id: runId } = (await built.runs.enqueue({ sessionId: channelRef, request })).run;
+  const { leaseToken } = (await built.runs.claimById(runId, "worker", 60000))!;
   const typed = { kind: "UserMessage" as const, text: "Open it", body: { speakerId: who.id } };
-  await built.runs.noteTurnUserSeq(
-    asking,
-    (await built.sessions.append({ sessionId: room, turnId: asking }, typed)).seq,
-  );
-  const there = { threadRef: channelRef, runId: asking, chatReplyRunId: asking, runLeaseToken: leaseToken! };
+  await built.runs.noteTurnUserSeq(runId, (await built.sessions.append({ sessionId: room, turnId: runId }, typed)).seq);
+  const there = { threadRef: channelRef, runId, chatReplyRunId: runId, runLeaseToken: leaseToken! };
   assert.equal(typeof (await send({ number: 61 }, there)), "string");
-  const remark = { ...asked, actor: { externalId: "U2" } } as never;
-  await built.signals.send(asking, { kind: "steer", text: "Open it", ts: "remark", request: remark });
+  const remark = { ...request, actor: { externalId: "U2" } } as never;
+  await built.signals.send(runId, { kind: "steer", text: "Open it", ts: "remark", request: remark });
   assert.equal(await send({ number: 60 }, there), true);
 });
 

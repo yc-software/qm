@@ -9,7 +9,6 @@ export interface ConsentLinkRecord {
   accountType: AccountType;
   redirectUri: string;
   returnTo?: string;
-  runId?: string;
   createdAt: number;
 }
 

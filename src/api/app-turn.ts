@@ -20,6 +20,7 @@ import {
   sessionTreeRuns,
   stopSessionRuns,
   stopSessionTree,
+  treeSessions,
 } from "../sessions/session-syscalls.ts";
 import { isUserItem } from "../sessions/items.ts";
 import type { Conversation, Principal, TurnRequest, TurnResult } from "../types.ts";
@@ -254,31 +255,34 @@ export function createTurnMethods(
     tree: boolean,
     botRunsOnly = false,
   ): Promise<boolean> {
-    if (!deps.signals) return false;
-    const stopDeps = { sessions: deps.sessions, runs: deps.runs, signals: deps.signals };
-    const scope = tree ? undefined : ("session" as const);
+    const { signals } = deps;
+    if (!signals) return false;
+    let unrecorded: string[] = [];
+    const send: typeof signals.send = (id, signal) => signals.send(id, signal, unrecorded.splice(0));
+    const stopDeps = { sessions: deps.sessions, runs: deps.runs, signals: { send } };
+    const scope = tree ? undefined : "session";
     const reason = tree ? USER_STOP_ALL : USER_STOP;
     const stop = async () => {
       const session = await deps.sessions.getByThread(threadRef);
+      if (!botRunsOnly) {
+        const below = session && tree ? await treeSessions(deps.sessions, session) : [];
+        const helpers = below.filter(({ scopeId }) => scopeId === session!.scopeId).map((helper) => helper.threadRef);
+        unrecorded = [...new Set([threadRef, ...helpers])];
+      }
       if (session && tree) {
-        const stopped = await stopSessionTree(stopDeps, session, reason, botRunsOnly, threadRef);
+        const stopped = await stopSessionTree(stopDeps, session, reason, botRunsOnly);
         await deps.settleTreeWakes?.(session, botRunsOnly);
         return stopped;
       }
-      if (session)
-        return (
-          (await stopSessionRuns(stopDeps, session, { reason, scope, botRunsOnly, pressedIn: threadRef })).length > 0
-        );
+      if (session) return (await stopSessionRuns(stopDeps, session, { reason, scope, botRunsOnly })).length > 0;
       if (!run || run.status === "done" || run.status === "failed" || (botRunsOnly && !run.request.botActor))
         return false;
-      const signal = {
-        kind: "abort" as const,
+      await stopDeps.signals.send(run.id, {
+        kind: "abort",
         reason,
-        pressedIn: threadRef,
         ...(scope ? { scope } : {}),
-        ...(botRunsOnly ? { botRunsOnly: true as const } : {}),
-      };
-      await stopDeps.signals.send(run.id, signal, botRunsOnly ? [] : [run.id]);
+        ...(botRunsOnly ? { botRunsOnly: true } : {}),
+      });
       if (run.status === "pending") await deps.runs.withdraw(run.id);
       return true;
     };
@@ -415,7 +419,6 @@ export function createTurnMethods(
         approvedRequest?.text === req.text &&
         samePerson(approvedRequest.actor.externalId, req.actor.externalId) &&
         approvedRequest.conversation.threadRef === req.conversation.threadRef;
-      const continuesRunId = req.continuesRunId ?? (sameApprovedMessage ? approvedRequest?.continuesRunId : undefined);
       let privateRequest = req.privateSessionMessage ? req : undefined;
       if (approvedRequest?.privateSessionMessage) privateRequest = approvedRequest;
       const storedApproval = privateRequest && privateRequest === approvedRequest ? privateRequest : undefined;
@@ -508,7 +511,6 @@ export function createTurnMethods(
         ...(sameApprovedMessage && approvedRequest?.delegatingRunId
           ? { delegatingRunId: approvedRequest.delegatingRunId }
           : {}),
-        ...(continuesRunId ? { continuesRunId } : {}),
         ...(req.deliveryTarget ? { deliveryTarget: req.deliveryTarget } : {}),
         ...(req.idempotencyKey ? { idempotencyKey: req.idempotencyKey } : {}),
         ...(req.deliveryCandidates?.length ? { deliveryCandidates: req.deliveryCandidates } : {}),

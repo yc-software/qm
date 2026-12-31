@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { PullEvidence, ReviewedTarget } from "./merge-gate.ts";
 import { brokerRun, liveBrokerRun, brokerChatRun, originalChatReply, openingChatRun } from "./broker-chat-run.ts";
 import { requestEvidence, pullIdentity, pullRef } from "./merge-context.ts";
-import { upFrontRequest, type NoUpFrontApproval } from "./merge-opened.ts";
+import { HELD_ELSEWHERE, upFrontRequest, type NoUpFrontApproval } from "./merge-opened.ts";
 import { claimSubmission, type FollowUps } from "./merge-submission.ts";
 import { compareRevisions } from "./revision-evidence.ts";
 import { chatJudge, describeMerge, type Chat, type Recorded } from "./merge-judge.ts";
@@ -90,6 +90,7 @@ export async function chatMergeConsent(
     direct?: { save: () => Promise<boolean> } | null;
     original: (live: Run) => Promise<Run | null | undefined>;
     opened?: true;
+    elsewhere?: boolean;
   }): Promise<Consent> => {
     const { recorded, replied, chat, judge, initial, source, direct, original: originalOf, opened } = basis;
     const spent = async () => {
@@ -127,9 +128,9 @@ export async function chatMergeConsent(
     if (direct && !(await direct.save())) return refuse(`conflicting request for ${describeMerge(target)}`);
     const deadline = claims.exp || run.leaseExpiresAt!;
     const moved = recorded.sha !== target.sha || recorded.from !== target.from;
-    if (opened || (moved && (!deps.questionOnly || concerns.size))) {
+    const compare = async (update: FollowUps) => {
       if (!deps.pull) return refuse("cannot compare the reviewed revisions");
-      const own = initial.evidence.filter(({ from }) => from === "person");
+      const own = update.evidence.filter(({ from }) => from === "person");
       const said = own.slice(0, opened ? undefined : 1).map(({ text }) => text);
       const work = [chat.text, ...said].join("\n");
       const result = await compareRevisions(
@@ -146,6 +147,10 @@ export async function chatMergeConsent(
         if (opened && result.model)
           await deps.questions.withdraw(tenant, replied.id, recorded, { reason: result.why, model: result.model });
       }
+    };
+    if (opened || (moved && (!deps.questionOnly || concerns.size))) {
+      const unread = await compare(initial);
+      if (unread) return unread;
     }
     if (deps.questionOnly && !concerns.size)
       return {
@@ -154,10 +159,12 @@ export async function chatMergeConsent(
           message: `The person already requested ${pullRef(target)}. No merge attempted. Once green, submit the latest reviewed head without asking again.`,
         },
       };
-    if (concerns.size) {
+    const raise = () => {
+      if (basis.elsewhere) return refuse(HELD_ELSEWHERE);
       const disclosure = [...concerns].join("\n");
       return askAgain(disclosure, source, disclosure);
-    }
+    };
+    if (concerns.size) return raise();
     const consent: ConsentCheck = async (current) => {
       if (!isDeepStrictEqual(current, target)) return refuse("the reviewed range changed before submission");
       const outcome = await claimSubmission({
@@ -165,10 +172,10 @@ export async function chatMergeConsent(
         deadline,
         snapshot,
         claim: (latest) => deps.questions.claim(tenant, recorded, run, replied, latest, chat.askedAt, rule),
-        newMessage: async (latest) =>
-          opened
-            ? refuse("another message arrived during submission; check it and submit again")
-            : followUpHold(latest),
+        newMessage: async (latest) => {
+          const hold = (await followUpHold(latest)) ?? (opened && (await compare(latest)));
+          return hold || (concerns.size ? raise() : undefined);
+        },
       });
       if (outcome === "claimed") return true;
       if (outcome === "used") return spent();
@@ -198,20 +205,26 @@ export async function chatMergeConsent(
       target,
     );
     if ("why" in opened) return opened.unread ? refuse(opened.why) : opened;
-    const { recorded, replied, chat } = opened;
+    const { elsewhere, recorded, replied, chat } = opened;
     const initial = await followUps(tenant, deps, chat, run, replied);
     if ("why" in initial) {
       if (initial.stopped) await withdrawStopped(replied, recorded, initial.why);
+      if (elsewhere) return { why: HELD_ELSEWHERE };
       return initial.running
         ? refuse(initial.why)
         : { why: initial.why, disclosure: initial.stopped ? initial.why : undefined };
     }
-    return settle({
+    const settled = await settle({
       ...opened,
       initial,
       opened: true,
       original: async (live) => ((await conversation(live)) === threadRef ? deps.runs.get(replied.id) : null),
     });
+    if (!elsewhere) return settled;
+    if ("refusal" in settled) return { why: HELD_ELSEWHERE };
+    return {
+      consent: async (current) => ((await settled.consent(current)) === true ? true : refuse(HELD_ELSEWHERE)),
+    };
   };
   const first = deps.lowRisk || !claims.chatReplyRunId ? await fromOpened() : undefined;
   if (first && !("why" in first)) return first;

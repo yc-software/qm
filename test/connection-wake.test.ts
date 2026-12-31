@@ -46,16 +46,9 @@ function harness(recent: string[]) {
 
 test("a new connection wakes the person's own web conversation once, never a shared or non-web one", async () => {
   const h = harness(["web:U1:recent"]);
-  const turn = await h.next({
-    principal: "U1",
-    connector: "gmail",
-    linkId: "composio:ca_1",
-    sessionId: "mine",
-    runId: "asked",
-  });
+  const turn = await h.next({ principal: "U1", connector: "gmail", linkId: "composio:ca_1", sessionId: "mine" });
   assert.equal(turn.conversation.threadRef, "web:U1:mine");
   assert.equal(turn.displayText, "Connected gmail");
-  assert.equal(turn.continuesRunId, "asked");
   assert.equal(turn.origin?.kind, "automation");
   assert.match(turn.text, /^<wake reason="connection" surface="connection" connector="gmail"/);
   const shared = await h.next({ principal: "U1", connector: "notion", linkId: "composio:ca_2", sessionId: "shared" });

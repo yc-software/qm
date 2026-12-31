@@ -119,8 +119,8 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
         ? { recordPullRead: (verify) => recordMergeContext(tenantOf(ctx), questions, deps, capability, verify) }
         : {}),
       ...(deps.autoPilotReviews ? { reviews: deps.autoPilotReviews } : {}),
-      approval: approvedMerge ?? upFrontApproval,
-      consented: approvedMerge !== undefined,
+      upFront: upFrontApproval,
+      ...(approvedMerge ? { approvedMerge } : {}),
       fullAutonomy: () => fullAutonomyCall(deps, capability),
     });
   const opening = capability ? await openPull(tenantOf(ctx), deps, capability, body as BrokerRequest) : undefined;

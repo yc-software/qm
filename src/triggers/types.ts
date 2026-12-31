@@ -51,7 +51,6 @@ export interface Cron extends TriggerBase {
   watchKey?: string;
   watchedHeadSha?: string;
   watchSubmitSha?: string;
-  continuesRunId?: string;
   directMergeClaimed?: true;
   runtime?: RuntimeChoice | null;
   schedule: CronSchedule;
@@ -102,7 +101,6 @@ export interface Monitor extends TriggerBase {
   command: string;
   purpose?: string;
   threadRef: string;
-  runId?: string;
   instructions?: string;
   pattern?: string;
   cursor: number;

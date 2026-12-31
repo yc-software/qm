@@ -209,7 +209,7 @@ Sessions, sharing, memory, skills, runtime:
 
 Turns, signals, web send:
 
-- Can't, as an HTTP caller of `/v1/turns`: set `surfaceOrigin`, `linkedWebContinuation`, `spawned`, `cronScript`, `infrequentCron`, `redeliveryKey`, `typedOn`, `continuesRunId` or `gatewayContext.hostIds`, or use an `idempotencyKey` starting with `slack:` (`src/api/routes/turns.ts#function sanitizedTurnRequest`). Only in-process callers pass the `trusted` argument of `postTurn`.
+- Can't, as an HTTP caller of `/v1/turns`: set `surfaceOrigin`, `linkedWebContinuation`, `spawned`, `cronScript`, `infrequentCron`, `redeliveryKey`, `typedOn` or `gatewayContext.hostIds`, or use an `idempotencyKey` starting with `slack:` (`src/api/routes/turns.ts#function sanitizedTurnRequest`). Only in-process callers pass the `trusted` argument of `postTurn`.
 - Client tools: at most 32, names `ui__…`, each schema at most `src/api/routes/turns.ts#MAX_CLIENT_TOOL_SCHEMA_CHARS` characters and convertible to an object schema (`src/api/routes/turns.ts#const clientToolsSchema`). A surface briefing is rendered into the conversation header as untrusted data (`src/api/routes/turns.ts#function renderSurfaceBriefing`).
 - Run signals are `abort`, `steer`, `client_result`; body limit `src/api/routes/turns.ts#CLIENT_RESULT_MAX_BODY_BYTES`; a client result carries at most 4 PNG or JPEG images (`src/api/routes/turns.ts#export const clientResultSchema`).
 - Web send, thread: `threadRef` must start with `web:` or be a subagent ref, else `web:<user>:default` is used (`src/api/routes/web-turns.ts#function webThreadRef`). A scope other than personal, `channel:` or `group:` is refused (`src/api/routes/web-turns.ts#forbidden_scope`). The inbox thread needs the `inbox_loops` flag and must be the person's own.

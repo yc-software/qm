@@ -47,13 +47,11 @@ interface HarnessWake {
   at: number;
   from: number;
   events: HarnessEvent[];
-  runId?: string;
   firedAt?: number;
 }
 
 export interface HarnessSession extends TriggerBase {
   threadRef: string;
-  runId?: string;
   harness: "claude-code";
   purpose: string;
   sandboxId?: string;
@@ -82,7 +80,6 @@ export type CreateHarnessSession = Pick<
   | "botActor"
   | "destination"
   | "threadRef"
-  | "runId"
   | "harness"
   | "purpose"
   | "sandboxId"
@@ -175,13 +172,7 @@ function fold(session: HarnessSession, events: HarnessEvent[], at: number): Harn
   }
   if (next.pending.length && next.state !== "exited") next.state = "waiting";
   if (!next.stopRequested && events.some((e) => WAKE_KINDS.has(e.kind))) {
-    next.wakes.push({
-      seq: next.ackedSeq,
-      at,
-      from: next.sinceWakeFrom,
-      events: next.sinceWake,
-      ...(session.runId ? { runId: session.runId } : {}),
-    });
+    next.wakes.push({ seq: next.ackedSeq, at, from: next.sinceWakeFrom, events: next.sinceWake });
     next.sinceWake = [];
     next.sinceWakeFrom = next.ackedSeq + 1;
   }
@@ -240,10 +231,8 @@ function heldEvents(s: HarnessSession): HarnessEvent[] {
 
 function mergeWakes(wakes: HarnessWake[], firedAt: number): HarnessWake {
   const [first] = wakes;
-  const { seq, runId } = wakes.at(-1)!;
   return {
-    seq,
-    ...(runId ? { runId } : {}),
+    seq: wakes.at(-1)!.seq,
     at: first!.at,
     from: first!.from,
     events: wakeTail(wakes.flatMap((w) => w.events)),
@@ -286,7 +275,6 @@ export function createHarnessSessions(deps: {
       fireKey: `harness:${s.id}:${wake.seq}`,
       surface: "monitor",
       threadRef: s.threadRef,
-      ...(wake.runId ? { continuesRunId: wake.runId } : {}),
       redrivesHandOff: true,
       ...(s.destination ? { destination: s.destination } : {}),
     });
@@ -302,10 +290,7 @@ export function createHarnessSessions(deps: {
   function claimable(c: HarnessSession, at: number) {
     const unseen = c.wakes.filter((w) => w.seq > (c.seenSeq ?? 0));
     const inFlight = unseen.some((w) => w.firedAt !== undefined && at - w.firedAt < WAKE_REDRIVE_MS);
-    const other = unseen.findIndex((w) => w.runId !== unseen[0]!.runId);
-    const batch = other < 0 ? unseen : unseen.slice(0, other);
-    const due = batch.length && !inFlight ? mergeWakes(batch, at) : undefined;
-    return { unseen, due, later: unseen.slice(batch.length) };
+    return { unseen, due: unseen.length && !inFlight ? mergeWakes(unseen, at) : undefined };
   }
 
   async function deliver(id: string) {
@@ -318,7 +303,7 @@ export function createHarnessSessions(deps: {
     const claimed = await store.update(id, (c) => {
       const next = claimable(c, now());
       due = next.due;
-      return { ...c, wakes: due ? [due, ...next.later] : next.unseen };
+      return { ...c, wakes: due ? [due] : next.unseen };
     });
     if (!claimed) return;
     if (due) await fire(claimed, due);
@@ -395,11 +380,7 @@ export function createHarnessSessions(deps: {
       const held = await store.selectEntries({ where: { field: "threadRef", anyOfFold: [threadRef] } });
       for (const [id, s] of held) if (s.wakes.length) await deliver(id);
     },
-    async command(
-      id: string,
-      command: Omit<HarnessCommand, "seq" | "at">,
-      runId?: string,
-    ): Promise<HarnessCommand | null> {
+    async command(id: string, command: Omit<HarnessCommand, "seq" | "at">): Promise<HarnessCommand | null> {
       let added: HarnessCommand | null = null;
       await store.update(id, (s) => {
         if (!s.enabled) return s;
@@ -408,7 +389,6 @@ export function createHarnessSessions(deps: {
           ...s,
           commandSeq: added.seq,
           commands: [...s.commands, added],
-          ...(runId ? { runId } : {}),
           ...(command.type === "stop" ? { stopRequested: true, wakes: [] } : {}),
         };
       });

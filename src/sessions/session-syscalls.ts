@@ -614,12 +614,7 @@ export const ANCESTOR_STOP = "because the parent session was stopped";
 export const USER_STOP = "by user";
 export const USER_STOP_ALL = "by user (subagents too)";
 
-type StopRequest = {
-  reason?: string | undefined;
-  scope?: StopScope;
-  botRunsOnly?: boolean | undefined;
-  pressedIn?: string;
-};
+type StopRequest = { reason?: string | undefined; scope?: StopScope; botRunsOnly?: boolean };
 
 export const sparesDescendants = (scope: StopScope | undefined): boolean => scope === "run" || scope === "session";
 
@@ -654,34 +649,14 @@ export async function runStopped(
 const unstarted = (run: Run): boolean => run.status === "pending" && run.attempts === 0 && run.turnUserSeq === null;
 const interruptible = (run: Run): boolean => !unstarted(run) || Boolean(run.request.sessionSenderId);
 
-type StopDeps = {
-  runs: Pick<RunStore, "inFlightForThread" | "withdraw">;
-  signals: Pick<RunSignalStore, "send">;
-};
-
-const pressedOn = (runs: Run[], { pressedIn, botRunsOnly }: Pick<StopRequest, "pressedIn" | "botRunsOnly">) =>
-  pressedIn && !botRunsOnly ? runs.map(({ id }) => id) : [];
-
 export async function stopSessionRuns(
-  deps: StopDeps,
+  deps: { runs: Pick<RunStore, "inFlightForThread" | "withdraw">; signals: Pick<RunSignalStore, "send"> },
   session: Session,
   stop: StopRequest,
-  interrupt?: { by: string; mailbox: Pick<SessionMailbox, "send"> },
-): Promise<{ id: string; withdrawn: boolean }[]> {
-  const live = await deps.runs.inFlightForThread(session.threadRef);
-  return signalStops(deps, session, live, stop, pressedOn(live, stop), interrupt);
-}
-
-async function signalStops(
-  deps: { runs: Pick<RunStore, "withdraw">; signals: Pick<RunSignalStore, "send"> },
-  session: Session,
-  live: Run[],
-  stop: StopRequest,
-  unrecorded: string[],
   interrupt?: { by: string; mailbox: Pick<SessionMailbox, "send"> },
 ): Promise<{ id: string; withdrawn: boolean }[]> {
   const stopped: { id: string; withdrawn: boolean }[] = [];
-  for (const run of live) {
+  for (const run of await deps.runs.inFlightForThread(session.threadRef)) {
     if ((interrupt && !interruptible(run)) || (stop.botRunsOnly && !run.request.botActor)) continue;
     const sender = interrupt && unstarted(run) ? run.request.sessionSenderId : undefined;
     const foreign = interrupt && sender && sender !== interrupt.by ? { mailbox: interrupt.mailbox, sender } : undefined;
@@ -695,14 +670,12 @@ async function signalStops(
         text: run.request.text,
         createdAt: run.createdAt,
       });
-    const signal = {
-      kind: "abort" as const,
+    await deps.signals.send(run.id, {
+      kind: "abort",
       ...(stop.reason ? { reason: stop.reason } : {}),
       ...(stop.scope ? { scope: stop.scope } : {}),
-      ...(stop.botRunsOnly ? { botRunsOnly: true as const } : {}),
-      ...(stop.pressedIn ? { pressedIn: stop.pressedIn } : {}),
-    };
-    await deps.signals.send(run.id, signal, unrecorded.splice(0));
+      ...(stop.botRunsOnly ? { botRunsOnly: true } : {}),
+    });
     const withdrawn =
       run.status === "pending" && (await deps.runs.withdraw(run.id, { unstartedOnly: sparesDescendants(stop.scope) }));
     stopped.push({ id: run.id, withdrawn: withdrawn && !foreign });
@@ -760,24 +733,21 @@ export async function stopSessionTree(
   deps: {
     sessions: Pick<SessionStore, "descendantsOf" | "getMany">;
     runs: Pick<RunStore, "inFlightForThreads" | "withdraw">;
-    signals: StopDeps["signals"];
+    signals: Pick<RunSignalStore, "send">;
   },
   root: Session,
   reason?: string,
   botRunsOnly?: boolean,
-  pressedIn?: string,
 ): Promise<boolean> {
   const tree = (await treeSessions(deps.sessions, root)).filter((session) => session.scopeId === root.scopeId);
   const live = await deps.runs.inFlightForThreads(tree.map((session) => session.threadRef));
-  const unrecorded = pressedOn(live, { botRunsOnly, ...(pressedIn ? { pressedIn } : {}) });
+  const inFlightForThread = async (threadRef: string) => live.filter((run) => run.sessionId === threadRef);
+  const treeDeps = { signals: deps.signals, runs: { withdraw: deps.runs.withdraw, inFlightForThread } };
   let stopped = false;
   for (const session of tree) {
     const stop: StopRequest =
-      session.id === root.id
-        ? { reason, botRunsOnly, ...(pressedIn ? { pressedIn } : {}) }
-        : { reason: ANCESTOR_STOP, scope: "ancestor", botRunsOnly, ...(pressedIn ? { pressedIn } : {}) };
-    const runs = live.filter((run) => run.sessionId === session.threadRef);
-    if ((await signalStops(deps, session, runs, stop, unrecorded)).length) stopped = true;
+      session.id === root.id ? { reason, botRunsOnly } : { reason: ANCESTOR_STOP, scope: "ancestor", botRunsOnly };
+    if ((await stopSessionRuns(treeDeps, session, stop)).length) stopped = true;
   }
   return stopped;
 }

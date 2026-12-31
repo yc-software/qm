@@ -135,12 +135,10 @@ describe("fireDropResolution", () => {
       purpose: "p",
       audienceScopeId: scopeId("channel", "C1"),
       threadRef: "agent:main:subagent:s1",
-      runId: "asking",
       granted: true,
     };
     await fireDropResolution(deps, drop);
     assert.equal(seen[0]!.conversation.threadRef, "ch:C1-t");
-    assert.equal(seen[0]!.continuesRunId, "asking");
     assert.match(seen[0]!.text, /subagent "Wire billing" made the link; it was not woken/);
   });
 
