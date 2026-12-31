@@ -6,7 +6,8 @@ import type { PgPool, TenantDb } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { jsonbStringify } from "../util/text.ts";
 import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
-import { pullIdentity, pullRef, reassessScope } from "./merge-context.ts";
+import { pullIdentity, reassessScope } from "./merge-context.ts";
+import { pullRef } from "./pull-watch.ts";
 import { createHash, randomUUID } from "node:crypto";
 
 interface MergeQuestion extends ReviewedTarget {
@@ -37,8 +38,7 @@ const stored = ({ at, ...question }: MergeQuestion & { at: number }) => ({
   [question.replyRunId ? "openedAt" : "at"]: at,
 });
 
-export const mergeClaimKey = (id: string, q: Pick<MergeQuestion, "owner" | "repo" | "number">) =>
-  `chat-merge:${id}:${pullRef(q)}`;
+export const mergeClaimKey = (id: string, q: Omit<MergeTarget, "sha">) => `chat-merge:${id}:${pullRef(q)}`;
 
 export const openedKey = (target: MergeTarget) => `chat-pr-opened:${pullIdentity(target)}`;
 
@@ -208,7 +208,7 @@ export function createMergeQuestionStore(pg: PgPool) {
       if (row!.unchanged !== true) return "changed";
       return !spend && row!.spent !== true ? "claimed" : "used";
     },
-    async spent(tenant: Tenant, replyId: string, pull: Pick<MergeQuestion, "owner" | "repo" | "number">) {
+    async spent(tenant: Tenant, replyId: string, pull: Omit<MergeTarget, "sha">) {
       const [row] = await pg
         .forTenant(tenant)
         .q(`SELECT json->'withdrawn' AS withdrawn FROM idempotency WHERE tenant_id=$1 AND id=$2`, [
@@ -222,7 +222,7 @@ export function createMergeQuestionStore(pg: PgPool) {
     async withdraw(
       tenant: Tenant,
       replyId: string,
-      pull: Pick<MergeQuestion, "owner" | "repo" | "number">,
+      pull: Omit<MergeTarget, "sha">,
       withdrawn: { reason: string; model?: string },
     ) {
       const key = mergeClaimKey(replyId, pull);

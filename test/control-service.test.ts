@@ -108,6 +108,7 @@ test("a later message in the original session holds a scheduled submission even 
   assert.ok(made.ok, JSON.stringify(made));
   const allowed = (number = 42, cron = made.cron) =>
     watchSubmissionHold(cron, built.sessions, actor, {
+      host: "github.com",
       owner: "Example",
       repo: "app",
       number,

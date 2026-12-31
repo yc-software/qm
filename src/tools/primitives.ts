@@ -610,7 +610,7 @@ export interface ToolContextDeps {
   personAuthority?: boolean;
   toolOutput?: ToolOutputStore;
   sessionId?: string;
-  autoPilot?: Pick<AutoPilotTurn, "store" | "ask" | "fullAutonomy">;
+  autoPilot?: Pick<AutoPilotTurn, "store" | "ask" | "fullAutonomy" | "credentialHost" | "gitProxy">;
 }
 
 const scratchOnlyHandles = (credentials: readonly CommandCredential[]): string =>
@@ -1599,6 +1599,10 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
   if (deps.autoPilot)
     context.autoPilot = createAutoPilot({
       ...deps.autoPilot,
+      credentialHost: async (handle, actorId) => {
+        await pickCredentials([handle]);
+        return deps.autoPilot!.credentialHost(handle, actorId);
+      },
       actorId: deps.createdBy,
       run: async (sandboxId) => {
         const { handle } = await machine(sandboxId);

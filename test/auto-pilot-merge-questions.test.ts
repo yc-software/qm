@@ -5,6 +5,8 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { chatBefore, unverifiedSender } from "../src/auto-pilot/merge-chat.ts";
 import { buildApp, signedConfig } from "./support/orchestrator-app.ts";
+import { migrateDatabase } from "../src/persistence/pg-pool.ts";
+import { testDatabaseUrl, testPgPool } from "./support/test-database.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { scopeId } from "../src/types.ts";
 
@@ -16,6 +18,19 @@ async function mergeSession() {
   return { built, sessionId, threadRef };
 }
 
+test("0080-merge-question-host names GitHub on pull request records saved before the host was kept", async () => {
+  const { built, threadRef } = await mergeSession();
+  const pull = { owner: "o", repo: "r", number: 1, sha: "a".repeat(40), from: "b".repeat(40) };
+  const q = { ...pull, key: `chat-pr-question:${threadRef}`, threadRef, actorId: "U1", host: "github.com" as const };
+  assert.ok(await built.mergeQuestions!.record(testTenant, q));
+  const db = testPgPool().forTenant(testTenant);
+  await db.q("UPDATE idempotency SET json = json - 'host' WHERE id = $1", [q.key]);
+  await testPgPool().q("DELETE FROM qm_schema_migrations WHERE id = 'migrations/0080-merge-question-host'");
+  await migrateDatabase(testDatabaseUrl());
+  const found = await built.mergeQuestions!.matches(testTenant, q, Date.now());
+  assert.partialDeepStrictEqual(found, { host: "github.com", number: 1 });
+});
+
 test("a submission claim checks the transcript, queue, lease and question in the same statement", async () => {
   const { built, sessionId, threadRef } = await mergeSession();
   const { runs, signals, sessions, mergeQuestions: questions } = built;
@@ -25,6 +40,7 @@ test("a submission claim checks the transcript, queue, lease and question in the
     key: `chat-pr-question:${randomUUID()}`,
     actorId: actor.id,
     threadRef,
+    host: "github.com" as const,
     owner: "example",
     repo: "app",
     number: 1,

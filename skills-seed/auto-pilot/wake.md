@@ -15,6 +15,8 @@ Check status through the credential broker, not `gh` or a direct GitHub request.
 }
 ```
 
+For a GitLab MR use the `gitlab` or `glab` handle and `https://gitlab.com/api/v4/projects/<URL-encoded project path>/merge_requests/<number>/merge`, and recheck the state listed under "GitLab merge requests" in `approve.md` in place of the GraphQL thread query and queue flag below. `merge_trains_enabled` on the project says whether it queues.
+
 Omit `body`. Verify the broker response before proceeding. An empty or failed read is a blocker, not a merge result.
 
 - **Queued:** wait. Never resubmit. Only `merged` confirms delivery; then finish any remaining authorized steps per `approve.md` and `review.md`. Don't repeat a successful merge or publish.

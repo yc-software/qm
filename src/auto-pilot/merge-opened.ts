@@ -18,7 +18,7 @@ const sameCase = (target: ReviewedTarget) => ({
   repo: target.repo.toLowerCase(),
 });
 
-type Repo = Pick<MergeTarget, "owner" | "repo">;
+type Repo = Omit<MergeTarget, "sha" | "number">;
 
 const HELD_ELSEWHERE = "the conversation that opened this PR does not clear it to merge";
 
@@ -27,10 +27,10 @@ export function heldElsewhere(target: MergeTarget) {
   return HELD_ELSEWHERE;
 }
 
-function openingKey({ owner, repo }: Repo, head: string) {
+function openingKey({ host, owner, repo }: Repo, head: string) {
   const colon = head.indexOf(":");
   const account = colon < 0 ? owner : head.slice(0, colon);
-  return `chat-pr-opening:${`${owner}/${repo}:${account}`.toLowerCase()}:${head.slice(colon + 1)}`;
+  return `chat-pr-opening:${`${host}/${owner}/${repo}:${account}`.toLowerCase()}:${head.slice(colon + 1)}`;
 }
 
 export type RecordedOpening = Awaited<ReturnType<typeof recordOpening>>;

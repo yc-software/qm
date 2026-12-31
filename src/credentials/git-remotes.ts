@@ -1,7 +1,9 @@
 import { hostMatches } from "../resolution/egress-policy.ts";
 
+export type GitHost = "github.com" | "gitlab.com";
+
 export interface GitRemote {
-  host: string;
+  host: GitHost;
   username: string;
   services: readonly string[];
   loginFiles: readonly string[];
@@ -39,3 +41,6 @@ export const GIT_REMOTES = [GITHUB, GITLAB];
 
 export const gitRemoteAt = (hostname: string): GitRemote | undefined =>
   GIT_REMOTES.find((remote) => hostMatches(hostname, remote.host));
+
+export const repositoryName = (host: string, path: readonly string[]): string =>
+  gitRemoteAt(host) === GITLAB ? [GITLAB.host, ...path].join("/") : path.slice(-2).join("/");

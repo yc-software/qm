@@ -21,3 +21,6 @@ export function json(body: string | undefined): Record<string, unknown> | undefi
     return undefined;
   }
 }
+
+export const pullNumber = (text: string | undefined) =>
+  Number.isSafeInteger(Number(text)) && Number(text) >= 1 && String(Number(text)) === text ? Number(text) : undefined;

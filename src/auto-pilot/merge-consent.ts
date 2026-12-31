@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import type { PullEvidence, ReviewedTarget } from "./merge-gate.ts";
 import { brokerRun, liveBrokerRun, brokerChatRun, originalChatReply, openingChatRun } from "./broker-chat-run.ts";
-import { requestEvidence, pullIdentity, pullRef } from "./merge-context.ts";
+import { requestEvidence, pullIdentity } from "./merge-context.ts";
+import { pullRef } from "./pull-watch.ts";
 import { heldElsewhere, upFrontRequest, type NoUpFrontApproval } from "./merge-opened.ts";
 import { claimSubmission, type FollowUps } from "./merge-submission.ts";
 import { compareRevisions } from "./revision-evidence.ts";
@@ -48,7 +49,7 @@ export async function chatMergeConsent(
       pullRequest: describeMerge(target),
       reason,
       message: recorded
-        ? `Explain any change or uncertainty in the reason and ask whether to merge ${pullRef(target)} including routine fixes once reviewed and green. Include its full PR reference or GitHub link. End the turn. On reply, recheck the gates and PUT the latest reviewed head.`
+        ? `Explain any change or uncertainty in the reason and ask whether to merge ${pullRef(target)} including routine fixes once reviewed and green. Include its full reference or link. End the turn. On reply, recheck the gates and PUT the latest reviewed head.`
         : `Leave the PR open: ${reason}.`,
     },
   });

@@ -46,6 +46,22 @@ test("an up-front merge request approves the PR it opened once, and nothing else
   assert.notEqual(await racing.live("thanks"), 200, "a link saved during the check does not read as no request");
 });
 
+test("GitLab merge requests keep their request, holds and lost links too", async (t) => {
+  const { world, kickoff } = await upFrontMerges(t);
+  world.onGitLab = true;
+  assert.equal(await (await kickoff(MERGE_REQUEST)).live("thanks"), 200);
+  for (const tier of TIERS) {
+    const held = await kickoff(MERGE_REQUEST, tier);
+    await held.say("hold off");
+    assert.match(await held.watch(), /asked to hold/);
+    world.lost = true;
+    assert.equal(await (await kickoff(MERGE_REQUEST, tier)).live("thanks"), 403, "a lost link asks");
+    world.lost = false;
+  }
+  world.within = false;
+  assert.match(await (await kickoff(MERGE_REQUEST)).watch(), /adds billing/);
+});
+
 test("a later hold, a wider change or an unreadable answer stops an up-front merge", async (t) => {
   const { world, kickoff } = await upFrontMerges(t);
   for (const tier of TIERS) {

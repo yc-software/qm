@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import { fakeRes } from "./route-response.ts";
-import { clearedReview, githubPull } from "./reviewed-pull.ts";
+import { clearedReview, githubPull, gitlabMergeRequest } from "./reviewed-pull.ts";
 import { buildApp, signedConfig } from "./orchestrator-app.ts";
 import { testMap } from "./test-database.ts";
 import { testTenant } from "./test-tenant.ts";
@@ -39,6 +39,9 @@ export async function upFrontMerges(t: TestContext) {
     from = "a".repeat(40);
   const secret = { ownerId: actor.id, service: "github", secret: "ghp-owner-token", envKey: "GITHUB_TOKEN" };
   const github = credentialHandle(await built.keychain!.save(secret));
+  const gitlab = credentialHandle(
+    await built.keychain!.save({ ...secret, service: "gitlab", secret: "glpat-owner", envKey: "GITLAB_TOKEN" }),
+  );
   const review = (await clearedReview(sha, from).get(sha))!;
   const world: {
     number: number;
@@ -50,6 +53,7 @@ export async function upFrontMerges(t: TestContext) {
     drafted: boolean;
     lost: boolean;
     autonomous: boolean;
+    onGitLab: boolean;
     enrolled?: unknown;
     aged?: string | undefined;
     reviewing?: (() => Promise<unknown>) | undefined;
@@ -65,6 +69,7 @@ export async function upFrontMerges(t: TestContext) {
     drafted: false,
     lost: false,
     autonomous: false,
+    onGitLab: false,
   };
   await built.featureFlags.setEnabled("auto_pilot", scope, true, actor.id);
   await built.uiState.put(fullAutonomyKey(actor.id), { value: true, updatedAt: Date.now() });
@@ -96,8 +101,21 @@ export async function upFrontMerges(t: TestContext) {
       item.turnId === world.aged ? { ...item, createdAt: item.createdAt - 8 * 24 * 60 * 60_000 } : item,
     ),
   );
+  const gitlabAnswer = (url: string) => {
+    const project = { source_project_id: 3, target_project_id: 3, references: { full: `g/sub/r!${world.number}` } };
+    const mr = { iid: world.number, sha, state: "opened", draft: world.drafted, target_branch: "main", ...project };
+    if (url.endsWith("/graphql")) return gitlabMergeRequest(sha, { sourceBranch: `b${world.number}` });
+    if (url.includes("/merge_base?")) return { id: from };
+    const diffs = [{ old_path: "a.ts", new_path: "a.ts", new_file: true, diff: "+1" }];
+    if (url.includes("/compare?")) return { diffs, compare_timeout: false };
+    return /merge_requests/.test(url) ? mr : { merge_method: "ff" };
+  };
   const upstream: BrokerFetch = async (url, init) => {
     if (init.method === "PUT") writes++;
+    if (url.startsWith("https://gitlab.com/")) {
+      const status = init.method === "POST" && url.endsWith("/merge_requests") ? 201 : 200;
+      return { status, text: async () => JSON.stringify(gitlabAnswer(url)) };
+    }
     if (init.method === "POST" && url.endsWith("/pulls")) {
       const repo = { full_name: "o/r" };
       const pull = { number: world.number, state: "open", draft: world.drafted, base: { repo }, head: { repo, sha } };
@@ -121,7 +139,10 @@ export async function upFrontMerges(t: TestContext) {
     world.judged++;
     if (!world.readable) return { model: "test", answer: "unclear" };
     if (prompt.split("Use blue").length > world.tooLong) throw new ReviewTooLarge();
-    let answer: object = { consent: prompt.includes("merge it when green"), requests: [`o/r#${world.number}`] };
+    let answer: object = {
+      consent: prompt.includes("merge it when green"),
+      requests: [`${world.onGitLab ? "g/sub/r!" : "o/r#"}${world.number}`],
+    };
     const [, history = "[]"] = /<chat_before>\n(.*)\n<\/chat_before>/.exec(prompt) ?? [];
     if (prompt.includes("Opened for this request") && !/<reply>\n.*merge it when green/.test(prompt)) {
       const lines: [number, string, string][] = JSON.parse(history);
@@ -139,19 +160,24 @@ export async function upFrontMerges(t: TestContext) {
   async function kickoff(text: string, tier: "low-risk" | "needs-human" = "needs-human", ...earlier: string[]) {
     const number = ++count;
     world.number = number;
+    const forge = world.onGitLab
+      ? { repo: "gitlab.com/g/sub/r", pulls: "https://gitlab.com/api/v4/projects/g%2Fsub%2Fr/merge_requests" }
+      : { repo: "o/r", pulls: "https://api.github.com/repos/o/r/pulls" };
+    const credential = world.onGitLab ? gitlab : github;
     const audience = { audienceScopeId: scope, internalAudience: true };
     const mode = world.autonomous ? { fullAutonomy: true as const } : {};
     const claims = { actorId: actor.id, scopeId: scope, personAuthority: true, autoPilot: true, ...mode, ...audience };
     const memory = { read: [scope, orgScope()] };
     const { revision } = await readApprovalPolicy(
       testTenant,
-      "o/r",
+      forge.repo,
       claims as never,
       built.memory,
       built.config,
       memory,
     );
-    const judged = { ...review, approvalRevision: revision, tier: { ...review.tier!, decision: tier } };
+    const subject = { ...review.subject, repo: forge.repo } as typeof review.subject;
+    const judged = { ...review, subject, approvalRevision: revision, tier: { ...review.tier!, decision: tier } };
     await built.autoPilotReviews!.put(sha, judged);
     const threadRef = randomUUID();
     const session = await built.sessions.getOrCreateByThread(threadRef, "dm", scope, undefined, "web");
@@ -163,14 +189,14 @@ export async function upFrontMerges(t: TestContext) {
           ...claims,
           chatReplyRunId,
           memory,
-          credentials: [github],
+          credentials: [credential],
           threadRef: inThread,
           runId: run.id,
           runLeaseToken: lease,
         };
         await credentialRoutes[0]!.handle({
           tenant: testTenant,
-          body: { credential: github, ...body },
+          body: { credential, ...body },
           capability: { ...capability, exp: Date.now() + 60000 },
           res,
           req: {},
@@ -220,15 +246,18 @@ export async function upFrontMerges(t: TestContext) {
       return { child, request, run: (await built.runs.enqueue({ sessionId: child.threadRef, request })).run };
     };
     const first = await start(text);
-    const create = { method: "POST", url: "https://api.github.com/repos/o/r/pulls" };
-    const opened = await first.call({ ...create, body: JSON.stringify({ head: `b${number}` }) }, first.run.id);
+    const create = { method: "POST", url: forge.pulls };
+    const opened = await first.call(
+      { ...create, body: JSON.stringify({ [world.onGitLab ? "source_branch" : "head"]: `b${number}` }) },
+      first.run.id,
+    );
     const { watchId } = opened.body as { watchId: string };
     const unwatched = world.drafted || world.lost || (world.tooLong < Infinity && !world.autonomous);
     assert.equal(!watchId, unwatched, JSON.stringify(opened));
     await first.finish();
     const put = {
       method: "PUT",
-      url: `https://api.github.com/repos/o/r/pulls/${number}/merge`,
+      url: `${forge.pulls}/${number}/merge`,
       body: JSON.stringify({ sha }),
     };
     const submit = async (turn: ReturnType<typeof act>, chatReplyRunId?: string) => {

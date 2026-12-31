@@ -18,6 +18,7 @@ import type { ScopeId } from "../types.ts";
 import type { CredentialUsageSink } from "../admin/credential-usage-sink.ts";
 import type { DecryptedServiceCredential, ServiceCredentialReader } from "../credentials/keychain.ts";
 import { credentialInjectionError, credentialRequestHeaders } from "../credentials/credential-injection.ts";
+import { GITLAB } from "../credentials/git-remotes.ts";
 import { isGitLab, takesJson } from "../auto-pilot/gitlab-hold.ts";
 import {
   autoPilotMergeCheck,
@@ -30,8 +31,9 @@ import {
   reviewedHead,
   type ReviewedTarget,
 } from "../auto-pilot/merge-gate.ts";
-import { enqueuePull, markReady, type GitHubRequest } from "../auto-pilot/github-merge.ts";
+import { enqueuePull, markReady, type ForgeRequest } from "../auto-pilot/github-merge.ts";
 import { refusalStatus, type ConsentCheck } from "../auto-pilot/merge-consent.ts";
+import { submitMergeRequest } from "../auto-pilot/gitlab-merge.ts";
 import { describeMerge } from "../auto-pilot/merge-judge.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
@@ -461,9 +463,9 @@ export async function brokerCredentialCall(opts: {
     log("ok", rec.host, claims.deployment ? `deployment:${claims.deployment}` : undefined, resp.status);
     return result;
   };
-  const github: GitHubRequest = async (path, payload) => {
-    const url = new URL(path, "https://api.github.com");
-    const verb = payload ? "POST" : "GET";
+  const forge: ForgeRequest = async (path, payload, write = "POST") => {
+    const url = new URL(path, isGitLab(parsed) ? "https://gitlab.com" : "https://api.github.com");
+    const verb = payload ? write : "GET";
     const denial = brokerRequestDenial(rec, verb, url, undefined);
     if (denial) return deny(denial.status, denial.code, denial.message, denial.host);
     return request(url, {
@@ -475,7 +477,7 @@ export async function brokerCredentialCall(opts: {
   if (body.mergeQuestionFor !== undefined) {
     if (!claims.autoPilot || method !== "GET" || body.mergeStatusFor !== undefined || body.body !== undefined)
       return deny(400, "bad_request", "Use an auto-pilot GET with only the merge question and no body.", rec.host);
-    const status = await mergeStatus(parsed, body.mergeQuestionFor, github);
+    const status = await mergeStatus(parsed, body.mergeQuestionFor, forge);
     if (status.status !== 200) return status;
     const target = "openTarget" in status ? status.openTarget : undefined;
     if (!target)
@@ -487,17 +489,18 @@ export async function brokerCredentialCall(opts: {
       );
     const review = await reviewedHead(target, opts.reviews);
     if (typeof review === "string") return deny(403, "auto_pilot_merge_held", review, rec.host);
+    const mergeQuestion = { ...target, from: review.subject.from! };
     return {
       ...deny(403, "auto_pilot_merge_held", "A personal merge question is required.", rec.host),
-      mergeQuestion: { ...target, from: review.subject.from! },
-      pull: { changesAt: changesIn(github, review.slug) },
+      mergeQuestion,
+      pull: { changesAt: changesIn(forge, review.slug, mergeQuestion) },
     };
   }
   const verifiedContext = async (target: MergeTarget, base: unknown, mergeUrl?: URL) => {
     const mergeContext = await verifiedPullContext(
       target,
       base,
-      github,
+      forge,
       opts.reviews,
       mergeUrl ? { mergeUrl, actorId: claims.actorId } : undefined,
     );
@@ -509,7 +512,7 @@ export async function brokerCredentialCall(opts: {
   };
   if (body.mergeStatusFor !== undefined) {
     if (method !== "GET") return deny(400, "bad_request", "Merge status is read-only. Use GET.", rec.host);
-    const status = await mergeStatus(parsed, body.mergeStatusFor, github);
+    const status = await mergeStatus(parsed, body.mergeStatusFor, forge);
     if (!claims.autoPilot || !claims.chatReplyRunId || !("openTarget" in status) || !status.openTarget) return status;
     const mergeContext = await verifiedContext(status.openTarget, status.base);
     return mergeContext ? { status: status.status, json: status.json, mergeContext } : status;
@@ -521,7 +524,7 @@ export async function brokerCredentialCall(opts: {
           parsed,
           typeof body.body === "string" ? body.body : undefined,
           opts.reviews,
-          github,
+          forge,
           opts.approvedMerge ? true : undefined,
           opts.approvalRevision,
           opts.fullAutonomy,
@@ -533,7 +536,7 @@ export async function brokerCredentialCall(opts: {
     return deny(403, code, merge, rec.host, why);
   }
   if (!merge && opts.approvedMerge)
-    return deny(403, "auto_pilot_merge_held", "Only a reviewed GitHub pull request can use consent.", rec.host);
+    return deny(403, "auto_pilot_merge_held", "Only a reviewed GitHub or GitLab change can use consent.", rec.host);
   if (merge?.needsConsent && !opts.approvedMerge) {
     const reason = `auto-pilot holds this merge: commit ${merge.target.sha} needs a person to approve this merge.`;
     return {
@@ -563,12 +566,15 @@ export async function brokerCredentialCall(opts: {
   let result: BrokerResult;
   let action = opts.approvedMerge ? "credential.broker.merge_consent" : undefined;
   if (merge?.fullAutonomy) action ??= "credential.broker.full_autonomy_merge";
-  if (merge?.readyPullId) {
+  if (merge && merge.target.host === GITLAB.host) {
+    action ??= merge.queuePullId ? "credential.broker.merge_queue" : undefined;
+    result = await submitMergeRequest(forge, merge.target, !!merge.queuePullId);
+  } else if (merge?.readyPullId) {
     action = "credential.broker.ready";
-    result = await markReady(github, merge.readyPullId, merge.target.sha);
+    result = await markReady(forge, merge.readyPullId, merge.target.sha);
   } else if (merge?.queuePullId) {
     action ??= "credential.broker.merge_queue";
-    result = await enqueuePull(github, merge.queuePullId, merge.target.sha);
+    result = await enqueuePull(forge, merge.queuePullId, merge.target.sha);
   } else {
     result = await request(parsed, {
       method,

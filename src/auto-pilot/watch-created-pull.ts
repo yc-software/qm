@@ -10,7 +10,7 @@ import { isDeepStrictEqual } from "node:util";
 import { swallow } from "../util/errors.ts";
 import { isCommit } from "../util/git.ts";
 import { followUps } from "./merge-chat.ts";
-import { CI_WINDOW, pullWatchKey, withinWatchWindow } from "./pull-watch.ts";
+import { CI_WINDOW, pullLink, pullRef, pullWatchKey, withinWatchWindow } from "./pull-watch.ts";
 import type { ApprovalPolicy } from "./approval-policy.ts";
 import { liveBrokerRun } from "./broker-chat-run.ts";
 import { diagnostic, failed, WatchError, type CreatedPull } from "./created-pull.ts";
@@ -145,24 +145,13 @@ export async function watchCreatedPull(
   policyFor: (repo: string) => Promise<ApprovalPolicy>,
   disconnect?: AbortSignal,
 ) {
-  const { target, slug, pr, live, run } = created;
-  const { number, sha } = target;
+  const { target, pr, live, run } = created;
+  const { sha } = target;
   if (live.request.approval || typeof request.credential !== "string" || !personalCredentialId(request.credential))
     return;
   const watchKey = pullWatchKey(target);
-  const base = pr.base?.repo?.full_name;
-  const head = pr.head.repo?.full_name;
-  if (
-    !validWatchKey(watchKey) ||
-    typeof pr.draft !== "boolean" ||
-    !["open", "closed"].includes(pr.state) ||
-    typeof base !== "string" ||
-    !base ||
-    typeof head !== "string" ||
-    !head
-  )
-    throw new WatchError("Incomplete PR eligibility");
-  if (pr.state !== "open" || pr.draft || base.toLowerCase() !== slug || head.toLowerCase() !== slug) return;
+  if (!validWatchKey(watchKey)) throw new WatchError("Incomplete PR eligibility");
+  if (!pr.open || pr.draft || !pr.sameProject) return;
   const fullAutonomy = await fullAutonomyCall(deps, claims).catch(failed("full autonomy mode setting"));
   const review = await reviewedHead(target, deps.autoPilotReviews, fullAutonomy).catch(failed("review record"));
   if (typeof review === "string") throw new WatchError("No matching accepted review");
@@ -173,7 +162,7 @@ export async function watchCreatedPull(
   const origin = { watchKey, sessionRef: run.sessionId, ownerScopeId: claims.scopeId, owner: claims.actorId };
   const sessionId = await watchSession(origin, deps.sessions).catch(failed("watch session"));
   if (!sessionId) throw new WatchError("Origin session unavailable");
-  const policy = await policyFor(slug).catch(failed("policy"));
+  const policy = await policyFor(review.subject.repo).catch(failed("policy"));
   const deadline = Math.min(live.leaseExpiresAt!, claims.exp || Infinity);
   const plan = await watchScope(
     tenant,
@@ -203,14 +192,14 @@ export async function watchCreatedPull(
     ...(scope === "submit" || scope === "monitor" ? { everyMs: CHECK_INTERVAL, until: start + CI_WINDOW } : {}),
   });
   const submit = scope === "submit" || scope === "once";
-  const action = `Automatic follow-up for https://github.com/${slug}/pull/${number} (${review.subject.from}..${sha}). Verify Auto-pilot is still on and follow the auto-pilot skill's wake.md in full. On not_queued complete live PR and reviewThreads checks even on the last run. Respect each instruction's time scope. Never submit on PR-only work; preserve explicitly requested read-only status checks. Disable without touching the PR on draft, hold, cancellation or uncertainty. Don't duplicate active work or a reported outcome.`;
+  const action = `Automatic follow-up for ${pullLink(target)} (${review.subject.from}..${sha}). Verify Auto-pilot is still on and follow the auto-pilot skill's wake.md in full, with every live check it lists for this host even on the last run. Respect each instruction's time scope. Never submit on PR-only work; preserve explicitly requested read-only status checks. Disable without touching the PR on draft, hold, cancellation or uncertainty. Don't duplicate active work or a reported outcome.`;
   const made = await deps.control
     .createCron(
       tenant,
       {
         watchKey,
         ...(submit ? { watchSubmitSha: sha } : {}),
-        title: `Check ${slug}#${number}`,
+        title: `Check ${pullRef(target)}`,
         schedule: scheduleFor(watchCreatedAt),
         action,
       },
