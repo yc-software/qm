@@ -32,6 +32,11 @@ interface ChatEvidence {
 
 type Query = TenantDb["q"];
 
+const stored = ({ at, ...question }: MergeQuestion & { at: number }) => ({
+  ...question,
+  [question.replyRunId ? "openedAt" : "at"]: at,
+});
+
 export const mergeClaimKey = (id: string, q: Pick<MergeQuestion, "owner" | "repo" | "number">) =>
   `chat-merge:${id}:${pullRef(q)}`;
 
@@ -52,7 +57,8 @@ export function createMergeQuestionStore(pg: PgPool) {
       [tenant.id, question.key, jsonbStringify(question)],
     );
     if (!row) return null;
-    const recorded = row.json as MergeQuestion & { at: number };
+    const { openedAt, ...kept } = row.json as MergeQuestion & { at: number; openedAt?: number };
+    const recorded = openedAt === undefined ? kept : { ...kept, at: openedAt };
     if (row.same_pr !== true) return "the merge question is ambiguous or belongs to a different PR or person";
     const { sha, at, disclosure, replyRunId } = recorded;
     if (
@@ -75,10 +81,10 @@ export function createMergeQuestionStore(pg: PgPool) {
        ON CONFLICT (tenant_id, id) DO UPDATE SET json = idempotency.json || '{"ambiguous":true}'::jsonb
        WHERE idempotency.tenant_id = $1 AND NOT (idempotency.json ? 'ambiguous')
          AND NOT ($4::boolean AND NOT (idempotency.json ? 'disclosure')
-           AND idempotency.json @> (EXCLUDED.json - 'at' - 'sha' - 'from' - 'owner' - 'repo' - 'number'))
-         AND NOT (idempotency.json @> (EXCLUDED.json - 'at' - 'sha' - 'from'))
+           AND idempotency.json @> (EXCLUDED.json - 'at' - 'openedAt' - 'sha' - 'from' - 'owner' - 'repo' - 'number'))
+         AND NOT (idempotency.json @> (EXCLUDED.json - 'at' - 'openedAt' - 'sha' - 'from'))
        RETURNING NOT (json ? 'ambiguous') AS valid`,
-      [tenant.id, question.key, jsonbStringify({ ...question, at: Date.now() }), questionOnly],
+      [tenant.id, question.key, jsonbStringify(stored({ ...question, at: Date.now() })), questionOnly],
     );
     return row && row.valid === true;
   }
@@ -87,6 +93,10 @@ export function createMergeQuestionStore(pg: PgPool) {
       `UPDATE idempotency SET json=jsonb_set(json,'{attempts}',(json->'attempts') - $3::text) WHERE tenant_id=$1 AND id=$2`,
       [tenant.id, key, attempt],
     );
+    await q(`DELETE FROM idempotency WHERE tenant_id=$1 AND id=$2 AND json->'attempts' = '[]'::jsonb`, [
+      tenant.id,
+      key,
+    ]);
   }
   return {
     matches,
@@ -181,7 +191,7 @@ export function createMergeQuestionStore(pg: PgPool) {
           live.id,
           live.leaseToken,
           question.key,
-          jsonbStringify(question),
+          jsonbStringify(stored(question)),
           question.at,
           lastUserItem.sessionId,
           lastUserItem.seq,
@@ -221,7 +231,7 @@ export function createMergeQuestionStore(pg: PgPool) {
         .q(`INSERT INTO idempotency (tenant_id,id,json) VALUES ($1,$2,$3) ON CONFLICT (tenant_id,id) DO NOTHING`, [
           tenant.id,
           key,
-          jsonbStringify({ key, at: Date.now(), withdrawn }),
+          jsonbStringify({ key, withdrawn }),
         ]);
     },
     async open(tenant: Tenant, key: string) {
@@ -229,7 +239,7 @@ export function createMergeQuestionStore(pg: PgPool) {
       await pg.forTenant(tenant).q(
         `INSERT INTO idempotency AS kept (tenant_id,id,json) VALUES ($1,$2,$3) ON CONFLICT (tenant_id,id) DO UPDATE
          SET json=EXCLUDED.json || jsonb_build_object('attempts',(kept.json->'attempts') || (EXCLUDED.json->'attempts'))`,
-        [tenant.id, key, jsonbStringify({ key, at: Date.now(), attempts: [attempt] })],
+        [tenant.id, key, jsonbStringify({ key, attempts: [attempt] })],
       );
       return attempt;
     },
@@ -244,10 +254,7 @@ export function createMergeQuestionStore(pg: PgPool) {
     async unlinked(tenant: Tenant, key: string) {
       const rows = await pg
         .forTenant(tenant)
-        .q(`SELECT 1 FROM idempotency WHERE tenant_id=$1 AND id=$2 AND json->'attempts' <> '[]'::jsonb`, [
-          tenant.id,
-          key,
-        ]);
+        .q(`SELECT 1 FROM idempotency WHERE tenant_id=$1 AND id=$2`, [tenant.id, key]);
       return rows.length > 0;
     },
     async record(tenant: Tenant, question: MergeQuestion, questionOnly = false): Promise<boolean> {

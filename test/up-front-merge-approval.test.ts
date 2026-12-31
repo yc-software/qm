@@ -120,7 +120,7 @@ test("a person's Stop anywhere in the conversation withdraws an up-front merge",
 });
 
 test("a low-risk merge from another conversation honours the one that opened the PR", async (t) => {
-  const { world, kickoff, stop } = await upFrontMerges(t);
+  const { world, kickoff, stop, expire } = await upFrontMerges(t);
   for (const asked of [MERGE_REQUEST, "Build it and open a PR"])
     assert.equal(await (await kickoff(asked, "low-risk")).elsewhere(), 200);
   const held = await kickoff(MERGE_REQUEST, "low-risk");
@@ -130,7 +130,10 @@ test("a low-risk merge from another conversation honours the one that opened the
   await stop(halted.run);
   assert.notEqual(await halted.elsewhere(), 200, "a Stop pressed there");
   world.lost = true;
-  assert.notEqual(await (await kickoff(MERGE_REQUEST, "low-risk")).elsewhere(), 200, "a link lost there");
+  const lost = await kickoff(MERGE_REQUEST, "low-risk");
+  assert.notEqual(await lost.elsewhere(), 200, "a link lost there");
+  await expire();
+  for (const kept of [held, lost]) assert.notEqual(await kept.elsewhere(), 200, "and after old records are cleaned up");
 });
 
 test("full autonomy watches its PR without reading the chat for a merge request", async (t) => {

@@ -1651,6 +1651,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         egressTokenForPolicy,
       } = await mintTurnCapabilities({
         deps,
+        tenant,
         input,
         actor,
         conversation,

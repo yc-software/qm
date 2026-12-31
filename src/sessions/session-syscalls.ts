@@ -40,6 +40,7 @@ import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import {
   classifySteerResult,
   type RunSignal,
+  type PersonStop,
   type RunSignalStore,
   type SteerDelivery,
   type SteerResult,
@@ -614,7 +615,12 @@ export const ANCESTOR_STOP = "because the parent session was stopped";
 export const USER_STOP = "by user";
 export const USER_STOP_ALL = "by user (subagents too)";
 
-type StopRequest = { reason?: string | undefined; scope?: StopScope; botRunsOnly?: boolean };
+type StopRequest = {
+  reason?: string | undefined;
+  scope?: StopScope;
+  botRunsOnly?: boolean;
+  person?: PersonStop | undefined;
+};
 
 export const sparesDescendants = (scope: StopScope | undefined): boolean => scope === "run" || scope === "session";
 
@@ -670,12 +676,13 @@ export async function stopSessionRuns(
         text: run.request.text,
         createdAt: run.createdAt,
       });
-    await deps.signals.send(run.id, {
+    const signal: RunSignal = {
       kind: "abort",
       ...(stop.reason ? { reason: stop.reason } : {}),
       ...(stop.scope ? { scope: stop.scope } : {}),
       ...(stop.botRunsOnly ? { botRunsOnly: true } : {}),
-    });
+    };
+    await deps.signals.send(run.id, signal, stop.person);
     const withdrawn =
       run.status === "pending" && (await deps.runs.withdraw(run.id, { unstartedOnly: sparesDescendants(stop.scope) }));
     stopped.push({ id: run.id, withdrawn: withdrawn && !foreign });
@@ -738,15 +745,18 @@ export async function stopSessionTree(
   root: Session,
   reason?: string,
   botRunsOnly?: boolean,
+  stoppedBy?: Omit<PersonStop, "threads">,
 ): Promise<boolean> {
   const tree = (await treeSessions(deps.sessions, root)).filter((session) => session.scopeId === root.scopeId);
   const live = await deps.runs.inFlightForThreads(tree.map((session) => session.threadRef));
   const inFlightForThread = async (threadRef: string) => live.filter((run) => run.sessionId === threadRef);
   const treeDeps = { signals: deps.signals, runs: { withdraw: deps.runs.withdraw, inFlightForThread } };
+  const person = stoppedBy && { ...stoppedBy, threads: tree.map((session) => session.threadRef) };
   let stopped = false;
   for (const session of tree) {
     const stop: StopRequest =
       session.id === root.id ? { reason, botRunsOnly } : { reason: ANCESTOR_STOP, scope: "ancestor", botRunsOnly };
+    if (!stopped) stop.person = person;
     if ((await stopSessionRuns(treeDeps, session, stop)).length) stopped = true;
   }
   return stopped;

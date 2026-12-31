@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { PullEvidence, ReviewedTarget } from "./merge-gate.ts";
 import { brokerRun, liveBrokerRun, brokerChatRun, originalChatReply, openingChatRun } from "./broker-chat-run.ts";
 import { requestEvidence, pullIdentity, pullRef } from "./merge-context.ts";
-import { HELD_ELSEWHERE, upFrontRequest, type NoUpFrontApproval } from "./merge-opened.ts";
+import { heldElsewhere, upFrontRequest, type NoUpFrontApproval } from "./merge-opened.ts";
 import { claimSubmission, type FollowUps } from "./merge-submission.ts";
 import { compareRevisions } from "./revision-evidence.ts";
 import { chatJudge, describeMerge, type Chat, type Recorded } from "./merge-judge.ts";
@@ -160,8 +160,8 @@ export async function chatMergeConsent(
         },
       };
     const raise = () => {
-      if (basis.elsewhere) return refuse(HELD_ELSEWHERE);
       const disclosure = [...concerns].join("\n");
+      if (basis.elsewhere) return refuse(heldElsewhere(disclosure));
       return askAgain(disclosure, source, disclosure);
     };
     if (concerns.size) return raise();
@@ -209,7 +209,7 @@ export async function chatMergeConsent(
     const initial = await followUps(tenant, deps, chat, run, replied);
     if ("why" in initial) {
       if (initial.stopped) await withdrawStopped(replied, recorded, initial.why);
-      if (elsewhere) return { why: HELD_ELSEWHERE };
+      if (elsewhere) return { why: heldElsewhere(initial.why) };
       return initial.running
         ? refuse(initial.why)
         : { why: initial.why, disclosure: initial.stopped ? initial.why : undefined };
@@ -221,9 +221,13 @@ export async function chatMergeConsent(
       original: async (live) => ((await conversation(live)) === threadRef ? deps.runs.get(replied.id) : null),
     });
     if (!elsewhere) return settled;
-    if ("refusal" in settled) return { why: HELD_ELSEWHERE };
+    const held = ({ refusal }: Refusal) => heldElsewhere(refusal.reason ?? refusal.message);
+    if ("refusal" in settled) return { why: held(settled) };
     return {
-      consent: async (current) => ((await settled.consent(current)) === true ? true : refuse(HELD_ELSEWHERE)),
+      consent: async (current) => {
+        const outcome = await settled.consent(current);
+        return outcome === true || "absent" in outcome ? outcome : refuse(held(outcome));
+      },
     };
   };
   const first = deps.lowRisk || !claims.chatReplyRunId ? await fromOpened() : undefined;

@@ -16,6 +16,7 @@ import type { MergeQuestionStore } from "../../src/auto-pilot/merge-questions.ts
 import { ReviewTooLarge } from "../../src/auto-pilot/service.ts";
 import { orgScope } from "../../src/config.ts";
 import { credentialHandle } from "../../src/credentials/keychain.ts";
+import { createPostgresMap } from "../../src/persistence/durable-map.ts";
 import { createPgPool } from "../../src/persistence/pg-pool.ts";
 import type { Run } from "../../src/runs/run-store.ts";
 import { createSessionMailbox, type SessionMessage } from "../../src/sessions/session-mailbox.ts";
@@ -29,7 +30,8 @@ export type Kickoff = Awaited<ReturnType<Awaited<ReturnType<typeof upFrontMerges
 export async function upFrontMerges(t: TestContext) {
   const config = signedConfig();
   const built = buildApp(config);
-  const db = createPgPool(config.databaseUrl!).forTenant(testTenant);
+  const pool = createPgPool(config.databaseUrl!);
+  const db = pool.forTenant(testTenant);
   const actor = { id: "U1", type: "internal" as const },
     scope = scopeId("personal", actor.id),
     sha = "c".repeat(40),
@@ -274,7 +276,8 @@ export async function upFrontMerges(t: TestContext) {
     };
   }
   const stop = async (run: Pick<Run, "id" | "sessionId">) => {
-    await built.signals.send(run.id, { kind: "abort", reason: USER_STOP }, [run.sessionId]);
+    const person = { tenant: testTenant, threads: [run.sessionId], reason: USER_STOP };
+    await built.signals.send(run.id, { kind: "abort", reason: USER_STOP }, person);
   };
   const stopQueued = async (run: { id: string }) => {
     await built.app.signalRun(testTenant, run.id, { kind: "abort" }, actor.id);
@@ -290,5 +293,7 @@ export async function upFrontMerges(t: TestContext) {
   };
   const forgetSignals = (run: { id: string }) =>
     db.q("DELETE FROM run_signals WHERE tenant_id = $1 AND run_id = $2", [testTenant.id, run.id]);
-  return { built, world, kickoff, stop, stopQueued, worked, forgetSignals };
+  const expire = () =>
+    createPostgresMap<{ at: number }>(pool, "idempotency", [], { versioned: false }).deleteBefore("at", Date.now() + 1);
+  return { built, world, kickoff, stop, stopQueued, worked, forgetSignals, expire };
 }

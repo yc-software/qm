@@ -2,6 +2,7 @@ import type { Run, RunStore } from "../runs/run-store.ts";
 import { samePerson } from "../directory/person.ts";
 import { typedBy, type Item } from "../sessions/items.ts";
 import type { Tenant } from "../tenants/context.ts";
+import { swallow } from "../util/errors.ts";
 import { askedMessage, askedSince, CHAT_PAGE, chatLines, olderChat } from "./merge-chat.ts";
 import { personalRequest } from "./merge-context.ts";
 import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
@@ -19,7 +20,12 @@ const sameCase = (target: ReviewedTarget) => ({
 
 type Repo = Pick<MergeTarget, "owner" | "repo">;
 
-export const HELD_ELSEWHERE = "the conversation that opened this PR does not clear it to merge";
+const HELD_ELSEWHERE = "the conversation that opened this PR does not clear it to merge";
+
+export function heldElsewhere(why: string) {
+  swallow("auto-pilot: merge held by the conversation that opened the PR", new Error(why));
+  return HELD_ELSEWHERE;
+}
 
 function openingKey({ owner, repo }: Repo, head: string) {
   const colon = head.indexOf(":");
@@ -62,7 +68,7 @@ export async function upFrontRequest(
 ) {
   let elsewhere = false;
   const no = (why: string, more: Omit<NoUpFrontApproval, "why"> = {}): NoUpFrontApproval =>
-    elsewhere && !more.absent ? { why: HELD_ELSEWHERE } : { why, ...more };
+    elsewhere && !more.absent ? { why: heldElsewhere(why) } : { why, ...more };
   const { questions, rule, headBranch } = deps;
   const unlinked = !!headBranch && (await questions.unlinked(tenant, openingKey(target, headBranch)));
   const recorded = await questions.matches(tenant, { ...sameCase(target), key: openedKey(target) }, Date.now());
