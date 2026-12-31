@@ -31,11 +31,17 @@ interface PersonaSlackUiState {
 
 let state: PersonaSlackUiState | null = null;
 let loadSeq = 0;
-let installFailure: { personaId: string; reason: string } | null = null;
+let installFailure: { personaId: string; message: string } | null = null;
+const INSTALL_FAILURES = new Map([
+  ["access_denied", "The install was cancelled in Slack."],
+  ["ratelimited", "Slack is limiting requests. Wait a minute, then install again."],
+  ["wrong_workspace", "Install this app in your organization's Slack workspace."],
+]);
 
 export function noteSlackInstallResult(personaId: string, search: string): void {
-  const reason = new URLSearchParams(search).get("slack_error");
-  installFailure = reason ? { personaId, reason } : null;
+  const code = new URLSearchParams(search).get("slack_error");
+  const message = INSTALL_FAILURES.get(code ?? "") ?? "Slack wasn't connected. Try installing again.";
+  installFailure = code ? { personaId, message } : null;
 }
 
 export function resetPersonaSlack(): void {
@@ -45,7 +51,7 @@ export function resetPersonaSlack(): void {
 
 export async function loadPersonaSlack(personaId: string, redraw: () => void): Promise<void> {
   const seq = ++loadSeq;
-  const failure = installFailure?.personaId === personaId ? installFailure.reason : "";
+  const failure = installFailure?.personaId === personaId ? installFailure.message : "";
   installFailure = null;
   state = {
     personaId,
@@ -54,7 +60,7 @@ export async function loadPersonaSlack(personaId: string, redraw: () => void): P
     status: null,
     showSetup: false,
     showManual: false,
-    error: failure && `Slack wasn't connected: ${failure}`,
+    error: failure,
     notice: "",
   };
   redraw();

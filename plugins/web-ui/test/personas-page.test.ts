@@ -845,12 +845,11 @@ test("a failed Slack install explains itself on the bot's page, and an admin can
   const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
   appState.me = { ...appState.me, permissions: ["admin"] };
   slackStatus = null;
-  const reason = "Slack is rate-limiting this connection. Try installing again in 3 seconds.";
-  window.history.replaceState(null, "", `/bots/p-ada/manage?slack_error=${encodeURIComponent(reason)}`);
+  window.history.replaceState(null, "", "/bots/p-ada/manage?slack_error=ratelimited");
   const { main } = await mountPage("p-ada");
   await settle();
   const section = () => main.querySelector(".persona-slack-section")!;
-  assert.ok(section().querySelector('[role="alert"]')?.textContent?.includes(reason));
+  assert.match(section().querySelector('[role="alert"]')!.textContent!, /Wait a minute, then install again/);
   slackStatus = { status: "unconnected", inactive: true, hasOrgConfigToken: true, publicUrlConfigured: true };
   button(section(), "Reload Slack status").click();
   await settle();

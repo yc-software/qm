@@ -248,9 +248,11 @@ describe("unified slackInstallationStore provisioning", () => {
       } as unknown as ApiCtx);
       const landed = new URL(String(callback.res.getHeader("location")));
       assert.equal(landed.pathname, "/bots/p-1/manage");
-      assert.match(landed.searchParams.get("slack_error")!, /again in 3 seconds/);
+      assert.equal(landed.searchParams.get("slack_error"), "ratelimited");
       throttleAuth = false;
-      await assert.rejects(store.completeOAuth({ workspace, code: "wrong-team", state: personaState }), /workspace/);
+      await assert.rejects(store.completeOAuth({ workspace, code: "wrong-team", state: personaState }), {
+        code: "wrong_workspace",
+      });
       assert.deepEqual(await store.listPersonaApps(workspace), []);
       const personaDone = await store.completeOAuth({ workspace, code: "code-p1", state: personaState });
       assert.equal(personaDone.personaId, "p-1");

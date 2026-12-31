@@ -21,7 +21,6 @@ import { SLACK_AUTH_ERRORS } from "../slack/payloads.ts";
 import type { EnvelopeStaging } from "../slack/envelope-staging.ts";
 import { errMessage, reportFailure, swallowAs } from "../util/errors.ts";
 import { constantTimeEqual } from "../util/crypto.ts";
-import { isObj } from "../util/objects.ts";
 import { publicFetch } from "../util/network.ts";
 import { slackAppIconPng } from "./slack-app-icon.ts";
 import { buildSlackAppManifest, slackBotManifestCreationUrl, slackOAuthAuthorizeUrl } from "./slack-manifest.ts";
@@ -242,16 +241,8 @@ function formatSlackError(method: string, data: SlackApiResult): string {
   return details ? `${method}: ${data.error ?? "unknown"} (${details})` : `${method}: ${data.error ?? "unknown"}`;
 }
 
-function retryHint(retryAfter: unknown): string {
-  const seconds = Number(retryAfter);
-  return seconds > 0 && Number.isFinite(seconds) ? ` in ${Math.ceil(seconds)} seconds` : " shortly";
-}
-
-function installError(cause: unknown): unknown {
-  if (!isObj(cause) || cause.code !== "ratelimited") return cause;
-  return new Error(`Slack is rate-limiting this connection. Try installing again${retryHint(cause.retryAfter)}.`, {
-    cause,
-  });
+function wrongWorkspace(message: string): Error {
+  return Object.assign(new Error(message), { code: "wrong_workspace" });
 }
 
 export function createSlackInstallationStore(
@@ -953,18 +944,18 @@ export function createSlackInstallationStore(
           const auth = await callSlack("auth.test", botToken);
           const enterpriseId = exchanged.enterprise?.id ?? exchanged.enterprise_id ?? auth.enterprise_id;
           if (!matchesWorkspace(workspace, auth.team_id, auth.enterprise_id))
-            throw new Error(
+            throw wrongWorkspace(
               auth.team_id !== workspace.teamId
                 ? "Slack OAuth bot team differs from the organization's workspace."
                 : "Slack OAuth bot enterprise differs from the organization's workspace.",
             );
           if (!matchesWorkspace(workspace, teamId, enterpriseId))
-            throw new Error("Slack OAuth exchange disagrees with the bot's verified workspace.");
+            throw wrongWorkspace("Slack OAuth exchange disagrees with the bot's verified workspace.");
           if (!matchesWorkspace(rec.personaWorkspace, teamId, enterpriseId))
-            throw new Error("Slack workspace changed since the app was created.");
+            throw wrongWorkspace("Slack workspace changed since the app was created.");
         } catch (error) {
           reportFailure("slack-installation: verify persona OAuth workspace", error, `persona=${personaId}`);
-          throw installError(error);
+          throw error;
         }
       }
       const teamName = teamObj?.name ?? (typeof exchanged.team === "string" ? exchanged.team : undefined);
@@ -1164,8 +1155,9 @@ export async function validateSlackInstallation(
     });
     const label = method === "apps.connections.open" ? "App-level token" : "Bot token";
     if (response.status === 429) {
+      const seconds = Number(response.headers.get("retry-after"));
       throw new Error(
-        `Slack is temporarily rate-limiting validation. Try again${retryHint(response.headers.get("retry-after"))}. Your existing connection has not changed.`,
+        `Slack is temporarily rate-limiting validation. Try again${seconds > 0 && Number.isFinite(seconds) ? ` in ${Math.ceil(seconds)} seconds` : " shortly"}. Your existing connection has not changed.`,
       );
     }
     const payload = (await response.json()) as SlackValidationResponse;
