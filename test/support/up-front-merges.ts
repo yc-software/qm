@@ -38,6 +38,7 @@ export async function upFrontMerges(t: TestContext) {
     from = "a".repeat(40);
   const secret = { ownerId: actor.id, service: "github", secret: "ghp-owner-token", envKey: "GITHUB_TOKEN" };
   const github = credentialHandle(await built.keychain!.save(secret));
+  const theirs = credentialHandle(await built.keychain!.save({ ...secret, ownerId: "U2" }));
   const gitlab = credentialHandle(
     await built.keychain!.save({ ...secret, service: "gitlab", secret: "glpat-owner", envKey: "GITLAB_TOKEN" }),
   );
@@ -52,7 +53,7 @@ export async function upFrontMerges(t: TestContext) {
     drafted: boolean;
     lost: boolean;
     autonomous: boolean;
-    woken: false | "job" | "helper";
+    woken: false | "job" | "helper" | "secret";
     onGitLab: boolean;
     enrolled?: unknown;
     aged?: string | undefined;
@@ -186,18 +187,21 @@ export async function upFrontMerges(t: TestContext) {
     const act = (run: Run, lease: string, inThread: string) => {
       const call = async (body: object, chatReplyRunId?: string) => {
         const { res, out } = fakeRes();
+        const by = run.request.actor.id;
+        const held = by === actor.id ? credential : theirs;
         const capability = {
           ...claims,
+          actorId: by,
           chatReplyRunId,
           memory,
-          credentials: [credential],
+          credentials: [held],
           threadRef: inThread,
           runId: run.id,
           runLeaseToken: lease,
         };
         await credentialRoutes[0]!.handle({
           tenant: testTenant,
-          body: { credential, ...body },
+          body: { credential: held, ...body },
           capability: { ...capability, exp: Date.now() + 60000 },
           res,
           req: {},
@@ -249,7 +253,8 @@ export async function upFrontMerges(t: TestContext) {
     const first = await start(text);
     const create = { method: "POST", url: forge.pulls };
     if (world.woken) await first.finish();
-    const wake = { origin: { kind: "automation" }, continuesRunId: first.run.id };
+    const other = world.woken === "secret" ? { actor: { id: "U2", type: "internal" as const } } : {};
+    const wake = { origin: { kind: "automation" }, continuesRunId: first.run.id, ...other };
     const job = world.woken === "helper" ? await queue("Job done", wake, `agent:main:subagent:${randomUUID()}`) : first;
     const helped = { origin: { kind: "automation" }, delegatingRunId: job.run.id };
     const opener = world.woken
@@ -276,6 +281,10 @@ export async function upFrontMerges(t: TestContext) {
     };
     return {
       id: first.run.id,
+      resumed: async () => {
+        const extra = { origin: { kind: "automation" }, continuesRunId: first.run.id };
+        return (await submit(await start("Job done", extra, randomUUID()))).status;
+      },
       sessionId: session.id,
       run: first.run,
       before: before?.run,

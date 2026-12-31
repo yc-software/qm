@@ -78,7 +78,7 @@ export async function originalChatReply(runs: Pick<RunStore, "get">, live: Run, 
 
 export async function continuedChatRun(runs: Pick<RunStore, "get">, live: Run) {
   const seen = new Set([live.id]);
-  for (let run: Run | null = live; run?.request.actor.id === live.request.actor.id;) {
+  for (let run: Run | null = live; run;) {
     if (run !== live && answersPersonInChat(run.request, run.request.conversation.kind)) return run;
     const id: string | undefined = run.request.continuesRunId ?? run.request.delegatingRunId;
     if (!id || seen.has(id)) return;

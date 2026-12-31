@@ -11,7 +11,7 @@ import { isCommit } from "../util/git.ts";
 import { continuedChatRun, liveBrokerRun, openingChatRun } from "./broker-chat-run.ts";
 import { gitlabProject, restMergeRequest } from "./gitlab-merge.ts";
 import type { MergeTarget } from "./merge-gate.ts";
-import { recordOpening, type RecordedOpening } from "./merge-opened.ts";
+import { recordOpening } from "./merge-opened.ts";
 
 type TrackingDeps = Pick<ServerDeps, "runs" | "sessions" | "mergeQuestions">;
 
@@ -101,7 +101,7 @@ export async function openPull(tenant: Tenant, deps: TrackingDeps, claims: Capab
   const head = pullHead(request);
   const live = creation && head && deps.mergeQuestions && (await liveBrokerRun(deps.runs, claims));
   const run = live && (await askingRun(deps, live, creation.replyId));
-  return run ? recordOpening(tenant, deps.mergeQuestions!, run, creation.project, head) : undefined;
+  return run ? { run, ...(await recordOpening(tenant, deps.mergeQuestions!, run, creation.project, head)) } : undefined;
 }
 
 export type CreatedPull = NonNullable<Awaited<ReturnType<typeof createdPull>>>;
@@ -111,7 +111,7 @@ export async function createdPull(
   claims: CapabilityClaims,
   request: BrokerRequest,
   result: BrokerResult,
-  opening: RecordedOpening | undefined,
+  opening: Awaited<ReturnType<typeof openPull>>,
 ) {
   const creation = pullCreation(claims, request);
   const { status, body, truncated } = result.json as { status?: number; body?: string; truncated?: boolean };
@@ -129,7 +129,7 @@ export async function createdPull(
   const pr = project.host === GITLAB.host ? restMergeRequest(project, answer) : restPull(project, answer);
   if (!pr) throw new WatchError("Incomplete PR identity");
   const target = { ...project, number: pr.number, sha: pr.sha };
-  const run = await askingRun(deps, live, replyId).catch(failed("chat origin"));
+  const run = opening?.run ?? (await askingRun(deps, live, replyId).catch(failed("chat origin")));
   if (opening) {
     const opened = { ...target, from: isCommit(pr.base) ? pr.base : pr.sha };
     await opening.link(opened).catch(failed("opened PR record"));
