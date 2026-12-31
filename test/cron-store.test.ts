@@ -266,13 +266,6 @@ test("old persisted interval rows without nextFireAt still recover their due cur
   assert.equal(due[0]?.scheduledAt, 6000);
 });
 
-test("a disabled cron is never due", async () => {
-  const store = newStore();
-  const cron = await store.create({ ...base, schedule: { firstFireAt: 1 } });
-  await store.setEnabled(cron.id, false);
-  assert.deepEqual(ids(await store.due(1_000_000)), []);
-});
-
 test("an archived cron is disabled and never due until re-enabled", async () => {
   const store = newStore();
   const cron = await store.create({ ...base, schedule: { firstFireAt: 1 } });
@@ -319,7 +312,7 @@ test("update with a schedule lacking firstFireAt resets it one interval out (not
   assert.deepEqual(ids(await store.due(Date.now())), [], "the rescheduled cron is not immediately due");
 });
 
-test("update can pause/resume via the enabled flag", async () => {
+test("a cron disabled through update is never due until re-enabled", async () => {
   const store = newStore();
   const cron = await store.create({ ...base, schedule: { firstFireAt: 1 } });
   await store.update(cron.id, { enabled: false });
