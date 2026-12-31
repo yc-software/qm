@@ -654,23 +654,32 @@ test("a completion after a stranded sweep replaces the row outright — no stran
 test("setFireNote stores the shift-change note, overwrites on the next write, and misses cleanly", async () => {
   const store = newStore();
   const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });
-  assert.equal(await store.setFireNote(cron.id, { text: "Quiet. Updated data. No issues.", at: 1_000 }), "applied");
+  const owner = { editor: cron.owner };
+  assert.equal(
+    await store.setFireNote(cron.id, { text: "Quiet. Updated data. No issues.", at: 1_000 }, owner),
+    "applied",
+  );
   assert.deepEqual((await store.get(cron.id))!.lastFireNote, { text: "Quiet. Updated data. No issues.", at: 1_000 });
-  await store.setFireNote(cron.id, { text: "Blocked by 429s for the last 6 hours.", at: 2_000 });
+  await store.setFireNote(cron.id, { text: "Blocked by 429s for the last 6 hours.", at: 2_000 }, owner);
   assert.deepEqual((await store.get(cron.id))!.lastFireNote, {
     text: "Blocked by 429s for the last 6 hours.",
     at: 2_000,
   });
-  assert.equal(await store.setFireNote("nope", { text: "x", at: 3_000 }), "missing");
+  assert.equal(await store.setFireNote("nope", { text: "x", at: 3_000 }, owner), "missing");
 });
 
 test("a slow older fire cannot clobber a newer fire's note — setFireNote keeps the newest at", async () => {
   const store = newStore();
-  const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });
-  await store.setFireNote(cron.id, { text: "incident resolved", at: 8_000 });
-  assert.equal(await store.setFireNote(cron.id, { text: "still investigating outage", at: 7_000 }), "superseded");
+  const cron = await store.create({ ...base, schedule: { everyMs: 60_000 }, fullAutonomy: true });
+  const owner = { editor: cron.owner };
+  await store.setFireNote(cron.id, { text: "incident resolved", at: 8_000 }, owner);
+  assert.equal(
+    await store.setFireNote(cron.id, { text: "still investigating outage", at: 7_000 }, { editor: "U2" }),
+    "superseded",
+  );
+  assert.equal((await store.get(cron.id))!.fullAutonomy, true);
   assert.deepEqual((await store.get(cron.id))!.lastFireNote, { text: "incident resolved", at: 8_000 });
-  await store.setFireNote(cron.id, { text: "same shift, revised", at: 8_000 });
+  await store.setFireNote(cron.id, { text: "same shift, revised", at: 8_000 }, owner);
   assert.equal((await store.get(cron.id))!.lastFireNote?.text, "same shift, revised");
 });
 
