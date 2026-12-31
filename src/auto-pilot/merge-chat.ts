@@ -10,7 +10,6 @@ import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 
 const CHAT_PAGE = 50;
-const MOST_HISTORY_ITEMS = 2_000;
 const speaker = (own: boolean) => (own ? "person" : "someone else");
 const LABEL = { QM: "QM", person: "Person", "someone else": "Someone else" };
 type Said = { from: keyof typeof LABEL; text: string; at: number };
@@ -59,12 +58,12 @@ export async function requestChat(
   const found = await recordedMessage(sessions, run);
   if (found.why !== undefined) return { why: found.why };
   const { session, reply } = found;
-  const said = await sessions.getItems(session.id, {
-    beforeSeq: reply.seq,
-    limit: MOST_HISTORY_ITEMS + 1,
-    messagesOnly: "chat",
-  });
-  if (said.length > MOST_HISTORY_ITEMS) return { why: "the conversation before this request is too long to check" };
+  const said: Item[] = [];
+  for (let beforeSeq = reply.seq, page: Item[]; ; beforeSeq = page[0]!.seq) {
+    page = await sessions.getItems(session.id, { beforeSeq, limit: CHAT_PAGE * 10, messagesOnly: "chat" });
+    said.unshift(...page);
+    if (page.length < CHAT_PAGE * 10) break;
+  }
   const items = [...said, ...(await postResults(sessions, session.id, said, reply.seq))];
   const unnamed = said.filter((item) => spoke(item) && !typedBy(item));
   const everyone = saidBy(visibleMessages(items.sort((a, b) => a.seq - b.seq)), typedBy(reply));

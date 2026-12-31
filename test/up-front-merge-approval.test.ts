@@ -174,7 +174,7 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
     assert.equal((await old.merge()) === "merged", allowed, "a request counts while its Stops are still kept");
   }
   assert.equal(await (await kickoff(ASKED, 60)).merge(), "merged", "history longer than a page is read whole");
-  assert.match(await (await kickoff(ASKED, 2_001)).merge(), /too long to check/, "and never judged in part");
+  assert.equal(await (await kickoff(ASKED, 2_001)).merge(), "merged", "however many pages it takes");
   assert.match(await (await kickoff(ASKED, 1, "")).merge(), /no verified sender/);
 
   const unlinked = await kickoff(ASKED);
