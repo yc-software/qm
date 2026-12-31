@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createMemoryStrategy, parseMemoryStrategyKind } from "../src/memory/strategy.ts";
+import { createMemoryStrategy } from "../src/memory/strategy.ts";
+import { loadConfig } from "../src/config.ts";
 import { createPerTurnStrategy } from "../src/memory/strategies/per-turn.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import type { ModelUtilities } from "../src/agent/agent.ts";
@@ -68,11 +69,10 @@ test("per-turn captures entries with text and nothing from empty or malformed ou
   }
 });
 
-test("MEMORY_STRATEGY parsing: per-turn is the default, agent-only disables post-turn extraction", () => {
-  assert.equal(parseMemoryStrategyKind(undefined), "per-turn");
-  assert.equal(parseMemoryStrategyKind("per-turn"), "per-turn");
-  assert.equal(parseMemoryStrategyKind("bogus"), "per-turn");
-  assert.equal(parseMemoryStrategyKind("agent-only"), "agent-only");
+test("MEMORY_STRATEGY: per-turn is the default, unknown values are rejected, agent-only disables post-turn extraction", () => {
+  assert.equal(loadConfig({}).memoryStrategy, "per-turn");
+  assert.equal(loadConfig({ MEMORY_STRATEGY: "agent-only" }).memoryStrategy, "agent-only");
+  assert.throws(() => loadConfig({ MEMORY_STRATEGY: "bogus" }), /MEMORY_STRATEGY="bogus" is not recognized/);
 
   const { memory } = freshMemory();
   const agent = createMockAgent();

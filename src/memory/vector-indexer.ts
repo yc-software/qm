@@ -1,4 +1,4 @@
-import { unitVector, type MemoryEmbedder } from "../model/embeddings.ts";
+import type { MemoryEmbedder } from "../model/embeddings.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
 import { reportFailure } from "../util/errors.ts";
 import type { MemoryVectorStore } from "./postgres-vector-store.ts";
@@ -37,9 +37,8 @@ export function createMemoryVectorIndexer(opts: {
     const now = clock();
     if (state.model !== embedder.id || state.dimensions === undefined || now >= state.nextProbeAt) {
       const probe = await embedder.embed(["Memory index dimension probe."], signal);
-      if (probe.length !== 1) throw new Error("Invalid memory index dimension probe");
-      const width = unitVector(probe[0]).length;
-      if (width > 16000) throw new Error("Memory embedding exceeds pgvector dimensions");
+      const width = probe[0]?.length;
+      if (probe.length !== 1 || !width) throw new Error("Invalid memory index dimension probe");
       if (state.model !== embedder.id || state.dimensions !== width) state.afterId = undefined;
       state.model = embedder.id;
       state.dimensions = width;
@@ -61,7 +60,7 @@ export function createMemoryVectorIndexer(opts: {
           factId: fact.factId,
           hash: fact.hash,
           model: embedder.id,
-          vector: unitVector(vectors[i]),
+          vector: vectors[i] ?? [],
         }));
         if (rows.some((row) => row.vector.length !== state.dimensions)) {
           Object.assign(state, { dimensions: undefined, nextProbeAt: 0, afterId: undefined });

@@ -33,10 +33,6 @@ export type MemoryStrategyKind = (typeof MEMORY_STRATEGY_KINDS)[number];
 
 export const DEFAULT_MEMORY_STRATEGY: MemoryStrategyKind = "per-turn";
 
-export function parseMemoryStrategyKind(value: string | undefined): MemoryStrategyKind {
-  return MEMORY_STRATEGY_KINDS.find((kind) => kind === value) ?? DEFAULT_MEMORY_STRATEGY;
-}
-
 export interface MemoryStrategyDeps {
   agent: ModelUtilities;
   memory: MemoryService;
@@ -51,14 +47,5 @@ export function createMemoryStrategy(
 ): { strategy: MemoryStrategy; memory: MemoryService } {
   const memory = classifiedMemory(deps.memory, deps.agent);
   if (kind === "agent-only") return { strategy: createAgentOnlyStrategy(), memory };
-  return {
-    strategy: createPerTurnStrategy({
-      agent: deps.agent,
-      memory,
-      ...(deps.captureQuietMs !== undefined ? { captureQuietMs: deps.captureQuietMs } : {}),
-      ...(deps.captureMaxTurns !== undefined ? { captureMaxTurns: deps.captureMaxTurns } : {}),
-      ...(deps.onCaptureError ? { onCaptureError: deps.onCaptureError } : {}),
-    }),
-    memory,
-  };
+  return { strategy: createPerTurnStrategy({ ...deps, memory }), memory };
 }
