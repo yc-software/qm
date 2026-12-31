@@ -80,6 +80,7 @@ import {
   ARTIFACT_TYPES,
   carriesPersonAuthority,
   authorPublishesSkill,
+  sharedSkillRefused,
   isArtifactType,
   SHARED_SKILL_REFUSAL,
   type SkillEditor,
@@ -87,10 +88,10 @@ import {
 } from "../artifact-share.ts";
 import { USER_SETTINGS, userSettingError } from "../../surfaces/user-settings.ts";
 
-function sharedSkillCreateBlock(capability: ApiCtx["capability"]): string | null {
+function sharedSkillCreateBlock(capability: ApiCtx["capability"], homeScope: ScopeId): string | null {
   if (!capability) return null;
-  if (parseScopeId(capability.scopeId).kind === "personal") return null;
-  if (carriesPersonAuthority(capability)) return null;
+  if (sharedSkillRefused(homeScope, capability)) return SHARED_SKILL_REFUSAL;
+  if (parseScopeId(capability.scopeId).kind === "personal" || carriesPersonAuthority(capability)) return null;
   return SHARED_SKILL_REFUSAL;
 }
 
@@ -1324,9 +1325,6 @@ async function createSkill(ctx: ApiCtx): Promise<void> {
     body?: unknown;
   };
 
-  const blocked = sharedSkillCreateBlock(capability);
-  if (blocked) return sendJson(res, 403, { error: "forbidden", message: blocked });
-
   let principalId: string;
   let homeScope: ScopeId | undefined;
   if (capability) {
@@ -1338,6 +1336,8 @@ async function createSkill(ctx: ApiCtx): Promise<void> {
       }
       homeScope = b.scopeId as ScopeId;
     }
+    const blocked = sharedSkillCreateBlock(capability, homeScope);
+    if (blocked) return sendJson(res, 403, { error: "forbidden", message: blocked });
   } else {
     const bodyActor = bodyPrincipal(ctx);
     if (!bodyActor) return;
