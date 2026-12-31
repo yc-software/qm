@@ -4,6 +4,7 @@ import { json, pullNumber, segments } from "./broker-request.ts";
 import { gitlabHold, isGitLab } from "./gitlab-hold.ts";
 import {
   compareGitLab,
+  gitlabProject,
   mergeBaseGitLab,
   mergeRequestFromUrl,
   readMergeRequest,
@@ -47,8 +48,10 @@ function mergeRequest(method: string, url: URL, body: string | undefined): Merge
     };
   if (!github) {
     if (m === "GET" || graphql || !isGitLab(url)) return null;
-    const { refused, merge } = gitlabHold(m, url, body);
+    const { refused, merge, create } = gitlabHold(m, url, body);
     if (refused) return { refused };
+    if (create && !gitlabProject(url))
+      return { refused: "POST to /api/v4/projects/<URL-encoded project path>/merge_requests" };
     if (!merge) return null;
     const pull = m === "PUT" ? mergeRequestFromUrl(url) : null;
     return pull

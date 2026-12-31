@@ -9,7 +9,7 @@ import type { Run } from "../runs/run-store.ts";
 import { isDeepStrictEqual } from "node:util";
 import { swallow } from "../util/errors.ts";
 import { isCommit } from "../util/git.ts";
-import { followUps } from "./merge-chat.ts";
+import { askedMessage, followUps, hasFiles } from "./merge-chat.ts";
 import { CI_WINDOW, pullLink, pullRef, pullWatchKey, withinWatchWindow } from "./pull-watch.ts";
 import type { ApprovalPolicy } from "./approval-policy.ts";
 import { liveBrokerRun } from "./broker-chat-run.ts";
@@ -68,15 +68,10 @@ async function watchScope(
   if (run.turnUserSeq == null) throw new WatchError("Original turn unavailable");
   if (run.request.attachments?.length) throw new WatchError("Cannot verify original attachments");
   if (!deps.autoPilotAsk) throw new WatchError("Watch reviewer unavailable");
-  const [reply] = await deps.sessions.getItems(sessionId, {
-    turnId: run.id,
-    seqs: [run.turnUserSeq],
-    messagesOnly: "user",
-  });
-  if (!reply) throw new WatchError("Original watch request unavailable");
-  const files = reply.body.attachments;
-  if (files != null && (!Array.isArray(files) || files.length))
-    throw new WatchError("Cannot verify original attachments");
+  const asked = await askedMessage(deps.sessions, run);
+  if (asked.why !== undefined) throw new WatchError(`Original watch request unavailable: ${asked.why}`);
+  const { reply } = asked;
+  if (hasFiles(reply)) throw new WatchError("Cannot verify original attachments");
   const remaining = deadline - Date.now();
   if (remaining <= 0) throw new WatchError("Watch deadline elapsed");
   const timeout = AbortSignal.timeout(remaining);
