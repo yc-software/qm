@@ -32,12 +32,12 @@ const ABORT = `WITH RECURSIVE sent AS (
            SELECT r.tenant_id, r.id, r.request::jsonb FROM work w
            JOIN runs r ON r.tenant_id=w.tenant_id AND r.id IN (w.req->>'delegatingRunId', w.req->>'continuesRunId')
          ), stopped AS (
-           SELECT tenant_id, $3::text AS id FROM sent WHERE $3::text IS NOT NULL
+           SELECT $4::uuid AS tenant_id, $3::text AS id WHERE $3::text IS NOT NULL
            UNION SELECT tenant_id, id FROM work
          ), recorded AS (
            INSERT INTO idempotency(tenant_id, id, json)
            SELECT tenant_id, 'work-stopped:' || id, jsonb_build_object('key','work-stopped:' || id,'at',$2::bigint,
-                    'reason',$1::jsonb->0->'signal'->>'reason') FROM stopped ORDER BY id
+                    'reason',$5::text) FROM stopped ORDER BY id
            ON CONFLICT (tenant_id, id) DO UPDATE SET json=EXCLUDED.json
          )
          SELECT pg_notify('${CHANNEL}', run_id) FROM sent`;
@@ -158,9 +158,11 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
       return rows[0] ? String(rows[0].id) : undefined;
     },
 
-    async abort(tenant, targets, pressedIn) {
+    async abort(tenant, targets, pressed) {
       const aborts = targets.map(({ runId, signal }) => ({ runId, signal: { kind: "abort", ...signal } }));
-      await pg.forTenant(tenant).q(ABORT, [jsonbStringify(aborts), Date.now(), pressedIn ?? null, tenant.id]);
+      await pg
+        .forTenant(tenant)
+        .q(ABORT, [jsonbStringify(aborts), Date.now(), pressed?.in ?? null, tenant.id, pressed?.reason ?? null]);
     },
 
     async runForDedupeKey(dedupeKey) {

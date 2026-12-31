@@ -1,7 +1,6 @@
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { hasPendingFire } from "../cron/cron-store.ts";
-import { advanceNextFireAt } from "../cron/schedule.ts";
-import { watchSession, type WatchWrite } from "../cron/watch.ts";
+import { watchSession, watchWriteHold, type WatchWrite } from "../cron/watch.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Cron } from "../triggers/types.ts";
 import type { SubmissionApproval } from "./merge-submission.ts";
@@ -24,9 +23,8 @@ export async function watchHold(
   if (cron.watchSubmitSha !== target.sha) return "The watch is for a different head.";
   const session = await watchSession(cron, sessions);
   if (!sessions || !session) return "The original conversation is no longer available to this watch.";
-  if (cron.schedule.until !== undefined && Date.now() > cron.schedule.until) return "The submission window expired.";
-  if (mode === "queue" && advanceNextFireAt(cron.schedule, Date.now()) === undefined)
-    return "This is the watch's last run, so nothing could follow the merge queue.";
+  const closed = watchWriteHold(cron, mode, Date.now());
+  if (closed) return closed;
   const [latest] = await sessions.getItems(session, { messagesOnly: "user", limit: 1 });
   if (!latest) return "The original request is missing.";
   if (latest.createdAt >= cron.createdAt)

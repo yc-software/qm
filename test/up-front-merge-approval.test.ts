@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { MERGE_REQUEST, upFrontMerges, type Kickoff } from "./support/up-front-merges.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { createGoalRecord } from "../src/agent/goal.ts";
 import { PARENT_INTERRUPT } from "../src/sessions/session-syscalls.ts";
 
@@ -121,10 +122,16 @@ test("a person's Stop anywhere in the conversation withdraws an up-front merge",
     "its goal, by cancelling it": async ({ start, sessionId }) => {
       const turn = await start("keep going");
       await built.sessions.setGoal({ sessionId }, createGoalRecord({ objective: "ship" }));
-      const cancelling = built.app.cancelSessionGoal(sessionId, "U1");
+      const cancelling = built.app.cancelSessionGoal(testTenant, sessionId, "U1");
       while (!(await built.signals.pending(turn.run.id)).length) await new Promise((r) => setTimeout(r, 5));
       await turn.finish();
       assert.partialDeepStrictEqual(await cancelling, { cancelled: true });
+    },
+    "its goal, by cancelling it between turns": async ({ sessionId }) => {
+      await built.sessions.setGoal({ sessionId }, createGoalRecord({ objective: "ship" }));
+      assert.partialDeepStrictEqual(await built.app.cancelSessionGoal(testTenant, sessionId, "U1"), {
+        cancelled: true,
+      });
     },
     "a queued helper the Stop deleted": async ({ run, delegate }) => stopQueued((await delegate(run)).run),
     "a scheduled check of it": async ({ queue, watchId }) => {

@@ -330,7 +330,10 @@ export async function upFrontMerges(t: TestContext) {
     };
   }
   const stop = async (run: Run) => {
-    await built.signals.abort(testTenant, [{ runId: run.id, signal: { reason: USER_STOP } }], run.sessionId);
+    await built.signals.abort(testTenant, [{ runId: run.id, signal: { reason: USER_STOP } }], {
+      in: run.sessionId,
+      reason: USER_STOP,
+    });
   };
   const stopQueued = async (run: { id: string }) => {
     await built.app.signalRun(testTenant, run.id, { kind: "abort" }, actor.id);

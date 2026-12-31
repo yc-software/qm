@@ -672,7 +672,7 @@ async function abortRuns(
   const pending = targets.filter(({ run }) => run.status === "pending").map(({ run }) => run.id);
   const unstartedOnly = sparesDescendants(first.stop.scope);
   const withdrawn = await inTenant(first.run.tenantId, async (tenant) => {
-    await deps.signals.abort(tenant, aborts, pressedIn);
+    await deps.signals.abort(tenant, aborts, pressedIn ? { in: pressedIn, reason: first.stop.reason } : undefined);
     return deps.runs.withdrawEach(tenant, pending, { unstartedOnly });
   });
   return targets.map(({ run }) => ({ id: run.id, withdrawn: withdrawn.has(run.id) }));

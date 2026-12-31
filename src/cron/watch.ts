@@ -8,7 +8,7 @@ import type { Cron } from "../triggers/types.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { CreateCronInput } from "./cron-store.ts";
 import { assertCronRuntime } from "./runtime.ts";
-import { isOneShotSchedule } from "./schedule.ts";
+import { advanceNextFireAt, isOneShotSchedule } from "./schedule.ts";
 
 export function isBangCommand(task: string): boolean {
   return /^!(run|scratch)\s/.test(task.trimStart());
@@ -91,6 +91,12 @@ export type WatchWrite = "ready" | "queue" | "direct";
 
 export function submissionHead(cron: Pick<Cron, "directMergeClaimed" | "watchSubmitSha">) {
   return cron.directMergeClaimed ? undefined : cron.watchSubmitSha;
+}
+
+export function watchWriteHold({ schedule }: Pick<Cron, "schedule">, mode: WatchWrite | undefined, now: number) {
+  if (schedule.until !== undefined && now > schedule.until) return "The submission window expired.";
+  if (mode === "queue" && advanceNextFireAt(schedule, now) === undefined)
+    return "This is the watch's last run, so nothing could follow the merge queue.";
 }
 
 export function watchInstructions(cron: Cron, originSession?: string, finalWatch?: boolean): string[] {

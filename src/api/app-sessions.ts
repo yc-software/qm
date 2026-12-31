@@ -21,7 +21,7 @@ import { actsAsScope, canonicalScopeId, isSystemActor, parseScopeId, personalSco
 import { accountOf } from "../surfaces/contract.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { isUuid } from "../../plugins/chassis/src/uuid.ts";
-import { claimThenBind, inTenant } from "../tenants/claim.ts";
+import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
 import { snippet } from "../../plugins/chassis/src/text.ts";
 import {
@@ -1487,7 +1487,7 @@ export function createSessionMethods(
       return { cleared: result === "cleared" };
     },
 
-    async cancelSessionGoal(sessionId, principalId) {
+    async cancelSessionGoal(tenant, sessionId, principalId) {
       const session = await sessionForViewer(sessionId, principalId);
       if (!session || !(await mayWriteSession(principalId, session))) return null;
       const currentGoal = async () => openGoal((await deps.sessions.goals([session.id])).get(session.id));
@@ -1495,12 +1495,9 @@ export function createSessionMethods(
       if (!before) return { cancelled: false as const, reason: "no_open_goal" as const };
       const inFlight = before.status === "active" ? await deps.runs.inFlightForThread(session.threadRef) : [];
       const running = inFlight.filter(({ status }) => status === "running");
-      const [first] = running;
-      if (first && deps.signals) {
-        const signals = deps.signals;
-        const aborts = running.map(({ id }) => ({ runId: id, signal: { reason: "because its goal was cancelled" } }));
-        await inTenant(first.tenantId, (tenant) => signals.abort(tenant, aborts, session.threadRef));
-      }
+      const reason = "because its goal was cancelled";
+      const aborts = running.map(({ id }) => ({ runId: id, signal: { reason } }));
+      await deps.signals?.abort(tenant, aborts, { in: session.threadRef, reason });
       if (!(await waitForNoRunningRun(deps.runs, session.threadRef, GOAL_CANCEL_WAIT_MS)))
         return { cancelled: false as const, reason: "busy" as const };
       const goal = await currentGoal();

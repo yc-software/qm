@@ -85,7 +85,7 @@ export interface RunSignalStore {
   abort(
     tenant: Tenant,
     targets: { runId: string; signal: Omit<RunSignal, "kind"> }[],
-    pressedIn?: string,
+    pressed?: { in: string; reason?: string | undefined },
   ): Promise<void>;
   runForDedupeKey(dedupeKey: string): Promise<string | undefined>;
   pending(runId: string): Promise<Array<{ id: string; signal: RunSignal }>>;
