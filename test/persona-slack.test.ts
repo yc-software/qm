@@ -103,12 +103,13 @@ describe("unified slackInstallationStore provisioning", () => {
     assert.deepEqual(manifest.oauth_config.redirect_urls, ["https://qm.example.com/v1/slack/oauth/callback"]);
   });
 
-  it("provisions the base app and binds persona provisioning to the explicitly authorized workspace", () =>
+  it("provisions the base app and binds persona provisioning to the explicitly authorized workspace", (t) =>
     withTenant("00000000-0000-0000-0000-000000000001", async (tenant) => {
       const map = tenantMap<StoredSlackInstallation>();
       const calls: Array<{ url: string; body?: string }> = [];
       let nextAppNum = 1;
       let throttleAuth = false;
+      let throttleExchange = false;
 
       const fetchImpl: typeof fetch = async (input, init) => {
         const url = String(input);
@@ -160,6 +161,7 @@ describe("unified slackInstallationStore provisioning", () => {
           });
         }
         if (url.endsWith("/oauth.v2.access")) {
+          if (throttleExchange) return new Response("busy", { status: 429, headers: { "retry-after": "7" } });
           return Response.json({
             ok: true,
             access_token: `xoxb-token-${nextAppNum}`,
@@ -186,6 +188,13 @@ describe("unified slackInstallationStore provisioning", () => {
       assert.equal(baseCreated.status.status, "pending_install");
       assert.equal(await store.get(), null);
       const baseState = new URL(baseCreated.oauthAuthorizeUrl).searchParams.get("state")!;
+      const errors = t.mock.method(console, "error", () => {});
+      throttleExchange = true;
+      await assert.rejects(store.completeOAuth({ code: "busy", state: baseState }), /again in 7 seconds/);
+      assert.equal(errors.mock.callCount(), 1);
+      errors.mock.restore();
+      throttleExchange = false;
+      await assert.rejects(store.completeOAuth({ code: "code-base", state: `${baseState}0` }), /state mismatch/);
       const baseDone = await store.completeOAuth({ code: "code-base", state: baseState });
       assert.equal(baseDone.personaId, undefined);
       assert.equal((await store.get())?.signingSecret, "sign-1");

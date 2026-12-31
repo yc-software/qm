@@ -922,7 +922,7 @@ export function createSlackInstallationStore(
         !isInstallationRecord(rec) ||
         rec.disabled ||
         !rec.oauthState ||
-        rec.oauthState !== input.state ||
+        !constantTimeEqual(rec.oauthState, input.state) ||
         !rec.clientId ||
         !rec.clientSecretEnc
       ) {
@@ -940,7 +940,10 @@ export function createSlackInstallationStore(
           redirect_uri: redirectUri,
         }).toString(),
         true,
-      );
+      ).catch((error: unknown) => {
+        reportFailure("slack-installation: exchange OAuth code", error, `target=${target}`);
+        throw installError(error);
+      });
       const botToken = exchanged.access_token;
       if (!botToken || !botToken.startsWith("xoxb-")) {
         throw new Error("Slack OAuth did not return a bot token (xoxb-).");
