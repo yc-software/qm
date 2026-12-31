@@ -744,14 +744,15 @@ export function createPostgresSurfaceCache(
     },
 
     async observeGroupMembers(tenant, container, members, internalMembers, observedAt, key) {
-      await pg.forTenant(tenant).q(
+      const rows = await pg.forTenant(tenant).q(
         `INSERT INTO channel_state(tenant_id, org_id, container, members, internal_members, members_observed_at, updated_at, surface, account)
          VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $6, $7, $8)
          ON CONFLICT (tenant_id, org_id, surface, account, container) DO UPDATE SET
            members = ${observedMembers("members")},
            internal_members = ${observedMembers("internal_members")},
            members_observed_at = EXCLUDED.members_observed_at
-         WHERE channel_state.members_observed_at IS NULL OR EXCLUDED.members_observed_at >= channel_state.members_observed_at`,
+         WHERE channel_state.members_observed_at IS NULL OR EXCLUDED.members_observed_at >= channel_state.members_observed_at
+         RETURNING internal_members`,
         [
           tenant.id,
           orgId,
@@ -762,6 +763,7 @@ export function createPostgresSurfaceCache(
           ...keyOf(key),
         ],
       );
+      return (rows[0]?.internal_members as string[] | undefined) ?? [];
     },
 
     async isMember(container, principalId, key) {

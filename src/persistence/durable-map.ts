@@ -40,7 +40,7 @@ export interface DurableMap<T> {
   ): Promise<T[]>;
   deleteIf(id: string, predicate: (value: T) => boolean, client?: PoolClient): Promise<boolean>;
   delete(id: string): Promise<void>;
-  deleteMany(ids: readonly string[]): Promise<void>;
+  deleteMany(ids: readonly string[], predicate?: (value: T) => boolean): Promise<void>;
   take(id: string): Promise<T | null>;
   claimIds(): Promise<ClaimedRow[]>;
   claimTenants(): Promise<ClaimedRow[]>;
@@ -152,9 +152,16 @@ export function createPostgresMap<T>(
     const rows = await pg.q(sql, params);
     return rows.map((row) => [row.id as string, row.json as Omit<T, K>]);
   }
-  async function deleteMany(ids: readonly string[]): Promise<void> {
+  async function deleteMany(ids: readonly string[], predicate?: (value: T) => boolean): Promise<void> {
     if (!ids.length) return;
-    await withBump((client) => client.query(`DELETE FROM ${table} WHERE id = ANY($1::text[])`, [ids]));
+    await withBump(async (client) => {
+      const result = await client.query(
+        `DELETE FROM ${table} WHERE id = ANY($1::text[])${predicate ? " RETURNING json" : ""}`,
+        [ids],
+      );
+      if (predicate && !result.rows.every((row) => predicate(row.json as T)))
+        throw new Error(`Conditional delete rejected for ${table}`);
+    });
   }
   return {
     async all() {

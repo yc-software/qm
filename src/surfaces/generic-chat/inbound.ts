@@ -67,7 +67,8 @@ export function createGenericChatInbound(deps: {
   storageFetch?: AddressFetch;
   app: InboundApp;
   surfaceCache: Pick<SurfaceCache, "readMessages"> & Partial<Pick<SurfaceCache, "observeGroupMembers">>;
-  isInternalEmail: (email: string, vouchedByHost: boolean) => Promise<boolean>;
+  memberCheck: (observedAt: number) => Promise<(email: string) => boolean>;
+  onVouchedMembers?: (emails: string[], observedAt: number) => Promise<void>;
   unansweredReply: (result: TurnResult, destination: Destination, idempotencyKey: string) => Promise<void>;
   guestReply: (destination: Destination, idempotencyKey: string) => Promise<void>;
   turns: Pick<GenericChatTurns, "start">;
@@ -153,14 +154,6 @@ export function createGenericChatInbound(deps: {
 
   const normEmail = (email: string | undefined) => email?.trim().toLowerCase();
 
-  async function classifyHuman(user: GenericChatUser) {
-    return genericChatPrincipal(
-      surface,
-      user,
-      await deps.isInternalEmail(normEmail(user.email) ?? "", user.member === true),
-    );
-  }
-
   async function participants(
     tenant: Tenant,
     event: GenericChatEvent | GenericChatReactionEvent | GenericChatActionEvent,
@@ -182,19 +175,21 @@ export function createGenericChatInbound(deps: {
     const actorConflict = Boolean(
       listed &&
       ((actorEmail && actorEmail !== listedEmail) ||
+        (actorUser.member === false && listed.member === true) ||
         (actorUser.bot !== undefined && Boolean(listed.bot) !== actorUser.bot)),
     );
     const openGroup = deps.client.groupsAreExternal === true && chat.kind === "group";
     const observeGroup = surface === GENERIC_CHAT && chat.kind === "group" ? cache.observeGroupMembers : undefined;
     const existingMessage = event.type === "message.updated" || event.type === "message.deleted";
     let invalidateRoster = !listed && surface === GENERIC_CHAT && existingMessage;
+    const internalIds = (people: ActorAssertion[]) => people.filter((p) => !p.isExternalGuest).map((p) => p.externalId);
     async function recordGroup(humans: ActorAssertion[]) {
       if (chat.kind !== "group") return;
       const container = containerOf(event);
-      const internal = humans.filter((person) => !person.isExternalGuest).map((person) => person.externalId);
+      const internal = internalIds(humans);
       const known =
         !openGroup && !invalidateRoster && !actorConflict && internal.length > 0 && internal.length === humans.length;
-      const [persisted] = await Promise.all([
+      const [persisted, vouched] = await Promise.all([
         known && !listed ? undefined : deps.registerGroup(tenant, container, known ? internal : undefined, observedAt),
         observeGroup?.(
           tenant,
@@ -205,28 +200,39 @@ export function createGenericChatInbound(deps: {
           { surface },
         ),
       ]);
-      return known && persisted === false;
+      return { stale: known && persisted === false, vouched };
     }
     let humans: ActorAssertion[];
     try {
-      humans = await Promise.all(members.map(classifyHuman));
-      if (!listed && !actorUser.bot) invalidateRoster ||= (await classifyHuman(actorUser)).isExternalGuest === true;
+      const isInternalEmail = await deps.memberCheck(observedAt);
+      const classifyHuman = (user: GenericChatUser) =>
+        genericChatPrincipal(surface, user, user.member === true && isInternalEmail(normEmail(user.email) ?? ""));
+      humans = members.map(classifyHuman);
+      if (!listed && !actorUser.bot) invalidateRoster ||= classifyHuman(actorUser).isExternalGuest === true;
     } catch (error) {
       await recordGroup([]).catch((e) => swallow("generic-chat: invalidate group on classification failure", e));
       throw error;
     }
     const guests = humans.filter((p) => p.isExternalGuest).length;
     const guestsWelcome = event.protocol === 2 && chat.kind === "group";
-    const stale = await recordGroup(humans);
+    const roster = await recordGroup(humans);
     if ((guests && !guestsWelcome) || !listed || actorConflict) {
       console.log(
         `[${surface}] ignoring chat ${chat.id}: ${guests} member(s) not vouched for as internal, author listed: ${Boolean(listed)}`,
       );
       return { ignored: "unvouched_participants" } as const;
     }
-    if (stale) {
+    if (roster?.stale) {
       console.log(`[generic-chat] ignoring chat ${chat.id}: group roster observation is older than stored membership`);
       return { ignored: "stale_roster" } as const;
+    }
+    if (deps.onVouchedMembers) {
+      try {
+        await deps.onVouchedMembers(roster ? (roster.vouched ?? []) : internalIds(humans), observedAt);
+      } catch (error) {
+        await recordGroup([]).catch((e) => swallow("generic-chat: invalidate group on reactivation failure", e));
+        throw error;
+      }
     }
     const actor = listed.bot ? genericChatPrincipal(surface, listed, false) : humans[members.indexOf(listed)]!;
     const messageMembers = observeGroup ? {} : { members: humans.map((person) => person.externalId) };

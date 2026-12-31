@@ -48,7 +48,7 @@ function harness(rows: CachedMessage[]) {
           .slice(0, opts?.limit ?? 100);
       },
     },
-    isInternalEmail: async (email) => email.endsWith("@example.com"),
+    memberCheck: async () => (email) => email.endsWith("@example.com"),
     unansweredReply: async () => {},
     guestReply: async (destination) => void guestReplies.push(destination),
     turns: { start: async (turn) => void turns.push(turn) },

@@ -61,7 +61,7 @@ function discordPrivacyApp() {
       fulfillContextRequest: async () => false,
     },
     surfaceCache: built.surfaceCache,
-    isInternalEmail: async (email) => email === ADA,
+    memberCheck: async () => (email) => email === ADA,
     unansweredReply: async () => {},
     guestReply: async (_destination, key) => {
       guestNotices.push(key);

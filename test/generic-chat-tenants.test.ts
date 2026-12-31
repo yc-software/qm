@@ -25,7 +25,6 @@ describeTwoTenants("generic chat on a shared host", (db) => {
     onContextRequestCreated: () => () => {},
   } as unknown as App;
   const surfaceCache = { readMessages: async () => [] };
-  const isInternalEmail = async () => true;
   const unansweredReply = async () => {};
   const client = createGenericChatClient({
     url: "https://chat.example",
@@ -52,7 +51,7 @@ describeTwoTenants("generic chat on a shared host", (db) => {
     turns: { start: async () => {} },
     app,
     surfaceCache,
-    isInternalEmail,
+    memberCheck: async () => () => true,
     unansweredReply,
     guestReply: unansweredReply,
     onAction: async () => {},
@@ -61,7 +60,7 @@ describeTwoTenants("generic chat on a shared host", (db) => {
   const send = genericChatSender({ app, accountTenant, client, blobs });
 
   async function deliver(account: string, origin?: string): Promise<number> {
-    const ada = { id: "5", email: "ada@x.test" };
+    const ada = { id: "5", member: true, email: "ada@x.test" };
     const chat = { id: "88", kind: "group", members: [ada, { id: "9", bot: true }] };
     const message = { id: "1001", user: { id: "5" }, body: "hello there", created_at: "2026-11-02T20:00:00Z" };
     const raw = JSON.stringify({ event_id: "ev-1", type: "message.created", account, origin, chat, message });

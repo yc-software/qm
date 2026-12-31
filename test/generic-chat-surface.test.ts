@@ -27,7 +27,12 @@ import { NON_WEB_PATHS } from "../src/surfaces/contract.ts";
 import { createGenericChatApprovals, genericChatCard } from "../src/surfaces/generic-chat/approvals.ts";
 import type { KeychainApprovalView } from "../src/credentials/keychain-approval.ts";
 import { setGenericChatReaction } from "../src/surfaces/generic-chat/reactions.ts";
-import { genericChatAccount, signGenericChat, signGenericChatRequest } from "../src/surfaces/generic-chat/protocol.ts";
+import {
+  genericChatAccount,
+  signGenericChat,
+  signGenericChatRequest,
+  type GenericChatUser,
+} from "../src/surfaces/generic-chat/protocol.ts";
 import { createDeliveryRelay } from "../src/delivery/relay.ts";
 import type { DeliveryStore } from "../src/delivery/delivery-store.ts";
 import { buildApp } from "./support/build-app.ts";
@@ -142,10 +147,10 @@ function event(
       name: "Launch crew",
       ...(overrides.participation ? { participation: overrides.participation } : {}),
       members: [
-        { id: "5", email: "ada@example.com", name: "Ada Lovelace" },
-        { id: "6", email: "grace@example.com", name: "Grace Hopper" },
+        { id: "5", email: "ada@example.com", name: "Ada Lovelace", member: true },
+        { id: "6", email: "grace@example.com", name: "Grace Hopper", member: true },
         { id: "9", name: "QM", bot: true },
-      ],
+      ] as GenericChatUser[],
     },
     ...(overrides.thread ? { thread_id: overrides.thread } : {}),
     message: {
@@ -228,7 +233,7 @@ onBothProtocols("a direct chat runs with the model picked for that message", asy
   try {
     const ask = event({ body: "!hold picked", ...version });
     ask.chat.kind = "dm";
-    ask.chat.members = [ask.message.user];
+    ask.chat.members = [{ ...ask.message.user, member: true }];
     await built.userModelCredentials.setApiKey("ada@example.com", "anthropic", "personal-anthropic");
     await built.config.setPersonalModelAuth("ada@example.com", true, "anthropic");
     await deliver({ ...ask, message: { ...ask.message, model: "claude-sonnet-5" } });
@@ -296,7 +301,7 @@ test("unmentioned chatter goes to the ambient judge, whose worker posts into the
 test("a protocol 2 group chat with a guest answers its team in a separate external session and turns the guest away", async () => {
   const { built, genericChat, deliver } = await genericChatApp();
   try {
-    const guest = { id: "77", email: "eve@elsewhere.test", name: "Eve Guest" };
+    const guest = { id: "77", email: "ada@example.com", name: "Eve Guest", member: false };
     const withGuest = (overrides: Parameters<typeof event>[0]) => {
       const e = event({ protocol: 2, ...overrides });
       e.chat.members = [...e.chat.members, guest];
@@ -520,7 +525,8 @@ test("a partner group keeps the latest signed roster even when only the bot rema
     original.chat.members.push({ id: "77", name: "Guest", email: "eve@elsewhere.test" });
     const members = () => built.surfaceCache.members(CONTAINER, { surface: "partner-chat" });
     await deliver(original, at);
-    assert.deepEqual(await members(), ["ada@example.com", "grace@example.com", "eve@elsewhere.test"]);
+    const expected = ["ada@example.com", "grace@example.com", "partner-chat:77"];
+    assert.deepEqual(await members(), expected);
     const left = event({ protocol: 2, bot: true, eventId: "ev-left", messageId: "1101" });
     left.chat.members = left.chat.members.filter((person) => person.bot);
     await deliver(left, at + 2);
@@ -528,7 +534,7 @@ test("a partner group keeps the latest signed roster even when only the bot rema
     await deliver({ ...original, event_id: "ev-old" }, at + 1);
     assert.deepEqual(await members(), []);
     await deliver({ ...original, event_id: "ev-new" }, at + 3);
-    assert.deepEqual(await members(), ["ada@example.com", "grace@example.com", "eve@elsewhere.test"]);
+    assert.deepEqual(await members(), expected);
   } finally {
     await genericChat.close();
   }
@@ -888,7 +894,7 @@ test("generic-chat principals are internal only when vouched for, otherwise exte
     displayName: "Ada",
   });
   assert.deepEqual(genericChatPrincipal("partner-chat", { id: "5", email: "ada@startup.dev", name: "Ada" }, false), {
-    externalId: "ada@startup.dev",
+    externalId: "partner-chat:5",
     isExternalGuest: true,
     displayName: "Ada",
   });
@@ -936,18 +942,39 @@ test("a chat with any member neither the deployment nor the host vouches for, or
     assert.deepEqual(await built.runs.list({ threadRef: CONTAINER }), []);
     const unlisted = event({ body: "!post hi", mentions: true, eventId: "ev-unlisted", messageId: "1041" });
     unlisted.message.user = { id: "8", email: "ada@example.com", name: "Not A Member" };
-    assert.equal((await deliver(unlisted)).status, 200);
+    assert.equal((await deliver(unlisted, Math.floor(Date.now() / 1000) - 1)).status, 200);
     assert.deepEqual(await built.surfaceCache.readMessages(CONTAINER, { surface: "partner-chat" }), []);
     const vouched = event({ body: "!post hi", mentions: true, eventId: "ev-vouched", messageId: "1042" });
     const founder = { id: "7", email: "founder@startup.dev", name: "Founder", member: true };
     vouched.message.user = founder;
     vouched.chat.members.push(vouched.message.user);
     assert.equal((await deliver(vouched)).body.ignored, undefined);
+    const beforeSync = Math.floor(Date.now() / 1000);
     await withTenant(TEST_TENANT, () => built.identity.deactivate("founder@startup.dev", "directory-sync"));
+    const denied = event({ body: "!post denied", mentions: true, eventId: "ev-denied-sync", messageId: "1045" });
+    const deniedActor = { ...founder, member: false };
+    denied.message.user = deniedActor;
+    denied.chat.members.push(founder);
+    const observed = Math.floor(Date.now() / 1000) + 3;
+    const replay = { ...vouched, event_id: "ev-sync-replay", message: { ...vouched.message, id: "1048" } };
+    assert.equal((await deliver(replay, beforeSync)).body.ignored, "unvouched_participants");
+    assert.equal((await deliver(denied, observed)).body.ignored, "unvouched_participants");
+    const stale = { ...vouched, event_id: "ev-stale-sync", message: { ...vouched.message, id: "1046" } };
+    assert.equal((await deliver(stale, observed - 1)).body.ignored, "stale_roster");
+    const mixed = event({ protocol: 2, eventId: "ev-stale-mixed", messageId: "1047" });
+    mixed.chat.members.push(founder, { id: "10", name: "Guest" });
+    assert.equal((await deliver(mixed, observed - 1)).body.ignored, undefined);
+    assert.equal(
+      await withTenant(TEST_TENANT, () => built.identity.deactivationSource(founder.email)),
+      "directory-sync",
+    );
     const synced = event({ body: "!post back", mentions: true, eventId: "ev-vouched-sync", messageId: "1044" });
     synced.message.user = founder;
     synced.chat.members.push(founder);
-    assert.equal((await deliver(synced)).body.ignored, undefined);
+    assert.equal((await deliver(synced, observed + 1)).body.ignored, undefined);
+    const delayed = event({ eventId: "ev-delayed-identical", messageId: "1049" });
+    delayed.chat.members.push(founder);
+    assert.equal((await deliver(delayed, observed)).body.ignored, undefined);
     await settle(async () => genericChat.shown().some((m) => m.thread_id === "1044" && m.body === "back"));
     const unvouched = await withTenant(TEST_TENANT, () => built.identity.classify("founder@startup.dev"));
     assert.equal(unvouched.type, "internal");
@@ -1409,7 +1436,8 @@ interface ShownAction {
 for (const origin of [undefined, "https://one.dev.example.test"])
   test(`only the requester settles an approval card (${origin ?? "originless"})`, async () => {
     const { built, genericChat, deliver: send } = await genericChatApp();
-    const deliver = (body: Record<string, unknown>) => send({ ...body, origin });
+    let observed = Math.floor(Date.now() / 1000);
+    const deliver = (body: Record<string, unknown>) => send({ ...body, origin }, observed++);
     const account = origin ? genericChatAccount("7001", origin) : "7001";
     const actionNamespace = origin ? `${account}:` : "";
     try {
@@ -1441,6 +1469,26 @@ for (const origin of [undefined, "https://one.dev.example.test"])
       assert.equal(
         (await click("ev-click-1", { id: "77", email: "eve@example.com" })).body.ignored,
         "unvouched_participants",
+      );
+      const unvouched = event({
+        bot: true,
+        appPost: true,
+        messageId: posted.id,
+        thread: "1002",
+        eventId: "ev-unvouched",
+      });
+      const guest = { id: "77", email: "ada@example.com" };
+      unvouched.chat.members.push(guest);
+      assert.equal(
+        (
+          await deliver({
+            ...unvouched,
+            protocol: 2,
+            type: "action.invoked",
+            action: { id: actions.at(-1)!.id, user: guest },
+          })
+        ).body.ignored,
+        "guest",
       );
       await click("ev-click-2", { id: "6", email: "grace@example.com", name: "Grace Hopper" });
       assert.ok(genericChat.shown().some((m) => m.to === "6" && /Only the person who requested/.test(String(m.body))));

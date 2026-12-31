@@ -72,7 +72,9 @@ export function tenantMap<T>(): DurableMap<T> & { reads: string[] } {
     async delete(id) {
       own().delete(id);
     },
-    async deleteMany(ids) {
+    async deleteMany(ids, predicate) {
+      if (predicate && ids.some((id) => own().has(id) && !predicate(own().get(id)!)))
+        throw new Error("Conditional delete rejected");
       for (const id of ids) own().delete(id);
     },
     async take(id) {

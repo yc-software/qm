@@ -2,7 +2,9 @@ import { PUBLIC, stripMentionsText, type TeamsChannelAccount } from "@microsoft/
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { LRUCache } from "lru-cache";
 import { z } from "zod";
+import { teamsParticipants, type TeamsIdentity } from "./identity.ts";
 import type { App } from "../../api/app-types.ts";
+import type { Tenant } from "../../tenants/context.ts";
 import { inTenant } from "../../tenants/claim.ts";
 import { tenantSettings } from "../../tenants/settings.ts";
 import { errMessage } from "../../util/errors.ts";
@@ -60,12 +62,14 @@ function actionId(value: unknown): string | undefined {
   return typeof id === "string" && id ? id : undefined;
 }
 
-export function createTeamsInbound(deps: {
-  client: Pick<TeamsClient, "members" | "member">;
-  app: Pick<App, "tenantFor">;
-  dispatch: (event: unknown) => Promise<Reply>;
-  keys?: JWTVerifyGetKey;
-}) {
+export function createTeamsInbound(
+  deps: TeamsIdentity & {
+    client: Pick<TeamsClient, "members" | "member">;
+    app: Pick<App, "tenantFor">;
+    dispatch: (event: unknown) => Promise<Reply>;
+    keys?: JWTVerifyGetKey;
+  },
+) {
   const keys = deps.keys ?? createRemoteJWKSet(new URL("keys", PUBLIC.openIdMetadataUrl));
   const rosters = new LRUCache<string, TeamsChannelAccount[]>({ max: 1_000, ttl: ROSTER_TTL_MS });
 
@@ -87,33 +91,38 @@ export function createTeamsInbound(deps: {
     }
   }
 
-  async function roster(conversationId: string, authorId: string): Promise<TeamsChannelAccount[]> {
-    const cached = rosters.get(conversationId);
+  async function roster(
+    tenant: Tenant,
+    bot: TeamsBot,
+    conversationId: string,
+    authorId: string,
+  ): Promise<TeamsChannelAccount[]> {
+    const key = JSON.stringify([tenant.id, bot.tenantId, bot.appId, conversationId]);
+    const cached = rosters.get(key);
     if (!cached) {
       const fresh = await deps.client.members(conversationId);
-      rosters.set(conversationId, fresh);
+      rosters.set(key, fresh);
       return fresh;
     }
     if (!cached.some((m) => m.id === authorId)) cached.push(await deps.client.member(conversationId, authorId));
     return cached;
   }
 
-  function person(m: TeamsChannelAccount, bot: TeamsBot): GenericChatUser {
-    const email = m.email ?? m.userPrincipalName;
-    return {
-      id: encodeTeamsUser(m.id),
-      ...(m.name ? { name: m.name } : {}),
-      ...(email ? { email } : {}),
-      member: m.tenantId === bot.tenantId && m.userRole !== "guest" && m.userRole !== "anonymous",
-    };
-  }
-
-  async function toEvent(activity: Activity, bot: TeamsBot, tenantId: string): Promise<object | null> {
+  async function toEvent(tenant: Tenant, activity: Activity, bot: TeamsBot): Promise<object | null> {
     const type = activity.conversation.conversationType;
     if (!isTeamsChatType(type)) return null;
     const [conversationId = activity.conversation.id, root] = activity.conversation.id.split(THREAD_MARKER);
+    const added = activity.reactionsAdded?.[0];
+    const reaction = added ?? activity.reactionsRemoved?.[0];
+    if (
+      activity.type === "messageReaction"
+        ? !reaction
+        : !["message", "messageUpdate", "messageDelete"].includes(activity.type)
+    )
+      return null;
     const self = { id: encodeTeamsUser(activity.recipient.id), name: activity.recipient.name ?? "", bot: true };
-    const members = (await roster(conversationId, activity.from.id)).map((m) => person(m, bot));
+    const accounts = await roster(tenant, bot, conversationId, activity.from.id);
+    const members = await teamsParticipants(deps, tenant, accounts, bot);
     const author = members.find((m) => m.id === encodeTeamsUser(activity.from.id)) ?? {
       id: encodeTeamsUser(activity.from.id),
       ...(activity.from.name ? { name: activity.from.name } : {}),
@@ -122,7 +131,7 @@ export function createTeamsInbound(deps: {
     const base = {
       protocol: 2,
       event_id: `${activity.type}:${activity.id ?? messageId}`,
-      account: tenantId,
+      account: bot.tenantId,
       chat: {
         id: encodeTeamsChat({ type, id: conversationId }),
         kind: type === "personal" ? "dm" : "group",
@@ -154,9 +163,6 @@ export function createTeamsInbound(deps: {
       case "messageDelete":
         return { ...base, type: "message.deleted", message: posted("", author) };
       case "messageReaction": {
-        const added = activity.reactionsAdded?.[0];
-        const removed = activity.reactionsRemoved?.[0];
-        const reaction = added ?? removed;
         if (!reaction) return null;
         return {
           ...base,
@@ -190,7 +196,7 @@ export function createTeamsInbound(deps: {
       console.log(`[teams] ignoring an activity for Microsoft tenant ${tenantId}: no serving workspace is bound to it`);
       return { status: 404, body: { error: "unknown_account" } };
     }
-    const outcome = await inTenant(tenant, async (): Promise<Reply | object | null> => {
+    const outcome = await inTenant(tenant, async (workspace): Promise<Reply | object | null> => {
       const bot = tenantSettings().teams;
       let refused = bot ? undefined : "this workspace has no Teams bot";
       if (bot && bot.tenantId !== tenantId) refused = `the workspace's bot belongs to Microsoft tenant ${bot.tenantId}`;
@@ -199,7 +205,7 @@ export function createTeamsInbound(deps: {
         console.log(`[teams] refused a ${activity.type} activity for Microsoft tenant ${tenantId}: ${refused}`);
         return { status: 401, body: { error: "unauthorized" } };
       }
-      return toEvent(activity, bot, tenantId);
+      return toEvent(workspace, activity, bot);
     });
     if (outcome === null) {
       console.log(

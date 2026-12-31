@@ -4,7 +4,7 @@ import { parseScopeId, scopeId, type Principal } from "../../types.ts";
 import type { CapabilityClaims } from "../../auth/capability-token.ts";
 import type { AuditEvent } from "../../audit/audit-log.ts";
 import { adminStatusFromGrants, type AdminStatus } from "../../admin/admin-service.ts";
-import { canonicalPerson, samePerson } from "../../directory/person.ts";
+import { canonicalPerson, personKey, samePerson } from "../../directory/person.ts";
 import { isTerminal, type Run } from "../../runs/run-store.ts";
 import type { ServerDeps } from "../deps.ts";
 import { tenantOf, type ApiCtx, type BaseCtx } from "./route.ts";
@@ -91,23 +91,39 @@ export async function activeAdminStatus(
   tenant: Tenant,
   principalId: string,
 ): Promise<AdminStatus | null> {
-  const id = canonicalPerson(principalId);
-  if (!(await activePrincipal(deps, id))) return null;
-  return adminStatusFromGrants(await deps.admin.listGrants(tenant), id);
+  return (await activeAdminSnapshot(deps, tenant, principalId))?.status ?? null;
 }
 
-export async function activeAdminOutranks(deps: ServerDeps, tenant: Tenant, principalId: string): Promise<boolean> {
+async function activeAdminSnapshot(deps: ServerDeps, tenant: Tenant, principalId: string) {
+  const id = canonicalPerson(principalId);
+  if (!(await activePrincipal(deps, id))) return null;
   const grants = await deps.admin.listGrants(tenant);
-  await deps.identity.refresh();
-  const rank = (id: string) => {
-    const status = adminStatusFromGrants(grants, id);
-    return adminRoleRank(status.role) * 2 + (status.developer ? 1 : 0);
-  };
-  const own = rank(canonicalPerson(principalId));
-  return grants.some((grant) => {
-    const id = canonicalPerson(grant.principalId);
-    return rank(id) > own && deps.identity.classify(id).type === "internal";
+  return { grants, status: adminStatusFromGrants(grants, id) };
+}
+
+export async function chatConnectionAdmin(ctx: ApiCtx) {
+  const authorized = await authorizeWithGrants(ctx, orgScope(ctx.deps));
+  if (!authorized) return null;
+  const { actor, grants, status } = authorized;
+  const rank = (s: AdminStatus) => adminRoleRank(s.role) * 2 + (s.developer ? 1 : 0);
+  if (actor.role !== "org_admin") {
+    for (const group of Map.groupBy(grants, (grant) => personKey(grant.principalId)).values()) {
+      const id = canonicalPerson(group[0]!.principalId);
+      if (rank(adminStatusFromGrants(group, id)) > rank(status) && ctx.deps.identity.classify(id).type === "internal")
+        return { ...actor, canConnect: false };
+    }
+  }
+  return { ...actor, canConnect: true };
+}
+
+export async function authorizeChatConnect(ctx: ApiCtx, surface: "Slack" | "Teams") {
+  const actor = await chatConnectionAdmin(ctx);
+  if (!actor || actor.canConnect) return actor;
+  sendJson(ctx.res, 403, {
+    error: "forbidden",
+    message: `admin access required: an admin with a higher role than yours must connect ${surface}`,
   });
+  return null;
 }
 
 export async function adminStanding(
@@ -137,25 +153,28 @@ export function requireOrgAdmin(ctx: ApiCtx): Promise<AuthorizedAdmin | null> {
   return authorizeAdmin(ctx, orgScope(ctx.deps));
 }
 
-export async function authorizeAdmin(
-  ctx: Pick<ApiCtx, "req" | "res" | "deps" | "capability" | "actor" | "tenant" | "adminAccess">,
-  scope: string,
-): Promise<AuthorizedAdmin | null> {
+type AdminContext = Pick<ApiCtx, "req" | "res" | "deps" | "capability" | "actor" | "tenant" | "adminAccess">;
+
+export async function authorizeAdmin(ctx: AdminContext, scope: string): Promise<AuthorizedAdmin | null> {
+  return (await authorizeWithGrants(ctx, scope))?.actor ?? null;
+}
+
+async function authorizeWithGrants(ctx: AdminContext, scope: string) {
   const { res, deps } = ctx;
   const actor = adminActorFrom(ctx);
-  const status = actor ? await activeAdminStatus(deps, tenantOf(ctx), actor.id) : { isAdmin: false };
-  if (!status) {
+  const snapshot = actor ? await activeAdminSnapshot(deps, tenantOf(ctx), actor.id) : undefined;
+  if (snapshot === null) {
     sendJson(res, 403, { error: "forbidden", message: "this principal is no longer active" });
     return null;
   }
-  const standing = status.role;
-  if (!actor || !standing) {
+  const standing = snapshot?.status.role;
+  if (!actor || !snapshot || !standing) {
     sendJson(res, 403, { error: "forbidden", message: "admin grant required for this scope" });
     return null;
   }
   const orgWide = parseScopeId(scope).kind === "org";
   if (standing === "owner" && !(ctx.adminAccess?.owner === true && orgWide)) {
-    if (!ctx.adminAccess?.unlock || !status.developer || orgWide) {
+    if (!ctx.adminAccess?.unlock || !snapshot.status.developer || orgWide) {
       sendJson(res, 403, { error: "forbidden", message: "org admin access required" });
       return null;
     }
@@ -172,7 +191,7 @@ export async function authorizeAdmin(
     }
   }
   Object.assign(currentModelRequestContext(), { actorId: actor.id, scopeId: scope });
-  return { ...actor, role: standing };
+  return { ...snapshot, actor: { ...actor, role: standing } };
 }
 
 export async function activePrincipal(deps: Pick<ServerDeps, "identity">, principalId: string): Promise<boolean> {

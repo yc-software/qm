@@ -8,7 +8,7 @@ import { externalMemberActive, type ExternalMember } from "./external-members.ts
 
 interface IdentityProvider {
   resolve(actor: ActorAssertion): Principal;
-  classify(externalId: string, isExternalGuest?: boolean, vouchedByHost?: boolean): Principal;
+  classify(externalId: string, isExternalGuest?: boolean, vouchedAt?: number): Principal;
 }
 
 type DeactivationSource = "manual" | "directory-sync";
@@ -30,7 +30,7 @@ export interface IdentityService extends IdentityProvider {
   deactivate(externalId: string, source?: DeactivationSource): Promise<void>;
   deactivationSource(externalId: string): DeactivationSource | undefined;
   reactivate(externalId: string): Promise<void>;
-  recordDirectorySync(removedIds: string[], presentIds: string[]): Promise<DirectorySyncOutcome>;
+  recordDirectorySync(removedIds: string[], presentIds: string[], vouchedAt?: number): Promise<DirectorySyncOutcome>;
   listExternalMembers(): Promise<ExternalMember[]>;
   externalMember(principalId: string): ExternalMember | undefined;
   putExternalMember(m: ExternalMember): Promise<void>;
@@ -88,7 +88,7 @@ export function createIdentityService(
     directorySyncProtected.some((id) => personKey(id) === key) || roster().externals.has(key);
   const storeKeys = (externalId: string): string[] => personIds(externalId).map(foldPrincipalId).filter(Boolean);
 
-  function classify(externalId: string, isExternalGuest?: boolean, vouchedByHost?: boolean): Principal {
+  function classify(externalId: string, isExternalGuest?: boolean, vouchedAt?: number): Principal {
     const id = canonicalPerson(externalId);
     const key = personKey(externalId);
     const { deactivated, externals } = roster();
@@ -96,7 +96,9 @@ export function createIdentityService(
     const external = externals.get(key);
     const inactive =
       record?.source === "manual" ||
-      (record?.source === "directory-sync" && !vouchedByHost && !keptByDirectorySync(key)) ||
+      (record?.source === "directory-sync" &&
+        !(vouchedAt !== undefined && vouchedAt > record.at) &&
+        !keptByDirectorySync(key)) ||
       (external !== undefined && !externalMemberActive(external));
     const type: Principal["type"] = inactive || isExternalGuest ? "guest" : "internal";
     return { id, type };
@@ -112,9 +114,13 @@ export function createIdentityService(
     deactivated.set(key, record);
   }
 
-  async function reactivateNow(externalId: string): Promise<void> {
-    for (const key of storeKeys(externalId)) await store.delete(key);
-    roster().deactivated.delete(personKey(externalId));
+  async function reactivateNow(
+    externalIds: string[],
+    predicate?: (record: DeactivationRecord) => boolean,
+  ): Promise<void> {
+    if (!externalIds.length) return;
+    await store.deleteMany(externalIds.flatMap(storeKeys), predicate);
+    for (const id of externalIds) roster().deactivated.delete(personKey(id));
   }
 
   return {
@@ -123,8 +129,8 @@ export function createIdentityService(
     deactivationSource(externalId: string): DeactivationSource | undefined {
       return roster().deactivated.get(personKey(externalId))?.source;
     },
-    reactivate: (externalId) => exclusive(() => reactivateNow(externalId)),
-    recordDirectorySync: async (removedIds, presentIds) => {
+    reactivate: (externalId) => exclusive(() => reactivateNow([externalId])),
+    recordDirectorySync: async (removedIds, presentIds, vouchedAt) => {
       await refresh();
       return exclusive(async () => {
         const { deactivated } = roster();
@@ -134,11 +140,17 @@ export function createIdentityService(
           await deactivateNow(id, "directory-sync");
           outcome.deactivated.push(id);
         }
+        const seen = new Set<string>();
         for (const id of presentIds) {
-          if (deactivated.get(personKey(id))?.source !== "directory-sync") continue;
-          await reactivateNow(id);
+          const key = personKey(id);
+          if (deactivated.get(key)?.source !== "directory-sync" || seen.has(key)) continue;
+          seen.add(key);
           outcome.reactivated.push(id);
         }
+        await reactivateNow(
+          outcome.reactivated,
+          (record) => record.source === "directory-sync" && (vouchedAt === undefined || vouchedAt > record.at),
+        );
         return outcome;
       });
     },

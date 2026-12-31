@@ -132,6 +132,23 @@ test("a manual deactivation issued alongside a directory sync is not undone by i
   assert.equal(svc.classify("alice").type, "guest");
 });
 
+test("neither a partner vouch nor a directory refresh can clear a concurrent manual deactivation", async () => {
+  const store = testMap<DeactivationRecord>();
+  const sync = createIdentityService(store, { externalMembers: testMap() });
+  const admin = createIdentityService(store, { externalMembers: testMap() });
+  await sync.recordDirectorySync(["alice", "bob"], []);
+  await admin.deactivate("bob", "manual");
+  for (const vouchedAt of [Date.now() + 1, undefined]) {
+    await assert.rejects(
+      sync.recordDirectorySync([], ["alice", "bob"], vouchedAt),
+      (error) => error instanceof Error && error.message.includes("Conditional delete rejected"),
+    );
+  }
+  await sync.refresh(true);
+  assert.equal(sync.deactivationSource("alice"), "directory-sync");
+  assert.equal(sync.deactivationSource("bob"), "manual");
+});
+
 test("a deactivation written during a refresh survives that refresh", async () => {
   const entered = Promise.withResolvers<void>();
   const gate = Promise.withResolvers<void>();

@@ -145,7 +145,6 @@ import type { SurfaceContextRequest } from "./reach/reach.ts";
 import { personalScope, scopeId } from "./types.ts";
 import { narrowEgressPolicies } from "./resolution/egress-policy.ts";
 import { createPostgresAuditLog } from "./admin/postgres-audit-log.ts";
-import { recordAuditManyInBinding } from "./audit/audit-log.ts";
 import { createPostgresAppPageViewLog, type AppPageViewLog } from "./deploy/page-views.ts";
 import type { BudgetTracker } from "./ratelimit/budget.ts";
 import { createPostgresBudgetTracker } from "./ratelimit/postgres-budget.ts";
@@ -468,6 +467,7 @@ import { createSlackInstallationStore, type SlackInstallationStore } from "./sur
 import { createSurfaceRegistry } from "./surfaces/registry.ts";
 import { createSlackSurface } from "./surfaces/slack/adapter.ts";
 import { createGenericChatSurface } from "./surfaces/generic-chat/adapter.ts";
+import { chatMembership } from "./surfaces/generic-chat/membership.ts";
 import { createGenericChatInbound, signedGenericChatHandler } from "./surfaces/generic-chat/inbound.ts";
 import { GENERIC_CHAT_CLAIM_MS, createGenericChatClient } from "./surfaces/generic-chat/client.ts";
 import { DISCORD_HOST, createDiscordClient } from "./surfaces/discord/client.ts";
@@ -2713,20 +2713,6 @@ export function buildApp(
     }
   };
   const genericChatNotices = createGenericChatNotices({ deliveries });
-  async function liftDirectorySyncDeactivation(email: string): Promise<void> {
-    await identity.refresh(true);
-    const { reactivated } = await identity.recordDirectorySync([], [email]);
-    recordAuditManyInBinding(
-      auditLog,
-      reactivated.map((principalId) => ({
-        at: Date.now(),
-        principalId,
-        action: "principal.reactivate",
-        resource: "host-vouch",
-        scopeLabel: orgScope,
-      })),
-    );
-  }
   function chatRuntime(
     client: import("./surfaces/generic-chat/client.ts").GenericChatClient,
     accountTenant: (account: string) => Promise<string | undefined>,
@@ -2746,14 +2732,7 @@ export function buildApp(
       stageBlob: slackCore.stageBlob,
       app,
       surfaceCache,
-      isInternalEmail: async (email, vouchedByHost) => {
-        if (!email.includes("@")) return false;
-        if (!vouchedByHost) return vouchedInternalEmail(email);
-        await identity.refresh();
-        if (client.surface === GENERIC_CHAT && identity.deactivationSource(email) === "directory-sync")
-          await liftDirectorySyncDeactivation(email);
-        return identity.isInternal(identity.classify(email, false, true));
-      },
+      ...chatMembership(client.surface, identity, auditLog, orgScope),
       unansweredReply: genericChatNotices.unanswered,
       guestReply: genericChatNotices.guest,
       turns,
@@ -2780,7 +2759,13 @@ export function buildApp(
   const andoInbound = createAndoInbound({ client: andoChat, app, dispatch: ando.inbound.dispatch });
   const teamsChat = createTeamsClient();
   const teamsRuntime = chatRuntime(teamsChat, (account) => sessions.tenantLookup.tenantFor("teams_tenant", account));
-  const teamsInbound = createTeamsInbound({ client: teamsChat, app, dispatch: teamsRuntime.inbound.dispatch });
+  const teamsInbound = createTeamsInbound({
+    client: teamsChat,
+    app,
+    admin,
+    workspaceMembers: vouchedInternalEmails,
+    dispatch: teamsRuntime.inbound.dispatch,
+  });
   const discord = createDiscordIntegration({
     pg: pgArtifactMap.pool,
     lock: advisoryLock,

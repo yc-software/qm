@@ -101,6 +101,7 @@ Ando:
 
 Teams:
 
+- `src/surfaces/teams/identity.ts#teamsParticipants` requires the bound Microsoft tenant, the user role and an active workspace address. Org admins also need an org-admin-verified bot. Other participants are guests.
 - Needs the tenant setting `teams`. Inbound requires a JWT for the bot's app id whose `serviceurl` claim matches the activity, and the activity's Microsoft tenant must be the bot's (`src/surfaces/teams/inbound.ts#jwtVerify`, `src/surfaces/teams/inbound.ts#belongs to Microsoft tenant`).
 - No files: the host is declared `noFiles`, which wiring passes to the Teams surface, so the surface tools refuse files there; inbound events always carry an empty file list, and the client has no `fileUrl` (`src/surfaces/teams/client.ts#noFiles: true`, `src/surfaces/teams/inbound.ts#files: []`).
 - Reactions: only the 11 emoji in `src/surfaces/teams/client.ts#const REACTIONS`; any other throws `UnknownGenericChatReaction`.
@@ -171,6 +172,7 @@ Teams:
 | `src/surfaces/ando/ids.ts`           | `encodeAndoId`, `decodeAndoId`: Ando string ids as decimal digit strings.                                                                                       |
 | `src/surfaces/ando/inbound.ts`       | `createAndoInbound`: authenticates Ando webhooks and maps them to generic-chat events.                                                                          |
 | `src/surfaces/teams/client.ts`       | `createTeamsClient`: `GenericChatClient` over the Bot Framework API. Exports `TEAMS_HOST`, `requestTeamsToken`, `TeamsTokenError`.                              |
+| `src/surfaces/teams/identity.ts`     | `teamsParticipants`: classify the roster for generic chat.                                                                                                      |
 | `src/surfaces/teams/ids.ts`          | `TEAMS`, `TEAMS_ACTION_KEY`, base64url chat and user id codecs, `isTeamsChatType`.                                                                              |
 | `src/surfaces/teams/inbound.ts`      | `createTeamsInbound`: verifies Teams activities and maps them to generic-chat events.                                                                           |
 | `src/surfaces/teams/manifest.ts`     | `teamsAppManifest`, `teamsAppPackage`: the Teams app zip.                                                                                                       |
