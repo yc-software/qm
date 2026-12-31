@@ -305,17 +305,6 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
       return (rowCount ?? 0) > 0;
     },
 
-    async withdrawEach(tenant, runIds, opts) {
-      if (!runIds.length) return new Set();
-      const rows = await pg
-        .forTenant(tenant)
-        .q(
-          `DELETE FROM runs WHERE tenant_id = $1 AND id = ANY($2::text[]) AND status = 'pending' AND (NOT $3::boolean OR (attempts = 0 AND turn_user_seq IS NULL)) RETURNING id, ${NOTIFY_SESSION_AVAILABLE}`,
-          [tenant.id, runIds, Boolean(opts?.unstartedOnly)],
-        );
-      return new Set(rows.map((row) => row.id as string));
-    },
-
     async withdrawPendingForThreads(tenant, threadRefs): Promise<number> {
       if (!threadRefs.length) return 0;
       const unique = [...new Set(threadRefs)];

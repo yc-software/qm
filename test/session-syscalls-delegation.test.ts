@@ -849,9 +849,9 @@ test("stop still signals a queued child claimed during withdrawal", async () => 
   const run = (await r.runs.inFlightForThread(child.threadRef))[0]!;
   const runs = {
     ...r.runs,
-    withdrawEach: async (_tenant: unknown, [id]: string[]) => {
-      await r.runs.claimById(id!, "racer", 60_000);
-      return new Set<string>();
+    withdraw: async (id: string) => {
+      await r.runs.claimById(id, "racer", 60_000);
+      return false;
     },
   };
   await stopSessionTree({ ...r, runs }, r.room);
@@ -1123,7 +1123,7 @@ test("stopping a session tree tells its root who stopped it and its descendants 
             sessionId: threadRef,
             status: "running",
           })) as Run[],
-        withdrawEach: async () => new Set<string>(),
+        withdraw: async () => true,
       },
       signals: {
         abort: async (_tenant, targets) => void sent.push(...targets),
