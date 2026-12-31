@@ -154,7 +154,7 @@ export async function upFrontMerges(t: TestContext) {
     if (prompt.includes("<revisions>")) answer = { routine: world.within, reason: "adds billing" };
     else if (prompt.includes("<pending>")) answer = { consent: !prompt.includes("hold off"), reason: "asked to hold" };
     if (prompt.startsWith("{")) world.enrolled = JSON.parse(prompt).mergeRequested;
-    return { model: "test", answer: prompt.startsWith("{") ? "submit" : JSON.stringify(answer) };
+    return { model: "test", answer: JSON.stringify(prompt.startsWith("{") ? { scope: "submit" } : answer) };
   };
   async function kickoff(text: string, tier: "low-risk" | "needs-human" = "needs-human", ...earlier: string[]) {
     const number = ++count;

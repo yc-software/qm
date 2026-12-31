@@ -339,7 +339,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
                   };
                   await built.signals.send(run.id, { kind: "steer", text: request.text, ts: "hold", request });
                 }
-                return { answer, model: "test" };
+                return { answer: `**${JSON.stringify({ scope: answer })}**`, model: "test" };
               },
         brokerFetch: async () => ({ status, text: async () => text }),
       },
