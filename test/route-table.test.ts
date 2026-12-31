@@ -5,7 +5,7 @@ import { apiRoutes } from "../src/api/routes/index.ts";
 
 function matched(path: string, pathname: string): Record<string, string> | null {
   const out: Record<string, string> = {};
-  return compilePath(path).test("GET", pathname, out) ? out : null;
+  return compilePath(path).test(pathname, out) ? out : null;
 }
 
 test("compilePath: static paths match exactly", () => {

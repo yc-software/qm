@@ -247,7 +247,7 @@ const aliasMatchers = [...API_ALIASES].map(([key, target]) => {
 export function apiAlias(method: string, pathname: string, signedInOnly = false): string | null {
   for (const alias of aliasMatchers) {
     const params: Record<string, string> = {};
-    if (alias.method !== method || !alias.path.test(method, pathname, params)) continue;
+    if (alias.method !== method || !alias.path.test(pathname, params)) continue;
     const target = alias.target
       .map((seg) => (seg.startsWith(":") ? encodeURIComponent(params[seg.slice(1)]!) : seg))
       .join("/");
