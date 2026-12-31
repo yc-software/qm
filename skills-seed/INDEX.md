@@ -151,7 +151,6 @@ A skill is a directory holding `SKILL.md` (YAML frontmatter with `name`, `descri
 - `test/skill-conformance.test.ts`: every seed `SKILL.md` parses with name, description and body. It also matches sentences inside the `admin` and `cloud-cli` bodies (`test/skill-conformance.test.ts#admin and cloud skills distinguish`).
 - `test/skills-materialize.test.ts#the bundled skills fit the default index budget`: all seed names and full descriptions must fit the default list budget. A new skill or a longer description can fail it.
 - `test/skills-seed.test.ts`: named seed skills must exist and wording in the `google-workspace` and `google-drive-sheets` bodies is matched. `test/skills-seed.test.ts#every licence shipped with a seed skill is MIT` requires every file here named `licence`, `license` or `notice` to contain "MIT License", and no tracked file to carry Apache licence text.
-- `test/onboarding-slack-contract.test.ts` matches sentences of the `admin` body.
 - `test/secret-drop.test.ts#mint command works as written` executes the first `sh` block of `skills-seed/secret-drop/SKILL.md`.
 - `test/auto-pilot-scripts.test.ts`: `validate-guardrails.mjs` accepts a grounded rule and rejects malformed, repeated, ungrounded, symlink-escaping or instruction-carrying ones; `--name` is required.
 - `test/ci-watch.test.ts`: `watch-ci.mjs` status lines and exit codes against a fake `gh`, with real wall-clock timeouts.
