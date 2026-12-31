@@ -130,6 +130,40 @@ test("forwarded app hosts fail closed before core routes when gateway configurat
   }
 });
 
+async function deployedApp(name: string, upstreamPort: number, externalSharing: boolean) {
+  const backings = testDeployBackings();
+  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
+  const identity = createIdentityService(testMap(), { externalMembers: testMap() });
+  const deploy = createDeployService({
+    ...singleProcessDeps(),
+    externalSharingAllowed: async () => externalSharing,
+    deployStore: createDeployStore(backings),
+    provider: {
+      profile: { managedScaleToZero: false },
+      apply: async () => ({ host: "127.0.0.1", port: upstreamPort }),
+      destroy: async () => {},
+    },
+    auditLog,
+    acl,
+    deployDir: mkdtempSync(join(tmpdir(), "signin-")),
+  });
+  const app = createApp({
+    deploy,
+    acl,
+    directory: createPostgresDirectoryStore(testDatabaseUrl()),
+    sessions: createPostgresSessionStore(backings.databaseUrl),
+    identity,
+  } as unknown as Parameters<typeof createApp>[0]);
+  const deployed = await app.deploy({
+    ownerScopeId: scopeId("personal", "alice@example.com"),
+    createdBy: "alice@example.com",
+    entrypoint: "x",
+    files: [],
+    name,
+  });
+  return { app, deployed, identity, databaseUrl: backings.databaseUrl };
+}
+
 function send(
   method: string,
   port: number,
@@ -196,37 +230,7 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
     res.end("UPSTREAM OK");
   });
   upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-
-  const backings = testDeployBackings();
-  const deployStore = createDeployStore(backings);
-  const deploy = createDeployService({
-    ...singleProcessDeps(),
-    externalSharingAllowed: async () => true,
-    deployStore,
-    provider: {
-      profile: { managedScaleToZero: false },
-      apply: async () => ({ host: "127.0.0.1", port: upstreamPort }),
-      destroy: async () => {},
-    },
-    auditLog,
-    acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
-    deployDir: mkdtempSync(join(tmpdir(), "signin-")),
-  });
-  const app = createApp({
-    deploy,
-    acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
-    directory: createPostgresDirectoryStore(testDatabaseUrl()),
-    sessions: createPostgresSessionStore(backings.databaseUrl),
-    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
-  } as unknown as Parameters<typeof createApp>[0]);
-  await app.deploy({
-    ownerScopeId: scopeId("personal", "alice@example.com"),
-    createdBy: "alice@example.com",
-    entrypoint: "x",
-    files: [],
-    name: "mysite",
-  });
+  const { app } = await deployedApp("mysite", (upstream.address() as AddressInfo).port, true);
   const deliveries: { destination: unknown; text: string; idempotencyKey: string }[] = [];
   (app as unknown as Record<string, unknown>).enqueueDelivery = async (input: (typeof deliveries)[number]) => {
     deliveries.push(input);
@@ -412,36 +416,12 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
 test("org-wide app access admits only signed-in org members", async () => {
   const upstream = createHttpServer((_req, res) => res.end("UPSTREAM OK"));
   upstream.listen(0);
-  const backings = testDeployBackings();
-  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
-  const identity = createIdentityService(testMap(), { externalMembers: testMap() });
-  const deploy = createDeployService({
-    ...singleProcessDeps(),
-    externalSharingAllowed: async () => false,
-    deployStore: createDeployStore(backings),
-    provider: {
-      profile: { managedScaleToZero: false },
-      apply: async () => ({ host: "127.0.0.1", port: (upstream.address() as AddressInfo).port }),
-      destroy: async () => {},
-    },
-    auditLog,
-    acl,
-    deployDir: mkdtempSync(join(tmpdir(), "org-access-")),
-  });
-  const app = createApp({
-    deploy,
-    acl,
-    directory: createPostgresDirectoryStore(testDatabaseUrl()),
-    sessions: createPostgresSessionStore(backings.databaseUrl),
+  const {
+    app,
+    deployed: d,
     identity,
-  } as unknown as Parameters<typeof createApp>[0]);
-  const d = await app.deploy({
-    ownerScopeId: scopeId("personal", "alice@example.com"),
-    createdBy: "alice@example.com",
-    entrypoint: "x",
-    files: [],
-    name: "teamsite",
-  });
+    databaseUrl,
+  } = await deployedApp("teamsite", (upstream.address() as AddressInfo).port, false);
   const server = createInsecureTestServer(app, {
     ...testCore(),
     featureFlags: { enabled: async () => false } as unknown as FeatureFlagStore,
@@ -453,8 +433,8 @@ test("org-wide app access admits only signed-in org members", async () => {
   });
   server.listen(0);
   const port = (server.address() as AddressInfo).port;
-  const owner = createPgPool(ownerUrl(backings.databaseUrl).toString());
-  const appPool = createPgPool(backings.databaseUrl);
+  const owner = createPgPool(ownerUrl(databaseUrl).toString());
+  const appPool = createPgPool(databaseUrl);
   const stopLoad = onTenantLoad(() => loadTenantSettings(appPool));
   const visit = (cookieFor?: string, appOnly?: true) =>
     send("GET", port, "/", {
@@ -497,36 +477,8 @@ test("org-wide app access admits only signed-in org members", async () => {
 });
 
 test("subdomain ingress: without the session config the domain has no door — a 503, not a bounce", async () => {
-  const backings = testDeployBackings();
   const site = `nosession${randomUUID().slice(0, 8)}`;
-  const deployStore = createDeployStore(backings);
-  const deploy = createDeployService({
-    ...singleProcessDeps(),
-    externalSharingAllowed: async () => true,
-    deployStore,
-    provider: {
-      profile: { managedScaleToZero: false },
-      apply: async () => ({ host: "127.0.0.1", port: 1 }),
-      destroy: async () => {},
-    },
-    auditLog,
-    acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
-    deployDir: mkdtempSync(join(tmpdir(), "signin-off-")),
-  });
-  const app = createApp({
-    deploy,
-    acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
-    directory: createPostgresDirectoryStore(testDatabaseUrl()),
-    sessions: createPostgresSessionStore(backings.databaseUrl),
-    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
-  } as unknown as Parameters<typeof createApp>[0]);
-  await app.deploy({
-    ownerScopeId: scopeId("personal", "alice@example.com"),
-    createdBy: "alice@example.com",
-    entrypoint: "x",
-    files: [],
-    name: site,
-  });
+  const { app } = await deployedApp(site, 1, true);
   const server = createInsecureTestServer(app, {
     ...testCore(),
     featureFlags: externalSharingOn,

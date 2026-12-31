@@ -5,7 +5,7 @@ import { api } from "./core-fetch";
 import { openStartedChat, sendInStartedChat, startPrivateChat } from "./new-chat";
 import { appState } from "./shell-state";
 
-async function startPersonaChat(personaId: string): Promise<CoreSession> {
+export async function startPersonaChat(personaId: string): Promise<CoreSession> {
   const session = await startPrivateChat();
   await wearPersona(session, personaId);
   return { ...session, personaId };

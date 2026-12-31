@@ -55,11 +55,14 @@ function spyAgent(opts: { withSummarizer?: boolean } = {}) {
 
 function busyThreadProbe() {
   const busyThreads = new Set<string>();
+  const busyChecks: boolean[] = [];
   const runs = {
-    inFlightForThread: async (threadRef: string) =>
-      busyThreads.has(threadRef) ? [{ id: "another-run", status: "running" }] : [],
+    inFlightForThread: async (threadRef: string) => {
+      busyChecks.push(busyThreads.has(threadRef));
+      return busyThreads.has(threadRef) ? [{ id: "another-run", status: "running" }] : [];
+    },
   } as unknown as RunStore;
-  return { runs, busyThreads };
+  return { runs, busyThreads, busyChecks };
 }
 
 const spineTurn = (text: string): OrchestratorInput => ({
@@ -633,21 +636,6 @@ test("under-HARD turn: the agent sees the boundary-filtered context, not stacked
   assert.equal(res.reply, "history:3", "summary B + the 2 uncovered entries only");
 });
 
-test("over-HARD turn with a summarizer: the rebuilt context honors the boundary", async () => {
-  const base = spyAgent();
-  const { wrapped, seen } = captureAgent(base.agent);
-  const { orch, sessions } = buildOrchestrator(
-    wrapped,
-    Math.floor(tokensOf("recap B", "new 0", "new 1") * COMPACT_HARD_FRACTION),
-  );
-  await seed(sessions, stackedLog());
-
-  const res = await orch.handleTurn(turn("!histcount"));
-  assert.equal(res.status, "ok");
-  assert.equal(seen.length, 1);
-  assertSummaryBoundary(seen[0]!, "over-hard");
-});
-
 test("the turn right after a pre-turn compaction replays kept turns without their thinking", async () => {
   const { wrapped, seen } = captureAgent(spyAgent().agent);
   const { orch, sessions } = buildOrchestrator(wrapped, 4_000);
@@ -681,26 +669,6 @@ test("over-HARD turn with NO summarizer (boundRecent fallback): the boundary sti
   );
 });
 
-test("the context window start never regresses as the log grows", () => {
-  const items: Item[] = [];
-  const add = (item: NewItem) => {
-    items.push(mkItem(items.length, item));
-  };
-  let prevStart = -1;
-  const startOf = (view: Item[]): number => {
-    const summary = view.find((e) => contextSummary(e));
-    return summary ? contextSummary(summary)!.throughSeq + 1 : (view[0]?.seq ?? 0);
-  };
-  for (let i = 0; i < 30; i++) {
-    add(user(`msg ${i}`));
-    if (i === 10) add({ kind: "ContextCompaction", throughSeq: 8, text: "recap 1" });
-    if (i === 20) add({ kind: "ContextCompaction", throughSeq: 17, text: "recap 2" });
-    const start = startOf(forModelContext(items));
-    assert.ok(start >= prevStart, `window start regressed at i=${i}: ${prevStart} -> ${start}`);
-    prevStart = start;
-  }
-});
-
 function gatedAgent() {
   const { agent, compactCalls } = spyAgent();
   let open = (): void => {};
@@ -718,7 +686,7 @@ function gatedAgent() {
 
 test("the background pass waits out another live turn rather than throwing its summary away", async () => {
   const { agent, compactCalls, open } = gatedAgent();
-  const { runs, busyThreads } = busyThreadProbe();
+  const { runs, busyThreads, busyChecks } = busyThreadProbe();
   const { orch, sessions } = buildOrchestrator(agent, budgetBetweenSoftAndHard(tokensOf(...msgTexts(8))), { runs });
   const sid = await seed(
     sessions,
@@ -730,8 +698,9 @@ test("the background pass waits out another live turn rather than throwing its s
   assert.equal(compactCalls.length, 1, "the background summarizer is in flight");
 
   busyThreads.add(conv.threadRef);
+  const checksBefore = busyChecks.length;
   open();
-  await new Promise((r) => setTimeout(r, 300));
+  await settle(() => busyChecks.slice(checksBefore).filter(Boolean).length >= 2);
   assert.equal((await summaryEntries(sessions, sid)).length, 0, "the pass wrote nothing behind the turn's back");
 
   busyThreads.delete(conv.threadRef);

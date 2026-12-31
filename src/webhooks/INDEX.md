@@ -58,6 +58,7 @@ A webhook is a stored trigger (`src/triggers/types.ts#export interface Webhook`)
 
 | File                               | What it is                                                                                                                                                                                  |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/webhooks/sign-off.ts`         | `webhookSignOff` describes resolved registration settings without signing material and marks incomplete proposals.                                                                          |
 | `src/webhooks/verifiers.ts`        | One `Verifier` per scheme (`verify`, `deliveryId`, optional `handshake`). Exports `getVerifier`, `WEBHOOK_SCHEMES`, `hmacHex`, types `Verifier`, `VerifierInput`, `WebhookScheme`.          |
 | `src/webhooks/webhook-receiver.ts` | `createWebhookReceiver`: `deliver` (verify, handshake, filter, dedup, record, dispatch) and `redriveHandedOff`. Exports types `WebhookReceiver`, `WebhookReceiverDeps`, `DeliverResult`.    |
 | `src/webhooks/webhook-store.ts`    | `createWebhookStore` over the `webhooks` and `webhook_history` maps; `invalidWebhookFilters`; types `WebhookStore`, `CreateWebhookInput`, `WebhookPatch`, `WebhookEvent`, `WebhookHistory`. |

@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { deployedRender } from "./render-fixture.ts";
 
+function cancelPosts(c: Awaited<ReturnType<typeof deployedRender>>["c"]): number {
+  return c.calls.filter(
+    (call) => call.path.includes("/jobs/") && call.path.endsWith("/cancel") && call.method === "POST",
+  ).length;
+}
+
 test("Render live checks reject foreign resources and stale URLs before starting a canary", async (t) => {
   const { d, c } = await deployedRender(t);
   const core = c.services.get("srv-acme-core")!;
@@ -33,10 +39,7 @@ test("Render live checks fail on failed and canceled canaries and identify their
       },
     );
   }
-  assert.equal(
-    c.calls.some((call) => call.path.includes("/jobs/") && call.path.endsWith("/cancel")),
-    false,
-  );
+  assert.equal(cancelPosts(c), 0);
 });
 
 test("Render live checks cancel a job that exceeds the deadline", async (t) => {
@@ -52,11 +55,7 @@ test("Render live checks cancel a job that exceeds the deadline", async (t) => {
     async () => d.backend.checkLive!({ report: false }),
     /job-acmecanary did not finish within 20 minutes/,
   );
-  assert.equal(
-    c.calls.filter((call) => call.path.includes("/jobs/") && call.path.endsWith("/cancel") && call.method === "POST")
-      .length,
-    1,
-  );
+  assert.equal(cancelPosts(c), 1);
 });
 
 test("Render live checks cancel after a polling failure and report cleanup failures", async (t) => {
@@ -69,9 +68,5 @@ test("Render live checks cancel after a polling failure and report cleanup failu
     async () => d.backend.checkLive!({ report: false }),
     /job-acmecanary.*HTTP 503.*cancellation failed/,
   );
-  assert.equal(
-    c.calls.filter((call) => call.path.includes("/jobs/") && call.path.endsWith("/cancel") && call.method === "POST")
-      .length,
-    1,
-  );
+  assert.equal(cancelPosts(c), 1);
 });

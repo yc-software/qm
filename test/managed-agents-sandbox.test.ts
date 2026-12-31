@@ -469,10 +469,9 @@ test("with an egress proxy, commands reach it through the forwarder and the sess
   assert.equal(h.env?.HTTPS_PROXY, "http://x:tok@127.0.0.1:3129");
   const unrestricted = await sandbox.run(h, "true");
   assert.match(unrestricted.stderr, /created before the egress proxy was required/);
-  process.env.HTTPS_PROXY = proxyUrl;
+  fake.sessionEnv.HTTPS_PROXY = proxyUrl;
   t.after(async () => {
     await sandbox.run(h, "kill $(cat /workspace/.qm-egress/pid)");
-    delete process.env.HTTPS_PROXY;
   });
   const r = await sandbox.run(h, "curl -sS -m 10 http://destination.test/path");
   assert.equal(r.code, 0, r.stderr);
@@ -480,10 +479,7 @@ test("with an egress proxy, commands reach it through the forwarder and the sess
 });
 
 test("portable homes start the proxy forwarder on both save and fresh hydrate before the first command", async (t) => {
-  process.env.HTTPS_PROXY = await proxyFor(t);
-  t.after(() => {
-    delete process.env.HTTPS_PROXY;
-  });
+  fake.sessionEnv.HTTPS_PROXY = await proxyFor(t);
   const snapshots = testSnapshotStore();
   const upload = await snapshots.createUpload(scope, AbortSignal.timeout(5000));
   const egressProxyUrl = new URL(await upload.sign(1, 60, 1)).origin;

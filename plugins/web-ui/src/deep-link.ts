@@ -29,6 +29,13 @@ export function deepLinkPath(
   return sessionId ? `${b}/s/${encodeURIComponent(sessionId)}` : `${b}/`;
 }
 
+export function syncViewUrl(view: string, itemId: string | null, push = false, sub: string | null = null): void {
+  const next = deepLinkPath(UI_BASE, view, null, null, itemId, sub);
+  if (`${location.pathname}${location.search}` === next) return;
+  if (push) history.pushState(null, "", next);
+  else history.replaceState(null, "", next);
+}
+
 function decodeSegment(seg: string): string | null {
   if (!seg) return null;
   try {

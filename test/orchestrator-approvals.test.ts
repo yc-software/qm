@@ -1,7 +1,8 @@
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { freshApp, internalActor, dm, channel } from "./support/orchestrator-app.ts";
+import { randomUUID } from "node:crypto";
+import { freshApp, internalActor, dm, channel, signedConfig } from "./support/orchestrator-app.ts";
 import { mockHeldTurns } from "./support/mock-agent.ts";
 import { createSlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
 import { approvalCardId } from "../src/core/approval-id.ts";
@@ -10,7 +11,9 @@ import {
   BOT_REQUESTER_REFUSAL,
   undeliverableApprovalNote,
 } from "../src/core/approval-requester.ts";
-import { scopeId } from "../src/types.ts";
+import { fullAutonomyKey, fullAutonomyTurn } from "../src/auto-pilot/full-autonomy.ts";
+import type { Cron } from "../src/triggers/types.ts";
+import { scopeId, type Session } from "../src/types.ts";
 import { withCommandRules } from "./support/command-rules.ts";
 import type { TurnExtra } from "./support/turn-extra.ts";
 import { isHidden, isUserItem } from "../src/sessions/items.ts";
@@ -797,7 +800,7 @@ test("Strict posture gates tool actions behind HiLO and honors a session grant",
   const pending = first.pendingApprovals?.[0];
   assert.ok(pending);
   assert.equal(pending!.command, "write");
-  assert.equal(pending!.approvalKey, "tool:write");
+  assert.equal(pending!.grantCovers, "Every write call");
   assert.match(pending!.reason, /this tool call requires human approval/);
 
   const approved = await built.app.turn(
@@ -822,7 +825,7 @@ test("Strict posture gates tool actions behind HiLO and honors a session grant",
 
   const otherTool = await built.app.turn(dm("!read notes.md"));
   assert.equal(otherTool.status, "pending_approval", "the grant covers ONE tool — a different tool still pauses");
-  assert.equal(otherTool.pendingApprovals?.[0]?.approvalKey, "tool:read");
+  assert.equal(otherTool.pendingApprovals?.[0]?.grantCovers, "Every read call");
 });
 
 test("Strict posture layers predeclared command approvals on top of the tool gate", async () => {
@@ -832,7 +835,7 @@ test("Strict posture layers predeclared command approvals on top of the tool gat
   const first = await built.app.turn(dm("!run git push --force origin main"));
   assert.equal(first.status, "pending_approval");
   const toolPending = first.pendingApprovals![0]!;
-  assert.equal(toolPending.approvalKey, "tool:execute", "the strict tool gate fires first");
+  assert.equal(toolPending.grantCovers, "Every execute call", "the strict tool gate fires first");
 
   const afterToolGrant = await built.app.turn(
     dm("!run git push --force origin main", {
@@ -845,7 +848,7 @@ test("Strict posture layers predeclared command approvals on top of the tool gat
     "the predeclared force-push rule still fires beneath the tool grant",
   );
   const rulePending = afterToolGrant.pendingApprovals![0]!;
-  assert.notEqual(rulePending.approvalKey, "tool:execute");
+  assert.notEqual(rulePending.grantCovers, "Every execute call");
   assert.match(rulePending.reason, /force push/);
 
   const done = await built.app.turn(
@@ -998,4 +1001,85 @@ test("a turn that PAUSED on an approval keeps a blocking card even when it carri
 
   const followUp = await app.turn(dm("unrelated follow-up"));
   assert.equal(followUp.status, "ok", "the card never holds up the next message");
+});
+
+test("full autonomy mode runs approval-gated work in the person's own conversation, and nowhere else", async () => {
+  const { app, config, featureFlags, uiState, auditLog } = freshApp(signedConfig());
+  const turnSwitch = (value: boolean) => uiState.put(fullAutonomyKey("U1"), { value, updatedAt: 1 });
+  const own = scopeId("personal", "U1");
+  await config.setCommandPolicy(scopeId("org", "default-org"), {
+    mode: "denylist",
+    rules: [
+      { pattern: "printf", decision: "require_approval", reason: "test approval" },
+      { pattern: "forbidden", decision: "deny", reason: "hard denial" },
+    ],
+  });
+  const origin = { kind: "human" as const };
+  const send = '!declared {"to":"a@example.com"}';
+  const status = async (text: string, request = dm) => (await app.turn(request(text, { origin }))).status;
+  await turnSwitch(true);
+  assert.equal(await status(send), "pending_approval", "the switch does nothing without Auto-pilot");
+  await featureFlags.setEnabled("auto_pilot", own, true, "U1");
+  assert.equal(await status(send), "ok");
+  assert.equal(await status("!run printf hello"), "ok");
+  assert.equal(await status("!run forbidden"), "refused", "a denied command stays denied");
+  assert.equal(await status(send, channel), "pending_approval");
+  const used = (await auditLog.events(tenant)).filter(({ action }) => action === "command_approval.full_autonomy");
+  assert.deepEqual(used.map(({ resource }) => resource).sort(), ["example_send", "printf hello"]);
+  const cron = await app.createCron({
+    owner: "U1",
+    createdBy: "U1",
+    ownerScopeId: own,
+    action: send,
+    title: "daily",
+    schedule: { everyMs: 60_000 },
+    fullAutonomy: true,
+  });
+  for (const restricted of [true, false]) {
+    const result = await app.turn({
+      surface: "cron",
+      actor: internalActor,
+      text: send,
+      conversation: { kind: "dm", threadRef: `cron:${cron.id}:fire:${restricted}` },
+      origin: { kind: "automation", fire: true, ...(restricted ? { requireCronApprovals: true } : {}) },
+    });
+    assert.equal(result.status, restricted ? "pending_approval" : "ok");
+  }
+  await turnSwitch(false);
+  assert.equal(await status(send), "pending_approval");
+  const at = (threadRef: string, extra = {}) => ({ id: threadRef, threadRef, scopeId: own, ...extra }) as Session;
+  const marked = { owner: "U1", fullAutonomy: true as const };
+  const crons = {
+    list: async (ids: readonly string[] = []) => ids.map((id) => ({ id, ...(id === "mine" ? marked : {}) }) as Cron),
+  };
+  const root = { ref: "web:U1:t" };
+  const sessions = { sameScopeAncestors: async () => [at(root.ref)] };
+  const deps = { crons, sessions };
+  const turn = {
+    personAuthority: true,
+    readOnly: false,
+    posture: "auto",
+    actorId: "U1",
+    session: at("web:U1:t"),
+    startedBy: [],
+  };
+  const on = (extra = {}) => fullAutonomyTurn({ ...turn, ...extra }, deps);
+  for (const ref of [root.ref, "dm:D1:1.2"]) assert.ok(await on({ session: at(ref) }), ref);
+  assert.ok(await on({ session: at("cron:mine:fire:1") }));
+  for (const context of [{ title: "legacy" }, { lastFireNote: { by: "U2" } }, { owner: "U2" }]) {
+    const list = async () => [{ id: "mine", ...marked, ...context } as Cron];
+    assert.equal(
+      await fullAutonomyTurn({ ...turn, session: at("cron:mine:fire:1") }, { sessions, crons: { list } }),
+      false,
+    );
+  }
+  const outsiders = [`web:U1:meeting:${randomUUID()}`, "slack-account:T1:dm:D1"];
+  for (const ref of ["cron:older:fire:1", "webhook:w:1", "loop:l:1", "swarm:s:1", "monitor:m:1", ...outsiders]) {
+    assert.equal(await on({ session: at(ref) }), false, ref);
+    assert.equal(await on({ startedBy: [at(root.ref), at(ref)] }), false, `a chat started through ${ref}`);
+    root.ref = ref;
+    assert.equal(await on({ session: at("agent:main:subagent:1", { parentSessionId: ref }) }), false, `under ${ref}`);
+  }
+  for (const off of [{ personAuthority: false }, { readOnly: true }, { posture: "strict" }])
+    assert.equal(await on(off), false);
 });

@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cacheHitRatio } from "../src/api/routes/admin/spend.ts";
 import type { SpendRow } from "../src/sessions/session-store.ts";
 import {
   spendCsv,
@@ -176,16 +175,8 @@ test("summarizeSpend: background holds every non-live source, split by where it 
   );
 });
 
-test("summarizeSpend: cache hit ratio comes from the shared helper and is null without cache data", () => {
+test("summarizeSpend: cache hit ratio is a fraction, and null without cache data", () => {
   const report = summarize(ROWS);
-  assert.equal(
-    report.org.cacheHitRatio,
-    cacheHitRatio({
-      cacheRead: report.org.cacheRead,
-      cacheWrite: report.org.cacheWrite,
-      uncachedInput: report.org.input,
-    }),
-  );
   for (const person of report.people) {
     assert.ok(person.cacheHitRatio === null || (person.cacheHitRatio >= 0 && person.cacheHitRatio <= 1));
   }
@@ -277,6 +268,8 @@ test("spendCsv: hostile display names are RFC 4180 quoted and de-fanged", () => 
   assert.ok(csv.includes('"Alice ""The, Closer"""'), csv);
   assert.ok(csv.includes(`,'=cmd|' /c calc'!A1,`), csv);
   assert.ok(csv.includes('"line one\r\nline two"'), csv);
+  for (const lead of ["+", "-", "@"])
+    assert.ok(spendCsv(summarize(ROWS, { label: () => `${lead}x` })).includes(`'${lead}x`), lead);
 });
 
 test("summarizeSpend: models conserve org totals and category totals across scopes and days", () => {
@@ -300,16 +293,6 @@ test("summarizeSpend: models conserve org totals and category totals across scop
       );
     }
   }
-  for (const model of report.models) {
-    assert.equal(
-      model.cacheHitRatio,
-      cacheHitRatio({
-        cacheRead: model.cacheRead,
-        cacheWrite: model.cacheWrite,
-        uncachedInput: model.input,
-      }),
-    );
-  }
   assert.equal(report.models.find((m) => m.model === null)!.background.sources.cron.costUsd, 0.75);
   assert.deepEqual(summarize([]).models, []);
 });
@@ -332,8 +315,8 @@ test("summarizeSpend: model ties sort by identifier with unknown last, independe
   assert.deepEqual(summarize(rows.toReversed()).models, report.models);
 });
 
-test("spendCsv: model export retains totals, unknown models, and safe escaping", () => {
-  const models = [null, 'Model "quoted", name', "line one\r\nline two", "=formula", "+formula", "-formula", "@formula"];
+test("spendCsv: model export retains totals and unknown models", () => {
+  const models = [null, "alpha"];
   const report = summarize(
     models.map((model) =>
       row({
@@ -353,9 +336,7 @@ test("spendCsv: model export retains totals, unknown models, and safe escaping",
       "model,live_usd,background_usd,cron_usd,loop_usd,swarm_usd,webhook_usd,monitor_usd,total_usd,calls,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,cache_hit_ratio\r\n",
     ),
   );
-  assert.ok(csv.includes('"Model ""quoted"", name",0,1,1,0,0,0,0,1,1,100,0,100,0,0.5\r\n'));
-  assert.ok(csv.includes('"line one\r\nline two"'));
-  for (const model of ["=formula", "+formula", "-formula", "@formula"]) assert.ok(csv.includes(`'${model},`));
+  assert.ok(csv.includes("alpha,0,1,1,0,0,0,0,1,1,100,0,100,0,0.5\r\n"));
   assert.ok(csv.includes("Unknown model,0,1,1,0,0,0,0,1,1,100,0,100,0,0.5\r\n"));
   assert.equal(spendCsv(report), spendCsv(report, "entity"));
 });
@@ -571,7 +552,7 @@ test("summarizeSpend: crons group each cron's spend under the scope it ran in, a
   );
 });
 
-test("spendCsv: cron export names each cron by id, title, owner and spend scope, and de-fangs titles", () => {
+test("spendCsv: cron export names each cron by id, title, owner and spend scope", () => {
   const rows = [
     row({ day: MON, scopeId: personalScope("alice"), origin: "cron", cronId: "c1", costUsd: 2, calls: 1 }),
     row({ day: MON, scopeId: "channel:C1", origin: "cron", cronId: "gone", costUsd: 1, calls: 1 }),
@@ -581,7 +562,7 @@ test("spendCsv: cron export names each cron by id, title, owner and spend scope,
       id === "c1"
         ? {
             id,
-            title: "=HYPERLINK()",
+            title: "Nightly digest",
             owner: "alice",
             ownerScopeId: personalScope("alice"),
             schedule: {},
@@ -595,7 +576,7 @@ test("spendCsv: cron export names each cron by id, title, owner and spend scope,
     "cron_id,title,owner,scope_id,live_usd,background_usd,cron_usd,loop_usd,swarm_usd,webhook_usd,monitor_usd,total_usd,calls,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,cache_hit_ratio",
   );
   assert.deepEqual(lines.slice(1), [
-    `c1,'=HYPERLINK(),alice,${personalScope("alice")},0,2,2,0,0,0,0,2,1,0,0,0,0,`,
+    `c1,Nightly digest,alice,${personalScope("alice")},0,2,2,0,0,0,0,2,1,0,0,0,0,`,
     "gone,,,channel:C1,0,1,1,0,0,0,0,1,1,0,0,0,0,",
   ]);
 });

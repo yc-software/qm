@@ -8,22 +8,19 @@ import type { IngestEvent } from "../surface-cache/surface-cache.ts";
 import type { BotIdentity, Directory } from "./directory.ts";
 import { botIdentityArgs } from "./delivery.ts";
 import { slackBotName, slackCustomBotName, type SlackMessageEvent } from "./payloads.ts";
-import { MAX_NAME_LOOKUPS } from "./conversation-view.ts";
 import type { ConversationKind } from "../types.ts";
 
+interface MirrorOptions {
+  partial?: boolean;
+  editedAt?: number;
+  handled?: boolean;
+  ambientClaimed?: boolean;
+  containerName?: string;
+  kind?: ConversationKind;
+}
+
 export interface Mirror {
-  mirrorMessageEvent(
-    m: Partial<SlackMessageEvent>,
-    client: any,
-    opts?: {
-      partial?: boolean;
-      editedAt?: number;
-      handled?: boolean;
-      ambientClaimed?: boolean;
-      containerName?: string;
-      kind?: ConversationKind;
-    },
-  ): Promise<void>;
+  mirrorMessageEvent(m: Partial<SlackMessageEvent>, client: any, opts?: MirrorOptions): Promise<void>;
   mirrorDeletionEvent(
     client: any,
     event: { container: string; ts: string; sub?: string; self?: boolean },
@@ -34,15 +31,7 @@ export interface Mirror {
 export function slackMessageToIngestEvent(
   m: Partial<SlackMessageEvent>,
   ids: BotIdentity,
-  opts: {
-    partial?: boolean;
-    editedAt?: number;
-    handled?: boolean;
-    ambientClaimed?: boolean;
-    containerName?: string;
-    kind?: ConversationKind;
-    siblings?: readonly BotIdentity[];
-  } = {},
+  opts: MirrorOptions & { siblings?: readonly BotIdentity[] } = {},
 ): IngestEvent {
   const content = slackMessageContent(m);
   const ours = [ids, ...(opts.siblings ?? [])];
@@ -117,7 +106,7 @@ export function createMirror(deps: {
     const mentionIds = new Set(mentionedUserIds(text));
     const names = new Map<string, string>();
     await Promise.all(
-      [...mentionIds].slice(0, MAX_NAME_LOOKUPS).map(async (id) => {
+      [...mentionIds].map(async (id) => {
         try {
           const dn = (await directory.classifyUserCached(client, id)).actor.displayName;
           if (dn) names.set(id, dn);
@@ -132,14 +121,7 @@ export function createMirror(deps: {
   async function mirrorMessageEvent(
     m: Partial<SlackMessageEvent>,
     client: any,
-    opts: {
-      partial?: boolean;
-      editedAt?: number;
-      handled?: boolean;
-      ambientClaimed?: boolean;
-      containerName?: string;
-      kind?: ConversationKind;
-    } = {},
+    opts: MirrorOptions = {},
   ): Promise<void> {
     if (isOwnStatusCard(m, ids.botUserId, ids.ownBotId)) return;
     const container = m.channel;

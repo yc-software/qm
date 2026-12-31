@@ -29,6 +29,7 @@ import { cliVersion } from "./manifest.ts";
 import { gitTopLevel, promptHidden, writeEnvValue } from "./util.ts";
 import { scopeStorageKey } from "./scope-storage-key.ts";
 import { runAdminLogin } from "./commands/admin-login.ts";
+import { runChat } from "./commands/chat.ts";
 import { runUiPublish } from "./commands/ui.ts";
 import { syncDeploymentLayer } from "./deployment-layer.ts";
 
@@ -176,6 +177,9 @@ ${bold("DEPLOY (operator)")} ${dim("— runs in the deployment directory")}
     --config <path>                        path to deploy config (default: qm.config.jsonc in deploy dir)
     --env-file <path>                      path to .env (default: .env in the deploy dir)
     --sandbox-dir <path>                   path to the sandbox layer dir (default: sandbox/ in the deploy dir)
+
+${bold("CHAT")} ${dim("— needs QM_URL and QM_TOKEN, a personal token from QM Settings")}
+  chat <message> [--session <id>]          start a conversation, or continue one, and print the reply
 
 ${bold("TENANTS (operator)")} ${dim("— runs in the QM repo with DATABASE_URL set to the database owner login")}
   tenant create [--brand-name <name>]      create a tenant
@@ -493,6 +497,12 @@ async function dispatch(argv: string[]): Promise<void> {
         email: stringFlag(flags, "email"),
       });
       return;
+    }
+
+    case "chat": {
+      rejectUnknownFlags(flags, ["session"]);
+      rejectExtraPositionals(positionals, 1);
+      return runChat(positionals[0], stringFlag(flags, "session"));
     }
 
     case "conformance": {

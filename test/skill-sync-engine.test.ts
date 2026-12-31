@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createSkillPackStore, type NewSkillPack } from "../src/skills/skill-pack-store.ts";
 import { createSkillSyncEngine } from "../src/skills/skill-sync-engine.ts";
+import { McpSkillLimitError } from "../src/mcp/mcp-client.ts";
 import type { SkillPackFetcher } from "../src/skills/pack-fetcher.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { testMap } from "./support/test-database.ts";
@@ -93,7 +94,11 @@ test("pinned pack: clears a stale updateAvailable when HEAD == pinned commit", a
 
 test("one failing pack never aborts the tick", async () => {
   const packs = createSkillPackStore({ backing: testMap() });
-  const bad = await packs.create(base);
+  const pinned = await packs.create({ ...base, kind: "mcp", syncMode: "pinned" });
+  await packs.recordImport(pinned.id, { at: 0, commit: "c1", status: "ok" });
+  const offline = await packs.create({ ...base, kind: "mcp" });
+  await packs.recordImport(offline.id, { at: 0, commit: "c1", status: "ok" });
+  const bad = await packs.create({ ...base, kind: "mcp" });
   await packs.recordImport(bad.id, { at: 0, commit: "c1", status: "ok" });
   const good = await packs.create(base);
   await packs.recordImport(good.id, { at: 0, commit: "c1", status: "ok" });
@@ -101,9 +106,22 @@ test("one failing pack never aborts the tick", async () => {
   const engine = createSkillSyncEngine({
     ...singleProcessDeps(),
     packs,
-    fetcher: fakeFetcher({ [good.id]: "c2" }),
+    fetcher: {
+      ...fakeFetcher({}),
+      async resolveRef(pack) {
+        if (pack.id === offline.id) throw new Error("offline");
+        if (pack.id === good.id) return "c2";
+        throw new McpSkillLimitError("over budget");
+      },
+    },
     reconcile: async (id) => void calls.push(id),
   });
   await engine.tick();
+  assert.equal((await packs.get(offline.id))?.lastImport?.status, "ok");
+  assert.equal((await packs.get(pinned.id))?.lastImport?.status, "ok");
+  const failure = (await packs.get(bad.id))?.lastImport;
+  assert.equal(failure?.status, "error");
   assert.deepEqual(calls, [good.id], "the healthy pack is still reconciled despite the failing one");
+  await engine.tick();
+  assert.deepEqual((await packs.get(bad.id))?.lastImport, failure);
 });

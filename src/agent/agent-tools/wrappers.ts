@@ -193,6 +193,7 @@ export function withToolApprovalGate(
       let declaredReason: string | undefined;
       let grantUnit: ApprovalGrantUnit | undefined;
       try {
+        if (ref.refreshApprovals) ref.approvalUnavailable = await ref.refreshApprovals();
         declaredReason = await declaredApprovalReason(tool, written);
         grantUnit =
           declaredReason && isObj(written)
@@ -238,10 +239,9 @@ export function withToolApprovalGate(
         ...(grantUnit.caution ? { caution: grantUnit.caution } : {}),
       };
       const grant = grantUnit?.covers ? standing : undefined;
-      if (
-        !approvedAsWritten &&
-        (callKey ? !gate?.(approvalIdentity, callKey, standing) : gate && !gate(approvalIdentity))
-      ) {
+      const approvalKey =
+        callKey ?? (gate && !gate(approvalIdentity) ? toolCallApprovalKey(approvalIdentity, params) : undefined);
+      if (!approvedAsWritten && approvalKey && !gate?.(approvalIdentity, approvalKey, standing)) {
         const reason = declaredReason ?? STRICT_TOOL_APPROVAL_REASON;
         if (ref.approvalUnavailable) {
           const summary = { tool: tool.name, ...(resourceAction ? { action: resourceAction } : {}), reason };
@@ -282,7 +282,7 @@ export function withToolApprovalGate(
                 command: commandLabel,
                 reason,
                 kind: "approval",
-                approvalKey: `tool:${approvalIdentity}`,
+                approvalKey,
                 ...strictGrantDetails(tool.name, approvalIdentity, params),
                 grant: { key: `tool:${approvalIdentity}`, covers: `Every ${commandLabel} call` },
                 ...(label ? { purpose: label } : {}),

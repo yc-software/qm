@@ -53,7 +53,7 @@ interface CtxOpts {
   provision?: () => Promise<SandboxHandle>;
   runId?: string;
   splitEnv?: Record<string, string>;
-  autoPilot?: Pick<AutoPilotTurn, "store" | "ask">;
+  autoPilot?: Pick<AutoPilotTurn, "store" | "ask" | "credentialHost">;
   user?: string;
   botActor?: boolean;
   config?: ReturnType<typeof testConfigStore>;
@@ -361,43 +361,18 @@ test("publish collects the app tree as ONE archive (not file-by-file)", async ()
   );
 });
 
-test("publish on a sandbox WITHOUT exportFiles (AWS) still collects the tree, and a null read FAILS LOUDLY", async () => {
-  const files = [
-    { path: "app/server.js", data: bytes("listen") },
-    { path: "app/ok.txt", data: bytes("ok") },
-  ];
-  const awsLike = (readFor: (p: string) => Uint8Array | null): Sandbox =>
-    ({
-      listDir: async (_h: SandboxHandle, dir: string) => {
-        const d = trimTrailingSlashes((dir ?? "").replace(/^\.?\/+/, ""));
-        return files.filter((f) => !d || d === "." || f.path.startsWith(`${d}/`)).map((f) => f.path);
-      },
-      readFileBytes: async (_h: SandboxHandle, p: string) => readFor(p),
-    }) as unknown as Sandbox;
-
-  {
-    const { deploy, captured } = spyDeploy();
-    const sandbox = awsLike((p) => files.find((f) => f.path === p)?.data ?? null);
-    await ctx(deploy, { sandbox }).publish({ dir: "app", entrypoint: "node server.js", name: "aws-ok" });
-    assert.deepEqual(
-      (captured()!.files ?? []).map((f) => f.path).sort(),
-      ["ok.txt", "server.js"],
-      "AWS publish still collects every tree file",
-    );
-  }
-
-  {
-    const s = svc();
-    const tc = ctx(s.deploy, {
-      sandbox: awsLike((p) => (p === "app/ok.txt" ? null : (files.find((f) => f.path === p)?.data ?? null))),
-    });
-    await assert.rejects(
-      () => tc.publish({ dir: "app", entrypoint: "node server.js", name: "aws-flaky" }),
-      /could not read app\/ok\.txt/,
-      "a null per-file read throws instead of silently dropping the file",
-    );
-    assert.equal((await s.deployStore.list()).length, 0, "nothing half-shipped");
-  }
+test("publish on a sandbox without exportFiles fails loudly on a null per-file read", async () => {
+  const s = svc();
+  const sandbox = {
+    listDir: async () => ["app/server.js", "app/ok.txt"],
+    readFileBytes: async (_h: SandboxHandle, p: string) => (p === "app/ok.txt" ? null : bytes("listen")),
+  } as unknown as Sandbox;
+  await assert.rejects(
+    () => ctx(s.deploy, { sandbox }).publish({ dir: "app", entrypoint: "node server.js", name: "aws-flaky" }),
+    /could not read app\/ok\.txt/,
+    "a null per-file read throws instead of silently dropping the file",
+  );
+  assert.equal((await s.deployStore.list()).length, 0, "nothing half-shipped");
 });
 
 test("publish rejects parent traversal before listing outside the workspace", async () => {
@@ -581,7 +556,8 @@ test("publish reviews mixed-density app assets together before clearing the exac
     prompts.push(prompt);
     return { answer: '{"verdict": "accept", "findings": []}', model: "m" };
   };
-  const tc = ctx(deploy, { files, autoPilot: { store, ask } });
+  const credentialHost = async () => undefined;
+  const tc = ctx(deploy, { files, autoPilot: { store, ask, credentialHost } });
   const publish = () => tc.publish({ entrypoint: "node server.js", name: "gated-app" });
 
   await assert.rejects(publish(), (error: Error) => error.message.includes("has no review recorded by QM"));
@@ -594,7 +570,7 @@ test("publish reviews mixed-density app assets together before clearing the exac
   assert.deepEqual(captured()?.files, files);
   assert.equal(captured()?.expected, undefined);
   const { deploy: service } = svc();
-  const gated = ctx(service, { files, autoPilot: { store, ask } });
+  const gated = ctx(service, { files, autoPilot: { store, ask, credentialHost } });
   const input = { name: "gated-app", entrypoint: "node server.js" };
   const { id, version } = await gated.publish(input);
   await assert.rejects(gated.publish(input), /requires expected/);

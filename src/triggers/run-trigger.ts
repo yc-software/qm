@@ -15,7 +15,7 @@ import type { IdentityService } from "../identity/identity-service.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { IdempotencyStore } from "../idempotency/idempotency-store.ts";
 import { turnModelOptions } from "../agent/runtime-choice.ts";
-import { userFacingFailureClause } from "../core/failure-copy.ts";
+import { userFacingFailureClause } from "../../plugins/chassis/src/failure-copy.ts";
 import { releasesQuarantinedContent } from "../core/orchestrator/approvals.ts";
 import { TransientTurnFailure } from "../core/turn-error.ts";
 import { reachEnqueue } from "../reach/reach.ts";
@@ -82,6 +82,7 @@ export interface TriggerSpec extends Pick<
   ownerScopeId: ScopeId;
   input: string | ((homeRoster: DirectoryMember[] | undefined) => string);
   securityScreenData?: string;
+  requireCronApprovals?: true;
   fireKey: string;
   surface: string;
   destination?: Destination;
@@ -526,6 +527,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       origin: {
         kind: "automation",
         fire: true,
+        ...(spec.requireCronApprovals ? { requireCronApprovals: true } : {}),
         ...(spec.securityScreenData !== undefined ? { screenData: spec.securityScreenData } : {}),
         ...(spec.destination && deliverable ? { destination: spec.destination } : {}),
       },

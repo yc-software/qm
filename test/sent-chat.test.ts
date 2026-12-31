@@ -8,44 +8,44 @@ import { createLoopItemLedger } from "../src/loops/item-ledger.ts";
 import { createLoopOutputStore } from "../src/loops/output-store.ts";
 import { testMap } from "./support/test-database.ts";
 import { createNoopAdvisoryLock } from "../src/persistence/advisory-lock.ts";
+import { fakeRes } from "./support/route-response.ts";
+
+type Item = {
+  id: string;
+  loopId: string;
+  state: string;
+  thread: { text: string }[];
+  proposal?: { at: number; data: { body: string } };
+};
+const item = (out: { body: unknown }) => (out.body as { item: Item }).item;
 
 test("sent chats are durable, idempotent, and isolated to the signed-in owner", async () => {
   const store = createLoopStore(testMap());
   const items = createLoopItemLedger(testMap());
   let previewEnabled = false;
-  let status = 0;
-  let response: { item: { id: string; loopId: string; state: string; thread: { text: string }[] } };
+  const { res, out } = fakeRes();
   const ctx = {
     actor: { p: "alice" },
     url: new URL("http://localhost/?principalId=bob"),
     body: { threadId: "sent-only-thread", subject: "No inbox match", from: "Alice", text: "The sent email body" },
     deps: { loops: { store, items }, featureFlags: { enabled: async () => previewEnabled } },
-    res: {
-      setHeader() {},
-      getHeader() {},
-      writeHead(code: number) {
-        status = code;
-      },
-      end(data: string) {
-        response = JSON.parse(data);
-      },
-    },
+    res,
   } as unknown as ApiCtx;
   const sentChat = findRoute(loopItemRoutes, "POST", "/v1/loops/inbox/sent-chat")!.route.handle;
   await sentChat(ctx);
-  assert.equal(status, 403);
+  assert.equal(out.status, 403);
   assert.equal((await store.list()).length, 0);
   previewEnabled = true;
   await sentChat(ctx);
-  assert.equal(status, 200);
-  const original = response!.item;
+  assert.equal(out.status, 200);
+  const original = item(out);
   assert.equal(original.state, "held");
   assert.equal((await store.get(original.loopId))!.owner, "alice");
   assert.equal((await items.get(original.id))!.sourcePayload!.snippet, "The sent email body");
   await items.appendThread(original.id, [{ role: "human", text: "Summarize this" }]);
   await sentChat(ctx);
-  assert.equal(response!.item.id, original.id);
-  assert.equal(response!.item.thread[0]!.text, "Summarize this");
+  assert.equal(item(out).id, original.id);
+  assert.equal(item(out).thread[0]!.text, "Summarize this");
   await items.setProposal(original.id, { data: { body: "My unfinished draft" }, by: "human" });
   const proposal = (await items.get(original.id))!.proposal;
   ctx.body = {
@@ -65,21 +65,20 @@ test("sent chats are durable, idempotent, and isolated to the signed-in owner", 
   assert.equal((refreshed.sourcePayload!.gmail as { messageId: string }).messageId, "newer-message");
   ctx.body = { ...(ctx.body as object), accountType: "personal" };
   await sentChat(ctx);
-  assert.notEqual(response!.item.id, original.id);
+  assert.notEqual(item(out).id, original.id);
   ctx.actor = { p: "bob" } as ApiCtx["actor"];
   await sentChat(ctx);
-  assert.notEqual(response!.item.id, original.id);
-  assert.equal(response!.item.thread.length, 0);
+  assert.notEqual(item(out).id, original.id);
+  assert.equal(item(out).thread.length, 0);
   ctx.actor = undefined;
   await sentChat(ctx);
-  assert.equal(status, 403);
+  assert.equal(out.status, 403);
 });
 
 test("a sent email draft saves and sends into the original Gmail thread exactly once", async () => {
   const store = createLoopStore(testMap());
   const items = createLoopItemLedger(testMap());
-  let response: { item: { id: string; loopId: string; proposal?: { at: number; data: { body: string } } } };
-  let status = 0;
+  const { res, out } = fakeRes();
   const ctx = {
     actor: { p: "alice" },
     url: new URL("http://localhost/"),
@@ -102,19 +101,10 @@ test("a sent email draft saves and sends into the original Gmail thread exactly 
       samePerson: async (a: string, b: string) => a === b,
       managesScope: async () => false,
     },
-    res: {
-      setHeader() {},
-      getHeader() {},
-      writeHead(code: number) {
-        status = code;
-      },
-      end(data: string) {
-        response = JSON.parse(data);
-      },
-    },
+    res,
   } as unknown as ApiCtx;
   await ensureSentChat(ctx);
-  const { id, loopId } = response!.item;
+  const { id, loopId } = item(out);
   const found = findRoute(loopItemRoutes, "POST", `/v1/loops/${loopId}/items/${id}/action`)!;
   const action = async (kind: string, args = {}) => {
     ctx.body = { kind, args };
@@ -127,9 +117,9 @@ test("a sent email draft saves and sends into the original Gmail thread exactly 
     body: "Following up",
   };
   await action("edit", { proposal: draft });
-  assert.equal(status, 200);
-  assert.equal(response!.item.proposal!.data.body, "Following up");
-  const savedAt = response!.item.proposal!.at;
+  assert.equal(out.status, 200);
+  assert.equal(item(out).proposal!.data.body, "Following up");
+  const savedAt = item(out).proposal!.at;
   const originalFetch = globalThis.fetch;
   let sent = 0;
   globalThis.fetch = async (_url, init) => {
@@ -144,15 +134,15 @@ test("a sent email draft saves and sends into the original Gmail thread exactly 
   };
   try {
     await action("send", { proposal: draft, expectedProposalAt: savedAt });
-    assert.equal(status, 200);
+    assert.equal(out.status, 200);
     await action("send", { proposal: draft, expectedProposalAt: savedAt });
-    assert.equal(status, 409);
+    assert.equal(out.status, 409);
     assert.equal(sent, 1);
     await action("reply");
-    assert.equal(status, 200);
-    assert.equal(response!.item.proposal!.data.body, "");
+    assert.equal(out.status, 200);
+    assert.equal(item(out).proposal!.data.body, "");
     await action("send", { proposal: draft, expectedProposalAt: savedAt });
-    assert.equal(status, 409);
+    assert.equal(out.status, 409);
     assert.equal(sent, 1);
   } finally {
     globalThis.fetch = originalFetch;
@@ -162,8 +152,7 @@ test("a sent email draft saves and sends into the original Gmail thread exactly 
 test("sent chat preserves long quoted recipient headers and rejects oversized input", async () => {
   const store = createLoopStore(testMap());
   const items = createLoopItemLedger(testMap());
-  let status = 0;
-  let id = "";
+  const { res, out } = fakeRes();
   const to = [
     '"Doe, Jane" <jane@example.com>',
     ...Array.from({ length: 15 }, (_, i) => `Recipient ${i} <recipient${i}@example.com>`),
@@ -173,20 +162,11 @@ test("sent chat preserves long quoted recipient headers and rejects oversized in
     actor: { p: "alice" },
     body: { threadId: "t", to, cc },
     deps: { loops: { store, items }, featureFlags: { enabled: async () => true } },
-    res: {
-      setHeader() {},
-      getHeader() {},
-      writeHead(code: number) {
-        status = code;
-      },
-      end(data: string) {
-        id = JSON.parse(data).item?.id ?? "";
-      },
-    },
+    res,
   } as unknown as ApiCtx;
   await ensureSentChat(ctx);
-  assert.equal(status, 200);
-  const stored = (await items.get(id))!;
+  assert.equal(out.status, 200);
+  const stored = (await items.get(item(out).id))!;
   const mime = (await buildGmailReplyMime(stored, { body: "Hello" }))!.toString();
   assert.ok(mime.replaceAll("\r\n ", " ").startsWith(`To: ${to}\r\nCc: ${cc}\r\n`));
   for (const invalid of [
@@ -198,7 +178,7 @@ test("sent chat preserves long quoted recipient headers and rejects oversized in
   ]) {
     ctx.body = { threadId: "t", ...invalid };
     await ensureSentChat(ctx);
-    assert.equal(status, 400);
+    assert.equal(out.status, 400);
     assert.deepEqual((await items.get(stored.id))!.sourcePayload, stored.sourcePayload);
   }
 });

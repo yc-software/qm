@@ -14,7 +14,7 @@ const UNTENANTED: Record<string, string> = {
   qm_schema_migrations: "records which migrations the whole database has applied",
   tenants: "is the tenant registry, keyed by the tenant id itself and read through its own policy",
   qm_settings: "holds install-level settings the process reads, no tenant data",
-  source_auth_replay: "holds random replay nonces for signed internal calls",
+  source_auth_replay: "holds global replay nonces and invitation receipts keyed by tenant and nonce",
   instance_heartbeats: "records the liveness of core processes",
   auth_broker_sessions: "holds identity-provider sign-in sessions, which exist before a tenant is chosen",
   deployment_layer: "describes the installation's deployment layer, which the process reads before any tenant binds",
