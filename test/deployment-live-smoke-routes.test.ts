@@ -21,7 +21,6 @@ async function fixture(run: (supersede: () => void) => Promise<void> = async () 
   const supersede = () => {
     superseded = true;
   };
-  const dedupe = createPostgresReplayDedupe(testDatabaseUrl());
   const built = buildApp(testConfig({ signingSecret: sourceSecret }));
   const server = createServer(built.app, {
     ...testCore(built),
@@ -31,7 +30,7 @@ async function fixture(run: (supersede: () => void) => Promise<void> = async () 
     requireSignedPortalIdentity: true,
     deploymentControlSecret: controlSecret,
     deploymentLiveSmoke: { deploymentId: "cohort-a", superseded: () => superseded, run: () => run(supersede) },
-    replayDedupe: { claim: (...args) => dedupe.claim(...args) },
+    replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
   });
   server.listen(0);
   const url = `http://localhost:${(server.address() as AddressInfo).port}${path}`;
