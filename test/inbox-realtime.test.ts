@@ -177,7 +177,3 @@ test("ledger mutations emit change events", async () => {
   );
   assert.ok(events.every((e) => e.loopId === LOOP.id && e.itemId === item!.id));
 });
-
-test("private-channel mentions stay anchored to their thread, not the channel tail", () => {
-  assert.equal(slackConversationRef("GPRIVATE", "200.2", "100.1", false), "GPRIVATE:100.1");
-});

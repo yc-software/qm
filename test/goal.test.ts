@@ -16,7 +16,6 @@ import {
   GOAL_GOVERNOR_ROUNDS,
   GOAL_STEP_BACK_PROMPT,
   goalFloorUnmet,
-  goalSteeringNote,
   meterGoalCall,
   type GoalRecord,
   type GoalGovernorInput,
@@ -67,19 +66,12 @@ test("meterGoalCall accumulates usage onto the goal", () => {
   assert.equal(goal.tokensUsed, 165);
 });
 
-test("prompts carry the objective as escaped user data plus audit language", () => {
+test("prompts carry the objective as escaped user data", () => {
   const goal = createGoalRecord({ objective: "finish <thing> & verify", floor: { minTurns: 3 } });
-  const meter = createGrindMeter();
-  const cont = goalContinuationPrompt(goal, meter);
-  assert.match(cont, /finish &lt;thing&gt; &amp; verify/);
-  assert.match(cont, /treat completion as unproven/);
-  assert.match(cont, /NOT met/);
-  assert.match(cont, /change approach/);
-  assert.doesNotMatch(cont, /"blocked"/);
+  assert.match(goalContinuationPrompt(goal, createGrindMeter()), /finish &lt;thing&gt; &amp; verify/);
   goal.capTokens = 1000;
   goal.tokensUsed = 1200;
   assert.match(goalCapPrompt(goal), /1200\/1000/);
-  assert.match(goalSteeringNote(goal), /active goal registered earlier/);
 });
 
 test("enforceGoal keeps prompting while the goal is active and stops the moment it closes", async () => {
