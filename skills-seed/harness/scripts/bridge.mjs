@@ -150,13 +150,15 @@ async function run() {
   if (!config) throw new Error(`no config in ${dir}; run init first`);
   const state = readJson(paths.state, { ackedSeq: 0, commandCursor: 0 });
   const saveState = () => writeJson(paths.state, state);
-  let nextSeq = (readEvents().at(-1)?.seq ?? 0) + 1;
+  const last = readEvents().at(-1);
+  let nextSeq = (last?.seq ?? 0) + 1;
   let outbox = readEvents(state.ackedSeq);
+  let command = last?.command;
   let wakeSync = () => {};
   const watchers = new Set();
 
   function emit(kind, data = {}) {
-    const event = { seq: nextSeq++, at: Date.now(), kind, ...data };
+    const event = { seq: nextSeq++, at: Date.now(), kind, ...(command !== undefined && { command }), ...data };
     appendFileSync(paths.events, `${JSON.stringify(event)}\n`);
     outbox.push(event);
     for (const socket of watchers) socket.write(`${JSON.stringify({ event })}\n`);
@@ -233,10 +235,9 @@ async function run() {
 
   function answer(cmd) {
     const req = pending.get(cmd.requestId);
-    if (!req) {
-      if (cmd.message) push(cmd.message, "qm");
-      return;
-    }
+    if (!req && !cmd.message) return;
+    command = cmd.seq ?? null;
+    if (!req) return push(cmd.message, "qm");
     pending.delete(cmd.requestId);
     if (req.toolName === "AskUserQuestion") {
       const answers = cmd.answers ?? {};
@@ -331,10 +332,12 @@ async function run() {
         });
         return;
       }
+      command = cmd.seq ?? null;
       const by = cmd.by ?? from;
       const steer = `[Steering from ${by === "qm" ? "QM" : by}] ${cmd.text}`;
       push(cmd.type === "steer" ? steer : cmd.text, by, cmd.onBehalfOf);
     } else if (cmd.type === "interrupt") {
+      command = cmd.seq ?? null;
       await q?.interrupt();
       emit("interrupted", { by: cmd.by ?? from });
       if (cmd.text) push(cmd.text, cmd.by ?? from, cmd.onBehalfOf);
@@ -443,6 +446,7 @@ async function run() {
       if (msg.typing) typingAt = Date.now();
       if (msg.send) {
         typingAt = Date.now();
+        command = null;
         push(msg.send, "engineer");
       }
       if (msg.interrupt) void apply({ type: "interrupt", by: "engineer" }, "engineer");
