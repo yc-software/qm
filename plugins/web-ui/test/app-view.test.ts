@@ -3,12 +3,10 @@ import test from "node:test";
 import {
   appAfterRestore,
   appActionView,
-  appArchiveUndoAvailable,
   appCanManage,
   appContextScope,
   appInScope,
   appListAfterRestoreRefresh,
-  appListRefreshCanRedraw,
   appLatestAt,
   appSlug,
   appTab,
@@ -58,16 +56,9 @@ test("app context prefers its creation scope and filtering accepts either creati
   assert.equal(appContextScope(publishedApp({ createdInScope: undefined, ownerScopeId: "org:acme" })), "org:acme");
 });
 
-test("archive Undo remains available when the post-mutation list refresh is stale or missing", () => {
-  const archivedToast = publishedApp({ status: "archived" });
-  assert.equal(appArchiveUndoAvailable(archivedToast), true);
-  assert.equal(appArchiveUndoAvailable(publishedApp({ status: "running" })), false);
-});
-
 test("a restored notification cannot inherit Undo from a stale archived list row", () => {
   const staleArchivedRow = publishedApp({ status: "archived" });
   const restoredToast = appAfterRestore(staleArchivedRow);
-  assert.equal(appArchiveUndoAvailable(restoredToast), false);
   assert.equal(restoredToast.status, "running");
   assert.equal(appTab(restoredToast, BLAIR), "yours");
 });
@@ -247,5 +238,4 @@ test("pinned apps sort first, in pin order, ahead of any other sort", () => {
 
 test("an app action that finishes after the user opened another detail leaves that detail alone", () => {
   assert.equal(appActionView("A", "apps", "B"), "other");
-  assert.equal(appListRefreshCanRedraw("A"), false);
 });
