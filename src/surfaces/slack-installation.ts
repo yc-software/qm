@@ -335,12 +335,13 @@ export function createSlackInstallationStore(
       signal: AbortSignal.timeout(15_000),
     });
     const retryAfter = Number(res.headers.get("retry-after"));
+    const throttled = res.status === 429 ? { code: "ratelimited", retryAfter } : undefined;
     const data = (await res.json().catch((cause: unknown) => {
-      if (res.status === 429 && cause instanceof Error) Object.assign(cause, { code: "ratelimited", retryAfter });
+      if (cause instanceof Error) Object.assign(cause, throttled);
       throw cause;
     })) as SlackApiResult;
     if (!res.ok || !data.ok)
-      throw Object.assign(new Error(formatSlackError(method, data)), { code: data.error, retryAfter });
+      throw Object.assign(new Error(formatSlackError(method, data)), { code: data.error, retryAfter }, throttled);
     return data;
   };
 

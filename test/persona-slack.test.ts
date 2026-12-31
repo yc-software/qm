@@ -110,7 +110,7 @@ describe("unified slackInstallationStore provisioning", () => {
       const map = tenantMap<StoredSlackInstallation>();
       const calls: Array<{ url: string; body?: string }> = [];
       let nextAppNum = 1;
-      let throttleAuth = false;
+      let throttleAuth: string | undefined;
       let throttleExchange = false;
 
       const fetchImpl: typeof fetch = async (input, init) => {
@@ -155,7 +155,7 @@ describe("unified slackInstallationStore provisioning", () => {
         }
         if (url.endsWith("/auth.test")) {
           assert.match(new Headers(init?.headers).get("authorization")!, /^Bearer (xoxb-|xoxe\.xoxp-)/);
-          if (throttleAuth) return new Response("busy", { status: 429, headers: { "retry-after": "3" } });
+          if (throttleAuth) return new Response(throttleAuth, { status: 429, headers: { "retry-after": "3" } });
           return Response.json({
             ok: true,
             team_id: "T0TEAM",
@@ -257,11 +257,11 @@ describe("unified slackInstallationStore provisioning", () => {
       await map.put(key, unbound);
       await assert.rejects(store.completeOAuth({ code: "unused", state: personaState }), /Re-create/);
       await map.put(key, pending);
-      throttleAuth = true;
-      assert.deepEqual(await landing(personaState), ["/bots/p-1/manage", "ratelimited"]);
-      assert.equal(errors.mock.callCount(), 2);
+      for (throttleAuth of ["busy", '{"ok":false}'])
+        assert.deepEqual(await landing(personaState), ["/bots/p-1/manage", "ratelimited"]);
+      assert.equal(errors.mock.callCount(), 3);
       errors.mock.restore();
-      throttleAuth = false;
+      throttleAuth = undefined;
       await assert.rejects(store.completeOAuth({ workspace, code: "wrong-team", state: personaState }), {
         code: "wrong_workspace",
       });
