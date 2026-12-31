@@ -20,9 +20,15 @@ import {
   type LoopServiceDeps,
 } from "./loops.ts";
 import { parseScopeId } from "../../types.ts";
-import { isLedgerState, ledgerItemView, ledgerState, sortLedgerItems } from "../../loops/ledger-view.ts";
+import {
+  isLedgerState,
+  ledgerItemView,
+  ledgerState,
+  LOOP_ITEM_PRIORITIES,
+  sortLedgerItems,
+} from "../../loops/ledger-view.ts";
 import { loopItemId, type IngestEntryInput } from "../../loops/item-ledger.ts";
-import { LOOP_ITEM_PRIORITIES, removeFromGroup, settleGroup } from "../../loops/triage.ts";
+import { removeFromGroup, settleGroup } from "../../loops/triage.ts";
 import { addressList } from "../../loops/sources/adapter.ts";
 import { adapterForItem, sourceAdapter } from "../../loops/sources/index.ts";
 import {

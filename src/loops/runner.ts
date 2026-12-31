@@ -23,7 +23,6 @@ export interface LoopRunnerEffects {
   captureOutputs(input: { loop: Loop; item: LoopItem; runId: string }): Promise<CapturedArtifact[]>;
   evaluate(input: { loop: Loop; item: LoopItem; attempt: number; runId: string }): Promise<SuccessVerdict>;
   ship(input: { loop: Loop; output: LoopOutput }): Promise<LoopOutput | null>;
-  authorizeAutoShip?(output: LoopOutput): Promise<Loop | null>;
 }
 
 export interface LoopStores {
@@ -47,7 +46,7 @@ export interface FireSummary {
   throttled?: string;
 }
 
-export const DEFAULT_MAX_ATTEMPTS = 3;
+export const maxItemAttempts = (loop: Loop): number => loop.caps?.maxItemAttempts ?? 3;
 
 export class DuplicateLoopFireError extends Error {
   readonly inFlight: boolean;
@@ -132,7 +131,7 @@ export async function runLoopFire(
 ): Promise<FireSummary> {
   const summary = emptySummary(loop, isRunnable(loop));
   if (!summary.ran) return summary;
-  const effectiveMaxAttempts = loop.caps?.maxItemAttempts ?? DEFAULT_MAX_ATTEMPTS;
+  const effectiveMaxAttempts = maxItemAttempts(loop);
 
   const budget = new ReviewBudget(
     loop.caps?.maxOpenOutputs,
@@ -266,15 +265,11 @@ export async function runLoopFire(
           }
           const ready = await stores.outputs.promoteAttempt(item.id, runId);
           openedOutputs = ready.length;
-          autoOutputCount = ready.filter(
-            (output) => decideShip(loop, outputCandidate(output), grants).outcome === "auto",
-          ).length;
-          for (const output of ready) {
-            if (decideShip(loop, outputCandidate(output), grants).outcome !== "auto") continue;
-            const currentLoop = effects.authorizeAutoShip ? await effects.authorizeAutoShip(output) : loop;
-            if (!currentLoop) continue;
+          const auto = ready.filter((output) => decideShip(loop, outputCandidate(output), grants).outcome === "auto");
+          autoOutputCount = auto.length;
+          for (const output of auto) {
             shipStarted = true;
-            const shipped = await effects.ship({ loop: currentLoop, output });
+            const shipped = await effects.ship({ loop, output });
             if (shipped?.state === "shipped") {
               autoShippedCount += 1;
               openedOutputs -= 1;
