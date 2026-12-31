@@ -349,6 +349,9 @@ import { createPostgresToolOutputStore } from "./sessions/tool-output.ts";
 import { EPHEMERAL_SESSION_TTL_MS, LLM_CAPTURE_RETENTION_MS, type SessionStore } from "./sessions/session-store.ts";
 import { keychainCompanyChatGPTAuth, type CompanyChatGPTAuth } from "./model/company-chatgpt-auth.ts";
 import { keychainEnvCredential } from "./credentials/keychain-env-credential.ts";
+import { gitCredentialHost } from "./credentials/personal-git.ts";
+import { GIT_HTTP_BROKER_PREFIX } from "./api/git-http-broker.ts";
+import { trimTrailingSlashes } from "./util/text.ts";
 import { createAgent, agentConfigOptions, oneShot } from "./agent/agent-run.ts";
 import {
   effectiveChatSetting,
@@ -1560,6 +1563,9 @@ export function buildApp(
   });
   const autoPilot = {
     store: autoPilotReviews,
+    credentialHost: (handle: string, actorId: string) =>
+      gitCredentialHost(handle, actorId, { serviceCreds, keychain }, scopeId("org", config.orgId)),
+    ...(config.apiBaseUrl ? { gitProxy: `${trimTrailingSlashes(config.apiBaseUrl)}${GIT_HTTP_BROKER_PREFIX}` } : {}),
     ask: async (system: string, prompt: string, signal?: AbortSignal) => {
       const route = await modelRoutes.route(modelRoutes.baseModelId());
       assertReviewFits(system, prompt, route.model.contextWindow);

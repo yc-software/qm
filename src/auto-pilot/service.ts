@@ -16,6 +16,7 @@ import {
   tierPrompt,
   TIER_REVIEWER_PROMPT,
   type Checkout,
+  type CredentialHost,
   type ReviewRecord,
   type ReviewSource,
   type ReviewStore,
@@ -32,6 +33,8 @@ export type AskReviewer = (
 export interface AutoPilotTurn {
   store: ReviewStore;
   ask: AskReviewer;
+  credentialHost(handle: string, actorId: string): ReturnType<CredentialHost>;
+  gitProxy?: string;
   actorId: string;
   fullAutonomy?: { on: boolean };
   run(sandboxId?: string): Promise<Run>;
@@ -195,7 +198,13 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
         return { record: await reviewContent(files, request.publishDir) };
       }
       const run = await turn.run(request.sandboxId);
-      const checkout = await readCheckout(run, request.dir, request.base);
+      const checkout = await readCheckout(
+        run,
+        request.dir,
+        request.base,
+        (handle) => turn.credentialHost(handle, turn.actorId),
+        turn.gitProxy,
+      );
       const [memory, approval] = await Promise.all([
         guardrailFacts(checkout.repo).then(
           (facts) => ({ facts }),

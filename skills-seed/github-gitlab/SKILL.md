@@ -152,7 +152,7 @@ and no unresolved findings; empty, skipped or cancelled checks aren't passes.
 After a push or head change, discard old results and repeat. Follow branch
 protection and use GitHub's atomic head guard. Never use platform auto-merge.
 
-With Auto-pilot use the broker in `approve.md`. Otherwise, once authorized:
+With Auto-pilot use the broker in `approve.md`, for GitLab merge requests too. Otherwise, once authorized:
 
 ```bash
 gh pr merge NUMBER --repo OWNER/REPO --squash --match-head-commit REVIEWED_HEAD_SHA

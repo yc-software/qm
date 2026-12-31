@@ -6237,3 +6237,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0076-t
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0077-session-archive-expiries', 'ab982fb4dd0c0b46569e8b80d14f2f84ef772d003ad492fcef979876cd390442');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0078-watcher-destination-backfill', '52df68917fe19e68f66be57cf68e9e19d019cfa4477e7f2c78e2f040289136d0');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0079-watch-receipts-health-index', '30a8f94757c2b7876b958c587ee61456d88e73b92b24bfc9d4d1d40979118641');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0080-merge-question-host', 'c6fe3a42a754cfe52bcbb21a3653abd520fc4e8f38f5da6f0e356dbd348ed6df');

@@ -273,6 +273,7 @@ export interface ServiceCredentialStore extends ServiceCredentialReader {
     expectedUpdatedAt: number,
   ): Promise<number | null>;
   listServiceCredentials(orgScopeId: ScopeId): Promise<PublicServiceCredential[]>;
+  serviceCredentialHost(orgScopeId: ScopeId, slug: string): Promise<string | undefined>;
   deleteServiceCredential(orgScopeId: ScopeId, slug: string): Promise<void>;
   deleteServiceCredentialIfCurrent(orgScopeId: ScopeId, slug: string, expectedUpdatedAt: number): Promise<boolean>;
 }
@@ -1658,6 +1659,10 @@ export function createKeychain(deps: {
       return (await deps.creds.select({ where: byOwners([orgScopeId]) }))
         .filter((c) => c.kind === "broker" && c.ownerId === orgScopeId)
         .map(brokerToPublic);
+    },
+
+    async serviceCredentialHost(orgScopeId, slug) {
+      return (await brokerRecord(orgScopeId, slug))?.host;
     },
 
     async deleteServiceCredential(orgScopeId, slug) {

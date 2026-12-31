@@ -67,6 +67,7 @@ Command policy
 
 Feature flags, teams and the rest
 
+- Auto-pilot's review store, reviewer model call and git credential host lookup are wired once, in `src/wiring.ts#const autoPilot = {`; the lookup reads org and personal credentials through `src/credentials/personal-git.ts#gitCredentialHost`.
 - A flag is on for a scope when its row lists the org scope, lists that exact scope, or, for a personal scope and the flags where `teamFlagTarget` returns `members` (`loop_triage`, `auto_pilot`), lists a team the person belongs to (`src/feature-flags.ts#enabledForRows`).
 - `auto_pilot` also decides who has the Full autonomy switch: without the flag, full autonomy mode is off whatever the saved switch says (`src/auto-pilot/full-autonomy.ts#export async function autoPilotMode`).
 - `personalOnly` and `orgOnly` are not enforced by the store. The admin resource enforces them, only when turning a flag on (`src/api/routes/admin-resources.ts#this feature does not support shared scope targeting`, `src/api/routes/admin-resources.ts#this feature must target the organization`). Team targets are accepted only for flags with a `teamFlagTarget` (`src/api/routes/admin-resources.ts#this feature does not support team targeting`).

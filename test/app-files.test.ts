@@ -507,6 +507,7 @@ test("app source budgets file headings, fences and skipped paths along with cont
 
 test("an app chat with auto-pilot on keeps the review tool its publish gate needs", () => {
   const store = { get: async () => null, put: async () => undefined, update: async () => null };
-  const offered = harness().chat("notes", OWNER, 4096, { store, ask: async () => undefined }).offered;
+  const none = async () => undefined;
+  const offered = harness().chat("notes", OWNER, 4096, { store, ask: none, credentialHost: none }).offered;
   assert.ok(offered.includes("apps") && offered.includes("auto_pilot"));
 });
