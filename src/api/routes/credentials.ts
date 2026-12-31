@@ -109,10 +109,9 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
         const watch = await deps.crons.get(id);
         const hold = await watchSubmissionHold(watch, deps.sessions, capability!, target, mode, approve);
         if (hold !== true) return hold;
-        return (
-          (await deps.crons.admitWatchWrite(watch!, mode)) ||
-          "Watch changed, already attempted, or lacks queue follow-up. Check status; do not retry."
-        );
+        if (await deps.crons.admitWatchWrite(watch!, mode)) return true;
+        if (approve && capability?.runId) await deps.mergeQuestions?.release(tenantOf(ctx), capability.runId, target);
+        return "Watch changed, already attempted, or lacks queue follow-up. Check status; do not retry.";
       },
       fetchImpl: deps.brokerFetch ?? realBrokerFetch,
       usage: deps.credentialUsage,

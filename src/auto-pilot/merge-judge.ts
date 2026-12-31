@@ -87,7 +87,9 @@ async function judgeMergeConsent(
   unread?: true;
 }> {
   const { question } = context;
+  const before = `<chat_before>\n${untrustedText(chat)}\n</chat_before>`;
   const prompt = [
+    ...(context.opened ? [before] : []),
     ...(pending ? [`<merge>${describeMerge(target)}</merge>`] : []),
     ...(pending
       ? []
@@ -102,7 +104,7 @@ async function judgeMergeConsent(
             : []),
           `Reply: ${context.age} hours ago.`,
         ]),
-    `<chat_before>\n${untrustedText(chat)}\n</chat_before>`,
+    ...(context.opened ? [] : [before]),
     `<reply>\n${untrustedText(reply)}\n</reply>`,
     ...(pending ? [`<pending>\n${untrustedText(pending)}\n</pending>`] : []),
   ].join("\n");

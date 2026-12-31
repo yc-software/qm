@@ -18,9 +18,19 @@ test("an up-front merge request approves the PR it opened once, and nothing else
   const { world, kickoff } = await upFrontMerges(t);
   const thanked = await kickoff(MERGE_REQUEST);
   world.judged = 0;
+  assert.match(
+    await thanked.watch("", "monitor"),
+    /only the scheduled check itself/,
+    "a wake in the check's own thread",
+  );
   assert.equal(await thanked.watch(), "merged");
   assert.equal(world.judged, 1, "enrollment already judged the request, so only the change remains");
   assert.match(await thanked.watch(), /already/, "one request merges once");
+  const turnedAway = await kickoff(MERGE_REQUEST);
+  world.turnedAway = true;
+  assert.match(await turnedAway.watch(), /Watch changed/);
+  world.turnedAway = false;
+  assert.equal(await turnedAway.live("thanks"), 200, "a check turned away before the merge keeps the approval");
   for (const tier of TIERS)
     for (const submit of ["live", "wake"] as const)
       assert.equal(await (await kickoff(MERGE_REQUEST, tier))[submit]("thanks"), 200);

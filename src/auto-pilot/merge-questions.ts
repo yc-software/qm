@@ -39,7 +39,7 @@ const stored = ({ at, ...question }: MergeQuestion & { at: number }) => ({
 
 export const mergeClaimKey = (id: string, q: Omit<MergeTarget, "sha">) => `chat-merge:${id}:${pullIdentity(q)}`;
 
-export const openedKey = (target: MergeTarget) => `chat-pr-opened:${pullIdentity(target)}`;
+export const openedKey = (target: Omit<MergeTarget, "sha">) => `chat-pr-opened:${pullIdentity(target)}`;
 
 export type MergeQuestionStore = ReturnType<typeof createMergeQuestionStore>;
 
@@ -176,7 +176,7 @@ export function createMergeQuestionStore(pg: PgPool) {
              AND q.json = $10::jsonb AND $11::bigint <= $6::bigint AND $6::bigint <= ms
          ), claimed AS (
            INSERT INTO idempotency(tenant_id,id,json)
-           SELECT $1,$5,jsonb_build_object('key',$5::text,'at',ms) FROM checked,eligible WHERE unchanged AND $18::boolean
+           SELECT $1,$5,jsonb_build_object('key',$5::text,'at',ms,'by',$7::text) FROM checked,eligible WHERE unchanged AND $18::boolean
            ON CONFLICT (tenant_id,id) DO NOTHING RETURNING id
          ) SELECT unchanged, EXISTS(SELECT 1 FROM eligible) AS valid, EXISTS(SELECT 1 FROM claimed) AS claimed,
            EXISTS(SELECT 1 FROM idempotency WHERE tenant_id=$1 AND id=$5) AS spent FROM checked`,
@@ -217,6 +217,14 @@ export function createMergeQuestionStore(pg: PgPool) {
       if (!row) return;
       if (!row.withdrawn) return "this reply already approved a merge";
       return (row.withdrawn as { reason: string }).reason || "this approval was withdrawn";
+    },
+    async release(tenant: Tenant, runId: string, pull: Omit<MergeTarget, "sha">) {
+      await pg
+        .forTenant(tenant)
+        .q(
+          `DELETE FROM idempotency c USING idempotency o WHERE c.tenant_id=$1 AND o.tenant_id=$1 AND o.id=$2 AND c.id='chat-merge:' || (o.json->>'replyRunId') || ':' || $3 AND c.json->>'by'=$4 AND NOT (c.json ? 'withdrawn')`,
+          [tenant.id, openedKey(pull), mergeClaimKey("", pull).slice("chat-merge::".length), runId],
+        );
     },
     async withdraw(
       tenant: Tenant,

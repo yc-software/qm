@@ -103,6 +103,8 @@ export async function chatMergeConsent(
   };
   const fromOpened = async (): Promise<Consent | NoUpFrontApproval> => {
     if (deps.watch?.hold && !deps.questionOnly) return refuse(deps.watch.hold);
+    if (deps.watch && rule.spend && run.request.surface !== "cron")
+      return refuse("only the scheduled check itself may use an approval given with the request");
     const threadRef = await conversation(run);
     if (!threadRef && !deps.lowRisk) return { why: "this turn does not answer the person's own message", absent: true };
     const opened = await upFrontRequest(

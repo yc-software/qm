@@ -57,6 +57,7 @@ export async function upFrontMerges(t: TestContext) {
     onGitLab: boolean;
     late: boolean;
     forked: boolean;
+    turnedAway: boolean;
     enrolled?: unknown;
     compared?: string;
     aged?: string | undefined;
@@ -77,6 +78,7 @@ export async function upFrontMerges(t: TestContext) {
     onGitLab: false,
     late: false,
     forked: false,
+    turnedAway: false,
   };
   await built.featureFlags.setEnabled("auto_pilot", scope, true, actor.id);
   await built.uiState.put(fullAutonomyKey(actor.id), { value: true, updatedAt: Date.now() });
@@ -223,6 +225,11 @@ export async function upFrontMerges(t: TestContext) {
           app: built.app,
           deps: {
             ...built,
+            crons: {
+              ...built.crons,
+              admitWatchWrite: async (...write: Parameters<typeof built.crons.admitWatchWrite>) =>
+                !world.turnedAway && built.crons.admitWatchWrite(...write),
+            },
             mergeQuestions,
             brokerFetch: upstream,
             autoPilotAsk: ask,
@@ -345,8 +352,12 @@ export async function upFrontMerges(t: TestContext) {
         const woken = (await built.runs.claimById(queued!.id, "parent", 60000))!;
         return (await submit(act(woken, woken.leaseToken!, threadRef), first.run.id)).status;
       },
-      watch: async () => {
-        const fire = await start("Check", { origin: { kind: "automation" } }, `cron:${watchId}:fire:${randomUUID()}`);
+      watch: async (_said?: string, surface = "cron") => {
+        const fire = await start(
+          "Check",
+          { surface, origin: { kind: "automation" } },
+          `cron:${watchId}:fire:${randomUUID()}`,
+        );
         const { status, body } = await submit(fire);
         await fire.finish();
         return status === 200
