@@ -1,3 +1,7 @@
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { mkdtempSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { externalTools } from "../src/core/orchestrator/external-tools.ts";
 import { createAgentTools } from "../src/agent/agent-tools.ts";
 import { call, textOut } from "./support/agent-tools-fixtures.ts";
@@ -136,6 +140,7 @@ test("guest publish reviews the exact files before deploying without exposing ot
       allowGuestActions: async () => true,
       autoPilot: {
         store: testMap(),
+        credentialHost: async () => undefined,
         ask: async (_system, prompt) => {
           assert.match(prompt, /listen\(\)/);
           return {
@@ -160,6 +165,36 @@ test("guest publish reviews the exact files before deploying without exposing ot
   h.disks.get("selected")!.set("app/server.js", "addRoute(); listen()");
   assert.equal((await publish()).name, "site");
   assert.equal(h.deployed.length, 1);
+});
+
+test("a review looks up the host of a git credential only when this turn may use that credential", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "review-origin-"));
+  const sh = (command: string) => execFileSync("sh", ["-c", command], { cwd: dir, encoding: "utf8" });
+  const commit = "git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m";
+  sh(`git init -q && ${commit} one && echo a > a && git add a && ${commit} two`);
+  const looked: string[] = [];
+  const { ctx } = agent({
+    extra: {
+      sandbox: { run: async (_h: SandboxHandle, c: string) => ({ stdout: sh(c), stderr: "", code: 0 }) } as never,
+      commandCredentials: [{ handle: "org-git" }],
+      autoPilot: {
+        store: testMap(),
+        gitProxy: "https://core.test/git/",
+        credentialHost: async (handle) => {
+          looked.push(handle);
+          return "gitlab.com";
+        },
+        ask: async () => ({ answer: '{"verdict":"accept","findings":[]}', model: "test" }),
+      },
+    },
+  });
+  sh("git remote add origin https://core.test/git/other-org-key/g/sub/r.git");
+  await assert.rejects(ctx.autoPilot!.review({ dir, base: "HEAD~1" }), /not available on this turn: other-org-key/);
+  assert.deepEqual(looked, []);
+  sh("git remote set-url origin https://core.test/git/org-git/g/sub/r.git");
+  const { record } = await ctx.autoPilot!.review({ dir, base: "HEAD~1" });
+  assert.partialDeepStrictEqual(record.subject, { repo: "gitlab.com/g/sub/r" });
+  assert.deepEqual(looked, ["org-git"]);
 });
 
 test("manage an app only from its guest chat as its owner", async () => {

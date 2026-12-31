@@ -7,7 +7,7 @@ import { parseScopeId, wornOn, type TurnRequest, type TurnResult } from "../type
 import type { Cron, CronFireLogEntry, CronFireNote, CronOrigin, CronScript } from "../triggers/types.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import { fireReporting, isBangCommand, watchInstructions, watchSession } from "./watch.ts";
-import { cronEnabled, isDeferred, type CronStore } from "./cron-store.ts";
+import { cronEnabled, isDeferred, ownerCronContext, type CronStore } from "./cron-store.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { IdempotencyStore } from "../idempotency/idempotency-store.ts";
 import { runTrigger, type TriggerDeps } from "../triggers/run-trigger.ts";
@@ -345,6 +345,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           threadRef,
           surface: "cron",
           sourceId: cron.id,
+          ...(!cron.fullAutonomy || !ownerCronContext(cron) ? { requireCronApprovals: true } : {}),
           ...(cron.connectorSource ? { connectorSource: cron.connectorSource } : {}),
           redrivesHandOff: true,
           ...(firesAtMostDaily(cron.schedule, scheduledAt ?? t) ? { infrequentCron: true } : {}),

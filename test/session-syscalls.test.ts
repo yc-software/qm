@@ -236,7 +236,6 @@ test("a message whose running turn ended before the steer landed is replayed as 
       steers.push([run.id, signal]);
       return { sent: true, terminal: true, outcome: "replayed", replayRunId: "replayed-run" };
     },
-    maxAttempts: 3,
   }).forTurn({ session: r.room, scopeId: scope, request: { surface: "slack", conversation, actor } });
   const out = await api.write({ target: target.session.id, wake: true, text: "keep going" });
   assert.equal(out.ok && out.delivered, "queued_turn");
@@ -247,7 +246,6 @@ test("a message whose running turn ended before the steer landed is replayed as 
   const refusing = testSessionSyscalls({
     ...r,
     steerRun: async () => ({ sent: true, terminal: true, outcome: "refused" }),
-    maxAttempts: 3,
   }).forTurn({ session: r.room, scopeId: scope, request: { surface: "slack", conversation, actor } });
   const refused = await refusing.write({ target: target.session.id, wake: true, text: "keep going" });
   assert.equal(refused.ok, false);
@@ -273,7 +271,7 @@ test("a retried message with the same requestId steers the running turn once", a
 test("an interrupt or a read-only sender's message to a writable running turn starts a turn instead of steering", async () => {
   const r = await rig();
   const target = await runningChild(r, r.room, "build");
-  const readOnly = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const readOnly = testSessionSyscalls(r).forTurn({
     session: r.room,
     scopeId: scope,
     request: { surface: "slack", conversation, actor, readOnly: true },
@@ -295,7 +293,7 @@ test("a Slack bot can't reach a person's running subagent or interrupt a person'
   const target = await runningChild(r, r.room, "build");
   const bot: Principal = { id: "B1", type: "internal", displayName: "Release bot" };
   await r.sessions.addParticipant(target.session.id, bot.id);
-  const fromBot = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const fromBot = testSessionSyscalls(r).forTurn({
     session: r.room,
     scopeId: scope,
     request: { surface: "slack", conversation, actor: bot, botActor: true },
@@ -355,7 +353,7 @@ test("an interrupt stops only its target's run; the target's own subagent keeps 
   assert.ok((await lane.read({})).ok);
 
   await r.runs.complete(laneRun.id, laneLease, { status: "ok", reply: "lane finished" });
-  assert.equal(await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(laneRun.id))!), false);
+  assert.equal(await deliverSubagentMail(r, (await r.runs.get(laneRun.id))!), false);
   const [mail] = await r.mailbox.pending(lead.session.id);
   assert.match(mail!.text, /lane finished/);
   const [wake] = await r.runs.inFlightForThread(lead.session.threadRef);
@@ -452,7 +450,6 @@ test("a user stop of an ancestor run stops a descendant that starts later, whate
 
 test("a user's Stop on the parent leaves its subagent working, and the subagent's question and result still wake the parent", async () => {
   const r = await rig();
-  const deps = { ...r, maxAttempts: 3 };
   const p = await parentRun(r);
   const lead = await openedChild(r, p.api, "lead");
   assert.deepEqual(await stopSessionRuns(r, r.room, { reason: USER_STOP, scope: "session" }), [
@@ -466,11 +463,11 @@ test("a user's Stop on the parent leaves its subagent working, and the subagent'
   await r.runs.complete(p.run.id, p.leaseToken, { status: "silent", stopped: true, stopScope: "session" });
   assert.ok((await lead.api.read({})).ok);
 
-  assert.equal(await wakeForUnreadMail(deps, (await r.runs.get(p.run.id))!), "woken");
+  assert.equal(await wakeForUnreadMail(r, (await r.runs.get(p.run.id))!), "woken");
   const [woken] = await r.runs.inFlightForThread(r.room.threadRef);
   assert.equal(woken!.request.delegatingRunId, p.run.id);
   const wokenClaim = await r.runs.claimById(woken!.id, "worker", 60_000);
-  const wokenApi = testSessionSyscalls(deps).forTurn({
+  const wokenApi = testSessionSyscalls(r).forTurn({
     session: r.room,
     scopeId: scope,
     request: { ...woken!.request, runId: woken!.id },
@@ -483,7 +480,7 @@ test("a user's Stop on the parent leaves its subagent working, and the subagent'
   await r.runs.complete(woken!.id, wokenClaim!.leaseToken!, { status: "ok", reply: "us-east" });
 
   await r.runs.complete(lead.run.id, lead.leaseToken, { status: "ok", reply: "lead finished" });
-  await deliverSubagentMail(deps, (await r.runs.get(lead.run.id))!);
+  await deliverSubagentMail(r, (await r.runs.get(lead.run.id))!);
   const [returned] = await r.runs.inFlightForThread(r.room.threadRef);
   assert.equal(returned?.dedupKey, `subagent-return:${lead.run.id}`);
   assert.match((await r.mailbox.pending(r.room.id))[0]!.text, /lead finished/);
@@ -515,14 +512,13 @@ test("a subagent bot work opened still writes to its parent once bot work can't 
 
 test("a return deferred while the parent was busy wakes the parent once a Stop of that conversation alone ends the turn", async () => {
   const r = await rig();
-  const deps = { ...r, maxAttempts: 3 };
   const [lane] = await delegatedLanes(r, ["work"]);
   const busy = await parentRun(r);
   await r.runs.complete(lane!.run.id, lane!.leaseToken, { status: "ok", reply: "child result" });
-  assert.equal(await deliverSubagentMail(deps, (await r.runs.get(lane!.run.id))!), false);
+  assert.equal(await deliverSubagentMail(r, (await r.runs.get(lane!.run.id))!), false);
   await stopSessionRuns(r, r.room, { reason: USER_STOP, scope: "session" });
   await r.runs.complete(busy.run.id, busy.leaseToken, { status: "silent", stopped: true, stopScope: "session" });
-  assert.equal(await deliverSubagentMail(deps, (await r.runs.get(lane!.run.id))!), false);
+  assert.equal(await deliverSubagentMail(r, (await r.runs.get(lane!.run.id))!), false);
   assert.deepEqual(
     (await r.runs.inFlightForThread(r.room.threadRef)).map((run) => run.dedupKey),
     [`subagent-return:${lane!.run.id}`],
@@ -531,10 +527,9 @@ test("a return deferred while the parent was busy wakes the parent once a Stop o
 
 test("stopping everything leaves the tree's waiting results and questions as mail and starts no parent turn", async () => {
   const r = await rig();
-  const deps = { ...r, maxAttempts: 3 };
   const [early, asker, late] = await delegatedLanes(r, ["early", "asker", "late"]);
   await r.runs.complete(early!.run.id, early!.leaseToken, { status: "ok", reply: "early result" });
-  assert.equal(await deliverSubagentMail(deps, (await r.runs.get(early!.run.id))!), false);
+  assert.equal(await deliverSubagentMail(r, (await r.runs.get(early!.run.id))!), false);
   const [queuedWake] = await r.runs.inFlightForThread(r.room.threadRef);
   assert.equal(queuedWake?.dedupKey, `subagent-return:${early!.run.id}`);
   const asked = await asker!.api.write({ target: "parent", wake: true, text: "which region?", requestId: "q1" });
@@ -542,10 +537,10 @@ test("stopping everything leaves the tree's waiting results and questions as mai
   await r.runs.complete(asker!.run.id, asker!.leaseToken, { status: "ok", reply: "asked" });
   await r.runs.complete(late!.run.id, late!.leaseToken, { status: "ok", reply: "late result" });
   for (const lane of [asker!, late!]) {
-    assert.equal(await deliverSubagentMail(deps, (await r.runs.get(lane.run.id))!), false);
+    assert.equal(await deliverSubagentMail(r, (await r.runs.get(lane.run.id))!), false);
     await r.runs.deferReturn(lane.run.id, 60_000);
   }
-  await settleTreeWakes(deps, r.room);
+  await settleTreeWakes(r, r.room);
   await stopSessionTree(r, r.room, USER_STOP_ALL);
   assert.deepEqual(await r.runs.inFlightForThread(r.room.threadRef), []);
   assert.deepEqual(
@@ -558,7 +553,7 @@ test("stopping everything leaves the tree's waiting results and questions as mai
   );
   const next = await parentRun(r);
   await r.runs.complete(next.run.id, next.leaseToken, { status: "silent", stopped: true, stopScope: "session" });
-  assert.equal(await wakeForUnreadMail(deps, (await r.runs.get(next.run.id))!), undefined);
+  assert.equal(await wakeForUnreadMail(r, (await r.runs.get(next.run.id))!), undefined);
   assert.deepEqual(await r.runs.inFlightForThread(r.room.threadRef), []);
   const mail = await r.mailbox.pending(r.room.id);
   assert.equal(mail.length, 4);
@@ -567,16 +562,15 @@ test("stopping everything leaves the tree's waiting results and questions as mai
 
 test("a Slack bot's stop settles only the bot's own waiting results and questions in the tree", async () => {
   const r = await rig();
-  const deps = { ...r, maxAttempts: 3 };
   const [person] = await delegatedLanes(r, ["person work"]);
   const [bot] = await delegatedLanes(r, ["bot work"], true);
   for (const lane of [person!, bot!]) {
     await lane.api.write({ target: "parent", wake: true, text: "which region?", requestId: "q1" });
     await r.runs.complete(lane.run.id, lane.leaseToken, { status: "ok", reply: "result" });
-    assert.equal(await deliverSubagentMail(deps, (await r.runs.get(lane.run.id))!), false);
+    assert.equal(await deliverSubagentMail(r, (await r.runs.get(lane.run.id))!), false);
     await r.runs.deferReturn(lane.run.id, 60_000);
   }
-  await settleTreeWakes(deps, r.room, true);
+  await settleTreeWakes(r, r.room, true);
   assert.deepEqual(
     {
       returns: (await r.runs.pendingReturns(100, "", [person!.session.threadRef, bot!.session.threadRef])).map(
@@ -590,11 +584,10 @@ test("a Slack bot's stop settles only the bot's own waiting results and question
 
 test("settling a stopped tree skips a result it cannot deliver and only returns ordinary runs of subagents", async () => {
   const r = await rig();
-  const deps = { ...r, maxAttempts: 3 };
   const [lane] = await delegatedLanes(r, ["work"]);
   await r.runs.complete(lane!.run.id, lane!.leaseToken, { status: "ok", reply: "child result" });
   const failing = {
-    ...deps,
+    ...r,
     prepareRequest: async () => {
       throw new Error("no runtime context");
     },
@@ -630,7 +623,7 @@ test("an interrupt keeps a started lead run that is parked for retry, so its lan
   assert.ok(await r.runs.get(lead.run.id));
   assert.deepEqual(await r.signals.pending(laneRun.id), []);
   await r.runs.complete(laneRun.id, laneLease, { status: "ok", reply: "lane done" });
-  assert.equal(await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(laneRun.id))!), false);
+  assert.equal(await deliverSubagentMail(r, (await r.runs.get(laneRun.id))!), false);
   assert.equal((await r.mailbox.pending(lead.session.id)).length, 1);
   assert.equal(await r.runs.getByDedupKey(`subagent-return:${laneRun.id}`), null);
 });
@@ -639,7 +632,7 @@ async function claimedChild(r: Rig, sessionId: string) {
   const session = await freshSession(r.sessions, sessionId);
   const run = (await r.runs.inFlightForThread(session.threadRef))[0]!;
   const claimed = await r.runs.claimById(run.id, "worker", 60_000);
-  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const api = testSessionSyscalls(r).forTurn({
     session,
     scopeId: scope,
     request: { ...run.request, runId: run.id },
@@ -672,7 +665,7 @@ test("a subagent that ends its turn with an armed watch stays open and reports i
     threadRef: child.session.threadRef,
     expiresAt: Date.now() + 60_000,
   } as Monitor;
-  const deps = { ...r, maxAttempts: 3, monitors: { ownedBy: async () => [watch] } };
+  const deps = { ...r, monitors: { ownedBy: async () => [watch] } };
 
   assert.equal(await deliverSubagentMail(deps, (await r.runs.get(child.run.id))!), true);
   const [progress] = await r.mailbox.pending(r.room.id);
@@ -688,12 +681,11 @@ test("a subagent that ends its turn with an armed watch stays open and reports i
 
 test("a subagent whose own subagent still works reports in progress, then its final answer reaches the root", async () => {
   const r = await rig();
-  const deps = { ...r, maxAttempts: 3 };
   const { root, lead, lane } = await delegatedTree(r);
   await r.runs.complete(root.run.id, root.leaseToken, { status: "ok", reply: "delegated" });
   await r.runs.complete(lead.run.id, lead.leaseToken, { status: "ok", reply: "started the lane" });
 
-  assert.equal(await deliverSubagentMail(deps, (await r.runs.get(lead.run.id))!), true);
+  assert.equal(await deliverSubagentMail(r, (await r.runs.get(lead.run.id))!), true);
   const [progress] = await r.mailbox.pending(r.room.id);
   assert.match(progress!.text, /kind="in_progress"/);
   assert.match(progress!.text, /started the lane/);
@@ -704,8 +696,8 @@ test("a subagent whose own subagent still works reports in progress, then its fi
   await r.mailbox.acknowledge(r.room.id, [progress!.id]);
 
   await r.runs.complete(lane.run.id, lane.leaseToken, { status: "ok", reply: "lane result" });
-  assert.equal(await deliverSubagentMail(deps, (await r.runs.get(lane.run.id))!), false);
-  assert.equal(await deliverSubagentMail(deps, (await r.runs.get(lane.run.id))!), false);
+  assert.equal(await deliverSubagentMail(r, (await r.runs.get(lane.run.id))!), false);
+  assert.equal(await deliverSubagentMail(r, (await r.runs.get(lane.run.id))!), false);
   const leadWakes = await r.runs.inFlightForThread(lead.session.threadRef);
   assert.equal(leadWakes.length, 1);
   const leadWake = leadWakes[0]!;
@@ -722,8 +714,8 @@ test("a subagent whose own subagent still works reports in progress, then its fi
     (await r.mailbox.pending(lead.session.id)).map((mail) => mail.id),
   );
   await r.runs.complete(leadWake.id, woken!.leaseToken!, { status: "ok", reply: "final report" });
-  assert.equal(await deliverSubagentMail(deps, (await r.runs.get(lane.run.id))!), true);
-  assert.equal(await deliverSubagentMail(deps, (await r.runs.get(leadWake.id))!), false);
+  assert.equal(await deliverSubagentMail(r, (await r.runs.get(lane.run.id))!), true);
+  assert.equal(await deliverSubagentMail(r, (await r.runs.get(leadWake.id))!), false);
   const [final] = await r.mailbox.pending(r.room.id);
   assert.match(final!.text, /kind="final_answer"/);
   assert.match(final!.text, /final report/);
@@ -739,21 +731,20 @@ test("a subagent whose own subagent still works reports in progress, then its fi
 
 test("a result left unread while its parent subagent was busy keeps that subagent in progress until it is woken", async () => {
   const r = await rig();
-  const deps = { ...r, maxAttempts: 3 };
   const { root, lead, lane } = await delegatedTree(r);
   await r.runs.complete(root.run.id, root.leaseToken, { status: "ok", reply: "delegated" });
   await r.runs.complete(lane.run.id, lane.leaseToken, { status: "ok", reply: "lane result" });
-  assert.equal(await deliverSubagentMail(deps, (await r.runs.get(lane.run.id))!), false);
+  assert.equal(await deliverSubagentMail(r, (await r.runs.get(lane.run.id))!), false);
   assert.deepEqual(
     (await r.runs.inFlightForThread(lead.session.threadRef)).map((run) => run.id),
     [lead.run.id],
   );
   await r.runs.complete(lead.run.id, lead.leaseToken, { status: "ok", reply: "will report back" });
-  assert.equal(await deliverSubagentMail(deps, (await r.runs.get(lead.run.id))!), true);
+  assert.equal(await deliverSubagentMail(r, (await r.runs.get(lead.run.id))!), true);
   const [progress] = await r.mailbox.pending(r.room.id);
   assert.match(progress!.text, /kind="in_progress"/);
   assert.deepEqual(await r.runs.inFlightForThread(r.room.threadRef), []);
-  assert.equal(await deliverSubagentMail(deps, (await r.runs.get(lane.run.id))!), false);
+  assert.equal(await deliverSubagentMail(r, (await r.runs.get(lane.run.id))!), false);
   const [wake] = await r.runs.inFlightForThread(lead.session.threadRef);
   assert.equal(wake!.dedupKey, `subagent-return:${lane.run.id}`);
 });
@@ -785,20 +776,18 @@ test("a subagent's wake starts a turn in its idle subagent parent; a read-only s
 
 test("a user stop above a subagent parent leaves its subagent's result as mail without waking it", async () => {
   const r = await rig();
-  const deps = { ...r, maxAttempts: 3 };
   const { root, lead, lane } = await delegatedTree(r);
   await r.signals.send(root.run.id, { kind: "abort", reason: "by user" });
   await r.runs.complete(root.run.id, root.leaseToken, { status: "silent", stopped: true });
   await r.runs.complete(lead.run.id, lead.leaseToken, { status: "ok", reply: "lead done" });
   await r.runs.complete(lane.run.id, lane.leaseToken, { status: "ok", reply: "lane result" });
-  assert.equal(await deliverSubagentMail(deps, (await r.runs.get(lane.run.id))!), true);
+  assert.equal(await deliverSubagentMail(r, (await r.runs.get(lane.run.id))!), true);
   assert.match((await r.mailbox.pending(lead.session.id))[0]!.text, /lane result/);
   assert.deepEqual(await r.runs.inFlightForThread(lead.session.threadRef), []);
 });
 
 test("a subagent's wake reaches its busy subagent parent through the mailbox and starts one turn when that turn ends", async () => {
   const r = await rig();
-  const deps = { ...r, maxAttempts: 3 };
   const { lead, lane } = await delegatedTree(r);
   const asked = await lane.api.write({ target: "parent", wake: true, text: "which region?", requestId: "q1" });
   assert.ok(asked.ok);
@@ -809,8 +798,8 @@ test("a subagent's wake reaches its busy subagent parent through the mailbox and
   );
   await r.runs.complete(lead.run.id, lead.leaseToken, { status: "ok", reply: "waiting for the lane" });
   const finished = (await r.runs.get(lead.run.id))!;
-  assert.equal(await wakeForUnreadMail(deps, finished), "woken");
-  assert.equal(await wakeForUnreadMail(deps, finished), "busy");
+  assert.equal(await wakeForUnreadMail(r, finished), "woken");
+  assert.equal(await wakeForUnreadMail(r, finished), "busy");
   const [wake] = await r.runs.inFlightForThread(lead.session.threadRef);
   assert.equal(wake!.request.delegatingRunId, lead.run.id);
   assert.equal(wake!.request.sessionSenderId, lane.session.id);
@@ -821,7 +810,7 @@ test("a subagent's wake reaches its busy subagent parent through the mailbox and
     (await r.mailbox.pending(lead.session.id)).map((mail) => mail.id),
   );
   await r.runs.complete(wake!.id, claimed!.leaseToken!, { status: "silent" });
-  assert.equal(await wakeForUnreadMail(deps, (await r.runs.get(wake!.id))!), undefined);
+  assert.equal(await wakeForUnreadMail(r, (await r.runs.get(wake!.id))!), undefined);
   const repeated = await lane.api.write({ target: "parent", wake: true, text: "which region?", requestId: "q1" });
   assert.ok(repeated.ok);
   assert.deepEqual([repeated.delivered, repeated.busy], ["queued_message", false]);
@@ -848,7 +837,7 @@ test("a user stop suppresses a lane's pending wake even when the stopped run is 
     assert.deepEqual(await r.runs.inFlightForThread(r.room.threadRef), []);
     const next = await parentRun(r);
     await r.runs.complete(next.run.id, next.leaseToken, { status: "ok", reply: "hi" });
-    assert.equal(await wakeForUnreadMail({ ...r, maxAttempts: 3 }, (await r.runs.get(next.run.id))!), undefined);
+    assert.equal(await wakeForUnreadMail(r, (await r.runs.get(next.run.id))!), undefined);
     assert.deepEqual(await r.runs.inFlightForThread(r.room.threadRef), []);
     const [mail] = await r.mailbox.pending(r.room.id);
     assert.match(mail!.text, /which region\?/);
@@ -887,12 +876,12 @@ test("an undeliverable flagged message is settled without blocking the next one;
       throw new Error("queue unavailable");
     },
   };
-  await assert.rejects(wakeForUnreadMail({ ...r, runs: unavailable, maxAttempts: 3 }, finished), /queue unavailable/);
+  await assert.rejects(wakeForUnreadMail({ ...r, runs: unavailable }, finished), /queue unavailable/);
   assert.deepEqual(
     (await r.mailbox.pending(r.room.id)).map((mail) => Boolean(mail.wake)),
     [false, true],
   );
-  assert.equal(await wakeForUnreadMail({ ...r, maxAttempts: 3 }, finished), "woken");
+  assert.equal(await wakeForUnreadMail(r, finished), "woken");
   const [poisoned, question] = await r.mailbox.pending(r.room.id);
   assert.deepEqual([poisoned!.id, poisoned!.wake], ["poisoned", undefined]);
   assert.ok(question!.wake);
@@ -900,7 +889,7 @@ test("an undeliverable flagged message is settled without blocking the next one;
   assert.ok(wake);
   const claimed = await r.runs.claimById(wake.id, "worker", 60_000);
   await r.runs.complete(wake.id, claimed!.leaseToken!, { status: "silent" });
-  assert.equal(await wakeForUnreadMail({ ...r, maxAttempts: 3 }, (await r.runs.get(wake.id))!), undefined);
+  assert.equal(await wakeForUnreadMail(r, (await r.runs.get(wake.id))!), undefined);
   assert.deepEqual(
     (await r.mailbox.pending(r.room.id)).map((mail) => mail.wake),
     [undefined, undefined],
@@ -914,7 +903,7 @@ test("a child's result is still mailed when its originating run is gone", async 
     sessionId: r.room.threadRef,
     request: { actor, conversation, surface: "slack", deliveryTarget: "D1", origin: { kind: "human" }, text: "go" },
   });
-  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const api = testSessionSyscalls(r).forTurn({
     session: r.room,
     scopeId: scope,
     request: { ...origin.request, runId: origin.id },
@@ -926,7 +915,7 @@ test("a child's result is still mailed when its originating run is gone", async 
   const childRun = (await r.runs.inFlightForThread(child.threadRef))[0]!;
   const claim = await r.runs.claimById(childRun.id, "worker", 60_000);
   await r.runs.complete(childRun.id, claim!.leaseToken!, { status: "ok", reply: "halfway" });
-  assert.equal(await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(childRun.id))!), true);
+  assert.equal(await deliverSubagentMail(r, (await r.runs.get(childRun.id))!), true);
   assert.equal((await r.mailbox.pending(r.room.id)).length, 1);
   assert.deepEqual(await r.runs.inFlightForThread(r.room.threadRef), []);
 });
@@ -942,7 +931,6 @@ test("a failed enqueue after an interrupt says the run was stopped and the earli
         throw new Error("queue unavailable");
       },
     },
-    maxAttempts: 3,
   }).forTurn({ session: roomy.room, scopeId: scope, request: { surface: "slack", conversation, actor } });
   await queuedMessage(roomy, target, roomy.room, "first");
   const out = await failing.write({ target: target.session.id, interrupt: true, text: "change" });
@@ -985,18 +973,17 @@ test("the sweep wakes a top-level parent whose turn ended without waking it for 
   const { session: child, api: childApi } = await claimedChild(r, opened.sessionId);
   const asked = await childApi.write({ target: "parent", wake: true, text: "which region?", requestId: "q1" });
   assert.deepEqual(asked.ok && [asked.delivered, asked.busy], ["queued_message", true]);
-  const deps = { ...r, maxAttempts: 3 };
-  await sweepUnreadMailWakes(deps);
+  await sweepUnreadMailWakes(r);
   assert.deepEqual(
     (await r.runs.inFlightForThread(r.room.threadRef)).map((run) => run.id),
     [p.run.id],
   );
   await r.runs.complete(p.run.id, p.leaseToken, { status: "ok", reply: "done" });
-  await sweepUnreadMailWakes(deps);
+  await sweepUnreadMailWakes(r);
   const [wake] = await r.runs.inFlightForThread(r.room.threadRef);
   assert.equal(wake?.dedupKey, `subagent-followup:${(await r.mailbox.pending(r.room.id))[0]!.id}`);
   assert.equal(wake.request.sessionSenderId, child.id);
-  await sweepUnreadMailWakes(deps);
+  await sweepUnreadMailWakes(r);
   assert.equal((await r.runs.inFlightForThread(r.room.threadRef)).length, 1);
   await r.mailbox.acknowledge(
     r.room.id,

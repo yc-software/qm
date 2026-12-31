@@ -173,6 +173,18 @@ export async function swarmFixture(
       done: () => runs.complete(run.id, claim.leaseToken!, { status: "ok", reply: "done" }),
     };
   };
+  const runForMessage = async (messageId: string) =>
+    (await runs.list()).find((run) => run.request.swarm?.messageId === messageId);
+  const claimTurn = async (runId: string) => {
+    const claimed = (await runs.claimById(runId, "worker", 60_000))!;
+    const input = {
+      ...claimed.request,
+      runId: claimed.id,
+      runLeaseToken: claimed.leaseToken!,
+      attempt: claimed.attempts,
+    };
+    return { claimed, input };
+  };
   return {
     service,
     serviceOptions,
@@ -190,6 +202,8 @@ export async function swarmFixture(
     caller,
     workerCaller,
     rootTurn,
+    runForMessage,
+    claimTurn,
     template,
   };
 }

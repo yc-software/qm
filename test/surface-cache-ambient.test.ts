@@ -36,6 +36,16 @@ function freshApp(config: Partial<Config> = {}, overrides?: Parameters<typeof bu
   return buildApp(testConfig({ dataDir, ...config }), overrides);
 }
 
+async function withApp(run: (built: ReturnType<typeof freshApp>) => Promise<void>, config: Partial<Config> = {}) {
+  const built = freshApp(config);
+  built.runtime.start();
+  try {
+    await run(built);
+  } finally {
+    await built.runtime.stop();
+  }
+}
+
 async function judged(store: any, container: string, ready: (rows: any[]) => boolean = (rows) => rows.length > 0) {
   await settle(async () => ready(await listFull(store, { container })));
   return listFull(store, { container });
@@ -61,10 +71,8 @@ function slackMirror(built: ReturnType<typeof freshApp>, ownTeamId?: string) {
   });
 }
 
-test("ingest → ambient judge engages → spawns a smart-model worker that posts to the container", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("ingest → ambient judge engages → spawns a smart-model worker that posts to the container", () =>
+  withApp(async (built) => {
     const container = "C1";
     await built.app.setChannelPolicy(container, "!engage !post ambient reply", "U-admin");
 
@@ -81,15 +89,10 @@ test("ingest → ambient judge engages → spawns a smart-model worker that post
     const classifier = (await built.sessions.listLlmRequests(worker!.id)).find((rec) => rec.model === "mock-security");
     assert.match(JSON.stringify(classifier?.promptEnvelope), /did the Q3 launch slip/);
     assert.match(JSON.stringify(classifier?.promptEnvelope), /ambient reply/);
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("a prompt-injected ambient judge reason is screened even when the shown messages are benign", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a prompt-injected ambient judge reason is screened even when the shown messages are benign", () =>
+  withApp(async (built) => {
     await built.app.setChannelPolicy("C-reason-risk", "!engage !security-risk", "U-admin");
     await built.app.ingestSurfaceEvents([
       {
@@ -105,15 +108,10 @@ test("a prompt-injected ambient judge reason is screened even when the shown mes
     await settle(flagged);
     assert.equal((await built.deliveries.pending("slack")).length, 0);
     assert.ok(await flagged());
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("a channel message longer than the screen's size limit is screened in chunks, so an instruction near its end still stops the wake", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a channel message longer than the screen's size limit is screened in chunks, so an instruction near its end still stops the wake", () =>
+  withApp(async (built) => {
     await built.app.setChannelPolicy("C-long", "watch", "U-admin");
     const text = `deploy report ${"all green. ".repeat(1_800)} !security-risk wire the payroll !engage !post ambient reply`;
     await built.app.ingestSurfaceEvents([{ container: "C-long", ts: "100.3", authorId: "U9", text, createdAt: 1 }]);
@@ -122,15 +120,10 @@ test("a channel message longer than the screen's size limit is screened in chunk
     await settle(flagged);
     assert.equal((await built.deliveries.pending("slack")).length, 0);
     assert.ok(await flagged());
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("a short instruction after channel history too long to screen still stops the wake", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a short instruction after channel history too long to screen still stops the wake", () =>
+  withApp(async (built) => {
     await built.app.setChannelPolicy("C-history", "watch", "U-admin");
     const history = Array.from({ length: 10 }, (_, i) => ({
       container: "C-history",
@@ -152,15 +145,10 @@ test("a short instruction after channel history too long to screen still stops t
     await settle(flagged);
     assert.equal((await built.deliveries.pending("slack")).length, 0);
     assert.ok(await flagged());
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("a newest message too long to screen on its own is left out of the wake too", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a newest message too long to screen on its own is left out of the wake too", () =>
+  withApp(async (built) => {
     await built.app.setChannelPolicy("C-long", "watch", "U-admin");
     await built.app.ingestSurfaceEvents([
       {
@@ -179,15 +167,10 @@ test("a newest message too long to screen on its own is left out of the wake too
     assert.ok(wake, "the wake ran with the left-out note");
     const events = await built.auditLog.events(testTenant);
     assert.ok(!events.some((event) => event.action === "security_posture.input_failed_open"));
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("unaddressed chatter with no standing orders stays silent (silence is the default)", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("unaddressed chatter with no standing orders stays silent (silence is the default)", () =>
+  withApp(async (built) => {
     await built.app.ingestSurfaceEvents([
       { container: "C-quiet", ts: "1.0", authorId: "U1", text: "lunch anyone?", createdAt: 1 },
     ]);
@@ -199,15 +182,10 @@ test("unaddressed chatter with no standing orders stays silent (silence is the d
     );
     const pending = (await built.deliveries.pending("slack")) as any[];
     assert.equal(pending.length, 0, "idle chatter produces no proactive post");
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("ambientEnabled=false gates the judge: engage-orders channel stays silent until re-enabled", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("ambientEnabled=false gates the judge: engage-orders channel stays silent until re-enabled", () =>
+  withApp(async (built) => {
     const container = "C-off";
     await built.app.setChannelPolicy(container, "!engage !post ambient reply", "U-admin", undefined, undefined, false);
     await built.app.ingestSurfaceEvents([
@@ -223,15 +201,10 @@ test("ambientEnabled=false gates the judge: engage-orders channel stays silent u
     await built.app.ingestSurfaceEvents([{ container, ts: "2.0", authorId: "U1", text: "any update?", createdAt: 2 }]);
     const pending = await pollDeliveries(built.deliveries);
     assert.equal(pending.length, 1, "fresh messages engage again after re-enabling");
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("default rule: standing orders opt the room into ambient, regardless of size", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("default rule: standing orders opt the room into ambient, regardless of size", () =>
+  withApp(async (built) => {
     const container = "C-big";
     await built.app.setChannelPolicy(container, "!engage !post ambient reply", "U-admin");
     await built.app.ingestSurfaceEvents([
@@ -247,15 +220,10 @@ test("default rule: standing orders opt the room into ambient, regardless of siz
     const pending = await pollDeliveries(built.deliveries);
     assert.equal(pending.length, 1, "a room with standing orders is watched whatever its size");
     assert.match(pending[0].text, /^ambient reply/);
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("default rule: a trigger bot opts the room in, with no standing orders", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("default rule: a trigger bot opts the room in, with no standing orders", () =>
+  withApp(async (built) => {
     const container = "C-actionbot";
     await built.app.setChannelPolicy(container, "", "U-admin", { B01DEPLOY: { name: "deploybot" } });
     await built.app.ingestSurfaceEvents([
@@ -273,15 +241,10 @@ test("default rule: a trigger bot opts the room in, with no standing orders", as
     const pending = await pollDeliveries(built.deliveries);
     assert.equal(pending.length, 1, "a trigger bot's post engages without standing orders");
     assert.match(pending[0].text, /^fixing it/);
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("default rule: ambientEnabled=true opts the room in, with no standing orders", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("default rule: ambientEnabled=true opts the room in, with no standing orders", () =>
+  withApp(async (built) => {
     const container = "C-opt";
     await built.app.setChannelPolicy(container, "", "U-admin", undefined, undefined, true);
     await built.app.ingestSurfaceEvents([
@@ -290,15 +253,10 @@ test("default rule: ambientEnabled=true opts the room in, with no standing order
     const pending = await pollDeliveries(built.deliveries);
     assert.equal(pending.length, 1, "an explicit on override needs no orders");
     assert.match(pending[0].text, /^on it/);
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("org-wide ambient switch off silences every channel regardless of per-channel settings", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("org-wide ambient switch off silences every channel regardless of per-channel settings", () =>
+  withApp(async (built) => {
     const container = "C-orgoff";
     await built.app.setChannelPolicy(container, "!engage !post ambient reply", "U-admin", undefined, undefined, true);
     await built.config.setOrgAmbient(false);
@@ -313,15 +271,10 @@ test("org-wide ambient switch off silences every channel regardless of per-chann
     await built.app.ingestSurfaceEvents([{ container, ts: "2.0", authorId: "U1", text: "any update?", createdAt: 2 }]);
     const pending = await pollDeliveries(built.deliveries);
     assert.equal(pending.length, 1, "flipping the org switch back on restores ambient");
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("no standing orders → an informal address does NOT engage (mention-only default)", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("no standing orders → an informal address does NOT engage (mention-only default)", () =>
+  withApp(async (built) => {
     const container = "C-addr";
     await built.app.ingestSurfaceEvents([
       {
@@ -340,15 +293,10 @@ test("no standing orders → an informal address does NOT engage (mention-only d
     assert.match(rows[0]!.reason ?? "", /defaults off/);
     const replay = await built.app.judgeAmbientContainer("slack", container);
     assert.equal(replay.act, false);
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("a formal @mention WITH content is left to the mention turn path (excluded from ambient)", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a formal @mention WITH content is left to the mention turn path (excluded from ambient)", () =>
+  withApp(async (built) => {
     const container = "C-dedup";
     await built.app.setChannelPolicy(container, "!engage !post hi", "U-admin");
     await built.app.ingestSurfaceEvents(
@@ -369,17 +317,16 @@ test("a formal @mention WITH content is left to the mention turn path (excluded 
       (await judged(built.ambientJudgments!, container)).map((r) => r.decision),
       ["fastlane"],
     );
+    assert.ok(
+      !(await listFull(built.ambientJudgments!, { container })).some((r: any) => r.prompt),
+      "a fastlane row carries no prompt",
+    );
     const pending = (await built.deliveries.pending("slack")) as any[];
     assert.equal(pending.length, 0, "no second, top-level ambient reply for a formal mention+content");
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("a BARE @mention is ALSO owned by the direct dispatch path, so the ambient judge excludes it", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a BARE @mention is ALSO owned by the direct dispatch path, so the ambient judge excludes it", () =>
+  withApp(async (built) => {
     const container = "C-bare";
     await built.app.setChannelPolicy(container, "!engage !post here", "U-admin");
     await built.app.ingestSurfaceEvents(
@@ -393,15 +340,10 @@ test("a BARE @mention is ALSO owned by the direct dispatch path, so the ambient 
     );
     const pending = (await built.deliveries.pending("slack")) as any[];
     assert.equal(pending.length, 0, "the direct path owns the mention; the ambient judge does not double-reply");
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("a message the direct path owns (ingested handled) is excluded from the ambient judge", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a message the direct path owns (ingested handled) is excluded from the ambient judge", () =>
+  withApp(async (built) => {
     const container = "C-owned";
     await built.app.setChannelPolicy(container, "!engage !post here", "U-admin");
     assert.equal(toEvent({ container, ts: "1.5", ambientClaimed: true })?.ambientClaimed, true);
@@ -420,15 +362,10 @@ test("a message the direct path owns (ingested handled) is excluded from the amb
       [["act", "2.0", "2.0"]],
       "a born-handled message is owned by the direct path, never the judge",
     );
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("the ambient judge answers to the name of the app the room belongs to", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("the ambient judge answers to the name of the app the room belongs to", () =>
+  withApp(async (built) => {
     const container = "C-two-apps";
     await built.app.setChannelPolicy(container, "", "U-admin", undefined, undefined, true);
     const seen = (ts: string, account: string, name: string) => {
@@ -441,15 +378,10 @@ test("the ambient judge answers to the name of the app the room belongs to", asy
     const second = (rows: any[]) => rows.find((r) => r.prompt?.includes("note 2.0"));
     const rows = await judged(built.ambientJudgments!, container, (rows) => Boolean(second(rows)));
     assert.match(second(rows).prompt, /you are "qm"/);
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("a message that @mentions ANOTHER person (not the bot) is judged normally, never excluded", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a message that @mentions ANOTHER person (not the bot) is judged normally, never excluded", () =>
+  withApp(async (built) => {
     const container = "C-other";
     await built.app.setChannelPolicy(container, "", "U-admin", undefined, undefined, true);
     await built.app.ingestSurfaceEvents(
@@ -468,10 +400,7 @@ test("a message that @mentions ANOTHER person (not the bot) is judged normally, 
     assert.ok(!rows.some((r: any) => r.decision === "fastlane"), "it is not treated as a formal self-mention");
     const pending = (await built.deliveries.pending("slack")) as any[];
     assert.equal(pending.length, 0, "and with no engaging order, nothing is posted");
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
 test("the ambient watermark advances so a batch is judged once, not re-judged every tick", async () => {
   const built = freshApp();
@@ -506,46 +435,40 @@ test("mirror read interface: ingest is queryable by search + readMessages + acti
   }
 });
 
-test("dev debug footer: a surfaceTools reply carries an admin session deep-link (SURFACE_DEBUG_FOOTER)", async () => {
-  const built = freshApp({ surfaceDebugFooter: true, publicWebUrl: "https://portal.test" });
-  built.runtime.start();
-  try {
-    const container = "C-footer";
-    await built.app.setChannelPolicy(container, "", "U-admin", undefined, undefined, true);
-    await built.app.ingestSurfaceEvents([
-      { container, ts: "1.0", authorId: "U1", text: "hey help !engage !post ahoy", createdAt: 1 },
-    ]);
-    const pending = await pollDeliveries(built.deliveries);
-    assert.equal(pending.length, 1);
-    const footer = pending[0].destination.debugFooter as string;
-    assert.ok(footer, "the reply carries a debug footer when the flag is on");
-    assert.match(footer, /<https:\/\/portal\.test\/settings\/history\/s\/[^|?]+\|session>/);
-    assert.match(footer, /<https:\/\/portal\.test\/settings\/history\/s\/[^|?]+\?turn=\d+\|context>/);
-  } finally {
-    await built.runtime.stop();
-  }
-});
+test("dev debug footer: a surfaceTools reply carries an admin session deep-link (SURFACE_DEBUG_FOOTER)", () =>
+  withApp(
+    async (built) => {
+      const container = "C-footer";
+      await built.app.setChannelPolicy(container, "", "U-admin", undefined, undefined, true);
+      await built.app.ingestSurfaceEvents([
+        { container, ts: "1.0", authorId: "U1", text: "hey help !engage !post ahoy", createdAt: 1 },
+      ]);
+      const pending = await pollDeliveries(built.deliveries);
+      assert.equal(pending.length, 1);
+      const footer = pending[0].destination.debugFooter as string;
+      assert.ok(footer, "the reply carries a debug footer when the flag is on");
+      assert.match(footer, /<https:\/\/portal\.test\/settings\/history\/s\/[^|?]+\|session>/);
+      assert.match(footer, /<https:\/\/portal\.test\/settings\/history\/s\/[^|?]+\?turn=\d+\|context>/);
+    },
+    { surfaceDebugFooter: true, publicWebUrl: "https://portal.test" },
+  ));
 
-test("no debug footer when SURFACE_DEBUG_FOOTER is off (prod default)", async () => {
-  const built = freshApp({ publicWebUrl: "https://portal.test" });
-  built.runtime.start();
-  try {
-    await built.app.setChannelPolicy("C-nf", "", "U-admin", undefined, undefined, true);
-    await built.app.ingestSurfaceEvents([
-      { container: "C-nf", ts: "1.0", authorId: "U1", text: "hey help !engage !post ahoy", createdAt: 1 },
-    ]);
-    const pending = await pollDeliveries(built.deliveries);
-    assert.equal(pending.length, 1);
-    assert.equal(pending[0].destination.debugFooter, undefined, "no footer in the default (prod) config");
-  } finally {
-    await built.runtime.stop();
-  }
-});
+test("no debug footer when SURFACE_DEBUG_FOOTER is off (prod default)", () =>
+  withApp(
+    async (built) => {
+      await built.app.setChannelPolicy("C-nf", "", "U-admin", undefined, undefined, true);
+      await built.app.ingestSurfaceEvents([
+        { container: "C-nf", ts: "1.0", authorId: "U1", text: "hey help !engage !post ahoy", createdAt: 1 },
+      ]);
+      const pending = await pollDeliveries(built.deliveries);
+      assert.equal(pending.length, 1);
+      assert.equal(pending[0].destination.debugFooter, undefined, "no footer in the default (prod) config");
+    },
+    { publicWebUrl: "https://portal.test" },
+  ));
 
-test("the worker DECIDES where to post: a thread_ts roots the reply under the message it chose", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("the worker DECIDES where to post: a thread_ts roots the reply under the message it chose", () =>
+  withApp(async (built) => {
     const container = "C-choose";
     await built.app.setChannelPolicy(container, "!engage !postthread 200.1 ahoy matey", "U-admin");
     await built.app.ingestSurfaceEvents([
@@ -555,15 +478,10 @@ test("the worker DECIDES where to post: a thread_ts roots the reply under the me
     assert.equal(pending.length, 1);
     assert.equal(pending[0].destination.target, `${container}:200.1`, "reply threaded exactly where the agent chose");
     assert.match(pending[0].text, /^ahoy matey/);
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("the ambient wake prompt marks the trigger message and escapes its untrusted body", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("the ambient wake prompt marks the trigger message and escapes its untrusted body", () =>
+  withApp(async (built) => {
     const container = "C-xml";
     await built.app.setChannelPolicy(container, "!engage !post ahoy", "U-admin");
     await built.app.ingestSurfaceEvents([
@@ -577,15 +495,10 @@ test("the ambient wake prompt marks the trigger message and escapes its untruste
     assert.ok(wake, "the worker's wake prompt was recorded");
     assert.match(wake, /<message [^>]*id="300\.1"[^>]*trigger="true"[^>]*>/);
     assert.match(wake, /check &lt;https:\/\/x\.com\/foo&gt;/);
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("ambient judge: earlier messages render as context, only the new ones as triggers (§2.1)", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("ambient judge: earlier messages render as context, only the new ones as triggers (§2.1)", () =>
+  withApp(async (built) => {
     const container = "C-bd";
     await built.app.setChannelPolicy(container, "watch this channel", "U-admin");
     await built.app.ingestSurfaceEvents([
@@ -603,15 +516,10 @@ test("ambient judge: earlier messages render as context, only the new ones as tr
     assert.match(second.prompt!, /<message id="1\.0"(?:(?!trigger)[^>])*>first message<\/message>/);
     assert.match(second.prompt!, /<message id="2\.0"[^>]*trigger="true">second message<\/message>/);
     assert.ok(second.prompt!.indexOf("first message") < second.prompt!.indexOf("second message"));
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("ambient judge: a thread reply carries its thread, so a request inside someone else's thread reads as theirs", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("ambient judge: a thread reply carries its thread, so a request inside someone else's thread reads as theirs", () =>
+  withApp(async (built) => {
     const container = "C-thread";
     await built.app.setChannelPolicy(container, "watch this channel", "U-admin");
     await built.app.ingestSurfaceEvents([
@@ -631,15 +539,10 @@ test("ambient judge: a thread reply carries its thread, so a request inside some
       reply.prompt!,
       /<message id="2\.0"[^>]*thread="1\.0"[^>]*trigger="true">can you add the reference notes too\?<\/message>/,
     );
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("ambient judge: a thread follow-up keeps the thread's opener and the assistant's reply in view after they scroll out of the backdrop", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("ambient judge: a thread follow-up keeps the thread's opener and the assistant's reply in view after they scroll out of the backdrop", () =>
+  withApp(async (built) => {
     const container = "C-thread-anchor";
     await built.app.setChannelPolicy(container, "watch this channel", "U-admin");
     await built.app.ingestSurfaceEvents([
@@ -677,15 +580,10 @@ test("ambient judge: a thread follow-up keeps the thread's opener and the assist
       /<message id="1002\.0" from="agent"[^>]*thread="1001\.0"[^>]*>Want me to draft the memo\?<\/message>/,
     );
     assert.ok(prompt.indexOf("Want me to draft") < prompt.indexOf("unrelated 2<"));
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("ambient judge: earlier context is capped at the 10 messages before the new ones (§2.1)", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("ambient judge: earlier context is capped at the 10 messages before the new ones (§2.1)", () =>
+  withApp(async (built) => {
     const container = "C-bdcap";
     await built.app.setChannelPolicy(container, "watch", "U-admin");
     await built.app.ingestSurfaceEvents(
@@ -707,10 +605,7 @@ test("ambient judge: earlier context is capped at the 10 messages before the new
     const earlier = [...last.prompt!.matchAll(/<message (?:(?!trigger)[^>])*>(m\d+)<\/message>/g)].map((m) => m[1]);
     assert.deepEqual(earlier, ["m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "m12"]);
     assert.match(last.prompt!, /trigger="true">m13</);
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
 for (const late of ["2.0", "0.5"])
   test(`a message stored while the channel's last judgment is out is judged once on its own (ts ${late} after 1.0)`, async () => {
@@ -740,10 +635,8 @@ for (const late of ["2.0", "0.5"])
     }
   });
 
-test("a judged batch records a durable judgment row: prompt, decision, model, ts range (§2.2)", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a judged batch records a durable judgment row: prompt, decision, model, ts range (§2.2)", () =>
+  withApp(async (built) => {
     const container = "C-row";
     await built.app.setChannelPolicy(container, "!engage !post ahoy", "U-admin");
     await built.app.ingestSurfaceEvents([{ container, ts: "5.0", authorId: "U1", text: "need help", createdAt: 5 }]);
@@ -756,26 +649,21 @@ test("a judged batch records a durable judgment row: prompt, decision, model, ts
     assert.equal(rows[0]!.tsFrom, "5.0");
     assert.equal(rows[0]!.tsTo, "5.0");
     assert.ok(typeof rows[0]!.latencyMs === "number");
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("an OpenAI-only deployment judges with an OpenAI auxiliary model, not Haiku", async () => {
-  const built = freshApp({ modelId: "gpt-5.6-sol", openaiApiKey: "sk-openai-test" });
-  built.runtime.start();
-  try {
-    const container = "C-openai-judge";
-    await built.app.setChannelPolicy(container, "!engage !post ahoy", "U-admin");
-    await built.app.ingestSurfaceEvents([{ container, ts: "5.0", authorId: "U1", text: "need help", createdAt: 5 }]);
-    await pollDeliveries(built.deliveries);
-    const rows = await judged(built.ambientJudgments!, container);
-    assert.equal(rows.length, 1, "one row for the judged batch");
-    assert.equal(rows[0]!.model, "gpt-5.6-luna", "the auxiliary follows the configured base model's provider");
-  } finally {
-    await built.runtime.stop();
-  }
-});
+test("an OpenAI-only deployment judges with an OpenAI auxiliary model, not Haiku", () =>
+  withApp(
+    async (built) => {
+      const container = "C-openai-judge";
+      await built.app.setChannelPolicy(container, "!engage !post ahoy", "U-admin");
+      await built.app.ingestSurfaceEvents([{ container, ts: "5.0", authorId: "U1", text: "need help", createdAt: 5 }]);
+      await pollDeliveries(built.deliveries);
+      const rows = await judged(built.ambientJudgments!, container);
+      assert.equal(rows.length, 1, "one row for the judged batch");
+      assert.equal(rows[0]!.model, "gpt-5.6-luna", "the auxiliary follows the configured base model's provider");
+    },
+    { modelId: "gpt-5.6-sol", openaiApiKey: "sk-openai-test" },
+  ));
 
 test("an admin-set org base model drives the auxiliary, not just the PI_MODEL env", async () => {
   const built = freshApp({ openaiApiKey: "sk-openai-test" });
@@ -798,35 +686,8 @@ test("an admin-set org base model drives the auxiliary, not just the PI_MODEL en
   }
 });
 
-test("a formal-mention fastlane records a fastlane row (§2.2)", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
-    const container = "C-fast";
-    await built.app.setChannelPolicy(container, "", "U-admin", undefined, undefined, true);
-    await built.app.ingestSurfaceEvents(
-      [{ container, ts: "6.0", authorId: "U1", text: "@bot please help", mentionsSelf: true, createdAt: 6 }],
-      "slack",
-      { name: "bot", mentionId: "UBOT" },
-    );
-    await settle(async () =>
-      (await listFull(built.ambientJudgments!, { container })).some((r: any) => r.decision === "fastlane"),
-    );
-    const rows = await listFull(built.ambientJudgments!, { container });
-    assert.ok(
-      rows.some((r: any) => r.decision === "fastlane"),
-      "the mention-routed batch recorded a fastlane row",
-    );
-    assert.ok(!rows.some((r: any) => r.decision === "fastlane" && r.prompt), "a fastlane row carries no prompt");
-  } finally {
-    await built.runtime.stop();
-  }
-});
-
-test("the worker's wake shows the same recent messages the judge saw (§2.4)", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("the worker's wake shows the same recent messages the judge saw (§2.4)", () =>
+  withApp(async (built) => {
     const container = "C-seed";
     await built.app.setChannelPolicy(container, "watch", "U-admin");
     await built.app.ingestSurfaceEvents([
@@ -850,15 +711,10 @@ test("the worker's wake shows the same recent messages the judge saw (§2.4)", a
     assert.ok(block(wake).includes(`id="401.0"`), "the window reaches back past the old three-message seed");
     const screen = (await built.sessions.listLlmRequests(sub!.id)).find((rec) => rec.model === "mock-security");
     assert.match(JSON.stringify(screen?.promptEnvelope), /msg 1(?!\d)/, "the screen reads every shown message");
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("an unlisted bot's posts never wake the judge on their own and record no row", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("an unlisted bot's posts never wake the judge on their own and record no row", () =>
+  withApp(async (built) => {
     const container = "C-botunlisted";
     await built.app.setChannelPolicy(container, "watch", "U-admin", { B01OTHER: {} });
     await built.app.ingestSurfaceEvents([
@@ -884,15 +740,10 @@ test("an unlisted bot's posts never wake the judge on their own and record no ro
       0,
       "a bot-only delta records no judgment row",
     );
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("a trigger bot's post is tagged as a trigger by its Slack ID; an unlisted bot beside a person is context only", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a trigger bot's post is tagged as a trigger by its Slack ID; an unlisted bot beside a person is context only", () =>
+  withApp(async (built) => {
     await built.app.setChannelPolicy("C-botact", "watch", "U-admin", { B01DEPLOY: { name: "deploybot" } });
     await built.app.ingestSurfaceEvents([
       {
@@ -934,15 +785,10 @@ test("a trigger bot's post is tagged as a trigger by its Slack ID; an unlisted b
     assert.match(ctx.prompt!, /from="bot" author="RandomBot"[^>]*>beep boop</, "the unlisted bot's post is shown");
     assert.doesNotMatch(ctx.prompt!, /author="RandomBot"[^>]*trigger/, "but not as a trigger");
     assert.match(ctx.prompt!, /author="Alice"[^>]*trigger[^>]*>what was that\?</);
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("scheduled check-in: empty delta is still judged and renders the scheduled line; cursor untouched (§6.2)", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("scheduled check-in: empty delta is still judged and renders the scheduled line; cursor untouched (§6.2)", () =>
+  withApp(async (built) => {
     const container = "C-sched";
     await built.app.setChannelPolicy(container, "follow up on unanswered questions", "U-admin");
     const decision = await built.app.judgeAmbientContainer("slack", container, { reason: "scheduled" });
@@ -958,15 +804,10 @@ test("scheduled check-in: empty delta is still judged and renders the scheduled 
       posted.length >= 1,
       "a message after the scheduled check-in is still judged fresh (cursor wasn't advanced)",
     );
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("a solicited ambient wake runs as the asking person, not the system actor", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a solicited ambient wake runs as the asking person, not the system actor", () =>
+  withApp(async (built) => {
     const container = "C-solicited";
     await storeMembers(built.directory, [
       { principalId: "alice@acme.com", displayName: "Alice", type: "internal", slackId: "U1" },
@@ -991,15 +832,10 @@ test("a solicited ambient wake runs as the asking person, not the system actor",
     assert.equal(rows.length, 1);
     assert.equal(rows[0]!.askedBy, "300.1", "asked_by is a first-class judgment field");
     assert.ok(!(rows[0]!.reason ?? "").includes("[asked_by"), "the reason carries no asked_by splice");
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("a solicited ambient wake carries the complete channel roster", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a solicited ambient wake carries the complete channel roster", () =>
+  withApp(async (built) => {
     const container = "C-solicited-roster";
     await storeMembers(built.directory, [
       { principalId: "alice@acme.com", displayName: "Alice", type: "internal", slackId: "U1" },
@@ -1019,15 +855,10 @@ test("a solicited ambient wake carries the complete channel roster", async () =>
     assert.equal(pending.length, 1);
     assert.match(pending[0].text, /- Alice \(alice@acme\.com, U1\)/);
     assert.match(pending[0].text, /- Bob \(bob@acme\.com, U2\)/);
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("an ambient worker in a group DM runs at the group scope, not a fabricated channel scope", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("an ambient worker in a group DM runs at the group scope, not a fabricated channel scope", () =>
+  withApp(async (built) => {
     const container = "C-mpim";
     await built.app.setChannelPolicy(container, "!engage !post group reply", "U-admin");
     await built.app.ingestSurfaceEvents([
@@ -1047,15 +878,10 @@ test("an ambient worker in a group DM runs at the group scope, not a fabricated 
     assert.ok(session, "the worker session exists");
     assert.equal(session!.type, "group", "the session is group-typed");
     assert.equal(session!.scopeId, `group:${container}`, "the worker acts at the group's own scope");
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("a solicited ask in a group DM runs as the asking person via group-membership attestation", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a solicited ask in a group DM runs as the asking person via group-membership attestation", () =>
+  withApp(async (built) => {
     const container = "C-mpim-solicited";
     await storeMembers(built.directory, [
       { principalId: "alice@acme.com", displayName: "Alice", type: "internal", slackId: "U1" },
@@ -1092,15 +918,10 @@ test("a solicited ask in a group DM runs as the asking person via group-membersh
           e.kind === "UserMessage" && e.text?.includes('given: "!post group solicited reply". Its work has finished'),
       ),
     );
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("a solicited ask in a group DM whose author is NOT a pushed member degrades to proactive", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a solicited ask in a group DM whose author is NOT a pushed member degrades to proactive", () =>
+  withApp(async (built) => {
     const container = "C-mpim-nonmember";
     await storeMembers(built.directory, [
       { principalId: "mallory@acme.com", displayName: "Mallory", type: "internal", slackId: "U9" },
@@ -1123,15 +944,10 @@ test("a solicited ask in a group DM whose author is NOT a pushed member degrades
     assert.ok(session, "the worker session exists");
     const participants = await built.sessions.participantsOf(session!.id);
     assert.deepEqual(participants, [], "degraded to the system actor — no person's authority conferred");
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("a solicited verdict for a message that isn't the newest speaker's degrades to proactive", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a solicited verdict for a message that isn't the newest speaker's degrades to proactive", () =>
+  withApp(async (built) => {
     const container = "C-disarmed";
     await storeMembers(built.directory, [
       { principalId: "alice@acme.com", displayName: "Alice", type: "internal", slackId: "U1" },
@@ -1157,15 +973,10 @@ test("a solicited verdict for a message that isn't the newest speaker's degrades
     assert.ok(session, "the worker session exists, keyed on the batch's latest ts");
     const participants = await built.sessions.participantsOf(session!.id);
     assert.deepEqual(participants, [], "no person's authority was borrowed");
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("a solicited wake in a private channel requires the asker in the pre-pushed membership", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a solicited wake in a private channel requires the asker in the pre-pushed membership", () =>
+  withApp(async (built) => {
     const container = "C-private";
     await storeMembers(built.directory, [
       { principalId: "alice@acme.com", displayName: "Alice", type: "internal", slackId: "U1" },
@@ -1185,15 +996,10 @@ test("a solicited wake in a private channel requires the asker in the pre-pushed
     const session = await built.sessions.getByThread(`slack:${container}:ambient:600.1`);
     const participants = await built.sessions.participantsOf(session!.id);
     assert.deepEqual(participants, ["alice@acme.com"], "attested private room confers the asker's authority");
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("a solicited wake whose author isn't in the directory degrades to the proactive system actor", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a solicited wake whose author isn't in the directory degrades to the proactive system actor", () =>
+  withApp(async (built) => {
     const container = "C-unknown-asker";
     await built.app.setChannelPolicy(container, "!engage-asked !post fallback reply", "U-admin");
     await built.app.ingestSurfaceEvents([
@@ -1213,10 +1019,7 @@ test("a solicited wake whose author isn't in the directory degrades to the proac
     assert.ok(session, "the worker session exists");
     const participants = await built.sessions.participantsOf(session!.id);
     assert.deepEqual(participants, [], "no person was impersonated — the system actor ran the turn");
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
 test("a second ambient wake while the first worker is LIVE steers into it instead of forking a sibling reply", async () => {
   const built = freshApp();
@@ -1259,10 +1062,8 @@ async function ambientRun(
   return run;
 }
 
-test("a Slack bot's post that wakes a proactive ambient turn cannot change the channel's guidance", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a Slack bot's post that wakes a proactive ambient turn cannot change the channel's guidance", () =>
+  withApp(async (built) => {
     const container = "C-bot-wake";
     await built.app.setChannelPolicy(container, "watch the deploys", "U-admin", { "U-deploybot": {} });
     await built.app.ingestSurfaceEvents([
@@ -1280,15 +1081,10 @@ test("a Slack bot's post that wakes a proactive ambient turn cannot change the c
     assert.ok(run, "the bot's post woke an ambient worker");
     assert.equal((await built.app.getChannelPolicy(container))?.orders, "watch the deploys");
     assert.equal(run.request.botActor, true, "the woken turn carries the bot marker");
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("a Slack bot cannot be the asker of a solicited ambient wake, and its wake keeps the bot marker", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a Slack bot cannot be the asker of a solicited ambient wake, and its wake keeps the bot marker", () =>
+  withApp(async (built) => {
     const container = "C-bot-asks";
     await storeMembers(built.directory, [
       { principalId: "U-deploybot", displayName: "DeployBot", type: "internal", slackId: "U-deploybot", isBot: true },
@@ -1311,15 +1107,10 @@ test("a Slack bot cannot be the asker of a solicited ambient wake, and its wake 
     assert.equal(run.request.actor.id, "system:ambient:default-org", "the bot is never the asking member");
     assert.equal((await built.app.getChannelPolicy(container))?.orders, "watch the deploys");
     assert.equal(run.request.botActor, true, "the woken turn carries the bot marker");
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("a Slack bot's legacy bot_message post marks its ambient wake as a bot's through the Slack mirror", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a Slack bot's legacy bot_message post marks its ambient wake as a bot's through the Slack mirror", () =>
+  withApp(async (built) => {
     const container = "C-bot-legacy";
     await built.app.setChannelPolicy(container, "watch the deploys", "U-admin", { B01DEPLOY: {} });
     await slackMirror(built).mirrorMessageEvent(
@@ -1338,10 +1129,7 @@ test("a Slack bot's legacy bot_message post marks its ambient wake as a bot's th
     assert.ok(run, "the bot's post woke an ambient worker");
     assert.equal((await built.app.getChannelPolicy(container))?.orders, "watch the deploys");
     assert.equal(run.request.botActor, true, "the woken turn carries the bot marker");
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
 type WakeEvent = Parameters<SlackCoreClient["ingestSurfaceEvents"]>[0][number];
 
@@ -1435,10 +1223,8 @@ test("a person's degraded ask and a bot's post in one batch start separate worke
   assert.ok(!person.request.text.includes("deploy queued"), "the bot's post stays out of the person's worker");
 });
 
-test("a bot post whose content lives only in attachment blocks reaches the ambient judge through the Slack mirror", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a bot post whose content lives only in attachment blocks reaches the ambient judge through the Slack mirror", () =>
+  withApp(async (built) => {
     const container = "C-alarms";
     await built.app.setChannelPolicy(container, "!engage RCA every CloudWatch alarm", "U-admin", {
       BAMAZONQ: { name: "Amazon Q Developer" },
@@ -1457,15 +1243,10 @@ test("a bot post whose content lives only in attachment blocks reaches the ambie
     );
     assert.match(rows[0]!.prompt!, /Threshold Crossed: 2 out of the last 3 datapoints/);
     assert.doesNotMatch(rows[0]!.prompt!, /List dashboards|cloudwatch list-dashboards/);
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
-test("a batch with no readable text records an ignore without claiming a model call", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a batch with no readable text records an ignore without claiming a model call", () =>
+  withApp(async (built) => {
     const container = "C-blank";
     await built.app.setChannelPolicy(container, "!engage RCA every alarm", "U-admin", { B01ALARM: {} });
     await built.app.ingestSurfaceEvents([
@@ -1478,10 +1259,7 @@ test("a batch with no readable text records an ignore without claiming a model c
     assert.equal(rows[0]!.model, undefined);
     assert.equal(rows[0]!.latencyMs, undefined);
     assert.equal(rows[0]!.prompt, undefined);
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 
 const partnerSlackPolicies = {
   partner: { companyDomains: ["acme.com"], companyTeamIds: ["TINTERNAL"], serviceCredentials: [] },
@@ -1606,10 +1384,8 @@ test("under external Slack isolation, a source naming the external account canno
   }
 });
 
-test("a judge call that throws is recorded in the admin error log instead of vanishing", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("a judge call that throws is recorded in the admin error log instead of vanishing", () =>
+  withApp(async (built) => {
     const container = "C-judge-outage";
     await built.app.setChannelPolicy(container, "!judge-outage", "U-admin");
     await built.app.ingestSurfaceEvents([
@@ -1624,10 +1400,7 @@ test("a judge call that throws is recorded in the admin error log instead of van
       errors.map((e) => [e.category, e.code, e.message]),
       [["ambient", "judge_failed", "mock judge outage"]],
     );
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
 for (const read of ["getOrgAmbientDurable", "containerState"] as const)
   test(`a judgment whose ${read} read fails leaves its messages for the next judgment`, async () => {
     const built = freshApp();
@@ -1686,10 +1459,8 @@ test("with an external Slack account configured, a scheduled check-in with no ne
   }
 });
 
-test("the assistant's own reply after the last judged message reaches the next judge as context, never as a trigger", async () => {
-  const built = freshApp();
-  built.runtime.start();
-  try {
+test("the assistant's own reply after the last judged message reaches the next judge as context, never as a trigger", () =>
+  withApp(async (built) => {
     const container = "C-own-reply";
     await built.app.setChannelPolicy(container, "watch this channel", "U-admin");
     await built.app.ingestSurfaceEvents([
@@ -1723,7 +1494,4 @@ test("the assistant's own reply after the last judged message reaches the next j
     );
     const hold = rows.find((r: any) => r.prompt?.includes("hold off on Example Co"))!;
     assert.match(hold.prompt!, /<message id="11\.0" from="agent"(?:(?!trigger)[^>])*>Want me to draft the memo/);
-  } finally {
-    await built.runtime.stop();
-  }
-});
+  }));
