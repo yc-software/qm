@@ -7406,7 +7406,7 @@ h3.ambient-field-label {
 }
 .ambient-bot-id {
   color: var(--muted-foreground);
-  font-size: var(--font-12);
+  font-size: inherit;
 }
 .ambient-bot-add {
   display: flex;
@@ -12002,7 +12002,7 @@ body.app-edit-embed .main {
 }
 .project-icon-section {
   padding: 10px 6px 4px;
-  font-size: var(--font-12, 12px);
+  font-size: 12px;
   font-weight: 500;
   color: var(--muted-foreground);
 }
