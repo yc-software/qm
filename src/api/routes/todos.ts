@@ -17,6 +17,7 @@ export const todoRoutes: ReadonlyArray<Route<ApiCtx>> = withInternalAudience(
     {
       method: "GET",
       path: "/v1/todos",
+      browser: "self",
       actor: "person",
       auth: "source",
       handle: async (ctx) => {
