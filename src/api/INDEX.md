@@ -113,6 +113,8 @@ Sessions and shared chats (`src/api/app-sessions.ts`, `src/api/app-participants.
 
 Files, skills and SOUL (`src/api/app-sessions.ts`, `src/api/app-skills.ts`)
 
+- Registration and reconciliation failures use `src/api/app-skills.ts#recordImportFailure`. The import record has the same shape as a tracked MCP listing limit failure (`src/skills/skill-pack-store.ts#failedImport`).
+
 - A file can be uploaded into a scope the uploader can use; the call passes `maxBytes: MAX_ATTACHMENT_BYTES` to the file store. The file's home is the uploader's personal scope unless the scope is a persona; the creation scope then gets a `read` grant (`src/api/app-sessions.ts#async uploadFileForViewer(`, `src/api/app-sessions.ts#holdsItsFiles`).
 - Can't edit file content unless the editor manages the file's home, the file is not a vision attachment, and `If-Match` is `*` or a strong tag equal to the stored blob (`src/files/file-artifact-store.ts#parseIfMatch`). Identity is re-checked with a forced refresh before the write (`src/api/app-sessions.ts#async editFileForViewer(`, refusals in `src/api/app-types.ts#type FileEditRefusal`).
 - Can't read a resource owned by the actor's own personal scope on own-scope bot work (`src/resolution/context-filter.ts#loadsScopeContext`). Otherwise `src/api/app-sessions.ts#sharedResourceReadable` allows: in the actor's private context, resources owned by or granted to one of the viewer's scopes; in a room, resources owned by the room scope, by the org scope if the room is all-internal, or granted so that they reach the room.
@@ -138,6 +140,8 @@ Credential brokers, context and meetings
 - Surface context pulls wait 25 s by default, polling every 100 ms; file pulls wait `CONTEXT_REQUEST_EXPIRY_MS` (`src/api/surface-context-puller.ts#FULFILL_WAIT_MS`). Roster checks (`src/api/surface-context-puller.ts#MAX_ROSTER_DETECTION_LAG_MS`) back off to one poll per second so the timer adds at most one second to a completed refresh. At 13 s to completion this takes 16 polls instead of 130 at fixed cadence; uncapped doubling would not observe completion until the 25 s deadline.
 - Meeting calendar reads the primary Google Calendar; no token, 401 or 403 means `not_connected`. Cancelled, declined, all-day, working-location, out-of-office and focus-time events are dropped (`src/api/meeting-calendar.ts#meetingEvent`). For the agenda and the upcoming hint an event counts as a meeting when it has another attendee or a video link; upcoming means it started under 5 minutes ago or starts within 15 minutes (`src/api/meeting-calendar.ts#UPCOMING_WITHIN_MS`).
 - Only an internal person with an admin role can trust the outsiders in a Slack room, and not when the organization or a missing identity blocks it; `trustOutsiders` rechecks both, stores the outsiders on that room and audits it (`src/api/slack-core-client.ts#const mayTrustOutsiders`, `src/api/slack-core-client.ts#async trustOutsiders`). `turn` keeps each audience member's `outsiderKey`, which that check matches on (`src/api/app-turn.ts#a.outsiderKey`). File pulls always read as the conversation's own room (`src/api/surface-context-puller.ts#ownRoom: true`).
+
+- `src/api/artifact-share.ts#shareSignOff` binds the resolved recipient and rights. `src/api/action-approval.ts#sameAction` includes the resolved decision and any approval context when comparing an HTTP replay.
 
 ## State
 
