@@ -102,5 +102,5 @@ A file artifact (a "Files record") is a row in `file_artifacts`: id, owner scope
 - `loadAuthorizedArtifacts` puts an id in `failed` only when loading or the `authorize` callback throws. An artifact that is missing, disabled or not authorized is simply absent from both results.
 - A cache hit in `cachedArtifactData` returns without calling `load`, so the open-time checks in `load` do not run again; both callers authorize before and re-check after.
 - `reclaimBlobs` expects each claimed id as `<blob key> <claim token>` separated by one space (`src/files/postgres-file-artifact-store.ts#id.indexOf(" ")`).
-- An unparsable mimetype is stored as `application/octet-stream` (`src/files/postgres-file-artifact-store.ts#storedMimetype`).
+- Storage and delivery parse MIME metadata with `src/files/file-artifact-store.ts#fileMimeType`, falling back to `application/octet-stream` if parsing fails.
 - `put` on the local store names the temp file `<key>.part` for edit keys; `delete` of an edit key also removes that `.part` file (`src/files/durable-byte-store.ts#if (isEditBlobKey(blobKey)) await rm`).

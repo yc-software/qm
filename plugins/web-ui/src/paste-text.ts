@@ -11,7 +11,7 @@ export function textToBase64(text: string): string {
   return bytesToBase64(new TextEncoder().encode(text));
 }
 
-export function base64ToBytes(content: string): Uint8Array {
+export function base64ToBytes(content: string): Uint8Array<ArrayBuffer> {
   const comma = content.startsWith("data:") ? content.indexOf(",") : -1;
   const binary = atob(comma >= 0 ? content.slice(comma + 1) : content);
   const bytes = new Uint8Array(binary.length);

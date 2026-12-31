@@ -1,5 +1,6 @@
 import parseRange from "range-parser";
 import { relayStream, withVary } from "../../../plugins/chassis/src/http.ts";
+import { fileMimeType } from "../../files/file-artifact-store.ts";
 import { errMessage } from "../../util/errors.ts";
 import {
   contentTypeWithUtf8Charset,
@@ -11,6 +12,30 @@ import {
 } from "../http.ts";
 import { tenantOf, usesBrowserSession, withActor, type ApiCtx, type Route } from "./route.ts";
 import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
+
+const JAVASCRIPT_MIME_ESSENCES = new Set([
+  "application/ecmascript",
+  "application/javascript",
+  "application/x-ecmascript",
+  "application/x-javascript",
+  "text/ecmascript",
+  "text/javascript",
+  "text/javascript1.0",
+  "text/javascript1.1",
+  "text/javascript1.2",
+  "text/javascript1.3",
+  "text/javascript1.4",
+  "text/javascript1.5",
+  "text/jscript",
+  "text/livescript",
+  "text/x-ecmascript",
+  "text/x-javascript",
+]);
+
+function fileContentType(mimetype: string): string {
+  const mime = fileMimeType(mimetype);
+  return contentTypeWithUtf8Charset(JAVASCRIPT_MIME_ESSENCES.has(mime.essence) ? "text/plain" : mime.toString());
+}
 
 const PLAYGROUND_CSP = [
   "sandbox allow-scripts allow-pointer-lock",
@@ -88,7 +113,7 @@ async function getFileContent(ctx: ApiCtx): Promise<void> {
   );
   if (!opened) return;
   const { range, sizeBytes } = opened;
-  const contentType = contentTypeWithUtf8Charset(opened.mimetype);
+  const contentType = fileContentType(opened.mimetype);
   const appsDomain = ctx.deps.deployAppsDomain;
   const ancestors = frameAncestorsDirective(appsDomain ? [`*.${appsDomain}`] : []);
   ctx.res.removeHeader("x-frame-options");
@@ -112,7 +137,7 @@ async function getFileContent(ctx: ApiCtx): Promise<void> {
 async function getPlayground(ctx: ApiCtx): Promise<void> {
   const opened = await openForViewer(ctx);
   if (!opened) return;
-  const contentType = contentTypeWithUtf8Charset(opened.mimetype);
+  const contentType = fileContentType(opened.mimetype);
   if (!contentType.toLowerCase().startsWith("text/html")) {
     opened.stream.destroy();
     return sendJson(ctx.res, 415, { error: "not_a_playground" });

@@ -12,6 +12,8 @@ Covers: `test/`
 
 `test/suggested-activities.test.ts#a slow dismissal refresh` finishes a competing refresh between a history read and fire admission, using the Postgres fire store and scheduler.
 
+`test/file-content-browser.test.ts#script files open as plain text` checks JavaScript MIME aliases by name and by ID, including the `nosniff` header.
+
 `test/slack-verified-channel.test.ts#roster refresh bounds` checks concurrent Slack lookups and repeated IDs at two roster sizes.
 
 `test/reach-app.test.ts#reach refuses Slack Connect` checks the named-channel audience gate against Postgres, including a roster confirmed during the context request and one that stays unconfirmed.

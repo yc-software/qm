@@ -1,4 +1,3 @@
-import { MIMEType } from "node:util";
 import { likeContains } from "../persistence/like.ts";
 import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
 import { claimRows, inTenant } from "../tenants/claim.ts";
@@ -9,6 +8,7 @@ import { editBlobKey, isEditBlobKey, type DurableByteStore } from "./durable-byt
 import {
   FileArtifactDeletedError,
   clampFilePageLimit,
+  fileMimeType,
   decodeCursor,
   encodeCursor,
   type FileArtifact,
@@ -23,14 +23,6 @@ import {
 const EDIT_STAGE_LEASE_MS = 24 * 60 * 60 * 1000;
 const RECLAIM_DELETE_CONCURRENCY = 8;
 const PG_NOW_MS = "floor(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint";
-
-function storedMimetype(mimetype: string): string {
-  try {
-    return new MIMEType(mimetype).toString();
-  } catch {
-    return "application/octet-stream";
-  }
-}
 
 function rowToArtifact(r: Record<string, unknown>): FileArtifact {
   return {
@@ -179,7 +171,7 @@ export function createPostgresFileArtifactStore(
             input.ownerScopeId,
             input.path,
             input.name,
-            storedMimetype(input.mimetype),
+            fileMimeType(input.mimetype).toString(),
             sizeBytes,
             blobKey,
             sha256,

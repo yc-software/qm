@@ -82,6 +82,8 @@ The package root of the browser app: the Vite build and the three HTML pages it 
 
 ## Tests
 
+`plugins/web-ui/test/media-layout.test.ts#local attachments retain passive previews` checks the MIME types and bytes of local attachment blobs.
+
 - Run from `plugins/web-ui` with `npm test`, after `npm ci` at the repository root and here. They need no database, browser or credentials: CI gives the job no services and no secrets (`.github/workflows/cicd.yml#web-ui-checks`). HTTP is stubbed: `harness` and `mountPage` install a fake `fetch`, `browserEnv` takes one, and unit tests replace `globalThis.fetch` (`plugins/web-ui/test/attachment-limits.test.ts#realFetch`).
 - No test is skipped, marked todo or gated on an environment variable.
 - `plugins/web-ui/test/precompress-assets.test.ts`: which build outputs get a `.gz`, that the plugin follows `outDir`, and that the config registers it for build only.
