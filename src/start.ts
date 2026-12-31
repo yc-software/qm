@@ -26,7 +26,6 @@ import { bindBootTenant, inBootTenant, readBootTenant } from "./tenants/boot.ts"
 import { loadTenant, perTenant } from "./tenants/cache.ts";
 import { sessionLifetime } from "../plugins/portal/src/session.ts";
 import { startFrontDoor } from "./web/front-door.ts";
-import { sweepDictationSpool } from "./api/routes/voice.ts";
 import { openaiFederatedCredential } from "./voice/openai-credential.ts";
 import { parseAllowedOrigins } from "../plugins/portal/src/cors.ts";
 import { createWebEvents } from "./api/routes/web-events.ts";
@@ -152,7 +151,6 @@ export async function startQm(
   });
   server.listen(config.port);
   await once(server, "listening");
-  void sweepDictationSpool();
   const frontDoor =
     web && (await startFrontDoor({ ...config, publicPort: config.publicPort! }, env, server, web.shell));
   web?.events.start();

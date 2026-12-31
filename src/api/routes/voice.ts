@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
-import { chmod, mkdir, readdir, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, rm } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,16 +35,6 @@ const MAX_RETRY_AFTER_S = 3600;
 const REJECTED_STATUSES = new Set([400, 401, 403, 404, 422]);
 
 const SPOOL_DIR = join(tmpdir(), "qm-dictation");
-const STALE_SPOOL_MS = 3_600_000;
-
-export async function sweepDictationSpool(nowMs = Date.now()): Promise<void> {
-  const names = await readdir(SPOOL_DIR).catch(() => []);
-  for (const name of names) {
-    const file = join(SPOOL_DIR, name);
-    const info = await stat(file).catch(() => null);
-    if (info && nowMs - info.mtimeMs > STALE_SPOOL_MS) await rm(file, { force: true }).catch(() => undefined);
-  }
-}
 
 async function spool(req: IncomingMessage, signal: AbortSignal): Promise<{ file: string; size: number }> {
   await mkdir(SPOOL_DIR, { recursive: true, mode: 0o700 });
@@ -289,8 +279,7 @@ async function negotiateSession(
     return sendJson(res, 400, { error: "invalid_offer" });
   }
   const sdp = offer?.sdp;
-  if (typeof sdp !== "string" || !sdp.startsWith("v=0") || sdp.length > 60_000)
-    return sendJson(res, 400, { error: "invalid_offer" });
+  if (typeof sdp !== "string" || !sdp.startsWith("v=0")) return sendJson(res, 400, { error: "invalid_offer" });
   const briefing = typeof offer?.briefing === "string" ? offer.briefing : undefined;
   return callProvider(ctx, credential, "voice", async (caller) =>
     sendJson(res, 201, await create(sdp, caller(LIVE_SESSION_TIMEOUT_MS), briefing)),
