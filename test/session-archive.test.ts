@@ -10,6 +10,7 @@ import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
 import { createSessionArchives, sweepExpiredArchives, type ArchiveExpiry } from "../src/harness/session-archive.ts";
 import type { SandboxResource } from "../src/sandbox/sandbox-resources.ts";
+import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { scopeId } from "../src/types.ts";
 import { testDatabaseUrl, testMap } from "./support/test-database.ts";
 
@@ -53,9 +54,33 @@ function archives(retentionDays: number) {
       getMany: async (ids) => [computer, requested].filter((c) => c.id === ids[0]) as SandboxResource[],
     },
     backends: {
-      box: { releaseNotices: { authorized: (auth) => auth === "Bearer ok", logPaths: [`${root}/app.log`] } },
+      box: {
+        releaseNotices: {
+          authorized: (auth) => auth === "Bearer ok",
+          logPaths: [`${root}/app.log`, `${root}/supervisord.log`, `${root}/web.log`],
+        },
+      },
     },
     liveHarnessSessions: async () => [],
+    toolCallsOnComputer: async (scope, sandboxId) =>
+      scope === owner && sandboxId === "box-1"
+        ? [
+            {
+              sessionId: "s1",
+              title: "Speed up the directory page",
+              at: clock,
+              tool: "execute",
+              command: "npm test",
+              action: null,
+              path: null,
+              purpose: "Running tests",
+              code: 1,
+              timedOut: false,
+              result: "2 failing\n[exit 1]",
+              isError: false,
+            },
+          ]
+        : [],
     collectorSource: async () => readFileSync("skills-seed/harness/scripts/collect-logs.mjs", "utf8"),
   });
   return { files, service, sweep: () => sweepExpiredArchives({ files, expiries }, clock) };
@@ -81,7 +106,15 @@ test("an archive is saved once, without a post, and deleted when its retention r
 
 test("a release notice from the computer's provider saves its logs; anyone else is refused", async () => {
   const { files, service, sweep } = archives(0);
-  writeFileSync(join(root, "app.log"), "booted\nERROR password=hunter2hunter2 secret_key=topsecretvalue failed\n");
+  writeFileSync(
+    join(root, "app.log"),
+    'booted\nERROR password=hunter2hunter2 secret_key=topsecretvalue failed\nwatcher: add: app/errors/x_error.rb\n{"level":50,"msg":"db down"}\n',
+  );
+  writeFileSync(join(root, "web.log"), "listening\nCannot find module 'he'\n");
+  writeFileSync(
+    join(root, "supervisord.log"),
+    "2026-01-01 00:00:01,000 INFO exited: web (exit status 1; not expected)\n2026-01-01 00:00:09,000 INFO gave up: web entered FATAL state, too many start retries too quickly\n",
+  );
   assert.equal(await service.releaseNotice("box-1", "Bearer wrong", { reason: "idle" }), "unauthorized");
   assert.equal(await service.releaseNotice("box-2", "Bearer wrong", { reason: "idle" }), "unauthorized");
   assert.equal(await service.releaseNotice("box-2", "Bearer ok", { reason: "idle" }), "not_found");
@@ -90,9 +123,39 @@ test("a release notice from the computer's provider saves its logs; anyone else 
   assert.ok(typeof saved === "object");
   const report = await text((await files.open(saved.report.id))!.stream);
   assert.ok(report.includes("ERROR password=[redacted] secret_key=[redacted] failed"), report);
+  assert.ok(report.startsWith("# Session report: Speed up the directory page (box): idle"), report);
+  const problems = report.split("\n").filter((line) => line.startsWith("- **"));
+  assert.deepEqual(
+    problems.map((line) => line.slice(4, line.indexOf("**", 4))),
+    ["crash", "crash", "agent command failed", "error", "error"],
+    report,
+  );
+  assert.ok(problems[2]!.includes("execute exit 1 (Running tests): npm test"), report);
+  assert.ok(report.includes("  Cannot find module 'he'") && report.includes("  2 failing"), report);
+  assert.ok(report.includes("- `qm/agent-commands.jsonl`"), report);
   assert.ok(saved.logs);
   assert.equal(await sweep(), 0);
 
   assert.ok(await service.beforeRetire(requested as SandboxResource));
+
+  const sessions = createPostgresSessionStore(testDatabaseUrl());
+  const session = await sessions.getOrCreateByThread(`web:${randomUUID()}`, "channel", owner);
+  await sessions.updateTitle(session.id, "Fix the page");
+  const call = (callId: string, sandbox_id: string) => ({
+    kind: "ToolCall",
+    tool: "execute",
+    callId,
+    body: { command: "ls", sandbox_id },
+  });
+  await sessions.appendMany({ sessionId: session.id }, [
+    call("c1", "box-1"),
+    { kind: "ToolResult", callId: "c1", text: "nope\n[exit 2]", body: { code: 2, timedOut: false } },
+    call("c2", "box-9"),
+  ] as never);
+  const calls = await sessions.toolCallsOnComputer(owner, "box-1", Date.now() - 60_000);
+  assert.deepEqual(
+    calls.map(({ title, tool, command, code, result }) => ({ title, tool, command, code, result })),
+    [{ title: "Fix the page", tool: "execute", command: "ls", code: 2, result: "nope\n[exit 2]" }],
+  );
   assert.equal(await service.beforeRetire({ ...requested, backend: "plain" } as SandboxResource), undefined);
 });
