@@ -203,5 +203,13 @@ async function streamRun(ctx: ApiCtx): Promise<void> {
 }
 
 export const runEventRoutes: ReadonlyArray<Route<ApiCtx>> = [
-  { method: "GET", path: "/v1/runs/:id/events", browser: true, actor: "person", auth: "source", handle: streamRun },
+  {
+    method: "GET",
+    path: "/v1/runs/:id/events",
+    browser: true,
+    personalToken: true,
+    actor: "person",
+    auth: "source",
+    handle: streamRun,
+  },
 ];

@@ -1119,34 +1119,25 @@ test("Slack redelivery and app_mention/message fan-out cannot duplicate a turn",
   }
 });
 
-test("an unknown user fails closed even when Slack lookup returns no record", async () => {
-  const f = await fixture();
-  try {
-    await f.app.emitMessage({ channel: "DU", channel_type: "im", user: "UUNKNOWN", text: "hello", ts: "101.3" });
-    assert.equal(f.core.turns.length, 0);
-    assert.equal(
-      f.core.ingests.flat().some((event) => event.text === "hello"),
-      false,
-    );
-    assert.match(f.client.posts[0].text, /isn't fully internal/);
-  } finally {
-    await f.stop();
-  }
-});
-
-test("an external principal is refused in a DM before core sees the text", async () => {
-  const f = await fixture();
-  try {
-    await f.app.emitMessage({ channel: "DX", channel_type: "im", user: "UX", text: "exfiltrate this", ts: "102.1" });
-    assert.equal(f.core.turns.length, 0);
-    assert.equal(f.client.posts.length, 1);
-    assert.match(f.client.posts[0].text, /isn't fully internal/);
-    assert.equal(
-      f.core.ingests.flat().some((event) => event.text === "exfiltrate this"),
-      false,
-    );
-  } finally {
-    await f.stop();
+test("an unknown or external user is refused in a DM before core sees the text", async () => {
+  for (const [user, channel] of [
+    ["UUNKNOWN", "DU"],
+    ["UX", "DX"],
+  ]) {
+    const f = await fixture();
+    try {
+      await f.app.emitMessage({ channel, channel_type: "im", user, text: "exfiltrate this", ts: "102.1" });
+      assert.equal(f.core.turns.length, 0, user);
+      assert.equal(f.client.posts.length, 1, user);
+      assert.match(f.client.posts[0].text, /isn't fully internal/);
+      assert.equal(
+        f.core.ingests.flat().some((event) => event.text === "exfiltrate this"),
+        false,
+        user,
+      );
+    } finally {
+      await f.stop();
+    }
   }
 });
 

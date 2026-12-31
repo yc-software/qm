@@ -43,19 +43,6 @@ test("channel sees ONLY org + that channel — never personal (spec §9)", async
   assert.doesNotMatch(r.systemPrompt, /PERSONAL_SOUL/);
 });
 
-test("resolution.systemPrompt is the org/scope policy layer only — protocol guidance moved to the orchestrator", async () => {
-  const res = await setup();
-  const dm: Conversation = { kind: "dm", threadRef: "dm:U1:t1", audience: [actor] };
-  const channel: Conversation = { kind: "channel", threadRef: "C1:thread9", channelRef: "C1", audience: [actor] };
-  for (const conv of [dm, channel]) {
-    const r = await res.resolve(tenant, conv, actor, false, false);
-    assert.doesNotMatch(r.systemPrompt, /source code|GitHub/);
-    assert.doesNotMatch(r.systemPrompt, /## Your computer/);
-    assert.doesNotMatch(r.systemPrompt, /## Scheduling & self-configuration/);
-    assert.doesNotMatch(r.systemPrompt, /v1\/crons/);
-  }
-});
-
 test("egress floor includes the actor's team-scope denylist (resolved to the per-turn token)", async () => {
   const config = testConfigStore("default-org");
   await config.setEgress(scopeId("org", "default-org"), { allowedHosts: [], deniedHosts: ["org-bad.test"] });

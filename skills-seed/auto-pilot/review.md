@@ -31,7 +31,7 @@ If the review reports unreadable guardrail memory, tell the person which rules w
 
 An `accept` or a waiver of every remaining finding clears exactly this commit or content for push or publish, not necessarily for merge. Respect any earlier stopping point the person set.
 
-For GitHub verify the person's broker identity and git proxy remote first (`github-gitlab`). If access is missing, report it instead of trying a direct push.
+For GitHub and GitLab verify the person's broker identity and git proxy remote first (`github-gitlab`). If access is missing, report it instead of trying a direct push.
 
 - Only for a feature branch this conversation created for this change, open a PR into `<base>` or update its existing PR after pushing. Run `approve.md` only for that PR, including after fixes and on resumption.
 - Pushes to any other branch (including `<base>`, release, staging, `gh-pages` or a teammate's branch) open no PR and merge nothing.

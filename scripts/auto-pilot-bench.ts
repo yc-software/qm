@@ -78,7 +78,7 @@ function readTier(answer: string) {
 }
 
 async function replay(dir: string, c: BenchCase, base: string): Promise<() => Promise<Result>> {
-  const checkout = await readCheckout(local, dir, base);
+  const checkout = await readCheckout(local, dir, base, async () => undefined);
   const references = await referencesTo(local, dir, checkout);
   const plan = c.replay!;
   const change = tierPrompt(checkout.repo, checkout, references, []);

@@ -96,25 +96,6 @@ test("sandbox creation and default routing remain independent", async () => {
   );
 });
 
-test("sandbox management preserves approval handling", async () => {
-  const ref: ToolContextRef = {
-    current: {
-      ...fakeToolContext(),
-      async restartComputer() {
-        throw new NeedsApproval("restart", "restart requested");
-      },
-    },
-    pendingApprovals: [],
-  };
-  const sandbox = createAgentTools(ref).find((t) => t.name === "sandbox")!;
-  assert.match(
-    textOut(await call(sandbox, { action: "restart", purpose: "Recover the shell" })),
-    /needs human approval/,
-  );
-  assert.equal(ref.pausedOnApproval, true);
-  assert.equal(ref.pendingApprovals![0]!.purpose, "Recover the shell");
-});
-
 test("computer status surfaces list-view disagreement and guest pressure", async () => {
   const tc = {
     ...fakeToolContext(),
@@ -437,16 +418,23 @@ test("execute preserves routing, credentials, abort and external output provenan
   );
 });
 
-test("execute and process approvals preserve intent and action identity", async () => {
-  for (const background of [false, true]) {
+test("execute, process and sandbox approvals preserve intent and action identity", async () => {
+  for (const [name, input] of [
+    ["execute", { background: false, command: "danger", purpose: "Verify protected operation" }],
+    ["execute", { background: true, command: "danger", purpose: "Verify protected operation" }],
+    ["sandbox", { action: "restart", purpose: "Verify protected operation" }],
+  ] as const) {
     const entries: Array<Record<string, unknown>> = [];
     const tc = fakeToolContext();
-    tc.execute = tc.backgroundStart = async () => {
-      throw new NeedsApproval("danger", "Review this", {
-        approvalKey: "sandbox:synthetic",
-        grantModes: { session: false, always: false },
-      });
-    };
+    tc.execute =
+      tc.backgroundStart =
+      tc.restartComputer =
+        async () => {
+          throw new NeedsApproval("danger", "Review this", {
+            approvalKey: "sandbox:synthetic",
+            grantModes: { session: false, always: false },
+          });
+        };
     const ref: ToolContextRef = {
       current: tc,
       pendingApprovals: [],
@@ -456,14 +444,11 @@ test("execute and process approvals preserve intent and action identity", async 
         return undefined;
       },
     };
-    const tool = createAgentTools(ref).find((t) => t.name === "execute")!;
-    assert.match(
-      textOut(await call(tool, { background, command: "danger", purpose: "Verify protected operation" })),
-      /needs human approval/,
-    );
+    const tool = createAgentTools(ref).find((t) => t.name === name)!;
+    assert.match(textOut(await call(tool, input)), /needs human approval/);
     assert.equal(ref.pausedOnApproval, true);
     assert.equal(ref.pendingApprovals?.[0]?.command, "danger");
-    assert.ok(entries.every((e) => e.tool === "execute"));
+    assert.ok(entries.every((e) => e.tool === name));
     assert.equal(ref.pendingApprovals?.[0]?.purpose, "Verify protected operation");
     assert.deepEqual(ref.pendingApprovals?.[0]?.grantModes, { session: false, always: false });
   }

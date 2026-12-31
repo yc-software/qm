@@ -81,35 +81,6 @@ test("background watch reports an already exited job as a successful tail result
   assert.equal(result.body.error, undefined);
 });
 
-test("background per-action validation returns a crisp [error] instead of throwing", async () => {
-  const background = createAgentTools({ current: fakeToolContext() }).find((t) => t.name === "background");
-  assert.ok(background);
-
-  assert.match(textOut(await call(background, { action: "start" })), /unknown action `start`/);
-  assert.match(textOut(await call(background, { action: "poll" })), /\[error\].*requires `process_id`/);
-  assert.match(textOut(await call(background, { action: "stop" })), /\[error\].*requires `process_id`/);
-  assert.match(
-    textOut(await call(background, { action: "send_input", process_id: "bg-1" })),
-    /\[error\].*requires `data`/,
-  );
-  assert.match(
-    textOut(await call(background, { action: "send_input", data: "x" })),
-    /\[error\].*requires `process_id`/,
-  );
-  const watched = textOut(
-    await call(background, {
-      action: "watch",
-      process_id: "bg-1",
-      data: "",
-      monitor_id: "",
-      wait_seconds: 0,
-      max_bytes: 65536,
-      signal: "TERM",
-    }),
-  );
-  assert.match(watched, /watch doesn't take `data`, `monitor_id`, `wait_seconds`, `max_bytes`, `signal`; omit them/);
-});
-
 test("background surfaces a policy denial/approval as a tool_result, not a throw", async () => {
   const denyTC: ToolContext = {
     ...fakeToolContext(),
@@ -401,6 +372,10 @@ test("split sandbox tools reject missing, mistyped, blank and unrelated fields w
       { command: "pwd", background: true },
     ],
     background: [
+      { action: "start" },
+      { action: "poll" },
+      { action: "stop" },
+      { action: "send_input", data: "x" },
       { action: "poll", process_id: "job", sandbox_id: "other-box" },
       { action: "poll", process_id: " " },
       { action: "send_input", process_id: "job" },
@@ -429,6 +404,23 @@ test("split sandbox tools reject missing, mistyped, blank and unrelated fields w
       ),
     ),
     /`\/background` must be boolean/,
+  );
+  assert.match(
+    textOut(
+      await call(
+        tools.find((t) => t.name === "background"),
+        {
+          action: "watch",
+          process_id: "job",
+          data: "",
+          monitor_id: "",
+          wait_seconds: 0,
+          max_bytes: 65536,
+          signal: "TERM",
+        },
+      ),
+    ),
+    /watch doesn't take `data`, `monitor_id`, `wait_seconds`, `max_bytes`, `signal`; omit them/,
   );
   assert.equal(dispatched, 0);
 });

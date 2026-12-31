@@ -201,22 +201,6 @@ test("every stage of a persona-owned loop's fire runs as its owner, wearing the 
   );
 });
 
-test("loop stages retain execution authorization without surface actions", async () => {
-  const s = service(HAPPY);
-  const loop = await makeLoop(s.loops);
-  await s.fire.fire(loop.id, "f1");
-  const judge = s.turns.find((t) => stage(t) === "judge");
-  const work = s.turns.find((t) => stage(t) === "work");
-  const intake = s.turns.find((t) => stage(t) === "intake");
-  for (const turn of [intake, work, judge]) {
-    assert.ok(turn);
-    assert.notEqual(turn.readOnly, true);
-    assert.notEqual(turn.surfaceTools, true);
-    assert.notEqual(turn.addressed, true);
-  }
-  assert.deepEqual(judge?.conversation, work?.conversation);
-});
-
 test("shipping a held output runs a ship turn and settles the item", async () => {
   const s = service(HAPPY);
   const loop = await makeLoop(s.loops);
@@ -752,6 +736,7 @@ test("bound scheduled and manual loop turns run as the owner", async () => {
     assert.equal(automationOrigin(turn)?.destination, undefined);
     assert.equal(turn.surfaceTools, undefined);
     assert.equal(turn.readOnly, undefined);
+    assert.notEqual(turn.addressed, true);
   }
   assert.equal(s.deliveries.sent.length, 0);
 });

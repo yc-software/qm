@@ -6,6 +6,7 @@ export interface PortalIdentity {
   authenticatedAs?: string;
   n?: string;
   imp?: string;
+  token?: true;
   t?: string;
   exp: number;
 }
