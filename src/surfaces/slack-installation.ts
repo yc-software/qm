@@ -794,7 +794,7 @@ export function createSlackInstallationStore(
         configured: true,
         ...(workspace && !authorized
           ? {
-              warning: `${owner?.team_id ? "This token belongs to a different Slack workspace" : "Slack didn't confirm this token's workspace"}, so it can't manage bot apps. Generate one in your organization's workspace and save it here.`,
+              warning: `Token saved for setting up the main QM app only. ${owner?.team_id ? "It belongs to a different Slack workspace" : "Slack didn't confirm its workspace"}, so it can't manage bot apps. Generate one in your organization's workspace and save it here.`,
             }
           : {}),
         hasRefreshToken: Boolean(refreshToken),

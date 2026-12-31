@@ -866,7 +866,7 @@ test("a failed Slack install explains itself on the bot's page, and an admin can
   section().querySelector<HTMLInputElement>('input[name="token"]')!.value = "xoxe-1-other";
   button(section(), "Create app").click();
   await settle();
-  assert.equal(section().querySelector('[role="alert"]')?.textContent, "Wrong workspace.");
+  assert.equal(section().querySelector('[role="alert"]')?.textContent, "No bot app was created. Wrong workspace.");
   assert.equal(
     calls.some((c) => c.path.endsWith("/slack/create")),
     false,
