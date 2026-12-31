@@ -115,6 +115,7 @@ Sessions and shared chats (`src/api/app-sessions.ts`, `src/api/app-participants.
 
 Files, skills and SOUL (`src/api/app-sessions.ts`, `src/api/app-skills.ts`)
 
+- `src/api/app-skills.ts#updateSkillPack` passes the editor through the skill mutation lock. Registration and reconciliation write availability through `src/skills/skill-pack-store.ts#updateStatus` without changing the source editor.
 - Registration, the catalog preview and reconciliation build the same ingest plan, excluding the target scope's non-archived names the pack does not own (`src/api/app-skills.ts#planPack`).
 - Registration and reconciliation failures use `src/api/app-skills.ts#recordImportFailure`. The import record has the same shape as a tracked MCP listing limit failure (`src/skills/skill-pack-store.ts#failedImport`).
 

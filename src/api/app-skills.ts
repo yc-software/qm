@@ -221,7 +221,7 @@ async function reconcilePack(
           archived: archived.length,
         },
       });
-      await packs.update(id, { updateAvailable: false, available: canonPlan.counts.eligible });
+      await packs.updateStatus(id, { updateAvailable: false, available: canonPlan.counts.eligible });
       return result;
     } catch (e) {
       await recordImportFailure(packs, pack, e);
@@ -350,15 +350,15 @@ export function createSkillMethods(
       try {
         const repo = await fetcher.fetch(pack);
         const plan = await planPack(deps, repo, pack);
-        return await packs.update(pack.id, { available: plan.counts.eligible });
+        return await packs.updateStatus(pack.id, { available: plan.counts.eligible });
       } catch (e) {
         await recordImportFailure(packs, pack, e);
         return (await packs.get(pack.id)) ?? pack;
       }
     },
-    async updateSkillPack(id, patch) {
+    async updateSkillPack(id, patch, editor) {
       const { packs } = requireRegistry(deps);
-      return withSkillMutationLock(deps, () => packs.update(id, patch));
+      return withSkillMutationLock(deps, () => packs.update(id, patch, editor));
     },
     async skillPackCatalog(id) {
       const { packs, fetcher } = requireRegistry(deps);

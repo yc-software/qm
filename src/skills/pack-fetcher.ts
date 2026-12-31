@@ -118,7 +118,7 @@ async function validateRepoUrl(
 
 export async function resolvePackAuth(
   sources: PackTokenSources,
-  pack: Pick<SkillPack, "url" | "authCredentialSlug" | "createdBy">,
+  pack: Pick<SkillPack, "url" | "authCredentialSlug" | "createdBy" | "sourceEditedBy">,
 ): Promise<GitAuth | undefined> {
   if (pack.authCredentialSlug) {
     const credential = await sources.serviceCredential(pack.authCredentialSlug);
@@ -143,7 +143,7 @@ export async function resolvePackAuth(
   }
   const host = connectorHostFor(pack.url);
   if (host) {
-    const token = await sources.connectorToken(host, pack.createdBy);
+    const token = await sources.connectorToken(host, pack.sourceEditedBy ?? pack.createdBy);
     if (token) return { headers: { Authorization: `Bearer ${token}` }, secret: token };
   }
   return undefined;

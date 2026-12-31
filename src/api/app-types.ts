@@ -860,7 +860,7 @@ export interface App {
   listSkillPacks(): Promise<SkillPack[]>;
   getSkillPack(id: string): Promise<SkillPack | null>;
   registerSkillPack(input: NewSkillPack): Promise<SkillPack>;
-  updateSkillPack(id: string, patch: Partial<Omit<SkillPack, "id" | "createdAt">>): Promise<SkillPack>;
+  updateSkillPack: SkillPackStore["update"];
   skillPackCatalog(id: string): Promise<IngestPlan & { bundlePaths: string[] }>;
   importSkillPack(id: string, selected: "all" | string[], scopeIds?: ScopeId[]): Promise<ImportResult>;
   syncSkillPack(id: string): Promise<ImportResult>;

@@ -32,20 +32,25 @@ export interface SkillPack {
   subset: "all" | string[];
   authCredentialSlug?: string;
   createdBy: string;
+  sourceEditedBy?: string;
   createdAt: number;
   lastImport?: ImportRecord;
   updateAvailable?: boolean;
   available?: number;
 }
 
-export type NewSkillPack = Omit<SkillPack, "id" | "createdAt" | "lastImport">;
+export type NewSkillPack = Omit<SkillPack, "id" | "createdAt" | "lastImport" | "sourceEditedBy">;
+export type SkillPackPatch = Partial<Pick<SkillPack, "url" | "ref" | "syncMode" | "trustTier" | "subset" | "config">>;
+
+export class InvalidPackRef extends Error {}
 
 export interface SkillPackStore {
   create(input: NewSkillPack): Promise<SkillPack>;
   get(id: string): Promise<SkillPack | null>;
   list(): Promise<SkillPack[]>;
   claimTenants(): Promise<ClaimedRow[]>;
-  update(id: string, patch: Partial<Omit<SkillPack, "id" | "createdAt">>): Promise<SkillPack>;
+  update(id: string, patch: SkillPackPatch, editor: string): Promise<SkillPack>;
+  updateStatus(id: string, status: Pick<SkillPack, "available" | "updateAvailable">): Promise<SkillPack>;
   remove(id: string): Promise<void>;
   recordImport(id: string, result: ImportRecord): Promise<void>;
 }
@@ -53,6 +58,10 @@ export interface SkillPackStore {
 export function createSkillPackStore(opts: { backing: DurableMap<SkillPack>; now?: () => number }): SkillPackStore {
   const packs = opts.backing;
   const now = opts.now ?? (() => Date.now());
+  function requirePack(id: string, merged: SkillPack | null): SkillPack {
+    if (!merged) throw new Error(`unknown skill pack: ${id}`);
+    return merged;
+  }
   return {
     async create(input) {
       const pack: SkillPack = { ...input, id: randomUUID(), createdAt: now() };
@@ -62,10 +71,24 @@ export function createSkillPackStore(opts: { backing: DurableMap<SkillPack>; now
     get: (id) => packs.get(id),
     list: () => packs.all(),
     claimTenants: () => packs.claimTenants(),
-    async update(id, patch) {
-      const merged = await packs.merge(id, patch);
-      if (!merged) throw new Error(`unknown skill pack: ${id}`);
-      return merged;
+    async update(id, patch, editor) {
+      const merged =
+        "url" in patch || "ref" in patch
+          ? await packs.update(id, (current) => {
+              if (current.kind === "mcp" && patch.ref !== undefined) throw new InvalidPackRef("an mcp pack has no ref");
+              const next = { ...current, ...patch };
+              if (next.url !== current.url || next.ref !== current.ref) next.sourceEditedBy = editor;
+              return next;
+            })
+          : await packs.merge(id, patch);
+      return requirePack(id, merged);
+    },
+    async updateStatus(id, { available, updateAvailable }) {
+      const merged = await packs.merge(id, {
+        ...(available !== undefined && { available }),
+        ...(updateAvailable !== undefined && { updateAvailable }),
+      });
+      return requirePack(id, merged);
     },
     remove: (id) => packs.delete(id),
     async recordImport(id, result) {

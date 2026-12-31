@@ -28,7 +28,13 @@ test("create stamps id + createdAt and is retrievable", async () => {
 test("update merges fields; recordImport stamps lastImport", async () => {
   const store = createSkillPackStore({ backing: testMap() });
   const s = await store.create(base);
-  const upd = await store.update(s.id, { ref: "deadbeef" });
+  const upd = await store.update(s.id, { ref: "deadbeef" }, "u2");
+  assert.equal(upd.sourceEditedBy, "u2");
+  const same = await store.update(s.id, { url: s.url, ref: upd.ref, syncMode: "tracked" }, "u3");
+  assert.equal(same.sourceEditedBy, "u2");
+  const moved = await store.update(s.id, { url: "https://github.com/example/other" }, "u3");
+  assert.equal(moved.sourceEditedBy, "u3");
+  assert.equal(moved.createdBy, base.createdBy);
   assert.equal(upd.ref, "deadbeef");
   assert.equal(upd.url, base.url);
   await store.recordImport(s.id, { at: 5, commit: "deadbeef", status: "ok", counts: { imported: 155 } });
@@ -40,9 +46,16 @@ test("update merges fields; recordImport stamps lastImport", async () => {
   });
 });
 
+test("rejecting an MCP ref leaves the entire pack unchanged", async () => {
+  const store = createSkillPackStore({ backing: testMap() });
+  const pack = await store.create({ ...base, kind: "mcp", url: "tools", ref: "" });
+  await assert.rejects(store.update(pack.id, { ref: "main", url: "other" }, "u2"), /an mcp pack has no ref/);
+  assert.deepEqual(await store.get(pack.id), pack);
+});
+
 test("update throws on an unknown id; remove deletes", async () => {
   const store = createSkillPackStore({ backing: testMap() });
-  await assert.rejects(() => store.update("nope", { ref: "x" }));
+  await assert.rejects(() => store.update("nope", { ref: "x" }, "u1"));
   const s = await store.create(base);
   await store.remove(s.id);
   assert.equal(await store.get(s.id), null);

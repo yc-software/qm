@@ -229,6 +229,8 @@ test("resolvePackAuth: a github repo with no slug reuses the registrant's connec
     secret: "ghtok",
   });
   assert.deepEqual(calls, [["api.github.com", "alice"]], "looks up the registrant's api.github.com connector token");
+  await resolvePackAuth(sources, { url: "https://github.com/o/other", createdBy: "alice", sourceEditedBy: "bob" });
+  assert.deepEqual(calls.at(-1), ["api.github.com", "bob"]);
 });
 
 test("resolvePackAuth: a non-github / local repo with no slug uses no token (public)", async () => {
