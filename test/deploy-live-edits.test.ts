@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { deployCurrentGitRef } from "../src/deploy/deploy-git-store.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
-import type { DeployEndpoint, DeployProvider } from "../src/deploy/deploy-provider.ts";
+import type { DeployBehind, DeployEndpoint, DeployProvider } from "../src/deploy/deploy-provider.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { scopeId } from "../src/types.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
@@ -34,6 +34,7 @@ interface ProviderState {
   resolved: DeployEndpoint | null;
   failEntrypoint?: string;
   throttled?: boolean;
+  behind?: DeployBehind;
   rotate?: boolean;
   reconciles: Array<{ commit: string | undefined; entrypoint: string }>;
   edits: Edit[];
@@ -47,7 +48,9 @@ function harness(opts: { liveEdits?: boolean } = {}) {
       throw new Error("git-backed versions are reconciled");
     },
     applyBundle: async (_d, version) => {
+      state.behind = "files";
       if (state.throttled) throw new Error("microVM exec failed (429)");
+      state.behind = undefined;
       if (version.entrypoint === state.failEntrypoint) throw new Error("build failed: cannot find module 'left-pad'");
       state.reconciles.push({ commit: version.commit, entrypoint: version.entrypoint });
       state.body = true;
@@ -60,6 +63,7 @@ function harness(opts: { liveEdits?: boolean } = {}) {
       ? {}
       : {
           liveEdit: async (_d, version, edit) => {
+            state.behind = state.throttled ? "files" : undefined;
             if (state.throttled) throw new Error("microVM write failed (429)");
             if (!state.body) return false;
             state.edits.push({
@@ -71,6 +75,7 @@ function harness(opts: { liveEdits?: boolean } = {}) {
             });
             return true;
           },
+          behind: async () => state.behind,
         }),
   };
   const audits: AuditEvent[] = [];
@@ -304,14 +309,23 @@ test("an edit that never reached the app is placed whole by a retry or the next 
   assert.equal((await h.save("live-h", tree(false, "v2"))).liveEdit?.changed, 2);
   assert.deepEqual(h.state.reconciles.at(-1), await saved());
 
-  await throttled(() => h.save("live-h", tree(false, "v3")));
+  const edit = () =>
+    h.deploy.editSource("live-h", OWNER, async () => ({
+      files: [{ path: "src/App.jsx", data: "v3" }],
+      deletedPaths: [],
+    }));
+  await throttled(edit);
+  assert.ok((await edit()).liveEdit, "the edit tool places it too");
+  assert.deepEqual(h.state.reconciles.at(-1), await saved());
+
+  await throttled(() => h.save("live-h", tree(false, "v4")));
   const missed = await saved();
   await h.dueNow(d.id);
   await h.deploy.publishDueLiveEdits();
   assert.deepEqual(h.state.reconciles.at(-1), missed);
 
   await throttled(() => h.deploy.rollbackApp(d.id, 1));
-  await h.save("live-h", tree(false, "v4"));
+  await h.save("live-h", tree(false, "v1", [{ path: "old.css", data: "body{}" }]));
   assert.deepEqual(h.state.reconciles.at(-1), await saved(), "a failed rollback is not taken for the running source");
 });
 

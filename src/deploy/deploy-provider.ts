@@ -14,11 +14,14 @@ interface DeployLiveEdit {
   restart: boolean;
 }
 
+export type DeployBehind = "files" | "restart";
+
 export interface DeployProvider {
   readonly profile: DeployProfile;
   apply(d: PublishedApp, version: AppVersion): Promise<DeployEndpoint>;
   applyBundle?(d: PublishedApp, version: AppVersion, gitBundle: Uint8Array): Promise<DeployEndpoint>;
   liveEdit?(d: PublishedApp, version: AppVersion, edit: DeployLiveEdit): Promise<boolean>;
+  behind?(d: PublishedApp): Promise<DeployBehind | undefined>;
   destroy(d: PublishedApp): Promise<void>;
   setAlwaysOn?(d: PublishedApp, alwaysOn: boolean): Promise<void>;
   resolveEndpoint?(d: PublishedApp, version: AppVersion): Promise<DeployEndpoint | null>;

@@ -3,7 +3,7 @@ import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3
 import { orgId as configOrgId } from "../config.ts";
 import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts";
 import type { PublishedApp, AppVersion } from "./deploy-store.ts";
-import type { DeployEndpoint, DeployProvider } from "./deploy-provider.ts";
+import type { DeployEndpoint, DeployProvider, DeployBehind } from "./deploy-provider.ts";
 import { bytes, normalizeRelPath, posixJoin, readTree } from "./deploy-fs.ts";
 import { deployCommitRef } from "./deploy-git-store.ts";
 import { AwsApiError, createMicrovmApi, createMicrovmClient, type AwsMicrovmApi } from "../sandbox/aws-microvm-api.ts";
@@ -71,6 +71,7 @@ export interface StoredDeployBody {
   dataCredsAtMs?: number;
   rotateNotBeforeMs?: number;
   replacementMicrovmId?: string;
+  behind?: DeployBehind;
   orgId?: string;
 }
 
@@ -425,10 +426,15 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
         endpoint: body.endpoint,
         createdAtMs: Date.now(),
         lastSnapshotMs: Date.now(),
+        behind: "files",
         orgId: configOrgId(),
       });
       return { id: body.id, endpoint: body.endpoint, fresh: true };
     });
+  }
+
+  async function setBehind(id: string, behind: DeployBehind | undefined): Promise<void> {
+    await store.update(id, (cur) => ({ ...cur, behind }));
   }
 
   async function checkoutBundle(id: string, endpoint: string, bundle: Uint8Array, commit: string): Promise<void> {
@@ -539,7 +545,9 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
         if (cur) await store.put(d.id, { ...cur, dataCredsAtMs: Date.now() });
       });
     }
+    await setBehind(d.id, "restart");
     await startApp(d, id, endpoint, version);
+    await setBehind(d.id, undefined);
   }
 
   async function endpointFor(d: PublishedApp, microvmId: string, endpoint: string): Promise<DeployEndpoint> {
@@ -631,6 +639,7 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
 
   const place = async (d: PublishedApp, version: AppVersion, gitBundle?: Uint8Array): Promise<DeployEndpoint> => {
     ensureConfigured();
+    await setBehind(d.id, "files");
     if (litestream && Date.now() < binariesMissingUntilMs)
       throw new Error(
         "litestream/aws binaries missing from the MicroVM image (rechecking every 10 min) — roll AWS_DEPLOY_IMAGE",
@@ -663,6 +672,7 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
       const desc = stored ? await api.tryGetMicrovm(stored.microvmId) : null;
       if (!stored || !desc || desc.state === "TERMINATED" || desc.state === "TERMINATING") return false;
       await ensureRunning(stored.microvmId, stored.endpoint, desc);
+      await setBehind(d.id, "files");
       const inApp = (paths: string[]) => paths.map((p) => shq(posixJoin(APP_DIR, normalizeRelPath(p)))).join(" ");
       const executables = edit.files.filter((f) => f.mode === "100755").map((f) => f.path);
       const stage = `/tmp/qm-live-edit-${randomUUID()}`;
@@ -681,9 +691,15 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
         const r = await execRaw(stored.microvmId, stored.endpoint, script, 180);
         if (r.code !== 0) throw execFailure("aws live edit", r);
       }
-      if (edit.restart) await startApp(d, stored.microvmId, stored.endpoint, version);
+      if (edit.restart) {
+        await setBehind(d.id, "restart");
+        await startApp(d, stored.microvmId, stored.endpoint, version);
+      }
+      await setBehind(d.id, undefined);
       return true;
     },
+
+    behind: async (d) => (await store.get(d.id))?.behind,
 
     async resolveEndpoint(d, version): Promise<DeployEndpoint | null> {
       const gen = resolveGens.get(keyOf(d.id)) ?? 0;

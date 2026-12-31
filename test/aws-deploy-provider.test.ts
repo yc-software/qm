@@ -957,6 +957,31 @@ test("liveEdit: writes changed files into the running app, keeps executables, re
   assert.equal(counts.run, 1, "edits reuse the running microVM");
 });
 
+test("behind: says what a write that did not finish left the microVM without", async () => {
+  const daemon = fakeDaemon();
+  let refuse: RegExp | undefined;
+  const p = provider(fakeApi().api, (async (url, init) =>
+    refuse?.test(String(init?.body))
+      ? new Response("", { status: 400 })
+      : daemon.fetchImpl(url, init)) as typeof fetch);
+  const d = publishedApp(ID);
+  const files = [{ path: "a.js", data: Buffer.from("x") }];
+  const app = version(localSnapshot("a.js", "1"));
+  const edit = () => p.liveEdit!(d, app, { files, deletedPaths: [], restart: true });
+  for (const [act, refused, left] of [
+    [() => p.apply(d, app), /a\.js/, "files"],
+    [edit, /\.tar/, "files"],
+    [edit, /setsid/, "restart"],
+  ] as const) {
+    refuse = refused;
+    await assert.rejects(act());
+    assert.equal(await p.behind!(d), left);
+    refuse = undefined;
+    await p.apply(d, app);
+    assert.equal(await p.behind!(d), undefined);
+  }
+});
+
 test("liveEdit: reports false when no microVM is running the app", async () => {
   const { api } = fakeApi();
   const { fetchImpl } = fakeDaemon();

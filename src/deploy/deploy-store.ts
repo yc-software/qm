@@ -158,7 +158,6 @@ export interface AppDraft {
   savedBy: string;
   savedAt: number;
   publishAt?: number;
-  unplaced?: boolean;
   reloads: number;
   failure?: string;
 }
