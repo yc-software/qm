@@ -141,13 +141,13 @@ export function createSessionArchives(deps: SessionArchivesDeps) {
     const notices = deps.backends[computer.backend]?.releaseNotices;
     if (!notices?.authorized(authorization)) return "unauthorized";
     if (computer.state === "retired") return "retired";
-    return archiveComputer(computer, notice.reason, notices);
+    return archiveComputer(computer, notice.reason, notices.logPaths);
   }
 
   async function archiveComputer(
     computer: SandboxResource,
     reason: string,
-    notices: Pick<ReleaseNotices, "logPaths" | "ignoredLogLines">,
+    logPaths: ReleaseNotices["logPaths"],
   ): Promise<SavedArchive> {
     const sessions = (await deps.liveHarnessSessions(computer.ownerScopeId)).filter((s) => s.sandboxId === computer.id);
     const calls = await deps.toolCallsOnComputer(computer.ownerScopeId, computer.id, Date.parse(computer.createdAt));
@@ -173,8 +173,7 @@ export function createSessionArchives(deps: SessionArchivesDeps) {
         `--since ${shq(new Date(computer.createdAt).toISOString())}`,
         `--out ${shq(`${dir}/out`)}`,
         ...(calls.length ? [`--qm-transcript ${shq(`${dir}/agent-commands.jsonl`)}`] : []),
-        ...notices.logPaths.map((path) => `--path ${shq(path)}`),
-        ...(notices.ignoredLogLines ?? []).map((line) => `--ignore ${shq(line)}`),
+        ...logPaths.map((path) => `--path ${shq(path)}`),
         ...sessions.flatMap((s) => [
           `--harness-dir "$HOME"/${shq(`.qm-harness/${s.id}`)}`,
           ...(s.nativeSessionId ? [`--claude-session ${shq(s.nativeSessionId)}`] : []),
@@ -202,8 +201,8 @@ export function createSessionArchives(deps: SessionArchivesDeps) {
   }
 
   async function beforeRetire(computer: SandboxResource): Promise<SavedArchive | undefined> {
-    const notices = deps.backends[computer.backend]?.releaseNotices;
-    return notices ? archiveComputer(computer, "retired by QM", notices) : undefined;
+    const logPaths = deps.backends[computer.backend]?.releaseNotices?.logPaths;
+    return logPaths ? archiveComputer(computer, "retired by QM", logPaths) : undefined;
   }
 
   return { save, releaseNotice, beforeRetire, collectorSource: deps.collectorSource };

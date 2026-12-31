@@ -72,7 +72,12 @@ export interface ComputerToolCall {
   title: string | null;
   at: number;
   tool: string;
-  input: Record<string, unknown>;
+  command: string | null;
+  action: string | null;
+  path: string | null;
+  purpose: string | null;
+  code: number | null;
+  timedOut: boolean;
   result: string | null;
   isError: boolean;
 }

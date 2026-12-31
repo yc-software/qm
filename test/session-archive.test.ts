@@ -58,7 +58,6 @@ function archives(retentionDays: number) {
         releaseNotices: {
           authorized: (auth) => auth === "Bearer ok",
           logPaths: [`${root}/app.log`, `${root}/supervisord.log`, `${root}/web.log`],
-          ignoredLogLines: ["watcher: add:"],
         },
       },
     },
@@ -71,7 +70,12 @@ function archives(retentionDays: number) {
               title: "Speed up the directory page",
               at: clock,
               tool: "execute",
-              input: { command: "npm test", purpose: "Running tests", sandbox_id: "box-1" },
+              command: "npm test",
+              action: null,
+              path: null,
+              purpose: "Running tests",
+              code: 1,
+              timedOut: false,
               result: "2 failing\n[exit 1]",
               isError: false,
             },
@@ -104,7 +108,7 @@ test("a release notice from the computer's provider saves its logs; anyone else 
   const { files, service, sweep } = archives(0);
   writeFileSync(
     join(root, "app.log"),
-    "booted\nERROR password=hunter2hunter2 secret_key=topsecretvalue failed\nwatcher: add: app/errors/x_error.rb\n",
+    'booted\nERROR password=hunter2hunter2 secret_key=topsecretvalue failed\nwatcher: add: app/errors/x_error.rb\n{"level":50,"msg":"db down"}\n',
   );
   writeFileSync(join(root, "web.log"), "listening\nCannot find module 'he'\n");
   writeFileSync(
@@ -123,12 +127,11 @@ test("a release notice from the computer's provider saves its logs; anyone else 
   const problems = report.split("\n").filter((line) => line.startsWith("- **"));
   assert.deepEqual(
     problems.map((line) => line.slice(4, line.indexOf("**", 4))),
-    ["crash", "crash", "agent command failed", "error"],
+    ["crash", "crash", "agent command failed", "error", "error"],
     report,
   );
   assert.ok(problems[2]!.includes("execute exit 1 (Running tests): npm test"), report);
   assert.ok(report.includes("  Cannot find module 'he'"), report);
-  assert.ok(report.includes("1 known-harmless lines"), report);
   assert.ok(report.includes("- `qm/agent-commands.jsonl`"), report);
   assert.ok(saved.logs);
   assert.equal(await sweep(), 0);
@@ -146,13 +149,13 @@ test("a release notice from the computer's provider saves its logs; anyone else 
   });
   await sessions.appendMany({ sessionId: session.id }, [
     call("c1", "box-1"),
-    { kind: "ToolResult", callId: "c1", text: "nope\n[exit 2]", body: {} },
+    { kind: "ToolResult", callId: "c1", text: "nope\n[exit 2]", body: { code: 2, timedOut: false } },
     call("c2", "box-9"),
   ] as never);
   const calls = await sessions.toolCallsOnComputer(owner, "box-1", Date.now() - 60_000);
   assert.deepEqual(
-    calls.map(({ title, tool, input, result }) => ({ title, tool, command: input.command, result })),
-    [{ title: "Fix the page", tool: "execute", command: "ls", result: "nope\n[exit 2]" }],
+    calls.map(({ title, tool, command, code, result }) => ({ title, tool, command, code, result })),
+    [{ title: "Fix the page", tool: "execute", command: "ls", code: 2, result: "nope\n[exit 2]" }],
   );
   assert.equal(await service.beforeRetire({ ...requested, backend: "plain" } as SandboxResource), undefined);
 });

@@ -29,6 +29,8 @@ const CRASH_OUTPUT_LINES = 30;
 const SEVERITIES = ["crash", "failed step", "agent command failed", "error"];
 const ERROR_WORDS = new Set(["error", "errors", "fatal", "failed", "failure", "exception", "traceback", "panic"]);
 const ERROR_LEVELS = new Set(["error", "fatal", "critical", "panic"]);
+const PINO_ERROR_LEVEL = 50;
+const RESULT_TAIL_CHARS = 160;
 const HARNESS_SECRETS = new Set(["config.json", "model-token", "attach.sock", "supervisor.pid"]);
 
 const { values: flags } = parseArgs({
@@ -39,7 +41,6 @@ const { values: flags } = parseArgs({
     "harness-dir": { type: "string", multiple: true, default: [] },
     path: { type: "string", multiple: true, default: [] },
     "qm-transcript": { type: "string", multiple: true, default: [] },
-    ignore: { type: "string", multiple: true, default: [] },
     since: { type: "string" },
     out: { type: "string" },
     upload: { type: "string" },
@@ -212,7 +213,6 @@ for (const pattern of flags.path)
   for (const path of expand(pattern)) add("log", path, join("files", path.replace(/^\/+/, "")));
 
 const problems = new Map();
-let ignoredLines = 0;
 const crashedPrograms = new Map();
 
 function withoutDigits(text) {
@@ -225,7 +225,7 @@ function withoutDigits(text) {
 
 const note = (severity, source, text) => {
   const line = scrubText(String(text)).replaceAll("\n", " ").trim().slice(0, REPORT_LINE_CHARS);
-  const key = `${severity}\u0000${withoutDigits(line).slice(0, 120)}`;
+  const key = `${severity}\u0000${withoutDigits(line)}`;
   const seen = problems.get(key);
   if (seen) {
     seen.count++;
@@ -282,9 +282,15 @@ function jsonProblems(name, entry) {
       found = true;
     }
   }
-  const level = String(entry.level ?? entry.severity ?? "").toLowerCase();
-  if (!found && (ERROR_LEVELS.has(level) || typeof entry.error === "string"))
-    note("error", name, entry.error ?? entry.message ?? entry.msg ?? JSON.stringify(entry));
+  const level = entry.level ?? entry.severity;
+  const error = entry.error ?? entry.err;
+  const leveled = typeof level === "number" ? level >= PINO_ERROR_LEVEL : ERROR_LEVELS.has(String(level).toLowerCase());
+  if (!found && (leveled || (error && typeof error !== "boolean"))) {
+    const what = error?.message ?? error ?? entry.message ?? entry.msg;
+    note("error", name, typeof what === "string" ? what : JSON.stringify(entry));
+    found = true;
+  }
+  return found;
 }
 function textOf(content) {
   if (typeof content === "string") return content;
@@ -341,36 +347,23 @@ function harnessProblems(name, text) {
     if (e?.kind === "error") note("error", name, `bridge error: ${e.message ?? JSON.stringify(e)}`);
     if (e?.kind === "answered" && e.behavior === "deny")
       note("agent command failed", name, `permission denied for ${e.tool ?? "a tool"}: ${e.message ?? ""}`);
-    if (e?.kind === "exited" && e.reason && e.reason !== "stopped") note("crash", name, `exited: ${e.reason}`);
+    if (e?.kind === "exited" && e.reason && e.reason !== "stopped") note("error", name, `exited: ${e.reason}`);
   }
-}
-
-function exitOf(result) {
-  const at = result.lastIndexOf("[exit ");
-  if (at < 0) return undefined;
-  let digits = "";
-  for (const ch of result.slice(at + 6)) {
-    if (ch < "0" || ch > "9") break;
-    digits += ch;
-  }
-  const timedOut = result.slice(at, at + 40).includes("timed-out");
-  return { code: digits ? Number(digits) : undefined, timedOut };
 }
 
 function qmProblems(name, text) {
   for (const call of entries(text)) {
-    const result = typeof call.result === "string" ? call.result : "";
-    const exit = exitOf(result);
-    if (!call.isError && !exit?.timedOut && !(exit?.code > 0)) continue;
-    const input = call.input ?? {};
-    const what = input.command ?? input.action ?? input.path ?? "";
+    const failedExit = typeof call.code === "number" && call.code !== 0;
+    if (!call.isError && !call.timedOut && !failedExit) continue;
     let how = "failed";
-    if (exit?.code > 0) how = `exit ${exit.code}`;
-    if (exit?.timedOut) how = "timed out";
+    if (failedExit) how = `exit ${call.code}`;
+    if (call.timedOut) how = "timed out";
+    const what = call.command ?? call.action ?? call.path ?? "";
+    const result = typeof call.result === "string" ? call.result : "";
     note(
       "agent command failed",
       name,
-      `${call.tool} ${how}${input.purpose ? ` (${input.purpose})` : ""}: ${String(what).slice(0, 120)} → ${result.slice(-160)}`,
+      `${call.tool} ${how}${call.purpose ? ` (${call.purpose})` : ""}: ${what} → ${result.slice(-RESULT_TAIL_CHARS)}`,
     );
   }
 }
@@ -379,10 +372,6 @@ function logProblems(name, text) {
   for (const raw of text.split("\n")) {
     const line = raw.trim();
     if (!line) continue;
-    if (flags.ignore.some((benign) => line.includes(benign))) {
-      ignoredLines++;
-      continue;
-    }
     const program = supervisorCrash(line);
     if (program) {
       const problem = note("crash", name, line);
@@ -390,12 +379,8 @@ function logProblems(name, text) {
       continue;
     }
     const entry = line.startsWith("{") ? parse(line) : undefined;
-    if (entry && typeof entry === "object") {
-      jsonProblems(name, entry);
-      continue;
-    }
-    const word = errorWord(line);
-    if (word) note(word === "FAILED" ? "failed step" : "error", name, line);
+    if (entry && typeof entry === "object" && jsonProblems(name, entry)) continue;
+    if (errorWord(line)) note("error", name, line);
   }
 }
 
@@ -455,7 +440,7 @@ const problemLines = (p) => [
   `- **${p.severity}**${p.count > 1 ? ` ×${p.count}` : ""} in ${[...p.sources].map((s) => `\`${s}\``).join(", ")}: ${p.text.replaceAll("`", "'")}`,
   ...(p.output
     ? [
-        `  Last lines of \`${p.output.log}\`:`,
+        `  Last ${p.output.lines.length} lines of \`${p.output.log}\` (the archive keeps the rest):`,
         "  ```",
         ...p.output.lines.map((l) => `  ${l.replaceAll("```", "'''")}`),
         "  ```",
@@ -486,7 +471,6 @@ const report = [
     ? ranked.slice(0, REPORT_ITEMS).flatMap(problemLines)
     : ["No crashes, failed steps, failed agent commands or error lines were found."]),
   ...(ranked.length > REPORT_ITEMS ? ["", `…and ${ranked.length - REPORT_ITEMS} more; the logs have them all.`] : []),
-  ...(ignoredLines ? ["", `${ignoredLines} known-harmless lines were left out of this list.`] : []),
   "",
   "## Agent transcript",
   "",

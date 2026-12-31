@@ -102,7 +102,9 @@ export function createSessionAdminReads(
 
     async toolCallsOnComputer(scope, sandboxId, since): Promise<ComputerToolCall[]> {
       const rows = await q(
-        `SELECT c.session_id, s.title, ${msOf("c.created_at")} AS at, c.tool, c.body,
+        `SELECT c.session_id, s.title, ${msOf("c.created_at")} AS at, c.tool,
+                c.body->>'command' AS command, c.body->>'action' AS action, c.body->>'path' AS path,
+                c.body->>'purpose' AS purpose, r.body->'code' AS code, r.body->'timedOut' AS timed_out,
                 right(r.text, ${TOOL_RESULT_TAIL_CHARS}) AS result, COALESCE(r.is_error, false) AS is_error
          FROM sessions s
          JOIN items c ON c.tenant_id = s.tenant_id AND c.session_id = s.id AND c.kind = 'ToolCall'
@@ -112,13 +114,19 @@ export function createSessionAdminReads(
          WHERE s.tenant_id = ${TENANT} AND s.scope_id = $1 AND ${lastActivityExpr("s")} >= $3
          ORDER BY c.created_at, c.session_id, c.seq`,
         [scope, sandboxId, since],
+        { timeoutMs: ADMIN_READ_TIMEOUT_MS },
       );
       return rows.map((row) => ({
         sessionId: row.session_id as string,
         title: (row.title as string | null) ?? null,
         at: Number(row.at),
         tool: row.tool as string,
-        input: row.body as Record<string, unknown>,
+        command: (row.command as string | null) ?? null,
+        action: (row.action as string | null) ?? null,
+        path: (row.path as string | null) ?? null,
+        purpose: (row.purpose as string | null) ?? null,
+        code: typeof row.code === "number" ? row.code : null,
+        timedOut: row.timed_out === true,
         result: (row.result as string | null) ?? null,
         isError: row.is_error === true,
       }));
