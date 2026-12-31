@@ -14,6 +14,8 @@ Covers: `test/`
 
 `test/slack-index.integration.test.ts#Slack app posts naming a member` checks app posts and typed member messages in both identity modes. `test/slack-mirror-backfill.test.ts#live text refresh` checks that history updates preserve known bot authorship.
 
+`test/file-upload-client.test.ts#publisher shows what holds a full quota` checks that malformed checkpoints and mixed-validity abort batches send no HTTP requests.
+
 `test/slack-verified-channel.test.ts#roster refresh bounds` checks concurrent Slack lookups and repeated IDs at two roster sizes.
 
 `test/reach-app.test.ts#reach refuses Slack Connect` checks the named-channel audience gate against Postgres, including a roster confirmed during the context request and one that stays unconfirmed.
