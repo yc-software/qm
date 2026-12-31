@@ -3,10 +3,23 @@ import assert from "node:assert/strict";
 import { planIngest, importPack, type FetchedRepo } from "../src/skills/ingest.ts";
 import { createSkillStore } from "../src/skills/skill-store.ts";
 import { createSkillPackStore } from "../src/skills/skill-pack-store.ts";
-import { scopeId } from "../src/types.ts";
+import { scopeId, type ScopeId } from "../src/types.ts";
 import { testAdvisoryLock, testMap } from "./support/test-database.ts";
 
 const md = (front: string, body = "# Body\ntext") => `---\n${front}\n---\n${body}`;
+
+const thirdPartyPack = (targetScopeId: ScopeId, config?: { exclude: string[] }) =>
+  createSkillPackStore({ backing: testMap() }).create({
+    kind: "git",
+    url: "u",
+    ref: "abc1234",
+    syncMode: "pinned",
+    trustTier: "third-party",
+    ...(config && { config }),
+    targetScopeId,
+    subset: "all",
+    createdBy: "u1",
+  });
 
 function repo(): FetchedRepo {
   const f = (path: string, text: string, binary = false) => ({ path, text, binary });
@@ -66,18 +79,7 @@ test("importPack publishes eligible skills with provenance + assets; native publ
   await store.review(native.id, "system:skills-reviewer", []);
   await store.publish(native.id);
 
-  const packs = createSkillPackStore({ backing: testMap() });
-  const pack = await packs.create({
-    kind: "git",
-    url: "u",
-    ref: "abc1234",
-    syncMode: "pinned",
-    trustTier: "third-party",
-    config: { exclude: ["trusted/*"] },
-    targetScopeId: org,
-    subset: "all",
-    createdBy: "u1",
-  });
+  const pack = await thirdPartyPack(org, { exclude: ["trusted/*"] });
 
   const res = await importPack(repo(), store, { pack, selected: "all", nativeNames: new Set(["publish"]) });
   assert.deepEqual(res.imported.sort(), ["both-skill", "company-directory", "no-scope", "with-asset"]);
@@ -94,18 +96,7 @@ test("importPack publishes eligible skills with provenance + assets; native publ
 
 test("re-import is idempotent (all skipped on the second run)", async () => {
   const store = createSkillStore({ advisoryLock: testAdvisoryLock(), backing: testMap() });
-  const packs = createSkillPackStore({ backing: testMap() });
-  const pack = await packs.create({
-    kind: "git",
-    url: "u",
-    ref: "abc1234",
-    syncMode: "pinned",
-    trustTier: "third-party",
-    config: { exclude: ["trusted/*"] },
-    targetScopeId: scopeId("org", "acme"),
-    subset: "all",
-    createdBy: "u1",
-  });
+  const pack = await thirdPartyPack(scopeId("org", "acme"), { exclude: ["trusted/*"] });
   const nativeNames = new Set<string>();
   const first = await importPack(repo(), store, { pack, selected: "all", nativeNames });
   assert.ok(first.imported.includes("publish"));
@@ -116,17 +107,7 @@ test("re-import is idempotent (all skipped on the second run)", async () => {
 
 test("a shared bundle cannot clobber a skill record in another scope", async () => {
   const store = createSkillStore({ advisoryLock: testAdvisoryLock(), backing: testMap() });
-  const packs = createSkillPackStore({ backing: testMap() });
-  const pack = await packs.create({
-    kind: "git",
-    url: "u",
-    ref: "abc1234",
-    syncMode: "pinned",
-    trustTier: "third-party",
-    targetScopeId: scopeId("personal", "alice"),
-    subset: "all",
-    createdBy: "u1",
-  });
+  const pack = await thirdPartyPack(scopeId("personal", "alice"));
   const claimedBundlePaths = new Map([["skills/existing/helpers/run.ts", "skill existing in org:acme"]]);
 
   await assert.rejects(
