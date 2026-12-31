@@ -37,6 +37,27 @@ function redactStructuredDiagnostics(value: string): string {
 }
 
 export const GITHUB_TOKEN_PREFIXES = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];
+export const GITLAB_TOKEN_PREFIXES = [
+  "glpat-",
+  "gloas-",
+  "gldt-",
+  "glrt-",
+  "glrtr-",
+  "glcbt-",
+  "gljsrt-",
+  "glptt-",
+  "glft-",
+  "glimt-",
+  "glagent-",
+  "glwt-",
+  "glsoat-",
+  "glffct-",
+  "glhcat-",
+];
+const TOKEN_LITERAL = new RegExp(
+  `\\b(?:${[...GITHUB_TOKEN_PREFIXES, ...GITLAB_TOKEN_PREFIXES, "xox[a-z]-", "sk-", "AKIA"].join("|")})[\\w.-]{8,}`,
+  "g",
+);
 
 export function maskSecretLiterals(value: string): string {
   return redactStructuredDiagnostics(value)
@@ -58,7 +79,7 @@ export function maskSecretLiterals(value: string): string {
     )
     .replace(/\b(?:Basic|Digest)\s+(?!\$)\S+/gi, "[redacted]")
     .replace(/\bBearer\s+(?!\$)\S+/gi, "Bearer [redacted]")
-    .replace(/\b(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|xox[a-z]-|sk-|AKIA)[\w.-]{8,}/g, "[redacted]")
+    .replace(TOKEN_LITERAL, "[redacted]")
     .replace(/\b[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[redacted]");
 }
 

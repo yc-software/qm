@@ -854,7 +854,7 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
 .bot-contact-when {
   flex: none;
   color: var(--muted-foreground);
-  font-size: var(--font-12);
+  font-size: inherit;
 }
 .bot-contact-bottom {
   display: flex;

@@ -1,55 +1,71 @@
-import { GITHUB_TOKEN_PREFIXES } from "../../plugins/chassis/src/redact-secrets.ts";
-import { parseDocument } from "yaml";
+import { GITHUB_TOKEN_PREFIXES, GITLAB_TOKEN_PREFIXES } from "../../plugins/chassis/src/redact-secrets.ts";
+import type { BrokerFetch } from "../api/credential-broker.ts";
+import { gitLabLoginExpiry, isLoginFile, readLogin, refreshedGitLabLogin } from "./git-login.ts";
+import { GIT_REMOTES, GITLAB, gitRemoteAt, type GitRemote } from "./git-remotes.ts";
 import { samePerson } from "../directory/person.ts";
-import { personalScope } from "../types.ts";
+import { personalScope, type ScopeId } from "../types.ts";
+import { publicFetch } from "../util/network.ts";
 import {
   credentialHandle,
   isValidCredentialSlug,
   type Keychain,
-  KeychainError,
   type KeychainCredential,
   type MaterializedCred,
   type ServiceCredentialReader,
+  type ServiceCredentialStore,
 } from "./keychain.ts";
 
-interface PersonalGitRemote {
-  host: string;
-  username: string;
+export const gitConfigEnv = (path: string): string | undefined =>
+  GIT_REMOTES.find((remote) => remote.loginFiles.includes(path))?.configEnv;
+
+export type CredentialUse = "git" | "misnamed" | "other" | "unstated";
+
+function destinationOf(credential: { service?: string; host?: string }): { use: CredentialUse; remote?: GitRemote } {
+  const service = credential.service?.trim().toLowerCase() ?? "";
+  const host = credential.host?.trim().toLowerCase() ?? "";
+  const hostname = URL.parse(host.includes("://") ? host : `https://${host}`)?.hostname.replace(/^www\./, "");
+  const named = GIT_REMOTES.find((remote) => remote.services.includes(service));
+  if (named && (!host || named.services.includes(hostname ?? ""))) return { use: "git", remote: named };
+  if (gitRemoteAt(hostname ?? ""))
+    return { use: "git", remote: GIT_REMOTES.find((remote) => [remote.host, remote.api.host].includes(hostname!)) };
+  if (named) return { use: "misnamed" };
+  const nickname = GIT_REMOTES.some((remote) => remote.services.includes(hostname ?? ""));
+  return { use: hostname && !nickname ? "other" : "unstated" };
 }
-
-const GITHUB: PersonalGitRemote = { host: "github.com", username: "x-access-token" };
-
-const GH_CONFIG_DIR = ".config/gh/";
-const GH_LOGIN_FILE = `${GH_CONFIG_DIR}hosts.yml`;
-
-const isGitHubService = (service: string | undefined): boolean =>
-  ["github", "gh"].includes(service?.trim().toLowerCase() ?? "");
 
 const credentialPaths = (credential: { target?: string; targets?: readonly string[] }): string[] =>
   [credential.target, ...(credential.targets ?? [])].filter((path) => path !== undefined);
 
 export function personalGitRemote(
-  credential: Pick<KeychainCredential, "service" | "kind" | "managed" | "fields" | "envKey" | "target" | "targets">,
-): PersonalGitRemote | undefined {
+  credential: Pick<
+    KeychainCredential,
+    "service" | "host" | "kind" | "managed" | "fields" | "envKey" | "target" | "targets"
+  >,
+): GitRemote | undefined {
   if (credential.managed || credential.fields?.length) return undefined;
-  if (credential.kind === "env") return isGitHubService(credential.service) && credential.envKey ? GITHUB : undefined;
-  const login = credential.kind === "file" && credentialPaths(credential).some((path) => path.endsWith(GH_LOGIN_FILE));
-  return login ? GITHUB : undefined;
+  if (credential.kind === "env") return credential.envKey ? destinationOf(credential).remote : undefined;
+  if (credential.kind !== "file") return undefined;
+  const paths = credentialPaths(credential);
+  return GIT_REMOTES.find((remote) => paths.some((path) => isLoginFile(remote, path)));
 }
 
-function personalGitSecret(materialized: MaterializedCred, envKey: string | undefined): string | undefined {
-  if (materialized.kind === "env") return materialized.env.find((entry) => entry.key === envKey)?.value;
-  const login = materialized.files.find((file) => file.path.endsWith(GH_LOGIN_FILE));
-  if (!login) return undefined;
-  const doc = parseDocument(Buffer.from(login.contentBase64, "base64").toString("utf8"), { prettyErrors: false });
-  if (doc.errors.length)
-    throw new KeychainError(422, `gh login hosts.yml is not valid YAML (${doc.errors.map((e) => e.code).join(", ")})`);
-  const hosts: unknown = doc.toJS();
-  const token = (hosts as Record<string, { oauth_token?: unknown } | undefined> | null)?.[GITHUB.host]?.oauth_token;
-  return typeof token === "string" && token ? token : undefined;
+async function personalGitSecret(
+  keychain: Keychain,
+  remote: GitRemote,
+  materialized: MaterializedCred,
+  fetchImpl: BrokerFetch,
+): Promise<string | undefined> {
+  if (materialized.kind === "env") return materialized.env[0]?.value;
+  const files =
+    remote === GITLAB
+      ? await keychain.refreshFiles(materialized, gitLabLoginExpiry, (current, now) =>
+          refreshedGitLabLogin(current, now, fetchImpl),
+        )
+      : materialized.files;
+  return readLogin(remote, files)?.field(remote.tokenPath);
 }
 
-function personalGitBasicCredential(remote: PersonalGitRemote, secret: string): string {
+function personalGitBasicCredential(remote: GitRemote, secret: string): string {
   return Buffer.from(`${remote.username}:${secret}`).toString("base64");
 }
 
@@ -58,18 +74,41 @@ export function personalCredentialId(handle: string): string | undefined {
   return separator > 0 ? handle.slice(separator + 1) : undefined;
 }
 
-function personalGitHubReader(keychain: Keychain, actorId: string, use: "git" | "api"): ServiceCredentialReader {
+async function ownGitCredential(keychain: Keychain, actorId: string, handle: string) {
+  const id = personalCredentialId(handle);
+  const credential = id ? await keychain.getCredential(id) : null;
+  if (!credential || !samePerson(credential.ownerId, actorId) || credentialHandle(credential) !== handle) return;
+  const remote = personalGitRemote(credential);
+  return remote && { credential, remote };
+}
+
+export async function gitCredentialHost(
+  handle: string,
+  actorId: string,
+  {
+    serviceCreds,
+    keychain,
+  }: { serviceCreds: Pick<ServiceCredentialStore, "serviceCredentialHost">; keychain: Keychain },
+  orgScopeId: ScopeId,
+): Promise<string | undefined> {
+  if (personalCredentialId(handle)) return (await ownGitCredential(keychain, actorId, handle))?.remote.host;
+  return serviceCreds.serviceCredentialHost(orgScopeId, handle);
+}
+
+function personalGitReader(
+  keychain: Keychain,
+  actorId: string,
+  use: "git" | "api",
+  fetchImpl: BrokerFetch,
+): ServiceCredentialReader {
   return {
     async getServiceCredentialSecret(_orgScopeId, handle) {
-      const id = personalCredentialId(handle);
-      const credential = id ? await keychain.getCredential(id) : null;
-      const remote =
-        credential && samePerson(credential.ownerId, actorId) && credentialHandle(credential) === handle
-          ? personalGitRemote(credential)
-          : undefined;
-      if (!credential || !remote) return null;
+      const own = await ownGitCredential(keychain, actorId, handle);
+      if (!own) return null;
+      const { credential } = own;
       const materialized = await keychain.materializeOwnById(actorId, credential.id, personalScope(actorId));
-      const secret = personalGitSecret(materialized, credential.envKey);
+      const remote = personalGitRemote(materialized.credential);
+      const secret = remote && (await personalGitSecret(keychain, remote, materialized, fetchImpl));
       if (!secret) return null;
       const common = {
         slug: handle,
@@ -89,7 +128,7 @@ function personalGitHubReader(keychain: Keychain, actorId: string, use: "git" | 
         : {
             ...common,
             secret,
-            host: `api.${remote.host}`,
+            ...remote.api,
             injection: { scheme: "Bearer " },
             allowedMethods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
           };
@@ -99,31 +138,32 @@ function personalGitHubReader(keychain: Keychain, actorId: string, use: "git" | 
 
 export function brokerCredentialReader(
   slug: string,
-  stores: { serviceCreds: ServiceCredentialReader; keychain?: Keychain },
+  stores: { serviceCreds: ServiceCredentialReader; keychain?: Keychain; brokerFetch?: BrokerFetch },
   actorId: string,
   use: "git" | "api",
 ): ServiceCredentialReader | undefined {
   if (isValidCredentialSlug(slug)) return stores.serviceCreds;
-  return stores.keychain && personalGitHubReader(stores.keychain, actorId, use);
+  return stores.keychain && personalGitReader(stores.keychain, actorId, use, stores.brokerFetch ?? publicFetch);
 }
 
-const isGitHubHost = (host: string): boolean => {
-  const name = host.trim().toLowerCase();
-  return name === "github.com" || name.endsWith(".github.com");
-};
+const loginDirectory = (file: string): string => file.slice(0, file.lastIndexOf("/") + 1);
 
-export function isGitHubCredential(credential: {
+export function credentialUse(credential: {
   service?: string;
   host?: string;
   target?: string;
   targets?: readonly string[];
-}): boolean {
-  return (
-    isGitHubService(credential.service) ||
-    (credential.host !== undefined && isGitHubHost(credential.host)) ||
-    credentialPaths(credential).some((path) => path.includes(GH_CONFIG_DIR))
+}): CredentialUse {
+  const paths = credentialPaths(credential);
+  const login = GIT_REMOTES.some((remote) =>
+    remote.loginFiles.some((file) => paths.some((path) => path.includes(loginDirectory(file)))),
   );
+  return login ? "git" : destinationOf(credential).use;
 }
 
-export const carriesGitHubToken = (text: string): boolean =>
-  GITHUB_TOKEN_PREFIXES.some((prefix) => text.includes(prefix));
+export const carriesGitToken = (text: string): boolean =>
+  [...GITHUB_TOKEN_PREFIXES, ...GITLAB_TOKEN_PREFIXES].some((prefix) => text.includes(prefix));
+
+const UNMARKED_GITLAB_LOGIN = /(?<![\w-])(?:[0-9a-f]{64}|[\w-]{27,}\.01\.[0-9a-z]{9})(?![\w-])/;
+
+export const couldBeGitLabLogin = (text: string): boolean => UNMARKED_GITLAB_LOGIN.test(text);

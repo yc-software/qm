@@ -20,6 +20,7 @@ export interface SandboxSettings {
   managedAgentsSandbox: ManagedAgentsSandboxEnv;
   modalSandbox: ModalSandboxEnv;
   sandboxImages: SandboxImages;
+  closedSandboxBackends: SandboxBackendName[];
   porterSandbox: PorterSandboxEnv;
   renderSandbox: RenderSandboxEnv;
   sandboxProviderEnv: NodeJS.ProcessEnv;
@@ -549,6 +550,11 @@ export function sandboxSettings(env: NodeJS.ProcessEnv): SandboxSettings {
     throw new Error(`SANDBOX_BACKEND must be set explicitly in production — use ${SANDBOX_BACKEND_NAMES.join(", ")}.`);
   }
   const sandboxBackend = sandboxBackendEnvStrict(env.SANDBOX_BACKEND);
+  const closedSandboxBackends = (csvList(env.SANDBOX_CLOSED_BACKENDS) ?? []).map((name) =>
+    sandboxBackendEnvStrict(name, "SANDBOX_CLOSED_BACKENDS"),
+  );
+  if (closedSandboxBackends.includes(sandboxBackend))
+    throw new Error(`SANDBOX_CLOSED_BACKENDS lists ${sandboxBackend}, the default SANDBOX_BACKEND for new computers`);
   if (sandboxBackend === "render" && !env.RENDER_WORKSPACE_ID?.trim())
     throw new Error("Render providers require RENDER_WORKSPACE_ID");
   if (sandboxBackend === "render" && !env.RENDER_SANDBOX_IMAGE?.trim())
@@ -594,6 +600,7 @@ export function sandboxSettings(env: NodeJS.ProcessEnv): SandboxSettings {
     managedAgentsSandbox: managedAgentsSandboxEnv(env),
     modalSandbox: modalSandboxEnv(env),
     sandboxImages: sandboxImagesEnv(env.SANDBOX_IMAGES),
+    closedSandboxBackends,
     sandboxProviderEnv: env,
   };
 }

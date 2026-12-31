@@ -228,7 +228,7 @@ test("a command card labels agent text and shows every line before Allow", () =>
   assert.equal(receipt.text, `✅ Allowed · ${summary}`);
 });
 
-test("a fresh and recovered sign-off offers only its exact action, not command execution", async () => {
+test("a sign-off binds the exact decision and never a replayable command", async () => {
   const keys = new Set<string>();
   const signOff = inTurnSignOff((_, key, exact) => {
     assert.ok(exact && key && !keys.has(key));
@@ -328,6 +328,9 @@ test("a fresh and recovered sign-off offers only its exact action, not command e
         assert.equal(pending.executesOnApprove, undefined);
         assert.deepEqual(pending.grantModes, { session: false, always: false });
         if (expected) {
+          assert.equal(pending.completeText, "signoff");
+          if (typeof expected === "string") assert.equal(pending.command, expected);
+          else assert.match(pending.command, expected);
           if (typeof expected === "string")
             assert.equal(msg.text, `Sign-off: ${expected}\nFlagged as: needs your sign-off`);
           else assert.match(msg.text, expected);

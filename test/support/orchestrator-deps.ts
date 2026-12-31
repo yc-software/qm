@@ -20,7 +20,7 @@ import { createMemoryEventBus } from "../../src/util/event-bus.ts";
 import { testSessionSyscalls } from "./session-syscalls.ts";
 import { singleProcessDeps } from "./single-process.ts";
 import { testConfig } from "./test-config.ts";
-import { testAdvisoryLock, testDatabaseUrl, testMap, testPgPool } from "./test-database.ts";
+import { mcpKey, testAdvisoryLock, testDatabaseUrl, testMap, testPgPool } from "./test-database.ts";
 
 export const orchestratorTestDeps = () => {
   const config = testConfig();
@@ -47,8 +47,8 @@ export const orchestratorTestDeps = () => {
     uiState: testMap<PersistedUiState>(),
     runs,
     runActivity: createPostgresRunActivityStore(testDatabaseUrl()),
-    autoPilot: { store: testMap<ReviewRecord>(), ask: async () => undefined },
-    mcp: createMcpToolService({ servers: createMcpServerStore(testMap()) }),
+    autoPilot: { store: testMap<ReviewRecord>(), ask: async () => undefined, credentialHost: async () => undefined },
+    mcp: createMcpToolService({ servers: createMcpServerStore(testMap(), mcpKey) }),
     skillsReady: async () => {},
     deploymentLayer: emptyDeploymentLayer(),
     sessionSyscalls: testSessionSyscalls({

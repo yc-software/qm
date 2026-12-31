@@ -3,6 +3,7 @@ import { cleanupFailedProvision } from "./sandbox.ts";
 import { DeleteObjectCommand, type S3Client } from "@aws-sdk/client-s3";
 import { s3Client } from "../persistence/s3.ts";
 import { orgId as configOrgId } from "../config.ts";
+import type { LayerInstallFile } from "../deployment/load-layer.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { createKeyedQueue } from "../util/async.ts";
@@ -29,7 +30,7 @@ import type {
   TeardownOptions,
   ImageFor,
 } from "./sandbox.ts";
-import { execFailureDetail, visibleNotInstalled, visibleTools } from "./sandbox.ts";
+import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import {
   attemptSnapshot,
   createHomeSnapshotOps,
@@ -40,6 +41,7 @@ import {
   snapshotDue,
   type SnapshotBookkeeping,
 } from "./home-snapshot.ts";
+import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import {
   ephemeralCredLinkPaths,
@@ -51,7 +53,6 @@ import { TenantKeyedMap } from "./tenant-sandbox-shape.ts";
 
 const HOME_DIR = "/root";
 const WORKSPACE_DIR = `${HOME_DIR}/${WORKSPACE_BASENAME}`;
-const PREP_TIMEOUT_SEC = 30;
 const HOME_TAR = "/tmp/agent-home.tar";
 const SNAPSHOT_PRUNE = [...HOME_SNAPSHOT_PRUNE, "./.npm", "./.aws"];
 
@@ -95,6 +96,7 @@ export interface AwsSandboxOptions extends BlobStagingOptions {
   store: DurableMap<StoredMicrovm>;
   advisoryLock: AdvisoryLock;
   extraTools?: string[];
+  layerToolFiles?: () => readonly LayerInstallFile[];
   credentialPaths?: CredentialPathSpec[];
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
   api?: AwsMicrovmApi;
@@ -142,6 +144,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
   const memoryMb = 8192;
   const diskGb = opts.diskGb ?? 8;
   const credentialPaths = opts.credentialPaths ?? [];
+  const installLayerTools = createLayerToolInstaller(opts.layerToolFiles ?? (() => []));
 
   const endpointById = new Map<string, string>();
   const scopeByMicrovm = new TenantKeyedMap<string>();
@@ -455,13 +458,13 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
 
       activeByMicrovm.set(id, (activeByMicrovm.get(id) ?? 0) + 1);
       try {
-        const prepared = await execRaw(
-          id,
+        await installLayerTools(
+          {
+            exec: (script, t) => execRaw(id, script, t),
+            writeAbs: (abs, data) => writeAbsBytes(id, abs, data),
+          },
           `mkdir -p ${shq(WORKSPACE_DIR)} && ${ephemeralCredLinkScript(HOME_DIR, credentialPaths)}`,
-          PREP_TIMEOUT_SEC,
         );
-        if (prepared.code !== 0)
-          throw new Error(`AWS sandbox credential setup failed: ${execFailureDetail(prepared, PREP_TIMEOUT_SEC)}`);
 
         return handle;
       } catch (error) {

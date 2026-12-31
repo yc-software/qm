@@ -264,7 +264,8 @@ test("force-through makes git send proxy credentials up front, keeping turn git 
   );
 });
 
-test("git proxy auth from the proxy env stays off when egress is not forced", async () => {
+test("git proxy auth from the proxy env stays off when egress is not forced", async (t) => {
+  t.mock.property(process, "env", { ...process.env, GIT_HTTP_PROXY_AUTHMETHOD: "basic" });
   const h = await sandbox.provision(scope, { egressToken: "ignored" });
   const r = await sandbox.run(h, 'echo "${GIT_HTTP_PROXY_AUTHMETHOD:-unset}"');
   assert.equal(r.stdout.trim(), "unset");

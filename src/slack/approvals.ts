@@ -8,7 +8,6 @@ import { repliesOffSlack, turnFailureText } from "../surfaces/turn-flow.ts";
 import type { PendingApproval, TurnResult, WornPersona } from "../types.ts";
 import { escapeSlackText, slackSectionBlocks } from "./mrkdwn.ts";
 import { SLACK_MESSAGE_MAX_BLOCKS, SLACK_TEXT_LIMIT } from "./delivery.ts";
-import { safeClip } from "./safe-cut.ts";
 import {
   approvalDecisionMessage,
   approvalMessage,
@@ -45,7 +44,7 @@ import {
 import { stripAckPrefix } from "../core/orchestrator/turn-helpers.ts";
 import { parseBlockAction, parseInteractionBody } from "./payloads.ts";
 import type { SlackCoreClient, StoredApprovalView } from "../api/slack-core-client.ts";
-import { userFacingFailureClause } from "../core/failure-copy.ts";
+import { userFacingFailureClause } from "../../plugins/chassis/src/failure-copy.ts";
 import type { CoreTurnBody, TurnFlow } from "../surfaces/turn-flow.ts";
 import type { Directory } from "./directory.ts";
 import { applyAndLogReactions, cleanAgentReplyForSlack, updateSlackMessage } from "./messaging.ts";
@@ -514,8 +513,8 @@ export function createApprovals(deps: {
         return;
       }
       await reopen(
-        `⚠️ ${safeClip(msg, 300)} — the approval is still pending; use the buttons to try again.`,
-        `⚠️ ${safeClip(msg, 300)} — the approval is still pending; try again:`,
+        `⚠️ ${msg} — the approval is still pending; use the buttons to try again.`,
+        `⚠️ ${msg} — the approval is still pending; try again:`,
         left,
       );
     } finally {

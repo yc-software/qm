@@ -37,7 +37,7 @@ export function webMeConfig(env: NodeJS.ProcessEnv): WebMeConfig {
 }
 
 async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
-  const [admin, preview, notifications, voice, botFirst] = await Promise.all([
+  const [admin, preview, notifications, voice, botFirst, autoPilot] = await Promise.all([
     ctx.actor?.imp
       ? null
       : adminPermissions(ctx.deps, tenantOf(ctx), { id: user, type: "internal" }).catch(
@@ -47,12 +47,18 @@ async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
     webNotificationsOn(ctx.deps, user).catch(swallowAs("web: /me notifications flag", false)),
     webVoiceCredential(ctx),
     botFirstEnabled(ctx.deps.featureFlags, user).catch(swallowAs("web: /me bot-first flag", false)),
+    ctx.actor?.imp
+      ? false
+      : ctx.deps.featureFlags
+          .enabled("auto_pilot", personalScope(user))
+          .catch(swallowAs("web: /me auto-pilot flag", false)),
   ]);
   const permissions = [...(admin?.permissions ?? [])];
   if (preview) permissions.push("loops", "inbox");
   if (notifications) permissions.push("notifications");
   if (voice) permissions.push("voice");
   if (botFirst) permissions.push("bot-first");
+  if (autoPilot) permissions.push("auto-pilot");
   if (ctx.deps.apns) permissions.push("push");
   return permissions;
 }

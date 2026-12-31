@@ -185,6 +185,12 @@ export function withDeploymentCredentials(
       const supplied = credentials.filter((c) => defaultApplies(c, stored));
       return [...supplied.map(projected), ...stored.filter((c) => !reserved(scope, c.slug))];
     },
+    async serviceCredentialHost(scope, slug) {
+      if (reserved(scope, slug)) return bySlug.get(slug)!.host;
+      return (
+        (await store.serviceCredentialHost(scope, slug)) ?? (scope === orgScopeId ? bySlug.get(slug)?.host : undefined)
+      );
+    },
     async setServiceCredential(scope, input) {
       guard(scope, input.slug);
       return store.setServiceCredential(scope, input);

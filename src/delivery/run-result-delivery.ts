@@ -5,7 +5,11 @@ import { waitForNoRunningRun, type Run, type RunStore } from "../runs/run-store.
 import { turnDeliveryProvenance, type DeliveryStore } from "./delivery-store.ts";
 import { automationDestination, isSessionTurn } from "../core/turn-origin.ts";
 import { turnFailureItem } from "../core/turn-error.ts";
-import { standaloneFailureText, unfinishedTurnText, userFacingFailureClause } from "../core/failure-copy.ts";
+import {
+  standaloneFailureText,
+  unfinishedTurnText,
+  userFacingFailureClause,
+} from "../../plugins/chassis/src/failure-copy.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { turnRecordedFailure } from "./web-transcript-delivery.ts";

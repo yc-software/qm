@@ -61,10 +61,11 @@ export interface CapabilityTurn {
   defaultDestination: CapabilityClaims["destination"];
   origin: CapabilityClaims["origin"];
   browserModel: string | undefined;
-  sessionAuth: { account: NonNullable<CapabilityClaims["browserAccount"]> } | undefined;
+  sessionAuth: { account: NonNullable<CapabilityClaims["modelAccount"]> } | undefined;
   connectorEnv: Record<string, string>;
   turnContextBlocks: SystemContextBlocks;
   reviewGate: boolean;
+  fullAutonomy: boolean;
 }
 
 export async function mintTurnCapabilities(turn: CapabilityTurn) {
@@ -88,6 +89,7 @@ export async function mintTurnCapabilities(turn: CapabilityTurn) {
     ...(external ? { externalSlack: true as const } : {}),
     actorId: actor.id,
     scopeId,
+    modelAccount: turn.sessionAuth?.account ?? "company",
     ...(audienceScopeId ? { audienceScopeId } : {}),
     ...(input.scopeVersion ? { scopeVersion: input.scopeVersion } : {}),
     ...(conversation.publishMembers ? { members: conversation.publishMembers } : {}),
@@ -96,6 +98,7 @@ export async function mintTurnCapabilities(turn: CapabilityTurn) {
     ...(turn.session.ephemeral ? { ephemeral: true as const } : {}),
     ...(input.botActor ? { botActor: true } : {}),
     ...(actAsActor ? { actAsActor: true } : {}),
+    ...(turn.fullAutonomy ? { fullAutonomy: true as const } : {}),
   };
   const tenant = ambientTenant();
   const { actorIsOrgAdmin, actorAdminRole, orgMemoryWritable, controlClaims, scopeAttestation } =
@@ -236,7 +239,6 @@ async function mintControlPlaneTokens(
         ...scopeAttestation,
         aud: BROWSER_MODEL_AUD,
         browserModel,
-        browserAccount: sessionAuth?.account ?? "company",
         sessionId: session.id,
         origin,
         exp: Date.now() + CAPABILITY_TTL_MS,

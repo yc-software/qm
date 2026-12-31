@@ -82,6 +82,7 @@ test("publisher resumes an existing transfer after new uploads are disabled", as
   let complete = false;
   let begins = 0;
   let puts = 0;
+  let partPath = "/part\n";
   const server = await uploadServer((request, response, origin) => {
     const url = request.url!;
     if (url === "/v1/files/uploads") {
@@ -94,12 +95,14 @@ test("publisher resumes an existing transfer after new uploads are disabled", as
       response.end(JSON.stringify({ upload: { state: "pending", expiresAt: Date.now() + 60_000 } }));
     } else if (request.method === "PUT") {
       puts++;
+      assert.equal(request.headers["x-agent-capability"], undefined);
       response.end();
     } else if (url.endsWith("/parts/1")) {
-      response.end(JSON.stringify({ url: origin + "/part", headers: {} }));
+      response.end(JSON.stringify({ url: origin + partPath, headers: {} }));
     } else if (url.endsWith("/complete")) {
       complete = true;
-      response.end(JSON.stringify({ file: { id: "published" }, contentUrl: "/file" }));
+      const file = { id: url.split("/").at(-2), name: "empty.txt" };
+      response.end(JSON.stringify({ file, contentUrl: "/file" }));
     } else if (!initiated) {
       response.writeHead(404).end("{}");
     } else {
@@ -113,13 +116,19 @@ test("publisher resumes an existing transfer after new uploads are disabled", as
   const run = async (token: string) => {
     const { code, out, err } = await runPublisher(server.origin, token, source);
     if (code !== 0) throw new Error(err);
-    return JSON.parse(out).file.id;
+    return JSON.parse(out).file;
   };
   try {
-    assert.equal(await run(plainToken("user")), "published");
+    await assert.rejects(run(plainToken("user") + "\r\n"), /invalid curl argument/);
+    assert.equal(begins, 0);
+    await assert.rejects(run(plainToken("user")), /invalid curl argument/);
+    assert.equal(puts, 0);
+    partPath = "/part";
+    const published = await run(plainToken("user"));
+    assert.equal(published.name, "empty.txt");
     enabled = false;
     complete = false;
-    assert.equal(await run(await deflatedToken(claims("user"))), "published");
+    assert.deepEqual(await run(await deflatedToken(claims("user"))), published);
     assert.equal(begins, 1);
     assert.equal(puts, 1);
     await assert.rejects(run(await deflatedToken(claims("other"))), /destination changed/);
@@ -138,7 +147,12 @@ test("publisher cancels an unfinished upload when the file changed", async () =>
   await writeFile(source, "new contents");
   await saveUploadState(directory, name, {
     id: "a".repeat(32),
-    manifest: { name, mimetype: "text/markdown", sizeBytes: 3, checksums: ["old"] },
+    manifest: {
+      name,
+      mimetype: "text/markdown",
+      sizeBytes: 3,
+      checksums: [createHash("sha256").update("old").digest("base64")],
+    },
     destination: { origin: server.origin, actor: "user", scope: personalScope("user") },
     next: 1,
   });
@@ -207,7 +221,30 @@ test("publisher shows what holds a full quota and can list and abort those uploa
     return { code, out: out + err };
   };
   try {
-    const refused = await run(source);
+    const manifest = {
+      name: "next.txt",
+      mimetype: "text/plain",
+      sizeBytes: 3,
+      checksums: [createHash("sha256").update("abc").digest("base64")],
+    };
+    const destination = { origin: server.origin, actor: "user", scope: personalScope("user") };
+    for (const patch of [
+      { id: stuck.toUpperCase() },
+      { id: `${stuck}/`, manifest: { ...manifest, name: "old.txt" } },
+      { id: `${stuck}\n` },
+      { next: true },
+      { next: 3 },
+      { manifest: { ...manifest, checksums: [null] } },
+      { manifest: { ...manifest, checksums: ["bad"] } },
+      { file: false },
+      { file: { id: "d".repeat(32) } },
+    ]) {
+      await saveUploadState(directory, manifest.name, { id: stuck, manifest, destination, next: 1, ...patch });
+      assert.match((await run(source)).out, /invalid upload state/);
+    }
+    assert.match((await run("--abort", stuck, "..")).out, /invalid upload id/);
+    assert.equal(server.requests.length, 0);
+    const refused = await run(source, "--state", join(directory, "fresh.json"));
     assert.equal(refused.code, 1);
     assert.match(refused.out, /quota is full/);
     assert.ok(refused.out.split("\n").some((line) => line.startsWith(stuck) && line.endsWith("stuck.bin")));

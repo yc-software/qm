@@ -53,6 +53,12 @@ const route = (): DecisionRule =>
     },
   });
 
+const slugCredential = async (slug: string) => ({
+  host: slug === "dec" ? "dec.example" : "ts.example",
+  enabled: true,
+  headers: { Authorization: `Bearer ${slug}-key` },
+});
+
 const fixed = (p: Record<string, number> | Error, calls: string[][] = []): DecisionBackend => ({
   async choose({ questions }) {
     calls.push(Object.keys(questions));
@@ -145,11 +151,7 @@ test("runHook: highest-probability option decides; observe rules never act; erro
   const caused = new Error("fetch failed", { cause: new Error("getaddrinfo ENOTFOUND gateway") });
   const malformed = createDecisionBackend({
     providers: () => [{ id: "oa", protocol: "decisions", baseUrl: "https://dec.example/v1", credential: "dec" }],
-    credential: async (slug: string) => ({
-      host: slug === "dec" ? "dec.example" : "ts.example",
-      enabled: true,
-      headers: { Authorization: `Bearer ${slug}-key` },
-    }),
+    credential: slugCredential,
     fetch: async () =>
       new Response(
         JSON.stringify({
@@ -311,11 +313,7 @@ test("decisions protocol calls the Decisions API and reads its probability array
   });
   const backend = createDecisionBackend({
     providers: () => [{ id: "oa", protocol: "decisions", baseUrl: "https://dec.example/v1", credential: "dec" }],
-    credential: async (slug: string) => ({
-      host: slug === "dec" ? "dec.example" : "ts.example",
-      enabled: true,
-      headers: { Authorization: `Bearer ${slug}-key` },
-    }),
+    credential: slugCredential,
     fetch: fetchImpl,
   });
   assert.deepEqual(await ask(backend, { provider: "oa", model: "decision-model" }), { yes: 0.9, no: 0.1 });
@@ -338,11 +336,7 @@ test("systemone protocol posts to /systemone", async () => {
   const { calls, fetchImpl } = capture({ answers: { decision: { type: "choice", probabilities: { yes: 3, no: 1 } } } });
   const backend = createDecisionBackend({
     providers: () => [{ id: "ts", protocol: "systemone", baseUrl: "https://ts.example/v1", credential: "ts" }],
-    credential: async (slug: string) => ({
-      host: slug === "dec" ? "dec.example" : "ts.example",
-      enabled: true,
-      headers: { Authorization: `Bearer ${slug}-key` },
-    }),
+    credential: slugCredential,
     fetch: fetchImpl,
   });
   assert.deepEqual(await ask(backend, { provider: "ts", model: "choice-model" }), { yes: 0.75, no: 0.25 });

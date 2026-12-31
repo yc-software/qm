@@ -138,7 +138,7 @@ export interface OrchestratorDeps {
   sessionSyscalls: SessionSyscallsFactory;
   files: FileArtifactStore;
   toolOutput: ToolOutputStore;
-  autoPilot: Pick<AutoPilotTurn, "store" | "ask">;
+  autoPilot: Pick<AutoPilotTurn, "store" | "ask" | "credentialHost" | "gitProxy">;
   sandbox: Sandbox;
   sandboxResources?: SandboxResources;
   advisoryLock: AdvisoryLock;

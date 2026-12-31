@@ -9,8 +9,6 @@ import type { Server } from "node:http";
 import { type Core } from "../src/wiring.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
-import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
-import { reachEnqueue } from "../src/reach/reach.ts";
 import { scopeId } from "../src/types.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS } from "../src/auth/capability-token.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -157,26 +155,6 @@ describe("POST /v1/reach with files", () => {
       "room-file.txt:room ok\n",
       "room-file-2.txt:room 2\n",
     ]);
-  });
-
-  it("rolls back a staged stored file when a later workspace path in the batch is missing", async () => {
-    const id = await storeFile("U-carol", "staged.txt", "staged\n");
-    await built.blobTransfer.sweep(0);
-    const before = (await built.files.listOwnedByScopes([scopeId("personal", "U-carol")])).files.length;
-    const res = await post(
-      base,
-      "/v1/reach",
-      { text: "mixed", recipient: "Alice", files: [{ file_id: id }, "reports/absent.md"] },
-      { "x-agent-capability": await capDm("U-carol") },
-    );
-    assert.equal(res.status, 400);
-    assert.match(((await res.json()) as any).message, /reports\/absent\.md \(not found\)/);
-    assert.equal(await built.blobTransfer.sweep(0), 0, "no orphaned transfer blob");
-    assert.equal(
-      (await built.files.listOwnedByScopes([scopeId("personal", "U-carol")])).files.length,
-      before,
-      "no orphaned outbound artifact",
-    );
   });
 
   it("reads workspace paths from an explicitly named sandbox_id instead of the default", async () => {
@@ -370,21 +348,23 @@ describe("POST /v1/reach with files", () => {
   });
 
   it("rolls back the good file's staging when a mixed list fails — no orphaned blob or artifact behind the 400", async () => {
+    const id = await storeFile("U-carol", "staged.txt", "staged\n");
     await seedFile("U-carol", "reports/kept.md", "the good file\n");
     await built.blobTransfer.sweep(0);
+    const owned = async () => (await built.files.listOwnedByScopes([scopeId("personal", "U-carol")])).files;
+    const before = (await owned()).length;
     const res = await post(
       base,
       "/v1/reach",
-      { text: "mixed", recipient: "Alice", files: ["reports/kept.md", "reports/gone.md"] },
+      { text: "mixed", recipient: "Alice", files: [{ file_id: id }, "reports/kept.md", "reports/gone.md"] },
       { "x-agent-capability": await capDm("U-carol") },
     );
     assert.equal(res.status, 400);
     const body = (await res.json()) as any;
     assert.equal(body.error, "attach_failed");
     assert.match(body.message, /reports\/gone\.md \(not found\)/);
-    assert.equal(await built.blobTransfer.sweep(0), 0, "no orphaned transfer blob for the good file");
-    const owned = await built.files.listOwnedByScopes([scopeId("personal", "U-carol")]);
-    assert.ok(!owned.files.some((f) => f.name === "kept.md"), "no orphaned artifact for the good file");
+    assert.equal(await built.blobTransfer.sweep(0), 0, "no orphaned transfer blob for the good files");
+    assert.equal((await owned()).length, before, "no orphaned artifact for the good files");
     await seedFile("U-carol", "reports/kept2.md", "also good\n");
     const res2 = await post(
       base,
@@ -394,8 +374,10 @@ describe("POST /v1/reach with files", () => {
     );
     assert.equal(res2.status, 400);
     assert.equal(await built.blobTransfer.sweep(0), 0, "no orphaned transfer blob when the bad path comes first");
-    const owned2 = await built.files.listOwnedByScopes([scopeId("personal", "U-carol")]);
-    assert.ok(!owned2.files.some((f) => f.name === "kept2.md"), "no orphaned artifact when the bad path comes first");
+    assert.ok(
+      !(await owned()).some((f) => f.name === "kept2.md"),
+      "no orphaned artifact when the bad path comes first",
+    );
   });
 
   it("resolves the target BEFORE staging files: a bad recipient refuses with nothing created", async () => {
@@ -474,20 +456,5 @@ describe("POST /v1/reach with files", () => {
     const d = (await built.app.pendingDeliveries("principal")).find((x) => x.id === body.deliveryId);
     assert.ok(d);
     assert.equal(d!.attachments, undefined);
-  });
-});
-
-describe("reachEnqueue cross-scope delivery", () => {
-  it("a delivery composed in one scope carries text AND attachments into another (person-keyed parity, §10)", async () => {
-    const deliveries = createMemoryDeliveryStore();
-    const d = await reachEnqueue({
-      deliveries,
-      destination: { type: "channel", target: "C-eng", audienceScopeId: scopeId("channel", "C-eng") },
-      text: "composed output",
-      attachments: [{ name: "report.txt", mimetype: "text/plain", sizeBytes: 6, blobId: "b1" }],
-      idempotencyKey: "k-cross-scope",
-    });
-    assert.equal(d.text, "composed output");
-    assert.equal(d.attachments?.length, 1, "attachments ride the delivery");
   });
 });

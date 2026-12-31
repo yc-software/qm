@@ -13,7 +13,7 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
   - `code` (read, edit, write, grep, find): `src/agent/agent-tools/code.ts#codeTools`.
   - `skills` (list, search, read, save, edit, share), `files` (read, write, share), `apps` (publish, share, and when `src/agent/agent-tools/workspace.ts#manageApp` is available via `src/tools/primitives.ts#APP_MANAGEMENT_ACTIONS`, list, get, archive and restore): `src/agent/agent-tools/workspace.ts#workspaceTools`, with share from `src/agent/agent-tools/control.ts#sharingTool`.
   - `app_files` (list, read, edit, write, delete): `src/agent/agent-tools/app-files.ts#appFileTools`.
-  - `auto_pilot` (review, waive, policy): `src/agent/agent-tools/auto-pilot.ts#autoPilotTools`.
+  - `auto_pilot` (review, waive, policy): `src/agent/agent-tools/auto-pilot.ts#autoPilotTools`. `policy` takes `owner/repo` for GitHub or `gitlab.com/group/project` for GitLab (`src/agent/agent-tools/auto-pilot.ts#Expected owner/repo or gitlab.com/group/project`).
   - `memory`, `history`: `src/agent/agent-tools/recall.ts#recallTools`.
   - `subagents`, `sessions`: `src/agent/agent-tools/sessions.ts#sessionTools`.
   - Guest chats with actions enabled use the same descriptions and schemas as other chats, except that sharing an app omits `move`. The limits are in the turn's prompt (`src/core/orchestrator.ts#if (allowGuestActions)`) and enforced below the tools.
@@ -29,8 +29,8 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
 
 ## Can and can't
 
-- Can: turn a `NeedsApproval` thrown by a primitive into an approval card. `src/agent/agent-tools/kit.ts#blockOnApproval` pushes onto `ref.pendingApprovals`, sets `ref.pausedOnApproval` and returns a terminating result. When `ref.approvalUnavailable` is set it pushes nothing and returns a `[blocked: approval unavailable]` error (`src/agent/agent-tools/kit.ts#approvalUnavailableResult`).
-- Can't: run a call whose tool declares `needsApproval` unless `ref.toolApprovalGate` accepts that exact call key or a standing grant; with no gate on the ref such a call is always blocked. A tool that declares nothing is blocked only when a gate exists and refuses the tool (`src/agent/agent-tools/wrappers.ts#withToolApprovalGate`, `src/agent/agent-tools/wrappers.ts#STRICT_TOOL_APPROVAL_REASON`). The gate a real turn gets is `src/core/orchestrator.ts#toolApprovalGate`.
+- Can: turn a `NeedsApproval` thrown by a primitive into an approval card. `src/agent/agent-tools/kit.ts#blockOnApproval` pushes onto `ref.pendingApprovals`, sets `ref.pausedOnApproval` and returns a terminating result. When `ref.approvalUnavailable` is set it pushes nothing and returns a `[blocked: approval unavailable]` error (`src/agent/agent-tools/kit.ts#approvalUnavailableResult`). `ref.refreshApprovals`, when set, replaces that value before each gated call (`src/agent/agent-tools/wrappers.ts#ref.refreshApprovals`).
+- Can't: run a call whose tool declares `needsApproval` unless `ref.toolApprovalGate` accepts that exact call key or a standing grant; with no gate on the ref such a call is always blocked. When a tool does not require declared approval, Strict checks a standing tool or action grant first, then the exact call key. A Strict card carries a screened proposal, not a call to replay (`src/agent/agent-tools/wrappers.ts#withToolApprovalGate`, `src/agent/agent-tools/wrappers.ts#STRICT_TOOL_APPROVAL_REASON`). The gate a real turn gets is `src/core/orchestrator.ts#toolApprovalGate`.
 - Can't: run a declared-approval call whose canonical JSON arguments exceed 16,000 chars. The check comes before the gate, so an approval or grant does not help (`src/agent/agent-tools/wrappers.ts#APPROVAL_ARGS_MAX_CHARS`).
 - Can't: raise a card for a refused call when the gate added the `purpose` field to the tool and the model left it empty; the model is told to call again (`src/agent/agent-tools/wrappers.ts#approval_unasked`).
 - Can: `finish_silently`, `tool_search`, `mcp_call`, `withdraw_approval` skip the gate (`src/agent/agent-tools/wrappers.ts#TOOL_APPROVAL_EXEMPT`). An `mcp_call` target is gated on its own (`src/agent/agent-tools/mcp.ts#withToolApprovalGate`).
@@ -98,7 +98,7 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
 | File                                  | What it is                                                                                                                                                           |
 | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `src/agent/agent-tools/app-files.ts`  | `appFileTools`: `app_files` list, read, edit, write, delete over the side-by-side app's saved source (`src/tools/app-files.ts#AppFiles`).                            |
-| `src/agent/agent-tools/auto-pilot.ts` | `autoPilotTools`: `auto_pilot` review, waive and policy (a repository's merge policy text); renders verdict, findings, waivers, approval policy and tier.            |
+| `src/agent/agent-tools/auto-pilot.ts` | `autoPilotTools`: `auto_pilot` review, waive and policy (a repository's merge policy text); renders verdict, findings, waivers, approval policy, tier and reason.    |
 | `src/agent/agent-tools/card.ts`       | `cardTool`, `checkCard`: the web `card` tool and its precheck of app catalog and Slack install or link state.                                                        |
 | `src/agent/agent-tools/client.ts`     | `pageClientTools`: one tool per page-declared client tool; waits for the page's result through `tc.awaitClientResult`.                                               |
 | `src/agent/agent-tools/code.ts`       | `codeTools`: `code` read, edit, write, grep, find as shell scripts; repository guide attach and edit checkpoints.                                                    |
@@ -123,7 +123,6 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
 - `test/code-tool.test.ts` calls `codeTools(createToolKit(ref))` directly, without the wrappers, in a temp dir; it needs `sh` and `git`. It pins read numbering, paging and image limits; edit exact replace, kept permissions and the stale-file refusal; write in commands under 128 KiB; git-aware grep and find; one-time guide attachment; one checkpoint commit per repository per turn.
 - `test/card-tool.test.ts` is a pure unit test of `checkCard` with a fake API function: per card kind, the API state decides between the card, "already done" and an error.
 - `test/scope-pins.test.ts` builds `sessionTools` directly with a hand-made kit and uses the database; it asserts on the result wording of `sessions` pin, list and unpin.
-- `test/public-architecture-docs.test.ts` asserts on the source text of the `TOOL_APPROVAL_EXEMPT` line in `src/agent/agent-tools/wrappers.ts`; changing the set or reformatting the line fails it.
 - Most other behavior here is exercised through `createAgentTools`, not these factories, for example `test/agent-tools-results.test.ts`, `test/agent-tools-sandbox.test.ts` and `test/goal-tools.test.ts`.
 
 ## Traps
