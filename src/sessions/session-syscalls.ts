@@ -763,7 +763,9 @@ export async function stopSessionTree(
     signals: Pick<RunSignalStore, "abort">;
   },
   root: Session,
-  { reason, botRunsOnly, pressedIn }: Omit<StopRequest, "scope"> & { pressedIn?: string | undefined } = {},
+  reason?: string,
+  botRunsOnly?: boolean,
+  pressedIn?: string,
 ): Promise<boolean> {
   const tree = (await treeSessions(deps.sessions, root)).filter((session) => session.scopeId === root.scopeId);
   const live = await deps.runs.inFlightForThreads(tree.map((session) => session.threadRef));

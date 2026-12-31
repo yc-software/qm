@@ -260,11 +260,7 @@ export function createTurnMethods(
     const stop = async () => {
       const session = await deps.sessions.getByThread(threadRef);
       if (session && tree) {
-        const stopped = await stopSessionTree(stopDeps, session, {
-          reason: USER_STOP_ALL,
-          botRunsOnly,
-          pressedIn,
-        });
+        const stopped = await stopSessionTree(stopDeps, session, USER_STOP_ALL, botRunsOnly, pressedIn);
         await deps.settleTreeWakes?.(session, botRunsOnly);
         return stopped;
       }

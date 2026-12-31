@@ -1130,7 +1130,7 @@ test("stopping a session tree tells its root who stopped it and its descendants 
       },
     },
     root,
-    { reason: "by the parent agent" },
+    "by the parent agent",
   );
   assert.equal(stopped, true);
   assert.deepEqual(
