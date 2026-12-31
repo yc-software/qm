@@ -15,29 +15,6 @@ import { claimRows } from "../tenants/claim.ts";
 
 const CHANNEL = "run_signals";
 
-const RECORD_STOP = `, stopped(thread, source) AS (
-           SELECT pressed, r.request::jsonb->>'delegatingRunId' FROM unnest($7::text[]) pressed
-           LEFT JOIN runs r ON r.tenant_id=$8::uuid AND r.session_id=pressed AND r.status IN ('pending','running')
-           UNION
-           SELECT came.thread, came.source FROM stopped, LATERAL (
-             SELECT asked.session_id AS thread, asked.request::jsonb->>'delegatingRunId' AS source FROM runs asked
-             WHERE asked.tenant_id=$8::uuid AND asked.id=stopped.source
-             UNION ALL
-             SELECT parent.thread_ref, NULL FROM sessions child
-             JOIN sessions parent ON parent.tenant_id=child.tenant_id AND parent.id=child.parent_session_id
-             WHERE child.tenant_id=$8::uuid AND child.thread_ref=stopped.thread
-             UNION ALL
-             SELECT json->>'sessionRef', NULL FROM crons
-             WHERE tenant_id=$8::uuid AND stopped.thread LIKE 'cron:%'
-               AND id=split_part(stopped.thread,':',2) AND json ? 'watchKey'
-           ) came WHERE came.thread IS NOT NULL
-         ), recorded AS (
-           INSERT INTO idempotency (tenant_id, id, json)
-           SELECT DISTINCT $8::uuid, 'work-stopped:' || thread,
-             jsonb_build_object('key','work-stopped:' || thread,'at',$5::bigint,'reason',$9::text) FROM stopped ORDER BY 2
-           ON CONFLICT (tenant_id, id) DO UPDATE SET json=EXCLUDED.json
-         )`;
-
 const STOPS = `stops AS (
            SELECT (json->>'at')::bigint AS at, json->>'reason' AS reason FROM idempotency
            WHERE tenant_id=$1 AND id='work-stopped:' || ($3::text[])[1] AND (json->>'at')::bigint >=
@@ -141,25 +118,24 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
   }
 
   return {
-    async send(runId, signal, stopped) {
-      const sql = `WITH RECURSIVE ins AS (
+    async send(runId, signal) {
+      const { rows } = await q(
+        `WITH ins AS (
            INSERT INTO run_signals(run_id, kind, text, payload, created_at, dedupe_key) VALUES ($1,$2,$3,$4,$5,$6)
            ON CONFLICT (tenant_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
            RETURNING id
-         )${stopped ? RECORD_STOP : ""}
-         SELECT id, pg_notify('${CHANNEL}', $1) FROM ins`;
-      const params = [
-        runId,
-        signal.kind,
-        signal.text === undefined ? null : pgTextSafe(signal.text),
-        jsonbStringify(signal),
-        Date.now(),
-        signal.dedupeKey ?? null,
-      ];
-      const [row] = stopped
-        ? await pg.forTenant(stopped.tenant).q(sql, [...params, stopped.threads, stopped.tenant.id, stopped.reason])
-        : (await q(sql, params)).rows;
-      return row ? String(row.id) : undefined;
+         )
+         SELECT id, pg_notify('${CHANNEL}', $1) FROM ins`,
+        [
+          runId,
+          signal.kind,
+          signal.text === undefined ? null : pgTextSafe(signal.text),
+          jsonbStringify(signal),
+          Date.now(),
+          signal.dedupeKey ?? null,
+        ],
+      );
+      return rows[0] ? String(rows[0].id) : undefined;
     },
 
     async runForDedupeKey(dedupeKey) {

@@ -20,6 +20,7 @@ import { createPostgresMap } from "../../src/persistence/durable-map.ts";
 import { createPgPool } from "../../src/persistence/pg-pool.ts";
 import type { Run } from "../../src/runs/run-store.ts";
 import { createSessionMailbox, type SessionMessage } from "../../src/sessions/session-mailbox.ts";
+import { recordPersonStop } from "../../src/sessions/person-stops.ts";
 import { USER_STOP } from "../../src/sessions/session-syscalls.ts";
 import { wakeOwnParent } from "../../src/sessions/subagent-mail.ts";
 import { scopeId } from "../../src/types.ts";
@@ -275,9 +276,9 @@ export async function upFrontMerges(t: TestContext) {
       },
     };
   }
-  const stop = async (run: Pick<Run, "id" | "sessionId">) => {
-    const person = { tenant: testTenant, threads: [run.sessionId], reason: USER_STOP };
-    await built.signals.send(run.id, { kind: "abort", reason: USER_STOP }, person);
+  const stop = async (run: Run) => {
+    await built.signals.send(run.id, { kind: "abort", reason: USER_STOP });
+    await recordPersonStop(built, { threads: [run.sessionId], live: [run], reason: USER_STOP });
   };
   const stopQueued = async (run: { id: string }) => {
     await built.app.signalRun(testTenant, run.id, { kind: "abort" }, actor.id);

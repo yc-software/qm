@@ -9,7 +9,6 @@ import { turnModelRefusal } from "./runtime-config.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import {
   classifySteerResult,
-  type RunSignal,
   type SignalLookupRef,
   type SignalOutcome,
   type SteerResult,
@@ -21,9 +20,10 @@ import {
   sessionTreeRuns,
   stopSessionRuns,
   stopSessionTree,
+  treeSessions,
 } from "../sessions/session-syscalls.ts";
 import { isUserItem } from "../sessions/items.ts";
-import { ambientTenant } from "../tenants/context.ts";
+import { recordPersonStop } from "../sessions/person-stops.ts";
 import type { Conversation, Principal, TurnRequest, TurnResult } from "../types.ts";
 import { LINKED_CHAT_QUEUE_ONLY, linkedDirectChatRef } from "./linked-web-session.ts";
 import { conversationWriteAccess } from "./conversation-write-access.ts";
@@ -260,25 +260,29 @@ export function createTurnMethods(
     const stopDeps = { sessions: deps.sessions, runs: deps.runs, signals: deps.signals };
     const scope = tree ? undefined : "session";
     const reason = tree ? USER_STOP_ALL : USER_STOP;
-    const stoppedBy = botRunsOnly ? undefined : { tenant: ambientTenant(), reason };
-    const person = stoppedBy && { ...stoppedBy, threads: [threadRef] };
     const stop = async () => {
       const session = await deps.sessions.getByThread(threadRef);
+      if (!botRunsOnly) {
+        const below = session && tree ? await treeSessions(deps.sessions, session) : [];
+        const helpers = below.filter(({ scopeId }) => scopeId === session!.scopeId).map((helper) => helper.threadRef);
+        const threads = [...new Set([threadRef, ...helpers])];
+        const live = await deps.runs.inFlightForThreads(threads);
+        if (live.length) await recordPersonStop(deps, { threads, live, reason });
+      }
       if (session && tree) {
-        const stopped = await stopSessionTree(stopDeps, session, reason, botRunsOnly, stoppedBy);
+        const stopped = await stopSessionTree(stopDeps, session, reason, botRunsOnly);
         await deps.settleTreeWakes?.(session, botRunsOnly);
         return stopped;
       }
-      if (session) return (await stopSessionRuns(stopDeps, session, { reason, scope, botRunsOnly, person })).length > 0;
+      if (session) return (await stopSessionRuns(stopDeps, session, { reason, scope, botRunsOnly })).length > 0;
       if (!run || run.status === "done" || run.status === "failed" || (botRunsOnly && !run.request.botActor))
         return false;
-      const signal: RunSignal = {
+      await stopDeps.signals.send(run.id, {
         kind: "abort",
         reason,
         ...(scope ? { scope } : {}),
         ...(botRunsOnly ? { botRunsOnly: true } : {}),
-      };
-      await stopDeps.signals.send(run.id, signal, person);
+      });
       if (run.status === "pending") await deps.runs.withdraw(run.id);
       return true;
     };

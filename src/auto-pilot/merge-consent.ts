@@ -160,8 +160,8 @@ export async function chatMergeConsent(
         },
       };
     const raise = () => {
+      if (basis.elsewhere) return refuse(heldElsewhere(target));
       const disclosure = [...concerns].join("\n");
-      if (basis.elsewhere) return refuse(heldElsewhere(disclosure));
       return askAgain(disclosure, source, disclosure);
     };
     if (concerns.size) return raise();
@@ -195,7 +195,7 @@ export async function chatMergeConsent(
   };
   const fromOpened = async (): Promise<Consent | NoUpFrontApproval> => {
     const threadRef = await conversation(run);
-    if (!threadRef)
+    if (!threadRef && !deps.lowRisk)
       return { why: deps.watch?.hold ?? "this turn does not answer the person's own message", absent: true };
     const opened = await upFrontRequest(
       tenant,
@@ -209,7 +209,7 @@ export async function chatMergeConsent(
     const initial = await followUps(tenant, deps, chat, run, replied);
     if ("why" in initial) {
       if (initial.stopped) await withdrawStopped(replied, recorded, initial.why);
-      if (elsewhere) return { why: heldElsewhere(initial.why) };
+      if (elsewhere) return { why: heldElsewhere(target) };
       return initial.running
         ? refuse(initial.why)
         : { why: initial.why, disclosure: initial.stopped ? initial.why : undefined };
@@ -221,12 +221,11 @@ export async function chatMergeConsent(
       original: async (live) => ((await conversation(live)) === threadRef ? deps.runs.get(replied.id) : null),
     });
     if (!elsewhere) return settled;
-    const held = ({ refusal }: Refusal) => heldElsewhere(refusal.reason ?? refusal.message);
-    if ("refusal" in settled) return { why: held(settled) };
+    if ("refusal" in settled) return { why: heldElsewhere(target) };
     return {
       consent: async (current) => {
         const outcome = await settled.consent(current);
-        return outcome === true || "absent" in outcome ? outcome : refuse(held(outcome));
+        return outcome === true || "absent" in outcome ? outcome : refuse(heldElsewhere(target));
       },
     };
   };

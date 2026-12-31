@@ -4,7 +4,7 @@ import { typedBy, type Item } from "../sessions/items.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { swallow } from "../util/errors.ts";
 import { askedMessage, askedSince, CHAT_PAGE, chatLines, olderChat } from "./merge-chat.ts";
-import { personalRequest } from "./merge-context.ts";
+import { personalRequest, pullIdentity } from "./merge-context.ts";
 import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
 import { chatJudge } from "./merge-judge.ts";
 import { openedKey, type ApprovalRule, type MergeQuestionStore } from "./merge-questions.ts";
@@ -22,8 +22,8 @@ type Repo = Pick<MergeTarget, "owner" | "repo">;
 
 const HELD_ELSEWHERE = "the conversation that opened this PR does not clear it to merge";
 
-export function heldElsewhere(why: string) {
-  swallow("auto-pilot: merge held by the conversation that opened the PR", new Error(why));
+export function heldElsewhere(target: MergeTarget) {
+  swallow("auto-pilot: merge held by the conversation that opened the PR", new Error(pullIdentity(target)));
   return HELD_ELSEWHERE;
 }
 
@@ -62,13 +62,13 @@ type UpFrontDeps = {
 export async function upFrontRequest(
   tenant: Tenant,
   deps: UpFrontDeps,
-  threadRef: string,
+  threadRef: string | null | undefined,
   actorId: string,
   target: ReviewedTarget,
 ) {
   let elsewhere = false;
   const no = (why: string, more: Omit<NoUpFrontApproval, "why"> = {}): NoUpFrontApproval =>
-    elsewhere && !more.absent ? { why: heldElsewhere(why) } : { why, ...more };
+    elsewhere && !more.absent ? { why: heldElsewhere(target) } : { why, ...more };
   const { questions, rule, headBranch } = deps;
   const unlinked = !!headBranch && (await questions.unlinked(tenant, openingKey(target, headBranch)));
   const recorded = await questions.matches(tenant, { ...sameCase(target), key: openedKey(target) }, Date.now());

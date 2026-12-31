@@ -17,7 +17,7 @@ import type { AdminRole } from "../../admin/admin-grant-store.ts";
 import type { MemoryPolicy } from "../../memory/policy.ts";
 import type { TurnContext } from "../../resolution/turn-context.ts";
 import type { EgressPolicy, ScopeId, Session } from "../../types.ts";
-import type { Tenant } from "../../tenants/context.ts";
+import { ambientTenant } from "../../tenants/context.ts";
 import { swallow } from "../../util/errors.ts";
 import { trimTrailingSlashes } from "../../util/text.ts";
 import type { SystemContextBlocks } from "./prompt-blocks.ts";
@@ -36,7 +36,6 @@ function withoutRoster<T extends Pick<CapabilityClaims, "members" | "keychainMem
 
 export interface CapabilityTurn {
   deps: OrchestratorDeps;
-  tenant: Tenant;
   input: OrchestratorInput;
   actor: OrchestratorInput["actor"];
   conversation: OrchestratorInput["conversation"];
@@ -72,7 +71,6 @@ export interface CapabilityTurn {
 export async function mintTurnCapabilities(turn: CapabilityTurn) {
   const {
     deps,
-    tenant,
     input,
     actor,
     conversation,
@@ -102,6 +100,7 @@ export async function mintTurnCapabilities(turn: CapabilityTurn) {
     ...(actAsActor ? { actAsActor: true } : {}),
     ...(turn.fullAutonomy ? { fullAutonomy: true as const } : {}),
   };
+  const tenant = ambientTenant();
   const { actorIsOrgAdmin, actorAdminRole, orgMemoryWritable, controlClaims, scopeAttestation } =
     await mintControlPlaneTokens(tenant, turn, attestation, sandboxTokenExpiry);
   const securityPolicy = resolution.securityPolicy;
@@ -132,7 +131,7 @@ export async function mintTurnCapabilities(turn: CapabilityTurn) {
 }
 
 async function mintControlPlaneTokens(
-  tenant: Tenant,
+  tenant: ReturnType<typeof ambientTenant>,
   turn: CapabilityTurn,
   attestation: Omit<CapabilityClaims, "exp">,
   sandboxTokenExpiry: number,

@@ -80,14 +80,8 @@ export interface UnansweredBoundary {
   digest: string | null;
 }
 
-export interface PersonStop {
-  tenant: Tenant;
-  threads: string[];
-  reason: string;
-}
-
 export interface RunSignalStore {
-  send(runId: string, signal: RunSignal, stopped?: PersonStop): Promise<string | undefined>;
+  send(runId: string, signal: RunSignal): Promise<string | undefined>;
   runForDedupeKey(dedupeKey: string): Promise<string | undefined>;
   pending(runId: string): Promise<Array<{ id: string; signal: RunSignal }>>;
   acknowledge(runId: string, id: string, replayOutcome?: SignalReplayOutcome): Promise<void>;
