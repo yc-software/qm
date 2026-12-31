@@ -576,32 +576,6 @@ a.navrow {
   flex-shrink: 0;
   opacity: 0.65;
 }
-.session-menu-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted-foreground);
-  cursor: pointer;
-  opacity: 0;
-  transition:
-    opacity 0.12s ease,
-    background 0.12s ease,
-    color 0.12s ease;
-}
-.session-menu-btn:focus-visible {
-  opacity: 1;
-}
-.session-menu-btn:hover,
-.session-menu-btn:focus-visible {
-  background: var(--secondary);
-  color: var(--foreground);
-}
 .session-menu-popover {
   position: absolute;
   top: calc(100% + 4px);
@@ -2079,23 +2053,6 @@ button.subagent-chip:hover {
   letter-spacing: 0.01em;
   font-variant-numeric: tabular-nums;
 }
-.msg-copy {
-  width: var(--meta-lane);
-  height: var(--meta-lane);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted-foreground);
-  cursor: pointer;
-}
-.msg-copy:hover {
-  background: var(--secondary);
-  color: var(--foreground);
-}
 .msg-copy.copied {
   color: var(--foreground);
 }
@@ -2667,22 +2624,46 @@ qm-markdown .tok-in {
 .paste-dialog-text:focus {
   border-color: color-mix(in srgb, var(--foreground) 32%, var(--border));
 }
+.session-menu-btn,
+.msg-copy,
 .chip-x {
-  width: 18px;
-  height: 18px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 0;
   border: 0;
-  border-radius: 5px;
+  border-radius: 6px;
   background: transparent;
   color: var(--muted-foreground);
   cursor: pointer;
 }
+.session-menu-btn:is(:hover, :focus-visible),
+.msg-copy:hover,
 .chip-x:hover {
   background: var(--secondary);
   color: var(--foreground);
+}
+.session-menu-btn {
+  display: flex;
+  width: 26px;
+  height: 26px;
+  opacity: 0;
+  transition:
+    opacity 0.12s ease,
+    background 0.12s ease,
+    color 0.12s ease;
+}
+.session-menu-btn:focus-visible {
+  opacity: 1;
+}
+.msg-copy {
+  width: var(--meta-lane);
+  height: var(--meta-lane);
+}
+.chip-x {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
 }
 .thinking {
   border-left: 2px solid var(--border);
