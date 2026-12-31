@@ -251,11 +251,18 @@ export function createLiveEdits(deps: LiveEditDeps) {
         await store.deleteDraft(id);
         return false;
       }
+      const target = { ...current, commit: draft.commit };
+      const behind = draft.hot || !d.endpoint ? "files" : await behindOf(d, draft.commit);
+      const restarted = async () =>
+        deps.provider.liveEdit?.(d, await deps.withAppEnv(d, target), {
+          files: [],
+          deletedPaths: [],
+          restart: true,
+          commit: Promise.resolve(draft.commit),
+        });
       try {
-        const endpoint =
-          draft.hot || !d.endpoint || (await behindOf(d, draft.commit))
-            ? await deps.applyVersion(id, { ...current, commit: draft.commit })
-            : d.endpoint;
+        const inPlace = d.endpoint && behind !== "files" && (!behind || (await restarted()));
+        const endpoint = inPlace ? d.endpoint! : await deps.applyVersion(id, target);
         const v = (await store.addVersionFromCommit(id, draft.commit)) ?? current;
         await deps.markVersionRunning(id, v.version, endpoint);
         await store.deleteDraft(id);
@@ -268,10 +275,13 @@ export function createLiveEdits(deps: LiveEditDeps) {
         });
         return true;
       } catch (e) {
-        const restore = await deps.applyVersion(id, draftVersion(current, draft)).then(
-          () => [],
-          (r: unknown) => [r],
-        );
+        const restore =
+          behind === "files"
+            ? await deps.applyVersion(id, draftVersion(current, draft)).then(
+                () => [],
+                (r: unknown) => [r],
+              )
+            : [];
         const failure = [e, ...restore].map(errMessage).join("; putting the saved edits back also failed: ");
         deps.recordAudit({
           at: Date.now(),

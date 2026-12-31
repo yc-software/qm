@@ -672,7 +672,7 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
       const desc = stored ? await api.tryGetMicrovm(stored.microvmId) : null;
       if (!stored || !desc || desc.state === "TERMINATED" || desc.state === "TERMINATING") return false;
       await ensureRunning(stored.microvmId, stored.endpoint, desc);
-      await setPlaced(d.id, {});
+      if (edit.files.length || edit.deletedPaths.length) await setPlaced(d.id, {});
       const inApp = (paths: string[]) => paths.map((p) => shq(posixJoin(APP_DIR, normalizeRelPath(p)))).join(" ");
       const executables = edit.files.filter((f) => f.mode === "100755").map((f) => f.path);
       const stage = `/tmp/qm-live-edit-${randomUUID()}`;

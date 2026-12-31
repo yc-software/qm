@@ -314,6 +314,13 @@ test("an edit that never reached the app is placed whole by a retry or the next 
   await h.dueNow(d.id);
   await h.deploy.publishDueLiveEdits();
   assert.deepEqual(h.state.reconciles.at(-1), missed);
+  await h.save("live-h", tree(false, "v5"));
+  h.state.placed = { ...h.state.placed, started: false };
+  const placements = h.state.reconciles.length;
+  await h.dueNow(d.id);
+  await h.deploy.publishDueLiveEdits();
+  assert.equal(h.state.edits.at(-1)?.restart, true);
+  assert.equal(h.state.reconciles.length, placements, "an app that only failed to start keeps files it wrote itself");
   await throttled(() => h.deploy.rollbackApp(d.id, 1));
   await h.save("live-h", tree(false, "v1", [{ path: "old.css", data: "body{}" }]));
   assert.deepEqual(h.state.reconciles.at(-1), await saved(), "a failed rollback is not taken for the running source");
