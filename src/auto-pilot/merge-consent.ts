@@ -225,7 +225,8 @@ export async function chatMergeConsent(
     return {
       consent: async (current) => {
         const outcome = await settled.consent(current);
-        return outcome === true || "absent" in outcome ? outcome : refuse(heldElsewhere(target));
+        if (outcome === true) return { absent: "another conversation opened this PR" };
+        return "absent" in outcome ? outcome : refuse(heldElsewhere(target));
       },
     };
   };

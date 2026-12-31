@@ -257,6 +257,16 @@ export async function upFrontMerges(t: TestContext) {
       },
       delegate,
       watchId,
+      watchFrom: async (said: string) => {
+        const other = await built.sessions.getOrCreateByThread(randomUUID(), "dm", scope, undefined, "web");
+        await built.sessions.addParticipant(other.id, actor.id);
+        await db.q(
+          `UPDATE crons SET json = jsonb_set(json, '{sessionRef}', to_jsonb($3::text)) WHERE tenant_id = $1 AND id = $2`,
+          [testTenant.id, watchId, other.threadRef],
+        );
+        const message = { kind: "UserMessage" as const, text: said, body: { speakerId: actor.id } };
+        await built.sessions.append({ sessionId: other.id, turnId: randomUUID() }, message);
+      },
       wake: async (_said?: string) => {
         const { child, request, run } = await delegate(first.run);
         const from = { ...request, runId: run.id };

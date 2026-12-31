@@ -126,6 +126,9 @@ test("a low-risk merge from another conversation honours the one that opened the
   const held = await kickoff(MERGE_REQUEST, "low-risk");
   await held.say("hold off");
   assert.notEqual(await held.elsewhere(), 200, "a hold given there");
+  const watched = await kickoff(MERGE_REQUEST, "low-risk");
+  await watched.watchFrom("hold off");
+  assert.match(await watched.watch(), /new instructions/, "a hold given where the watch runs");
   const halted = await kickoff(MERGE_REQUEST, "low-risk");
   await stop(halted.run);
   assert.notEqual(await halted.elsewhere(), 200, "a Stop pressed there");
