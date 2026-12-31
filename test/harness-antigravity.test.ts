@@ -30,6 +30,7 @@ async function rig(settings: Record<string, unknown> | null = { useG1Credits: fa
   const server = createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
+    if (req.url === "/archive") return res.writeHead(201, { "content-type": "application/json" }).end("{}");
     const body = JSON.parse(raw) as { events: Event[]; commandCursor: number; wait: boolean };
     for (const e of body.events) received.set(e.seq, e);
     const fresh = () => commands.filter((c) => (c.seq as number) > body.commandCursor);
@@ -117,7 +118,7 @@ test("Antigravity runs a turn on the person's subscription, with no company or A
       .events()
       .map((e) => e.kind)
       .join(" "),
-    `started ${turn} input question answered progress turn_done ${turn.replace("answered", "answered input")} options error exited`,
+    `connected started ${turn} input question answered progress turn_done ${turn.replace("answered", "answered input")} options error exited`,
   );
   assert.deepEqual(r.find("tool_done")!.diffs, [{ path: "hello.txt", lines: 2, created: true }]);
   assert.equal(r.find("tool_done", second.seq)!.status, "failed");

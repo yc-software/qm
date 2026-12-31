@@ -9,8 +9,7 @@ import {
   BotComputerRefusedError,
   botMayUseComputers,
   defaultComputer,
-  INTERNAL_ONLY_REFUSAL,
-  refusesSender,
+  capabilityComputerRefusal,
   SandboxAccessError,
   type SandboxResource,
 } from "../../sandbox/sandbox-resources.ts";
@@ -147,6 +146,7 @@ async function reachNow(ctx: ApiCtx): Promise<void> {
           : {}),
       },
       capability.actorId,
+      tenantOf(ctx),
     );
     const openedAtSend = !pre.ok && pre.error === "group_not_found" && Array.isArray(b.participants);
     if (!pre.ok && !openedAtSend) {
@@ -194,7 +194,8 @@ async function reachNow(ctx: ApiCtx): Promise<void> {
           (scope) => scope === capability.scopeId || scope === envScope,
           botMayUse,
         );
-        if (refusesSender(resource, capability.actAsActor)) throw new SandboxAccessError(INTERNAL_ONLY_REFUSAL);
+        const refusal = capabilityComputerRefusal(resource, capability);
+        if (refusal) throw new SandboxAccessError(refusal);
       } catch (e) {
         if (!(e instanceof SandboxAccessError)) throw e;
         return sendJson(res, 403, {

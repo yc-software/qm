@@ -20,6 +20,7 @@ import { testMap } from "./support/test-database.ts";
 
 function setup(now = Date.now) {
   const calls: TurnRequest[] = [];
+  const thread = { busy: false };
   const deliveries = createMemoryDeliveryStore();
   const store = testMap<HarnessSession>(["ownerScopeId"]);
   const harness = createHarnessSessions({
@@ -27,6 +28,9 @@ function setup(now = Date.now) {
     now,
     deliveries,
     commandBus: createMemoryEventBus<{ id: string }>("harness commands"),
+    eventBus: createMemoryEventBus<{ id: string }>("harness events"),
+    busy: async () => thread.busy,
+    bridgeSource: async () => "",
     longPollMs: 60_000,
     trigger: {
       deliveries,
@@ -48,7 +52,13 @@ function setup(now = Date.now) {
       harness: "claude-code",
       purpose: "fix the flaky test",
     });
-  return { harness, calls, deliveries, create, store };
+  const sync = async (id: string, events: Array<{ seq: number; kind: string; [k: string]: unknown }>) =>
+    harness.sync((await harness.get(id))!, {
+      events: events.map((e) => ({ at: 1, ...e })),
+      commandCursor: 0,
+      wait: false,
+    });
+  return { harness, calls, deliveries, create, store, thread, sync };
 }
 
 const until = async (check: () => boolean) => {
@@ -60,7 +70,7 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
   const s = await create();
   const events = [
     { seq: 1, at: 1, kind: "started", sessionId: "cc-1" },
-    { seq: 2, at: 2, kind: "progress", text: "Reading the test" },
+    { seq: 2, at: 2, kind: "progress", tool: "AskUserQuestion", input: { questions: [{ question: "Which test?" }] } },
     { seq: 3, at: 3, kind: "question", requestId: "r1", tool: "AskUserQuestion", questions: [] },
   ];
   assert.deepEqual(await harness.sync((await harness.get(s.id))!, { events, commandCursor: 0, wait: false }), {
@@ -71,7 +81,7 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
   await until(() => calls.length > 0);
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.conversation.threadRef, "thread-1");
-  assert.match(calls[0]!.text, /Reading the test/);
+  assert.match(calls[0]!.text, /Which test\?/);
 
   const waiting = harness.sync((await harness.get(s.id))!, { events, commandCursor: 0, wait: true });
   await new Promise((r) => setTimeout(r, 100));
@@ -93,7 +103,7 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
   assert.equal(session?.nativeSessionId, "cc-1");
   assert.equal(session?.wakes.length, 0);
   const [status] = await deliveries.pending("slack");
-  assert.match(status!.text, /waiting on an answer/);
+  assert.match(status!.text, /waiting on an answer · [^\n]*\n_company models_\n> AskUserQuestion Which test\?$/);
   await deliveries.ack(status!.id, Date.now(), 1, "9.9");
   await harness.sync((await harness.get(s.id))!, {
     events: [{ seq: 4, at: 4, kind: "turn_done" }],
@@ -102,6 +112,16 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
   });
   const [edit] = await deliveries.pending("slack");
   assert.equal(edit?.destination.edit?.messageTs, "9.9");
+});
+
+test("a long tool input reaches a waiting reader clipped but still structured", async () => {
+  const { harness, create, sync } = setup();
+  const s = await create();
+  const content = "x".repeat(5_000);
+  await sync(s.id, [{ seq: 1, kind: "progress", tool: "Write", input: { file_path: "a.ts", content } }]);
+  const [progress] = (await harness.wait(s.id, 0, 0))!.events;
+  assert.deepEqual(progress!.input, { file_path: "a.ts", content: `${content.slice(0, 200)}…` });
+  assert.equal(progress!.inputTruncated, true);
 });
 
 test("events after a gap wait for the missing ones, and an exit ends the session", async () => {
@@ -161,17 +181,21 @@ test("Antigravity starts only from the person's own 1:1, on a computer it owns, 
     const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`, {
       method: "POST",
       headers: { "x-agent-capability": token, "content-type": "application/json" },
-      body: JSON.stringify(path.endsWith("/commands") ? body : { purpose: "fix the test", ...body }),
+      body: JSON.stringify(path.endsWith("/commands") ? body : { purpose: "fix the test", cwd: "/work", ...body }),
     });
-    const reply = (await res.json()) as { session?: HarnessSession; modelToken?: string; error?: string };
-    return { status: res.status, ...reply };
+    const text = await res.text();
+    const reply = res.headers.get("content-type")?.includes("json")
+      ? (JSON.parse(text) as { session?: HarnessSession; error?: string })
+      : {};
+    return { status: res.status, sessionId: text.match(/harness session (\S+)"/)?.[1], script: text, ...reply };
   };
 
   const own = await create(personalScope("U1"), { harness: "antigravity" });
   assert.equal(own.status, 201);
-  assert.equal(own.session?.harness, "antigravity");
-  assert.equal(own.modelToken, undefined);
-  const commands = `/v1/harness-sessions/${own.session!.id}/commands`;
+  const ownSession = (await built.harness.get(own.sessionId!))!;
+  assert.equal(ownSession.harness, "antigravity");
+  assert.doesNotMatch(own.script!, /--model-token/);
+  const commands = `/v1/harness-sessions/${own.sessionId}/commands`;
   const prompt = { type: "send", text: "go" };
   assert.equal(
     (await create(personalScope("U1"), prompt, { personAuthority: false }, commands)).error,
@@ -191,9 +215,10 @@ test("Antigravity starts only from the person's own 1:1, on a computer it owns, 
     (await create(personalScope("U1"), { harness: "antigravity", sandboxId: room.id })).error,
     "personal_computer_required",
   );
-  const claude = await create("channel:C1", {});
+  const claude = await create("channel:C1", { model: "m", smallModel: "m" });
   assert.equal(claude.status, 201);
-  assert.equal(typeof claude.modelToken, "string");
+  assert.match(claude.script!, /--model-token/);
+  assert.equal((await create("channel:C1", {})).status, 400);
 });
 
 test("the sweep fires a wake a crash left unfired and drops ended and never-started sessions", async () => {
@@ -201,7 +226,11 @@ test("the sweep fires a wake a crash left unfired and drops ended and never-star
   const { harness, calls, create, store } = setup(() => clock);
   const s = await create();
   const exited = { seq: 1, at: clock, kind: "exited" };
-  await store.merge(s.id, { enabled: false, ackedSeq: 1, wakes: [{ seq: 1, at: clock, from: 1, events: [exited] }] });
+  await store.merge(s.id, {
+    enabled: false,
+    ackedSeq: 1,
+    wakes: [{ seq: 1, at: clock, from: 1, events: [exited], firedAt: clock }],
+  });
   const idle = await create();
   await harness.sweep();
   assert.equal(calls.length, 0);
@@ -216,4 +245,45 @@ test("the sweep fires a wake a crash left unfired and drops ended and never-star
   assert.equal(calls.length, 2);
   assert.match(calls[1]!.text, /never connected/);
   assert.equal(await harness.get(idle.id), null);
+});
+
+test("news that arrives while the conversation is busy wakes it once when it frees, unless a wait already saw it", async () => {
+  const { harness, calls, create, thread, sync } = setup();
+  const s = await create();
+  thread.busy = true;
+  await sync(s.id, [{ seq: 1, kind: "connected" }]);
+  assert.equal((await harness.get(s.id))?.state, "ready");
+  await sync(s.id, [
+    { seq: 2, kind: "started" },
+    { seq: 3, kind: "turn_done" },
+  ]);
+  await sync(s.id, [{ seq: 4, kind: "question", requestId: "r1", tool: "AskUserQuestion" }]);
+  await harness.sweep();
+  assert.equal(calls.length, 0);
+  thread.busy = false;
+  await harness.threadFreed("thread-1");
+  assert.equal(calls.length, 1);
+  assert.match(calls[0]!.text, /turn_done[\s\S]*question/);
+
+  thread.busy = true;
+  await sync(s.id, [{ seq: 5, kind: "answered", requestId: "r1" }]);
+  const waited = harness.wait(s.id, undefined, 5_000);
+  await sync(s.id, [{ seq: 6, kind: "turn_done" }]);
+  const { events, timedOut } = (await waited)!;
+  assert.deepEqual([events.map((e) => e.kind), timedOut], [["answered", "turn_done"], false]);
+  thread.busy = false;
+  await harness.sweep();
+  assert.equal(calls.length, 1);
+  assert.equal((await harness.wait(s.id, undefined, 0))?.timedOut, true);
+});
+
+test("a session QM stops ends without waking it", async () => {
+  const { harness, calls, create, sync } = setup();
+  const s = await create();
+  await sync(s.id, [{ seq: 1, kind: "connected" }]);
+  await harness.command(s.id, { type: "stop", by: "U1" });
+  await sync(s.id, [{ seq: 2, kind: "exited", reason: "stopped" }]);
+  await harness.sweep();
+  assert.equal(calls.length, 0);
+  assert.equal(await harness.get(s.id), null);
 });

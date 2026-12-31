@@ -1,8 +1,9 @@
+import { inGuestNamespace } from "../resolution/guest-audience.ts";
 import { cronTriggerAuthority } from "./authority.ts";
 import { runtimeForFire, type RuntimeCheck } from "./runtime.ts";
 import { WorkAdmissionClosed, type AdmittedWork } from "../util/admitted-work.ts";
 import { randomUUID } from "node:crypto";
-import { wornOn, type TurnRequest, type TurnResult } from "../types.ts";
+import { parseScopeId, wornOn, type TurnRequest, type TurnResult } from "../types.ts";
 import type { Cron, CronFireLogEntry, CronFireNote, CronOrigin, CronScript } from "../triggers/types.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import { fireReporting, isBangCommand, watchInstructions, watchSession } from "./watch.ts";
@@ -40,7 +41,7 @@ export type ScriptTrialCron = Pick<Cron, "owner" | "ownerScopeId" | "botActor">;
 
 type RunNowResult =
   | { started: true; fireKey: string; settled: Promise<void> }
-  | { started: false; reason: "unavailable" }
+  | { started: false; reason: "unavailable" | "already_fired" }
   | { started: false; reason: "already_running"; running: CronFireLogEntry };
 
 export function describeRunNowRefusal(
@@ -61,7 +62,7 @@ export function describeRunNowRefusal(
 
 export interface Scheduler {
   tick(now?: number): Promise<void>;
-  runNow(cronId: string): Promise<RunNowResult>;
+  runNow(cronId: string, opts?: { unlessFiredSince: number }): Promise<RunNowResult>;
   trialScript(cron: ScriptTrialCron, script: CronScript): Promise<TurnResult>;
   notifyChanged(cronId: string): void;
   start(intervalMs: number): void;
@@ -80,6 +81,7 @@ export interface SchedulerDeps {
   identity: IdentityService;
   run: (req: TurnRequest) => Promise<TurnResult>;
   currentScopeMembers?: CurrentScopeMembers;
+  surfaceCache?: TriggerDeps["surfaceCache"];
   managedGroups?: TriggerDeps["managedGroups"];
   now?: () => number;
   maxFiresPerTick?: number;
@@ -168,7 +170,10 @@ function renderCronFireInput(
 ): string {
   const task = cron.action ?? "";
   if (!task.trim() || isBangCommand(task)) return task;
+  const owner = parseScopeId(cron.ownerScopeId);
   const readsNotes = cronFireReadsNotes(cron);
+  if (owner.kind === "group" && inGuestNamespace(owner.ref))
+    return [task, ...(readsNotes ? fireNoteLine(cron.lastFireNote) : [])].join("\n");
   return [
     "[Cron runtime context]",
     `Cron id: ${cron.id}${cron.title ? ` (${cron.title})` : ""}.`,
@@ -222,6 +227,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     idempotency: deps.idempotency,
     identity: deps.identity,
     ...(deps.directory ? { directory: deps.directory } : {}),
+    ...(deps.surfaceCache ? { surfaceCache: deps.surfaceCache } : {}),
     ...(deps.currentScopeMembers ? { currentScopeMembers: deps.currentScopeMembers } : {}),
     ...(deps.managedGroups ? { managedGroups: deps.managedGroups } : {}),
     ...(deps.personas ? { personas: deps.personas } : {}),
@@ -339,6 +345,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           threadRef,
           surface: "cron",
           sourceId: cron.id,
+          ...(cron.connectorSource ? { connectorSource: cron.connectorSource } : {}),
           redrivesHandOff: true,
           ...(firesAtMostDaily(cron.schedule, scheduledAt ?? t) ? { infrequentCron: true } : {}),
           ...(runtime ? { runtime } : {}),
@@ -636,7 +643,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   }
   return {
     tick,
-    async runNow(cronId) {
+    async runNow(cronId, opts) {
       try {
         const preparing = withWork(async (): Promise<RunNowResult> => {
           const cron = await deps.crons.get(cronId);
@@ -646,9 +653,10 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           const begin = await deps.crons.beginFire(
             cronId,
             { fireKey, threadRef: cronFireThreadRef(cron.id, fireKey), firedAt: t, status: "running" },
-            { exclusive: true },
+            { exclusive: true, ...opts },
           );
           if (!begin.begun) {
+            if (begin.alreadyFired) return { started: false, reason: "already_fired" };
             return begin.running
               ? { started: false, reason: "already_running", running: begin.running }
               : { started: false, reason: "unavailable" };

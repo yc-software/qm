@@ -42,13 +42,13 @@ const GRANT_ROUTES: AgentApiRoute[] = [
 
 const FAMILIES: AgentApiFamily[] = [
   {
-    guidance: "Read the harness skill before driving Claude Code or Antigravity.",
+    guidance: "Read the harness skill before driving Claude Code or Antigravity, or saving a coding session's logs.",
     routes: [
       {
         method: "POST",
         path: "/v1/harness-sessions",
         summary:
-          "{purpose, harness?: claude-code|antigravity, sandboxId?} records a coding-agent session driven from this conversation; returns the session, a bridge token and syncPath for the bridge on the computer (plus a modelToken for Claude Code). Antigravity runs on the person's own Google AI subscription, only from their 1:1 conversation and on their own computer. Its questions, permission requests, finished turns, errors and exit wake this conversation.",
+          "{purpose, harness?: claude-code|antigravity, cwd, model?, smallModel?, sandboxId?, archivePaths?, resume?} records a coding-agent session driven from this conversation and returns a shell script; pipe it to bash on that computer to install and start the session's bridge (model and smallModel are required for Claude Code). Antigravity runs on the person's own Google AI subscription, only from their 1:1 conversation and on their own computer. Its questions, permission requests, finished turns, errors and crash exits wake this conversation once it is between turns. On stop the bridge saves the transcript, its own log and any archivePaths changed during the session to Files and links them in this thread.",
       },
       { method: "GET", path: "/v1/harness-sessions", summary: "this scope's live harness sessions" },
       {
@@ -62,6 +62,24 @@ const FAMILIES: AgentApiFamily[] = [
         summary:
           "{type: send|steer|interrupt|answer|set_option|stop, text?, requestId?, behavior?: allow|deny, message?, answers?, option?, value?} queues a command for the bridge",
       },
+      {
+        method: "POST",
+        path: "/v1/harness-sessions/:id/wait",
+        summary:
+          "{after?, timeoutSeconds?} blocks until it connects, asks, wants a permission, finishes a turn, errors or exits; returns {session, events, timedOut} and marks those events seen so they wake nothing later",
+      },
+      {
+        method: "GET",
+        path: "/v1/session-archives/collector",
+        summary:
+          "download collect-logs.mjs; run it with node on the coding computer (--label, --claude-session/--codex-session <id>, --harness-dir, --path <file|dir|dir/*.log>, --since <ISO time>) to scrub, bound and upload that session's logs and a report of problems hit",
+      },
+      {
+        method: "POST",
+        path: "/v1/session-archives",
+        summary:
+          "{archiveId, label?, report, logs? (base64 tar.gz)} — what the collector sends: saves both to this conversation's Files and links them in this thread; returns {report, logs} with ids and urls",
+      },
     ],
   },
   {
@@ -71,13 +89,13 @@ const FAMILIES: AgentApiFamily[] = [
         method: "GET",
         path: "/v1/watchers",
         summary:
-          "Your Gmail and Slack watches in this chat and their health. In private use ?accounts=slack for the workspace ID.",
+          "Your Gmail and Slack watches in this chat and their health (destination, deliveredCount, undeliveredCount, lastDeliveredAt, lastReceivedAt, lastError). In private use ?accounts=slack for the workspace ID.",
       },
       {
         method: "POST",
         path: "/v1/watchers",
         summary:
-          'One wake per batch. {source,instruction:string|null,runtime?:{modelId,effortLevel?,fastMode?}|null}. Replace the instruction (null pauses), preserve other requests. Omit runtime to keep it, null resets. Private: {kind:"slack",teamId,channelId} for an internal channel you and QM belong to, or {kind:"gmail",accountId,email,topic? (direct),webhook?:true (app)}. Group DM: {kind:"gmail",grantId,email} with a standing grant here. See google-workspace.',
+          'One wake per batch. {source,instruction:string|null,runtime?:{modelId,effortLevel?,fastMode?}|null,destinationKey?:string|null}. Replace the instruction (null pauses), preserve other requests. Omit runtime or destinationKey to keep it, null resets (destination defaults to this conversation or the owner\'s DM). Private: {kind:"slack",teamId,channelId} for an internal channel you and QM belong to, or {kind:"gmail",accountId,email,topic? (direct),webhook?:true (app)}. Group DM: {kind:"gmail",grantId,email} with a standing grant here. See google-workspace.',
       },
     ],
   },
@@ -415,7 +433,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/pins",
         summary:
-          "pin something worth keeping in view for this whole session — `seq` (a transcript entry) and/or `text` (a short note); shows pinned in the web UI; use sparingly (hard cap; unpin stale ones)",
+          "pin something worth keeping in view for this whole session — `seq` (a transcript entry) and/or `text` (a short note)",
       },
       { method: "GET", path: "/v1/pins", summary: "list this conversation's pins" },
       { method: "DELETE", path: "/v1/pins/:id", summary: "unpin an item" },
@@ -523,7 +541,7 @@ const FAMILIES: AgentApiFamily[] = [
   },
   {
     guidance:
-      'To see the published apps you can reach across scopes, GET /v1/apps (each row carries your permission and a clone/push gitUrl). Read what an app renders as the asking person with GET /v1/apps/:id/fetch. A published app (`apps` action `publish`) is reachable only by its owner plus whoever the owner shares it with. For authenticated access, POST /v1/shares/deploy/:id with `scope:"org"`, `recipient:"<name>"`, or an exact `email:"person@example.com"` with `access:"view"`; email grants to people outside the organization are view-only, send an invitation with the app link, and are refused unless an org admin has enabled external app sharing (off by default). Check `invitation.emailSent` and surface `emailProblem` if delivery fails. This does not make the recipient an instance member. To make the app reachable without sign-in, POST the same endpoint with `{public:true}`; `{public:false}` restricts it again. Public access is never the default, only the owner may change it, and it is refused (and existing public links require sign-in) unless an org admin has enabled external app sharing. POST /v1/apps/:id/embed-ancestors with `{embedAncestors:["https://tools.example.com", ...]}` lets those sites embed the app; pass `[]` to forbid embedding again. To rename, archive, restore, or change always-on behavior, use the corresponding endpoint.',
+      'A published app (`apps` action `publish`) is reachable only by its owner plus whoever the owner shares it with. For authenticated access, POST /v1/shares/deploy/:id with `scope:"org"`, `recipient:"<name>"`, or an exact `email:"person@example.com"` with `access:"view"`; email grants to people outside the organization are view-only, send an invitation with the app link, and are refused unless an org admin has enabled external app sharing (off by default). Check `invitation.emailSent` and surface `emailProblem` if delivery fails. This does not make the recipient an instance member. To make the app reachable without sign-in, POST the same endpoint with `{public:true}`; `{public:false}` restricts it again. Public access is never the default, only the owner may change it, and it is refused (and existing public links require sign-in) unless an org admin has enabled external app sharing.',
     routes: [
       {
         method: "GET",
@@ -826,7 +844,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/emoji",
         summary:
-          "add one Slack custom emoji — {name, image:<base64 PNG/GIF>} (optional workspace); runs under your own Slack session or a configured fallback. An error here is a real result to relay, not a reason to ask the user to upload manually",
+          "add one Slack custom emoji — {name, image:<base64 PNG/GIF>} (optional workspace); runs under your own Slack session or a configured fallback",
       },
       {
         method: "PUT",
@@ -1057,6 +1075,12 @@ const FAMILIES: AgentApiFamily[] = [
         method: "GET",
         path: "/v1/admin/crons|apps|skills?scope=",
         summary: "artifacts by owning scope (DM or effective Open sharing)",
+      },
+      {
+        method: "GET",
+        path: "/v1/admin/watchers?scope=",
+        summary:
+          "every watch in a scope; POST takes the /v1/watchers body to start your own on a group's standing grant (/v1/admin/keychain), or pauses anyone's with source, owner, instruction:null (DM or effective Open sharing)",
       },
       {
         method: "GET",

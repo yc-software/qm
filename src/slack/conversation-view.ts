@@ -13,14 +13,14 @@ import {
   recentWindow,
 } from "./lib.ts";
 import type { BotIdentity, Directory } from "./directory.ts";
-import type { ConversationKind } from "../types.ts";
+import type { OutsiderAccess } from "../resolution/config-store.ts";
+import { scopeId, type ConversationKind, type ScopeId } from "../types.ts";
 import { slackBotName, slackCustomBotName, type SlackHistoryMessage } from "./payloads.ts";
 import { slackMessageContent } from "./message-content.ts";
 import { isBotAuthored, slackFileName, writtenByAny } from "./message-gating.ts";
 import { mentionedUserIds } from "./mrkdwn.ts";
 
 export const RECENT_THREAD_LIMIT = 200;
-export const MAX_NAME_LOOKUPS = 10;
 const RECENT_KEEP_SUBTYPES = new Set(["file_share", "bot_message", "thread_broadcast"]);
 
 export function reactionTallies(raw: unknown): ReactionTally[] {
@@ -35,6 +35,23 @@ export interface SlackPeople {
   principals: Map<string, string>;
 }
 
+interface SlackIncoming {
+  kind: "dm" | "channel";
+  channel: string;
+  threadTs?: string;
+  ts: string;
+  files: SlackFile[];
+  rawText?: string;
+  userId?: string;
+}
+
+interface SlackViewContext {
+  audience: ActorAssertion[];
+  isPrivate?: boolean;
+  kind?: ConversationKind;
+  slackIdsByPrincipal?: ReadonlyMap<string, string>;
+}
+
 export interface ConversationSerializer {
   shapeRecentMessages(
     client: any,
@@ -44,21 +61,8 @@ export interface ConversationSerializer {
   ): Promise<RecentMessage[]>;
   serializeSlackConversation(
     client: any,
-    inc: {
-      kind: "dm" | "channel";
-      channel: string;
-      threadTs?: string;
-      ts: string;
-      files: SlackFile[];
-      rawText?: string;
-      userId?: string;
-    },
-    ctx: {
-      audience: ActorAssertion[];
-      isPrivate?: boolean;
-      kind?: ConversationKind;
-      slackIdsByPrincipal?: ReadonlyMap<string, string>;
-    },
+    inc: SlackIncoming,
+    ctx: SlackViewContext,
   ): Promise<{ view: ConversationView; threadFiles?: SlackFile[] }>;
   recentMessageWindow: number;
 }
@@ -67,12 +71,12 @@ export function createConversationSerializer(deps: {
   ids: BotIdentity;
   siblings?(): BotIdentity[];
   directory: Directory;
-  externalParticipantsEnabled(): Promise<boolean>;
+  outsiderAccess(room: ScopeId, audience: readonly ActorAssertion[]): Promise<OutsiderAccess>;
   recentMessages?: number;
   readHistory: SlackHistoryReader;
   historyRateLimitOptions?: { managed?: boolean; setupUrl?: string };
 }): ConversationSerializer {
-  const { ids, directory, externalParticipantsEnabled } = deps;
+  const { ids, directory, outsiderAccess } = deps;
   const RECENT_MESSAGE_WINDOW = deps.recentMessages
     ? Math.min(RECENT_THREAD_LIMIT, Math.floor(deps.recentMessages))
     : MAX_RECENT_MESSAGES;
@@ -117,7 +121,7 @@ export function createConversationSerializer(deps: {
         if (actor.displayName && !people.names.has(id)) people.names.set(id, actor.displayName);
         if (ok && !actor.isBot && actor.externalId) people.principals.set(id, actor.externalId);
       }),
-      ...[...needBots].slice(0, MAX_NAME_LOOKUPS).map(async (id) => {
+      ...[...needBots].map(async (id) => {
         try {
           const name = (await client.bots.info({ bot: id })).bot?.name;
           if (name) botNameById.set(id, String(name));
@@ -165,7 +169,7 @@ export function createConversationSerializer(deps: {
 
   function unansweredThreadFiles(
     raw: SlackHistoryMessage[],
-    inc: { threadTs?: string; ts: string; userId?: string },
+    inc: Pick<SlackIncoming, "threadTs" | "ts" | "userId">,
   ): SlackFile[] {
     if (!inc.threadTs) return [];
     const thread = raw
@@ -180,28 +184,17 @@ export function createConversationSerializer(deps: {
 
   async function serializeSlackConversation(
     client: any,
-    inc: {
-      kind: "dm" | "channel";
-      channel: string;
-      threadTs?: string;
-      ts: string;
-      files: SlackFile[];
-      rawText?: string;
-      userId?: string;
-    },
-    ctx: {
-      audience: ActorAssertion[];
-      isPrivate?: boolean;
-      kind?: ConversationKind;
-      slackIdsByPrincipal?: ReadonlyMap<string, string>;
-    },
+    inc: SlackIncoming,
+    ctx: SlackViewContext,
   ): Promise<{ view: ConversationView; threadFiles?: SlackFile[] }> {
     const empty: ConversationView = {
       channel: { kind: ctx.kind ?? inc.kind },
       messages: [],
       here: inc.threadTs ? { kind: "thread", youOpenedIt: false } : { kind: "top-level" },
     };
-    if (ctx.audience.some((a) => a.isExternalGuest) && !(await externalParticipantsEnabled())) return { view: empty };
+    const room = scopeId(ctx.kind === "group" ? "group" : "channel", inc.channel);
+    if (ctx.audience.some((a) => a.isExternalGuest) && (await outsiderAccess(room, ctx.audience)) !== "allowed")
+      return { view: empty };
 
     const people: SlackPeople = { names: new Map(), principals: new Map() };
     for (const a of ctx.audience) {

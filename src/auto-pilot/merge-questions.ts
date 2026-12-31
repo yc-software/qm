@@ -1,5 +1,5 @@
-import { CHAT_INPUTS } from "../runs/postgres-run-signal-store.ts";
-import type { ChatInput } from "../runs/run-signal-store.ts";
+import { CHAT_INPUTS, unansweredBoundary } from "../runs/postgres-run-signal-store.ts";
+import type { ChatInput, UnansweredBoundary } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
 import { USER_KINDS, type Item } from "../sessions/items.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
@@ -23,7 +23,11 @@ export type MergeQuestionStore = ReturnType<typeof createMergeQuestionStore>;
 
 export function createMergeQuestionStore(pg: PgPool) {
   const resolving = new Map<string, Promise<Record<string, unknown>>>();
-  async function matches(tenant: Tenant, question: MergeQuestion, repliedAt: number) {
+  async function matches(
+    tenant: Tenant,
+    question: MergeQuestion | Pick<MergeQuestion, "key" | "threadRef" | "actorId">,
+    repliedAt: number,
+  ) {
     const [row] = await pg.forTenant(tenant).q(
       `SELECT NOT (json ? 'ambiguous') AND json @> ($3::jsonb - 'sha' - 'from') AS same_pr, json
        FROM idempotency WHERE tenant_id = $1 AND id = $2`,
@@ -31,20 +35,12 @@ export function createMergeQuestionStore(pg: PgPool) {
     );
     if (!row) return null;
     const recorded = row.json as MergeQuestion & { at: number };
-    if (row.same_pr !== true) {
-      if (
-        question.key.startsWith("chat-pr-question:") &&
-        !("ambiguous" in recorded) &&
-        !recorded.disclosure &&
-        recorded.actorId === question.actorId &&
-        recorded.threadRef === question.threadRef &&
-        pullRef(recorded).toLowerCase() !== pullRef(question).toLowerCase()
-      )
-        return null;
-      return "the merge question is ambiguous or belongs to a different PR or person";
-    }
+    if (row.same_pr !== true) return "the merge question is ambiguous or belongs to a different PR or person";
     const { sha, at, disclosure } = recorded;
     if (
+      typeof recorded.owner !== "string" ||
+      typeof recorded.repo !== "string" ||
+      !Number.isSafeInteger(recorded.number) ||
       typeof sha !== "string" ||
       typeof recorded.from !== "string" ||
       !Number.isSafeInteger(at) ||
@@ -60,13 +56,14 @@ export function createMergeQuestionStore(pg: PgPool) {
       tenant: Tenant,
       reply: Run,
       prior: string,
+      question: (MergeQuestion & { at: number }) | null,
       chat: string,
       text: string,
       age: number,
       resolve: () => Promise<Record<string, unknown>>,
     ) {
-      const evidence = JSON.stringify([reply.id, reply.request.actor.id, reply.sessionId, prior, chat, text]);
-      const key = `chat-pr-scope:${createHash("sha256").update(evidence).digest("hex")}`;
+      const evidence = JSON.stringify([reply.id, reply.request.actor.id, reply.sessionId, prior, question, chat, text]);
+      const key = `chat-pr-scope:v2:${createHash("sha256").update(evidence).digest("hex")}`;
       const flight = `${tenant.id}:${key}:${age}`;
       const existing = resolving.get(flight);
       if (existing) return existing;
@@ -78,8 +75,9 @@ export function createMergeQuestionStore(pg: PgPool) {
         };
         const saved = await read();
         if (saved) return saved.verdict;
-        const { consent, requests, reason } = await resolve();
-        const verdict = { consent, requests, reason, age };
+        const { consent, requests, exactRevision, reason, withdrawal } = await resolve();
+        if (consent === undefined) return { reason };
+        const verdict = { consent, requests, exactRevision, reason, withdrawal, age };
         const [inserted] = await db.q(
           `INSERT INTO idempotency (tenant_id,id,json) VALUES ($1,$2,$3) ON CONFLICT (tenant_id,id) DO NOTHING RETURNING id`,
           [tenant.id, key, jsonbStringify({ key, at: Date.now(), verdict })],
@@ -90,9 +88,9 @@ export function createMergeQuestionStore(pg: PgPool) {
       const result = lookup()
         .then(async (original) => {
           const checked = await reassessScope(original, age, resolve);
-          if (checked === original) return original;
-          const { consent, requests, reason } = checked;
-          const verdict = { consent, requests, reason, age };
+          if (checked === original || checked.consent === undefined) return checked;
+          const { consent, requests, exactRevision, reason, withdrawal } = checked;
+          const verdict = { consent, requests, exactRevision, reason, withdrawal, age };
           const [updated] = await pg
             .forTenant(tenant)
             .q(
@@ -112,7 +110,9 @@ export function createMergeQuestionStore(pg: PgPool) {
       reply: Run,
       inputs: ChatInput[],
       lastUserItem: Pick<Item, "sessionId" | "seq">,
-      completed: Record<string, number> = {},
+      completed: Record<string, number>,
+      askedAt: number,
+      boundary: UnansweredBoundary | undefined,
     ) {
       const key = mergeClaimKey(reply.id, question);
       const [row] = await pg.forTenant(tenant).q(
@@ -121,7 +121,8 @@ export function createMergeQuestionStore(pg: PgPool) {
          checked AS (
            SELECT COALESCE(jsonb_agg(i),'[]'::jsonb) = $14::jsonb AND
              (SELECT MAX(seq) FROM items WHERE tenant_id=$1 AND session_id=$12 AND seq >= $13
-              AND kind IN ${USER_KINDS} AND variant IS NULL) = $13 AS unchanged FROM current_inputs i
+              AND kind IN ${USER_KINDS} AND variant IS NULL) = $13
+             AND (${unansweredBoundary("$15")}) = $16::jsonb AS unchanged FROM current_inputs i
          ),
          eligible AS (
            SELECT ms FROM clock, runs r, idempotency q
@@ -148,12 +149,39 @@ export function createMergeQuestionStore(pg: PgPool) {
           lastUserItem.sessionId,
           lastUserItem.seq,
           jsonbStringify(inputs),
+          askedAt,
+          boundary && jsonbStringify(boundary),
         ],
       );
       if (row!.claimed === true) return "claimed";
       if (row!.valid !== true) return "expired";
       if (row!.unchanged == null) return "expired";
       return row!.unchanged === true ? "used" : "changed";
+    },
+    async spent(tenant: Tenant, replyId: string, pull: Pick<MergeQuestion, "owner" | "repo" | "number">) {
+      const rows = await pg
+        .forTenant(tenant)
+        .q(`SELECT json ? 'withdrawn' AS withdrawn FROM idempotency WHERE tenant_id=$1 AND id=$2`, [
+          tenant.id,
+          mergeClaimKey(replyId, pull),
+        ]);
+      if (!rows[0]) return;
+      return rows[0].withdrawn === true ? "withdrawn" : "used";
+    },
+    async withdraw(
+      tenant: Tenant,
+      replyId: string,
+      pull: Pick<MergeQuestion, "owner" | "repo" | "number">,
+      withdrawn: { reason: string; model: string },
+    ) {
+      const key = mergeClaimKey(replyId, pull);
+      await pg
+        .forTenant(tenant)
+        .q(`INSERT INTO idempotency (tenant_id,id,json) VALUES ($1,$2,$3) ON CONFLICT (tenant_id,id) DO NOTHING`, [
+          tenant.id,
+          key,
+          jsonbStringify({ key, at: Date.now(), withdrawn }),
+        ]);
     },
     async record(tenant: Tenant, question: MergeQuestion, questionOnly = false): Promise<boolean> {
       const at = Date.now();

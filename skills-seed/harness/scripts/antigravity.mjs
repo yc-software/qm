@@ -37,6 +37,30 @@ const PASSED_ENV = new Set([
 ]);
 const PASSED_PREFIXES = ["LC_", "XDG_"];
 const BILLING_PREFIXES = ["GEMINI_", "GOOGLE_", "AGY_", "VERTEX"];
+const SECRET_ENV_NAME =
+  /(?:token|secret|password|passphrase|credentials?|apikey|secretkey|accesskey|privatekey|masterkey|keybase|cookie|authorization|capability|key)$/;
+const normalizedName = (key) => key.toLowerCase().replaceAll("_", "").replaceAll("-", "");
+const secretEnvValues = () =>
+  Object.entries(process.env)
+    .filter(([key, value]) => value && value.length >= 8 && SECRET_ENV_NAME.test(normalizedName(key)))
+    .map(([, value]) => value);
+
+function maskValue(value, mask) {
+  if (typeof value === "string") return mask(value);
+  if (Array.isArray(value)) return value.map((item) => maskValue(item, mask));
+  if (value && typeof value === "object")
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, maskValue(item, mask)]));
+  return value;
+}
+
+function maskedEmit(emit, extra = []) {
+  const needles = [...new Set([...secretEnvValues(), ...extra])]
+    .filter((value) => typeof value === "string" && value.length >= 8)
+    .sort((a, b) => b.length - a.length);
+  const mask = (text) => needles.reduce((acc, value) => acc.split(value).join("[redacted]"), text);
+  return (kind, data = {}) => emit(kind, maskValue(data, mask));
+}
+
 const AUTH_REQUIRED = -32000;
 const SESSION_NOT_FOUND = -32002;
 const CLOSE_GRACE_MS = 5_000;
@@ -461,7 +485,8 @@ async function connectAgy(acp, child, { onUpdate, onPermission, onQuestion }) {
   return { connection, init };
 }
 
-export function createDriver({ config, state, saveState, emit, end, deliver }) {
+export function createDriver({ config, state, saveState, emit: rawEmit, end, deliver }) {
+  const emit = maskedEmit(rawEmit, [config.token]);
   const queue = [];
   const options = createOptions();
   let shown = "";
@@ -689,7 +714,7 @@ export function createDriver({ config, state, saveState, emit, end, deliver }) {
     async handoff() {
       const id = sessionId;
       await stop();
-      return `cd '${config.cwd}' && ${agyPath() ?? "agy"} --conversation ${id}`;
+      return `cd '${config.cwd}' && ${agyPath() ?? "agy"} --conversation '${String(id).replaceAll("'", "")}'`;
     },
     close() {
       closing = true;

@@ -36,12 +36,14 @@ import {
   modelRequestOverrides,
   modelSupportsFastMode,
   resolveModel,
+  sendsServiceTier,
 } from "./pi-models.ts";
 import { captureProviderResponse } from "./provider-capture.ts";
 import { providerTurnError } from "./provider-error.ts";
 import { PrivateNetworkAddressError, publicFetch } from "../util/network.ts";
 import { errMessage } from "../util/errors.ts";
 import { perTenant } from "../tenants/cache.ts";
+import { isRecord } from "../agent/provider-payload.ts";
 
 export function piUsageToCallUsage(
   u: Partial<Usage> | undefined,
@@ -179,11 +181,15 @@ export async function buildModelRuntime(
       let body = transformed === undefined ? payload : transformed;
       if (cacheRetention) body = shortConversationCache(body, model.api);
       body = applyThinkingBinding(body, routedModel);
-      if (!target) return body;
-      if (!body || typeof body !== "object" || Array.isArray(body)) {
-        throw new Error("model request payload must be an object");
+      if (target) {
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+          throw new Error("model request payload must be an object");
+        }
+        body = { ...body, ...modelRequestOverrides(model.id), model: await target() };
       }
-      return { ...body, ...modelRequestOverrides(model.id), model: await target() };
+      if (sendsServiceTier(model.provider, !!request) || !isRecord(body) || !("service_tier" in body)) return body;
+      const { service_tier: _ownKeysGetTheDefaultTier, ...rest } = body;
+      return rest;
     };
     const base = { ...options, disableContinuation: true, ...(cacheRetention ? { cacheRetention } : {}), onPayload };
     if (request) {
@@ -274,6 +280,7 @@ export async function probeModel(
 
 const FAST_MODE_BETA = "fast-mode-2026-02-01";
 const THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01";
+const SERVER_SIDE_FALLBACK_BETA = "server-side-fallback-2026-07-01";
 const THINKING_BINDING = { prefix_mismatch_behavior: "drop_block" } as const;
 
 export const FAST_COST_MULTIPLIER = 2;
@@ -288,8 +295,8 @@ function scaleCost<T>(cost: T, factor: number): T {
   return out as T;
 }
 
-export function wantsFastMode(fastMode: boolean | undefined, modelId: string | undefined): boolean {
-  return fastMode === true && modelSupportsFastMode(modelId);
+export function wantsFastMode(fastMode: boolean | undefined, modelId: string | undefined, sendsTier = true): boolean {
+  return fastMode === true && modelSupportsFastMode(modelId) && sendsTier;
 }
 
 function thinkingBindingApplies(model: Pick<Model<Api>, "api" | "compat"> | undefined): boolean {
@@ -351,6 +358,9 @@ export function withRequestHeaders(model: Model<Api>, direct: boolean, fast: boo
       ...(direct ? claudeSubscriptionBetas(apiKey) : []),
       ...(prior ? prior.split(",").map((value) => value.trim()) : []),
       ...betas,
+      ...(direct && (model.compat as { allowedFallbackModels?: unknown[] } | undefined)?.allowedFallbackModels?.length
+        ? [SERVER_SIDE_FALLBACK_BETA]
+        : []),
     ]),
   ].join(",");
   return { ...model, headers: { ...model.headers, ...identity, "anthropic-beta": beta } };

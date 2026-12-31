@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { createServer, connect } from "node:net";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createInterface, emitKeypressEvents } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
@@ -19,6 +20,8 @@ import { parseArgs } from "node:util";
 const TYPING_HOLD_MS = 15_000;
 const SYNC_BATCH = 200;
 const RESTART_MAX_MS = 60_000;
+const CONNECT_WAIT_MS = 30_000;
+const ARCHIVE_WAIT_MS = 5 * 60_000;
 const HARNESSES = {
   "claude-code": { name: "Claude Code", load: () => import("./claude-code.mjs") },
   antigravity: { name: "Antigravity", load: () => import("./antigravity.mjs") },
@@ -39,6 +42,7 @@ const {
     "small-model": { type: "string" },
     "thought-level": { type: "string" },
     resume: { type: "string" },
+    "archive-path": { type: "string", multiple: true, default: [] },
     after: { type: "string", default: "0" },
     json: { type: "boolean", default: false },
   },
@@ -96,6 +100,7 @@ async function init() {
     syncUrl: flags["sync-url"],
     token: flags.token,
     cwd: resolve(flags.cwd ?? process.cwd()),
+    archivePaths: flags["archive-path"],
     ...own,
   };
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -141,10 +146,10 @@ async function run() {
     stopped = true;
     emit("exited", { reason, ...data });
   }
-  function deliver(text, from, steer = false) {
-    const message = steer ? `[Steering from ${from}] ${text}` : text;
+  function deliver(text, from, steer = false, onBehalfOf = undefined) {
+    const message = steer ? `[Steering from ${from === "qm" ? "QM" : from}] ${text}` : text;
     driver.send(message, { steer });
-    emit("input", { from, text: message });
+    emit("input", { from, ...(onBehalfOf && { onBehalfOf }), text: message });
   }
   const { createDriver } = await HARNESSES[harness].load();
   const driver = createDriver({ config, state, saveState, emit, end, deliver, paths });
@@ -160,18 +165,54 @@ async function run() {
         });
         return;
       }
-      deliver(cmd.text, by, cmd.type === "steer");
+      deliver(cmd.text, by, cmd.type === "steer", cmd.onBehalfOf);
     } else if (cmd.type === "interrupt") {
       await driver.interrupt();
       emit("interrupted", { by });
-      if (cmd.text) deliver(cmd.text, by);
+      if (cmd.text) deliver(cmd.text, by, false, cmd.onBehalfOf);
     } else if (cmd.type === "answer") {
       if (!driver.answer(cmd) && cmd.message) deliver(cmd.message, "qm");
     } else if (cmd.type === "set_option") await driver.setOption(cmd.option, cmd.value);
     else if (cmd.type === "stop") {
-      end(cmd.reason ?? "stopped");
       await driver.stop();
+      await archive();
+      end(cmd.reason ?? "stopped");
     } else emit("error", { message: `The bridge doesn't know the ${cmd.type} command.` });
+  }
+
+  async function archive() {
+    const collector = fileURLToPath(new URL("./collect-logs.mjs", import.meta.url));
+    if (!existsSync(collector)) return;
+    const since = readEvents()[0]?.at;
+    const child = spawn(
+      process.execPath,
+      [
+        collector,
+        "--harness-dir",
+        dir,
+        ...(config.harness === "claude-code" && state.nativeSessionId
+          ? ["--claude-session", state.nativeSessionId]
+          : []),
+        ...(config.archivePaths ?? []).flatMap((path) => ["--path", path]),
+        ...(since ? ["--since", new Date(since).toISOString()] : []),
+        "--upload",
+        new URL("archive", config.syncUrl).href,
+        "--auth",
+        "bearer",
+      ],
+      { env: { ...process.env, QM_ARCHIVE_TOKEN: config.token }, stdio: ["ignore", "ignore", "inherit"] },
+    );
+    const timer = setTimeout(() => child.kill("SIGTERM"), ARCHIVE_WAIT_MS);
+    const code = await new Promise((done) =>
+      child
+        .on("exit", (exit, signal) => done(exit ?? signal))
+        .on("error", (error) => {
+          console.error(`starting the log collector failed: ${error.message}`);
+          done(-1);
+        }),
+    );
+    clearTimeout(timer);
+    if (code !== 0) emit("error", { message: `saving this session's logs failed (exit ${code}); bridge.log has why` });
   }
 
   function flushHeld() {
@@ -257,6 +298,7 @@ async function run() {
     process.exit(0);
   });
 
+  emit("connected", { cwd: config.cwd });
   const lastTurn = readEvents().findLast((e) => ["input", "turn_done", "exited"].includes(e.kind));
   if (lastTurn?.kind === "input")
     emit("error", {
@@ -288,9 +330,10 @@ const alive = (pid) => {
   }
 };
 
-function start() {
+async function start() {
   const pid = Number(existsSync(paths.supervisor) ? readFileSync(paths.supervisor, "utf8") : 0);
   if (pid && alive(pid)) return console.log(`already running (supervisor ${pid})`);
+  const ackedBefore = readJson(paths.state, { ackedSeq: 0 }).ackedSeq;
   const out = openSync(paths.log, "a");
   const child = spawn(process.execPath, [process.argv[1], "supervise", "--dir", dir], {
     detached: true,
@@ -298,6 +341,13 @@ function start() {
   });
   child.unref();
   console.log(`started (supervisor ${child.pid}); log: ${paths.log}`);
+  const deadline = Date.now() + CONNECT_WAIT_MS;
+  while (Date.now() < deadline) {
+    if (readJson(paths.state, { ackedSeq: 0 }).ackedSeq > ackedBefore) return console.log("connected to core");
+    await sleep(250);
+  }
+  console.log(`not connected to core after ${CONNECT_WAIT_MS / 1000}s; it keeps retrying. Recent log:`);
+  console.log(readFileSync(paths.log, "utf8").split("\n").slice(-15).join("\n"));
 }
 
 async function supervise() {
@@ -311,7 +361,10 @@ async function supervise() {
   let backoff = 1_000;
   for (;;) {
     const startedAt = Date.now();
-    child = spawn(process.execPath, [process.argv[1], "run", "--dir", dir], { stdio: "inherit" });
+    const quiet = process.allowedNodeEnvironmentFlags.has("--disable-warning")
+      ? ["--disable-warning=CLAUDE_SDK_CAN_USE_TOOL_SHADOWED"]
+      : [];
+    child = spawn(process.execPath, [...quiet, process.argv[1], "run", "--dir", dir], { stdio: "inherit" });
     const [code, signal] = await new Promise((r) => child.on("exit", (c, s) => r([c, s])));
     if (code === 0) break;
     if (Date.now() - startedAt > RESTART_MAX_MS) backoff = 1_000;

@@ -24,6 +24,8 @@ const ELIGIBLE_ROOM_FACT = `f.tenant_id = qm_bound_tenant()
   AND ${ROOM_DISCLOSURE}
   AND ($5::text IS NULL OR f.session_id IS DISTINCT FROM $5)`;
 
+export const distanceCutoffs = (min = 0.2) => [1 - min, 1 - Math.min(0.2, min)];
+
 export function factFromRow(row: Record<string, unknown>): MemoryFact {
   const sensitivity = row.sensitivity;
   return {
@@ -102,8 +104,7 @@ export async function queryRoomNotes(
   let rankedSql: string;
   if (opts.semantic) {
     const { model, vector } = opts.semantic;
-    const minSimilarity = opts.semantic.minSimilarity ?? 0.2;
-    params.push(model, vector.length, JSON.stringify(vector), 1 - minSimilarity, 1 - Math.min(0.2, minSimilarity));
+    params.push(model, vector.length, JSON.stringify(vector), ...distanceCutoffs(opts.semantic.minSimilarity));
     rankedSql = `SELECT ${ROOM_FACT_COLUMNS},
         row_number() OVER (ORDER BY distance ASC, fts_rank DESC, created_at DESC, id DESC) AS rn
       FROM (

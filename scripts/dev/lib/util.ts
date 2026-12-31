@@ -43,11 +43,3 @@ export function bestEffort(fn: () => void): unknown {
     return err;
   }
 }
-
-export function bestEffortValue<T>(fn: () => T): T | undefined {
-  try {
-    return fn();
-  } catch {
-    return undefined;
-  }
-}

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { McpSkillClient, McpSkillEntry } from "../mcp/mcp-client.ts";
+import { McpSkillLimitError, type McpSkillClient, type McpSkillEntry } from "../mcp/mcp-client.ts";
 import type { McpServer, McpServerStore } from "../mcp/mcp-server-store.ts";
 import { PACK_LIMITS, type SkillPackFetcher } from "./pack-fetcher.ts";
 import type { SkillPack } from "./skill-pack-store.ts";
@@ -11,6 +11,7 @@ async function withReason<T>(work: Promise<T>): Promise<T> {
   try {
     return await work;
   } catch (e) {
+    if (e instanceof McpSkillLimitError) throw e;
     throw new Error(errMessage(e), { cause: e });
   }
 }

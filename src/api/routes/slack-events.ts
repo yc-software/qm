@@ -61,5 +61,11 @@ async function handleSlackAppEvents(ctx: BaseCtx): Promise<void> {
 
 export const slackEventRawRoutes: ReadonlyArray<Route<BaseCtx>> = [
   { method: "POST", path: "/slack/events", auth: "public", handle: proxySlackEvents },
-  { method: "POST", path: "/slack/events/app/:target", auth: "public", handle: handleSlackAppEvents },
+  {
+    method: "POST",
+    path: "/slack/events/app/:target",
+    auth: "public",
+    tenant: { by: "slack_app", key: (params) => params.target },
+    handle: handleSlackAppEvents,
+  },
 ];

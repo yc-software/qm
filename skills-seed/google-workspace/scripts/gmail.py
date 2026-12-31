@@ -14,11 +14,13 @@ Usage:
   gmail.py read MESSAGE_ID [--full]
   gmail.py thread THREAD_ID [--full]    # all messages oldest-first + lastFromMe
   gmail.py draft --to EMAIL --subject TEXT --body-file FILE
-  gmail.py reply MESSAGE_ID --body-file FILE [--all]   # reply-draft anchored to the
-                                                       # thread's latest sent message,
-                                                       # quoting it like Gmail does
+  gmail.py reply MESSAGE_ID --body-file FILE [--all]   # reply-draft to that message's
+                                                       # sender (its recipients if you
+                                                       # sent it), quoting it like Gmail
   gmail.py update-draft DRAFT_ID --body-file FILE      # keeps recipients/threading/quote
   gmail.py send-draft DRAFT_ID
+  gmail.py export MESSAGE_ID --file FILE   # save the original email
+  gmail.py import FILE                     # copy it into this mailbox, outside the inbox
 
 Body files are plain text. Lines that look hard-wrapped (long lines inside a
 paragraph) are rejoined into flowing prose; short lines (sign-offs, lists) keep
@@ -405,6 +407,11 @@ def main() -> None:
     u.add_argument("--body-file", required=True)
     sd = sub.add_parser("send-draft")
     sd.add_argument("draft_id")
+    ex = sub.add_parser("export")
+    ex.add_argument("id")
+    ex.add_argument("--file", required=True)
+    im = sub.add_parser("import")
+    im.add_argument("file")
     a = p.parse_args()
     ACCOUNT = a.account
 
@@ -457,12 +464,7 @@ def main() -> None:
         message = build_raw({"To": a.to, "Subject": a.subject}, read_body(a.body_file))
         print(json.dumps(call("POST", "drafts", {"message": message})))
     elif a.cmd == "reply":
-        orig = call("GET", f"messages/{a.id}", query={"format": "metadata"})
-
-
-        latest = sent_messages(call("GET", f"threads/{orig['threadId']}",
-                                    query={"format": "metadata"}))
-        orig = call("GET", f"messages/{(latest[-1] if latest else orig)['id']}", query={"format": "full"})
+        orig = call("GET", f"messages/{a.id}", query={"format": "full"})
         h = headers_of(orig["payload"])
         subject = h.get("subject", "")
         me = own_address()
@@ -493,6 +495,14 @@ def main() -> None:
         print(json.dumps(call("PUT", f"drafts/{a.draft_id}", {"message": message})))
     elif a.cmd == "send-draft":
         print(json.dumps(call("POST", "drafts/send", {"id": a.draft_id})))
+    elif a.cmd == "export":
+        raw = call("GET", f"messages/{a.id}", query={"format": "raw"})["raw"]
+        with open(a.file, "wb") as f:
+            f.write(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
+    elif a.cmd == "import":
+        with open(a.file, "rb") as f:
+            raw = base64.urlsafe_b64encode(f.read()).decode()
+        print(json.dumps(call("POST", "messages", {"raw": raw}, {"internalDateSource": "dateHeader"})))
 
 
 if __name__ == "__main__":

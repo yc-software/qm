@@ -27,7 +27,7 @@ import { testConfig } from "./support/test-config.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { liveRunBinding, liveRunStore } from "./support/live-run.ts";
-import { sendApproved, signOffs } from "./support/signed-off-action.ts";
+import { issuedDecision, sendApproved, signOffs } from "./support/signed-off-action.ts";
 import { testMap } from "./support/test-database.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
 import { approvalView } from "../src/core/orchestrator/approvals.ts";
@@ -128,8 +128,12 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     request("POST", path, headers, body);
   const get = (path: string, headers: Record<string, string> = {}) => request("GET", path, headers);
   const capHeader = async (token: Promise<string>) => ({ "x-agent-capability": await token });
-  const registerWebhook = (actorId: string, body: unknown, token: string) => {
-    const action = { method: "POST", path: "/v1/webhooks", body };
+  const registerWebhook = async (actorId: string, body: unknown, token: string) => {
+    const path = "/v1/webhooks";
+    const response = await post(path, body, { "x-agent-capability": token });
+    if (response.status !== 202) return response;
+    const { card } = (await response.json()) as { card: string };
+    const action = { method: "POST", path, ...issuedDecision(await approvals.all(), card) };
     const run = { actorId, sessionId: SESSION, runId: liveRunBinding(actorId).runId };
     return sendApproved(built.inProcessApi, token, action, signOff.approve(run, action));
   };
@@ -439,11 +443,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     const writes = [
       await post("/v1/soul", { content: "bot rewrite" }, bot),
       await post("/v1/skills", { name: "bot-skill", description: "d", body: "b" }, bot),
-      await fetch(`${base}/v1/skills/${mySkill}`, {
-        method: "PUT",
-        headers: { "content-type": "application/json", ...bot },
-        body: JSON.stringify({ body: "bot" }),
-      }),
+      await request("PUT", `/v1/skills/${mySkill}`, bot, { body: "bot" }),
       await del(`/v1/skills/${mySkill}`, bot),
     ];
     assert.deepEqual(
@@ -665,21 +665,6 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     assert.equal(body.runs[0].reply, "second");
   });
 
-  it("another public-channel user can read an OWNER cron but cannot patch, run, or delete it", async () => {
-    const created = (await (
-      await post("/v1/crons", { schedule: { everyMs: 60_000 }, action: "u1 owned" }, await capHeader(capChannel("U1")))
-    ).json()) as any;
-    const id = created.cron.id;
-    assert.equal((await get(`/v1/crons/${id}/runs`, await capHeader(capChannel("U1")))).status, 200);
-    assert.equal((await get(`/v1/crons/${id}`, await capHeader(capChannel("U2")))).status, 200);
-    assert.equal(
-      (await patch(`/v1/crons/${id}`, { action: "hijacked" }, await capHeader(capChannel("U2")))).status,
-      403,
-    );
-    assert.equal((await post(`/v1/crons/${id}/run`, {}, await capHeader(capChannel("U2")))).status, 403);
-    assert.equal((await del(`/v1/crons/${id}`, await capHeader(capChannel("U2")))).status, 403);
-  });
-
   it("get of an unknown cron is 404; a bad patch body is 400", async () => {
     assert.equal((await get(`/v1/crons/does-not-exist`, await capHeader(capFor("U1")))).status, 404);
     const created = (await (
@@ -746,22 +731,22 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     );
   });
 
-  it("a channel cron is readable by a member but never administrable by them (your boss's channel cron stays out of your DM's control)", async () => {
-    const created = (await (
-      await post(
-        "/v1/crons",
-        { schedule: { everyMs: 60_000 }, action: "team standup" },
-        await capHeader(capChannelMembers("U1")),
-      )
-    ).json()) as any;
-    const id = created.cron.id;
-    assert.equal((await get(`/v1/crons/${id}`, await capHeader(capFor("U2")))).status, 200);
-    assert.equal(
-      (await patch(`/v1/crons/${id}`, { action: "hijack from my DM" }, await capHeader(capFor("U2")))).status,
-      403,
-    );
-    assert.equal((await post(`/v1/crons/${id}/run`, {}, await capHeader(capFor("U2")))).status, 403);
-    assert.equal((await del(`/v1/crons/${id}`, await capHeader(capFor("U2")))).status, 403);
+  it("another user can read a cron but never administer it, from the same public channel or from their DM", async () => {
+    let id = "";
+    for (const [owner, other] of [
+      [capChannel("U1"), capChannel("U2")],
+      [capChannelMembers("U1"), capFor("U2")],
+    ] as const) {
+      const created = (await (
+        await post("/v1/crons", { schedule: { everyMs: 60_000 }, action: "u1 owned" }, await capHeader(owner))
+      ).json()) as any;
+      id = created.cron.id;
+      assert.equal((await get(`/v1/crons/${id}/runs`, await capHeader(owner))).status, 200);
+      assert.equal((await get(`/v1/crons/${id}`, await capHeader(other))).status, 200);
+      assert.equal((await patch(`/v1/crons/${id}`, { action: "hijacked" }, await capHeader(other))).status, 403);
+      assert.equal((await post(`/v1/crons/${id}/run`, {}, await capHeader(other))).status, 403);
+      assert.equal((await del(`/v1/crons/${id}`, await capHeader(other))).status, 403);
+    }
     const dmList = (await (await get("/v1/crons", await capHeader(capFor("U2")))).json()) as any;
     assert.ok(!dmList.crons.some((c: any) => c.id === id), "not administered from the DM scope");
     assert.ok(
@@ -818,6 +803,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       "U1",
       {
         action: "triage the GitHub event",
+        filters: [{ path: "action", in: ["opened"] }],
         verification: { scheme: "github", secret: "gh-secret" },
         owner: "U2",
         createdBy: "U2",

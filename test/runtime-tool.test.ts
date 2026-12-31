@@ -92,7 +92,7 @@ test("account preflight failure cannot change a scope default", async () => {
     claims,
     active,
     { action: "set", model: "Astra", lifetime: "scope" },
-    async () => "account does not support this runtime",
+    { authorizeChoice: async () => "account does not support this runtime" },
   );
   assert.equal(result.ok, false);
   assert.equal(await config.getRuntimeSelectionDurable(claims.scopeId), null);
@@ -130,8 +130,10 @@ test("individual-account availability does not depend on organization provider k
     claims,
     ownRuntime,
     { action: "set", effort: "xhigh" },
-    async (choice) => (choice.modelId === "gpt-6-astra" ? null : "no account"),
-    true,
+    {
+      authorizeChoice: async (choice) => (choice.modelId === "gpt-6-astra" ? null : "no account"),
+      individualAuth: true,
+    },
   );
   assert.deepEqual(result, {
     ok: true,
@@ -153,12 +155,13 @@ test("cancellation during validation prevents a scope write", async () => {
     claims,
     active,
     { action: "set", model: "Astra", lifetime: "scope" },
-    async () => {
-      controller.abort();
-      return null;
+    {
+      authorizeChoice: async () => {
+        controller.abort();
+        return null;
+      },
+      signal: controller.signal,
     },
-    false,
-    controller.signal,
   );
   assert.deepEqual(result, { ok: false, error: "cancelled" });
   assert.equal(await config.getRuntimeSelectionDurable(claims.scopeId), null);
@@ -167,13 +170,13 @@ test("cancellation during validation prevents a scope write", async () => {
 test("cron fires change their task runtime only with their owner's authority", async () => {
   const { service, config } = await setup();
   const cronClaims = { ...claims, personAuthority: false };
-  const result = await service(claims, active, { action: "set", model: "Astra" }, undefined, false, undefined, true);
+  const result = await service(claims, active, { action: "set", model: "Astra" }, { cronFire: true });
   assert.deepEqual(result, { ok: true, handoff: { lifetime: "task", choice: { ...active, modelId: "gpt-6-astra" } } });
   assert.equal(await config.getRuntimeSelectionDurable(claims.scopeId), null);
-  assert.deepEqual(
-    await service(cronClaims, active, { action: "set", model: "Astra" }, undefined, false, undefined, true),
-    { ok: false, error: "authority_required" },
-  );
+  assert.deepEqual(await service(cronClaims, active, { action: "set", model: "Astra" }, { cronFire: true }), {
+    ok: false,
+    error: "authority_required",
+  });
   assert.equal(await config.getRuntimeSelectionDurable(claims.scopeId), null);
 });
 
@@ -181,15 +184,7 @@ test("cron task handoffs still enforce actor, access, model and account policy",
   const { service, config } = await setup();
   const cronClaims = claims;
   assert.deepEqual(
-    await service(
-      { ...cronClaims, botActor: true },
-      active,
-      { action: "set", model: "Astra" },
-      undefined,
-      false,
-      undefined,
-      true,
-    ),
+    await service({ ...cronClaims, botActor: true }, active, { action: "set", model: "Astra" }, { cronFire: true }),
     { ok: false, error: "authority_required" },
   );
   assert.deepEqual(
@@ -197,32 +192,27 @@ test("cron task handoffs still enforce actor, access, model and account policy",
       { ...cronClaims, scopeId: personalScope("bob") },
       active,
       { action: "set", model: "Astra" },
-      undefined,
-      false,
-      undefined,
-      true,
+      { cronFire: true },
     ),
     { ok: false, error: "forbidden" },
   );
   const denied = await setup(false);
-  assert.deepEqual(
-    await denied.service(cronClaims, active, { action: "set", model: "Astra" }, undefined, false, undefined, true),
-    { ok: false, error: "forbidden" },
-  );
+  assert.deepEqual(await denied.service(cronClaims, active, { action: "set", model: "Astra" }, { cronFire: true }), {
+    ok: false,
+    error: "forbidden",
+  });
   const result = await service(
     cronClaims,
     active,
     { action: "set", model: "Astra" },
-    async () => "unavailable account",
-    true,
-    undefined,
-    true,
+    { authorizeChoice: async () => "unavailable account", individualAuth: true, cronFire: true },
   );
   assert.equal(result.ok, false);
   await config.setRuntimeSelection(claims.scopeId, { ...active, modelId: "gpt-6-astra" });
   await config.setWebuiModels("org:default-org", ["claude-sonnet-5"]);
-  assert.deepEqual(
-    await service(cronClaims, active, { action: "set", model: "Astra" }, undefined, false, undefined, true),
-    { ok: false, error: "model_unavailable", candidates: ["claude-sonnet-5", "claude-opus-5"] },
-  );
+  assert.deepEqual(await service(cronClaims, active, { action: "set", model: "Astra" }, { cronFire: true }), {
+    ok: false,
+    error: "model_unavailable",
+    candidates: ["claude-sonnet-5", "claude-opus-5"],
+  });
 });

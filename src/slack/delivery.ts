@@ -93,7 +93,7 @@ export async function personaContinues(
   persona: WornPersona | undefined,
 ): Promise<boolean> {
   if (!read || !persona) return false;
-  const own = { self: true, limit: 1, noFallback: true, ...(at.before ? { before: at.before } : {}) };
+  const own = { self: true, limit: 1, ...(at.before ? { before: at.before } : {}) };
   const previous = async (): Promise<CachedMessage | undefined> => {
     const [reply] = await read(at.channel, { ...own, sub: at.threadTs ?? null });
     if (reply || !at.threadTs) return reply;
@@ -663,12 +663,10 @@ export async function postWithVerify(
       lastErr = err;
       const code = (err as { code?: string }).code;
       if (code === "slack_webapi_platform_error" || slackRetryAfterMs(err) !== undefined) throw err;
-      let found: { ts: string; channel: string } | undefined;
-      try {
-        found = await findPostedByKey(client, args, idempotencyKey, verifyOldest);
-      } catch {
+      const found = await findPostedByKey(client, args, idempotencyKey, verifyOldest).catch((verifyErr: unknown) => {
+        reportFailure("slack: verify after failed post", verifyErr);
         throw err;
-      }
+      });
       if (found) return found;
     }
   }

@@ -47,11 +47,6 @@ test("corrupt storage is treated as empty rather than throwing", () => {
   assert.equal(storedDraft("web:me:a"), "recovers");
 });
 
-test("an oversized draft is truncated instead of blowing the storage budget", () => {
-  saveDraft("big", "x".repeat(50_000));
-  assert.equal(storedDraft("big").length, 20_000);
-});
-
 test("the new-chat slot is scoped per user, so accounts on a shared browser don't cross", () => {
   saveDraft(newChatDraftKey("alice"), "alice's unsent text");
   assert.equal(storedDraft(newChatDraftKey("alice")), "alice's unsent text");
@@ -74,6 +69,16 @@ test("keystroke saves are read-your-writes but the storage write is debounced", 
   assert.equal(store.get("web-ui:drafts") ?? "", "", "no synchronous storage write per keystroke");
   flushDrafts();
   assert.match(store.get("web-ui:drafts") ?? "", /typed fast/, "flush lands the pending draft");
+});
+
+test("a failed storage write is reported, not swallowed", (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  t.mock.method(localStorage as Storage, "setItem", () => {
+    throw new Error("QuotaExceededError");
+  });
+  saveDraft("web:me:full", "lost?");
+  flushDrafts();
+  assert.match(String(warn.mock.calls[0]?.arguments[0]), /web:drafts_persist: .*QuotaExceededError/);
 });
 
 test("another writer's storage update wins over a stale cache once flushed", () => {

@@ -251,7 +251,7 @@ fn send(out: &mut impl Write, resp: &Response) -> Result<(), String> {
 }
 
 fn arrived(lines: &mut impl Iterator<Item = std::io::Result<String>>, id: u64) -> Result<(), Failure> {
-    let line = lines.next().and_then(Result::ok).unwrap_or_default();
+    let line = lines.next().transpose().map_err(|e| Failure::new(ErrorCode::ActionFailed, e.to_string()))?.unwrap_or_default();
     match serde_json::from_str::<Request>(&line) {
         Ok(Request { id: got, cmd: Command::Arrived }) if got == id => Ok(()),
         _ => Err(Failure::new(ErrorCode::BadRequest, format!("expected arrived for request {id}"))),

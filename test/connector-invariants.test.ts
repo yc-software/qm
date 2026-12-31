@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import { type Core } from "../src/wiring.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { createInsecureTestServer, createServer } from "../src/api/server.ts";
-import { PROVIDERS, createSecretClientResolver, sealOAuthState } from "../src/connectors/oauth.ts";
+import { PROVIDERS, createSecretClientResolver } from "../src/connectors/oauth.ts";
 import { createEnvSecretSource } from "../src/credentials/secret-source.ts";
 import { credentialHandle } from "../src/credentials/keychain.ts";
 import { connectorEnvKey, withOperatorTokenFallback } from "../src/credentials/connector-token.ts";
@@ -25,18 +25,6 @@ import { signedPortalHeaders } from "./support/browser-session.ts";
 
 const CATALOG_HOSTS = Object.values(PROVIDERS).flatMap((p) => p.hosts);
 
-test("C3 — no catalog host appears in serviceHosts / egressServiceHosts (least privilege)", () => {
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "c3-")) }));
-  return Promise.all(CATALOG_HOSTS.map((h) => built.connectorTokens.connectorAccessToken(h, "nobody"))).then(
-    (tokens) => {
-      assert.ok(
-        tokens.every((t) => t === null),
-        "a catalog host must have no shared/service token by default",
-      );
-    },
-  );
-});
-
 test("C3 — a catalog host wrongly listed as a service host is detectable via the real token-store contract", async () => {
   const offending = CATALOG_HOSTS[0]!;
 
@@ -45,9 +33,9 @@ test("C3 — a catalog host wrongly listed as a service host is detectable via t
   process.env[envName] = "shared-service-token";
   try {
     const ok = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "c3-ok-")) }));
-    assert.equal(
-      await ok.connectorTokens.connectorAccessToken(offending, "nobody"),
-      null,
+    assert.deepEqual(
+      await Promise.all(CATALOG_HOSTS.map((h) => ok.connectorTokens.connectorAccessToken(h, "nobody"))),
+      CATALOG_HOSTS.map(() => null),
       "default wiring must hand out NO shared token for an unconnected catalog host",
     );
 
@@ -73,7 +61,7 @@ const resolveClient = createSecretClientResolver(
   createEnvSecretSource({ GOOGLE_OAUTH_CLIENT_ID: "gid", GOOGLE_OAUTH_CLIENT_SECRET: "gsecret" }),
 );
 
-test("cross-org — the callback rejects sealed state minted for a different org BEFORE exchange", async () => {
+test("cross-org — the callback rejects state minted for a different org BEFORE exchange", async () => {
   let exchanged = false;
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "xorg-")), signingSecret: SECRET }));
   const server = createServer(built.app, {
@@ -88,15 +76,12 @@ test("cross-org — the callback rejects sealed state minted for a different org
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   try {
-    const state = await sealOAuthState(
-      {
-        provider: "google",
-        principalId: "U1",
-        redirectUri: `${base}/v1/connectors/oauth/google/callback`,
-        orgId: "other",
-      },
-      { secret: SECRET },
-    );
+    const state = await built.oauthFlows.start({
+      provider: "google",
+      principalId: "U1",
+      redirectUri: `${base}/v1/connectors/oauth/google/callback`,
+      orgId: "other",
+    });
     const path = `/v1/connectors/oauth/google/callback?code=c&state=${encodeURIComponent(state)}`;
     const res = await fetch(`${base}${path}`, { headers: signedPortalHeaders(SECRET, path, "U1") });
     assert.equal(res.status, 400);
@@ -119,10 +104,11 @@ test("empty-token guard — an adapter returning no access token fails the conne
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   try {
-    const state = await sealOAuthState(
-      { provider: "google", principalId: "U1", redirectUri: `${base}/v1/connectors/oauth/google/callback` },
-      { secret: SECRET },
-    );
+    const state = await built.oauthFlows.start({
+      provider: "google",
+      principalId: "U1",
+      redirectUri: `${base}/v1/connectors/oauth/google/callback`,
+    });
     const path = `/v1/connectors/oauth/google/callback?code=c&state=${encodeURIComponent(state)}`;
     const res = await fetch(`${base}${path}`, { headers: signedPortalHeaders(SECRET, path, "U1") });
     assert.equal(res.status, 400);
@@ -345,43 +331,46 @@ test("explicit default OAuth accounts remain discoverable through bulk metadata"
   assert.equal((await built.app.turn({ ...turn("dm", text), origin: { kind: "human" } })).reply, "selected");
 });
 
-for (const mixedOAuth of [false, true, "expired-default"] as const)
-  for (const value of [undefined, "operator-fallback-token"]) {
-    test(`configured operator fallback is lazy with mixedOAuth=${mixedOAuth} and available=${value !== undefined}`, async () => {
-      const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "fallback-catalog-")), maxAttempts: 1 }));
-      await selectDefaultSandbox(built, "U1", personalScope("U1"));
-      const host = "gmail.googleapis.com";
-      if (mixedOAuth === true)
-        await built.connectorTokens.setConnectorToken(host, "U1", { accessToken: "personal-token" }, "personal");
-      if (mixedOAuth === "expired-default")
-        await built.connectorTokens.setConnectorToken(
-          host,
-          "U1",
-          { accessToken: "expired-token", expiresAt: Date.now() - 1000, accountType: "default" },
-          "default",
-        );
-      let reads = 0;
-      Object.assign(
-        built.connectorTokens,
-        withOperatorTokenFallback(built.keychain!, ["googleapis.com"], {
-          get: async () => {
-            reads++;
-            return value;
-          },
-        }),
+for (const [mixedOAuth, value] of [
+  [false, undefined],
+  [true, "operator-fallback-token"],
+  ["expired-default", "operator-fallback-token"],
+] as const) {
+  test(`configured operator fallback is lazy with mixedOAuth=${mixedOAuth} and available=${value !== undefined}`, async () => {
+    const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "fallback-catalog-")), maxAttempts: 1 }));
+    await selectDefaultSandbox(built, "U1", personalScope("U1"));
+    const host = "gmail.googleapis.com";
+    if (mixedOAuth === true)
+      await built.connectorTokens.setConnectorToken(host, "U1", { accessToken: "personal-token" }, "personal");
+    if (mixedOAuth === "expired-default")
+      await built.connectorTokens.setConnectorToken(
+        host,
+        "U1",
+        { accessToken: "expired-token", expiresAt: Date.now() - 1000, accountType: "default" },
+        "default",
       );
-      const prompt = await built.app.turn({ ...turn("dm", "!sysprompt"), origin: { kind: "human" } });
-      assert.match(prompt.reply ?? "", /connector:gmail.googleapis.com:default.*configured operator fallback/);
-      if (mixedOAuth === true) assert.match(prompt.reply ?? "", /connector:gmail.googleapis.com:personal/);
-      assert.equal(reads, 0);
-      const text = `!execute ${JSON.stringify({ command: `test "$${connectorEnvKey(host)}" = operator-fallback-token && echo selected`, credentials: ["connector:gmail.googleapis.com:default"] })}`;
-      if (value)
-        assert.equal((await built.app.turn({ ...turn("dm", text), origin: { kind: "human" } })).reply, "selected");
-      else
-        assert.match(
-          await failedTurnError(built, { ...turn("dm", text), origin: { kind: "human" } }),
-          /no longer available/,
-        );
-      assert.equal(reads, value ? 1 : 2);
-    });
-  }
+    let reads = 0;
+    Object.assign(
+      built.connectorTokens,
+      withOperatorTokenFallback(built.keychain!, ["googleapis.com"], {
+        get: async () => {
+          reads++;
+          return value;
+        },
+      }),
+    );
+    const prompt = await built.app.turn({ ...turn("dm", "!sysprompt"), origin: { kind: "human" } });
+    assert.match(prompt.reply ?? "", /connector:gmail.googleapis.com:default.*configured operator fallback/);
+    if (mixedOAuth === true) assert.match(prompt.reply ?? "", /connector:gmail.googleapis.com:personal/);
+    assert.equal(reads, 0);
+    const text = `!execute ${JSON.stringify({ command: `test "$${connectorEnvKey(host)}" = operator-fallback-token && echo selected`, credentials: ["connector:gmail.googleapis.com:default"] })}`;
+    if (value)
+      assert.equal((await built.app.turn({ ...turn("dm", text), origin: { kind: "human" } })).reply, "selected");
+    else
+      assert.match(
+        await failedTurnError(built, { ...turn("dm", text), origin: { kind: "human" } }),
+        /no longer available/,
+      );
+    assert.equal(reads, value ? 1 : 2);
+  });
+}

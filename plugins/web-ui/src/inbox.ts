@@ -40,7 +40,7 @@ import { onInboxItemEvent, onInboxResync } from "./conversations";
 import { createInboxEventCoalescer } from "./inbox-coalesce";
 import { charForName } from "./emoji-picker";
 import type { DensityTier } from "./density";
-import { deepLinkPath, UI_BASE } from "./deep-link";
+import { deepLinkPath, syncViewUrl, UI_BASE } from "./deep-link";
 import { appState, can } from "./shell-state";
 import { renderSidebarTop, switchView } from "./shell";
 import { openSession, sessionsState, storedFlag, storeFlag } from "./sessions";
@@ -2181,10 +2181,7 @@ function drawFull(): void {
 
 function syncInboxUrl(itemId: string | null, push = false): void {
   if (appState.currentView !== "inbox") return;
-  const next = deepLinkPath(UI_BASE, "inbox", null, null, itemId ?? inboxViewSegment(fullViewId));
-  if (`${location.pathname}${location.search}` === next) return;
-  if (push) history.pushState(null, "", next);
-  else history.replaceState(null, "", next);
+  syncViewUrl("inbox", itemId ?? inboxViewSegment(fullViewId), push);
 }
 
 export function resetActiveInboxItem(): void {

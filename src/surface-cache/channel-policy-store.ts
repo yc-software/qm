@@ -5,23 +5,21 @@ import type { CachedMessage } from "./types.ts";
 
 export type TriggerBot = { name?: string };
 
-const BOT_ID = /^\S+$/;
-
 export function parseTriggerBots(input: unknown): { bots: Record<string, TriggerBot> } | { error: string } {
   if (typeof input !== "object" || input === null || Array.isArray(input))
     return { error: "bots must be an object keyed by bot ID" };
-  const bots: Record<string, TriggerBot> = Object.create(null);
+  const bots: Array<[string, TriggerBot]> = [];
   for (const [key, v] of Object.entries(input as Record<string, unknown>)) {
     const id = key.trim();
-    if (!BOT_ID.test(id))
+    if (!id || /\s/.test(id))
       return {
         error: `bot "${id}": keys are bot IDs (like B0123456789), not names; guidance read lists bots seen here`,
       };
     const name = (v as { name?: unknown } | null)?.name;
     if (name !== undefined && typeof name !== "string") return { error: `bot "${id}": name must be a string` };
-    bots[id] = name?.trim() ? { name: name.trim() } : {};
+    bots.push([id, name?.trim() ? { name: name.trim() } : {}]);
   }
-  return { bots: { ...bots } };
+  return { bots: Object.fromEntries(bots) };
 }
 
 export function isTriggerBot(
@@ -88,6 +86,11 @@ export interface ChannelPolicyStore {
 
 const HISTORY_DEFAULT_LIMIT = 50;
 
+const ASSIGN = `orders = COALESCE($3, channel_policy.orders),
+  bots = COALESCE($4::jsonb, channel_policy.bots),
+  ambient_enabled = CASE WHEN $9 THEN $8::boolean ELSE channel_policy.ambient_enabled END,
+  set_by = $5, updated_at = $6`;
+
 export function createPostgresChannelPolicyStore(connectionString: string): ChannelPolicyStore {
   const orgId = configOrgId();
   const { q, close } = createPgPool(connectionString);
@@ -119,19 +122,13 @@ export function createPostgresChannelPolicyStore(connectionString: string): Chan
         `WITH up AS (
           ${
             opts?.expectedOrders !== undefined
-              ? `UPDATE channel_policy SET orders = COALESCE($3, channel_policy.orders),
-                 bots = COALESCE($4::jsonb, channel_policy.bots),
-                 ambient_enabled = CASE WHEN $9 THEN $8::boolean ELSE channel_policy.ambient_enabled END,
-                 set_by = $5, updated_at = $6
+              ? `UPDATE channel_policy SET ${ASSIGN}
                WHERE org_id = $1 AND container = $2 AND orders = $10
                RETURNING *`
               : `
            INSERT INTO channel_policy(org_id, container, orders, bots, ambient_enabled, set_by, updated_at)
            VALUES ($1,$2,COALESCE($3,''),COALESCE($4::jsonb,'{}'::jsonb),CASE WHEN $9 THEN $8::boolean END,$5,$6)
-           ON CONFLICT (tenant_id, org_id, container) DO UPDATE SET orders = COALESCE($3, channel_policy.orders),
-             bots = COALESCE($4::jsonb, channel_policy.bots),
-             ambient_enabled = CASE WHEN $9 THEN $8::boolean ELSE channel_policy.ambient_enabled END,
-             set_by = EXCLUDED.set_by, updated_at = EXCLUDED.updated_at
+           ON CONFLICT (tenant_id, org_id, container) DO UPDATE SET ${ASSIGN}
            RETURNING *`
           }
          ), hist AS (

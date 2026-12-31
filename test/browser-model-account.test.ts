@@ -118,7 +118,7 @@ test("browser requests run on the person's own Claude key, as their session does
       : anthropicToolResult({ done: true }),
   );
   await built.config.setPersonalModelAuth("U1", true, "anthropic");
-  const claims = { browserAccount: "anthropic" as const, browserModel: "claude-opus-5" };
+  const claims = { modelAccount: "anthropic" as const, browserModel: "claude-opus-5" };
 
   await built.userModelCredentials.setApiKey("U1", "anthropic", "personal-claude-key");
   const keyed = await post(claims, structuredRequest);
@@ -170,7 +170,7 @@ test("a failed browser request names the model and the account it billed", async
   );
   await built.config.setPersonalModelAuth("U1", true, "anthropic");
   await built.userModelCredentials.setApiKey("U1", "anthropic", "personal-claude-key");
-  const failed = await post({ browserAccount: "anthropic", browserModel: "claude-opus-5" }, structuredRequest);
+  const failed = await post({ modelAccount: "anthropic", browserModel: "claude-opus-5" }, structuredRequest);
   assert.equal(failed.status, 502);
   const { error } = (await failed.json()) as { error: string };
   assert.match(error, /Claude Opus 5 \(billed to: Personal Anthropic key\) could not complete the browser request/);
@@ -196,7 +196,7 @@ test("a ChatGPT login serves the browser on the person's subscription", async (t
   });
   await built.config.setPersonalModelAuth("U1", true, "openai");
   const response = await post(
-    { browserAccount: "openai", browserModel: "codex/gpt-6.1-sol" },
+    { modelAccount: "openai", browserModel: "codex/gpt-6.1-sol" },
     { ...structuredRequest, model: "codex/gpt-6.1-sol" },
   );
   assert.equal(response.status, 502);
@@ -204,7 +204,7 @@ test("a ChatGPT login serves the browser on the person's subscription", async (t
   assert.equal(calls[0]?.host, "chatgpt.com");
   assert.equal(calls[0]?.headers.get("authorization"), `Bearer ${chatgptToken}`);
   await post(
-    { browserAccount: "openai", browserModel: "codex/gpt-6.1-sol" },
+    { modelAccount: "openai", browserModel: "codex/gpt-6.1-sol" },
     { ...toolRequest, model: "codex/gpt-6.1-sol" },
   );
   assert.deepEqual([calls[1]?.body.tool_choice, calls[1]?.body.parallel_tool_calls], ["required", false]);
@@ -220,7 +220,7 @@ test("a company ChatGPT subscription serves company browsing without an API-key 
     tokens: { access_token: chatgptToken, refresh_token: "company-refresh", id_token: chatgptToken },
   });
   const response = await post(
-    { browserAccount: "company", browserModel: "gpt-5.6-sol" },
+    { modelAccount: "company", browserModel: "gpt-5.6-sol" },
     { ...structuredRequest, model: "gpt-5.6-sol" },
   );
   assert.equal(response.status, 502);

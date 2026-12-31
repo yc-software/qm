@@ -17,7 +17,7 @@ import {
   type SteerIntake,
 } from "./turn-support.ts";
 import { createTurnDocumentInputs, type DocumentModel, type SourceMessage } from "./document-inputs.ts";
-import { guardOutputBudget, sanitizeLlmPayload, trimPayloadToByteBudget } from "./provider-payload.ts";
+import { billedTransport, guardOutputBudget, sanitizeLlmPayload, trimPayloadToByteBudget } from "./provider-payload.ts";
 import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,7 +38,6 @@ import {
   type ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import { CONFIG_DEFAULTS, type Config } from "../config.ts";
-import { currentModelRequestContext } from "../model/request-context.ts";
 import type { ConversationTurn, StopScope } from "../types.ts";
 import type { Item } from "../sessions/items.ts";
 import type { LlmCallUsage } from "../sessions/session-store.ts";
@@ -53,13 +52,21 @@ import {
   resolveModel,
   contextTokenBudgetForModel,
   modelHasPrices,
+  sendsServiceTier,
 } from "../model/pi-models.ts";
 import {
   modelGatewayRequest,
   type ModelGatewayTransportConfig,
   type ModelRequestPurpose,
 } from "../model/provider-endpoints.ts";
-import { createModelRoutes, routeLabel, type ModelRoute, type ModelRoutes } from "../model/model-route.ts";
+import {
+  createModelRoutes,
+  modelBilling,
+  routeLabel,
+  type ModelBilling,
+  type ModelRoute,
+  type ModelRoutes,
+} from "../model/model-route.ts";
 import {
   type Agent,
   type CompactInput,
@@ -232,6 +239,7 @@ export async function oneShot(
     purpose?: ModelRequestPurpose;
     thinkingLevel?: ModelThinkingLevel;
     recordLlmRequest?: (rec: TurnLlmRequestRecord) => void | Promise<void>;
+    billing?: ModelBilling;
   },
 ): Promise<string | undefined> {
   const modelRuntime = await buildModelRuntime(keys, opts?.modelGateway, opts?.purpose);
@@ -268,7 +276,7 @@ export async function oneShot(
         const record = opts.recordLlmRequest;
         const call = event.message;
         const at = step++;
-        recorded = recorded.then(() => recordOneShotCall(record, call, at, model));
+        recorded = recorded.then(() => recordOneShotCall(record, call, at, model, opts.billing));
       }
     });
     try {
@@ -293,6 +301,7 @@ async function recordOneShotCall(
   call: AssistantMessage,
   step: number,
   model: Model<Api>,
+  billing: ModelBilling | undefined,
 ): Promise<void> {
   try {
     await record({
@@ -300,6 +309,7 @@ async function recordOneShotCall(
       step,
       model: model.id,
       truncated: false,
+      ...(billing ? { transport: billedTransport(model, billing) } : {}),
       usage: piUsageToCallUsage(call.usage, model, false, (call as { serviceTier?: string }).serviceTier),
     });
   } catch (e) {
@@ -312,7 +322,7 @@ export function createAgent(opts?: AgentOptions): Agent {
   const baseModelId = routes.baseModelId;
   const servable = routes.servable;
   const sessionRoute = routes.session;
-  const utilityRoute = (modelId?: string) => routes.utility(modelId, currentModelRequestContext().personalKeys);
+  const utilityRoute = routes.utility;
   const fallbackRoute = routes.fallback;
   const tempDirPrefix = opts?.tempDirPrefix ?? "pi";
   const captureRequests = opts?.captureRequests ?? true;
@@ -395,7 +405,9 @@ export function createAgent(opts?: AgentOptions): Agent {
       ref.firstTokenPhase = startPhase("model.first_token");
       applyFastSpeed(payload, ref.fast, (model as { api?: string } | undefined)?.api);
       applyReasoningMode(payload, model as Model<Api>, ref.effortLevel);
-      const capturedPayload = ref.llmCapture ? sanitizeLlmPayload(payload, model) : undefined;
+      const gateway = modelGatewayRequest(route.gateway, model as Model<Api>);
+      const billing = modelBilling(!!gateway, route.billing === "personal_account");
+      const capturedPayload = ref.llmCapture ? sanitizeLlmPayload(payload, model, billing) : undefined;
       let finalPayload = await applyDocumentInputs(
         payload,
         model as DocumentModel,
@@ -411,7 +423,6 @@ export function createAgent(opts?: AgentOptions): Agent {
         );
       }
       try {
-        const gateway = modelGatewayRequest(route.gateway, model as Model<Api>);
         finalPayload = trimPayloadToByteBudget(finalPayload, gateway ? 9_000_000 : undefined);
       } catch (e) {
         swallow("pi: request byte budget", e);
@@ -435,7 +446,11 @@ export function createAgent(opts?: AgentOptions): Agent {
     async runTurn(dispatched: AgentTurnInput): Promise<AgentTurnResult> {
       const route = dispatched.modelRoute ?? (await sessionRoute(dispatched));
       const desiredModelId = route.modelId;
-      const wantFast = wantsFastMode(dispatched.runtime?.fastMode, desiredModelId);
+      const wantFast = wantsFastMode(
+        dispatched.runtime?.fastMode,
+        desiredModelId,
+        sendsServiceTier(route.model.provider, route.billing === "model_gateway"),
+      );
       const ref = turnToolRef(dispatched);
       let activeSteps: StepRecorder | undefined;
       const tools = recordingTools(createTurnTools(ref, dispatched), () => activeSteps);
@@ -740,7 +755,11 @@ export function createAgent(opts?: AgentOptions): Agent {
             `[pi] provider ${failure.code} — retrying on fallback model ${fromId} -> ${fallback.modelId} session=${turn.session.id}: ${failure.message}`,
           );
           try {
-            const wantFast = wantsFastMode(fallback.runtime.fastMode ?? turn.runtime?.fastMode, fallback.modelId);
+            const wantFast = wantsFastMode(
+              fallback.runtime.fastMode ?? turn.runtime?.fastMode,
+              fallback.modelId,
+              sendsServiceTier(fallback.model.provider, fallback.billing === "model_gateway"),
+            );
             await entry.agentSession.setModel(
               withRequestHeaders(fallback.model, fallback.billing !== "model_gateway", wantFast),
             );
@@ -1085,6 +1104,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         (await oneShot("pi-detect", route.model, route.keys, detectSystemPrompt, prompt, {
           modelGateway: route.gateway,
           purpose: "detect",
+          billing: route.billing,
           ...(detect.recordLlmRequest ? { recordLlmRequest: detect.recordLlmRequest } : {}),
         })) ?? ""
       ).trim();
@@ -1179,6 +1199,7 @@ export function createAgent(opts?: AgentOptions): Agent {
           model: route.modelId,
           promptEnvelope: { system: systemPrompt, messages: [{ role: "user", content: payload }] },
           truncated: false,
+          transport: billedTransport(route.model, route.billing),
         });
         return parseSecurityScreenVerdict(
           await oneShot("pi-security-screen", route.model, route.keys, systemPrompt, payload, {

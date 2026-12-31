@@ -224,7 +224,7 @@ async function bootOnSlot(slot: string, worktree: string, branch: string): Promi
   }
 
   const callerEnv = callerEnvSnapshot(orgId);
-  const canaryChannel = (tokens?.canaryChannel ?? "") || callerEnv.DEV_INSTANCE_CANARY_CHANNEL || "";
+  const canaryChannel = tokens?.canaryChannel ?? "";
   writeFileSync(
     join(lock, "boot-spec.json"),
     JSON.stringify(

@@ -139,6 +139,7 @@ export interface DeployService {
   setAppSeedHash(id: string, seedHash: string): Promise<void>;
   appUrl?(d: PublishedApp): string | undefined;
   listApps(): Promise<PublishedApp[]>;
+  listOwnedAppsInScope: DeployStore["listOwnedAppsInScope"];
   rollbackApp(id: string, version: number, options?: { alwaysOn?: boolean; actor?: string }): Promise<void>;
   archiveApp(id: string): Promise<void>;
   restoreApp(id: string, actorId?: string): Promise<PublishedApp>;
@@ -279,6 +280,23 @@ function validateThumbnail(thumbnail: string): void {
     throw new Error(
       `thumbnail is ${size} bytes; THUMBNAIL_MAX_BYTES allows ${THUMBNAIL_MAX_BYTES}, because the Apps page loads one for every card in view`,
     );
+}
+
+export function appTransferPolicy(app: Pick<PublishedApp, "ownerScopeId" | "createdBy">, toScope: ScopeId) {
+  const moving = app.ownerScopeId !== toScope;
+  const disclosure = {
+    rights: "ownership",
+    previousOwner: moving ? "write" : "unchanged",
+    otherAclGrants: "retained",
+    clearPublicAccessIfSet: moving && !isPersonalOwnerScope(toScope),
+    withdrawPublisherConnectorsIfLent:
+      moving && !inPublisherLibrary({ ownerScopeId: toScope, createdBy: app.createdBy }),
+  } as const;
+  return {
+    disclosure,
+    grantDisposition: (grant: Grant) =>
+      grant.granteeScopeId === toScope ? disclosure.rights : disclosure.otherAclGrants,
+  };
 }
 
 export function appEntrypoint(d: PublishedApp | null): string | undefined {
@@ -745,6 +763,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     seededApp: (createdBy, seed) => deps.deployStore.findSeeded(createdBy, seed),
     setAppSeedHash: (id, seedHash) => deps.deployStore.setSeedHash(id, seedHash),
 
+    listOwnedAppsInScope: deps.deployStore.listOwnedAppsInScope,
     listApps() {
       return deps.deployStore.list();
     },
@@ -1173,8 +1192,9 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         ) {
           throw new DeployAccessError("forbidden", `only the owner can transfer "${d.name ?? d.id}"`);
         }
-        if (d.ownerScopeId === toScope) return d;
-        if (toScope !== scopeId("personal", d.createdBy))
+        const { disclosure, grantDisposition } = appTransferPolicy(d, toScope);
+        if (disclosure.previousOwner === "unchanged") return d;
+        if (disclosure.withdrawPublisherConnectorsIfLent)
           await withdrawLoan(d, actor.callerId, "withdrawn: the app moved out of its publisher's library");
         const ref = appRef(d.id);
         const fromScope = d.ownerScopeId;
@@ -1182,17 +1202,17 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         const prior = await grantsOn(tenant, d);
         const newOwnerId = parseScopeId(toScope).kind === "personal" ? parseScopeId(toScope).ref! : actor.callerId;
         for (const g of prior) {
-          if (g.granteeScopeId === toScope) continue;
+          if (grantDisposition(g) !== "retained") continue;
           await deps.acl.grant(tenant, { ...g, ownerScopeId: toScope, grantedBy: newOwnerId });
         }
         await deps.acl.grant(tenant, {
           ownerScopeId: toScope,
           ref,
           granteeScopeId: fromScope,
-          permission: "write",
+          permission: disclosure.previousOwner,
           grantedBy: newOwnerId,
         });
-        const clearedPublic = isPublicApp(d) && !isPersonalOwnerScope(toScope);
+        const clearedPublic = isPublicApp(d) && disclosure.clearPublicAccessIfSet;
         await deps.deployStore.setOwnerScope(d.id, toScope);
         if (clearedPublic) {
           deps.auditLog.record(tenant, {

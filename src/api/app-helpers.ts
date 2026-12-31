@@ -66,13 +66,7 @@ import { errMessage, reportFailureAs, swallow, swallowAs } from "../util/errors.
 import { adminSessionUrl } from "../util/admin-links.ts";
 import { isSessionTurn, sessionTurnOrigin, withMessageId } from "../core/turn-origin.ts";
 import { entitledScopes, isOwnScopeBotWork, loadsScopeContext } from "../resolution/context-filter.ts";
-import {
-  openGroupViaSurface,
-  resolveReachTarget,
-  type ReachResolution,
-  type ReachTarget,
-  type ReachDirectory,
-} from "../reach/reach.ts";
+import { reachDirectory, resolveReachTarget, type ReachResolution, type ReachTarget } from "../reach/reach.ts";
 import { createSurfaceContextPuller } from "./surface-context-puller.ts";
 import { isSharedChatScope } from "../sessions/shared-chat.ts";
 import { authorPublishesSkill } from "./artifact-share.ts";
@@ -80,7 +74,6 @@ import { authorPublishesSkill } from "./artifact-share.ts";
 import type { ParticipantScope } from "../sessions/session-store.ts";
 import type { App, AppDeps, ContextSummary, FileListPage, SessionViewer } from "./app-types.ts";
 import { toFileItem } from "./app-types.ts";
-import { SLACK } from "../surfaces/registry.ts";
 import { personLabel } from "../identity/person-names.ts";
 import type { PersonaRole } from "../personas/persona-schema.ts";
 
@@ -97,33 +90,14 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     adminBase ? adminSessionUrl(adminBase, sessionId) : undefined;
 
   const surfaceContext = createSurfaceContextPuller(app);
-  const directoryRefresher = createSurfaceContextPuller(app, { waitMs: 4_000 });
 
-  async function refreshSurfaceDirectory(): Promise<void> {
-    await directoryRefresher.pull("slack", { syncDirectory: true, count: 1 });
-  }
-  const reachDir: ReachDirectory = {
-    resolveRecipient: (q) => deps.directory.resolve(q),
-    resolveChannel: (q) => deps.directory.resolveChannel(q),
-    channelMember: (c, p) => deps.directory.channelMember(c, p),
-    resolveGroup: (parts) => deps.directory.resolveGroupByParticipants(parts, SLACK),
-    groupMember: (g, p) => deps.directory.groupMember(g, p),
-    directoryMember: (p) => deps.directory.get(p),
-    openGroup: (parts) => openGroupViaSurface((query) => surfaceContext.pull(SLACK, query), parts),
-  };
   const resolveReachTargetFor = (
     target: ReachTarget,
     authorityId: string,
-    openGroupFor?: Tenant,
+    tenant: Tenant,
+    mayOpenGroup = false,
   ): Promise<ReachResolution> =>
-    resolveReachTarget(
-      openGroupFor
-        ? { ...reachDir, registerGroup: (g, parts) => deps.directory.upsertGroup(openGroupFor, g, parts, SLACK) }
-        : reachDir,
-      target,
-      authorityId,
-      { mayOpenGroup: !!openGroupFor },
-    );
+    resolveReachTarget(reachDirectory(deps.directory, surfaceContext, tenant), target, authorityId, { mayOpenGroup });
 
   async function withAdminLink(result: TurnResult): Promise<TurnResult> {
     if (!result.sessionId) return result;
@@ -1395,6 +1369,9 @@ export function createAppHelpers(deps: AppDeps, app: App) {
               ? { ...base, approval, async: true }
               : {
                   ...base,
+                  ...(base.modelAccount === undefined && prior?.modelAccount !== undefined
+                    ? { modelAccount: prior.modelAccount }
+                    : {}),
                   ...(base.model === undefined && prior?.model !== undefined ? { model: prior.model } : {}),
                   ...(base.thinkingLevel === undefined && prior?.thinkingLevel !== undefined
                     ? { thinkingLevel: prior.thinkingLevel }
@@ -1544,7 +1521,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     belongsToScopes,
     canReadScopes,
     appPermissions,
-    refreshSurfaceDirectory,
     ownedSignalRun,
     resolveSteeredSignal,
     resolveDedupedSteer,

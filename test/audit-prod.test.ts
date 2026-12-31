@@ -19,6 +19,11 @@ test("the production audit blocks every advisory at moderate or above", () => {
   const ids = auditFindings(report).map(({ url }) => url?.split("/").at(-1));
   assert.deepEqual(ids, ["GHSA-listed", "GHSA-other"]);
   assert.deepEqual(auditFindings({ vulnerabilities: {} }), []);
+  const waiting: AuditReport = {
+    vulnerabilities: { minimatch: { via: [advisory("GHSA-p9q2-3w37-w9wr", "moderate")] } },
+  };
+  assert.deepEqual(auditFindings(waiting, Date.parse("2027-01-01")), []);
+  assert.equal(auditFindings(waiting, Date.parse("2027-01-02")).length, 1);
 });
 
 test("the production audit blocks on anything it cannot read", () => {

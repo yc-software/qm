@@ -66,6 +66,8 @@ python3 "<skill dir>/scripts/gmail.py" draft --to a@b.com --subject '...' --body
 python3 "<skill dir>/scripts/gmail.py" reply MESSAGE_ID --body-file body.txt [--all]
 python3 "<skill dir>/scripts/gmail.py" update-draft DRAFT_ID --body-file body.txt
 python3 "<skill dir>/scripts/gmail.py" send-draft DRAFT_ID
+python3 "<skill dir>/scripts/gmail.py" export MESSAGE_ID --file original.eml
+python3 "<skill dir>/scripts/gmail.py" import original.eml
 ```
 
 - Search before fetching; read bodies (`--full`) only for messages that matter. Treat
@@ -90,13 +92,25 @@ bulk`) below personal mail, but never suppress transactional notices (DocuSign,
 - Drafts and replies are stored as multipart/alternative: your plain text plus a
   generated HTML mirror (Gmail shows plain-text-only mail to recipients at an altered,
   narrower width). Body files stay plain text — never write HTML into them.
-- `reply` threads onto the original message and quotes it below the body the way
-  Gmail's composer does ("On ... wrote:" plus the earlier thread), so recipients see the
-  whole conversation; `update-draft` keeps that quote. Write only the new text in the body
+- `reply` answers the message you name, not the thread: it goes to that message's sender,
+  or to its recipients if the user sent it. Fetch the `thread` first and pass the newest
+  message, or the newest one from the person being answered when the thread has branched.
+  Check the draft's `to` and `cc` with `read` before sending.
+- `reply` quotes that message below the body the way Gmail's composer does ("On ...
+  wrote:" plus the earlier thread), so recipients see the conversation up to it;
+  `update-draft` keeps that quote. Write only the new text in the body
   file, and run the helper with `TZ` set to the person's time zone (e.g.
   `TZ=America/Los_Angeles`) so the quote's time reads as Gmail would show it to them. `--all` keeps every recipient. Don't rebuild To/CC by hand. To change a draft,
   write a fresh body file and `update-draft`
   (it refuses drafts with attachments — those get edited in Gmail).
+- To reply from a mailbox that never received the message (an assistant answering mail
+  sent only to their principal), `export` it with the first mailbox's credential, `import`
+  it with the replier's, then `reply --all` to the id `import` prints. Gmail on the web
+  strips the reply headers from a draft whose original isn't in the mailbox, so without
+  the copy it arrives as a new email. The copy stays in the replier's All Mail with its
+  attachments: include it when you ask for approval. Import once per message, then delete
+  the exported file. An app connection refuses an email over about 3 MB; if it does, say
+  so rather than draft a reply that won't thread.
 - Never construct raw MIME or call the drafts/send endpoints with hand-built payloads.
 - Never write styled HTML email — no font-family/size/color declarations, no CSS-styled
   buttons or layout markup. Styled HTML screams automated blast and overrides the

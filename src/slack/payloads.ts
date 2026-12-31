@@ -9,10 +9,6 @@ function str(v: unknown): string | undefined {
   return typeof v === "string" ? v : undefined;
 }
 
-function coerced(v: unknown): string | undefined {
-  return v == null ? undefined : String(v);
-}
-
 export function parseEventId(body: unknown): string | undefined {
   return str(rec(body)?.event_id);
 }
@@ -54,7 +50,7 @@ export function parseMessageEvent(event: unknown): SlackMessageEvent {
   const nested = rec(e.message);
   return {
     ...e,
-    channel: coerced(e.channel) ?? "",
+    channel: str(e.channel) ?? "",
     channel_type: str(e.channel_type),
     subtype: str(e.subtype),
     hidden: e.hidden === true,
@@ -64,9 +60,9 @@ export function parseMessageEvent(event: unknown): SlackMessageEvent {
     bot_profile: botProfile ? { ...botProfile, name: str(botProfile.name) } : undefined,
     client_msg_id: str(e.client_msg_id),
     text: str(e.text),
-    ts: coerced(e.ts) ?? "",
-    thread_ts: coerced(e.thread_ts),
-    deleted_ts: coerced(e.deleted_ts),
+    ts: str(e.ts) ?? "",
+    thread_ts: str(e.thread_ts),
+    deleted_ts: str(e.deleted_ts),
     files: fileList(e.files),
     message: nested ? parseMessageEvent(nested) : undefined,
     previous_message: prev
@@ -74,7 +70,7 @@ export function parseMessageEvent(event: unknown): SlackMessageEvent {
           ...(Array.isArray(prev.blocks) ? { blocks: prev.blocks } : {}),
           user: str(prev.user),
           bot_id: str(prev.bot_id),
-          thread_ts: coerced(prev.thread_ts),
+          thread_ts: str(prev.thread_ts),
           ...(typeof prev.text === "string" ? { text: prev.text } : {}),
         }
       : undefined,
@@ -96,8 +92,8 @@ export function parseReactionEvent(event: unknown): SlackReactionEvent {
     user: str(e.user),
     reaction: str(e.reaction),
     item_user: str(e.item_user),
-    item: item ? { type: str(item.type), channel: str(item.channel), ts: coerced(item.ts) } : undefined,
-    event_ts: coerced(e.event_ts),
+    item: item ? { type: str(item.type), channel: str(item.channel), ts: str(item.ts) } : undefined,
+    event_ts: str(e.event_ts),
   };
 }
 
@@ -112,7 +108,7 @@ export function parseLifecycleEvent(event: unknown): SlackLifecycleEvent {
   return {
     user: str(e.user),
     channel: str(e.channel) ?? str(rec(e.channel)?.id),
-    eventTs: coerced(e.event_ts),
+    eventTs: str(e.event_ts),
   };
 }
 
@@ -132,9 +128,9 @@ export function parseInteractionBody(body: unknown): SlackInteraction {
   const view = rec(b.view);
   return {
     clickerId: String(rec(b.user)?.id ?? ""),
-    channel: coerced(rec(b.channel)?.id),
-    messageTs: coerced(message?.ts),
-    messageThreadTs: coerced(message?.thread_ts),
+    channel: str(rec(b.channel)?.id),
+    messageTs: str(message?.ts),
+    messageThreadTs: str(message?.thread_ts),
     messageBlocks: (Array.isArray(message?.blocks) ? message.blocks : [])
       .map(rec)
       .filter((block) => block !== undefined),
@@ -159,21 +155,21 @@ function slackBotProfileName(m: { bot_profile?: unknown }): string | undefined {
   return typeof name === "string" && name.trim() ? name.trim() : undefined;
 }
 
+function slackUsername(m: { username?: unknown }): string | undefined {
+  return (typeof m.username === "string" && m.username.trim()) || undefined;
+}
+
 export function slackBotName(m: { username?: unknown; bot_profile?: unknown }): string | undefined {
-  const username = typeof m.username === "string" ? m.username.trim() : "";
-  return username || slackBotProfileName(m);
+  return slackUsername(m) ?? slackBotProfileName(m);
 }
 
 export function slackCustomBotName(
   m: { username?: unknown; bot_profile?: unknown },
   defaultName?: string,
 ): string | undefined {
-  const username = typeof m.username === "string" ? m.username.trim() : "";
-  if (!username) return undefined;
-  const lower = username.toLowerCase();
-  const profile = slackBotProfileName(m);
-  if (profile && lower === profile.toLowerCase()) return undefined;
-  if (defaultName && lower === defaultName.trim().toLowerCase()) return undefined;
+  const username = slackUsername(m);
+  const lower = username?.toLowerCase();
+  if (lower === slackBotProfileName(m)?.toLowerCase() || lower === defaultName?.trim().toLowerCase()) return undefined;
   return username;
 }
 
@@ -199,17 +195,14 @@ export function parseMessageList(res: unknown): { messages: SlackHistoryMessage[
   return { messages: Array.isArray(list) ? list : [], hasMore: Boolean(r?.has_more) };
 }
 
-function fileIdsOf(entries: unknown): string[] {
-  return Object.values(rec(entries) ?? {}).flatMap((entry) => {
-    const e = rec(entry);
-    const id = coerced(e?.id);
-    return id ? [id] : fileIdsOf(e?.files);
-  });
+function arrayOf(v: unknown): unknown[] {
+  return Array.isArray(v) ? v : [];
 }
 
 export function parseUploadedFileIds(res: unknown): string[] {
-  const r = rec(res) ?? {};
-  return r.file ? fileIdsOf([r.file]) : fileIdsOf(r.files);
+  return arrayOf(rec(res)?.files).flatMap((upload) =>
+    arrayOf(rec(upload)?.files).flatMap((file) => str(rec(file)?.id) ?? []),
+  );
 }
 
 export function channelShareTs(res: unknown, channel: string): string | undefined {
@@ -217,7 +210,7 @@ export function channelShareTs(res: unknown, channel: string): string | undefine
   for (const list of [rec(shares.public)?.[channel], rec(shares.private)?.[channel]]) {
     if (list == null) continue;
     if (!Array.isArray(list)) throw new TypeError("malformed file.shares entry (expected an array)");
-    const ts = list.map((s) => coerced(rec(s)?.ts)).find((value) => value !== undefined);
+    const ts = list.map((s) => str(rec(s)?.ts)).find((value) => value !== undefined);
     if (ts) return ts;
   }
   return undefined;

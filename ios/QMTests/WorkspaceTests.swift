@@ -292,6 +292,20 @@ struct WorkspaceTests {
     #expect(posts.map(\.exact) == [workspace.patch(sent.id)])
   }
 
+  @Test func startingAnotherHiddenChatClearsTheLastOne() async throws {
+    let workspace = try workspace()
+    let model = workspace.model
+    defer { model.signOut() }
+    workspace.server.reply(workspace.sessions, page([]))
+    await model.load()
+    let first = try #require(model.newConversation(.hidden))
+    let second = try #require(model.newConversation(.hidden))
+    let cleared = { workspace.server.calls(to: "DELETE /api/ephemeral").map(\.parameters) }
+    try await eventually { cleared().count == 1 }
+    #expect(cleared() == [["threadRef": first.threadRef]])
+    #expect(model.hiddenThread == second.threadRef)
+  }
+
   @Test func onlyWebThreadsTrackUnread() {
     #expect(
       Conversation(id: "chat", scopeId: "personal:test", threadRef: "web:test:chat", surface: "web")
