@@ -159,7 +159,7 @@ export async function webTurnBase(
     clientSurface: clientSurfaceOf(ctx.req.headers),
     actor: { externalId: user, ...(displayName ? { displayName } : {}) },
     conversation,
-    origin: ctx.actor?.imp ? { kind: "direct" } : { kind: "human" },
+    origin: ctx.actor?.imp ? { kind: "direct" } : { kind: "human", ...(ctx.actor?.token ? { viaToken: true } : {}) },
     deliveryTarget: threadRef,
     ...(inbox ? { conversationHeader: inbox } : {}),
     ...(meeting ? { conversationHeader: meetingHeader(Boolean(shared)) } : {}),
@@ -247,10 +247,23 @@ async function maySendToLinkedChat(ctx: ApiCtx, user: string, threadRef: string)
   );
 }
 
+const TOKEN_TURN_FIELDS = new Set(["text", "threadRef", "scopeId", "idempotencyKey"]);
+
 async function webTurn(ctx: ApiCtx): Promise<void> {
   const user = ctx.actor?.p;
   if (!user) return sendJson(ctx.res, 401, { error: "unauthorized" });
   const p = isObj(ctx.body) ? ctx.body : {};
+  if (ctx.actor?.token) {
+    const refused = Object.keys(p).find((field) => !TOKEN_TURN_FIELDS.has(field));
+    if (refused)
+      return sendJson(ctx.res, 403, { error: "sign_in_required", message: `A personal token can't send ${refused}.` });
+    if (!webThreadRef(p.threadRef))
+      return sendJson(ctx.res, 403, {
+        error: "read_only_session",
+        message: "A personal token can only send to a session that lives on the web.",
+      });
+    p.midTurn = "queue";
+  }
   const text = String(p.text ?? "");
   const linkedRef =
     typeof p.threadRef === "string" && p.threadRef.startsWith(`${GENERIC_CHAT}:`) ? p.threadRef : undefined;
@@ -449,7 +462,15 @@ async function webDeleteEphemeral(ctx: ApiCtx): Promise<void> {
 }
 
 export const webTurnRoutes: ReadonlyArray<Route<ApiCtx>> = [
-  { method: "POST", path: "/v1/web/turn", browser: "embed", actor: "person", auth: "source", handle: webTurn },
+  {
+    method: "POST",
+    path: "/v1/web/turn",
+    browser: "embed",
+    personalToken: true,
+    actor: "person",
+    auth: "source",
+    handle: webTurn,
+  },
   {
     method: "DELETE",
     path: "/v1/web/ephemeral",

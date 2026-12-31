@@ -170,34 +170,32 @@ test("native reasoning choices require model metadata and always offer Default",
   assert.deepEqual(parseLoadout(JSON.stringify(saved)), saved);
 });
 
-for (const modelId of ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra"]) {
-  test(`${modelId} speed variants share a preset and preserve a saved tier`, () => {
-    const base = option(modelId);
-    const ultra = option(`${modelId}-ultrafast`);
-    const saved = entry(ultra.value, "high");
-    assert.deepEqual(modelLoadoutOptions([ultra, base], []), [base]);
-    assert.deepEqual(modelLoadoutOptions([base, ultra], [saved]), [ultra]);
-    assert.deepEqual(modelLoadoutOptions([ultra], []), [ultra]);
-    assert.deepEqual(upsertLoadout([entry(base.value)], saved), [saved]);
-    assert.deepEqual(parseLoadout(JSON.stringify([saved, entry(base.value)])), [saved]);
-    assert.equal(ultrafastChoice([base, ultra], base), ultra);
-    assert.equal(ultrafastChoice([base, ultra], ultra), base);
-    assert.equal(ultrafastChoice([base], base), undefined);
-    let current = saved;
-    const actions = loadoutActions(
-      () => [base, ultra],
-      () => current,
-      (_, next) => {
-        current = next;
-      },
-      (id) => id === modelId,
-    );
-    actions.toggleFastMode();
-    assert.deepEqual(current, entry(base.value, "high", true));
-    actions.toggleFastMode();
-    assert.deepEqual(current, entry(base.value, "high", false));
-  });
-}
+test("speed variants share a preset and preserve a saved tier", () => {
+  const base = option("gpt-6.2-sol");
+  const ultra = option("gpt-6.2-sol-ultrafast");
+  const saved = entry(ultra.value, "high");
+  assert.deepEqual(modelLoadoutOptions([ultra, base], []), [base]);
+  assert.deepEqual(modelLoadoutOptions([base, ultra], [saved]), [ultra]);
+  assert.deepEqual(modelLoadoutOptions([ultra], []), [ultra]);
+  assert.deepEqual(upsertLoadout([entry(base.value)], saved), [saved]);
+  assert.deepEqual(parseLoadout(JSON.stringify([saved, entry(base.value)])), [saved]);
+  assert.equal(ultrafastChoice([base, ultra], base), ultra);
+  assert.equal(ultrafastChoice([base, ultra], ultra), base);
+  assert.equal(ultrafastChoice([base], base), undefined);
+  let current = saved;
+  const actions = loadoutActions(
+    () => [base, ultra],
+    () => current,
+    (_, next) => {
+      current = next;
+    },
+    (id) => id === base.value,
+  );
+  actions.toggleFastMode();
+  assert.deepEqual(current, entry(base.value, "high", true));
+  actions.toggleFastMode();
+  assert.deepEqual(current, entry(base.value, "high", false));
+});
 
 test("picker models group by provider label, branded providers first and the rest A-Z, each family's newest version first inside groups", () => {
   const as = (id: string, groupLabel: string, provider: string, displayProvider?: string): ModelOption => {

@@ -8,7 +8,7 @@ import {
   type Http2Server,
   type ServerHttp2Session,
 } from "node:http2";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import { createInsecureTestServer, createServer } from "../src/api/server.ts";
 import type { App } from "../src/api/app.ts";
 import { createAdminService } from "../src/admin/admin-service.ts";
@@ -29,13 +29,15 @@ async function withProxy(
   upstream: HttpServer | Http2Server,
   endpoint: Record<string, unknown>,
   run: (target: { base: string; port: number }) => Promise<void>,
-  opts: { deps?: Partial<Parameters<typeof createInsecureTestServer>[1]>; release?: () => void } = {},
+  deps: Partial<Parameters<typeof createInsecureTestServer>[1]> = {},
 ): Promise<void> {
+  const sockets = new Set<Socket>();
+  upstream.on("connection", (socket: Socket) => sockets.add(socket));
   upstream.listen(0);
   const upstreamPort = (upstream.address() as AddressInfo).port;
   const server = createInsecureTestServer(appWith(Object.assign(endpoint, { host: "127.0.0.1", port: upstreamPort })), {
     ...testCore(),
-    ...opts.deps,
+    ...deps,
   });
   server.listen(0);
   const port = (server.address() as AddressInfo).port;
@@ -43,7 +45,7 @@ async function withProxy(
     await run({ base: `http://localhost:${port}`, port });
   } finally {
     await new Promise<void>((r) => server.close(() => r()).closeAllConnections());
-    opts.release?.();
+    sockets.forEach((socket) => socket.destroy());
     await new Promise<void>((r) => upstream.close(() => r()));
   }
 }
@@ -64,7 +66,6 @@ test("/d/ proxy attaches the endpoint's proxyHeaders — the internal path authe
 
 test("/d/ proxy multiplexes concurrent requests over one HTTP/2 session", async () => {
   let sessionCount = 0;
-  const sessions = new Set<ServerHttp2Session>();
   const seenAuth = new Set<string>();
   const upstream = createHttp2Server((req, res) => {
     seenAuth.add(String(req.headers["x-aws-proxy-auth"] ?? ""));
@@ -75,11 +76,7 @@ test("/d/ proxy multiplexes concurrent requests over one HTTP/2 session", async 
     }
     setTimeout(() => res.end(req.url), 30);
   });
-  upstream.on("session", (session) => {
-    sessionCount++;
-    sessions.add(session);
-    session.on("close", () => sessions.delete(session));
-  });
+  upstream.on("session", () => sessionCount++);
   await withProxy(
     upstream,
     { httpVersion: "2", proxyHeaders: { "X-aws-proxy-auth": "vm-token" } },
@@ -107,7 +104,6 @@ test("/d/ proxy multiplexes concurrent requests over one HTTP/2 session", async 
       assert.equal(await afterAbort.text(), "/after-abort");
       assert.equal(sessionCount, 1, "aborting one SSE stream keeps the shared session alive");
     },
-    { release: () => sessions.forEach((session) => session.destroy()) },
   );
 });
 
@@ -127,41 +123,31 @@ test("/d/ proxy retires a GOAWAY session even while an SSE stream is open", asyn
     }
   });
   upstream.on("session", (session) => sessions.push(session));
-  await withProxy(
-    upstream,
-    { httpVersion: "2" },
-    async ({ base }) => {
-      const events = await fetch(`${base}/d/some-id/events`);
-      const reader = events.body!.getReader();
-      assert.match(Buffer.from((await reader.read()).value!).toString(), /data: ready/);
-      const slow = fetch(`${base}/d/some-id/slow`);
-      await slowStart;
-      sessions[0]!.goaway();
-      await new Promise((resolve) => setTimeout(resolve, 20));
+  await withProxy(upstream, { httpVersion: "2" }, async ({ base }) => {
+    const events = await fetch(`${base}/d/some-id/events`);
+    const reader = events.body!.getReader();
+    assert.match(Buffer.from((await reader.read()).value!).toString(), /data: ready/);
+    const slow = fetch(`${base}/d/some-id/slow`);
+    await slowStart;
+    sessions[0]!.goaway();
+    await new Promise((resolve) => setTimeout(resolve, 20));
 
-      const replacement = await fetch(`${base}/d/some-id/after-goaway`);
-      assert.equal(await replacement.text(), "replacement-ok");
-      assert.equal(await (await slow).text(), "slow-ok", "GOAWAY drains an accepted request instead of truncating it");
-      assert.equal(sessions.length, 2);
-      await reader.cancel().catch(() => undefined);
-      await new Promise<void>((resolve) => (sessions[0]!.closed ? resolve() : sessions[0]!.once("close", resolve)));
-      assert.equal(sessions[0]!.closed, true);
-    },
-    { release: () => sessions.forEach((session) => session.destroy()) },
-  );
+    const replacement = await fetch(`${base}/d/some-id/after-goaway`);
+    assert.equal(await replacement.text(), "replacement-ok");
+    assert.equal(await (await slow).text(), "slow-ok", "GOAWAY drains an accepted request instead of truncating it");
+    assert.equal(sessions.length, 2);
+    await reader.cancel().catch(() => undefined);
+    await new Promise<void>((resolve) => (sessions[0]!.closed ? resolve() : sessions[0]!.once("close", resolve)));
+    assert.equal(sessions[0]!.closed, true);
+  });
 });
 
 test("/d/ proxy retries a GOAWAY-refused GET once but never replays a POST body", async () => {
-  const sessions = new Set<ServerHttp2Session>();
   let getHits = 0;
   let streamHits = 0;
   let postHits = 0;
   let deadHits = 0;
   const upstream = createHttp2Server();
-  upstream.on("session", (session) => {
-    sessions.add(session);
-    session.on("close", () => sessions.delete(session));
-  });
   upstream.on("stream", (stream, headers) => {
     stream.on("error", () => undefined);
     const path = headers[":path"];
@@ -219,13 +205,12 @@ test("/d/ proxy retries a GOAWAY-refused GET once but never replays a POST body"
       assert.equal(recovered.status, 200);
       assert.equal(deadHits, 2, "a safe request retries once after the shared session dies");
     },
-    { deps: { deployDialTimeoutMs: 30 }, release: () => sessions.forEach((session) => session.destroy()) },
+    { deployDialTimeoutMs: 30 },
   );
 });
 
 test("/d/ proxy keeps the shared HTTP/2 session when one request has invalid headers", async () => {
   let sessionCount = 0;
-  const sessions = new Set<ServerHttp2Session>();
   const upstream = createHttp2Server((req, res) => {
     if (req.url === "/events") {
       res.writeHead(200, { "content-type": "text/event-stream" });
@@ -234,40 +219,26 @@ test("/d/ proxy keeps the shared HTTP/2 session when one request has invalid hea
       res.end("ok");
     }
   });
-  upstream.on("session", (session) => {
-    sessionCount++;
-    sessions.add(session);
-    session.on("close", () => sessions.delete(session));
-  });
+  upstream.on("session", () => sessionCount++);
   const endpoint: Record<string, unknown> = { httpVersion: "2" };
-  await withProxy(
-    upstream,
-    endpoint,
-    async ({ base }) => {
-      const eventsAbort = new AbortController();
-      const events = await fetch(`${base}/d/some-id/events`, { signal: eventsAbort.signal });
-      const reader = events.body!.getReader();
-      assert.match(Buffer.from((await reader.read()).value!).toString(), /data: ready/);
-      endpoint.proxyHeaders = { connection: "invalid" };
-      assert.equal((await fetch(`${base}/d/some-id/invalid`)).status, 502);
-      delete endpoint.proxyHeaders;
-      assert.equal((await fetch(`${base}/d/some-id/healthy`)).status, 200);
-      assert.equal(sessionCount, 1, "a request-local construction error does not kill unrelated streams");
-      eventsAbort.abort();
-      await reader.closed.catch(() => undefined);
-    },
-    { release: () => sessions.forEach((session) => session.destroy()) },
-  );
+  await withProxy(upstream, endpoint, async ({ base }) => {
+    const eventsAbort = new AbortController();
+    const events = await fetch(`${base}/d/some-id/events`, { signal: eventsAbort.signal });
+    const reader = events.body!.getReader();
+    assert.match(Buffer.from((await reader.read()).value!).toString(), /data: ready/);
+    endpoint.proxyHeaders = { connection: "invalid" };
+    assert.equal((await fetch(`${base}/d/some-id/invalid`)).status, 502);
+    delete endpoint.proxyHeaders;
+    assert.equal((await fetch(`${base}/d/some-id/healthy`)).status, 200);
+    assert.equal(sessionCount, 1, "a request-local construction error does not kill unrelated streams");
+    eventsAbort.abort();
+    await reader.closed.catch(() => undefined);
+  });
 });
 
 test("/d/ proxy never retries after an HTTP/2 timeout has committed a 504", async () => {
   let hits = 0;
-  const sessions = new Set<ServerHttp2Session>();
   const upstream = createHttp2Server();
-  upstream.on("session", (session) => {
-    sessions.add(session);
-    session.on("close", () => sessions.delete(session));
-  });
   upstream.on("stream", (stream) => {
     stream.on("error", () => undefined);
     hits++;
@@ -282,48 +253,35 @@ test("/d/ proxy never retries after an HTTP/2 timeout has committed a 504", asyn
       await new Promise((resolve) => setTimeout(resolve, 80));
       assert.equal(hits, 1);
     },
-    { deps: { deployDialTimeoutMs: 30 }, release: () => sessions.forEach((session) => session.destroy()) },
+    { deployDialTimeoutMs: 30 },
   );
 });
 
 test("/d/ proxy resets the downstream response when an HTTP/2 body is truncated", async () => {
-  const sessions = new Set<ServerHttp2Session>();
   const upstream = createHttp2Server();
-  upstream.on("session", (session) => {
-    sessions.add(session);
-    session.on("close", () => sessions.delete(session));
-  });
   upstream.on("stream", (stream) => {
     stream.on("error", () => undefined);
     stream.respond({ ":status": 200 });
     stream.write("partial");
     setTimeout(() => stream.destroy(new Error("truncated")), 20);
   });
-  await withProxy(
-    upstream,
-    { httpVersion: "2" },
-    async ({ port }) => {
-      const outcome = await new Promise<{ body: string; aborted: boolean }>((resolve, reject) => {
-        const request = httpRequest({ host: "localhost", port, path: "/d/some-id/truncated" }, (response) => {
-          const chunks: Buffer[] = [];
-          response.on("data", (chunk) => chunks.push(chunk as Buffer));
-          response.on("aborted", () => resolve({ body: Buffer.concat(chunks).toString(), aborted: true }));
-          response.on("end", () => resolve({ body: Buffer.concat(chunks).toString(), aborted: false }));
-        });
-        request.on("error", reject);
-        request.end();
+  await withProxy(upstream, { httpVersion: "2" }, async ({ port }) => {
+    const outcome = await new Promise<{ body: string; aborted: boolean }>((resolve, reject) => {
+      const request = httpRequest({ host: "localhost", port, path: "/d/some-id/truncated" }, (response) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk) => chunks.push(chunk as Buffer));
+        response.on("aborted", () => resolve({ body: Buffer.concat(chunks).toString(), aborted: true }));
+        response.on("end", () => resolve({ body: Buffer.concat(chunks).toString(), aborted: false }));
       });
-      assert.deepEqual(outcome, { body: "partial", aborted: true });
-    },
-    { release: () => sessions.forEach((session) => session.destroy()) },
-  );
+      request.on("error", reject);
+      request.end();
+    });
+    assert.deepEqual(outcome, { body: "partial", aborted: true });
+  });
 });
 
 test("/d/ proxy returns 504 instead of hanging when the app accepts but never responds", async () => {
-  const held: import("node:net").Socket[] = [];
-  const upstream = createHttpServer((req) => {
-    held.push(req.socket);
-  });
+  const upstream = createHttpServer(() => undefined);
   await withProxy(
     upstream,
     {},
@@ -332,7 +290,7 @@ test("/d/ proxy returns 504 instead of hanging when the app accepts but never re
       assert.equal(res.status, 504);
       assert.equal(((await res.json()) as { error?: string }).error, "gateway_timeout");
     },
-    { deps: { deployDialTimeoutMs: 200 }, release: () => held.forEach((socket) => socket.destroy()) },
+    { deployDialTimeoutMs: 200 },
   );
 });
 
