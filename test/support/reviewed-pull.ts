@@ -1,11 +1,11 @@
 import type { ReviewRecord } from "../../src/auto-pilot/review.ts";
 
-export const clearedReview = (cleared: string, from: string) => ({
+export const clearedReview = (cleared: string, from: string, repo = "o/r") => ({
   get: async (id: string): Promise<ReviewRecord | null> =>
     id === cleared
       ? {
           id,
-          subject: { kind: "commit", repo: "o/r", base: "main", from },
+          subject: { kind: "commit", repo, base: "main", from },
           verdict: "accept",
           findings: [],
           approvalRevision: "current",
@@ -40,6 +40,31 @@ export const githubPull = (headRefOid: string, baseRefOid: string, isMergeQueueE
         mergeStateStatus: "CLEAN",
         statusCheckRollup: rollup(headRefOid, check()),
         reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+      },
+    },
+  },
+});
+
+export const gitlabMergeRequest = (diffHeadSha: string, fields: object = {}) => ({
+  data: {
+    project: {
+      fullPath: "g/sub/r",
+      mergeRequest: {
+        id: "mr-from-gitlab",
+        state: "opened",
+        draft: false,
+        diffHeadSha,
+        targetBranch: "main",
+        autoMergeEnabled: false,
+        mergeTrainCar: null,
+        detailedMergeStatus: "MERGEABLE",
+        approvalsLeft: 0,
+        headPipeline: { status: "SUCCESS", sha: diffHeadSha },
+        discussions: {
+          nodes: [{ resolvable: true, resolved: true }],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+        ...fields,
       },
     },
   },

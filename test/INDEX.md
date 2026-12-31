@@ -6,6 +6,8 @@ Covers: `test/`
 
 ## Entry points
 
+- `test/support/signed-off-action.ts#runApproved` captures the issued action before replay so tests exercise the actual resolved decision.
+
 `test/advisory-lock.test.ts#DIFFERENT keys` holds one Postgres lock while a second pool tries the same key and acquires a different one.
 
 `test/suggested-activities.test.ts#a slow dismissal refresh` finishes a competing refresh between a history read and fire admission, using the Postgres fire store and scheduler.
@@ -110,6 +112,7 @@ Live runner:
 - Model wire fakes: `test/support/gateway-stream.ts#replyEvents` (a message of thinking, text and tool-use blocks; `textReplyEvents` and `toolUseEvents` wrap it), `test/support/gateway-stream.ts#gatedSse` (holds the last event until a promise resolves), `test/support/model-verification-upstream.ts#verificationUpstream`.
 - `test/mcp-connectors.test.ts#MCP rollback` uses `test/support/test-database.ts#mcpKey` to check both stored credential formats and protection against replacing sealed rows.
 - MCP server for tests: `test/support/mcp-test-server.ts#startMcpTestServer`.
+- Skill pack budgets: `test/mcp-pack-fetcher.test.ts#the MCP client lists skills` uses a local HTTP server; `test/skill-sync-engine.test.ts#one failing pack` checks which lookup errors change import records.
 - Deploy service without a whole app: `test/support/deploy-service.ts#testDeployService` (stub provider answering on `127.0.0.1`); `test/support/deploy-service.ts#deployGitUrl` mints an app git URL with an access token.
 - Failure injection: each fake under `test/support/fake-*.ts` exposes its own knobs (for example `failNext`); home snapshots: `test/support/snapshot-stores.ts#instrumentedSnapshotStore`.
 - Home snapshot store for a sandbox test: `test/support/snapshot-stores.ts#testSnapshotStore` (a fresh prefix per call). An interrupted job provision whose retry must not be a cold start: `test/support/snapshot-stores.ts#assertJobResume`.
@@ -207,7 +210,7 @@ Live runner:
 | `test/support/probed-command.ts`                   | Extracts the inner command from an `(eval '…')` wrapper. Exports `probedCommand`.                                                                                                                                                                                |
 | `test/support/prompt-modes.ts`                     | Orchestrator fixture for prompt tests. Exports `buildOrchestrator`, `sysprompt`, `slackDm`, `spineChannelTurn`, conversations, `actor`, `ORG`.                                                                                                                   |
 | `test/support/recall-text.ts`                      | Joins row texts with newlines. Exports `recallText`.                                                                                                                                                                                                             |
-| `test/support/reviewed-pull.ts`                    | Auto-pilot review and GitHub pull-request fixtures. Exports `clearedReview` (a review store holding one accepted, `low-risk` commit review), `check`, `rollup`, `githubPull`.                                                                                    |
+| `test/support/reviewed-pull.ts`                    | Auto-pilot review, GitHub pull-request and GitLab merge-request fixtures. Exports `clearedReview` (a review store holding one accepted, `low-risk` commit review), `check`, `rollup`, `githubPull`, `gitlabMergeRequest`.                                        |
 | `test/support/route-response.ts`                   | A response object that ignores headers and captures status and JSON body. Exports `fakeRes`.                                                                                                                                                                     |
 | `test/support/scored-memory-index.ts`              | A vector-store `search` that ranks facts with a caller's score function. Exports `scoredMemoryIndex`.                                                                                                                                                            |
 | `test/support/sentry-spans.ts`                     | Sentry envelope sink and parser. Exports `collectSpans`, `readEnvelope`, `segments`.                                                                                                                                                                             |

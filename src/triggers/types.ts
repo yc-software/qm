@@ -58,6 +58,7 @@ export interface Cron extends TriggerBase {
   lastAttemptAt?: number;
   deferUntil?: number;
   title?: string;
+  ownerTitleHash?: string;
   archived?: boolean;
   action?: string;
   message?: string;
