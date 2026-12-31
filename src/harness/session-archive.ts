@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import { fileArtifactId, type FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { Sandbox } from "../sandbox/sandbox.ts";
 import type { SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
-import type { Destination, ScopeId } from "../types.ts";
+import type { ScopeId } from "../types.ts";
 import { fileWebUrl } from "../util/conversation-links.ts";
 import { reportFailure } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
@@ -55,8 +54,6 @@ export const releaseNoticeBody = z.strictObject({
 export interface SessionArchive {
   ownerScopeId: ScopeId;
   createdBy: string;
-  destination?: Destination;
-  label: string;
   body: z.infer<typeof sessionArchiveBody>;
 }
 
@@ -77,7 +74,6 @@ export interface ArchiveExpiry {
 
 export interface SessionArchivesDeps {
   files: FileArtifactStore;
-  deliveries: Pick<DeliveryStore, "enqueue">;
   expiries: DurableMap<ArchiveExpiry>;
   retentionDays: number;
   webUrl?: string;
@@ -128,21 +124,6 @@ export function createSessionArchives(deps: SessionArchivesDeps) {
         expiresAt,
       });
     }
-    if (archive.destination) {
-      const link = (label: string, file: SavedArchiveFile) =>
-        file.url ? `[${label}](${file.url})` : `${label} (file ${file.id})`;
-      await deps.deliveries.enqueue({
-        destination: archive.destination,
-        idempotencyKey: `session-archive:${archiveId}`,
-        text: [
-          `Session logs saved for *${archive.label}*:`,
-          `• ${link("report of problems hit", saved.report)}`,
-          saved.logs
-            ? `• ${link("logs, secrets scrubbed", saved.logs)}`
-            : "• no logs uploaded (none found, or too large); the report says which",
-        ].join("\n"),
-      });
-    }
     return saved;
   }
 
@@ -190,14 +171,9 @@ export function createSessionArchives(deps: SessionArchivesDeps) {
       if (!report)
         throw new Error(`collecting logs failed (exit ${ran.code}): ${(ran.stderr || ran.stdout).slice(-500)}`);
       const logs = await deps.sandbox.readFileBytes(handle, `${work}/out/logs.tar.gz`);
-      const destination =
-        sessions.toSorted((a, b) => b.createdAt - a.createdAt).find((s) => s.destination)?.destination ??
-        computer.origin;
       return await save({
         ownerScopeId: computer.ownerScopeId,
         createdBy: computer.createdBy,
-        ...(destination ? { destination } : {}),
-        label: `${computer.name} before release (${reason})`,
         body: {
           archiveId: randomUUID(),
           report: Buffer.from(report).toString("utf8"),

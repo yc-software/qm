@@ -51,11 +51,11 @@ If you end your turn instead, the same news wakes this conversation once it is b
 
 ## Saving the logs
 
-The detailed logs live only on the computer, so save them before it goes. (When this deployment does not save session logs, these routes answer 404 `session_archives_off`; skip this section.) A `stop` does it for a harness session: the bridge collects Claude Code's transcript (subagents included), its own event log and any `archivePaths` changed during the session, scrubs secrets, bounds the size, and core saves the bundle and a report of problems hit to Files and links both in this thread.
+The detailed logs live only on the computer, so save them before it goes. (When this deployment does not save session logs, these routes answer 404 `session_archives_off`; skip this section.) A `stop` does it for a harness session: the bridge collects Claude Code's transcript (subagents included), its own event log and any `archivePaths` changed during the session, scrubs secrets, bounds the size, and core saves the bundle and a report of problems hit to this conversation's Files without posting about them.
 
 For any other coding session (your own commands, Codex), run the collector on that computer when the work ends. Retiring a computer saves the logs its provider names on its own.
 `curl -fsS -H "x-agent-capability: $AGENT_API_TOKEN" "$AGENT_API_URL/v1/session-archives/collector" -o /tmp/collect-logs.mjs && node /tmp/collect-logs.mjs --label "<feature>" --since <ISO start of the work> [--claude-session <id>] [--codex-session <id>] [--path <log path>]…`
-It prints the saved files; core posts the links in this thread, so don't repeat them. Read the report before you tell the person the work went smoothly.
+It prints the saved files; nothing is posted. Read the report before you tell the person the work went smoothly, and link it only when it shows something they need to act on.
 
 ## Engineer joins
 
