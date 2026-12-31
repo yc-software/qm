@@ -6,7 +6,7 @@ Covers: `test/`
 
 ## Entry points
 
-- `test/persona-slack.test.ts#unified slackInstallationStore provisioning` checks configuration-token scope across team and enterprise changes, offline handling of unbound apps, non-JSON rate limits, one diagnostic per throttled OAuth callback and verification retry.
+- `test/persona-slack.test.ts#unified slackInstallationStore provisioning` checks configuration-token scope across team and enterprise changes, offline handling of unbound apps, Grid and shared-channel event identity, non-JSON rate limits and verification retry.
 
 - `test/support/signed-off-action.ts#runApproved` captures the issued action before replay so tests exercise the actual resolved decision.
 

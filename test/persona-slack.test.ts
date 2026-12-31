@@ -8,8 +8,6 @@ import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { createSlackInstallationStore, type StoredSlackInstallation } from "../src/surfaces/slack-installation.ts";
 import { buildSlackAppManifest } from "../src/surfaces/slack-manifest.ts";
 import { createEncryptedSecretStore } from "../src/credentials/secret-store.ts";
-import { slackOAuthCallback } from "../src/api/routes/admin/slack-installation.ts";
-import type { ApiCtx } from "../src/api/routes/route.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { tenantMap } from "./support/tenant-map.ts";
 
@@ -105,12 +103,11 @@ describe("unified slackInstallationStore provisioning", () => {
     assert.deepEqual(manifest.oauth_config.redirect_urls, ["https://qm.example.com/v1/slack/oauth/callback"]);
   });
 
-  it("provisions the base app and binds persona provisioning to the explicitly authorized workspace", (t) =>
+  it("provisions the base app and binds persona provisioning to the explicitly authorized workspace", () =>
     withTenant("00000000-0000-0000-0000-000000000001", async (tenant) => {
       const map = tenantMap<StoredSlackInstallation>();
       const calls: Array<{ url: string; body?: string }> = [];
       let nextAppNum = 1;
-      let throttleExchange = false;
       let throttleAuth = false;
 
       const fetchImpl: typeof fetch = async (input, init) => {
@@ -163,7 +160,6 @@ describe("unified slackInstallationStore provisioning", () => {
           });
         }
         if (url.endsWith("/oauth.v2.access")) {
-          if (throttleExchange) return new Response("busy", { status: 429, headers: { "retry-after": "7" } });
           return Response.json({
             ok: true,
             access_token: `xoxb-token-${nextAppNum}`,
@@ -240,33 +236,8 @@ describe("unified slackInstallationStore provisioning", () => {
       await map.put(key, unbound);
       await assert.rejects(store.completeOAuth({ code: "unused", state: personaState }), /Re-create/);
       await map.put(key, pending);
-      throttleExchange = true;
-      await assert.rejects(store.completeOAuth({ workspace, code: "throttled", state: personaState }), {
-        code: "ratelimited",
-        retryAfter: 7,
-        method: "oauth.v2.access",
-      });
-      const errors = t.mock.method(console, "error", () => {});
-      for (const method of ["oauth.v2.access", "auth.test"]) {
-        throttleAuth = method === "auth.test";
-        throttleExchange = !throttleAuth;
-        const callback = mockRes();
-        await slackOAuthCallback({
-          url: new URL(
-            `https://qm.example.com/v1/slack/oauth/callback?code=throttled&state=${encodeURIComponent(personaState)}`,
-          ),
-          res: callback.res,
-          tenant,
-          deps: { slackInstallation: store, publicUrl: "https://qm.example.com" },
-        } as unknown as ApiCtx);
-        assert.equal(callback.status, 302);
-        const redirect = new URL(String(callback.res.getHeader("location")));
-        assert.ok(redirect.searchParams.get("slack_error")?.includes(throttleAuth ? "3 seconds" : "7 seconds"));
-        assert.equal(errors.mock.callCount(), 1);
-        assert.ok(errors.mock.calls[0]!.arguments.join(" ").includes(`method=${method}`));
-        errors.mock.resetCalls();
-      }
-      errors.mock.restore();
+      throttleAuth = true;
+      await assert.rejects(store.completeOAuth({ workspace, code: "busy", state: personaState }), /again in 3 seconds/);
       throttleAuth = false;
       await assert.rejects(store.completeOAuth({ workspace, code: "wrong-team", state: personaState }), /workspace/);
       assert.deepEqual(await store.listPersonaApps(workspace), []);
@@ -369,15 +340,16 @@ describe("unified slackInstallationStore provisioning", () => {
           authorizations: [{ team_id: team, enterprise_id: id }],
         });
       assert.equal(await send(grid("T0TEAM", "E1")), 200);
-      const contextEvent = (team: string, enterprise: string) =>
+      const shared = (installed: string, enterprise: string) =>
         JSON.stringify({
-          ...JSON.parse(grid("T0TEAM", "E1")),
-          context_team_id: team,
-          context_enterprise_id: enterprise,
+          ...JSON.parse(grid(installed, enterprise, "E2")),
+          team_id: "T2",
+          context_team_id: "T3",
+          context_enterprise_id: "E3",
         });
-      assert.equal(await send(contextEvent("T0TEAM", "E1")), 200);
-      assert.equal(await send(contextEvent("T2", "E1")), 403);
-      assert.equal(await send(contextEvent("T0TEAM", "E2")), 403);
+      assert.equal(await send(shared("T0TEAM", "E1")), 200);
+      assert.equal(await send(shared("T0TEAM", "E2")), 403);
+      assert.equal(await send(shared("T2", "E1")), 403);
       for (const type of ["view_submission", "view_closed", "block_actions"]) {
         const view = (installed: string) =>
           JSON.stringify({
@@ -391,7 +363,6 @@ describe("unified slackInstallationStore provisioning", () => {
       receivedEvent = undefined;
       assert.equal(await send(grid("T2", "E1")), 403);
       assert.equal(await send(grid("T0TEAM", "E2")), 403);
-      assert.equal(await send(grid("T0TEAM", "E1", "E2")), 403);
       assert.equal(await send(grid("T0TEAM", "E2", "E1")), 403);
       assert.equal(await send(eventBody), 403);
       assert.equal(receivedEvent, undefined);

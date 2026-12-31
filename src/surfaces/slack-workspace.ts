@@ -38,27 +38,31 @@ export function workspaceEventError(
   payload: Record<string, unknown>,
 ) {
   if (record.version !== version) return "stale_receiver";
+  const bindingError = (team: unknown, enterprise: unknown) => {
+    if (matchesWorkspace(record.personaWorkspace, team, enterprise)) return undefined;
+    return record.personaWorkspace?.teamId === team ? "bound_enterprise_mismatch" : "bound_team_mismatch";
+  };
+  if (payload.type === "event_callback" && payload.authorizations !== undefined) {
+    const authorization: unknown = Array.isArray(payload.authorizations) ? payload.authorizations[0] : undefined;
+    if (!isObj(authorization)) return "invalid_authorization";
+    return bindingError(
+      authorization.team_id === null ? payload.team_id : authorization.team_id,
+      authorization.enterprise_id,
+    );
+  }
   const nestedTeam = isObj(payload.team) ? payload.team : undefined;
   const team = payload.team_id ?? nestedTeam?.id;
   if (nestedTeam?.id != null && nestedTeam.id !== team) return "conflicting_team";
   const installed = isObj(payload.view) ? payload.view.app_installed_team_id : undefined;
   if (installed != null && installed !== team) return "view_team_mismatch";
   const nestedEnterprise = isObj(payload.enterprise) ? payload.enterprise.id : undefined;
-  let enterprise: unknown = payload.enterprise_id ?? nestedEnterprise ?? nestedTeam?.enterprise_id;
+  const enterprise: unknown = payload.enterprise_id ?? nestedEnterprise ?? nestedTeam?.enterprise_id;
   if (nestedEnterprise != null && nestedEnterprise !== enterprise) return "conflicting_enterprise";
   if (nestedTeam?.enterprise_id != null && nestedTeam.enterprise_id !== enterprise) return "team_enterprise_mismatch";
-  if (payload.type === "event_callback" && payload.authorizations !== undefined) {
-    const authorization: unknown = Array.isArray(payload.authorizations) ? payload.authorizations[0] : undefined;
-    if (!isObj(authorization)) return "invalid_authorization";
-    if (authorization.team_id !== null && authorization.team_id !== team) return "authorization_team_mismatch";
-    if (enterprise != null && authorization.enterprise_id !== enterprise) return "authorization_enterprise_mismatch";
-    enterprise = authorization.enterprise_id;
-  }
   if (payload.context_team_id != null && payload.context_team_id !== team) return "context_team_mismatch";
   if (payload.context_enterprise_id != null && payload.context_enterprise_id !== enterprise)
     return "context_enterprise_mismatch";
-  if (!matchesWorkspace(record.personaWorkspace, team, enterprise))
-    return record.personaWorkspace?.teamId === team ? "bound_enterprise_mismatch" : "bound_team_mismatch";
+  return bindingError(team, enterprise);
 }
 
 type Installation = Exclude<StoredSlackInstallation, { kind: "config-token" }>;
@@ -142,11 +146,14 @@ export function createWorkspacePolicy(
           cache.retryAt = Date.now() + seconds * 1000;
         } else {
           delete cache.result;
-          if (contactedSlack)
-            cache.outage = {
-              failures: (outage?.failures ?? 0) + 1,
-              nextAttempt: outage ? Date.now() + jitteredBackoffMs(outage.failures) : 0,
-            };
+          if (contactedSlack) {
+            const pauseMs = outage ? jitteredBackoffMs(outage.failures) : 0;
+            if (pauseMs)
+              console.warn(
+                `[slack] workspace check still failing; next attempt paced by ${pauseMs} ms (measured call savings and recovery delay: src/surfaces/INDEX.md, Slack installation)`,
+              );
+            cache.outage = { failures: (outage?.failures ?? 0) + 1, nextAttempt: Date.now() + pauseMs };
+          }
         }
       }
       throw error;

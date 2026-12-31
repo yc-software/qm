@@ -2,7 +2,6 @@ import { sendJson } from "../../http.ts";
 import { activeAdminOutranks, audit, authorizeAdmin, orgScope, type AuthorizedAdmin } from "../shared.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
 import { errMessage, reportFailure } from "../../../util/errors.ts";
-import { isObj } from "../../../util/objects.ts";
 import { validateSlackInstallation } from "../../../surfaces/slack-installation.ts";
 import { SlackInstallStartError } from "../../../surfaces/slack-managed.ts";
 import { slackBotManifestCreationUrl } from "../../../surfaces/slack-manifest.ts";
@@ -225,22 +224,6 @@ export async function slackOAuthCallback(ctx: ApiCtx): Promise<void> {
     });
     return redirectTo("slack=connected");
   } catch (error) {
-    if (target !== "base" && isObj(error) && error.code === "ratelimited") {
-      const method = error.method === "oauth.v2.access" || error.method === "auth.test" ? error.method : "unknown";
-      const delay =
-        typeof error.retryAfter === "number" && Number.isFinite(error.retryAfter) && error.retryAfter > 0
-          ? error.retryAfter
-          : undefined;
-      reportFailure(
-        "slack-installation: throttled persona OAuth",
-        error,
-        `persona=${target} method=${method} retryAfter=${delay ?? "unknown"}`,
-      );
-      const retry = delay ? `in ${Math.ceil(delay)} seconds` : "shortly";
-      return redirectTo(
-        `slack_error=${encodeURIComponent(`Slack is rate-limiting this connection. Try installing the app again ${retry}.`)}`,
-      );
-    }
     return redirectTo(`slack_error=${encodeURIComponent(errMessage(error))}`);
   }
 }

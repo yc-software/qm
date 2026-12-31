@@ -242,6 +242,18 @@ function formatSlackError(method: string, data: SlackApiResult): string {
   return details ? `${method}: ${data.error ?? "unknown"} (${details})` : `${method}: ${data.error ?? "unknown"}`;
 }
 
+function retryHint(retryAfter: unknown): string {
+  const seconds = Number(retryAfter);
+  return seconds > 0 && Number.isFinite(seconds) ? ` in ${Math.ceil(seconds)} seconds` : " shortly";
+}
+
+function installError(cause: unknown): unknown {
+  if (!isObj(cause) || cause.code !== "ratelimited") return cause;
+  return new Error(`Slack is rate-limiting this connection. Try installing again${retryHint(cause.retryAfter)}.`, {
+    cause,
+  });
+}
+
 export function createSlackInstallationStore(
   orgId: string,
   map: DurableMap<StoredSlackInstallation>,
@@ -332,12 +344,11 @@ export function createSlackInstallationStore(
     });
     const retryAfter = Number(res.headers.get("retry-after"));
     const data = (await res.json().catch((cause: unknown) => {
-      if (res.status === 429 && cause instanceof Error)
-        Object.assign(cause, { code: "ratelimited", method, retryAfter });
+      if (res.status === 429 && cause instanceof Error) Object.assign(cause, { code: "ratelimited", retryAfter });
       throw cause;
     })) as SlackApiResult;
     if (!res.ok || !data.ok)
-      throw Object.assign(new Error(formatSlackError(method, data)), { code: data.error, method, retryAfter });
+      throw Object.assign(new Error(formatSlackError(method, data)), { code: data.error, retryAfter });
     return data;
   };
 
@@ -911,7 +922,7 @@ export function createSlackInstallationStore(
         !isInstallationRecord(rec) ||
         rec.disabled ||
         !rec.oauthState ||
-        !constantTimeEqual(rec.oauthState, input.state) ||
+        rec.oauthState !== input.state ||
         !rec.clientId ||
         !rec.clientSecretEnc
       ) {
@@ -952,9 +963,8 @@ export function createSlackInstallationStore(
           if (!matchesWorkspace(rec.personaWorkspace, teamId, enterpriseId))
             throw new Error("Slack workspace changed since the app was created.");
         } catch (error) {
-          if (!isObj(error) || error.code !== "ratelimited")
-            reportFailure("slack-installation: verify persona OAuth workspace", error, `persona=${personaId}`);
-          throw error;
+          reportFailure("slack-installation: verify persona OAuth workspace", error, `persona=${personaId}`);
+          throw installError(error);
         }
       }
       const teamName = teamObj?.name ?? (typeof exchanged.team === "string" ? exchanged.team : undefined);
@@ -1154,9 +1164,8 @@ export async function validateSlackInstallation(
     });
     const label = method === "apps.connections.open" ? "App-level token" : "Bot token";
     if (response.status === 429) {
-      const seconds = Number(response.headers.get("retry-after"));
       throw new Error(
-        `Slack is temporarily rate-limiting validation. Try again${seconds > 0 && Number.isFinite(seconds) ? ` in ${Math.ceil(seconds)} seconds` : " shortly"}. Your existing connection has not changed.`,
+        `Slack is temporarily rate-limiting validation. Try again${retryHint(response.headers.get("retry-after"))}. Your existing connection has not changed.`,
       );
     }
     const payload = (await response.json()) as SlackValidationResponse;
