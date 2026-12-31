@@ -69,6 +69,17 @@ function isSlackRoomContainer(container: string): boolean {
   );
 }
 
+function rowToContainer(r: Record<string, unknown>): ContainerState {
+  return {
+    container: r.container as string,
+    ...(r.last_ts != null ? { lastTs: r.last_ts as string } : {}),
+    ...(r.oldest_ts != null ? { oldestTs: r.oldest_ts as string } : {}),
+    ...(r.name != null ? { name: r.name as string } : {}),
+    ...(r.kind != null ? { kind: r.kind as ContainerState["kind"] } : {}),
+    updatedAt: Number(r.updated_at),
+  };
+}
+
 function isValidPriorTs(ts: string): boolean {
   return ts.length > 0 && !ts.includes("\u0000") && ts.toWellFormed() === ts;
 }
@@ -779,15 +790,7 @@ export function createPostgresSurfaceCache(
       );
       const r = rows[0];
       if (!r) return null;
-      return {
-        container: r.container as string,
-        ...(r.last_ts != null ? { lastTs: r.last_ts as string } : {}),
-        ...(r.oldest_ts != null ? { oldestTs: r.oldest_ts as string } : {}),
-        ...(r.name != null ? { name: r.name as string } : {}),
-        ...(r.kind != null ? { kind: r.kind as ContainerState["kind"] } : {}),
-        ...(r.source != null ? { source: r.source as SurfaceSource } : {}),
-        updatedAt: Number(r.updated_at),
-      };
+      return { ...rowToContainer(r), ...(r.source != null ? { source: r.source as SurfaceSource } : {}) };
     },
 
     async bots(container, key) {
@@ -824,14 +827,9 @@ export function createPostgresSurfaceCache(
         [orgId, limit, ...keyOf(opts)],
       );
       return rows.map((r) => ({
-        container: r.container as string,
-        ...(r.last_ts != null ? { lastTs: r.last_ts as string } : {}),
-        ...(r.oldest_ts != null ? { oldestTs: r.oldest_ts as string } : {}),
-        ...(r.name != null ? { name: r.name as string } : {}),
-        ...(r.kind != null ? { kind: r.kind as ContainerState["kind"] } : {}),
+        ...rowToContainer(r),
         members: r.members as string[],
         messageCount: Number(r.message_count),
-        updatedAt: Number(r.updated_at),
       }));
     },
 

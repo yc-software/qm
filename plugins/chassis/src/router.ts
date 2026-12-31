@@ -3,13 +3,13 @@ import { nameRequest } from "./error-reporting.ts";
 export type RouteShape = { method: string; path: string } | { match: (method: string, pathname: string) => boolean };
 
 interface Matcher {
-  test: (method: string, pathname: string, params: Record<string, string>) => boolean;
+  test: (pathname: string, params: Record<string, string>) => boolean;
 }
 
 export function compilePath(path: string): Matcher {
   const want = path.split("/").map((seg) => (seg.startsWith(":") ? { param: seg.slice(1) } : { literal: seg }));
   return {
-    test(_method, pathname, out) {
+    test(pathname, out) {
       const got = pathname.split("/");
       if (got.length !== want.length) return false;
       for (let i = 0; i < want.length; i++) {
@@ -30,15 +30,7 @@ export function compilePath(path: string): Matcher {
   };
 }
 
-function matcherFor<R extends RouteShape>(
-  route: R,
-): (method: string, pathname: string, params: Record<string, string>) => boolean {
-  if ("path" in route) {
-    const compiled = compilePath(route.path);
-    return (method, pathname, params) => method === route.method && compiled.test(method, pathname, params);
-  }
-  return (method, pathname) => route.match(method, pathname);
-}
+const compiled = new WeakMap<object, Matcher>();
 
 export function findRoute<R extends RouteShape>(
   routes: ReadonlyArray<R>,
@@ -47,8 +39,15 @@ export function findRoute<R extends RouteShape>(
 ): { route: R; params: Record<string, string> } | null {
   for (const route of routes) {
     const params: Record<string, string> = {};
-    if (!matcherFor(route)(method, pathname, params)) continue;
-    if ("path" in route) nameRequest(method, route.path);
+    if (!("path" in route)) {
+      if (route.match(method, pathname)) return { route, params };
+      continue;
+    }
+    if (route.method !== method) continue;
+    const matcher = compiled.get(route) ?? compilePath(route.path);
+    compiled.set(route, matcher);
+    if (!matcher.test(pathname, params)) continue;
+    nameRequest(method, route.path);
     return { route, params };
   }
   return null;

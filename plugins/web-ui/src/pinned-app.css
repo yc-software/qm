@@ -314,7 +314,7 @@
   height: 17px;
   border-radius: 5px;
   background: color-mix(in srgb, var(--foreground) 10%, transparent);
-  font-size: var(--font-12);
+  font-size: inherit;
   font-weight: 650;
   line-height: 1;
 }

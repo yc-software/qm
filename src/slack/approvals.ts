@@ -7,7 +7,6 @@ import { personalSettingsUrl } from "../util/admin-links.ts";
 import { repliesOffSlack, turnFailureText } from "../surfaces/turn-flow.ts";
 import type { PendingApproval, TurnResult, WornPersona } from "../types.ts";
 import { slackSectionBlocks } from "./mrkdwn.ts";
-import { safeClip } from "./safe-cut.ts";
 import {
   approvalDecisionMessage,
   approvalMessage,
@@ -487,8 +486,8 @@ export function createApprovals(deps: {
         return;
       }
       await reopen(
-        `⚠️ ${safeClip(msg, 300)} — the approval is still pending; use the buttons to try again.`,
-        `⚠️ ${safeClip(msg, 300)} — the approval is still pending; try again:`,
+        `⚠️ ${msg} — the approval is still pending; use the buttons to try again.`,
+        `⚠️ ${msg} — the approval is still pending; try again:`,
         left,
       );
     } finally {

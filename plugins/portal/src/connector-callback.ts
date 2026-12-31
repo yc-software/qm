@@ -97,7 +97,7 @@ export function createConnectorCallback(deps: ConnectorCallbackDeps) {
     signIn: () => void,
   ): Promise<boolean> {
     const params: Record<string, string> = {};
-    if (req.method !== "GET" || !CALLBACK.test("GET", url.pathname, params)) return false;
+    if (req.method !== "GET" || !CALLBACK.test(url.pathname, params)) return false;
     if (!session) signIn();
     else if (deps.impersonating(req, session)) deps.page(res, 403, connectImpersonatingHtml());
     else await respond(req, res, url, params.provider ?? "", session);

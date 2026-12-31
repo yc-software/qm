@@ -1026,12 +1026,31 @@ test("full autonomy mode runs approval-gated work in the person's own conversati
   assert.equal(await status(send, channel), "pending_approval");
   const used = (await auditLog.events(tenant)).filter(({ action }) => action === "command_approval.full_autonomy");
   assert.deepEqual(used.map(({ resource }) => resource).sort(), ["example_send", "printf hello"]);
+  const cron = await app.createCron({
+    owner: "U1",
+    createdBy: "U1",
+    ownerScopeId: own,
+    action: send,
+    title: "daily",
+    schedule: { everyMs: 60_000 },
+    fullAutonomy: true,
+  });
+  for (const restricted of [true, false]) {
+    const result = await app.turn({
+      surface: "cron",
+      actor: internalActor,
+      text: send,
+      conversation: { kind: "dm", threadRef: `cron:${cron.id}:fire:${restricted}` },
+      origin: { kind: "automation", fire: true, ...(restricted ? { requireCronApprovals: true } : {}) },
+    });
+    assert.equal(result.status, restricted ? "pending_approval" : "ok");
+  }
   await turnSwitch(false);
   assert.equal(await status(send), "pending_approval");
   const at = (threadRef: string, extra = {}) => ({ id: threadRef, threadRef, scopeId: own, ...extra }) as Session;
+  const marked = { owner: "U1", fullAutonomy: true as const };
   const crons = {
-    list: async (ids: readonly string[] = []) =>
-      ids.map((id) => ({ id, fullAutonomy: id === "mine" || undefined }) as Cron),
+    list: async (ids: readonly string[] = []) => ids.map((id) => ({ id, ...(id === "mine" ? marked : {}) }) as Cron),
   };
   const root = { ref: "web:U1:t" };
   const sessions = { sameScopeAncestors: async () => [at(root.ref)] };
@@ -1047,6 +1066,13 @@ test("full autonomy mode runs approval-gated work in the person's own conversati
   const on = (extra = {}) => fullAutonomyTurn({ ...turn, ...extra }, deps);
   for (const ref of [root.ref, "dm:D1:1.2"]) assert.ok(await on({ session: at(ref) }), ref);
   assert.ok(await on({ session: at("cron:mine:fire:1") }));
+  for (const context of [{ title: "legacy" }, { lastFireNote: { by: "U2" } }, { owner: "U2" }]) {
+    const list = async () => [{ id: "mine", ...marked, ...context } as Cron];
+    assert.equal(
+      await fullAutonomyTurn({ ...turn, session: at("cron:mine:fire:1") }, { sessions, crons: { list } }),
+      false,
+    );
+  }
   const outsiders = [`web:U1:meeting:${randomUUID()}`, "slack-account:T1:dm:D1"];
   for (const ref of ["cron:older:fire:1", "webhook:w:1", "loop:l:1", "swarm:s:1", "monitor:m:1", ...outsiders]) {
     assert.equal(await on({ session: at(ref) }), false, ref);

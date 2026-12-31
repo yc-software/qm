@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
 import { type Core } from "../src/wiring.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
-import { signRequest } from "../src/auth/source-auth.ts";
+import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
 import {
   PROVIDERS,
   createSecretClientResolver,
@@ -27,14 +27,8 @@ const oauthEnv = {
   GOOGLE_OAUTH_CLIENT_SECRET: "gsecret",
 } as NodeJS.ProcessEnv;
 
-function sign(method: string, pathWithQuery: string, body = ""): Record<string, string> {
-  const ts = Math.floor(Date.now() / 1000);
-  return {
-    "content-type": "application/json",
-    "x-timestamp": String(ts),
-    "x-signature": signRequest(SECRET, ts, `${method}\n${pathWithQuery}\n${body}`),
-  };
-}
+const sign = (method: string, pathWithQuery: string, body?: string) =>
+  signedHeaders(SECRET, method, pathWithQuery, body);
 
 const signAs = (pathWithQuery: string, principalId?: string, imp?: string) =>
   signedPortalHeaders(SECRET, pathWithQuery, principalId, imp);

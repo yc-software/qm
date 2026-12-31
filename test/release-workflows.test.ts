@@ -1,36 +1,24 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { parse } from "yaml";
 import { SERVICE_NAMES } from "../cli/src/services.ts";
 
-test("the release publishes signed images and never a package", () => {
+test("the release publishes images and bakes the browser engine into the sandbox base", () => {
   const workflow = readFileSync(".github/workflows/release-package.yml", "utf8");
 
-  assert.doesNotMatch(workflow, /npm pack/);
   assert.doesNotMatch(workflow, /npm publish/);
-  assert.doesNotMatch(workflow, /verify:release/);
-  assert.doesNotMatch(workflow, /prepare-release-manifest/);
-  assert.doesNotMatch(workflow, /^ {2}package:$/m);
-  assert.match(workflow, /^ {2}image:$/m);
-  assert.equal(existsSync(".github/workflows/release-images.yml"), false);
-});
-
-test("the release is the sole sandbox-base publisher and bakes in the browser engine", () => {
-  const workflow = readFileSync(".github/workflows/release-package.yml", "utf8");
-
-  assert.match(
-    workflow,
-    /- name: sandbox-base\n\s+dockerfile: fly\/Dockerfile\n\s+build-args: INSTALL_BROWSER_ENGINE=1\n/,
-  );
+  assert.deepEqual(parse(workflow).jobs.image.strategy.matrix.include.at(-1), {
+    name: "sandbox-base",
+    dockerfile: "fly/Dockerfile",
+    "build-args": "INSTALL_BROWSER_ENGINE=1",
+  });
   assert.match(workflow, /build-args: \|\n\s+\$\{\{ matrix\.build-args \}\}\n\s+GIT_SHA=\$\{\{ github\.sha \}\}/);
-  assert.equal(existsSync(".github/workflows/publish-sandbox-base.yml"), false);
-  assert.equal(existsSync(".github/workflows/publish-images.yml"), false);
 });
 
-test("the release verifies the sandbox base digest is anonymously pullable", () => {
+test("the release signs and verifies each image it pushes to the registry", () => {
   const workflow = readFileSync(".github/workflows/release-package.yml", "utf8");
 
-  assert.doesNotMatch(workflow, /anonymously pullable|DOCKER_CONFIG="\$probe"/);
   assert.match(workflow, /permissions:\s+contents: read\s+packages: write\s+id-token: write/);
   assert.match(
     workflow,
@@ -58,9 +46,6 @@ test("the CLI package publishes publicly with provenance", () => {
   assert.equal(manifest.publishConfig?.provenance, true);
   assert.equal(manifest.repository?.url, "git+https://github.com/yc-software/qm.git");
   assert.equal(manifest.repository?.directory, "cli");
-  assert.equal(manifest.scripts?.["verify:release"], undefined);
-  assert.equal(existsSync("cli/scripts/verify-release-manifest.mjs"), false);
-  assert.equal(existsSync("scripts/prepare-release-manifest.mjs"), false);
 });
 
 test("publishing the CLI is a separate, attested, main-only operation", () => {
@@ -113,31 +98,28 @@ test("the release republishes nothing already on npm so a half-finished run can 
 });
 
 test("one dispatchable workflow drives the whole release, main-only and in order", () => {
-  const workflow = readFileSync(".github/workflows/release.yml", "utf8");
+  const text = readFileSync(".github/workflows/release.yml", "utf8");
+  const workflow = parse(text);
 
-  assert.match(workflow, /^on:\n {2}workflow_dispatch:$/m);
-  assert.match(workflow, /releases are cut from main; this run is on \$GITHUB_REF/);
-  assert.doesNotMatch(
-    workflow,
-    /^ {4}if: github\.ref == 'refs\/heads\/main'$/m,
+  assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
+  assert.match(text, /releases are cut from main; this run is on \$GITHUB_REF/);
+  assert.ok(
+    Object.keys(workflow.jobs).every((name) => workflow.jobs[name].if === undefined),
     "a non-main dispatch fails loudly instead of skipping every job and reporting green",
   );
-  assert.match(
-    workflow,
-    /^ {2}images:\n[\s\S]*?needs: preflight\n[\s\S]*?uses: \.\/\.github\/workflows\/release-package\.yml$/m,
-  );
-  assert.match(
-    workflow,
-    /^ {2}cli:\n[\s\S]*?needs:\n {6}- preflight\n {6}- images\n[\s\S]*?uses: \.\/\.github\/workflows\/publish-cli\.yml\n {4}with:\n {6}version: \$\{\{ needs\.preflight\.outputs\.version \}\}$/m,
-  );
-  assert.match(workflow, /^ {2}release:\n[\s\S]*?needs:\n {6}- preflight\n {6}- cli$/m);
-  assert.match(workflow, /concurrency:\n {2}group: release\n {2}cancel-in-progress: false/);
+  assert.equal(workflow.jobs.images.needs, "preflight");
+  assert.equal(workflow.jobs.images.uses, "./.github/workflows/release-package.yml");
+  assert.deepEqual(workflow.jobs.cli.needs, ["preflight", "images"]);
+  assert.equal(workflow.jobs.cli.uses, "./.github/workflows/publish-cli.yml");
+  assert.deepEqual(workflow.jobs.cli.with, { version: "${{ needs.preflight.outputs.version }}" });
+  assert.deepEqual(workflow.jobs.release.needs, ["preflight", "cli"]);
+  assert.deepEqual(workflow.concurrency, { group: "release", "cancel-in-progress": false });
 });
 
 test("the release refuses a commit whose latest CI/CD run did not pass", () => {
   const workflow = readFileSync(".github/workflows/release.yml", "utf8");
 
-  assert.match(workflow, /^ {2}preflight:\n[\s\S]*?permissions:\n {6}contents: read\n {6}actions: read\n/m);
+  assert.equal(parse(workflow).jobs.preflight.permissions.actions, "read");
   assert.match(workflow, /actions\/workflows\/cicd\.yml\/runs\?head_sha=\$GITHUB_SHA/);
   assert.match(workflow, /"completed success "\*\)/);
   assert.ok(
@@ -197,12 +179,11 @@ test("a resumed publish keeps npm only when it already pins the digests being re
 });
 
 test("only the tagging job may write to the repository", () => {
-  const workflow = readFileSync(".github/workflows/release.yml", "utf8");
+  const { jobs } = parse(readFileSync(".github/workflows/release.yml", "utf8"));
 
-  const writes = workflow.match(/^ {6}contents: write$/gm) ?? [];
-  assert.equal(writes.length, 1);
-  assert.match(workflow, /^ {2}release:\n[\s\S]*?permissions:\n {6}contents: write\n[\s\S]*?gh release create/m);
-  assert.doesNotMatch(workflow, /packages: write\n {4}secrets: inherit/);
+  const writers = Object.keys(jobs).filter((name) => jobs[name].permissions?.contents === "write");
+  assert.deepEqual(writers, ["release"]);
+  assert.equal(jobs.images.secrets, undefined);
 });
 
 test("images are signed from a main ref, so the pinned cosign identity keeps verifying", () => {

@@ -87,13 +87,7 @@ test("a running goal turn shows a mailbox message once and hands it over when it
     text: "north gate is closed",
   });
   const run = (await f.runs.list()).find((item) => item.request.swarm?.recipientId === busy!.id)!;
-  const claimed = (await f.runs.claimById(run.id, "worker", 60_000))!;
-  const input = {
-    ...claimed.request,
-    runId: claimed.id,
-    runLeaseToken: claimed.leaseToken!,
-    attempt: claimed.attempts,
-  };
+  const { input } = await f.claimTurn(run.id);
   const { inbox, settle } = createSwarmGoalInbox({
     swarms: f.service,
     input,
