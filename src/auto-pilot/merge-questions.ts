@@ -7,7 +7,6 @@ import type { Tenant } from "../tenants/context.ts";
 import { jsonbStringify } from "../util/text.ts";
 import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
 import { pullIdentity, reassessScope } from "./merge-context.ts";
-import { pullRef } from "./pull-watch.ts";
 import { createHash, randomUUID } from "node:crypto";
 
 interface MergeQuestion extends ReviewedTarget {
@@ -38,7 +37,7 @@ const stored = ({ at, ...question }: MergeQuestion & { at: number }) => ({
   [question.replyRunId ? "openedAt" : "at"]: at,
 });
 
-export const mergeClaimKey = (id: string, q: Omit<MergeTarget, "sha">) => `chat-merge:${id}:${pullRef(q)}`;
+export const mergeClaimKey = (id: string, q: Omit<MergeTarget, "sha">) => `chat-merge:${id}:${pullIdentity(q)}`;
 
 export const openedKey = (target: MergeTarget) => `chat-pr-opened:${pullIdentity(target)}`;
 

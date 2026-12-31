@@ -70,18 +70,18 @@ A cron is a stored trigger (`src/triggers/types.ts#export interface Cron extends
 
 ## Files
 
-| File                     | What it is                                                                                                                                                                                                                      |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/cron/authority.ts`  | `cronTriggerAuthority`: the owner, owner scope and bot flag a trigger runs with.                                                                                                                                                |
-| `src/cron/cron-store.ts` | `CronStore` over the `crons` durable map: create with dedupe, patch, shared-copy propagation, slot claim and advance, due list, fire-log passthroughs, `pendingWatches`, `admitWatchWrite`; `WatchConflict`.                    |
-| `src/cron/fire-store.ts` | Postgres `cron_fires` access: upsert, exclusive begin, stranded sweep, prune, listings by cron and thread.                                                                                                                      |
-| `src/cron/job-queue.ts`  | pg-boss wrapper: `installCronQueue`, `createPgBossCronQueue` (with an optional periodic queue and `enqueueCheck`), `poolBoss`, `cronQueueMisconfigured`, `fireJobStartsAt`.                                                     |
-| `src/cron/managed.ts`    | `claimManagedCron`, `managedProfile`, `personalManagedProfile`, `nightlyAt`, `ownedPersonalCron`, `latestManagedResult` for system-managed crons.                                                                               |
-| `src/cron/runtime.ts`    | Cron model override: `isCronRuntime`, `assertCronRuntime`, `formatCronRuntime`; `runtimeForFire` (drops an override the check rejects, also used by `src/triggers/watchers.ts`).                                                |
-| `src/cron/schedule.ts`   | Schedule parsing, normalization, limits and next-fire math.                                                                                                                                                                     |
-| `src/cron/scheduler.ts`  | `createScheduler`: firing, on-demand runs, script trials, re-drive, sweeps, queue and interval modes, the fire prompt.                                                                                                          |
-| `src/cron/script.ts`     | Cron scripts: request validation, trial, the run before the agent, and the escalation text.                                                                                                                                     |
-| `src/cron/watch.ts`      | Watches: `assertWatch`, `validateEdit`, `validWatchKey`, `watchSession`, `verifiedWatchSession`, `submissionHead`, `watchWriteHold`, the watch prompt lines, `fireReporting` (failure and final-check notice), `isBangCommand`. |
+| File                     | What it is                                                                                                                                                                                                    |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/cron/authority.ts`  | `cronTriggerAuthority`: the owner, owner scope and bot flag a trigger runs with.                                                                                                                              |
+| `src/cron/cron-store.ts` | `CronStore` over the `crons` durable map: create with dedupe, patch, shared-copy propagation, slot claim and advance, due list, fire-log passthroughs, `pendingWatches`, `admitWatchWrite`; `WatchConflict`.  |
+| `src/cron/fire-store.ts` | Postgres `cron_fires` access: upsert, exclusive begin, stranded sweep, prune, listings by cron and thread.                                                                                                    |
+| `src/cron/job-queue.ts`  | pg-boss wrapper: `installCronQueue`, `createPgBossCronQueue` (with an optional periodic queue and `enqueueCheck`), `poolBoss`, `cronQueueMisconfigured`, `fireJobStartsAt`.                                   |
+| `src/cron/managed.ts`    | `claimManagedCron`, `managedProfile`, `personalManagedProfile`, `nightlyAt`, `ownedPersonalCron`, `latestManagedResult` for system-managed crons.                                                             |
+| `src/cron/runtime.ts`    | Cron model override: `isCronRuntime`, `assertCronRuntime`, `formatCronRuntime`; `runtimeForFire` (drops an override the check rejects, also used by `src/triggers/watchers.ts`).                              |
+| `src/cron/schedule.ts`   | Schedule parsing, normalization, limits and next-fire math.                                                                                                                                                   |
+| `src/cron/scheduler.ts`  | `createScheduler`: firing, on-demand runs, script trials, re-drive, sweeps, queue and interval modes, the fire prompt.                                                                                        |
+| `src/cron/script.ts`     | Cron scripts: request validation, trial, the run before the agent, and the escalation text.                                                                                                                   |
+| `src/cron/watch.ts`      | Watches: `assertWatch`, `validateEdit`, `validWatchKey`, `watchSession`, `verifiedWatchSession`, `submissionHead`, `watchWriteHold`, the watch prompt lines, `fireReporting` (fire notices), `isBangCommand`. |
 
 ## Tests
 

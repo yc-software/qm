@@ -160,6 +160,14 @@ test("a submission claim checks the transcript, queue, lease and question in the
   );
 });
 
+test("a withdrawn approval counts however the repository name is capitalized", async () => {
+  const { mergeQuestions: questions } = buildApp(signedConfig());
+  const pull = { host: "github.com" as const, owner: "Acme", repo: "App", number: 1 };
+  const reply = randomUUID();
+  await questions!.withdraw(testTenant, reply, { ...pull, owner: "acme", repo: "app" }, { reason: "asked to hold" });
+  assert.equal(await questions!.spent(testTenant, reply, pull), "asked to hold");
+});
+
 test("a message with no verified sender blocks a merge however it arrived, in one lookup", async (t) => {
   const { built, sessionId, threadRef } = await mergeSession();
   const { runs, signals, sessions } = built;

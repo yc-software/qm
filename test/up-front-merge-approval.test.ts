@@ -235,6 +235,15 @@ test("an earlier message can carry the merge request, however far back", async (
     assert.equal(await near.live("thanks"), 200, "older messages never push out a request that fits");
     world.tooLong = Infinity;
   }
+  for (const more of [24, 60]) {
+    const described = ["The page lists every office", MERGE_REQUEST, ...Array(more).fill("Use blue")];
+    assert.equal(await (await kickoff("Use the second option", "needs-human", ...described)).live("thanks"), 200);
+    assert.match(
+      world.compared!,
+      /lists every office/,
+      "the change is compared with work described before the request",
+    );
+  }
   for (const submit of SUBMITS) {
     const chat = await later("low-risk", MERGE_REQUEST);
     await stop(chat.run);

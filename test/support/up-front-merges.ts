@@ -56,6 +56,7 @@ export async function upFrontMerges(t: TestContext) {
     woken: false | "job" | "helper" | "secret";
     onGitLab: boolean;
     enrolled?: unknown;
+    compared?: string;
     aged?: string | undefined;
     reviewing?: (() => Promise<unknown>) | undefined;
     claiming?: (() => Promise<unknown>) | undefined;
@@ -153,7 +154,10 @@ export async function upFrontMerges(t: TestContext) {
       answer = { ...answer, asked };
     } else answer = { ...answer, asked: "reply" };
     if (prompt.includes("maybe merge")) answer = { consent: "ask" };
-    if (prompt.includes("<revisions>")) await world.reviewing?.();
+    if (prompt.includes("<revisions>")) {
+      world.compared = prompt;
+      await world.reviewing?.();
+    }
     if (prompt.includes("<revisions>")) answer = { routine: world.within, reason: "adds billing" };
     else if (prompt.includes("<pending>")) answer = { consent: !prompt.includes("hold off"), reason: "asked to hold" };
     if (prompt.startsWith("{")) world.enrolled = JSON.parse(prompt).mergeRequested;
