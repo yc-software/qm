@@ -276,11 +276,12 @@ async function settled(): Promise<void> {
 const delivery = (id: string, target: string, createdAt: number) =>
   ({ id, createdAt, destination: { type: "web", target } }) as Delivery;
 
-test("a delivery nobody is watching waits a minute, then is acked without a frame", async (t) => {
+test("a delivery its owner is not watching waits a minute, then is acked without a frame", async (t) => {
   const now = Date.now();
   const world = fakeHub(t, [delivery("fresh", "web:bob:t", now), delivery("stale", "web:bob:t", now - 61_000)]);
   const alice = fakeRes();
   world.hub.stream("alice", alice, undefined);
+  world.hub.stream("bob", alice, undefined, true);
   await world.drain();
   assert.deepEqual(world.acked, ["stale"]);
   assert.doesNotMatch(alice.text, /event: delivery/);

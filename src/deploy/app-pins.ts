@@ -119,10 +119,10 @@ export function createAppPins(deps: AppPinDeps) {
   const changed = (a: AppPinsDoc, b: AppPinsDoc): boolean => JSON.stringify(a) !== JSON.stringify(b);
 
   return {
-    async list(person: string, access: AppPinAccess): Promise<AppPinView[]> {
+    async list(person: string, access: AppPinAccess, persist = true): Promise<AppPinView[]> {
       const stored = (await deps.store.get(docKey(person))) ?? { person: docKey(person), pins: [], seedDefaults: [] };
       const settled = await settle(stored, access);
-      if (!changed(stored, settled)) return Promise.all(settled.pins.map((pin, i) => view(pin, i, access)));
+      if (!persist || !changed(stored, settled)) return Promise.all(settled.pins.map((pin, i) => view(pin, i, access)));
       return locked(person, async (doc) => save(await settle(doc, access), access));
     },
 

@@ -41,16 +41,19 @@ function fixture(defaultSeeds: string[] = []) {
     allowEmbedding: async (app, embedAncestors) => void Object.assign(app, { embedAncestors }),
   });
   const withSeeds = (seeds: string[]) => createAppPins({ store, lock, origins: [ORIGIN], defaultSeeds: seeds });
-  return { pins: withSeeds(defaultSeeds), withSeeds, apps, readers, add, access };
+  return { docs, pins: withSeeds(defaultSeeds), withSeeds, apps, readers, add, access };
 }
 
 test("Calendar is pinned once by default, resolves to the seeded app, and unpinning sticks", async () => {
-  const { pins, add, access } = fixture(["calendar"]);
+  const { pins, docs, add, access } = fixture(["calendar"]);
   const ada = access("ada@example.com");
-  assert.deepEqual(
-    (await pins.list("Ada@example.com", ada)).map((p) => [p.id, p.state]),
-    [["seed:calendar", "seed_pending"]],
-  );
+  for (const persist of [false, true]) {
+    assert.equal(docs.size, 0);
+    assert.deepEqual(
+      (await pins.list("Ada@example.com", ada, persist)).map((p) => [p.id, p.state]),
+      [["seed:calendar", "seed_pending"]],
+    );
+  }
   add("cal-1", "ada@example.com", { seed: "calendar", embedAncestors: [ORIGIN] });
   const [cal] = await pins.list("ada@example.com", ada);
   assert.deepEqual([cal!.id, cal!.seed, cal!.state, cal!.embeddable], ["cal-1", "calendar", "ok", true]);

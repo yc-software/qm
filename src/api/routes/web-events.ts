@@ -30,7 +30,7 @@ type HubApp = Pick<
 >;
 
 export interface WebEvents {
-  stream(user: string, res: ServerResponse, tenant: Tenant | undefined): void;
+  stream(user: string, res: ServerResponse, tenant: Tenant | undefined, observer?: boolean): void;
   start(): void;
   stop(): Promise<void>;
 }
@@ -49,6 +49,7 @@ export function createWebEvents(
   deps: Pick<ServerDeps, "loops" | "identity"> & { deliveries?: Pick<DeliveryStore, "undeliveredTenants"> },
 ): WebEvents {
   const lanes = new Map<string, Map<string, Set<ServerResponse>>>();
+  const observers = new WeakSet<ServerResponse>();
   const clientsOf = (tenant: string | undefined) => lanes.get(laneOf(tenant)) ?? new Map<string, Set<ServerResponse>>();
   const send = (tenant: string | undefined, user: string, event: string, data: unknown): void => {
     for (const res of clientsOf(tenant).get(canonicalPerson(user)) ?? [])
@@ -70,7 +71,8 @@ export function createWebEvents(
         const tenant = bound?.id;
         for (const d of await app.pendingDeliveries("web")) {
           const owner = canonicalPerson(ownerOfWebThread(d.destination.target) ?? "");
-          if (clientsOf(tenant).get(owner)?.size) send(tenant, owner, "delivery", { threadRef: d.destination.target });
+          const watching = [...(clientsOf(tenant).get(owner) ?? [])].some((res) => !observers.has(res));
+          if (watching) send(tenant, owner, "delivery", { threadRef: d.destination.target });
           else if (now - d.createdAt < GIVEUP_MS) continue;
           await app
             .ackDelivery(d.id)
@@ -134,7 +136,8 @@ export function createWebEvents(
 
   let unsubscribe: Array<() => void> = [];
   return {
-    stream(user, res, tenant) {
+    stream(user, res, tenant, observer) {
+      if (observer) observers.add(res);
       const key = canonicalPerson(user);
       const lane = laneOf(tenant?.id);
       const clients = lanes.get(lane) ?? new Map<string, Set<ServerResponse>>();
@@ -175,7 +178,7 @@ export function createWebEvents(
 
 function streamWebEvents(ctx: ApiCtx): void {
   if (!ctx.deps.web || !ctx.actor) return sendJson(ctx.res, 404, { error: "not_found" });
-  ctx.deps.web.events.stream(ctx.actor.p, ctx.res, ctx.tenant);
+  ctx.deps.web.events.stream(ctx.actor.p, ctx.res, ctx.tenant, Boolean(ctx.actor.imp));
 }
 
 export const webEventRoutes: ReadonlyArray<Route<ApiCtx>> = [

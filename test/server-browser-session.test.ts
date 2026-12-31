@@ -239,6 +239,8 @@ test("impersonation refuses browser writes and inbox setup or connected reads be
       "GET /api/composio/toolkits",
       "GET /api/composio/connections",
       "GET /api/todos",
+      "GET /api/personas/example/slack",
+      "GET /api/sessions/example/background/example/output",
     ]) {
       const [method, path] = alias.split(" ") as [string, string];
       const res = await fetch(base + path, { method, headers: { cookie, origin: ORIGIN } });
