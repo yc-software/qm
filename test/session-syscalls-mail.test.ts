@@ -369,7 +369,7 @@ test("a child stopped on its own mails its partial output and wakes its top-leve
       ...(stopScope ? { stopScope } : {}),
     });
     await r.runs.complete(parent.run.id, parent.leaseToken, { status: "ok", reply: "delegated" });
-    await deliverSubagentMail({ ...r, maxAttempts: 3 }, run);
+    await deliverSubagentMail(r, run);
     const [mail] = await r.mailbox.pending(r.room.id);
     assert.match(mail!.text, /kind="stopped"/);
     assert.ok(mail!.text.includes(`Your subagent session "tracer" was stopped.`));
@@ -404,8 +404,7 @@ test("a child stopped with its parent, or by its parent agent, leaves stopped ma
       stopped: true,
       ...(stopScope ? { stopScope } : {}),
     });
-    const deps = { ...r, maxAttempts: 3 };
-    assert.equal(await deliverSubagentMail(deps, (await r.runs.get(live.id))!), true);
+    assert.equal(await deliverSubagentMail(r, (await r.runs.get(live.id))!), true);
     const [mail] = await r.mailbox.pending(r.room.id);
     assert.match(mail!.text, /kind="stopped"/);
     const why = { tree: ` ${ANCESTOR_STOP}`, ancestor: "", interrupt: ` ${PARENT_INTERRUPT}` }[stop];
@@ -429,7 +428,7 @@ test("a failed child's mail carries the failure reason and the last thing it sai
   await r.runs.noteTurnUserSeq(retry.id, asked.seq);
   await r.sessions.append(writer, { kind: "AgentMessage", variant: "narration", text: "patched two of the files" });
   await r.runs.fail(retry.id, claim!.leaseToken!, "provider returned 500", { retry: false });
-  await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(retry.id))!);
+  await deliverSubagentMail(r, (await r.runs.get(retry.id))!);
   const [mail] = await r.mailbox.pending(r.room.id);
   assert.match(mail!.text, /kind="errored"/);
   assert.ok(
@@ -462,7 +461,7 @@ test("stopped mail quotes only its own run's text that the whole parent audience
     },
   });
   await r.runs.claimById(origin.id, "worker", 60_000);
-  const opened = await testSessionSyscalls({ ...r, maxAttempts: 3 })
+  const opened = await testSessionSyscalls(r)
     .forTurn({ session: r.room, scopeId: scope, request: { ...origin.request, runId: origin.id } })
     .open({ task: "summarize", name: "summarizer" });
   assert.ok(opened.ok);
@@ -489,7 +488,7 @@ test("stopped mail quotes only its own run's text that the whole parent audience
       ),
   };
   const deliveries = createMemoryDeliveryStore();
-  await deliverSubagentMail({ ...r, sessions, deliveries, maxAttempts: 3 }, (await r.runs.get(queued.id))!);
+  await deliverSubagentMail({ ...r, sessions, deliveries }, (await r.runs.get(queued.id))!);
   const [mail] = await r.mailbox.pending(r.room.id);
   assert.match(mail!.text, /<content>seen by both<\/content>/);
   assert.deepEqual(await deliveries.pending("slack"), []);
@@ -742,7 +741,7 @@ async function webPeer(r: Rig, name: string, audience: Principal[] = [actor]): P
 }
 
 function peerApi(r: Rig, session: Session, extra: Partial<OrchestratorInput> = {}) {
-  return testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  return testSessionSyscalls(r).forTurn({
     session,
     scopeId: scope,
     request: {
@@ -821,14 +820,14 @@ test("a busy peer reads the message at its next step, or is woken once if its tu
     delivered.map((mail) => mail.id),
   );
   await r.runs.complete(first.run.id, first.leaseToken, { status: "ok", reply: "done" });
-  assert.equal(await wakeForUnreadMail({ ...r, maxAttempts: 3 }, (await r.runs.get(first.run.id))!), undefined);
+  assert.equal(await wakeForUnreadMail(r, (await r.runs.get(first.run.id))!), undefined);
   assert.deepEqual(await r.runs.inFlightForThread(target.threadRef), []);
 
   const second = await busyTurn();
   const unread = await peerApi(r, sender).write({ peer: true, wake: true, target: target.id, text: "fyi two" });
   assert.ok(unread.ok);
   await r.runs.complete(second.run.id, second.leaseToken, { status: "ok", reply: "done" });
-  assert.equal(await wakeForUnreadMail({ ...r, maxAttempts: 3 }, (await r.runs.get(second.run.id))!), "woken");
+  assert.equal(await wakeForUnreadMail(r, (await r.runs.get(second.run.id))!), "woken");
   const [wake] = await r.runs.inFlightForThread(target.threadRef);
   assert.equal(wake?.request.sessionSenderId, sender.id);
   assert.equal(wake.request.conversation.threadRef, target.threadRef);
@@ -857,7 +856,7 @@ test("a go-ahead typed in the main chat reaches the named session as the person'
   const r = await rig();
   const typedOn = { desktopApp: true as const, window: "mac-window" };
   let botFirst = true;
-  const deps = { ...r, maxAttempts: 3, featureFlags: { enabled: async () => botFirst } };
+  const deps = { ...r, featureFlags: { enabled: async () => botFirst } };
   type Sent = Pick<Partial<OrchestratorInput>, "origin" | "sessionSenderId">;
   const relay = async (from: string, extra: Sent = {}, busy = false) => {
     const sender = await webPeer(r, from);
@@ -915,15 +914,14 @@ test("the restart sweep recovers a peer wake whose recipient was busy, once", as
   });
   assert.ok(sent.ok);
   assert.equal(sent.busy, true);
-  const deps = { ...r, maxAttempts: 3 };
-  await sweepUnreadMailWakes(deps);
+  await sweepUnreadMailWakes(r);
   assert.deepEqual(
     (await r.runs.inFlightForThread(target.threadRef)).map((queued) => queued.id),
     [run.id],
   );
   await r.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
-  await sweepUnreadMailWakes(deps);
-  await sweepUnreadMailWakes(deps);
+  await sweepUnreadMailWakes(r);
+  await sweepUnreadMailWakes(r);
   const wakes = await r.runs.inFlightForThread(target.threadRef);
   assert.equal(wakes.length, 1);
   const [mail] = await r.mailbox.pending(target.id);
@@ -1118,7 +1116,7 @@ test("a finished child still reaches a parent whose audience grew while it ran",
   const received = await r.syscallsFor(r.room).receive!();
   assert.equal(received.length, 1);
   assert.match(received[0]!.text, /private result/);
-  const joined = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const joined = testSessionSyscalls(r).forTurn({
     session: r.room,
     scopeId: scope,
     request: {
