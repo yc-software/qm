@@ -10,7 +10,7 @@ import { mentionName } from "./mention-card";
 import { plainMentions } from "./mention-wire";
 import { slackWireToPlain, stripSlackDirectives } from "./slack-text";
 import { openSessionAtMessage } from "./open-message";
-import { destinations } from "./browse";
+import { destinations, paletteDismiss } from "./browse";
 import { UI_BASE } from "./deep-link";
 import {
   matchBots,
@@ -665,8 +665,7 @@ function paletteTpl(): TemplateResult {
             @input=${onQueryInput}
             @keydown=${onInputKeydown}
           />
-          <span class="chat-search-kbd">esc</span>
-          <button class="chat-search-cancel" type="button" @click=${closeChatSearch}>Cancel</button>
+          ${paletteDismiss(closeChatSearch)}
         </div>
         <div class="chat-search-body">
           <div class="chat-search-results" role="listbox" aria-label="Results">${listTpl()}</div>
