@@ -80,6 +80,7 @@ export type CreateHarnessSession = Pick<
   | "botActor"
   | "destination"
   | "threadRef"
+  | "continuesRunId"
   | "harness"
   | "purpose"
   | "sandboxId"
@@ -275,6 +276,7 @@ export function createHarnessSessions(deps: {
       fireKey: `harness:${s.id}:${wake.seq}`,
       surface: "monitor",
       threadRef: s.threadRef,
+      ...(s.continuesRunId ? { continuesRunId: s.continuesRunId } : {}),
       redrivesHandOff: true,
       ...(s.destination ? { destination: s.destination } : {}),
     });
@@ -380,7 +382,11 @@ export function createHarnessSessions(deps: {
       const held = await store.selectEntries({ where: { field: "threadRef", anyOfFold: [threadRef] } });
       for (const [id, s] of held) if (s.wakes.length) await deliver(id);
     },
-    async command(id: string, command: Omit<HarnessCommand, "seq" | "at">): Promise<HarnessCommand | null> {
+    async command(
+      id: string,
+      command: Omit<HarnessCommand, "seq" | "at">,
+      continuesRunId?: string,
+    ): Promise<HarnessCommand | null> {
       let added: HarnessCommand | null = null;
       await store.update(id, (s) => {
         if (!s.enabled) return s;
@@ -389,6 +395,7 @@ export function createHarnessSessions(deps: {
           ...s,
           commandSeq: added.seq,
           commands: [...s.commands, added],
+          ...(continuesRunId ? { continuesRunId } : {}),
           ...(command.type === "stop" ? { stopRequested: true, wakes: [] } : {}),
         };
       });

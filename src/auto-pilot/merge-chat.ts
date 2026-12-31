@@ -5,7 +5,7 @@ import type { ChatInput, RunSignalStore, UnansweredBoundary } from "../runs/run-
 import type { Run } from "../runs/run-store.ts";
 import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
 import { visibleMessages } from "../sessions/session-share.ts";
-import { PARENT_INTERRUPT, USER_STOP, USER_STOP_ALL } from "../sessions/session-syscalls.ts";
+import { PARENT_INTERRUPT } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 
@@ -36,13 +36,12 @@ async function postResults(
 export async function olderChat(
   sessions: Pick<SessionStore, "getItems">,
   { sessionId, seq }: Item,
-  read: Item[],
+  beforeSeq: number,
   limit: number,
 ) {
-  const beforeSeq = read[0]?.seq ?? seq;
   const page = await sessions.getItems(sessionId, { beforeSeq, limit, messagesOnly: "chat" });
   const results = await postResults(sessions, sessionId, page, seq);
-  return { items: [...page, ...results, ...read].sort((a, b) => a.seq - b.seq), whole: page.length < limit };
+  return { items: [...page, ...results].sort((a, b) => a.seq - b.seq), whole: page.length < limit };
 }
 
 export const hasFiles = ({ body: { attachments } }: Item) =>
@@ -56,7 +55,6 @@ function stopIn(inputs: ChatInput[]): { why: string; stopped?: true } | undefine
     const target = inputs.find((i) => i.runId === runId && ["pending", "running", "unrecorded"].includes(i.kind));
     const automated = target?.origin && runStarter(target, false) !== "person";
     if (automated && scope === "run" && reason === PARENT_INTERRUPT) continue;
-    if (reason === USER_STOP || reason === USER_STOP_ALL) return { why: reason, stopped: true };
     return { why: "the run was stopped" };
   }
 }

@@ -204,7 +204,7 @@ export async function watchCreatedPull(
         action,
       },
       { ...claims, threadRef: run.sessionId, destination: defaultDestination },
-      { watchCreatedAt, watchedHeadSha: submit ? undefined : sha },
+      { watchCreatedAt, watchedHeadSha: submit ? undefined : sha, continuesRunId: run.id },
     )
     .catch(failed("scheduler"));
   if (!made.ok) throw new WatchError(`Scheduler rejected enrollment: ${made.code}`);

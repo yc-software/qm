@@ -1,16 +1,63 @@
-import type { followUps } from "./merge-chat.ts";
-import type { MergeQuestionStore } from "./merge-questions.ts";
+import { isDeepStrictEqual } from "node:util";
+import type { CapabilityClaims } from "../auth/capability-token.ts";
+import type { Run } from "../runs/run-store.ts";
+import type { SessionStore } from "../sessions/session-store.ts";
+import type { Tenant } from "../tenants/context.ts";
+import { followUps, holdViews, type ChatSignals } from "./merge-chat.ts";
+import type { PullEvidence, ReviewedTarget } from "./merge-gate.ts";
+import { describeMerge, type Chat, type chatJudge, type Recorded } from "./merge-judge.ts";
+import type { ApprovalRule, MergeQuestionStore } from "./merge-questions.ts";
+import { pullRef } from "./pull-watch.ts";
+import { compareRevisions } from "./revision-evidence.ts";
+import type { AskReviewer } from "./service.ts";
 
 type Read = Awaited<ReturnType<typeof followUps>>;
-export type FollowUps = Exclude<Read, { why: string }>;
+type FollowUps = Exclude<Read, { why: string }>;
 
-export interface Submission<Hold> {
-  verified: FollowUps["evidence"];
-  deadline: number;
-  snapshot: () => Promise<Read>;
-  claim: (latest: FollowUps) => ReturnType<MergeQuestionStore["claim"]>;
-  newMessage: (latest: FollowUps) => Promise<Hold | undefined>;
+export type Refusal = { refusal: { error: string; message: string; reason?: string }; cause?: string };
+export type ConsentCheck = (
+  current: ReviewedTarget,
+  pull?: PullEvidence,
+  watch?: { threadRef?: string | undefined },
+) => Promise<true | Refusal | { absent: string }>;
+export interface MergeApproval {
+  asked: boolean;
+  check: ConsentCheck;
 }
+export interface SubmissionApproval {
+  asked: boolean;
+  check: (watch?: { threadRef?: string | undefined }) => ReturnType<ConsentCheck>;
+}
+export type Consent = { consent: ConsentCheck } | Refusal;
+
+export interface MergeReplies {
+  refuse: (reason: string, cause?: string) => Refusal;
+  askAgain: (reason: string, source?: Run, disclosure?: string) => Promise<Refusal>;
+  used: (reason: string, recorded: Recorded, source?: Run) => Refusal | Promise<Refusal>;
+}
+
+export interface Approval {
+  recorded: Recorded;
+  replied: Run;
+  chat: Chat;
+  judge: ReturnType<typeof chatJudge>;
+  initial: FollowUps;
+  concerns?: string[];
+  source?: Run;
+  save?: (() => Promise<boolean>) | undefined;
+  current: () => Promise<{ live: Run; original: Run } | { why: string }>;
+  opened?: true;
+  elsewhere?: boolean;
+}
+
+type SubmissionDeps = {
+  questions: MergeQuestionStore;
+  signals: ChatSignals;
+  sessions: Pick<SessionStore, "getItems">;
+  ask: AskReviewer;
+  questionOnly?: boolean;
+  pull: PullEvidence | undefined;
+};
 
 function keepsEvidence(verified: FollowUps["evidence"], latest: FollowUps["evidence"]): boolean {
   let i = 0;
@@ -23,27 +70,135 @@ function keepsEvidence(verified: FollowUps["evidence"], latest: FollowUps["evide
   });
 }
 
-export async function claimSubmission<Hold>({
-  verified,
-  deadline,
-  snapshot,
-  claim,
-  newMessage,
-}: Submission<Hold>): Promise<"claimed" | "used" | { why: string } | { hold: Hold }> {
-  while (Date.now() < deadline) {
-    const latest = await snapshot();
-    if ("why" in latest) return latest;
-    if (!keepsEvidence(verified, latest.evidence)) return { why: "the recorded approval changed" };
-    if (Date.now() >= deadline) break;
-    if (latest.evidence.length === verified.length) {
-      const claimed = await claim(latest);
-      if (claimed === "expired") return { why: "the merge question or lease expired or changed before submission" };
-      if (claimed !== "changed") return claimed;
-    } else {
-      const hold = await newMessage(latest);
-      if (hold) return { hold };
+function approvalReview(
+  tenant: Tenant,
+  deps: SubmissionDeps,
+  { recorded, replied, chat, judge, source, opened, ...approval }: Approval,
+  target: ReviewedTarget,
+  { refuse, askAgain, used }: MergeReplies,
+  deadline: number,
+) {
+  const concerns = new Set(approval.concerns);
+  const withdraw = (withdrawn: { reason: string; model?: string }) =>
+    deps.questions.withdraw(tenant, replied.id, recorded, withdrawn);
+  const spent = async (): Promise<Refusal> => {
+    const reason = await deps.questions.spent(tenant, replied.id, recorded);
+    if (!reason) return refuse("the approval record disappeared before submission");
+    return { ...(await used(reason, recorded, source)), cause: "the approval was used or withdrawn" };
+  };
+  const messages = async (update: FollowUps) => {
+    for (const view of await holdViews(deps.sessions, chat, update)) {
+      const { consent, withdrawal, reason: unread } = await judge(view.pending, view.chat);
+      if (consent === true) continue;
+      if (!withdrawal) return refuse(unread);
+      const reason = `another message may have withdrawn or changed this approval: ${withdrawal.reason}`;
+      await withdraw({ ...withdrawal, reason });
+      return spent();
     }
-    verified = latest.evidence;
+  };
+  const change = async (update: FollowUps) => {
+    const { pull } = deps;
+    if (!pull) return refuse("cannot compare the reviewed revisions");
+    const own = update.evidence.filter(({ from }) => from === "person");
+    const said = own.slice(0, opened ? undefined : 1).map(({ text }) => text);
+    const work = [chat.text, ...said].join("\n");
+    const from = opened ? undefined : recorded;
+    let unsettled: { hold: string; cause?: string } | { why: string } | undefined;
+    const compared = async (): Promise<Record<string, unknown>> => {
+      const result = await compareRevisions(pull.changesAt, from, target, deps.ask, work, deadline);
+      if (result === true) return { consent: true };
+      if ("why" in result && result.model)
+        return { consent: false, withdrawal: { reason: result.why, model: result.model } };
+      unsettled = result;
+      return {};
+    };
+    const compares = JSON.stringify([!!opened, target]);
+    const found = await deps.questions.scope(tenant, replied, "change", recorded, work, compares, 0, compared);
+    if (found.consent === true) return;
+    const wider = found.withdrawal as { reason: string; model: string } | undefined;
+    if (wider) {
+      concerns.add(wider.reason);
+      if (opened) await withdraw(wider);
+    } else if (unsettled && "why" in unsettled) concerns.add(unsettled.why);
+    else return refuse(unsettled?.hold ?? "the comparison is no longer recorded", unsettled?.cause);
+  };
+  const raise = async (): Promise<Refusal | undefined> => {
+    if (!concerns.size) return;
+    const disclosure = [...concerns].join("\n");
+    return { ...(await askAgain(disclosure, source, disclosure)), cause: "a change beyond the request" };
+  };
+  return { concerns, withdraw, spent, messages, change, raise };
+}
+
+export async function settleApproval(
+  tenant: Tenant,
+  deps: SubmissionDeps,
+  claims: Pick<CapabilityClaims, "exp">,
+  run: Run,
+  rule: ApprovalRule,
+  approval: Approval,
+  target: ReviewedTarget,
+  replies: MergeReplies,
+): Promise<Consent> {
+  const { recorded, replied, chat, initial, save, opened } = approval;
+  const { refuse } = replies;
+  const deadline = claims.exp || run.leaseExpiresAt!;
+  const review = approvalReview(tenant, deps, approval, target, replies, deadline);
+  const held = await review.messages(initial);
+  if (held) return held;
+  if (save && !(await save())) return refuse(`conflicting request for ${describeMerge(target)}`);
+  const moved = recorded.sha !== target.sha || recorded.from !== target.from;
+  if (opened || (moved && (!deps.questionOnly || review.concerns.size))) {
+    const unread = await review.change(initial);
+    if (unread) return unread;
   }
-  return { why: "the submission capability or initial lease elapsed while checking replies" };
+  const raised = await review.raise();
+  if (raised) return raised;
+  if (deps.questionOnly)
+    return {
+      refusal: {
+        error: "merge_request_recorded",
+        message: `The person already requested ${pullRef(target)}. No merge attempted. Once green, submit the latest reviewed head without asking again.`,
+      },
+    };
+  const snapshot = async (): Promise<Read> => {
+    const current = await approval.current();
+    if ("why" in current) return current;
+    const { live, original } = current;
+    if (
+      original.sessionId !== replied.sessionId ||
+      original.turnUserSeq !== replied.turnUserSeq ||
+      original.createdAt !== replied.createdAt ||
+      !isDeepStrictEqual(original.request, replied.request)
+    )
+      return { why: "the original reply changed" };
+    return followUps(tenant, deps, chat, live, original);
+  };
+  return {
+    consent: async (current) => {
+      if (!isDeepStrictEqual(current, target)) return refuse("the reviewed range changed before submission");
+      let verified = initial.evidence;
+      while (Date.now() < deadline) {
+        const latest = await snapshot();
+        if ("why" in latest) {
+          if (opened && latest.stopped) await review.withdraw({ reason: latest.why });
+          return refuse(latest.why);
+        }
+        if (!keepsEvidence(verified, latest.evidence)) return refuse("the recorded approval changed");
+        if (Date.now() >= deadline) break;
+        if (latest.evidence.length === verified.length) {
+          const claimed = await deps.questions.claim(tenant, recorded, run, replied, latest, chat.askedAt, rule);
+          if (claimed === "claimed") return true;
+          if (claimed === "used") return review.spent();
+          if (claimed === "expired") return refuse("the merge question or lease expired or changed before submission");
+        } else {
+          const hold =
+            (await review.messages(latest)) ?? (opened && (await review.change(latest))) ?? (await review.raise());
+          if (hold) return hold;
+        }
+        verified = latest.evidence;
+      }
+      return refuse("the submission capability or initial lease elapsed while checking replies");
+    },
+  };
 }

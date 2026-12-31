@@ -1121,22 +1121,16 @@ test("stopping a session tree tells its root who stopped it and its descendants 
         withdraw: async () => true,
       },
       signals: {
-        send: async (runId: string, signal: unknown) => {
-          sent.push({ runId, signal });
-          return String(sent.length);
-        },
+        abort: async (targets) => void sent.push(...targets),
       },
     },
     root,
-    "by the parent agent",
+    { reason: "by the parent agent" },
   );
   assert.equal(stopped, true);
   assert.deepEqual(
     sent.map((s) => s.signal),
-    [
-      { kind: "abort", reason: "by the parent agent" },
-      { kind: "abort", reason: ANCESTOR_STOP, scope: "ancestor" },
-    ],
+    [{ reason: "by the parent agent" }, { reason: ANCESTOR_STOP, scope: "ancestor" }],
   );
 });
 

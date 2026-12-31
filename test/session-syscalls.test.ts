@@ -546,7 +546,7 @@ test("stopping everything leaves the tree's waiting results and questions as mai
     await r.runs.deferReturn(lane.run.id, 60_000);
   }
   await settleTreeWakes(deps, r.room);
-  await stopSessionTree(r, r.room, USER_STOP_ALL);
+  await stopSessionTree(r, r.room, { reason: USER_STOP_ALL });
   assert.deepEqual(await r.runs.inFlightForThread(r.room.threadRef), []);
   assert.deepEqual(
     await r.runs.pendingReturns(
@@ -839,7 +839,7 @@ test("a user stop suppresses a lane's pending wake even when the stopped run is 
     const second = parentBusy ? await parentRun(r) : undefined;
     const asked = await laneApi.write({ target: "parent", wake: true, text: "which region?", requestId: "q1" });
     assert.equal(asked.ok && asked.delivered, parentBusy ? "queued_message" : "queued_turn");
-    await stopSessionTree(r, r.room, USER_STOP_ALL);
+    await stopSessionTree(r, r.room, { reason: USER_STOP_ALL });
     if (second)
       await r.runs.complete(second.run.id, second.leaseToken, {
         status: "silent",

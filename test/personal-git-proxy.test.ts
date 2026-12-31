@@ -540,8 +540,8 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   assert.equal(await send({ number: 45 }, delegated), true);
   const deferred = await childControl.createCron(testTenant, extraCheck, childClaims);
   assert.ok(!deferred.ok && !deferred.message.includes(monitored.id) && deferred.message.includes(uncertain.id));
-  await built.signals.send(opened.run.id, { kind: "abort", reason: USER_STOP });
-  assert.equal(await send({ number: 77 }, delegated), undefined);
+  await built.signals.abort([{ runId: opened.run.id, signal: { reason: USER_STOP } }]);
+  assert.equal(await send({ number: 77 }, delegated), true, "an interrupted run leaves its follow-up unverified");
   answer = "offline";
   const warnings = t.mock.method(console, "warn", () => {});
   assert.equal(await send({ number: 47 }), true);
@@ -593,7 +593,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   steer = true;
   await send({ number: 46 }, resumed);
   assert.equal(calls, before + 1);
-  await built.signals.send(run.id, { kind: "abort", reason: USER_STOP });
+  await built.signals.abort([{ runId: run.id, signal: { reason: USER_STOP } }], run.sessionId);
   assert.equal(await send({ number: 51 }, resumed), undefined);
   await built.sessions.setParentSession(child.id, null);
   assert.equal(await send({ number: 52 }, resumed), true);
@@ -1100,7 +1100,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   currentBase = reviewedBase = "a".repeat(40);
   revision = "";
   headRefOid = "d".repeat(40);
-  const updated = { ...input, body: input.body.replace(sha, headRefOid) };
+  let updated = { ...input, body: input.body.replace(sha, headRefOid) };
   reviewVerdict = "request-changes";
   assert.equal((await run(updated, continuation, "slack-reply")).status, 403);
   reviewVerdict = "accept";
@@ -1144,6 +1144,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   const both = await run(updated, { ...claims, runId: "pinned-and-material" });
   assert.equal((both.response as { reason: string }).reason, "the approved revision changed\nwould charge customer");
   revision = "round cents";
+  headRefOid = "e".repeat(40);
+  updated = { ...input, body: input.body.replace(sha, headRefOid) };
   const changedScope = await run(updated, { ...claims, runId: "scope-question" });
   assert.equal((changedScope.response as { error: string }).error, "merge_consent_required");
   request.text = "ship it";

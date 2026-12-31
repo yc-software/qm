@@ -9,6 +9,7 @@ export interface TriggerBase {
   createdBy: string;
   botActor?: boolean;
   destination?: Destination;
+  continuesRunId?: string;
   enabled: boolean;
   createdAt: number;
   lastFiredAt?: number;

@@ -14,10 +14,9 @@ const automation = { origin: { kind: "automation" as const } };
 test("an up-front merge request approves the PR it opened once, and nothing else does", async (t) => {
   const { world, kickoff } = await upFrontMerges(t);
   const thanked = await kickoff(MERGE_REQUEST);
-  await thanked.say("thanks");
   world.judged = 0;
   assert.equal(await thanked.watch(), "merged");
-  assert.equal(world.judged, 2, "enrollment already judged the request, so only the later message and change remain");
+  assert.equal(world.judged, 1, "enrollment already judged the request, so only the change remains");
   assert.match(await thanked.watch(), /already/, "one request merges once");
   for (const tier of TIERS)
     for (const submit of ["live", "wake"] as const)
@@ -27,9 +26,19 @@ test("an up-front merge request approves the PR it opened once, and nothing else
   assert.match(await (await kickoff(unasked)).watch(), /did not authorize/);
   for (const submit of SUBMITS)
     assert.equal(await (await kickoff(unasked, "low-risk"))[submit]("thanks"), MERGED[submit]);
-  const standing = await kickoff(unasked, "low-risk");
-  await standing.say("thanks");
-  assert.match(await standing.watch(), /new instructions/, "only an up-front request reads past a later message");
+  for (const [asked, tier] of [
+    [unasked, "low-risk"],
+    [MERGE_REQUEST, "needs-human"],
+  ] as const) {
+    const later = await kickoff(asked, tier);
+    await later.say("thanks");
+    assert.match(await later.watch(), /new instructions/, "a scheduled check returns to the person after any message");
+  }
+  const read = await kickoff(MERGE_REQUEST, "low-risk");
+  await read.say("thanks");
+  world.judged = 0;
+  assert.equal(await read.watch(), "merged", "except on a low-risk change they asked to merge");
+  assert.equal(world.judged, 2);
   const unclear = await kickoff("Build it and maybe merge", "low-risk");
   assert.match(await unclear.watch(), /needs clarification/, "an unclear request is not treated as no request");
   world.drafted = true;
@@ -72,14 +81,19 @@ test("a later hold, a wider change or an unreadable answer stops an up-front mer
     const turn = await busy.start("thanks");
     assert.match(await busy.watch(), /another personal turn is running/);
     await turn.finish();
+    const passing = await kickoff(MERGE_REQUEST, tier);
     world.readable = false;
-    assert.match(await busy.watch(), /could not read/);
+    assert.match(await passing.watch(), /could not read/);
     world.readable = true;
     world.within = "true";
-    assert.match(await busy.watch(), /could not read the scope comparison from test/);
+    assert.match(await passing.watch(), /could not read the scope comparison from test/);
     world.within = true;
     world.queued = true;
-    assert.equal(await busy.watch(), "merged", "a passing hold does not cost the approval; the merge queue takes it");
+    assert.equal(
+      await passing.watch(),
+      "merged",
+      "a passing hold does not cost the approval; the merge queue takes it",
+    );
     world.queued = false;
     world.within = false;
     const wider = await kickoff(MERGE_REQUEST, tier);
@@ -102,11 +116,13 @@ test("a person's Stop anywhere in the conversation withdraws an up-front merge",
     "the request": ({ run }) => stop(run),
     "its helper": async ({ run, delegate }) => stop((await delegate(run)).run),
     "a queued helper the Stop deleted": async ({ run, delegate }) => stopQueued((await delegate(run)).run),
-    "a scheduled check of it": async ({ queue, watchId }) =>
-      stopQueued((await queue("Check", automation, `cron:${watchId}:fire:1`)).run),
+    "a scheduled check of it": async ({ queue, watchId }) => {
+      const { continuesRunId } = (await built.crons.get(watchId))!;
+      await stopQueued((await queue("Check", { ...automation, continuesRunId }, `cron:${watchId}:fire:1`)).run);
+    },
     "a background wake of its helper": async ({ run, queue, delegate }) => {
-      const { threadRef } = await worked(delegate(run));
-      await stopQueued((await queue("Job done", automation, threadRef)).run);
+      const { threadRef, runId } = await worked(delegate(run));
+      await stopQueued((await queue("Job done", { ...automation, continuesRunId: runId }, threadRef)).run);
     },
     "work it asked another conversation for": async ({ run, queue }) =>
       stopQueued((await queue("Do this", { ...automation, delegatingRunId: run.id }, randomUUID())).run),
@@ -116,6 +132,10 @@ test("a person's Stop anywhere in the conversation withdraws an up-front merge",
       stopQueued((await queue("research something else", {}, randomUUID())).run),
     "an unrelated scheduled task": async ({ queue }) =>
       stopQueued((await queue("Issue filed", automation, `cron:${randomUUID()}:fire:1`)).run),
+    "unrelated automation in a helper's chat": async ({ run, queue, delegate }) => {
+      const { threadRef } = await worked(delegate(run));
+      await stopQueued((await queue("Issue filed", automation, threadRef)).run);
+    },
     "a helper its parent agent interrupted": async ({ run, delegate }) => {
       const { run: helper } = await delegate(run);
       await built.signals.send(helper.id, { kind: "abort", reason: PARENT_INTERRUPT, scope: "run" });
@@ -186,11 +206,16 @@ test("an earlier message can carry the merge request, however far back", async (
     world.aged = old.past[0]!.id;
     assert.equal(await old.live("thanks"), 403, "a request older than the Stop records holds");
     world.aged = undefined;
-    world.tooLong = 100;
-    assert.equal(await (await long(MERGE_REQUEST)).live("thanks"), 403, "a chat too long to read holds");
-    world.tooLong = Infinity;
+    world.tooLong = 60;
     const none = await (await long("Build it and open a PR")).live("thanks");
-    assert.equal(none, tier === "low-risk" ? 200 : 403, "no request anywhere changes nothing");
+    assert.equal(none, tier === "low-risk" ? 200 : 403, "a long chat is read a part at a time");
+    const spanning = await long(MERGE_REQUEST);
+    assert.equal(await spanning.live("thanks"), 403, "a request too far back to read with all that followed holds");
+    const recent = [...Array(80).fill("Use red"), MERGE_REQUEST, ...Array(30).fill("Use blue")];
+    world.tooLong = 40;
+    const near = await kickoff("Use the second option", tier, ...recent);
+    assert.equal(await near.live("thanks"), 200, "older messages never push out a request that fits");
+    world.tooLong = Infinity;
   }
   for (const submit of SUBMITS) {
     const chat = await later("low-risk", MERGE_REQUEST);
@@ -228,14 +253,20 @@ test("a message or Stop that arrives during submission is seen before the write"
       };
       assert.notEqual(await last[submit]("thanks"), MERGED[submit], "or inside the claim");
     }
-  const talking = await kickoff(MERGE_REQUEST);
+  const talking = await kickoff(MERGE_REQUEST, "low-risk");
   const during = (said: string) => async () => {
     world.claiming = undefined;
     await talking.say(said);
   };
   world.claiming = during("thanks");
   assert.equal(await talking.watch(), "merged", "a harmless message is read and the merge goes on");
-  const widened = await kickoff(MERGE_REQUEST);
+  const strict = await kickoff(MERGE_REQUEST);
+  world.claiming = async () => {
+    world.claiming = undefined;
+    await strict.say("thanks");
+  };
+  assert.match(await strict.watch(), /new instructions/, "but a change that needs a person returns to them");
+  const widened = await kickoff(MERGE_REQUEST, "low-risk");
   world.claiming = async () => {
     world.claiming = undefined;
     world.within = false;

@@ -4,7 +4,7 @@ import { advanceNextFireAt } from "../cron/schedule.ts";
 import { watchSession, type WatchWrite } from "../cron/watch.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Cron } from "../triggers/types.ts";
-import type { ConsentCheck } from "./merge-consent.ts";
+import type { SubmissionApproval } from "./merge-submission.ts";
 import type { MergeTarget } from "./merge-gate.ts";
 import { pullWatchKey } from "./pull-watch.ts";
 
@@ -36,17 +36,24 @@ export async function watchSubmissionHold(
   actor: CapabilityClaims,
   target: MergeTarget,
   mode?: WatchWrite,
-  approve?: () => ReturnType<ConsentCheck>,
+  approve?: SubmissionApproval,
 ): Promise<true | string> {
   const hold = await watchHold(cron, sessions, actor, target, mode);
   if (hold !== true) return hold;
-  const approval = await approve?.();
-  if (approval === true) return true;
-  if (approval && "refusal" in approval) return approval.refusal.reason ?? approval.refusal.message;
-  const session = await watchSession(cron!, sessions);
-  const [latest] = session ? await sessions!.getItems(session, { messagesOnly: "user", limit: 1 }) : [];
-  if (!latest) return "The original request is missing.";
-  if (latest.createdAt < cron!.createdAt) return true;
-  const changed = "The original conversation has new instructions. Reassess in live chat.";
-  return approval ? `${changed} ${approval.absent}` : changed;
+  const newer = async () => {
+    const session = await watchSession(cron!, sessions);
+    const [latest] = session ? await sessions!.getItems(session, { messagesOnly: "user", limit: 1 }) : [];
+    if (!latest) return "The original request is missing.";
+    if (latest.createdAt >= cron!.createdAt)
+      return "The original conversation has new instructions. Reassess in live chat.";
+  };
+  const changed = approve?.asked ? await newer() : undefined;
+  if (changed) return changed;
+  const approval = await approve?.check({ threadRef: cron!.sessionRef });
+  if (approval && approval !== true && "refusal" in approval)
+    return approval.refusal.reason ?? approval.refusal.message;
+  if (approval === true && !approve!.asked) return true;
+  const since = await newer();
+  if (!since) return true;
+  return approval && approval !== true ? `${since} ${approval.absent}` : since;
 }

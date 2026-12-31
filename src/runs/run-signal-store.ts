@@ -82,6 +82,7 @@ export interface UnansweredBoundary {
 
 export interface RunSignalStore {
   send(runId: string, signal: RunSignal): Promise<string | undefined>;
+  abort(targets: { runId: string; signal: Omit<RunSignal, "kind"> }[], pressedIn?: string): Promise<void>;
   runForDedupeKey(dedupeKey: string): Promise<string | undefined>;
   pending(runId: string): Promise<Array<{ id: string; signal: RunSignal }>>;
   acknowledge(runId: string, id: string, replayOutcome?: SignalReplayOutcome): Promise<void>;

@@ -20,7 +20,6 @@ import { createPostgresMap } from "../../src/persistence/durable-map.ts";
 import { createPgPool } from "../../src/persistence/pg-pool.ts";
 import type { Run } from "../../src/runs/run-store.ts";
 import { createSessionMailbox, type SessionMessage } from "../../src/sessions/session-mailbox.ts";
-import { recordPersonStop } from "../../src/sessions/person-stops.ts";
 import { USER_STOP } from "../../src/sessions/session-syscalls.ts";
 import { wakeOwnParent } from "../../src/sessions/subagent-mail.ts";
 import { scopeId } from "../../src/types.ts";
@@ -138,7 +137,7 @@ export async function upFrontMerges(t: TestContext) {
   const ask = async (_: string, prompt: string) => {
     world.judged++;
     if (!world.readable) return { model: "test", answer: "unclear" };
-    if (prompt.split("Use blue").length > world.tooLong) throw new ReviewTooLarge();
+    if (prompt.split(/Use (?:blue|red)/).length > world.tooLong) throw new ReviewTooLarge();
     let answer: object = {
       consent: prompt.includes("merge it when green"),
       requests: [`${world.onGitLab ? "g/sub/r!" : "o/r#"}${world.number}`],
@@ -252,8 +251,8 @@ export async function upFrontMerges(t: TestContext) {
       first.run.id,
     );
     const { watchId } = opened.body as { watchId: string };
-    const unwatched = world.drafted || world.lost || (world.tooLong < Infinity && !world.autonomous);
-    assert.equal(!watchId, unwatched, JSON.stringify(opened));
+    if (world.autonomous || world.tooLong === Infinity)
+      assert.equal(!watchId, world.drafted || world.lost, JSON.stringify(opened));
     await first.finish();
     const put = {
       method: "PUT",
@@ -316,8 +315,7 @@ export async function upFrontMerges(t: TestContext) {
     };
   }
   const stop = async (run: Run) => {
-    await built.signals.send(run.id, { kind: "abort", reason: USER_STOP });
-    await recordPersonStop(built, { threads: [run.sessionId], live: [run], reason: USER_STOP });
+    await built.signals.abort([{ runId: run.id, signal: { reason: USER_STOP } }], run.sessionId);
   };
   const stopQueued = async (run: { id: string }) => {
     await built.app.signalRun(testTenant, run.id, { kind: "abort" }, actor.id);

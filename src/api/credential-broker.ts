@@ -32,7 +32,8 @@ import {
   type ReviewedTarget,
 } from "../auto-pilot/merge-gate.ts";
 import { enqueuePull, markReady, type ForgeRequest } from "../auto-pilot/github-merge.ts";
-import { refusalStatus, type ConsentCheck } from "../auto-pilot/merge-consent.ts";
+import { refusalStatus } from "../auto-pilot/merge-consent.ts";
+import type { MergeApproval, SubmissionApproval } from "../auto-pilot/merge-submission.ts";
 import { submitMergeRequest } from "../auto-pilot/gitlab-merge.ts";
 import { describeMerge } from "../auto-pilot/merge-judge.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
@@ -381,7 +382,7 @@ export async function brokerCredentialCall(opts: {
     id: string,
     target: ReviewedTarget,
     mode: WatchWrite,
-    approve?: (watch?: { threadRef?: string | undefined }) => ReturnType<ConsentCheck>,
+    approve?: SubmissionApproval,
   ) => Promise<true | string>;
   claims: CapabilityClaims;
   body: BrokerRequest;
@@ -394,8 +395,7 @@ export async function brokerCredentialCall(opts: {
   reviews?: Pick<ReviewStore, "get">;
   recordPullRead?: (verify: () => Promise<ReviewedTarget | undefined>) => Promise<void>;
   approvalRevision?: (repo: string) => Promise<string>;
-  approvedMerge?: ConsentCheck;
-  upFront?: ConsentCheck;
+  approval?: MergeApproval;
   fullAutonomy?: () => Promise<boolean>;
 }): Promise<BrokerResult> {
   const { tenant, claims, body, orgScopeId, reader, fetchImpl } = opts;
@@ -441,7 +441,7 @@ export async function brokerCredentialCall(opts: {
   const policyDenial = brokerRequestDenial(rec, method, parsed, body.headers);
   if (policyDenial) return deny(policyDenial.status, policyDenial.code, policyDenial.message, policyDenial.host);
   let scheduledWrite: { id: string; target: ReviewedTarget; mode: WatchWrite } | undefined;
-  let approve: Parameters<NonNullable<typeof opts.scheduledSubmission>>[3];
+  let approve: SubmissionApproval | undefined;
   const request = async (url: URL, init: Parameters<BrokerFetch>[1]): Promise<BrokerResult> => {
     const capDenial = await admitBrokerDailyCall(tenant, slug, rec, opts.usage);
     if (capDenial) return deny(capDenial.status, capDenial.code, capDenial.message, capDenial.host);
@@ -518,14 +518,14 @@ export async function brokerCredentialCall(opts: {
     return mergeContext ? { status: status.status, json: status.json, mergeContext } : status;
   }
   const merge =
-    claims.autoPilot || opts.approvedMerge
+    claims.autoPilot || opts.approval?.asked
       ? await autoPilotMergeCheck(
           method,
           parsed,
           typeof body.body === "string" ? body.body : undefined,
           opts.reviews,
           forge,
-          opts.approvedMerge ? true : undefined,
+          opts.approval?.asked ? true : undefined,
           opts.approvalRevision,
           opts.fullAutonomy,
         )
@@ -535,9 +535,9 @@ export async function brokerCredentialCall(opts: {
     const why = isGitLab(parsed) ? `${code}: ${brokerAuditError(merge, rec.secret, maskSecretLiterals)}` : undefined;
     return deny(403, code, merge, rec.host, why);
   }
-  if (!merge && opts.approvedMerge)
+  if (!merge && opts.approval?.asked)
     return deny(403, "auto_pilot_merge_held", "Only a reviewed GitHub or GitLab change can use consent.", rec.host);
-  if (merge?.needsConsent && !opts.approvedMerge) {
+  if (merge?.needsConsent && !opts.approval?.asked) {
     const reason = `auto-pilot holds this merge: commit ${merge.target.sha} needs a person to approve this merge.`;
     return {
       ...deny(403, "auto_pilot_merge_held", reason, rec.host),
@@ -546,16 +546,16 @@ export async function brokerCredentialCall(opts: {
     };
   }
   const cronId = cronIdOf(claims.threadRef);
-  const approval = opts.approvedMerge ?? opts.upFront;
+  const { approval } = opts;
   if (approval && merge && !merge.fullAutonomy && !merge.readyPullId)
-    approve = (watch?) => approval(merge.target, merge.pull, watch);
+    approve = { asked: approval.asked, check: (watch) => approval.check(merge.target, merge.pull, watch) };
   if (approve && !cronId) {
-    const current = await approve();
+    const current = await approve.check();
     if (current !== true && "refusal" in current) {
       const { error, message } = current.refusal;
       return { ...deny(refusalStatus(current), error, message, rec.host), json: current.refusal };
     }
-    if (current !== true && opts.approvedMerge) return deny(403, "auto_pilot_merge_held", current.absent, rec.host);
+    if (current !== true && approve.asked) return deny(403, "auto_pilot_merge_held", current.absent, rec.host);
   }
   if (merge && cronId) {
     let mode: WatchWrite = "direct";
@@ -564,7 +564,7 @@ export async function brokerCredentialCall(opts: {
     scheduledWrite = { id: cronId, target: merge.target, mode };
   }
   let result: BrokerResult;
-  let action = opts.approvedMerge ? "credential.broker.merge_consent" : undefined;
+  let action = opts.approval?.asked ? "credential.broker.merge_consent" : undefined;
   if (merge?.fullAutonomy) action ??= "credential.broker.full_autonomy_merge";
   if (merge && merge.target.host === GITLAB.host) {
     action ??= merge.queuePullId ? "credential.broker.merge_queue" : undefined;

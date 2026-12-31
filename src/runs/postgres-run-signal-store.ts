@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createPgPool } from "../persistence/pg-pool.ts";
-import { jsonbStringify, pgTextSafe } from "../util/text.ts";
+import { jsonbStringify } from "../util/text.ts";
 import { subscribePostgresChannel } from "../persistence/postgres-listener.ts";
 import type {
   ChatInput,
@@ -17,9 +17,32 @@ const CHANNEL = "run_signals";
 
 const STOPS = `stops AS (
            SELECT (json->>'at')::bigint AS at, json->>'reason' AS reason FROM idempotency
-           WHERE tenant_id=$1 AND id='work-stopped:' || ($3::text[])[1] AND (json->>'at')::bigint >=
+           WHERE tenant_id=$1 AND id=ANY(ARRAY(SELECT 'work-stopped:' || w FROM unnest(ARRAY[($3::text[])[1]] || $2::text[] || ARRAY(SELECT jsonb_object_keys($4::jsonb))) w)) AND (json->>'at')::bigint >=
              (SELECT min(created_at) FROM runs WHERE tenant_id=$1 AND id=ANY(($2::text[])[1] || ($2::text[])[3:]))
          ), `;
+
+const SEND = `WITH RECURSIVE sent AS (
+           INSERT INTO run_signals(run_id, kind, text, payload, created_at, dedupe_key)
+           SELECT t->>'runId', t->'signal'->>'kind', t->'signal'->>'text', t->'signal', $2, t->'signal'->>'dedupeKey'
+           FROM jsonb_array_elements($1::jsonb) t
+           ON CONFLICT (tenant_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
+           RETURNING id, tenant_id, run_id
+         ), work AS (
+           SELECT r.tenant_id, r.id, r.request::jsonb AS req
+           FROM sent JOIN runs r ON r.tenant_id=sent.tenant_id AND r.id=sent.run_id WHERE $3::text IS NOT NULL
+           UNION
+           SELECT r.tenant_id, r.id, r.request::jsonb FROM work w
+           JOIN runs r ON r.tenant_id=w.tenant_id AND r.id IN (w.req->>'delegatingRunId', w.req->>'continuesRunId')
+         ), stopped AS (
+           SELECT $3::text AS id WHERE $3::text IS NOT NULL
+           UNION SELECT id FROM work
+         ), recorded AS (
+           INSERT INTO idempotency(id, json)
+           SELECT 'work-stopped:' || id, jsonb_build_object('key','work-stopped:' || id,'at',$2::bigint,
+                    'reason',$1::jsonb->0->'signal'->>'reason') FROM stopped ORDER BY id
+           ON CONFLICT (tenant_id, id) DO UPDATE SET json=EXCLUDED.json
+         )
+         SELECT id, pg_notify('${CHANNEL}', run_id) FROM sent`;
 
 const chatInputs = (
   turns: string,
@@ -117,25 +140,20 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
     });
   }
 
+  async function store(targets: { runId: string; signal: RunSignal }[], pressedIn?: string) {
+    const { rows } = await q(SEND, [jsonbStringify(targets), Date.now(), pressedIn ?? null]);
+    return rows[0] ? String(rows[0].id) : undefined;
+  }
+
   return {
-    async send(runId, signal) {
-      const { rows } = await q(
-        `WITH ins AS (
-           INSERT INTO run_signals(run_id, kind, text, payload, created_at, dedupe_key) VALUES ($1,$2,$3,$4,$5,$6)
-           ON CONFLICT (tenant_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
-           RETURNING id
-         )
-         SELECT id, pg_notify('${CHANNEL}', $1) FROM ins`,
-        [
-          runId,
-          signal.kind,
-          signal.text === undefined ? null : pgTextSafe(signal.text),
-          jsonbStringify(signal),
-          Date.now(),
-          signal.dedupeKey ?? null,
-        ],
+    send: (runId, signal) => store([{ runId, signal }]),
+    async abort(targets, pressedIn) {
+      if (!targets.length) return;
+      const abort = { kind: "abort" as const };
+      await store(
+        targets.map(({ runId, signal }) => ({ runId, signal: { ...abort, ...signal } })),
+        pressedIn,
       );
-      return rows[0] ? String(rows[0].id) : undefined;
     },
 
     async runForDedupeKey(dedupeKey) {

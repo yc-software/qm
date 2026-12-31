@@ -22,7 +22,6 @@ import {
   stopSessionTree,
 } from "../sessions/session-syscalls.ts";
 import { isUserItem } from "../sessions/items.ts";
-import { recordPersonStop } from "../sessions/person-stops.ts";
 import type { Conversation, Principal, TurnRequest, TurnResult } from "../types.ts";
 import { LINKED_CHAT_QUEUE_ONLY, linkedDirectChatRef } from "./linked-web-session.ts";
 import { conversationWriteAccess } from "./conversation-write-access.ts";
@@ -257,32 +256,18 @@ export function createTurnMethods(
   ): Promise<boolean> {
     if (!deps.signals) return false;
     const stopDeps = { sessions: deps.sessions, runs: deps.runs, signals: deps.signals };
-    const scope = tree ? undefined : "session";
-    const reason = tree ? USER_STOP_ALL : USER_STOP;
+    const pressedIn = botRunsOnly ? undefined : threadRef;
     const stop = async () => {
       const session = await deps.sessions.getByThread(threadRef);
-      const record = async (threads: string[], live: Run[]) => {
-        if (!botRunsOnly && live.length) await recordPersonStop(deps, { threads, live, reason });
-      };
       if (session && tree) {
-        const stopped = await stopSessionTree(stopDeps, session, reason, botRunsOnly, record);
+        const stopped = await stopSessionTree(stopDeps, session, { reason: USER_STOP_ALL, botRunsOnly, pressedIn });
         await deps.settleTreeWakes?.(session, botRunsOnly);
         return stopped;
       }
-      const live = await deps.runs.inFlightForThread(threadRef);
-      await record([threadRef], live);
-      const found = { ...stopDeps, runs: { withdraw: deps.runs.withdraw, inFlightForThread: async () => live } };
-      if (session) return (await stopSessionRuns(found, session, { reason, scope, botRunsOnly })).length > 0;
-      if (!run || run.status === "done" || run.status === "failed" || (botRunsOnly && !run.request.botActor))
-        return false;
-      await stopDeps.signals.send(run.id, {
-        kind: "abort",
-        reason,
-        ...(scope ? { scope } : {}),
-        ...(botRunsOnly ? { botRunsOnly: true } : {}),
-      });
-      if (run.status === "pending") await deps.runs.withdraw(run.id);
-      return true;
+      if (!session && !run) return false;
+      const target = session ?? { id: threadRef, threadRef };
+      const request = tree ? { reason: USER_STOP_ALL } : { reason: USER_STOP, scope: "session" as const };
+      return (await stopSessionRuns(stopDeps, target, { ...request, botRunsOnly, pressedIn })).length > 0;
     };
     return deps.advisoryLock.withLock("session-tree-admission", stop);
   }
@@ -503,11 +488,15 @@ export function createTurnMethods(
         ...(req.spawned && req.sessionSenderId ? { sessionSenderId: req.sessionSenderId } : {}),
         ...(req.spawned && req.reportTo ? { reportTo: req.reportTo } : {}),
         ...(req.spawned && req.delegatingRunId ? { delegatingRunId: req.delegatingRunId } : {}),
+        ...(req.continuesRunId ? { continuesRunId: req.continuesRunId } : {}),
         ...(sameApprovedMessage && approvedRequest?.sessionSenderId
           ? { sessionSenderId: approvedRequest.sessionSenderId }
           : {}),
         ...(sameApprovedMessage && approvedRequest?.delegatingRunId
           ? { delegatingRunId: approvedRequest.delegatingRunId }
+          : {}),
+        ...(sameApprovedMessage && approvedRequest?.continuesRunId
+          ? { continuesRunId: approvedRequest.continuesRunId }
           : {}),
         ...(req.deliveryTarget ? { deliveryTarget: req.deliveryTarget } : {}),
         ...(req.idempotencyKey ? { idempotencyKey: req.idempotencyKey } : {}),

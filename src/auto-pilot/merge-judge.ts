@@ -44,11 +44,11 @@ export function chatJudge(
   chat: Chat,
   replied: Run,
   proposal: Recorded | null,
-  opened = false,
+  opened?: "whole" | "apart",
 ) {
   const started = Date.now();
   const hours = (at: number) => Math.floor((started - at) / 3_600_000);
-  const prior = opened ? `opened:${pullIdentity(target)}` : (chat.questionRunId ?? "");
+  const prior = opened ? `opened:${opened}:${pullIdentity(target)}` : (chat.questionRunId ?? "");
   const context = {
     scope: (resolve: () => Promise<Record<string, unknown>>, evidence: string, age: number) =>
       questions.scope(tenant, replied, prior, proposal, chat.text, evidence, age, resolve),
@@ -70,7 +70,7 @@ async function judgeMergeConsent(
     question: (ReviewedTarget & { disclosure?: string; at: number }) | null;
     questionAge: number;
     age: number;
-    opened?: boolean;
+    opened?: "whole" | "apart" | undefined;
     scope: (
       resolve: () => Promise<Record<string, unknown>>,
       evidence: string,
@@ -95,6 +95,7 @@ async function judgeMergeConsent(
             ? `Recorded proposal: ${describeMerge(question)}, ${context.questionAge} hours ago.`
             : "No recorded proposal.",
           ...(context.opened ? [`Opened for this request: ${pullRef(target)}.`] : []),
+          ...(context.opened === "apart" ? ["Messages between <chat_before> and <reply> are left out."] : []),
           ...(question?.disclosure
             ? [`<required_disclosure>${untrustedText(question.disclosure)}</required_disclosure>`]
             : []),

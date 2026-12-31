@@ -16,7 +16,7 @@ export async function compareRevisions(
   ask: AskReviewer,
   work: string,
   deadline: number,
-): Promise<true | { why: string; model?: string } | { hold: string }> {
+): Promise<true | { why: string; model?: string } | { hold: string; cause?: string }> {
   const [before, after] = await Promise.all([from ? changesAt(from) : { changes: [] }, changesAt(to)]);
   if ("why" in before) return before;
   if ("why" in after) return after;
@@ -63,14 +63,17 @@ export async function compareRevisions(
     `<work>\n${untrustedText(work)}\n</work>\n<revisions>\n${untrustedText(delta.join("\n"))}\n</revisions>`,
   );
   if (!scope) return { hold: "no model is available to compare revisions" };
-  const unreadable = `QM could not read the scope comparison from ${scope.model}: ${scope.answer}`;
+  const unreadable = {
+    hold: `QM could not read the scope comparison from ${scope.model}: ${scope.answer}`,
+    cause: `the scope comparison from ${scope.model} was unreadable`,
+  };
   try {
     const { routine, reason } = endingJson(scope.answer, "routine");
     if (routine === true) return true;
-    if (routine !== false && !from) return { hold: unreadable };
+    if (routine !== false && !from) return unreadable;
     const why = typeof reason === "string" && reason.trim() ? reason : "the revision may change scope";
     return { why, model: scope.model };
   } catch {
-    return { hold: unreadable };
+    return unreadable;
   }
 }

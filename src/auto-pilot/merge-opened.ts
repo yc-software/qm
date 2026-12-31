@@ -69,8 +69,10 @@ export async function upFrontRequest(
 ) {
   let elsewhere = false;
   let openedBy = "unknown";
-  const no = (why: string, more: Omit<NoUpFrontApproval, "why"> = {}): NoUpFrontApproval =>
-    elsewhere && !more.absent ? { why: heldElsewhere(target, "its request", openedBy) } : { why, ...more };
+  const no = (why: string, more: Omit<NoUpFrontApproval, "why"> = {}): NoUpFrontApproval => {
+    if (!elsewhere || more.absent) return { why, ...more };
+    return { why: heldElsewhere(target, more.disclosure ? "the approval was used or withdrawn" : why, openedBy) };
+  };
   const { questions, rule, headBranch } = deps;
   const unlinked = !!headBranch && (await questions.unlinked(tenant, openingKey(target, headBranch)));
   const recorded = await questions.matches(tenant, { ...sameCase(target), key: openedKey(target) }, Date.now());
@@ -92,7 +94,12 @@ export async function upFrontRequest(
   const spent = await questions.spent(tenant, replied.id, recorded);
   if (spent) return no(spent, { disclosure: spent });
   const asker = replied.request.actor.id;
-  const decide = async (items: Item[]) => {
+  const tooLong = (error: unknown) => {
+    if (error instanceof ReviewTooLarge)
+      return no("the conversation is too long to check for a merge request", { unread: true });
+    throw error;
+  };
+  const read = async (items: Item[], apart = false) => {
     const everyone = chatLines(items, asker);
     const chat = {
       ...before,
@@ -100,13 +107,26 @@ export async function upFrontRequest(
       text: JSON.stringify(everyone.map(({ seq, from, text }) => [seq, from, text])),
       askedAt: replied.createdAt,
     };
-    const judge = chatJudge(tenant, questions, deps.ask, target, chat, replied, null, true);
+    const judge = chatJudge(tenant, questions, deps.ask, target, chat, replied, null, apart ? "apart" : "whole");
     const { consent, reason, unread, asked } = await judge("");
     if (unread) return no(reason, { unread });
     if (consent !== true) return no(reason, consent === "ask" ? {} : { absent: true });
     const start = asked === "reply" ? before.reply : items.find(({ seq }) => seq === asked);
     if (!start || !samePerson(typedBy(start), asker))
       return no("QM could not tell which message asked for this merge", { unread: true });
+    return { start, chat, judge };
+  };
+  const decide = async (page: Item[], newer: Item[]) => {
+    let found = await read(page, newer.length > 0);
+    if ("why" in found) return found;
+    let items = page;
+    if (newer.length) {
+      const { seq } = found.start;
+      items = [...page, ...newer].filter((item) => item.seq >= seq);
+      found = await read(items).catch(tooLong);
+      if ("why" in found) return no(found.why, found.unread ? { unread: true } : {});
+    }
+    const { start, chat, judge } = found;
     if (start.createdAt < Date.now() - REQUEST_WINDOW_MS) return no("this merge was asked for more than 7 days ago");
     const since = askedSince(
       items.filter(({ seq }) => seq >= start.seq),
@@ -116,15 +136,19 @@ export async function upFrontRequest(
     const { turns } = since;
     return { elsewhere, recorded, replied, chat: { ...chat, turns, askedAt: start.createdAt }, judge };
   };
-  let items: Item[] = [];
-  for (let limit = CHAT_PAGE; ; limit *= 4) {
-    const older = await olderChat(deps.sessions, before.reply, items, limit);
-    items = older.items;
-    const decided = await decide(items).catch((error: unknown) => {
-      if (error instanceof ReviewTooLarge)
-        return no("the conversation is too long to check for a merge request", { unread: true });
-      throw error;
+  let newer: Item[] = [];
+  for (let limit = CHAT_PAGE; ;) {
+    const older = await olderChat(deps.sessions, before.reply, newer[0]?.seq ?? before.reply.seq, limit);
+    const decided = await decide(older.items, newer).catch((error: unknown) => {
+      if (error instanceof ReviewTooLarge && limit > 1) return undefined;
+      return tooLong(error);
     });
+    if (!decided) {
+      limit = Math.ceil(limit / 2);
+      continue;
+    }
     if (older.whole || !("why" in decided) || !decided.absent) return decided;
+    newer = [...older.items, ...newer];
+    limit *= 4;
   }
 }

@@ -1,4 +1,3 @@
-import type { PersonStop } from "./sessions/person-stops.ts";
 import { z } from "zod";
 import { createMergeQuestionStore } from "./auto-pilot/merge-questions.ts";
 import type { ReviewRecord } from "./auto-pilot/review.ts";
@@ -2510,7 +2509,6 @@ export function buildApp(
     ...(config.genericChat?.webContinuation ? { linkedWebContinuation: { issuer: config.genericChat.issuer } } : {}),
     inviteMailer,
     errors,
-    stops: createPostgresMap<PersonStop>(pgArtifactMap.pool, "idempotency", [], { versioned: false }),
     settleTreeWakes: (root, botRunsOnly) => settleTreeWakes(subagentMail, root, botRunsOnly),
     teams,
     externalSlackPolicies: config.externalSlackPolicies,
