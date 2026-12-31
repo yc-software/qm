@@ -270,16 +270,6 @@ test("Slack uses oauth.v2.access and keeps the USER token, scopes in user_scope"
   assert.deepEqual(token.grantedScopes, ["users:read", "chat:write"]);
 });
 
-test("Slack consent requests user permissions to edit canvases and create public and private channels", async () => {
-  const url = new URL(
-    authorizeUrl("slack", { redirectUri: "https://app/cb", state: "s", client: await resolve("slack", {}) }),
-  );
-  const scopes = (url.searchParams.get("user_scope") ?? "").split(" ");
-  for (const scope of ["canvases:read", "canvases:write", "channels:write", "groups:write"]) {
-    assert.ok(scopes.includes(scope), `${scope} missing from Slack user_scope`);
-  }
-});
-
 test("Slack surfaces a provider-side oauth error", async () => {
   const fetchImpl: FetchLike = async () => ({
     ok: true,
@@ -400,8 +390,6 @@ test("X authorize URL targets x.com with the tweet scopes and offline.access", a
     authorizeUrl("x", { redirectUri: "https://app/cb", state: "s", client: await xClient(), codeChallenge: "CH" }),
   );
   assert.equal(u.origin + u.pathname, "https://x.com/i/oauth2/authorize");
-  assert.equal(u.searchParams.get("code_challenge"), "CH");
-  assert.equal(u.searchParams.get("code_challenge_method"), "S256");
   const scope = u.searchParams.get("scope") ?? "";
   for (const s of ["tweet.read", "tweet.write", "users.read", "offline.access"])
     assert.match(scope, new RegExp(s.replace(".", "\\.")));

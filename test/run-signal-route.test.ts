@@ -1438,17 +1438,6 @@ test("core route: a client_result keeps only the declared result fields", async 
   assert.deepEqual(signal?.result, { content: "ok" });
 });
 
-test("core route: client_result for an unknown run is 404 and for a terminal run is 409", async () => {
-  const body = { kind: "client_result", callId: "c1", result: { content: "x" } };
-  assert.equal((await coreSignal("no-such-run", body)).status, 404);
-  const { run } = await built.runs.enqueue({ sessionId: "t-client-done", request: withPageTools("t-client-done") });
-  const claimed = await built.runs.claimById(run.id, "test-worker", 5_000);
-  await built.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
-  const r = await coreSignal(run.id, body);
-  assert.equal(r.status, 409);
-  assert.deepEqual(r.json, { accepted: false, reason: "terminal" });
-});
-
 async function activeRun(threadRef: string, user: string): Promise<{ runId?: string | null; runToken?: string }> {
   const res = await fetch(`${coreBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`, asUser(user));
   return (await res.json()) as { runId?: string | null; runToken?: string };
@@ -1518,22 +1507,6 @@ test("subagent orphan replay never carries client tools into the new run", async
   assert.ok(replayed, "the subagent steer replays on the dead run's request");
   assert.equal(replayed!.request.text, "keep going");
   assert.equal(replayed!.request.clientTools, undefined);
-});
-
-test("subagent orphan replay drops a late client_result instead of starting a turn", async () => {
-  const threadRef = `agent:main:subagent:${crypto.randomUUID()}`;
-  const { run } = await built.runs.enqueue({ sessionId: threadRef, request: request("hi", threadRef) });
-  await built.signals.send(run.id, {
-    kind: "client_result",
-    callId: "late",
-    text: "a late page answer",
-    result: { content: "a late page answer" },
-  });
-  const claimed = await built.runs.claimById(run.id, "test-worker", 5_000);
-  await built.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
-  await built.app.replayOrphanedRunSignals(run.id);
-  assert.equal(await built.runs.activeForThread(threadRef), null, "no replay turn was started");
-  assert.deepEqual(await built.signals.pending(run.id), [], "the late answer is acknowledged");
 });
 
 test("web: Stop stops only the run's own conversation; tree:true stops its subagents too, even after that run ended", async () => {

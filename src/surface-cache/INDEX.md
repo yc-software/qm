@@ -48,7 +48,7 @@ This directory keeps a copy of what QM has seen in chat "containers" (a Slack ch
 ## Already here, don't rebuild
 
 - Find a message by the tail of its `ts`: `readMessages` with `tsSuffix`. Exact messages: `at` or `timestamps`. Thread reads: `sub`; channel-level history including thread broadcasts: `channelHistory`; only rows the assistant wrote or was mentioned in: `engaged`.
-- Edits and deletes since a time: `revisedSince`. Distinct bots seen in a container: `bots`, merged with the policy by `src/surface-cache/channel-policy-store.ts#policyView`. Container kind, source and oldest mirrored `ts`: `containerState`.
+- Edits and deletes since a time: `revisedSince`. Distinct bots seen in a container: `bots`, merged with the policy by `src/surface-cache/channel-policy-store.ts#policyView`. Container kind, source and oldest mirrored `ts`: `containerState`. It and `listContainers` map rows through `src/surface-cache/surface-cache.ts#rowToContainer`; only `containerState` returns `source`.
 - The context window shown to the judge (10 messages before the first trigger plus missing thread anchors): `src/surface-cache/ambient-judge.ts#ambientWindow`.
 - Three flags that look alike: `handled`, `ambientClaimed`, `memoryClaimed` (see State). Two result shapes that look alike: `AmbientDecision` is the in-memory verdict; a stored judgment has decision `act`, `ignore` or `fastlane`, the last written by the caller when a new message mentions the assistant (`src/api/app-ambient.ts#fastlane`).
 - `src/surface-cache/surface-cache.ts` re-exports most types of `src/surface-cache/types.ts`, and both import paths are in use. The passive-memory and recall types are exported from `types.ts` only.

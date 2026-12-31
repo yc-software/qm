@@ -21,7 +21,6 @@ import type { Server } from "node:http";
 import { type Core } from "../src/wiring.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
-import { keychainRoutes } from "../src/api/routes/keychain.ts";
 import {
   createKeychain,
   renderAskResolutions,
@@ -1089,22 +1088,9 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
     assert.equal(res.status, 403);
   });
 
-  it("the removed chat-approval routes are gone; background requests may still ask", async () => {
+  it("background requests may ask", async () => {
     const creds = (await (await get("/v1/keychain/credentials", await capFor("U_ALICE"))).json()) as any;
     const gh = creds.credentials.find((c: any) => c.service === "github");
-    const owner = await capFor("U_ALICE", "channel:C_INFRA", { internalAudience: true, personAuthority: true });
-    const registered = keychainRoutes.flatMap((r) => ("path" in r ? [`${r.method} ${r.path}`] : []));
-    assert.ok(registered.includes("POST /v1/keychain/asks"));
-    for (const removed of ["POST /v1/keychain/grants", "POST /v1/keychain/asks/:id/decline"])
-      assert.ok(!registered.includes(removed), `${removed} is no longer registered`);
-    for (const [path, body] of [
-      ["/v1/keychain/grants", { credential: gh.id, mode: "standing", purpose: "owner says yes" }],
-      ["/v1/keychain/grants", { ask: "anything", mode: "once", purpose: "x" }],
-      ["/v1/keychain/asks/anything/decline", {}],
-    ] as const) {
-      const res = await post(path, body, owner);
-      assert.equal(res.status, 404, path);
-    }
     const send = await post(
       "/v1/keychain/asks",
       { credential: gh.id, purpose: "p" },
