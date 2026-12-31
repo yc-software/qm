@@ -13,16 +13,9 @@ const PRECOMPRESS_MIN_BYTES = 1024;
 
 function precompressDirectory(dir: string): { files: number; raw: number; packed: number } {
   const totals = { files: 0, raw: 0, packed: 0 };
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      const nested = precompressDirectory(path);
-      totals.files += nested.files;
-      totals.raw += nested.raw;
-      totals.packed += nested.packed;
-      continue;
-    }
+  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile() || !PRECOMPRESS_EXTENSIONS.has(extname(entry.name))) continue;
+    const path = join(entry.parentPath, entry.name);
     const size = statSync(path).size;
     if (size < PRECOMPRESS_MIN_BYTES) continue;
     const packed = gzipSync(readFileSync(path), { level: 9 });
@@ -68,15 +61,10 @@ export default defineConfig({
       { find: /^katex$/, replacement: here("src/lazy-katex.ts") },
       { find: "katex-real", replacement: here("node_modules/katex/dist/katex.mjs") },
       { find: /^highlight\.js\/lib\/core$/, replacement: here("src/lazy-hljs.ts") },
-      { find: "hljs-real-javascript", replacement: here("node_modules/highlight.js/lib/languages/javascript.js") },
-      { find: "hljs-real-typescript", replacement: here("node_modules/highlight.js/lib/languages/typescript.js") },
-      { find: "hljs-real-python", replacement: here("node_modules/highlight.js/lib/languages/python.js") },
-      { find: "hljs-real-xml", replacement: here("node_modules/highlight.js/lib/languages/xml.js") },
-      { find: "hljs-real-css", replacement: here("node_modules/highlight.js/lib/languages/css.js") },
-      { find: "hljs-real-json", replacement: here("node_modules/highlight.js/lib/languages/json.js") },
-      { find: "hljs-real-bash", replacement: here("node_modules/highlight.js/lib/languages/bash.js") },
-      { find: "hljs-real-sql", replacement: here("node_modules/highlight.js/lib/languages/sql.js") },
-      { find: "hljs-real-markdown", replacement: here("node_modules/highlight.js/lib/languages/markdown.js") },
+      ...["javascript", "typescript", "python", "xml", "css", "json", "bash", "sql", "markdown"].map((lang) => ({
+        find: `hljs-real-${lang}`,
+        replacement: here(`node_modules/highlight.js/lib/languages/${lang}.js`),
+      })),
       { find: "hljs-real", replacement: here("node_modules/highlight.js/lib/core.js") },
       { find: /^highlight\.js\/lib\/languages\/.*$/, replacement: here("src/hljs-lang-stub.ts") },
     ],

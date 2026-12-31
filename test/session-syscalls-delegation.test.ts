@@ -27,7 +27,7 @@ import { actor, scope, conversation, rig, freshSession, testSessionSyscalls } fr
 import type { InputExtra } from "./support/turn-extra.ts";
 
 async function finishChildBehindSilentParent(
-  r: Omit<Parameters<typeof deliverSubagentMail>[0], "maxAttempts" | "runs"> & { runs: RunStore },
+  r: Omit<Parameters<typeof deliverSubagentMail>[0], "runs"> & { runs: RunStore },
   runId: string,
   parentThread: string,
   reply = "done",
@@ -39,7 +39,7 @@ async function finishChildBehindSilentParent(
     assert.ok(parentTurn);
     await r.runs.complete(pending.id, parentTurn.leaseToken!, { status: "silent" });
   }
-  await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(runId))!);
+  await deliverSubagentMail(r, (await r.runs.get(runId))!);
 }
 
 const unexpectedSteer: SessionSyscallDeps["steerRun"] = async () => {
@@ -122,7 +122,7 @@ test("mailbox survives recreation and rejects acknowledgements for another recip
 test("wait is cancelled and disabled actors cannot open or send", async () => {
   const r = await rig();
   let enabled = true;
-  const factory = testSessionSyscalls({ ...r, maxAttempts: 3, enabled: async () => enabled });
+  const factory = testSessionSyscalls({ ...r, enabled: async () => enabled });
   const abort = new AbortController();
   const api = factory.forTurn({
     session: r.room,
@@ -169,7 +169,7 @@ test("an empty mailbox check skips sender validation and a delivered message sti
 
 test("coordinators and their children can delegate", async () => {
   const r = await rig();
-  const factory = testSessionSyscalls({ ...r, maxAttempts: 3, enabled: async () => true });
+  const factory = testSessionSyscalls({ ...r, enabled: async () => true });
   const api = factory.forTurn({
     session: r.room,
     scopeId: scope,
@@ -203,7 +203,7 @@ for (const surface of ["slack", "secret-drop"])
         text: "inspect logs",
       },
     });
-    const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+    const api = testSessionSyscalls(r).forTurn({
       session: r.room,
       scopeId: scope,
       request: { ...parent.run.request, runId: parent.run.id },
@@ -251,7 +251,7 @@ async function webChildRig(audience: Principal[] = [actor]) {
   const webConversation: Conversation = { kind: "dm", threadRef: "web:alex:1", audience };
   const room = await r.sessions.getOrCreateByThread(webConversation.threadRef, "dm", scope, undefined, "web");
   await r.sessions.addParticipant(room.id, actor.id);
-  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const api = testSessionSyscalls(r).forTurn({
     session: room,
     scopeId: scope,
     request: { surface: "web", conversation: webConversation, actor, origin: { kind: "human" } },
@@ -262,7 +262,7 @@ async function webChildRig(audience: Principal[] = [actor]) {
   const queued = (await r.runs.inFlightForThread(child.threadRef))[0]!;
   const claimed = await r.runs.claimById(queued.id, "w1", 60000);
   await r.runs.complete(queued.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
-  const deliver = async () => deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(queued.id))!);
+  const deliver = async () => deliverSubagentMail(r, (await r.runs.get(queued.id))!);
   return { ...r, room, api, deliver, wakeKey: `subagent-return:${queued.id}` };
 }
 
@@ -290,7 +290,7 @@ test("a finished child wakes an idle web parent without spine tools once", async
   assert.equal(wakes.length, 1);
   assert.equal(wakes[0]!.dedupKey, r.wakeKey);
   assert.equal(wakes[0]!.request.surfaceTools, undefined);
-  const factory = testSessionSyscalls({ ...r, maxAttempts: 3 });
+  const factory = testSessionSyscalls(r);
   const binding = { session: r.room, scopeId: scope, request: wakes[0]!.request };
   assert.equal(factory.forTurn(binding).backgroundSubagents, true);
   for (const kind of ["direct", "automation", "ambient"] as const) {
@@ -309,7 +309,7 @@ test("a parent whose room has a guest still collects its own children's results 
   const run = (await r.runs.inFlightForThread((await freshSession(r.sessions, second.sessionId)).threadRef))[0]!;
   const lease = (await r.runs.claimById(run.id, "w2", 60000))!.leaseToken!;
   await r.runs.complete(run.id, lease, { status: "ok", reply: "two" });
-  await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(run.id))!);
+  await deliverSubagentMail(r, (await r.runs.get(run.id))!);
   const read = r.sessions.getForParticipants;
   let reads = 0;
   r.sessions.getForParticipants = (pairs) => ((reads += 1), read(pairs));
@@ -362,7 +362,7 @@ async function delegatedHumanRig(context: InputExtra = {}) {
       ...context,
     },
   });
-  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const api = testSessionSyscalls(r).forTurn({
     session: r.room,
     scopeId: scope,
     request: { ...parent.run.request, runId: parent.run.id },
@@ -435,7 +435,7 @@ test("a follow-up carries its own sender's authority, not an earlier delegation'
     sessionId: r.room.threadRef,
     request: { actor, conversation, surface: "slack", origin: { kind: "automation" }, text: "scheduled work" },
   });
-  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const api = testSessionSyscalls(r).forTurn({
     session: r.room,
     scopeId: scope,
     request: { ...parent.run.request, runId: parent.run.id },
@@ -500,7 +500,7 @@ test("a later participant cannot change a completion's actor or destination", as
       text: "inspect",
     },
   });
-  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const api = testSessionSyscalls(r).forTurn({
     session: room,
     scopeId: sharedScope,
     request: { ...parent.run.request, runId: parent.run.id },
@@ -537,7 +537,7 @@ for (const surface of ["slack", "web"] as const) {
     assert.equal(wake.request.origin.kind, "human");
     assert.equal(wake.request.addressed, true);
     assert.equal((await delegatedAuthorization(wake.request, r))?.origin.kind, "human");
-    const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+    const api = testSessionSyscalls(r).forTurn({
       session: r.room,
       scopeId: scope,
       request: { ...wake.request, runId: wake.id },
@@ -558,7 +558,6 @@ test("completed children leave only the working parent in flight and consumed re
     request: { actor, conversation, surface: "slack", origin: { kind: "human" }, text: "work" },
   });
   await r.runs.claimById(parent.run.id, "parent", 60_000);
-  const deps = { ...r, maxAttempts: 3 };
   for (let i = 0; i < 12; i++) {
     const opened = await r.syscallsFor(r.room).open({ task: `work ${i}` });
     assert.ok(opened.ok);
@@ -567,7 +566,7 @@ test("completed children leave only the working parent in flight and consumed re
     const claimed = await r.runs.claimById(run!.id, "child", 60_000);
     await r.runs.complete(run!.id, claimed!.leaseToken!, { status: "ok", reply: `result ${i}` });
     const finished = (await r.runs.get(run!.id))!;
-    assert.equal(await deliverSubagentMail(deps, finished), false);
+    assert.equal(await deliverSubagentMail(r, finished), false);
     assert.equal((await sessionTreeRuns(r.sessions, r.runs, r.room)).length, 1);
   }
   const pending = await r.runs.pendingReturns();
@@ -581,7 +580,7 @@ test("completed children leave only the working parent in flight and consumed re
   }
   assert.equal(received, 12);
   for (const run of pending) {
-    assert.equal(await deliverSubagentMail(deps, run), true);
+    assert.equal(await deliverSubagentMail(r, run), true);
     await r.runs.markReturned(run.id);
   }
   assert.deepEqual(await r.runs.pendingReturns(), []);
@@ -590,7 +589,6 @@ test("completed children leave only the working parent in flight and consumed re
 
 test("unread completions survive parent shutdown and share one pending wakeup", async () => {
   const r = await rig();
-  const deps = { ...r, maxAttempts: 3 };
   const parent = await r.runs.enqueue({
     sessionId: r.room.threadRef,
     request: { actor, conversation, surface: "slack", origin: { kind: "human" }, text: "work" },
@@ -604,10 +602,10 @@ test("unread completions survive parent shutdown and share one pending wakeup", 
     const [run] = await r.runs.inFlightForThread(child.threadRef);
     const claimed = await r.runs.claimById(run!.id, "child", 60_000);
     await r.runs.complete(run!.id, claimed!.leaseToken!, { status: "ok", reply: `late ${i}` });
-    assert.equal(await deliverSubagentMail(deps, (await r.runs.get(run!.id))!), false);
+    assert.equal(await deliverSubagentMail(r, (await r.runs.get(run!.id))!), false);
   }
   await r.runs.complete(parent.run.id, active!.leaseToken!, { status: "silent" });
-  for (const run of await r.runs.pendingReturns()) assert.equal(await deliverSubagentMail(deps, run), false);
+  for (const run of await r.runs.pendingReturns()) assert.equal(await deliverSubagentMail(r, run), false);
   const wakes = await r.runs.inFlightForThread(r.room.threadRef);
   assert.equal(wakes.length, 1);
   const wake = await r.runs.claimById(wakes[0]!.id, "parent-restarted", 60_000);
@@ -615,7 +613,7 @@ test("unread completions survive parent shutdown and share one pending wakeup", 
   assert.equal(mail.length, 3);
   await r.syscallsFor(r.room).acknowledge!(mail.map((message) => message.id));
   for (const run of await r.runs.pendingReturns()) {
-    assert.equal(await deliverSubagentMail(deps, run), true);
+    assert.equal(await deliverSubagentMail(r, run), true);
     await r.runs.markReturned(run.id);
   }
   assert.equal((await r.runs.get(wake!.id))!.status, "running");
@@ -626,7 +624,6 @@ test("unread completions survive parent shutdown and share one pending wakeup", 
 
 test("legacy returned children with consumed mail release queued wakeups without cancelling user work", async () => {
   const r = await rig();
-  const deps = { ...r, maxAttempts: 3 };
   const opened = await r.syscallsFor(r.room).open({ task: "old completion" });
   assert.ok(opened.ok);
   const child = await freshSession(r.sessions, opened.sessionId);
@@ -634,7 +631,7 @@ test("legacy returned children with consumed mail release queued wakeups without
   const claimed = await r.runs.claimById(run!.id, "child", 60_000);
   await r.runs.complete(run!.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   const finished = (await r.runs.get(run!.id))!;
-  assert.equal(await deliverSubagentMail(deps, finished), false);
+  assert.equal(await deliverSubagentMail(r, finished), false);
   await r.runs.markReturned(finished.id);
   const user = await r.runs.enqueue({
     sessionId: r.room.threadRef,
@@ -645,7 +642,7 @@ test("legacy returned children with consumed mail release queued wakeups without
     (await r.runs.pendingReturns()).map((pending) => pending.id),
     [finished.id],
   );
-  assert.equal(await deliverSubagentMail(deps, finished), true);
+  assert.equal(await deliverSubagentMail(r, finished), true);
   await r.runs.markReturned(finished.id);
   assert.deepEqual(await r.runs.pendingReturns(), []);
   assert.deepEqual(
@@ -656,7 +653,6 @@ test("legacy returned children with consumed mail release queued wakeups without
 
 test("a completion wake that consumed mail and then retries retains its turn and delegation authority", async () => {
   const r = await rig();
-  const deps = { ...r, maxAttempts: 3 };
   const opened = await r.syscallsFor(r.room).open({ task: "finish" });
   assert.ok(opened.ok);
   const child = await freshSession(r.sessions, opened.sessionId);
@@ -664,12 +660,12 @@ test("a completion wake that consumed mail and then retries retains its turn and
   const claimed = await r.runs.claimById(run!.id, "child", 60_000);
   await r.runs.complete(run!.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
   const finished = (await r.runs.get(run!.id))!;
-  await deliverSubagentMail(deps, finished);
+  await deliverSubagentMail(r, finished);
   const wake = (await r.runs.inFlightForThread(r.room.threadRef))[0]!;
   const running = await r.runs.claimById(wake.id, "parent", 60_000);
   await r.mailbox.acknowledge(r.room.id, [`subagent-mail-${finished.id}`]);
   await r.runs.fail(wake.id, running!.leaseToken!, "transient failure", { retryAfterMs: 1000 });
-  assert.equal(await deliverSubagentMail(deps, finished), true);
+  assert.equal(await deliverSubagentMail(r, finished), true);
   await r.runs.markReturned(finished.id);
   assert.equal((await r.runs.get(wake.id))!.status, "pending");
   assert.equal((await r.runs.get(wake.id))!.attempts, 1);
@@ -714,7 +710,7 @@ for (const addressed of [true, false]) {
     const child = await r.runs.claimById(r.run.id, "child", 60000);
     await r.runs.complete(r.run.id, child!.leaseToken!, { status: "ok", reply: "verified result" });
     const result = (await r.runs.get(r.run.id))!;
-    await deliverSubagentMail({ ...r, maxAttempts: 3 }, result);
+    await deliverSubagentMail(r, result);
     const wake = (await r.runs.getByDedupKey(`subagent-return:${r.run.id}`))!;
     assert.ok(wake);
     for (const [key, value] of Object.entries(inherited)) {
@@ -739,7 +735,7 @@ test("nested delegated work retains the reminder destination without exposing su
   assert.ok(first.ok);
   const child = await freshSession(r.sessions, first.sessionId);
   const run = (await r.runs.inFlightForThread(child.threadRef))[0]!;
-  const factory = testSessionSyscalls({ ...r, maxAttempts: 3 });
+  const factory = testSessionSyscalls(r);
   const second = await factory
     .forTurn({ session: child, scopeId: scope, request: { ...run.request, runId: run.id } })
     .open({ task: "schedule the result" });
@@ -785,7 +781,7 @@ for (const status of ["ok", "pending_approval"] as const) {
       pendingApprovals: [{ requestId: "approve-report", command: "publish", reason: "needs consent" }],
     });
     const completed = (await r.runs.get(run.id))!;
-    const deps = { ...r, maxAttempts: 3, deliveries };
+    const deps = { ...r, deliveries };
     await deliverSubagentMail(deps, completed);
     await deliverSubagentMail(deps, completed);
     const files = await deliveries.pending("slack");
@@ -810,7 +806,7 @@ test("file-only child completion is a result", async () => {
     status: "ok",
     attachments: [{ name: "chart.png", blobId: "chart", mimetype: "image/png", sizeBytes: 1 }],
   });
-  await deliverSubagentMail({ ...r, maxAttempts: 3, deliveries }, (await r.runs.get(run.id))!);
+  await deliverSubagentMail({ ...r, deliveries }, (await r.runs.get(run.id))!);
   assert.match((await r.mailbox.pending(r.room.id))[0]!.text, /Produced chart.png/);
 });
 
@@ -821,7 +817,7 @@ test("stopping an idle coordinator cancels running and queued descendants and bl
   const child = await freshSession(r.sessions, out.sessionId);
   const run = (await r.runs.inFlightForThread(child.threadRef))[0]!;
   const claimed = await r.runs.claimById(run.id, "worker", 60_000);
-  const factory = testSessionSyscalls({ ...r, maxAttempts: 3 });
+  const factory = testSessionSyscalls(r);
   const childApi = factory.forTurn({ session: child, scopeId: scope, request: { ...run.request, runId: run.id } });
   const grandchild = await childApi.open({ task: "more work" });
   assert.ok(grandchild.ok);
@@ -836,7 +832,7 @@ test("stopping an idle coordinator cancels running and queued descendants and bl
   const followup = await childApi.write({ target: grandchild.sessionId, wake: true, text: "late followup" });
   assert.equal(followup.ok, false);
   await r.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "late result" });
-  assert.equal(await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(run.id))!), true);
+  assert.equal(await deliverSubagentMail(r, (await r.runs.get(run.id))!), true);
   assert.match((await r.mailbox.pending(r.room.id))[0]!.text, /late result/);
   assert.equal((await r.runs.inFlightForThread(r.room.threadRef)).length, 0);
 });
@@ -873,7 +869,7 @@ for (const surface of ["slack", "web"] as const) {
         origin: { kind: "direct" },
         text: "research this",
       };
-      const factory = testSessionSyscalls({ ...r, maxAttempts: 3 });
+      const factory = testSessionSyscalls(r);
       const open = async (parent: Session) => {
         const parentRequest = (await r.runs.inFlightForThread(parent.threadRef))[0]?.request ?? request;
         const out = await factory
@@ -907,7 +903,7 @@ for (const surface of ["slack", "web"] as const) {
         null,
         "serialized terminal runs remain internal",
       );
-      const deps = { ...r, maxAttempts: 3, deliveries };
+      const deps = { ...r, deliveries };
       await deliverSubagentMail(deps, completed);
       await deliverSubagentMail(deps, completed);
       const mail = await r.mailbox.pending(parent.id);
@@ -940,7 +936,7 @@ test("children of a Slack group turn keep its source so external-workspace polic
   const admitted = (request: OrchestratorInput) =>
     externalSlackRequestAllowed({ ...request, surface: request.surface ?? "" }, policies);
   const { sessions, runs, ...r } = await rig();
-  const factory = testSessionSyscalls({ ...r, sessions, runs, steerRun: unexpectedSteer, maxAttempts: 3 });
+  const factory = testSessionSyscalls({ ...r, sessions, runs, steerRun: unexpectedSteer });
   const cases = [
     {
       threadRef: "slack:group:G1",
@@ -995,7 +991,6 @@ test("sessions list shows only sidebar sessions the whole audience can see, and 
     sessions,
     runs,
     steerRun: unexpectedSteer,
-    maxAttempts: 3,
     conversations: {
       list: async () => [
         (await sessions.get(room.id))!,
@@ -1147,7 +1142,7 @@ for (const origin of [
 ] as const) {
   test(`nested tasks and followups inherit ${origin.kind} origin`, async () => {
     const r = await delegatedHumanRig({ origin });
-    const childApi = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+    const childApi = testSessionSyscalls(r).forTurn({
       session: r.child,
       scopeId: scope,
       request: { ...r.run.request, runId: r.run.id },
@@ -1170,7 +1165,7 @@ for (const origin of [
 
 test("detaching an ancestor revokes a descendant's delegated live authority", async () => {
   const r = await delegatedHumanRig();
-  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const api = testSessionSyscalls(r).forTurn({
     session: r.child,
     scopeId: scope,
     request: { ...r.run.request, runId: r.run.id },

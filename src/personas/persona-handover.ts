@@ -5,7 +5,7 @@ import { activeHolder } from "./persona-schema.ts";
 import type { Persona, PersonaStore } from "./persona-store.ts";
 
 interface OwnerHandover {
-  persona: Persona;
+  persona: Pick<Persona, "id" | "name">;
   to: string;
 }
 
@@ -16,7 +16,7 @@ export interface PersonaHandover {
 }
 
 export function createPersonaHandover(deps: {
-  store: Pick<PersonaStore, "get" | "ownerGrants" | "addOwner">;
+  store: Pick<PersonaStore, "ownerGrants" | "addOwner">;
   isActive: (principalId: string) => boolean;
   orgAdmins: () => Promise<ReadonlyArray<{ principalId: string; createdAt?: number }>>;
   auditLog: Pick<AuditLog, "record">;
@@ -36,12 +36,12 @@ export function createPersonaHandover(deps: {
   }
 
   async function handovers(leaving?: (principalId: string) => Promise<boolean>): Promise<OwnerHandover[]> {
-    const ids = new Set<string>();
+    const names = new Map<string, string>();
     const owned = new Map<string, string[]>();
     const active = new Set<string>();
     const staying = new Set<string>();
-    for (const { personaId, scopeId: owner } of await deps.store.ownerGrants()) {
-      ids.add(personaId);
+    for (const { personaId, name, scopeId: owner } of await deps.store.ownerGrants()) {
+      names.set(personaId, name);
       if (!owner || !activeHolder(owner, deps.isActive)) continue;
       const { kind, ref } = parseScopeId(owner);
       if (kind === "persona") {
@@ -55,15 +55,9 @@ export function createPersonaHandover(deps: {
     }
     for (const reachable of [active, staying])
       for (const id of reachable) for (const child of owned.get(id) ?? []) reachable.add(child);
-    const orphaned = [...ids].filter((id) => !staying.has(id) && (!leaving || active.has(id)));
+    const orphaned = [...names].filter(([id]) => !staying.has(id) && (!leaving || active.has(id)));
     const to = orphaned.length ? await defaultAdmin(leaving) : undefined;
-    if (!to) return [];
-    const result: OwnerHandover[] = [];
-    for (const personaId of orphaned) {
-      const persona = await deps.store.get(personaId);
-      if (persona) result.push({ persona, to });
-    }
-    return result;
+    return to ? orphaned.map(([id, name]) => ({ persona: { id, name }, to })) : [];
   }
 
   async function handOver({ persona, to }: OwnerHandover, by: string): Promise<void> {

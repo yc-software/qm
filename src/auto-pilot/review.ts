@@ -1,3 +1,4 @@
+import { repositoryName } from "../credentials/git-remotes.ts";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { DurableMap } from "../persistence/durable-map.ts";
@@ -139,20 +140,32 @@ export function cleared(record: ReviewRecord | null): boolean {
 export const mergeable = (record: Pick<ReviewRecord, "verdict" | "tier"> | null) =>
   record?.verdict === "accept" && record.tier?.decision === "low-risk";
 
-function repoName(remote: string, dir: string): string {
+export type CredentialHost = (handle: string) => Promise<string | undefined>;
+
+async function repoName(
+  remote: string,
+  dir: string,
+  credentialHost: CredentialHost,
+  gitProxy: string | undefined,
+): Promise<string> {
   const url = remote.trim();
   const bare = url.endsWith(".git") ? url.slice(0, -4) : url;
   const scheme = bare.indexOf("://");
-  const path =
-    scheme >= 0
-      ? bare
-          .slice(scheme + 3)
-          .split("/")
-          .slice(1)
-          .join("/")
-      : bare.split(":").at(-1)!;
+  const address = scheme >= 0 ? bare.slice(scheme + 3) : bare;
+  const cut = address.indexOf(scheme >= 0 ? "/" : ":");
+  const path = address.slice(cut + 1);
   const parts = path.split("/").filter(Boolean);
-  return parts.length >= 2 ? parts.slice(-2).join("/") : `local/${dir.split("/").filter(Boolean).at(-1) ?? "repo"}`;
+  if (parts.length < 2) return `local/${dir.split("/").filter(Boolean).at(-1) ?? "repo"}`;
+  const [handle, ...proxied] = gitProxy && bare.startsWith(gitProxy) ? bare.slice(gitProxy.length).split("/") : [];
+  const named = handle
+    ? await credentialHost(decodeURIComponent(handle))
+    : address.slice(0, Math.max(cut, 0)).split("@").at(-1)!;
+  if (named === undefined)
+    throw new Error(
+      `QM could not find the git credential ${decodeURIComponent(handle!)} named in remote.origin.url, so it cannot tell which host this repository is on. Point origin at a credential this person can use here`,
+    );
+  const host = named.trim().toLowerCase().split(":")[0]!;
+  return repositoryName(host, handle ? proxied : parts);
 }
 
 export function repoFacts(lines: readonly string[], repo: string): string[] {
@@ -209,7 +222,13 @@ export async function readWhole(run: Run, commands: string[]): Promise<string> {
   return read;
 }
 
-export async function readCheckout(run: Run, dir: string, base?: string): Promise<Checkout> {
+export async function readCheckout(
+  run: Run,
+  dir: string,
+  base: string | undefined,
+  credentialHost: CredentialHost,
+  gitProxy?: string,
+): Promise<Checkout> {
   const git = `git -C ${shq(dir)} -c core.quotePath=false`;
   const [sha = "", top = "", baseSha = ""] = (
     await ok(run, `${git} rev-parse HEAD --show-toplevel${base ? ` ${shq(`${base}^{commit}`)}` : ""}`)
@@ -254,7 +273,7 @@ export async function readCheckout(run: Run, dir: string, base?: string): Promis
     sha,
     paths,
     modes: paths.map((path, i) => `${fields[i * 2]!.slice(1).split(" ").slice(0, 2).join(" ")} ${path}`).join("\n"),
-    repo: repoName(origin.stdout, top),
+    repo: await repoName(origin.stdout, top, credentialHost, gitProxy),
     base: base ?? null,
     from,
     source: {

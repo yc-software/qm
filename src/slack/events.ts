@@ -16,13 +16,14 @@ import {
   parseMessageEvent,
   parseReactionEvent,
   slackBotName,
+  type SlackMessageEvent,
 } from "./payloads.ts";
 import type { AckGate } from "./deferred-ack.ts";
 import { slackMessageContent } from "./message-content.ts";
 import type { BotIdentity, Directory } from "./directory.ts";
 import type { ActorAssertion } from "../types.ts";
 import type { DenyResponder } from "./allow-from.ts";
-import { swallowAs } from "../util/errors.ts";
+import { swallow, swallowAs } from "../util/errors.ts";
 import type { Mirror } from "./mirror.ts";
 import type { TurnHandler } from "./turn-handler.ts";
 import { shouldMirrorMessage, isOwnSlackMessage, isOwnStatusEvent, isBotAuthored } from "./message-gating.ts";
@@ -141,11 +142,38 @@ export function registerSlackEvents(
           },
         };
       }
-    } catch {
-      return { userId: event.bot_id };
+    } catch (err) {
+      swallow(`slack: bots.info ${event.bot_id}`, err);
     }
     return { userId: event.bot_id };
   };
+  const dispatchMessage = (
+    client: any,
+    eventId: string | undefined,
+    m: SlackMessageEvent,
+    identity: Awaited<ReturnType<typeof eventIdentity>>,
+    turn: { kind: "dm" | "channel"; receivedAt: number; ackGate: AckGate | undefined; unprompted?: true },
+  ) =>
+    dispatch(
+      dedupeKey({ event_id: eventId, client_msg_id: m.client_msg_id, channel: m.channel, ts: m.ts }),
+      {
+        kind: turn.kind,
+        channel: m.channel,
+        userId: identity.userId,
+        ...(identity.actor ? { actor: identity.actor } : {}),
+        subtype: m.subtype ?? "",
+        ...(m.bot_id ? { botId: m.bot_id } : {}),
+        ...(slackBotName(m) ? { authorName: slackBotName(m) } : {}),
+        ...contentOf(m, turn.receivedAt),
+        threadTs: m.thread_ts,
+        ts: m.ts,
+        ...(turn.unprompted ? { unprompted: true } : {}),
+        ...(isBotAuthored(m) ? { botAuthored: true } : {}),
+        message: m,
+        ackGate: turn.ackGate,
+      },
+      client,
+    );
 
   app.event("app_mention", async ({ event, body, client, context }: EventArgs) => {
     try {
@@ -163,31 +191,11 @@ export function registerSlackEvents(
         });
         return;
       }
-      const key = dedupeKey({
-        event_id: parseEventId(body),
-        client_msg_id: e.client_msg_id,
-        channel: e.channel,
-        ts: e.ts,
+      await dispatchMessage(client, parseEventId(body), e, identity, {
+        kind: "channel",
+        receivedAt,
+        ackGate: context.ackGate,
       });
-      await dispatch(
-        key,
-        {
-          kind: "channel",
-          channel: e.channel,
-          userId: identity.userId,
-          ...(identity.actor ? { actor: identity.actor } : {}),
-          subtype: e.subtype ?? "",
-          ...(e.bot_id ? { botId: e.bot_id } : {}),
-          ...(slackBotName(e) ? { authorName: slackBotName(e) } : {}),
-          ...contentOf(e, receivedAt),
-          threadTs: e.thread_ts,
-          ts: e.ts,
-          ...(isBotAuthored(e) ? { botAuthored: true } : {}),
-          message: e,
-          ackGate: context.ackGate,
-        },
-        client,
-      );
     } catch (error) {
       context.ackGate?.failed("Slack mention processing failed");
       throw error;
@@ -291,32 +299,7 @@ export function registerSlackEvents(
       }
 
       if (m.channel_type === "im") {
-        const identity = await eventIdentity(client, m);
-        const key = dedupeKey({
-          event_id: eventId,
-          client_msg_id: m.client_msg_id,
-          channel: m.channel,
-          ts: m.ts,
-        });
-        await dispatch(
-          key,
-          {
-            kind: "dm",
-            channel: m.channel,
-            userId: identity.userId,
-            ...(identity.actor ? { actor: identity.actor } : {}),
-            ...(m.bot_id ? { botId: m.bot_id } : {}),
-            ...(slackBotName(m) ? { authorName: slackBotName(m) } : {}),
-            subtype: m.subtype ?? "",
-            ...contentOf(m, receivedAt),
-            threadTs: m.thread_ts,
-            ts: m.ts,
-            ...(isBotAuthored(m) ? { botAuthored: true } : {}),
-            message: m,
-            ackGate,
-          },
-          client,
-        );
+        await dispatchMessage(client, eventId, m, await eventIdentity(client, m), { kind: "dm", receivedAt, ackGate });
         return;
       }
 
@@ -337,33 +320,12 @@ export function registerSlackEvents(
           );
           return;
         }
-        const key = dedupeKey({
-          event_id: eventId,
-          client_msg_id: m.client_msg_id,
-          channel: m.channel,
-          ts: m.ts,
+        await dispatchMessage(client, eventId, m, await eventIdentity(client, m), {
+          kind: "channel",
+          receivedAt,
+          ackGate,
+          unprompted: true,
         });
-        const identity = await eventIdentity(client, m);
-        await dispatch(
-          key,
-          {
-            kind: "channel",
-            channel: m.channel,
-            userId: identity.userId,
-            ...(identity.actor ? { actor: identity.actor } : {}),
-            ...(m.bot_id ? { botId: m.bot_id } : {}),
-            ...(slackBotName(m) ? { authorName: slackBotName(m) } : {}),
-            subtype: m.subtype ?? "",
-            ...contentOf(m, receivedAt),
-            threadTs: m.thread_ts,
-            ts: m.ts,
-            unprompted: true,
-            ...(isBotAuthored(m) ? { botAuthored: true } : {}),
-            message: m,
-            ackGate,
-          },
-          client,
-        );
       }
     } catch (error) {
       context.ackGate?.failed("Slack message processing failed");

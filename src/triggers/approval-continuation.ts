@@ -34,6 +34,7 @@ export function createApprovalContinuation(
       threadRef: request.conversation.threadRef,
       approval: decision,
       ...(origin?.destination ? { destination: origin.destination } : {}),
+      ...(origin?.requireCronApprovals ? { requireCronApprovals: true } : {}),
       ...(request.botActor ? { botActor: true } : {}),
     }).catch(reportFailureAs("approval continuation", undefined, decision.requestId));
     return { status: "queued" };

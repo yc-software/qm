@@ -13,9 +13,9 @@ Use this skill when the user asks to inspect repos, issues, pull requests, merge
 requests, code history, branches, or to make a small code change in a hosted repo.
 
 When Auto-pilot is on, follow the `auto-pilot` skill for delivery of
-this conversation's change. Use the git proxy and credential broker for GitHub,
-including `GET /user` to verify identity. A missing local `gh` login is expected:
-don't start a sign-in for it. The native GitHub examples below are for other turns.
+this conversation's change. Use the git proxy and credential broker for GitHub and GitLab,
+including `GET /user` to verify identity. A missing local `gh` or `glab` login is
+expected: don't start a sign-in for it. The native examples below are for other turns.
 
 ## Choose the account deliberately
 
@@ -31,7 +31,7 @@ a write, ask. Do not infer permission from a login merely being present on the c
 - **Personal saved token** (a handle whose credentials line says `git proxy`):
   select that handle in `execute.credentials` and use it as `<slug>` in the core-hosted
   remote from the `use-shared-credential` skill. The same handle calls `https://api.github.com`
-  through that skill's JSON broker. Core adds the token on the wire. Never
+  or `https://gitlab.com/api/v4` through that skill's JSON broker. Core adds the token on the wire. Never
   put a token in a remote URL, `git config`, or a credential helper.
 - **Shared org credential:** if listed in the prompt, select its slug and use the
   core-hosted smart HTTP remote in the `use-shared-credential` skill. This uses
@@ -152,7 +152,7 @@ and no unresolved findings; empty, skipped or cancelled checks aren't passes.
 After a push or head change, discard old results and repeat. Follow branch
 protection and use GitHub's atomic head guard. Never use platform auto-merge.
 
-With Auto-pilot use the broker in `approve.md`. Otherwise, once authorized:
+With Auto-pilot use the broker in `approve.md`, for GitLab merge requests too. Otherwise, once authorized:
 
 ```bash
 gh pr merge NUMBER --repo OWNER/REPO --squash --match-head-commit REVIEWED_HEAD_SHA

@@ -278,24 +278,13 @@ test("layer rules cannot be bypassed with shell escapes, quote concatenation, AN
   }
 });
 
-test("shell-evaluated payloads and ANSI-C words cannot bypass command rules", () => {
+test("evaluated payloads, literal stdin executed by a shell and simple command variables stay inside the gate", () => {
   const org = operatorPolicy();
   for (const command of [
     "bash -c 'rm -rf /tmp/x'",
     "eval 'git push --force origin main'",
     "sudo bash -lc 'rm -rf /tmp/x'",
     `echo "$(bash -c 'rm -rf /tmp/x')"`,
-  ]) {
-    assert.equal(evaluateCommand(command, org).decision, "require_approval", command);
-  }
-  assert.equal(evaluateCommand("bash -c 'echo \"rm -rf /tmp/x\"'", org).decision, "allow");
-  assert.equal(evaluateCommand("printf '%s' 'bash -c rm -rf /tmp/x'", org).decision, "allow");
-  assert.equal(evaluateCommand("echo $'\\U00110000'", org).decision, "allow");
-});
-
-test("literal stdin executed by a shell and simple command variables stay inside the gate", () => {
-  const org = operatorPolicy();
-  for (const command of [
     `printf 'rm -rf /tmp/x\\n' | bash`,
     `printf 'rm %s\\n' '-rf /tmp/x' | bash -`,
     `echo 'rm -rf /tmp/x' | env bash /dev/stdin`,
@@ -320,10 +309,17 @@ test("literal stdin executed by a shell and simple command variables stay inside
   ]) {
     assert.equal(evaluateCommand(command, org).decision, "require_approval", command);
   }
-  assert.equal(evaluateCommand(`printf 'rm -rf /tmp/x\\n' | cat`, org).decision, "allow");
-  assert.equal(evaluateCommand(`printf '%s' 'rm -rf /tmp/x' | bash -c 'cat >/tmp/x'`, org).decision, "allow");
-  assert.equal(evaluateCommand(`printf 'rm -rf /tmp/x\\n' || bash`, org).decision, "allow");
-  assert.equal(evaluateCommand(`printf 'rm -rf /tmp/x\\n' && bash`, org).decision, "allow");
+  for (const command of [
+    "bash -c 'echo \"rm -rf /tmp/x\"'",
+    "printf '%s' 'bash -c rm -rf /tmp/x'",
+    "echo $'\\U00110000'",
+    `printf 'rm -rf /tmp/x\\n' | cat`,
+    `printf '%s' 'rm -rf /tmp/x' | bash -c 'cat >/tmp/x'`,
+    `printf 'rm -rf /tmp/x\\n' || bash`,
+    `printf 'rm -rf /tmp/x\\n' && bash`,
+  ]) {
+    assert.equal(evaluateCommand(command, org).decision, "allow", command);
+  }
 });
 
 test("allowlist mode denies anything not explicitly allowed", () => {

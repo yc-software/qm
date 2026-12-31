@@ -77,13 +77,7 @@ export async function coreCompanyTenant(
   signingSecret: string | undefined,
   query: { issuer: string; org: string; principal: string; email?: string },
 ): Promise<string | null> {
-  const path = withSourceAuthNonce(`/v1/auth/broker/org-tenant?${new URLSearchParams(query)}`, signingSecret);
-  const r = await fetch(`${coreApiUrl}${path}`, {
-    headers: signedHeaders(signingSecret, "GET", path),
-    signal: AbortSignal.timeout(4_000),
-  });
-  if (!r.ok) throw new Error(`company workspace lookup failed: HTTP ${r.status}`);
-  const { tenant } = (await r.json()) as { tenant?: unknown };
+  const { tenant } = await brokerGet(coreApiUrl, signingSecret, `org-tenant?${new URLSearchParams(query)}`);
   return isTenantId(tenant) ? tenant : null;
 }
 
@@ -99,13 +93,7 @@ export async function linkWorkspace(
   signedIn: { sub: string; t?: string },
 ): Promise<string | null | undefined> {
   if (!signedIn.t) return undefined;
-  const path = withSourceAuthNonce(`/v1/auth/broker/link-tenant?${new URLSearchParams({ ...link })}`, signingSecret);
-  const r = await fetch(`${coreApiUrl}${path}`, {
-    headers: signedHeaders(signingSecret, "GET", path),
-    signal: AbortSignal.timeout(4_000),
-  });
-  if (!r.ok) throw new Error(`link workspace lookup failed: HTTP ${r.status}`);
-  const { tenant } = (await r.json()) as { tenant?: unknown };
+  const { tenant } = await brokerGet(coreApiUrl, signingSecret, `link-tenant?${new URLSearchParams({ ...link })}`);
   if (!isTenantId(tenant) || tenant === signedIn.t) return undefined;
   const { tenants } = await corePrincipalTenants(coreApiUrl, signingSecret, signedIn.sub);
   return tenants.some(({ id }) => id === tenant) ? tenant : null;
@@ -130,18 +118,26 @@ async function coreSignInTenants(
   };
 }
 
-async function coreTenants(
+async function brokerGet(
   coreApiUrl: string,
   signingSecret: string | undefined,
   query: string,
-): Promise<EmailTenants> {
+): Promise<Record<string, unknown>> {
   const path = withSourceAuthNonce(`/v1/auth/broker/${query}`, signingSecret);
   const r = await fetch(`${coreApiUrl}${path}`, {
     headers: signedHeaders(signingSecret, "GET", path),
     signal: AbortSignal.timeout(4_000),
   });
   if (!r.ok) throw new Error(`workspace lookup failed: HTTP ${r.status}`);
-  const body = (await r.json()) as { tenants?: unknown; shared?: unknown; selfServe?: unknown };
+  return (await r.json()) as Record<string, unknown>;
+}
+
+async function coreTenants(
+  coreApiUrl: string,
+  signingSecret: string | undefined,
+  query: string,
+): Promise<EmailTenants> {
+  const body = await brokerGet(coreApiUrl, signingSecret, query);
   const tenants = Array.isArray(body.tenants) ? body.tenants : [];
   const valid = tenants.flatMap((t: { id?: unknown; brandName?: unknown; handle?: unknown }) =>
     isTenantId(t?.id)

@@ -111,6 +111,7 @@ import { coreClaimStore, claimOnce, ClaimStoreUnavailableError } from "../../cha
 import { coreEmailAdmission } from "../../chassis/src/external-members.ts";
 import { issuerHash, mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../chassis/src/portal-identity.ts";
 import { errMessage } from "../../chassis/src/errors.ts";
+import { personalTokenOf } from "../../chassis/src/personal-token.ts";
 import { escapeHtml } from "../../chassis/src/html-escape.ts";
 import {
   json,
@@ -761,7 +762,7 @@ function renewSessionCookie(req: IncomingMessage, res: ServerResponse): SessionC
 }
 
 export interface CoreHandoff {
-  serves(method: string, pathname: string): boolean;
+  serves(method: string, pathname: string, signedInOnly?: boolean): boolean;
   handle(req: IncomingMessage, res: ServerResponse): void;
   shell(req: IncomingMessage, res: ServerResponse): Promise<void>;
 }
@@ -1172,6 +1173,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (/^\/assets\/[a-zA-Z0-9_.-]+$/.test(pathname)) return core.shell(withoutInternalHeaders(req), res);
   }
 
+  if (personalTokenOf(req.headers.authorization) !== null && core?.serves(method, pathname, true))
+    return core.handle(withoutInternalHeaders(req), res);
   if (!isAppPath) session ??= staleSession;
   if (!session) {
     if (staleSession) return identityUnavailable(req, res);

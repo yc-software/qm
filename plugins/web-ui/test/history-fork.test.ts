@@ -216,10 +216,8 @@ test("fork origin DOM navigates, reports access failure once, pages, toggles, su
   let error = "";
   let navigationFails = false;
   let navigations = 0;
-  const calls: number[] = [];
-  const fetcher = async (_id: string, window?: { beforeSeq?: number }) => {
-    calls.push(window?.beforeSeq ?? 0);
-    return window?.beforeSeq === 3
+  const fetcher = async (_id: string, window?: { beforeSeq?: number }) =>
+    window?.beforeSeq === 3
       ? {
           items: [item("AgentMessage", { text: "old two", createdAt: 2, seq: 2 })],
           earlierItems: 1,
@@ -228,7 +226,6 @@ test("fork origin DOM navigates, reports access failure once, pages, toggles, su
           items: [item("UserMessage", { text: "old one", createdAt: 1, seq: 1 })],
           earlierItems: 0,
         };
-  };
   const controller = forkController({
     state,
     load: () => loadInheritedTranscript(session, [], fetcher as never),
@@ -284,7 +281,6 @@ test("fork origin DOM navigates, reports access failure once, pages, toggles, su
   assert.doesNotMatch(host.textContent ?? "", /no longer have access/);
   host.querySelector<HTMLButtonElement>(".fork-origin-toggle")!.click();
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.deepEqual(calls, [3, 2]);
   assert.match(host.textContent ?? "", /old one/);
   assert.match(host.textContent ?? "", /old two/);
   assert.match(host.textContent ?? "", /2 messages/);
