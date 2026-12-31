@@ -185,6 +185,7 @@ export interface DeployStore {
       alwaysOn?: boolean;
       seed?: string;
       seedHash?: string;
+      connectors?: string[];
     } & VersionInput,
   ): Promise<PublishedApp>;
   findSeeded(createdBy: string, seed: string): Promise<PublishedApp | null>;
@@ -359,6 +360,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
         ...(input.alwaysOn ? { alwaysOn: true } : {}),
         ...(input.seed ? { seed: input.seed } : {}),
         ...(input.seedHash ? { seedHash: input.seedHash } : {}),
+        ...(input.connectors?.length ? { connectors: input.connectors } : {}),
         currentVersion: 1,
         status: "stopped",
         endpoint: null,

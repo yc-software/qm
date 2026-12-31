@@ -64,6 +64,7 @@ export interface DeployInput extends RedeployInput {
   thumbnail?: string;
   seed?: string;
   seedHash?: string;
+  seedLoan?: { hosts: string[]; signOff: SigningAppActor["signOff"] };
 }
 
 export type Reach =
@@ -333,9 +334,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     throw new DeployAccessError("external_sharing_disabled", EXTERNAL_APP_SHARING_OFF);
   }
   const recordAudit = (e: AuditEvent): void => recordAuditInBinding(deps.auditLog, e);
-  async function withdrawLoan(d: PublishedApp, actor: string | undefined, detail: string): Promise<void> {
-    if (!d.connectors) return;
-    await deps.deployStore.setConnectors(d.id, undefined);
+  function auditLoan(d: PublishedApp, actor: string | undefined, detail: string) {
     recordAudit({
       at: Date.now(),
       principalId: actor ?? "unknown",
@@ -344,6 +343,11 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       scopeLabel: d.ownerScopeId,
       detail,
     });
+  }
+  async function withdrawLoan(d: PublishedApp, actor: string | undefined, detail: string): Promise<void> {
+    if (!d.connectors) return;
+    await deps.deployStore.setConnectors(d.id, undefined);
+    auditLoan(d, actor, detail);
   }
   async function withdrawLoanUnlessPublisher(d: PublishedApp, actor: string | undefined): Promise<void> {
     if (!samePerson(actor, d.createdBy))
@@ -697,6 +701,32 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     return (await deps.deployStore.get(d.id))!;
   }
 
+  async function approvedConnectors(
+    d: Pick<PublishedApp, "id" | "name" | "ownerScopeId" | "createdBy" | "public">,
+    connectors: string[],
+    actor: SigningAppActor,
+  ) {
+    if (!samePerson(d.createdBy, actor.createdBy))
+      throw new DeployAccessError(
+        "forbidden",
+        `only the person who published "${d.name ?? d.id}" can lend it their connectors`,
+      );
+    const hosts = [...new Set(connectors.map((host) => host.toLowerCase()))].sort();
+    const unknown = hosts.filter((host) => !CONNECTOR_HOSTS.includes(host));
+    if (unknown.length)
+      throw new DeployAccessError("unknown_connector", `not a connected-app host: ${unknown.join(", ")}`);
+    if (hosts.length && d.public)
+      throw new DeployAccessError("forbidden", "a public app cannot borrow connectors; make it restricted first");
+    if (hosts.length && !inPublisherLibrary(d))
+      throw new DeployAccessError(
+        "forbidden",
+        "an app outside its publisher's own library cannot borrow connectors; move it back there first",
+      );
+    const lend = `Lend app ${d.name ?? d.id} your connected apps: ${hosts.join(", ")}`;
+    if (hosts.length && !(await actor.signOff(lend))) return null;
+    return hosts;
+  }
+
   async function deploy(input: DeployInput, embedAncestors?: string[]) {
     if (input.name !== undefined) {
       validateName(input.name);
@@ -719,21 +749,33 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       });
     }
     return withDeployLock(id, async () => {
-      const d = await deps.deployStore.create({
+      const identity = {
         id,
         ownerScopeId: input.ownerScopeId,
         createdBy: input.createdBy,
+        ...(input.name !== undefined ? { name: input.name } : {}),
+      };
+      const connectors =
+        input.seed && input.seedLoan
+          ? await approvedConnectors(identity, input.seedLoan.hosts, {
+              createdBy: input.createdBy,
+              signOff: input.seedLoan.signOff,
+            })
+          : null;
+      const d = await deps.deployStore.create({
+        ...identity,
+        ...(connectors?.length ? { connectors } : {}),
         entrypoint: input.entrypoint,
         snapshotDir,
         files: input.files,
         ...(homeDir ? { homeDir } : {}),
-        ...(input.name !== undefined ? { name: input.name } : {}),
         ...(input.createdInScope !== undefined ? { createdInScope: input.createdInScope } : {}),
         ...(env ? { env } : {}),
         ...(input.alwaysOn !== undefined ? { alwaysOn: input.alwaysOn } : {}),
         ...(input.seed ? { seed: input.seed } : {}),
         ...(input.seedHash ? { seedHash: input.seedHash } : {}),
       });
+      if (connectors?.length) auditLoan(d, input.createdBy, connectors.join(","));
       if (input.thumbnail !== undefined || embedAncestors !== undefined)
         await settingsLocked(d, {
           ...(input.thumbnail !== undefined ? { thumbnail: input.thumbnail } : {}),
@@ -854,38 +896,14 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     appThumbnail: (id) => deps.deployStore.thumbnailOf(id),
     setAppThumbnail: (id, thumbnail, actor) => withLockedId(id, (d) => settingsLocked(d, { thumbnail }, actor)),
 
-    async setAppConnectors(idOrName, connectors, actor) {
-      return withLockedApp(idOrName, async (d) => {
-        if (!samePerson(d.createdBy, actor.createdBy))
-          throw new DeployAccessError(
-            "forbidden",
-            `only the person who published "${d.name ?? d.id}" can lend it their connectors`,
-          );
-        const hosts = [...new Set(connectors.map((host) => host.toLowerCase()))].sort();
-        const unknown = hosts.filter((host) => !CONNECTOR_HOSTS.includes(host));
-        if (unknown.length)
-          throw new DeployAccessError("unknown_connector", `not a connected-app host: ${unknown.join(", ")}`);
-        if (hosts.length && d.public)
-          throw new DeployAccessError("forbidden", "a public app cannot borrow connectors; make it restricted first");
-        if (hosts.length && !inPublisherLibrary(d))
-          throw new DeployAccessError(
-            "forbidden",
-            "an app outside its publisher's own library cannot borrow connectors; move it back there first",
-          );
-        const lend = `Lend app ${d.name ?? d.id} your connected apps: ${hosts.join(", ")}`;
-        if (hosts.length && !(await actor.signOff(lend))) return d;
+    setAppConnectors: (idOrName, connectors, actor) =>
+      withLockedApp(idOrName, async (d) => {
+        const hosts = await approvedConnectors(d, connectors, actor);
+        if (!hosts) return d;
         await deps.deployStore.setConnectors(d.id, hosts.length ? hosts : undefined);
-        recordAudit({
-          at: Date.now(),
-          principalId: actor.createdBy,
-          action: "deploy_connectors",
-          resource: appRef(d.id),
-          scopeLabel: d.ownerScopeId,
-          detail: hosts.join(",") || "(none)",
-        });
+        auditLoan(d, actor.createdBy, hosts.join(",") || "(none)");
         return (await deps.deployStore.get(d.id))!;
-      });
-    },
+      }),
 
     async canSetAppPublic(idOrName, actor) {
       const d = await getApp(idOrName);
