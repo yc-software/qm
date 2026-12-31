@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { samePerson } from "../directory/person.ts";
 import { assertWatch, submissionHead, validateEdit, type WatchWrite } from "./watch.ts";
 import { effectiveFire, isPullKey } from "../auto-pilot/pull-watch.ts";
 import type { Destination } from "../types.ts";
@@ -62,10 +63,12 @@ export interface CreateCronInput extends CreateTriggerInput {
   sessionRef?: string;
   script?: CronScript;
   sharedFrom?: string;
+  fullAutonomy?: true;
 }
 
 export interface CronPatch {
   expectedAuthority?: Pick<Cron, "owner" | "ownerScopeId">;
+  titleEditor?: string;
   runtime?: Cron["runtime"];
   title?: string;
   action?: string | null;
@@ -79,6 +82,7 @@ export interface CronPatch {
   script?: CronScript | null;
   forkedAt?: number;
   sharedFrom?: null;
+  fullAutonomy?: true | null;
 }
 
 const DEFAULT_FIRE_RUNNING_STALE_MS = 24 * 60 * 60 * 1000;
@@ -106,7 +110,11 @@ export interface CronStore {
   delete(id: string): Promise<void>;
   setEnabled(id: string, enabled: boolean): Promise<void>;
   setDestination(id: string, destination: Destination | undefined): Promise<void>;
-  beginFire(id: string, entry: CronFireLogEntry, opts?: { exclusive?: boolean }): Promise<BeginFireResult>;
+  beginFire(
+    id: string,
+    entry: CronFireLogEntry,
+    opts?: { exclusive?: boolean; unlessFiredSince?: number },
+  ): Promise<BeginFireResult>;
   sweepStrandedFires(now: number): Promise<number>;
   runningFires(now: number): Promise<CronFireRecord[]>;
   pruneFires(now: number): Promise<number>;
@@ -114,7 +122,11 @@ export interface CronStore {
   listFires(id: string, opts?: { limit?: number }): Promise<{ runs: CronFireLogEntry[]; total: number }>;
   firesByThreadRefs(threadRefs: readonly string[]): Promise<CronFireRecord[]>;
   latestFireForThread(id: string, threadRef: string): Promise<CronFireLogEntry | undefined>;
-  setFireNote(id: string, note: CronFireNote): Promise<"applied" | "superseded" | "missing">;
+  setFireNote(
+    id: string,
+    note: CronFireNote,
+    options: { editor: string },
+  ): Promise<"applied" | "superseded" | "missing">;
   markFired(fired: Pick<Cron, "id" | "schedule">, at: number, scheduledAt?: number): Promise<void>;
   retireCompleted(fired: Pick<Cron, "id" | "schedule">): Promise<void>;
   markAttempted(id: string, at: number): Promise<void>;
@@ -160,10 +172,33 @@ function advanced(cron: Cron, scheduledAt: number, at: number): Cron {
   return { ...rest, lastFiredAt: at, ...(next !== undefined ? { nextFireAt: next } : {}) };
 }
 
-function applyCronEdit(before: Cron, fields: Partial<Cron>, expected: CronPatch["expectedAuthority"]) {
+function ownerTitleHash(owner: string, title: string): string {
+  return hashId([contentPart([owner, title])], 64);
+}
+
+export function ownerCronContext(cron: Cron): boolean {
+  const writer = cron.lastFireNote?.by;
+  return (
+    (!cron.title || cron.ownerTitleHash === ownerTitleHash(cron.owner, cron.title)) &&
+    (writer === undefined || samePerson(writer, cron.owner))
+  );
+}
+
+function applyCronEdit(before: Cron, fields: Partial<Cron>, { expectedAuthority: expected, titleEditor }: CronPatch) {
   if (expected && (before.owner !== expected.owner || before.ownerScopeId !== expected.ownerScopeId))
     throw new Error("cron ownership changed during the edit");
-  return validateEdit(before, fields);
+  const next = validateEdit(before, fields);
+  if (!samePerson(before.owner, next.owner)) {
+    delete next.ownerTitleHash;
+    if (next.lastFireNote && next.lastFireNote.by === undefined)
+      next.lastFireNote = { ...next.lastFireNote, by: before.owner };
+  }
+  if ("title" in fields) {
+    if (next.title && samePerson(titleEditor, next.owner)) next.ownerTitleHash = ownerTitleHash(next.owner, next.title);
+    else delete next.ownerTitleHash;
+  }
+  if (!ownerCronContext(next)) delete next.fullAutonomy;
+  return next;
 }
 
 function cronFields(patch: CronPatch): Partial<Cron> {
@@ -186,6 +221,7 @@ function cronFields(patch: CronPatch): Partial<Cron> {
   if (patch.script !== undefined) fields.script = patch.script ?? undefined;
   if (patch.forkedAt !== undefined) fields.forkedAt = patch.forkedAt;
   if (patch.sharedFrom === null) fields.sharedFrom = undefined;
+  if (patch.fullAutonomy !== undefined) fields.fullAutonomy = patch.fullAutonomy ?? undefined;
   return fields;
 }
 
@@ -234,6 +270,7 @@ export function createCronStore(
         schedule,
         ...(nextFireAt !== undefined ? { nextFireAt } : {}),
         ...(title ? { title } : {}),
+        ...(title && !input.sharedFrom ? { ownerTitleHash: ownerTitleHash(input.owner, title) } : {}),
         ...(input.action !== undefined ? { action: input.action } : {}),
         ...(input.message !== undefined ? { message: input.message } : {}),
         ...(input.loopId ? { loopId: input.loopId } : {}),
@@ -241,6 +278,7 @@ export function createCronStore(
         ...(input.runtime ? { runtime: input.runtime } : {}),
         ...(input.script ? { script: input.script } : {}),
         ...(input.sharedFrom ? { sharedFrom: input.sharedFrom } : {}),
+        ...(input.fullAutonomy ? { fullAutonomy: true as const } : {}),
       }));
       if (key !== undefined) {
         if (
@@ -272,12 +310,11 @@ export function createCronStore(
     pendingWatches: (tenant, ownerScopeId, owner, sessionRefs, since) =>
       backing.transaction(tenant, async (client) => {
         const { rows } = await client.query<{ watch: Cron }>(
-          `SELECT json - ARRAY['action','script','message','destination','lastFireNote','title','runtime','watchSubmitSha','watchedHeadSha','directMergeClaimed'] AS watch
+          `SELECT json - ARRAY['action','script','message','destination','lastFireNote','title','ownerTitleHash','runtime','watchSubmitSha','watchedHeadSha','directMergeClaimed'] AS watch
          FROM crons
          WHERE tenant_id = $1 AND lower(json->>'ownerScopeId') = lower($2) AND json->>'ownerScopeId' = $2
-           AND json->>'owner' = $3 AND json->>'sessionRef' = ANY($4::text[]) AND json->'enabled' = 'true'::jsonb
-           AND json->'archived' IS DISTINCT FROM 'true'::jsonb AND json ? 'watchKey'
-           AND jsonb_typeof(json->'nextFireAt') = 'number' AND json->'createdAt' >= to_jsonb($5::bigint)`,
+           AND json->>'owner' = $3 AND json->>'sessionRef' = ANY($4::text[]) AND json ? 'watchKey'
+           AND json->'createdAt' >= to_jsonb($5::bigint)`,
           [tenant.id, ownerScopeId, owner, sessionRefs, since],
         );
         return rows.map((row) => row.watch).filter(reusableWatch);
@@ -285,7 +322,7 @@ export function createCronStore(
     copiesOf,
     async update(id, patch) {
       const own = cronFields(patch);
-      return backing.update(id, (before) => applyCronEdit(before, own, patch.expectedAuthority));
+      return backing.update(id, (before) => applyCronEdit(before, own, patch));
     },
     async updateLinked(id, patch, linked) {
       const before = await backing.get(id);
@@ -300,7 +337,7 @@ export function createCronStore(
           id,
           apply: (c) => {
             if (!c) return null;
-            const next = applyCronEdit(c, own, patch.expectedAuthority);
+            const next = applyCronEdit(c, own, patch);
             sourceNext = next;
             return next;
           },
@@ -323,6 +360,8 @@ export function createCronStore(
               else Object.assign(next, { [key]: sourceNext[key] });
             }
             if (next.message !== undefined || !next.action?.trim()) delete next.runtime;
+            delete next.ownerTitleHash;
+            delete next.fullAutonomy;
             assertCronRuntime(next);
             return next;
           },
@@ -339,7 +378,7 @@ export function createCronStore(
     },
     async beginFire(id, entry, opts) {
       if ((await backing.get(id)) === null) return { begun: false };
-      if (opts?.exclusive) return fires.beginExclusive(id, entry, staleRunningMs);
+      if (opts?.exclusive) return fires.beginExclusive(id, entry, staleRunningMs, opts.unlessFiredSince);
       await fires.record(id, entry);
       return { begun: true };
     },
@@ -356,11 +395,15 @@ export function createCronStore(
     listFires: (id, opts) => fires.listByCron(id, opts),
     firesByThreadRefs: (threadRefs) => fires.listByThreadRefs(threadRefs),
     latestFireForThread: (id, threadRef) => fires.latestForThread(id, threadRef),
-    async setFireNote(id, note) {
+    async setFireNote(id, note, { editor }) {
       let applied = false;
       const apply = (cron: Cron): Cron => {
         applied = !(cron.lastFireNote && cron.lastFireNote.at > note.at);
-        return applied ? { ...cron, lastFireNote: note } : cron;
+        if (!applied) return cron;
+        const lastFireNote = samePerson(editor, cron.owner) ? note : { ...note, by: editor };
+        const next = { ...cron, lastFireNote };
+        if (!ownerCronContext(next)) delete next.fullAutonomy;
+        return next;
       };
       if ((await backing.update(id, apply)) === null) return "missing";
       return applied ? "applied" : "superseded";

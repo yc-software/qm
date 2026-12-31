@@ -2,6 +2,7 @@ import { settingsChoice, settingsSection as titledSection } from "./settings-lay
 import "./onboarding-welcome";
 import "./slack-account";
 import "./model-connect";
+import "./personal-tokens";
 import {
   alwaysSteer,
   fetchUiState,
@@ -16,6 +17,7 @@ import { approvalGrantRows, loadApprovalGrants } from "./approval-grants";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Download, LogOut, Monitor, Moon, Sun, type IconNode } from "lucide";
 import { icon } from "./icons";
+import { switchTrack } from "./switch";
 import { appState, can, signOut } from "./shell";
 import { hashTarget, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { brandName, fieldSelect } from "./ui";
@@ -243,7 +245,7 @@ function choiceRow(
 
 function openBehaviorRow(): TemplateResult {
   return choiceRow(
-    "When QM opens",
+    `When ${brandName()} opens`,
     "Reopen the conversations you had open last time, or start on a new chat.",
     [
       { value: false, label: "Last session" },
@@ -269,7 +271,7 @@ function pinPromptRow(): TemplateResult {
 
 function sendWhileWorkingRow(): TemplateResult {
   return choiceRow(
-    "Sending while QM is working",
+    `Sending while ${brandName()} is working`,
     `Steer folds your message into the running task instead of waiting for it to finish. Press ${modKey}↵ to do the other one for a single message.`,
     [
       { value: false, label: "Queue" },
@@ -389,7 +391,7 @@ function desktopRow(): TemplateResult {
     <div class="settings-row">
       <div class="settings-row-copy">
         <div class="settings-row-title">Desktop app</div>
-        <div class="settings-row-note">QM for Mac. Requires Apple Silicon and macOS 13 or later.</div>
+        <div class="settings-row-note">${brandName()} for Mac. Requires Apple Silicon and macOS 13 or later.</div>
       </div>
       <a class="btn settings-row-action" href=${desktopDownloadUrl()} target="_blank" rel="noreferrer noopener">
         ${icon(Download, 15)}<span>Download for Mac</span>
@@ -410,6 +412,55 @@ function accountRow(): TemplateResult {
       </div>
       <button class="btn settings-row-action" type="button" @click=${() => void signOut()}>
         ${icon(LogOut, 15)}<span>Sign out</span>
+      </button>
+    </div>
+  `;
+}
+
+const fullAutonomy = { requested: false, busy: true, on: false, error: "" };
+
+async function syncFullAutonomy(on?: boolean): Promise<void> {
+  fullAutonomy.busy = true;
+  fullAutonomy.error = "";
+  drawSettings();
+  try {
+    const change = on === undefined ? {} : { method: "PUT", body: JSON.stringify({ on }) };
+    fullAutonomy.on = (await api<{ on: boolean }>("/api/full-autonomy", change)).on;
+  } catch (error) {
+    reportHandledError("web:full_autonomy", error);
+    fullAutonomy.error = `Could not ${on === undefined ? "load" : "change"} this setting: ${errMessage(error)}`;
+  }
+  fullAutonomy.busy = false;
+  drawSettings();
+}
+
+function fullAutonomyRow(): TemplateResult {
+  if (!fullAutonomy.requested) {
+    fullAutonomy.requested = true;
+    queueMicrotask(() => void syncFullAutonomy());
+  }
+  return html`
+    <div class="settings-row">
+      <div class="settings-row-copy">
+        <div class="settings-row-title">Full autonomy</div>
+        <div class="settings-row-note">
+          ${
+            fullAutonomy.error
+              ? html`<span class="settings-row-error">${fullAutonomy.error}</span>`
+              : `${brandName()} stops asking for your approval and works until the task is done. In your private chats it can send, buy, share, merge and run commands on your Mac without checking, and something it reads could lead it to. Turn this off and it asks again from its next step.`
+          }
+        </div>
+      </div>
+      <button
+        class="settings-switch"
+        type="button"
+        role="switch"
+        aria-label="Full autonomy"
+        aria-checked=${fullAutonomy.on ? "true" : "false"}
+        ?disabled=${fullAutonomy.busy}
+        @click=${() => void syncFullAutonomy(!fullAutonomy.on)}
+      >
+        ${switchTrack(fullAutonomy.on)}
       </button>
     </div>
   `;
@@ -511,8 +562,10 @@ function generalPane(): TemplateResult {
       ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()}`)}
       ${can("voice") ? titledSection("Voice", voiceRow()) : nothing}
       ${titledSection("Sidebar", html`${sidebarSurfaceRow()} ${sidebarGroupingRow()}`)}
+      ${can("auto-pilot") ? titledSection("Auto-pilot", fullAutonomyRow()) : nothing}
       ${titledSection("Approvals", approvalGrantRows(drawSettings), { id: "approvals" })}
       ${titledSection("Account", accountRow())}
+      <qm-personal-tokens></qm-personal-tokens>
     </div>
   `;
 }

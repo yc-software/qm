@@ -169,7 +169,7 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
           type="button"
           id="sharing-posture-inherit"
           @click=${inheritSharing}
-          ?hidden=${s.scope.startsWith("org:") || s.context.sharingPostureOverride == null}
+          ?hidden=${orgScope(s.scope) || s.context.sharingPostureOverride == null}
         >
           Follow organization
         </button>
@@ -290,7 +290,7 @@ function changeField(s: GovernanceState, field: string, event: Event, convert = 
   s.change(field, convert(input.type === "checkbox" ? input.checked : input.value));
 }
 function sharingLabel(s: GovernanceState): string {
-  const inherited = s.scope.startsWith("org:") ? "Default" : "Following organization";
+  const inherited = orgScope(s.scope) ? "Default" : "Following organization";
   return (
     (s.context.sharingPostureOverride == null
       ? inherited
@@ -431,14 +431,14 @@ let policyPresent = false;
 const tester = { sample: "", result: "Enter a sample command to test the scope policy.", tone: "", busy: false };
 
 const scopePath = (scope: string) => "/api/scopes/" + encodeURIComponent(scope);
-const orgScope = () => page.scope.startsWith("org:");
+const orgScope = (scope = page.scope) => scope.startsWith("org:");
 const stale = (scope: string, token: number) => page.scope !== scope || generation !== token || !page.host.isConnected;
 const viewLink = (view: string, label: string) =>
   html`<a class="viewlink" href=${page.href(view, { scope: orgScope() || view === "judgments" ? null : page.scope })}
     >${label}</a
   >`;
 
-const scopeName = (scope = page.scope) => (scope.startsWith("org:") ? "Organization · " + page.org : shortName(scope));
+const scopeName = (scope = page.scope) => (orgScope(scope) ? "Organization · " + page.org : shortName(scope));
 
 function draw() {
   if (!page?.host.isConnected) return;

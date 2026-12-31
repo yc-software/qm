@@ -468,9 +468,7 @@ export function fitSnapshot(
     if (value === undefined) continue;
     truncated.push(field);
     if (typeof value === "string" && field !== "screenshot") {
-      out[field] = value.slice(0, Math.max(0, value.length - over));
-      while (byteLength({ ...out, truncated }) > budget && (out[field] as string).length)
-        out[field] = (out[field] as string).slice(0, Math.floor((out[field] as string).length * 0.9));
+      out[field] = value.slice(0, Math.max(0, value.length - over)).toWellFormed();
     } else delete out[field];
   }
   return truncated.length ? { ...out, truncated } : out;

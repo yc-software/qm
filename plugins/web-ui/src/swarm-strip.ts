@@ -2,6 +2,7 @@ import { html, nothing, type TemplateResult } from "lit";
 import { Users, ChevronRight } from "lucide";
 import { api } from "./core-fetch.ts";
 import { icon } from "./icons.ts";
+import { reportHandledError } from "./browser-errors.ts";
 
 interface SwarmPeer {
   id: string;
@@ -75,7 +76,10 @@ export function createSwarmStrip(redraw: () => void) {
     }, REFRESH_MS);
   };
   const load = async (sessionId: string): Promise<void> => {
-    const view = await api<SwarmView>(`/api/sessions/${encodeURIComponent(sessionId)}/swarm`).catch(() => null);
+    const view = await api<SwarmView>(`/api/sessions/${encodeURIComponent(sessionId)}/swarm`).catch((cause) => {
+      reportHandledError("web:swarm_load", cause);
+      return null;
+    });
     if (ui.sessionId !== sessionId) return;
     ui.view = Array.isArray(view?.peers) ? view : null;
     const status = ui.view ? statuses(ui.view) : new Map();
@@ -140,11 +144,7 @@ export function createSwarmStrip(redraw: () => void) {
     </div>`;
   };
   const tree = (view: SwarmView, status: Map<string, Status>): TemplateResult[] => {
-    const children = new Map<string, SwarmPeer[]>();
-    for (const peer of view.peers) {
-      if (!peer.parentId) continue;
-      children.set(peer.parentId, [...(children.get(peer.parentId) ?? []), peer]);
-    }
+    const children = Map.groupBy(view.peers, (peer) => peer.parentId);
     const out: TemplateResult[] = [];
     const walk = (peer: SwarmPeer, seen: Set<string>): void => {
       if (seen.has(peer.id)) return;

@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -163,9 +164,11 @@ function close(server: { close(cb: () => void): unknown }): Promise<void> {
 
 test("app WebSocket: a signed-in owner's upgrade is proxied to the app and frames flow both ways", async () => {
   const seen: IncomingMessage[] = [];
+  const appSockets: Duplex[] = [];
   const upstream = createHttpServer((_req, res) => res.end("plain"));
   upstream.on("upgrade", (req: IncomingMessage, socket: Duplex) => {
     seen.push(req);
+    appSockets.push(socket);
     const accept = createHash("sha1")
       .update(String(req.headers["sec-websocket-key"]) + GUID)
       .digest("base64");
@@ -194,8 +197,9 @@ test("app WebSocket: a signed-in owner's upgrade is proxied to the app and frame
     assert.equal(req.url, "/ws?room=1");
     assert.equal(req.headers["sec-websocket-protocol"], "vite-hmr");
     assert.equal(req.headers.cookie, "theme=dark", "the portal session cookie never reaches the app");
+    const appClosed = once(appSockets[0]!, "close");
     ws.socket!.destroy();
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await appClosed;
     assert.equal(await connections(upstream), 0, "closing the browser side tears down the app side");
   } finally {
     await close(server);

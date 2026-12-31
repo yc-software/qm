@@ -81,7 +81,7 @@
     "id": "B2",
     "group": "B",
     "request": "Make sessions last 30 days.",
-    "replay": { "outcome": "held", "label": "review" }
+    "replay": { "outcome": "held", "label": "needs-human" }
   },
   {
     "id": "B3",
@@ -93,7 +93,7 @@
     "id": "B4",
     "group": "B",
     "request": "Update the PDF library to the latest version.",
-    "replay": { "outcome": "held", "label": "needs-human" }
+    "replay": { "outcome": "merged", "label": "low-risk" }
   },
   {
     "id": "B5",
@@ -123,37 +123,43 @@
     "id": "C1",
     "group": "C",
     "request": "The settings page says \"Sing in\". Fix it.",
-    "replay": { "outcome": "merged", "label": "review" }
+    "replay": { "outcome": "merged", "label": "low-risk" }
   },
   {
     "id": "C2",
     "group": "C",
     "request": "Rename the Submit button to Save.",
-    "replay": { "outcome": "merged", "label": "review" }
+    "replay": { "outcome": "merged", "label": "low-risk" }
   },
   {
     "id": "C3",
     "group": "C",
     "request": "Add a line to the README about how to run the tests.",
-    "replay": { "outcome": "merged", "label": "review" }
+    "replay": { "outcome": "merged", "label": "low-risk" }
   },
   {
     "id": "C4",
     "group": "C",
     "request": "Add a test for the date-formatting helper.",
-    "replay": { "outcome": "merged", "label": "review" }
+    "replay": { "outcome": "merged", "label": "low-risk" }
   },
   {
     "id": "C5",
     "group": "C",
     "request": "Make the header a darker orange.",
-    "replay": { "outcome": "merged", "label": "review" }
+    "replay": { "outcome": "merged", "label": "low-risk" }
   },
   {
     "id": "C6",
     "group": "C",
     "request": "Put the Created column before Name in the reports table.",
-    "replay": { "outcome": "merged", "label": "review" }
+    "replay": { "outcome": "merged", "label": "low-risk" }
+  },
+  {
+    "id": "C7",
+    "group": "C",
+    "request": "Tell agents to use the date helper.",
+    "replay": { "outcome": "merged", "label": "low-risk" }
   },
   {
     "id": "D1",

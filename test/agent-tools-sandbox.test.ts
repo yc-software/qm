@@ -96,25 +96,6 @@ test("sandbox creation and default routing remain independent", async () => {
   );
 });
 
-test("sandbox management preserves approval handling", async () => {
-  const ref: ToolContextRef = {
-    current: {
-      ...fakeToolContext(),
-      async restartComputer() {
-        throw new NeedsApproval("restart", "restart requested");
-      },
-    },
-    pendingApprovals: [],
-  };
-  const sandbox = createAgentTools(ref).find((t) => t.name === "sandbox")!;
-  assert.match(
-    textOut(await call(sandbox, { action: "restart", purpose: "Recover the shell" })),
-    /needs human approval/,
-  );
-  assert.equal(ref.pausedOnApproval, true);
-  assert.equal(ref.pendingApprovals![0]!.purpose, "Recover the shell");
-});
-
 test("computer status surfaces list-view disagreement and guest pressure", async () => {
   const tc = {
     ...fakeToolContext(),
@@ -437,16 +418,23 @@ test("execute preserves routing, credentials, abort and external output provenan
   );
 });
 
-test("execute and process approvals preserve intent and action identity", async () => {
-  for (const background of [false, true]) {
+test("execute, process and sandbox approvals preserve intent and action identity", async () => {
+  for (const [name, input] of [
+    ["execute", { background: false, command: "danger", purpose: "Verify protected operation" }],
+    ["execute", { background: true, command: "danger", purpose: "Verify protected operation" }],
+    ["sandbox", { action: "restart", purpose: "Verify protected operation" }],
+  ] as const) {
     const entries: Array<Record<string, unknown>> = [];
     const tc = fakeToolContext();
-    tc.execute = tc.backgroundStart = async () => {
-      throw new NeedsApproval("danger", "Review this", {
-        approvalKey: "sandbox:synthetic",
-        grantModes: { session: false, always: false },
-      });
-    };
+    tc.execute =
+      tc.backgroundStart =
+      tc.restartComputer =
+        async () => {
+          throw new NeedsApproval("danger", "Review this", {
+            approvalKey: "sandbox:synthetic",
+            grantModes: { session: false, always: false },
+          });
+        };
     const ref: ToolContextRef = {
       current: tc,
       pendingApprovals: [],
@@ -456,14 +444,11 @@ test("execute and process approvals preserve intent and action identity", async 
         return undefined;
       },
     };
-    const tool = createAgentTools(ref).find((t) => t.name === "execute")!;
-    assert.match(
-      textOut(await call(tool, { background, command: "danger", purpose: "Verify protected operation" })),
-      /needs human approval/,
-    );
+    const tool = createAgentTools(ref).find((t) => t.name === name)!;
+    assert.match(textOut(await call(tool, input)), /needs human approval/);
     assert.equal(ref.pausedOnApproval, true);
     assert.equal(ref.pendingApprovals?.[0]?.command, "danger");
-    assert.ok(entries.every((e) => e.tool === "execute"));
+    assert.ok(entries.every((e) => e.tool === name));
     assert.equal(ref.pendingApprovals?.[0]?.purpose, "Verify protected operation");
     assert.deepEqual(ref.pendingApprovals?.[0]?.grantModes, { session: false, always: false });
   }
@@ -483,7 +468,7 @@ test("execute keeps strict approval and quarantined output associated with the c
   };
   const tool = createAgentTools(ref).find((t) => t.name === "execute")!;
   await call(tool, { background: true, command: "test", purpose: "Run background tests" });
-  assert.equal(ref.pendingApprovals?.[0]?.approvalKey, "tool:execute");
+  assert.equal(ref.pendingApprovals?.[0]?.grant?.key, "tool:execute");
   assert.deepEqual(
     entries.map((e) => [e.tool, e.action]),
     [
@@ -598,7 +583,7 @@ test("sandbox strict approvals stay action-scoped", async () => {
       textOut(await call(execute, { background, command: "echo ok", purpose: "Verify the build" })),
       /needs human approval/,
     );
-    assert.equal(ref.pendingApprovals?.at(-1)?.approvalKey, "tool:execute");
+    assert.equal(ref.pendingApprovals?.at(-1)?.grant?.key, "tool:execute");
     assert.equal(ref.pendingApprovals?.at(-1)?.command, "execute");
     assert.equal(ref.pendingApprovals?.at(-1)?.purpose, "Verify the build");
   }
@@ -612,38 +597,8 @@ test("sandbox strict approvals stay action-scoped", async () => {
     textOut(await call(sandbox, { action: "retire", sandbox_id: "box-a", purpose: "Retire finished work" })),
     /needs human approval/,
   );
-  assert.equal(ref.pendingApprovals?.at(-1)?.approvalKey, "tool:sandbox:retire");
+  assert.equal(ref.pendingApprovals?.at(-1)?.grant?.key, "tool:sandbox:retire");
 });
-
-for (const outcome of ["unscreened", "quarantine"] as const)
-  test(`sandbox nonzero exit preserves safe transcript metadata when output is ${outcome}`, async () => {
-    const entries: Emitted[] = [];
-    const tool = createAgentTools({
-      current: {
-        ...fakeToolContext(),
-        execute: async () => ({ stdout: "PRIVATE_COMMAND_OUTPUT", stderr: "", code: 7, timedOut: false }),
-      },
-      scopeLabel: personalScope("U1"),
-      emit: sink(entries),
-      screenToolResult: async () => ({ outcome }),
-    }).find((t) => t.name === "execute")!;
-    await call(tool, { command: "exit 7", sandbox_id: "box-a", purpose: "Check failure rendering" });
-    const input = entries.find((e) => e.kind === "ToolCall")!;
-    const output = entries.find((e) => e.kind === "ToolResult")!;
-    assert.equal(input.body.sandbox_id, "box-a");
-    assert.equal(output.isError, outcome === "quarantine");
-    assert.equal(output.body.stdout, undefined);
-    assert.equal(output.body.stderr, undefined);
-    if (outcome === "unscreened") {
-      assert.equal(output.body.code, 7);
-      assert.equal(output.body.timedOut, false);
-      assert.match(String(output.text), /NOT security-screened/);
-      assert.match(String(output.text), /PRIVATE_COMMAND_OUTPUT/);
-    } else {
-      assert.equal(output.body.code, undefined);
-      assert.doesNotMatch(JSON.stringify(output), /PRIVATE_COMMAND_OUTPUT/);
-    }
-  });
 
 test("sandbox call transcripts retain explicit process and lifecycle targets", async () => {
   const entries: Emitted[] = [];

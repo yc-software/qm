@@ -1,7 +1,6 @@
-import { decryptSecret, encryptSecret, type SecretKey } from "../connectors/connector-client-store.ts";
+import { decryptSecret, type SecretKey } from "../connectors/connector-client-store.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { tenantListeners } from "../tenants/cache.ts";
-import { claimThenBind } from "../tenants/claim.ts";
 import type { AttestAudience } from "../directory/person.ts";
 import type { McpRemoteTool } from "./mcp-client.ts";
 
@@ -63,23 +62,10 @@ const SECRET_FIELDS = ["bearerToken", "clientSecret"] as const;
 
 export type StoredMcpServer = McpServer & Partial<Record<`${(typeof SECRET_FIELDS)[number]}Enc`, string>>;
 
-function seal<T extends Partial<McpServer>>(server: T, key: SecretKey): T {
-  const out: T & Partial<StoredMcpServer> = { ...server };
-  for (const field of SECRET_FIELDS) {
-    if (!Object.hasOwn(server, field)) continue;
-    const value = server[field];
-    out[`${field}Enc`] = value === undefined ? undefined : encryptSecret(value, key);
-    out[field] = undefined;
-  }
-  return out;
-}
-
-export async function sealPlaintextMcpSecrets(backing: DurableMap<StoredMcpServer>, key: SecretKey): Promise<void> {
-  await claimThenBind(backing.claimTenants, async () => {
-    for (const [id, stored] of await backing.entries())
-      if (SECRET_FIELDS.some((field) => stored[field] !== undefined))
-        await backing.update(id, (current) => seal(current, key));
-  });
+function writable(server: StoredMcpServer): McpServer {
+  if (SECRET_FIELDS.some((field) => server[`${field}Enc`] !== undefined))
+    throw new Error("Cannot replace sealed MCP credentials on this release");
+  return server;
 }
 
 export function createMcpServerStore(backing: DurableMap<StoredMcpServer>, key: SecretKey): McpServerStore {
@@ -88,7 +74,10 @@ export function createMcpServerStore(backing: DurableMap<StoredMcpServer>, key: 
     const server = { ...stored };
     for (const field of SECRET_FIELDS) {
       const encrypted = stored[`${field}Enc`];
-      if (encrypted !== undefined) server[field] = decryptSecret(encrypted, key);
+      if (encrypted === undefined) continue;
+      if (stored[field] !== undefined) throw new Error("conflicting MCP credential fields");
+      if (!encrypted.startsWith("v2:")) throw new Error("unsupported MCP credential format");
+      server[field] = decryptSecret(encrypted, key);
       delete server[`${field}Enc`];
     }
     return server;
@@ -103,11 +92,21 @@ export function createMcpServerStore(backing: DurableMap<StoredMcpServer>, key: 
       return server && open(server);
     },
     put: async (server) => {
-      await backing.put(server.id, seal(server, key));
+      await backing.mutateMany([
+        {
+          id: server.id,
+          apply: (current) => {
+            if (current) writable(current);
+            return server;
+          },
+        },
+      ]);
       listeners.emit();
     },
     merge: async (id, patch) => {
-      await backing.merge(id, seal(patch, key));
+      if (SECRET_FIELDS.some((field) => Object.hasOwn(patch, field)))
+        await backing.update(id, (current) => ({ ...writable(current), ...patch }));
+      else await backing.merge(id, patch);
       listeners.emit();
     },
     delete: async (id) => {
