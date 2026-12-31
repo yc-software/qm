@@ -25,6 +25,11 @@ const TOTAL_BYTES = 48 * 1024 * 1024;
 const UPLOAD_BYTES = 20 * 1024 * 1024;
 const REPORT_ITEMS = 40;
 const REPORT_LINE_CHARS = 300;
+const CRASH_OUTPUT_LINES = 30;
+const SEVERITIES = ["crash", "agent command failed", "error"];
+const ERROR_WORDS = new Set(["error", "errors", "fatal", "failed", "failure", "exception", "traceback", "panic"]);
+const ERROR_LEVELS = new Set(["error", "fatal", "critical", "panic"]);
+const PINO_ERROR_LEVEL = 50;
 const HARNESS_SECRETS = new Set(["config.json", "model-token", "attach.sock", "supervisor.pid"]);
 
 const { values: flags } = parseArgs({
@@ -34,6 +39,7 @@ const { values: flags } = parseArgs({
     "codex-session": { type: "string", multiple: true, default: [] },
     "harness-dir": { type: "string", multiple: true, default: [] },
     path: { type: "string", multiple: true, default: [] },
+    "qm-transcript": { type: "string", multiple: true, default: [] },
     since: { type: "string" },
     out: { type: "string" },
     upload: { type: "string" },
@@ -201,15 +207,78 @@ for (const dir of flags["harness-dir"]) {
     if (!HARNESS_SECRETS.has(basename(path)))
       add("harness", path, join("harness", basename(dir), path.slice(resolve(dir).length + 1)));
 }
+for (const path of flags["qm-transcript"]) add("qm", path, join("qm", basename(path)));
 for (const pattern of flags.path)
   for (const path of expand(pattern)) add("log", path, join("files", path.replace(/^\/+/, "")));
 
-const problems = [];
-let problemCount = 0;
-const note = (source, text) => {
-  if (problemCount++ < REPORT_ITEMS)
-    problems.push({ source, text: scrubText(String(text)).replaceAll("\n", " ").slice(0, REPORT_LINE_CHARS) });
+const problems = new Map();
+const crashedPrograms = new Map();
+
+function withoutDigits(text) {
+  let out = "";
+  for (const ch of text)
+    if (ch < "0" || ch > "9") out += ch;
+    else if (!out.endsWith("#")) out += "#";
+  return out;
+}
+
+const note = (severity, source, text) => {
+  const line = scrubText(String(text)).replaceAll("\n", " ").trim().slice(0, REPORT_LINE_CHARS);
+  const key = `${severity}\u0000${withoutDigits(line)}`;
+  const seen = problems.get(key);
+  if (seen) {
+    seen.count++;
+    seen.sources.add(source);
+    return seen;
+  }
+  const problem = { severity, text: line, count: 1, sources: new Set([source]) };
+  problems.set(key, problem);
+  return problem;
 };
+
+const trimEnds = (word) => {
+  let start = 0;
+  let end = word.length;
+  const keep = (ch) => (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || (ch >= "0" && ch <= "9");
+  while (start < end && !keep(word[start])) start++;
+  while (end > start && !keep(word[end - 1])) end--;
+  return word.slice(start, end);
+};
+
+function errorWord(line) {
+  for (const raw of line.split(" ")) {
+    const word = trimEnds(raw);
+    if (ERROR_WORDS.has(word.toLowerCase())) return word;
+    if (!word.includes("/") && !word.includes(".") && (word.endsWith("Error") || word.endsWith("Exception")))
+      return word;
+  }
+  return undefined;
+}
+
+function between(text, start, end) {
+  const from = text.indexOf(start);
+  if (from < 0) return undefined;
+  const rest = text.slice(from + start.length);
+  const to = rest.indexOf(end);
+  return to < 0 ? undefined : rest.slice(0, to);
+}
+
+function supervisorCrash(line) {
+  if (line.includes(" exited: ") && line.includes("not expected)")) return between(line, " exited: ", " (");
+  if (line.includes(" gave up: ") && line.includes("FATAL")) return between(line, " gave up: ", " ");
+  return undefined;
+}
+
+function jsonProblems(name, entry) {
+  const level = entry.level ?? entry.severity;
+  const error = entry.error ?? entry.err;
+  const leveled = typeof level === "number" ? level >= PINO_ERROR_LEVEL : ERROR_LEVELS.has(String(level).toLowerCase());
+  if (!leveled && !(error && typeof error !== "boolean")) return false;
+  const what = error?.message ?? error ?? entry.message ?? entry.msg;
+  note("error", name, typeof what === "string" ? what : JSON.stringify(entry));
+  return true;
+}
+
 function textOf(content) {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return JSON.stringify(content);
@@ -227,13 +296,17 @@ function claudeProblems(name, text) {
         if (part?.type === "tool_use")
           tools.set(part.id, `${part.name} ${JSON.stringify(scrubValue(part.input ?? {})).slice(0, 120)}`);
         if (part?.type === "tool_result" && part.is_error)
-          note(name, `tool error in ${tools.get(part.tool_use_id) ?? "a tool call"}: ${textOf(part.content)}`);
+          note(
+            "agent command failed",
+            name,
+            `tool error in ${tools.get(part.tool_use_id) ?? "a tool call"}: ${textOf(part.content)}`,
+          );
       }
-    if (entry?.isApiErrorMessage) note(name, `API error: ${textOf(content)}`);
+    if (entry?.isApiErrorMessage) note("error", name, `API error: ${textOf(content)}`);
     if (entry?.type === "system" && entry.level === "error")
-      note(name, `system error: ${entry.content ?? entry.subtype}`);
+      note("error", name, `system error: ${entry.content ?? entry.subtype}`);
     if (entry?.type === "result" && entry.is_error)
-      note(name, `session result error: ${entry.subtype ?? ""} ${entry.result ?? ""}`);
+      note("error", name, `session result error: ${entry.subtype ?? ""} ${entry.result ?? ""}`);
   }
 }
 
@@ -246,33 +319,71 @@ function codexProblems(name, text) {
     const output = p?.type === "function_call_output" ? parse(p.output) : undefined;
     const exit = output?.metadata?.exit_code;
     if (typeof exit === "number" && exit !== 0)
-      note(name, `exit ${exit} from ${calls.get(p.call_id) ?? "a tool call"}: ${output.output ?? ""}`);
-    if (p?.type === "error" || p?.type === "stream_error") note(name, `${p.type}: ${p.message ?? JSON.stringify(p)}`);
+      note(
+        "agent command failed",
+        name,
+        `exit ${exit} from ${calls.get(p.call_id) ?? "a tool call"}: ${output.output ?? ""}`,
+      );
+    if (p?.type === "error" || p?.type === "stream_error")
+      note("error", name, `${p.type}: ${p.message ?? JSON.stringify(p)}`);
   }
 }
 
 function harnessProblems(name, text) {
   for (const e of entries(text)) {
-    if (e?.kind === "error") note(name, `bridge error: ${e.message ?? JSON.stringify(e)}`);
+    if (e?.kind === "error") note("error", name, `bridge error: ${e.message ?? JSON.stringify(e)}`);
     if (e?.kind === "answered" && e.behavior === "deny")
-      note(name, `permission denied for ${e.tool ?? "a tool"}: ${e.message ?? ""}`);
-    if (e?.kind === "exited" && e.reason && e.reason !== "stopped") note(name, `exited: ${e.reason}`);
+      note("agent command failed", name, `permission denied for ${e.tool ?? "a tool"}: ${e.message ?? ""}`);
+    if (e?.kind === "exited" && e.reason && e.reason !== "stopped") note("error", name, `exited: ${e.reason}`);
+  }
+}
+
+function qmProblems(name, text) {
+  for (const call of entries(text)) {
+    if (call.readFailed) note("error", name, `reading the agent's commands failed: ${call.readFailed}`);
+    const failedExit = typeof call.code === "number" && call.code !== 0;
+    if (!call.isError && !call.timedOut && !failedExit) continue;
+    let how = "failed";
+    if (failedExit) how = `exit ${call.code}`;
+    if (call.timedOut) how = "timed out";
+    const what = call.command ?? call.action ?? call.path ?? "";
+    const problem = note(
+      "agent command failed",
+      name,
+      `${call.tool} ${how}${call.purpose ? ` (${call.purpose})` : ""}: ${what}`,
+    );
+    const lines = scrubText(typeof call.result === "string" ? call.result : "")
+      .trimEnd()
+      .split("\n");
+    problem.output ??= { log: `its output`, lines: lines.slice(-CRASH_OUTPUT_LINES) };
   }
 }
 
 function logProblems(name, text) {
-  const seen = new Set();
-  let count = 0;
-  for (const line of text.split("\n")) {
-    const upper = line.toUpperCase();
-    if (!["ERROR", "FATAL", "EXCEPTION", "TRACEBACK", "PANIC"].some((word) => upper.includes(word))) continue;
-    count++;
-    const key = line.trim().slice(0, 80);
-    if (seen.has(key) || seen.size >= 5) continue;
-    seen.add(key);
-    note(name, line.trim());
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    const program = supervisorCrash(line);
+    if (program) {
+      const problem = note("crash", name, line);
+      crashedPrograms.set(program, problem);
+      continue;
+    }
+    const entry = line.startsWith("{") ? parse(line) : undefined;
+    if (entry && typeof entry === "object" && jsonProblems(name, entry)) continue;
+    if (errorWord(line)) note("error", name, line);
   }
-  if (count > seen.size) note(name, `${count} error-looking lines in all`);
+}
+
+const lastLines = new Map();
+function crashOutput() {
+  for (const [program, problem] of crashedPrograms) {
+    const log = [...lastLines.keys()].find((path) => {
+      const name = basename(path);
+      return name === `${program}.log` || name.startsWith(`${program}-`) || name.startsWith(`${program}.`);
+    });
+    if (log) problem.output = { log: `\`${log}\``, lines: lastLines.get(log) };
+  }
 }
 
 const out = resolve(flags.out ?? mkdtempSync(join(tmpdir(), "qm-session-archive-")));
@@ -301,12 +412,34 @@ for (const source of sources) {
   mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, text, { mode: 0o600 });
   collected.push({ ...source, size: read.size, cut: read.cut });
-  const finder = { "claude-code": claudeProblems, codex: codexProblems, harness: harnessProblems, log: logProblems }[
-    source.kind
-  ];
+  if (source.kind === "log") lastLines.set(source.archiveName, text.trimEnd().split("\n").slice(-CRASH_OUTPUT_LINES));
+  const finder = {
+    "claude-code": claudeProblems,
+    codex: codexProblems,
+    harness: harnessProblems,
+    qm: qmProblems,
+    log: logProblems,
+  }[source.kind];
   if (source.kind !== "harness" || basename(source.path) === "events.jsonl") finder(source.archiveName, read.text);
   else logProblems(source.archiveName, read.text);
 }
+crashOutput();
+const ranked = [...problems.values()].sort(
+  (a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity) || b.count - a.count,
+);
+const problemLines = (p) => [
+  `- **${p.severity}**${p.count > 1 ? ` ×${p.count}` : ""} in ${[...p.sources].map((s) => `\`${s}\``).join(", ")}: ${p.text.replaceAll("`", "'")}`,
+  ...(p.output
+    ? [
+        `  Last ${p.output.lines.length} lines of ${p.output.log} (the archive keeps the rest):`,
+        "  ```",
+        ...p.output.lines.map((l) => `  ${l.replaceAll("```", "'''")}`),
+        "  ```",
+      ]
+    : []),
+];
+const agentKinds = new Set(["claude-code", "codex", "harness", "qm"]);
+const agentLogs = collected.filter((c) => agentKinds.has(c.kind));
 
 const tarPath = join(out, "logs.tar.gz");
 rmSync(tarPath, { force: true });
@@ -321,12 +454,20 @@ const report = [
   "",
   `Collected ${new Date().toISOString()} on \`${scrubText(process.env.HOSTNAME ?? "this computer")}\`${since ? `, files changed since ${new Date(since).toISOString()}` : ""}. Secrets are scrubbed from every file and line below (known token formats, secret-named fields and this computer's secret environment values); treat the archive as internal all the same.`,
   "",
-  `## Problems hit (${problemCount || "none found"})`,
+  `## Problems hit (${ranked.length || "none found"})`,
   "",
-  ...(problems.length
-    ? problems.slice(0, REPORT_ITEMS).map((p) => `- \`${p.source}\`: ${p.text.replaceAll("`", "'")}`)
-    : ["No tool errors, failed commands, harness errors or error lines were found."]),
-  ...(problemCount > REPORT_ITEMS ? ["", `…and ${problemCount - REPORT_ITEMS} more; the logs have them all.`] : []),
+  "Crashed services first, then the agent's own failed commands, then other error lines; repeats are counted once.",
+  "",
+  ...(ranked.length
+    ? ranked.slice(0, REPORT_ITEMS).flatMap(problemLines)
+    : ["No crashes, failed agent commands or error lines were found."]),
+  ...(ranked.length > REPORT_ITEMS ? ["", `…and ${ranked.length - REPORT_ITEMS} more; the logs have them all.`] : []),
+  "",
+  "## Agent transcript",
+  "",
+  ...(agentLogs.length
+    ? agentLogs.map((c) => `- \`${c.archiveName}\``)
+    : ["None found: this archive holds only the computer's logs, not what the agent did."]),
   "",
   "## Files in the archive",
   "",
