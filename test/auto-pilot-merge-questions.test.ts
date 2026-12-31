@@ -140,6 +140,9 @@ test("a submission claim checks the transcript, queue, lease and question in the
   assert.deepEqual(await stopsOf(asked), [], "stopping unrelated work is not a Stop for this request");
   await press((await queue({ delegatingRunId: helper.id })).id);
   assert.equal((await stopsOf(asked)).length, 1, "a Stop reaches the request through each run it came from");
+  const kept = await queue();
+  await press((await queue({ origin: { kind: "automation" }, continuesRunId: kept.id })).id);
+  assert.equal((await stopsOf(kept)).length, 1, "a Stop on a background wake reaches the request it continues");
   const messaged = await queue();
   const claimsLink = await queue();
   await steer(claimsLink, { delegatingRunId: messaged.id });
