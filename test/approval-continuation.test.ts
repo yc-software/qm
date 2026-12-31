@@ -11,12 +11,13 @@ import { testMap } from "./support/test-database.ts";
 import { newApprovalRecord } from "../src/core/orchestrator/approvals.ts";
 import { recoveredApprovalContext } from "../src/slack/lib.ts";
 
+const destination = { type: "principal" as const, target: "U_OWNER" };
 const FIRE: TurnRequest = {
   surface: "cron",
   actor: { externalId: "U_OWNER" },
   conversation: { kind: "dm", threadRef: "cron:c1:k1" },
   text: "set the org model",
-  origin: { kind: "automation", fire: true, destination: { type: "principal", target: "U_OWNER" } },
+  origin: { kind: "automation", fire: true, requireCronApprovals: true, destination },
 } as TurnRequest;
 
 const queue = async (): Promise<never> => {
@@ -57,6 +58,7 @@ test("approving a fire's card continues that fire's session with the decision at
   assert.equal(runs[0]?.conversation.threadRef, "cron:c1:k1");
   assert.deepEqual(runs[0]?.approval, decision);
   assert.equal(runs[0]?.actor.externalId, "U_OWNER");
+  assert.ok(runs[0]?.origin?.kind === "automation" && runs[0].origin.requireCronApprovals);
 });
 
 test("only the card's own person can continue it", async () => {

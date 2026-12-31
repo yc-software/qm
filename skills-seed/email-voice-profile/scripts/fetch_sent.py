@@ -57,10 +57,10 @@ def call(method: str, path: str, query: dict | None = None):
         capture_output=True, text=True,
     )
     if res.returncode != 0:
-        raise RuntimeError(f"gmail api unreachable on {method} {path}: {res.stderr.strip()[:500]}")
+        raise RuntimeError(f"gmail api unreachable on {method} {path}: {res.stderr.strip()}")
     text, _, status = res.stdout.rpartition("\n")
     if not status.startswith("2"):
-        raise RuntimeError(f"gmail api {status} on {method} {path}: {text[:500]}")
+        raise RuntimeError(f"gmail api {status} on {method} {path}: {text}")
     return json.loads(text)
 
 

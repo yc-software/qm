@@ -289,7 +289,11 @@ export function createMessagingMethods(
       const linked = linkedChanges(before, patch);
       const edited = Object.keys(linked).length > 0;
       const forks = edited && before.sharedFrom !== undefined && before.forkedAt === undefined;
-      const own = forks ? { ...patch, forkedAt: Date.now() } : patch;
+      const own = {
+        ...patch,
+        ...(forks ? { forkedAt: Date.now() } : {}),
+        ...(patch.title !== undefined ? { titleEditor: by.actorId } : {}),
+      };
       let updated: Cron | null;
       if (edited) {
         const [source, ...copies] = await deps.crons.updateLinked(id, own, linked);
@@ -312,7 +316,10 @@ export function createMessagingMethods(
     async setCronFireNote(id, note, by) {
       const before = await deps.crons.get(id);
       if (!before) return "missing";
-      const outcome = await deps.crons.setFireNote(id, note, { webhookOrigin: by.origin === "webhook" || undefined });
+      const outcome = await deps.crons.setFireNote(id, note, {
+        editor: by.actorId,
+        webhookOrigin: by.origin === "webhook" || undefined,
+      });
       if (outcome === "applied") auditCron("cron_note", before, by);
       return outcome;
     },

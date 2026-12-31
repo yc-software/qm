@@ -681,7 +681,7 @@ button.bot-head-description:focus-visible svg {
 .new-bot-form .new-bot-hint {
   min-height: 1.4em;
   margin-top: -4px;
-  font-size: var(--font-12);
+  font-size: inherit;
   color: var(--muted-foreground);
 }
 .new-bot-form .new-bot-hint:empty,
@@ -716,7 +716,7 @@ button.bot-head-description:focus-visible svg {
   flex-wrap: nowrap;
 }
 .bot-save-pill {
-  font-size: var(--font-12);
+  font-size: inherit;
   color: var(--muted-foreground);
 }
 .bot-cover {
@@ -757,7 +757,7 @@ button.bot-head-description:focus-visible svg {
   border: 1px solid var(--border);
   background: color-mix(in srgb, var(--background) 84%, transparent);
   backdrop-filter: blur(8px);
-  font-size: var(--font-12);
+  font-size: inherit;
   color: var(--muted-foreground);
   opacity: 0;
   transition: opacity 0.15s ease;
@@ -788,7 +788,7 @@ button.bot-head-description:focus-visible svg {
   border: 1px solid var(--border);
   background: transparent;
   font: inherit;
-  font-size: var(--font-12);
+  font-size: inherit;
   color: var(--muted-foreground);
   cursor: pointer;
   white-space: nowrap;
@@ -911,7 +911,7 @@ input.bot-inline-desc:focus {
   color: var(--foreground);
 }
 .bot-notion-body-hint {
-  font-size: var(--font-12);
+  font-size: inherit;
   font-weight: 400;
   color: var(--muted-foreground);
   opacity: 0.75;
@@ -1072,7 +1072,7 @@ textarea.bot-inline-instructions:focus {
   padding: 10px 18px 12px;
   border-top: 1px solid var(--border);
   color: var(--muted-foreground);
-  font-size: var(--font-12);
+  font-size: inherit;
 }
 
 .bot-setup {
@@ -1192,7 +1192,7 @@ textarea.bot-inline-instructions:focus {
   display: block;
   margin-top: 1px;
   color: var(--muted-foreground);
-  font-size: var(--font-12);
+  font-size: inherit;
 }
 
 .route-pick {
@@ -1290,7 +1290,7 @@ textarea.bot-inline-instructions:focus {
 }
 .route-menu-head {
   padding: 3px 8px 2px;
-  font-size: var(--font-12);
+  font-size: inherit;
   color: var(--muted-foreground);
 }
 .route-note {

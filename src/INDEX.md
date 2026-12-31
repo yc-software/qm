@@ -67,6 +67,7 @@ Command policy
 
 Feature flags, teams and the rest
 
+- Auto-pilot's review store, reviewer model call and git credential host lookup are wired once, in `src/wiring.ts#const autoPilot = {`; the lookup reads org and personal credentials through `src/credentials/personal-git.ts#gitCredentialHost`.
 - A flag is on for a scope when its row lists the org scope, lists that exact scope, or, for a personal scope and the flags where `teamFlagTarget` returns `members` (`loop_triage`, `auto_pilot`), lists a team the person belongs to (`src/feature-flags.ts#enabledForRows`).
 - `auto_pilot` also decides who has the Full autonomy switch: without the flag, full autonomy mode is off whatever the saved switch says (`src/auto-pilot/full-autonomy.ts#export async function autoPilotMode`).
 - `personalOnly` and `orgOnly` are not enforced by the store. The admin resource enforces them, only when turning a flag on (`src/api/routes/admin-resources.ts#this feature does not support shared scope targeting`, `src/api/routes/admin-resources.ts#this feature must target the organization`). Team targets are accepted only for flags with a `teamFlagTarget` (`src/api/routes/admin-resources.ts#this feature does not support team targeting`).
@@ -146,7 +147,6 @@ Feature flags, teams and the rest
 - Postgres: `test/idempotency-store.test.ts`, `test/feature-flags.test.ts`, `test/postgres-teams.test.ts` (skipped without `DATABASE_URL`), `test/environment-store.test.ts`, `test/playground.test.ts`, `test/onboarding.test.ts`.
 - Boot: `test/start-qm.test.ts`; `test/shutdown-sequencing.test.ts` (listeners close only after `shutdownDrainMs`); `test/keychain-unconfigured.test.ts` (no connector key, `buildApp` throws); `test/migrate-main.test.ts` and `test/pre-baseline-refusal.test.ts` spawn `node src/migrate-main.ts` and are skipped without `DATABASE_URL`.
 - Most full-app tests build through `test/support/build-app.ts#export function buildApp`. Test files that import `src/wiring.ts` directly get the real agent wiring, no claim gate and no automatic stop unless they add them.
-- Tests that assert on wording or source text: `test/onboarding.test.ts` and `test/onboarding-slack-contract.test.ts` match phrases of `PROACTIVE_OPENER_PROMPT`.
 - `test/core-cli-import-closure.test.ts` fails when the import closure of `src/config.ts` reaches `@renderinc/sdk`, `modal`, `e2b` or `@aws-sdk/client-s3`, or when a `cli/src` file reachable from `src/egress-authz-main.ts` is not copied by `deploy/egress-proxy/Dockerfile#COPY cli/src/`. It also checks the core image's copy list (rule in `deploy/INDEX.md`).
 
 ## Traps
@@ -161,6 +161,8 @@ Feature flags, teams and the rest
 - `startQm`'s `stop()` keeps the HTTP server open for at least `shutdownDrainMs` even when nothing is running: `beforeClose` awaits a timer started when `stop` was called (`src/start.ts#const deadline`).
 - The log line `[qm] listening on :<port>` (`src/start.ts#listening on :`) is matched as a readiness signal by `cli/src/services.ts#readiness: /listening on`; dev supervisor: `scripts/dev/INDEX.md` (Traps).
 - `SNAPSHOT_STORE` and `TRANSFER_STORE` are `s3` only for that exact value, and `s3` without `S3_BUCKET` falls back to local disk without an error (`src/config.ts#SNAPSHOT_STORE === "s3"`, `src/wiring.ts#const byteBucket`, `src/wiring.ts#config.transferStore === "s3" && config.s3Bucket`).
+- `TurnOrigin` for automation can carry `requireCronApprovals` (`src/types.ts#requireCronApprovals`). It keeps approvals on when a cron fire started without permission to skip them (`src/auto-pilot/INDEX.md`).
+- `viaToken` on a human `TurnOrigin` marks a message sent with a personal token: `src/api/INDEX.md` (Personal tokens).
 - `TurnRequest.modelAccount` names the account a turn runs on; without it the person's saved account applies (`src/types.ts#modelAccount`). Per-turn personal authorization reads it from the request context (`src/wiring.ts#personalRuntimeAccess({ deps: runtimeDeps }, actorId, modelAccount)`), and so do helper calls outside a turn (`src/wiring.ts#personalKeysFor`).
 - `COMPOSIO_WEBHOOK_SECRET` is dropped without an error unless the public URL (`PUBLIC_WEB_URL`, else `PUBLIC_API_URL` or `AGENT_API_URL`) is `https:` (`src/config.ts#composioWebhookSecret:`).
 - `REQUIRE_SIGNED_PORTAL_IDENTITY` is on only for the exact value `1` (`src/config.ts#REQUIRE_SIGNED_PORTAL_IDENTITY === "1"`).

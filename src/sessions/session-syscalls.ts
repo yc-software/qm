@@ -246,6 +246,7 @@ export function sessionContextOf(input: OrchestratorInput): SpawnMeta {
     input.origin.kind === "automation"
       ? {
           kind: "automation",
+          ...(input.origin.requireCronApprovals ? { requireCronApprovals: true } : {}),
           ...(input.origin.destination ? { destination: input.origin.destination } : {}),
           ...(input.origin.webhookOrigin ? { webhookOrigin: true } : {}),
         }

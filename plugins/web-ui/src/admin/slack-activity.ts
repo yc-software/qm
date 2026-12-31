@@ -4,21 +4,20 @@ import { badge, denseList, empty, pageHeader, skeleton, skeletonCard, skeletonLi
 import type { AdminPage } from "./sections.ts";
 
 type Row = Record<string, any>;
-let known: Row[] = [];
 const FASTLANE = "@mention, routed past the judge";
-const loadMirror = async (page: AdminPage) => {
+const loadMirror = async (page: AdminPage): Promise<Row[]> => {
   const r = await page.api("GET", "/api/slack-mirror");
-  known = (r.ok && r.data?.containers) || [];
+  return (r.ok && r.data?.containers) || [];
 };
 
-function label(id: string) {
+function label(known: Row[], id: string) {
   const c = known.find((x) => x.container === id) || {};
   if (c.kind === "dm") return c.name || id;
   if (c.kind === "group") return c.name || ((c.members || []).length ? c.members.length + " people" : id);
   return c.name ? "#" + c.name : id;
 }
 
-function containerScope(id: string) {
+function containerScope(known: Row[], id: string) {
   const kind = known.find((x) => x.container === id)?.kind;
   return kind === "channel" || kind === "group" ? kind + ":" + id : null;
 }
@@ -72,7 +71,7 @@ export async function mount(page: AdminPage) {
     : "/api/ambient-judgments?decision=" +
       encodeURIComponent(decision!) +
       (container ? "&container=" + encodeURIComponent(container) : "");
-  const [, result] = await Promise.all([loadMirror(page), page.api("GET", path)]);
+  const [known, result] = await Promise.all([loadMirror(page), page.api("GET", path)]);
   if (!page.current()) return;
   if (!result.ok) {
     const denied = ack
@@ -98,7 +97,7 @@ export async function mount(page: AdminPage) {
       ];
   const header: Header = {
     title,
-    ...(container ? { back: { label: title, href: page.href(page.view) }, context: label(container) } : {}),
+    ...(container ? { back: { label: title, href: page.href(page.view) }, context: label(known, container) } : {}),
     ...(ack && !container ? { back: { label: "Judgments", href: page.href("judgments") } } : {}),
     tabs: (tabs as [string | null, string, string[]][]).map(([key, text, keys]) => ({
       label: text,
@@ -112,7 +111,7 @@ export async function mount(page: AdminPage) {
   let [hasMore, busy, error] = [!!result.data.hasMore, false, ""];
   const target = (r: Row) => page.href(page.view, { container, decision: p("decision"), jid: String(r.id) });
   const row = (r: Row) => ({
-    name: label(ack ? r.channel : r.container),
+    name: label(known, ack ? r.channel : r.container),
     preview: html`<span class="badges"
       >${ack ? ackBadge(r) : judgmentBadge(r.decision)}<span class=${ack ? "pill" : "pill judgment-reason"}
         >${ack ? r.message || "None" : r.reason || (r.decision === "fastlane" ? FASTLANE : "None")}</span
@@ -161,17 +160,17 @@ async function detail(page: AdminPage, ack: boolean, jid: string, paint: (h: Hea
   const params = { container: page.params.get("container"), decision: page.params.get("decision") };
   const back = { label: ack ? "Ack emoji" : "Judgments", href: page.href(page.view, params) };
   const path = (ack ? "/api/ack-emoji-picks?id=" : "/api/ambient-judgments?id=") + encodeURIComponent(jid);
-  const [, result] = await Promise.all([loadMirror(page), page.api("GET", path)]);
+  const [known, result] = await Promise.all([loadMirror(page), page.api("GET", path)]);
   if (!page.current()) return;
   if (!result.ok) return paint({ back, title }, empty(result.data?.message || `Failed to load (${result.status}).`));
   const item = result.data[ack ? "pick" : "judgment"];
   const container = ack ? item.channel : item.container;
   const href = slackHref(result.data.workspaceUrl, container, ack ? item.ts : item.tsFrom);
-  const scope = containerScope(container);
+  const scope = containerScope(known, container);
   const header = {
     back,
     title,
-    context: label(container),
+    context: label(known, container),
     actions:
       !ack && scope ? html`<a class="link" href=${page.href("governance", { scope })}>Governance →</a>` : nothing,
   };

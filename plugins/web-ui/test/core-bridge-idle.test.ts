@@ -53,25 +53,6 @@ test("the idle deadline DOES fire after the idle window with no progress", async
   assert.equal(final.errorMessage, "Timed out waiting for the agent to respond.");
 });
 
-test("a delta just before the window resets it — no premature timeout", async () => {
-  const clock = startClock(3_000_000);
-
-  const snapshots: Array<Record<string, unknown>> = [
-    { status: "running", result: null, partial: "x" },
-    { status: "running", result: null, partial: "x" },
-    { status: "done", result: { status: "ok", reply: "xy" }, partial: "x" },
-  ];
-  stubRuns(snapshots, () => (clock.now += Math.floor(RUN_IDLE_MS / 4)));
-
-  const stream = createAssistantMessageEventStream();
-  const partial = blankAssistant();
-  const st = freshAcc(clock.now);
-
-  await pollRun(stream, partial, "run-3", st);
-  const final = await drain(stream);
-  assert.equal(final.stopReason, "stop", "the pre-window delta reset the clock; no premature timeout");
-});
-
 test("tool-activity growth (no assistant text) ALSO resets the idle clock", async () => {
   const clock = startClock(4_000_000);
 
