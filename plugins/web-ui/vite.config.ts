@@ -65,6 +65,10 @@ export default defineConfig({
   plugins: [emojiTablePlugin(), precompressStaticAssets()],
   resolve: {
     alias: [
+      {
+        find: /^@earendil-works\/pi-web-ui$/,
+        replacement: here("node_modules/@earendil-works/pi-web-ui/dist/utils/attachment-utils.js"),
+      },
       { find: /^katex$/, replacement: here("src/lazy-katex.ts") },
       { find: "katex-real", replacement: here("node_modules/katex/dist/katex.mjs") },
       { find: /^highlight\.js\/lib\/core$/, replacement: here("src/lazy-hljs.ts") },
