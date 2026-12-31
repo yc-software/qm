@@ -5,10 +5,13 @@ import { buildApp } from "./wiring.ts";
 import { inBootTenant, readBootTenant } from "./tenants/boot.ts";
 
 const config = loadConfig();
-const { runtime, checkReadiness } = buildApp(config);
+const { runtime, checkReadiness, migrationPreparations } = buildApp(config);
 try {
   if (config.databaseUrl) {
-    await migrateDatabase(config.databaseUrl, { vector: await pgvectorAvailable(config.databaseUrl) });
+    await migrateDatabase(config.databaseUrl, {
+      vector: await pgvectorAvailable(config.databaseUrl),
+      prepare: migrationPreparations,
+    });
     await installCronQueue(config.databaseUrl);
   }
   const tenant = config.databaseUrl ? await readBootTenant(config.databaseUrl) : undefined;

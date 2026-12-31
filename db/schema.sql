@@ -3140,7 +3140,8 @@ CREATE TABLE public.loops (
 CREATE TABLE public.mcp_servers (
     id text NOT NULL,
     json jsonb NOT NULL,
-    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    CONSTRAINT mcp_servers_sealed_credentials CHECK ((NOT (json ?| ARRAY['bearerToken'::text, 'clientSecret'::text])))
 );
 
 CREATE TABLE public.meetings (
@@ -6259,3 +6260,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0078-w
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0079-watch-receipts-health-index', '30a8f94757c2b7876b958c587ee61456d88e73b92b24bfc9d4d1d40979118641');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0080-merge-question-host', 'c6fe3a42a754cfe52bcbb21a3653abd520fc4e8f38f5da6f0e356dbd348ed6df');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0081-personal-access-tokens', 'c1c9c28ee13ca617841822b42c1cbab89cbac1e6a6930a2206b782c6de3989b2');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0082-seal-mcp-credentials', '0b4191cd7db8918843ad03ab8ccb3355a4236eaeecc57854b169442ba8a20f08');

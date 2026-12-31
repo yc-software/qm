@@ -145,6 +145,7 @@ export interface PgMigration {
   statements: readonly string[];
   checksum: string;
   replaces?: readonly string[];
+  prepare?: (client: PoolClient) => Promise<void>;
 }
 
 export interface PgQueryOptions {
@@ -434,6 +435,7 @@ export async function applyPgMigrations(pool: Pool, migrations: readonly PgMigra
       }
       await untraced(() => client.query("BEGIN"));
       try {
+        await migration.prepare?.(client);
         for (const statement of migration.statements) await client.query(statement);
         await client.query(`INSERT INTO ${PG_MIGRATIONS_TABLE}(id, checksum) VALUES ($1, $2)`, [
           migration.id,
@@ -520,11 +522,19 @@ export async function pgvectorAvailable(connectionString: string): Promise<boole
   }
 }
 
-export function migrateDatabase(connectionString: string, { vector = false } = {}): Promise<void> {
+export type MigrationPreparations = Readonly<Record<string, PgMigration["prepare"]>>;
+
+export function migrateDatabase(
+  connectionString: string,
+  { vector = false, prepare = {} }: { vector?: boolean; prepare?: MigrationPreparations } = {},
+): Promise<void> {
   return migrationQueue(connectionString, async () => {
     const pool = await retainPool(connectionString, "migration");
     try {
-      await applyPgMigrations(pool, dbMigrations({ vector }));
+      await applyPgMigrations(
+        pool,
+        dbMigrations({ vector }).map((migration) => ({ ...migration, prepare: prepare[migration.id] })),
+      );
     } finally {
       await releasePool(connectionString, pool, "migration");
     }

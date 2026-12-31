@@ -10,7 +10,7 @@ import { apiServerDeps } from "../start.ts";
 
 const config = loadConfig();
 const built = buildApp(config);
-if (config.databaseUrl) await migrateDatabase(config.databaseUrl);
+if (config.databaseUrl) await migrateDatabase(config.databaseUrl, { prepare: built.migrationPreparations });
 const tenant = await bindBootTenant(() => readBootTenant(config.databaseUrl!));
 if (tenant) await inBootTenant(tenant, loadTenant);
 if (config.signingSecret && config.apiBaseUrl)

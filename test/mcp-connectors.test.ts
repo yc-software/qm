@@ -6,12 +6,14 @@ import { createMcpClient, McpCallError, mcpResultText, toolListings } from "../s
 import {
   createMcpServerStore,
   isValidMcpServerId,
+  mcpCredentialMigration,
   type McpServer,
   type StoredMcpServer,
 } from "../src/mcp/mcp-server-store.ts";
 import { createMcpToolService } from "../src/mcp/mcp-tool-service.ts";
 import { createKeychain, type KeychainCredential } from "../src/credentials/keychain.ts";
-import { deriveConnectorKey, encryptSecret } from "../src/connectors/connector-client-store.ts";
+import { decryptSecret, deriveConnectorKey, encryptSecret } from "../src/connectors/connector-client-store.ts";
+import { createPgPool, migrateDatabase } from "../src/persistence/pg-pool.ts";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
@@ -49,31 +51,45 @@ function server(partial?: Partial<McpServer>): McpServer {
   };
 }
 
-test("MCP rollback reads sealed credentials without exposing envelopes or overwriting them", async () => {
+test("MCP credentials are stored only as ciphertext and written, rotated and cleared through the store", async () => {
   const backing = testMap<StoredMcpServer>();
   const store = createMcpServerStore(backing, mcpKey);
-  const bearer = server({ auth: "bearer" });
-  const client = server({ id: "oauth", auth: "client-credentials", clientId: "sample" });
-  const token = "v2:not:an:envelope";
-  await store.put({ ...bearer, bearerToken: token });
-  assert.equal((await backing.get(bearer.id))?.bearerToken, token);
-  assert.equal((await store.get(bearer.id))?.bearerToken, token);
-  const sealed = { ...bearer, bearerTokenEnc: encryptSecret(token, mcpKey) };
-  await backing.put(bearer.id, sealed);
-  await backing.put(client.id, { ...client, clientSecretEnc: encryptSecret("example", mcpKey) });
-  assert.deepEqual(await store.get(bearer.id), { ...bearer, bearerToken: token });
-  assert.deepEqual(await store.list(), [
-    { ...bearer, bearerToken: token },
-    { ...client, clientSecret: "example" },
-  ]);
-  await assert.rejects(store.put({ ...bearer, bearerToken: token }), /sealed/);
-  await assert.rejects(store.merge(bearer.id, { bearerToken: "other" }), /sealed/);
-  await store.merge(bearer.id, { enabled: false });
-  assert.deepEqual(await backing.get(bearer.id), { ...sealed, enabled: false });
-  await backing.put(bearer.id, { ...sealed, bearerToken: token });
-  await assert.rejects(store.get(bearer.id), /conflicting/);
-  await backing.put(bearer.id, { ...bearer, bearerTokenEnc: encryptSecret(token, deriveConnectorKey("other")) });
+  const bearer = server({ auth: "bearer", bearerToken: "v2:not:an:envelope" });
+  const client = server({ id: "oauth", auth: "client-credentials", clientId: "sample", clientSecret: "example" });
+  await Promise.all([bearer, client].map(store.put));
+  assert.deepEqual(await store.list(), [bearer, client]);
+  await store.merge(bearer.id, { bearerToken: "rotated" });
+  assert.equal((await store.get(bearer.id))?.bearerToken, "rotated");
+  assert.doesNotMatch(JSON.stringify(await backing.all()), /not:an|rotated|"example"|bearerToken"|clientSecret"/);
+  await store.merge(bearer.id, { bearerToken: undefined });
+  assert.deepEqual(await backing.get(bearer.id), server({ auth: "bearer" }));
+  await backing.merge(client.id, { clientSecretEnc: encryptSecret("example", deriveConnectorKey("other")) });
   await assert.rejects(store.list());
+});
+
+test("0082-seal-mcp-credentials seals every tenant's plaintext once, or changes nothing", async () => {
+  const url = testDatabaseUrl();
+  const pg = createPgPool(url);
+  const id = "migrations/0082-seal-mcp-credentials";
+  await pg.q("ALTER TABLE mcp_servers DROP CONSTRAINT mcp_servers_sealed_credentials");
+  await pg.q("DELETE FROM qm_schema_migrations WHERE id = $1", [id]);
+  await pg.q("INSERT INTO tenants DEFAULT VALUES");
+  const plain = server({ auth: "bearer", bearerToken: "sample", clientSecret: "example" });
+  await pg.q("INSERT INTO mcp_servers(tenant_id, id, json) SELECT id, 'crm', $1 FROM tenants", [JSON.stringify(plain)]);
+  const stored = async () => (await pg.q("SELECT json FROM mcp_servers")).map((row) => row.json as StoredMcpServer);
+  await assert.rejects(migrateDatabase(url), { constraint: "mcp_servers_sealed_credentials", detail: undefined });
+  assert.deepEqual(await stored(), [plain, plain]);
+  const prepare = mcpCredentialMigration(mcpKey);
+  await Promise.all([migrateDatabase(url, { prepare }), migrateDatabase(url, { prepare })]);
+  for (const { bearerTokenEnc, clientSecretEnc, ...rest } of await stored()) {
+    assert.deepEqual(
+      [bearerTokenEnc, clientSecretEnc].map((v) => decryptSecret(String(v), mcpKey)),
+      ["sample", "example"],
+    );
+    assert.deepEqual(rest, server({ auth: "bearer" }));
+  }
+  await assert.rejects(pg.q("UPDATE mcp_servers SET json = $1", [JSON.stringify(plain)]), /sealed_credentials/);
+  await pg.close();
 });
 
 test("mcp client lists every page of tools and calls one over JSON and SSE responses", async (t) => {
