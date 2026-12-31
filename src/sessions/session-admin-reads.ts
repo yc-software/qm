@@ -12,8 +12,6 @@ import type {
 } from "./session-store.ts";
 import { msOf, TENANT, tsOf } from "./items.ts";
 
-const TOOL_RESULT_TAIL_CHARS = 4000;
-
 export function distinctKeys(table: "participants" | "sessions"): string {
   const key = table === "participants" ? "principal_id" : "scope_id";
   return `WITH RECURSIVE keys(id) AS (
@@ -105,7 +103,7 @@ export function createSessionAdminReads(
         `SELECT c.session_id, s.title, ${msOf("c.created_at")} AS at, c.tool,
                 c.body->>'command' AS command, c.body->>'action' AS action, c.body->>'path' AS path,
                 c.body->>'purpose' AS purpose, r.body->'code' AS code, r.body->'timedOut' AS timed_out,
-                right(r.text, ${TOOL_RESULT_TAIL_CHARS}) AS result, COALESCE(r.is_error, false) AS is_error
+                r.text AS result, COALESCE(r.is_error, false) AS is_error
          FROM sessions s
          JOIN items c ON c.tenant_id = s.tenant_id AND c.session_id = s.id AND c.kind = 'ToolCall'
            AND c.created_at >= ${tsOf("$3")} AND c.body->>'sandbox_id' = $2

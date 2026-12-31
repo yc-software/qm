@@ -131,7 +131,7 @@ test("a release notice from the computer's provider saves its logs; anyone else 
     report,
   );
   assert.ok(problems[2]!.includes("execute exit 1 (Running tests): npm test"), report);
-  assert.ok(report.includes("  Cannot find module 'he'"), report);
+  assert.ok(report.includes("  Cannot find module 'he'") && report.includes("  2 failing"), report);
   assert.ok(report.includes("- `qm/agent-commands.jsonl`"), report);
   assert.ok(saved.logs);
   assert.equal(await sweep(), 0);

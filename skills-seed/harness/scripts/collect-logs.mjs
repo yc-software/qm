@@ -26,11 +26,10 @@ const UPLOAD_BYTES = 20 * 1024 * 1024;
 const REPORT_ITEMS = 40;
 const REPORT_LINE_CHARS = 300;
 const CRASH_OUTPUT_LINES = 30;
-const SEVERITIES = ["crash", "failed step", "agent command failed", "error"];
+const SEVERITIES = ["crash", "agent command failed", "error"];
 const ERROR_WORDS = new Set(["error", "errors", "fatal", "failed", "failure", "exception", "traceback", "panic"]);
 const ERROR_LEVELS = new Set(["error", "fatal", "critical", "panic"]);
 const PINO_ERROR_LEVEL = 50;
-const RESULT_TAIL_CHARS = 160;
 const HARNESS_SECRETS = new Set(["config.json", "model-token", "attach.sock", "supervisor.pid"]);
 
 const { values: flags } = parseArgs({
@@ -271,27 +270,24 @@ function supervisorCrash(line) {
 }
 
 function jsonProblems(name, entry) {
-  let found = false;
-  for (const [key, value] of Object.entries(entry)) {
-    if (key.startsWith("failed") && Array.isArray(value) && value.length) {
-      note(
-        "failed step",
-        name,
-        `${key}: ${value.map((v) => (typeof v === "string" ? v : JSON.stringify(v))).join(", ")}`,
-      );
-      found = true;
-    }
-  }
+  const failed = Object.entries(entry).filter(
+    ([key, value]) => key.startsWith("failed") && Array.isArray(value) && value.length,
+  );
   const level = entry.level ?? entry.severity;
   const error = entry.error ?? entry.err;
   const leveled = typeof level === "number" ? level >= PINO_ERROR_LEVEL : ERROR_LEVELS.has(String(level).toLowerCase());
-  if (!found && (leveled || (error && typeof error !== "boolean"))) {
-    const what = error?.message ?? error ?? entry.message ?? entry.msg;
-    note("error", name, typeof what === "string" ? what : JSON.stringify(entry));
-    found = true;
-  }
-  return found;
+  const what = error?.message ?? error ?? entry.message ?? entry.msg;
+  const isError = leveled || (error && typeof error !== "boolean");
+  const described = typeof what === "string" ? what : JSON.stringify(entry);
+  const message = isError ? described : "";
+  const steps = failed.map(
+    ([key, value]) => `${key}: ${value.map((v) => (typeof v === "string" ? v : JSON.stringify(v))).join(", ")}`,
+  );
+  if (!message && !steps.length) return false;
+  note("error", name, [message, ...steps].filter(Boolean).join("; "));
+  return true;
 }
+
 function textOf(content) {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return JSON.stringify(content);
@@ -359,12 +355,15 @@ function qmProblems(name, text) {
     if (failedExit) how = `exit ${call.code}`;
     if (call.timedOut) how = "timed out";
     const what = call.command ?? call.action ?? call.path ?? "";
-    const result = typeof call.result === "string" ? call.result : "";
-    note(
+    const problem = note(
       "agent command failed",
       name,
-      `${call.tool} ${how}${call.purpose ? ` (${call.purpose})` : ""}: ${what} → ${result.slice(-RESULT_TAIL_CHARS)}`,
+      `${call.tool} ${how}${call.purpose ? ` (${call.purpose})` : ""}: ${what}`,
     );
+    const lines = scrubText(typeof call.result === "string" ? call.result : "")
+      .trimEnd()
+      .split("\n");
+    problem.output ??= { log: `its output`, lines: lines.slice(-CRASH_OUTPUT_LINES) };
   }
 }
 
@@ -391,7 +390,7 @@ function crashOutput() {
       const name = basename(path);
       return name === `${program}.log` || name.startsWith(`${program}-`) || name.startsWith(`${program}.`);
     });
-    if (log) problem.output = { log, lines: lastLines.get(log) };
+    if (log) problem.output = { log: `\`${log}\``, lines: lastLines.get(log) };
   }
 }
 
@@ -440,7 +439,7 @@ const problemLines = (p) => [
   `- **${p.severity}**${p.count > 1 ? ` ×${p.count}` : ""} in ${[...p.sources].map((s) => `\`${s}\``).join(", ")}: ${p.text.replaceAll("`", "'")}`,
   ...(p.output
     ? [
-        `  Last ${p.output.lines.length} lines of \`${p.output.log}\` (the archive keeps the rest):`,
+        `  Last ${p.output.lines.length} lines of ${p.output.log} (the archive keeps the rest):`,
         "  ```",
         ...p.output.lines.map((l) => `  ${l.replaceAll("```", "'''")}`),
         "  ```",
@@ -465,11 +464,11 @@ const report = [
   "",
   `## Problems hit (${ranked.length || "none found"})`,
   "",
-  "Crashed services first, then failed setup steps, then the agent's own failed commands, then other error lines; repeats are counted once.",
+  "Crashed services first, then the agent's own failed commands, then other error lines; repeats are counted once.",
   "",
   ...(ranked.length
     ? ranked.slice(0, REPORT_ITEMS).flatMap(problemLines)
-    : ["No crashes, failed steps, failed agent commands or error lines were found."]),
+    : ["No crashes, failed agent commands or error lines were found."]),
   ...(ranked.length > REPORT_ITEMS ? ["", `…and ${ranked.length - REPORT_ITEMS} more; the logs have them all.`] : []),
   "",
   "## Agent transcript",

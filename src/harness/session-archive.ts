@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { fileArtifactId, type FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
-import type { ReleaseNotices, Sandbox } from "../sandbox/sandbox.ts";
+import type { Sandbox } from "../sandbox/sandbox.ts";
 import type { ComputerToolCall } from "../sessions/session-store.ts";
 import type { SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
 import type { ScopeId } from "../types.ts";
@@ -147,10 +147,15 @@ export function createSessionArchives(deps: SessionArchivesDeps) {
   async function archiveComputer(
     computer: SandboxResource,
     reason: string,
-    logPaths: ReleaseNotices["logPaths"],
+    logPaths: readonly string[],
   ): Promise<SavedArchive> {
     const sessions = (await deps.liveHarnessSessions(computer.ownerScopeId)).filter((s) => s.sandboxId === computer.id);
-    const calls = await deps.toolCallsOnComputer(computer.ownerScopeId, computer.id, Date.parse(computer.createdAt));
+    const calls = await deps
+      .toolCallsOnComputer(computer.ownerScopeId, computer.id, Date.parse(computer.createdAt))
+      .catch((error) => {
+        reportFailure("session archive: read the agent's commands", error, computer.id);
+        return [];
+      });
     const tasks = [...new Set(calls.flatMap((call) => call.title ?? []))];
     const handle = await deps.sandbox.provision(computer.ownerScopeId, { sandboxId: computer.id });
     try {
