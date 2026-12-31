@@ -31,6 +31,18 @@ interface PersonaSlackUiState {
 
 let state: PersonaSlackUiState | null = null;
 let loadSeq = 0;
+let installFailure: { personaId: string; message: string } | null = null;
+const INSTALL_FAILURES = new Map([
+  ["access_denied", "The install was cancelled in Slack."],
+  ["ratelimited", "Slack is limiting requests. Wait a minute, then install again."],
+  ["wrong_workspace", "Install this app in your organization's Slack workspace."],
+]);
+
+export function noteSlackInstallResult(personaId: string, search: string): void {
+  const code = new URLSearchParams(search).get("slack_error");
+  const message = INSTALL_FAILURES.get(code ?? "") ?? "Slack wasn't connected. Try installing again.";
+  installFailure = code ? { personaId, message } : null;
+}
 
 export function resetPersonaSlack(): void {
   loadSeq++;
@@ -39,6 +51,8 @@ export function resetPersonaSlack(): void {
 
 export async function loadPersonaSlack(personaId: string, redraw: () => void): Promise<void> {
   const seq = ++loadSeq;
+  const failure = installFailure?.personaId === personaId ? installFailure.message : "";
+  installFailure = null;
   state = {
     personaId,
     loading: true,
@@ -46,7 +60,7 @@ export async function loadPersonaSlack(personaId: string, redraw: () => void): P
     status: null,
     showSetup: false,
     showManual: false,
-    error: "",
+    error: failure,
     notice: "",
   };
   redraw();
@@ -58,7 +72,7 @@ export async function loadPersonaSlack(personaId: string, redraw: () => void): P
   } catch (e) {
     if (seq !== loadSeq || !state || state.personaId !== personaId) return;
     state.loading = false;
-    state.error = errMessage(e, "Couldn't load Slack app status.");
+    state.error ||= errMessage(e, "Couldn't load Slack app status.");
   }
   redraw();
 }
@@ -102,10 +116,11 @@ export function personaSlackSection(
     });
 
   const onAddClick = () => {
-    if (current.status?.hasOrgConfigToken && current.status.publicUrlConfigured) {
+    if (!current.showSetup && current.status?.hasOrgConfigToken && current.status.publicUrlConfigured) {
       void runCreate();
     } else {
       current.showSetup = !current.showSetup;
+      current.showManual = false;
       current.error = "";
       redraw();
     }
@@ -175,6 +190,10 @@ export function personaSlackSection(
 
   const bodyTpl = (): TemplateResult => {
     if (current.loading) return html`<div class="hint">Loading…</div>`;
+    if (!status)
+      return html`<button class="btn small" type="button" @click=${() => void loadPersonaSlack(personaId, redraw)}>
+        Reload Slack status
+      </button>`;
     if (status?.status === "connected") {
       return html`<div class="persona-slack-connected">
         <div class="hint">
@@ -229,12 +248,18 @@ export function personaSlackSection(
       else if (isOrgAdmin) hint = "Reconnect this app in your organization's Slack workspace.";
       else if (canAdd) hint = "Create a new app, or ask an org admin to reconnect the existing one.";
       return html`<div class="hint">${hint}</div>
+        ${
+          isOrgAdmin && !status.workspaceRequired
+            ? html`<button class="btn primary small" type="button" ?disabled=${current.busy} @click=${reconnect}>
+                Reconnect
+              </button>`
+            : nothing
+        }
         <button class="btn small" type="button" ?disabled=${current.busy} @click=${() => void disconnect(false)}>
           Disconnect
         </button>`;
     }
-    if (!current.showSetup || !status)
-      return html`<div class="hint">Give this bot its own Slack bot user and @handle.</div>`;
+    if (!current.showSetup) return html`<div class="hint">Give this bot its own Slack bot user and @handle.</div>`;
     if (current.showManual)
       return html`<form class="bot-setup" @submit=${submitManual}>
         <p class="bot-setup-lead">
@@ -295,6 +320,11 @@ export function personaSlackSection(
         Use an existing Slack app instead
       </button>
     </form>`;
+  };
+  const reconnect = () => {
+    current.showSetup = true;
+    current.error = "";
+    toggleManual(true);
   };
   const toggleManual = (on: boolean) => {
     current.showManual = on;

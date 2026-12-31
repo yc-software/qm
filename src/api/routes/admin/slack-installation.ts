@@ -2,6 +2,7 @@ import { sendJson } from "../../http.ts";
 import { activeAdminOutranks, audit, authorizeAdmin, orgScope, type AuthorizedAdmin } from "../shared.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
 import { errMessage, reportFailure } from "../../../util/errors.ts";
+import { isObj } from "../../../util/objects.ts";
 import { validateSlackInstallation } from "../../../surfaces/slack-installation.ts";
 import { SlackInstallStartError } from "../../../surfaces/slack-managed.ts";
 import { slackBotManifestCreationUrl } from "../../../surfaces/slack-manifest.ts";
@@ -207,7 +208,7 @@ export async function slackOAuthCallback(ctx: ApiCtx): Promise<void> {
   const state = ctx.url.searchParams.get("state") ?? "";
   const dot = state.indexOf(".");
   const target = dot > 0 ? state.slice(0, dot) : "base";
-  const destPath = target === "base" ? "/settings/slack-settings" : `/personas/${encodeURIComponent(target)}`;
+  const destPath = target === "base" ? "/settings/slack-settings" : `/bots/${encodeURIComponent(target)}/manage`;
   const base = (ctx.deps.publicUrl ?? ctx.deps.portalUrl ?? "").replace(/\/+$/, "");
   const redirectTo = (query: string) => {
     ctx.res.writeHead(302, { location: `${base}${destPath}?${query}` });
@@ -224,7 +225,8 @@ export async function slackOAuthCallback(ctx: ApiCtx): Promise<void> {
     });
     return redirectTo("slack=connected");
   } catch (error) {
-    return redirectTo(`slack_error=${encodeURIComponent(errMessage(error))}`);
+    const code = isObj(error) && typeof error.code === "string" ? error.code : "failed";
+    return redirectTo(`slack_error=${encodeURIComponent(target === "base" ? errMessage(error) : code)}`);
   }
 }
 

@@ -8,6 +8,8 @@ import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { createSlackInstallationStore, type StoredSlackInstallation } from "../src/surfaces/slack-installation.ts";
 import { buildSlackAppManifest } from "../src/surfaces/slack-manifest.ts";
 import { createEncryptedSecretStore } from "../src/credentials/secret-store.ts";
+import { slackOAuthCallback } from "../src/api/routes/admin/slack-installation.ts";
+import type { ApiCtx } from "../src/api/routes/route.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { tenantMap } from "./support/tenant-map.ts";
 
@@ -190,7 +192,7 @@ describe("unified slackInstallationStore provisioning", () => {
       const baseState = new URL(baseCreated.oauthAuthorizeUrl).searchParams.get("state")!;
       const errors = t.mock.method(console, "error", () => {});
       throttleExchange = true;
-      await assert.rejects(store.completeOAuth({ code: "busy", state: baseState }), /again in 7 seconds/);
+      await assert.rejects(store.completeOAuth({ code: "busy", state: baseState }), { code: "ratelimited" });
       assert.equal(errors.mock.callCount(), 1);
       errors.mock.restore();
       throttleExchange = false;
@@ -246,9 +248,20 @@ describe("unified slackInstallationStore provisioning", () => {
       await assert.rejects(store.completeOAuth({ code: "unused", state: personaState }), /Re-create/);
       await map.put(key, pending);
       throttleAuth = true;
-      await assert.rejects(store.completeOAuth({ workspace, code: "busy", state: personaState }), /again in 3 seconds/);
+      const callback = mockRes();
+      await slackOAuthCallback({
+        url: new URL(`https://qm.example.com/callback?code=busy&state=${encodeURIComponent(personaState)}`),
+        res: callback.res,
+        tenant,
+        deps: { slackInstallation: store, publicUrl: "https://qm.example.com" },
+      } as unknown as ApiCtx);
+      const landed = new URL(String(callback.res.getHeader("location")));
+      assert.equal(landed.pathname, "/bots/p-1/manage");
+      assert.equal(landed.searchParams.get("slack_error"), "ratelimited");
       throttleAuth = false;
-      await assert.rejects(store.completeOAuth({ workspace, code: "wrong-team", state: personaState }), /workspace/);
+      await assert.rejects(store.completeOAuth({ workspace, code: "wrong-team", state: personaState }), {
+        code: "wrong_workspace",
+      });
       assert.deepEqual(await store.listPersonaApps(workspace), []);
       const personaDone = await store.completeOAuth({ workspace, code: "code-p1", state: personaState });
       assert.equal(personaDone.personaId, "p-1");

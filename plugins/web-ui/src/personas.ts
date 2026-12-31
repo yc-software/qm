@@ -35,6 +35,7 @@ import {
 } from "./bot-presence";
 import { showPersonaDetail } from "./bot-detail";
 import { showNewPersonaForm } from "./bot-new";
+import { noteSlackInstallResult } from "./persona-slack";
 import { focusManageField, personaSaves, showPersonaManage, type ManageDeps } from "./bot-manage";
 import { canEditPersona, ROLE_LABELS, type Flash, type PersonaDetail, type PersonaView } from "./bot-types";
 
@@ -416,6 +417,7 @@ function manageRouteActive(): boolean {
 export function openPersonaById(id: string): void {
   pendingPersonaId = id;
   pendingManage = manageRouteActive();
+  noteSlackInstallResult(id, location.search);
 }
 
 export function routePersonasHistory(personaId: string | null): void {
