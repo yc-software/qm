@@ -104,6 +104,7 @@ export interface MonitorBrokerDeps {
   owner: string;
   ownerScopeId: ScopeId;
   botActor?: boolean;
+  webhookOrigin?: true;
   threadRef: string;
   destination?: Destination;
   returnsToParent?: boolean;
@@ -144,7 +145,8 @@ export function createMonitorBroker(deps: MonitorBrokerDeps): MonitorBroker {
           m.processId === processId &&
           m.threadRef === deps.threadRef &&
           samePerson(m.owner, deps.owner) &&
-          Boolean(m.botActor) === Boolean(deps.botActor),
+          Boolean(m.botActor) === Boolean(deps.botActor) &&
+          m.webhookOrigin === deps.webhookOrigin,
       );
       if (existing) {
         await deps.store.update(existing.id, {
@@ -159,6 +161,7 @@ export function createMonitorBroker(deps: MonitorBrokerDeps): MonitorBroker {
         createdBy: deps.owner,
         ownerScopeId: deps.ownerScopeId,
         ...(deps.botActor ? { botActor: true } : {}),
+        ...(deps.webhookOrigin ? { webhookOrigin: true } : {}),
         ...(deps.destination && !deps.returnsToParent ? { destination: deps.destination } : {}),
         processId,
         command: rec.command,

@@ -90,6 +90,7 @@ import {
 import {
   answersPersonInChat,
   desktopClientForTurn,
+  fromWebhook,
   introducesUser,
   isOwnWork,
   isPersonAuthored,
@@ -1423,8 +1424,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const webhookTurn =
         origin === "webhook" ||
         swarmBinding?.webhookOrigin === true ||
-        (input.origin.kind === "automation" && input.origin.webhookOrigin === true) ||
-        (delegatedOrigin?.kind === "automation" && delegatedOrigin.webhookOrigin === true);
+        fromWebhook(input.origin) ||
+        fromWebhook(delegatedOrigin) ||
+        (automatedTurn && fromWebhook(storedSession?.spawnMeta?.origin));
       const fullAutonomy =
         autoPilot === "full" &&
         !webhookTurn &&
@@ -1993,6 +1995,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           scopeId,
           memoryScopeId,
           defaultDestination,
+          webhookTurn,
           provision,
           provisionJobSandbox,
           finishProcess,
@@ -2114,6 +2117,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           consultationScopes,
           request: {
             ...input,
+            ...(webhookTurn && input.origin.kind === "automation"
+              ? { origin: { ...input.origin, webhookOrigin: true } }
+              : {}),
             personaId: persona?.persona.id,
             readOnly: strictReadOnly,
             memoryNotebookOnly: notebookOnly,

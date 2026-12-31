@@ -13,6 +13,7 @@ export interface SessionMessage {
   senderId: string;
   actor: OrchestratorInput["actor"];
   botActor?: boolean;
+  webhookOrigin?: true;
   text: string;
   createdAt: number;
   consumed?: boolean;

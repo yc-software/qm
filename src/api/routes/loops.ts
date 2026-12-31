@@ -103,6 +103,8 @@ export async function loadAdministrable(
   return { deps, loop, acting };
 }
 
+export const fromWebhookCall = (ctx: ApiCtx): boolean => ctx.capability?.origin === "webhook";
+
 export async function requireLoopAuthority(ctx: ApiCtx, deps: LoopServiceDeps, loop: Loop): Promise<boolean> {
   try {
     await boundLoopCron(loop, deps.crons);
@@ -272,6 +274,7 @@ async function createLoop(ctx: ApiCtx): Promise<void> {
     createdBy: acting.actorId,
     ownerScopeId,
     ...(ctx.capability?.botActor ? { botActor: true } : {}),
+    ...(fromWebhookCall(ctx) ? { webhookOrigin: true } : {}),
     name: b.name,
     ...(b.icon !== undefined ? { icon: b.icon as string | null } : {}),
     playbook: b.playbook,
@@ -301,6 +304,7 @@ async function createLoop(ctx: ApiCtx): Promise<void> {
         createdBy: loop.createdBy,
         ownerScopeId: loop.ownerScopeId,
         ...(loop.botActor ? { botActor: true } : {}),
+        ...(loop.webhookOrigin ? { webhookOrigin: true } : {}),
         schedule,
         title: `Loop: ${loop.name}`,
         action: `fire loop ${loop.id}`,
@@ -433,6 +437,8 @@ async function patchLoop(ctx: ApiCtx): Promise<void> {
     if (!(await requireSignOff(ctx, `Change where loop "${loop.name}" posts`, true))) return;
     patch.destination = destination;
   }
+  if (fromWebhookCall(ctx) && (patch.state === "enabled" || Object.keys(patch).some((key) => key !== "state")))
+    patch.webhookOrigin = true;
   const updated = Object.keys(patch).length > 0 ? await deps.store.update(loop.id, patch) : loop;
   if (!updated) return sendJson(ctx.res, 404, { error: "not_found", message: "no such loop" });
   if (patch.state !== undefined) {
@@ -494,7 +500,7 @@ async function fireLoopNow(ctx: ApiCtx): Promise<void> {
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;
   const fireKey = `loop:${loop.id}:manual:${Date.now()}`;
   void deps.fire
-    .fire(loop.id, fireKey)
+    .fire(loop.id, fireKey, undefined, fromWebhookCall(ctx) ? { webhookOrigin: true } : undefined)
     .then((result) => {
       if (result.status === "failed")
         console.error("%s", `[loops] manual fire of ${loop.id} failed: ${result.note ?? ""}`);
@@ -528,7 +534,13 @@ async function decideOutput(ctx: ApiCtx): Promise<void> {
   };
   if (b.decision === "ship") {
     try {
-      const shipped = await deps.fire.shipOutput(loop.id, outputId, acting.actorId, note);
+      const shipped = await deps.fire.shipOutput(
+        loop.id,
+        outputId,
+        acting.actorId,
+        note,
+        fromWebhookCall(ctx) ? { webhookOrigin: true } : undefined,
+      );
       if (!shipped) return decisionMissing();
       const item = await deps.items.get(shipped.itemId);
       if (item && consolidates(loop))
@@ -541,6 +553,8 @@ async function decideOutput(ctx: ApiCtx): Promise<void> {
   if (b.decision === "return") {
     if (!note)
       return sendJson(ctx.res, 400, { error: "bad_request", message: "a return needs a note for the next attempt" });
+    const output = fromWebhookCall(ctx) ? await deps.outputs.get(outputId) : null;
+    if (output?.loopId === loop.id) await deps.items.markWebhookOrigin(output.itemId);
     const returned = await deps.fire.returnOutput(loop.id, outputId, acting.actorId, note);
     if (!returned) return decisionMissing();
     return sendJson(ctx.res, 200, { output: returned });

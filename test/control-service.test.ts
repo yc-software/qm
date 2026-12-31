@@ -753,6 +753,8 @@ test("cron list / get / patch / delete / run round-trip with owner authz", async
   const reenabled = await control.setCronEnabled(id, true, claims("U1"));
   assert.ok(reenabled.ok);
   const fromHook = { ...claims("U1"), origin: "webhook" as const };
+  const note = await control.noteCron(id, "from a webhook", fromHook);
+  assert.equal(note.ok ? "" : note.code, "forbidden");
   const paused = await control.patchCron(id, { enabled: false }, fromHook);
   assert.ok(paused.ok && !paused.cron.webhookOrigin);
   const resumed = await control.setCronEnabled(id, true, fromHook);

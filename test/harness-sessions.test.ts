@@ -32,8 +32,9 @@ function setup(now = Date.now) {
       },
     },
   });
-  const create = () =>
+  const create = (webhookOrigin?: true) =>
     harness.create({
+      webhookOrigin,
       owner: "U1",
       createdBy: "U1",
       ownerScopeId: scopeId("personal", "U1"),
@@ -101,6 +102,13 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
   });
   const [edit] = await deliveries.pending("slack");
   assert.equal(edit?.destination.edit?.messageTs, "9.9");
+});
+
+test("a session webhook work started wakes with the webhook restriction", async () => {
+  const { calls, create, sync } = setup();
+  await sync((await create(true)).id, [{ seq: 1, kind: "turn_done" }]);
+  await until(() => calls.length > 0);
+  assert.partialDeepStrictEqual(calls[0]?.origin, { kind: "automation", webhookOrigin: true });
 });
 
 test("a long tool input reaches a waiting reader clipped but still structured", async () => {

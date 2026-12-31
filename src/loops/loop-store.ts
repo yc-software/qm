@@ -50,6 +50,7 @@ export interface LoopPatch {
   governor?: LoopGovernorConfig;
   triage?: LoopTriageConfig;
   cronId?: string;
+  webhookOrigin?: true;
   state?: LoopState;
   playbookEdit?: PlaybookEdit;
   restore?: Loop;
@@ -165,6 +166,7 @@ export function createLoopStore(backing: DurableMap<Loop>): LoopStore {
         contentPart(input.destination),
         contentPart(input.cronId),
         contentPart(input.schedule),
+        ...(input.webhookOrigin ? ["webhook"] : []),
       ]);
       const candidate: Loop = {
         ...buildTriggerBase(input, contentId, now),
@@ -212,6 +214,7 @@ export function createLoopStore(backing: DurableMap<Loop>): LoopStore {
         if (patch.governor !== undefined) fields.governor = patch.governor;
         if (patch.triage !== undefined) fields.triage = mergeTriage(loop.triage, patch.triage);
         if (patch.cronId !== undefined) fields.cronId = patch.cronId;
+        if (patch.webhookOrigin) fields.webhookOrigin = true;
         if (patch.state !== undefined) Object.assign(fields, stateFields(patch.state));
         if (patch.quarantineClearedBy !== undefined) fields.quarantineClearedBy = patch.quarantineClearedBy;
         if (patch.quarantineClearedAt !== undefined) fields.quarantineClearedAt = patch.quarantineClearedAt;

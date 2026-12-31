@@ -166,6 +166,26 @@ test("new output wakes the agent as a first-class live turn in the arming conver
   assert.equal(after?.enabled, true);
 });
 
+test("a watch armed by webhook work wakes with the webhook restriction, separate from a member's watch", async () => {
+  const h = await agent();
+  const arm = (webhookOrigin?: true) =>
+    createMonitorBroker({
+      store: h.monitors,
+      registry: h.processes,
+      readOutputTail: async () => ({ outputTail: "" }),
+      scopeId: SCOPE,
+      owner: "U1",
+      ownerScopeId: SCOPE,
+      threadRef: "thread-1",
+      webhookOrigin,
+    }).watch("p-1");
+  await arm();
+  await arm(true);
+  h.append("p-1", "done\n");
+  await h.poller.tick();
+  assert.deepEqual(h.calls.map((call) => automationOrigin(call)?.webhookOrigin === true).sort(), [false, true]);
+});
+
 test("the wake is an escaped <wake> envelope the job's output cannot break out of", async () => {
   const h = await agent();
   await h.arm({ instructions: "ping me on failures" });

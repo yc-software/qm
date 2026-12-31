@@ -8,6 +8,7 @@ export interface TriggerBase {
   owner: string;
   createdBy: string;
   botActor?: boolean;
+  webhookOrigin?: true;
   destination?: Destination;
   enabled: boolean;
   createdAt: number;
@@ -48,7 +49,6 @@ export interface CronFireNote {
 }
 
 export interface Cron extends TriggerBase {
-  webhookOrigin?: true;
   connectorSource?: Pick<ConnectorSource, "connector" | "messageId">;
   watchKey?: string;
   watchedHeadSha?: string;

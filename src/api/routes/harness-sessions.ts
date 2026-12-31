@@ -92,6 +92,7 @@ async function create(ctx: ApiCtx) {
     createdBy: capability.actorId,
     ownerScopeId: capability.scopeId,
     ...(capability.botActor ? { botActor: true } : {}),
+    ...(capability.origin === "webhook" ? { webhookOrigin: true } : {}),
     ...(capability.destination ? { destination: capability.destination } : {}),
     threadRef: capability.threadRef,
     ...fields,
@@ -157,6 +158,11 @@ async function command(ctx: ApiCtx) {
   if (!session) return;
   const parsed = commandBody.safeParse(ctx.body);
   if (!parsed.success) return sendJson(ctx.res, 400, { error: "bad_request", message: parsed.error.message });
+  if (ctx.capability!.origin === "webhook" && session.sandboxId) {
+    const [computer] = await ctx.deps.sandboxResources.getMany([session.sandboxId]);
+    const refusal = computer && capabilityComputerRefusal(computer, ctx.capability!);
+    if (refusal) return sendJson(ctx.res, 403, { error: "forbidden", message: refusal });
+  }
   const added = await ctx.deps.harness.command(session.id, {
     ...parsed.data,
     by: "qm",

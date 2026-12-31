@@ -470,6 +470,7 @@ async function mintDrop(ctx: ApiCtx): Promise<void> {
           ...(wantsGrant && capability.scopeVersion ? { scopeVersion: capability.scopeVersion } : {}),
           ...(dest.ok && dest.destination ? { destination: dest.destination } : {}),
           ...(capability.threadRef ? { threadRef: capability.threadRef } : {}),
+          ...(capability.origin === "webhook" ? { webhookOrigin: true } : {}),
         }),
     requiresToken: true,
   });
@@ -645,6 +646,7 @@ async function redeemDrop(ctx: ApiCtx): Promise<void> {
         granted: !!grantId,
         ...(pending.length ? { pendingSiblings: pending } : {}),
         ...(attestation?.botActor ? { botActor: true } : {}),
+        ...(drop.webhookOrigin ? { webhookOrigin: true } : {}),
       });
     })().catch((e) => swallow("secret-drop: resolution fire failed", e));
   }

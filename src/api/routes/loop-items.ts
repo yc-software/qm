@@ -17,6 +17,7 @@ import {
   forInboxLoopsPeople,
   inboxPreviewEnabled,
   underLoopLifecycleLock,
+  fromWebhookCall,
   type LoopServiceDeps,
 } from "./loops.ts";
 import { parseScopeId } from "../../types.ts";
@@ -148,7 +149,11 @@ async function ingestItems(ctx: ApiCtx): Promise<void> {
     if ("error" in parsed) {
       return sendJson(ctx.res, 400, { error: "bad_request", message: `items[${at}]: ${parsed.error}` });
     }
-    entries.push(sessionId && parsed.proposal ? { ...parsed, proposal: { ...parsed.proposal, sessionId } } : parsed);
+    entries.push({
+      ...parsed,
+      ...(sessionId && parsed.proposal ? { proposal: { ...parsed.proposal, sessionId } } : {}),
+      ...(fromWebhookCall(ctx) ? { webhookOrigin: true } : {}),
+    });
   }
   sendJson(ctx.res, 200, await deps.items.ingest(entries));
 }
@@ -182,6 +187,10 @@ async function ownerInstructs(ctx: ApiCtx, loop: Loop, actorId: string): Promise
     message: "a loop's agent works with its owner's authority, so only its owner can instruct it",
   });
   return false;
+}
+
+async function carriedItem(ctx: ApiCtx, deps: LoopServiceDeps, item: LoopItem): Promise<LoopItem> {
+  return fromWebhookCall(ctx) ? ((await deps.items.markWebhookOrigin(item.id)) ?? item) : item;
 }
 
 const IMAGE_MAX_BYTES = 8_000_000;
@@ -402,7 +411,7 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
 
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;
   if (!(await ownerInstructs(ctx, loop, loaded.actorId))) return;
-  const turn = await deps.fire.itemAction(loop, item, kind, args);
+  const turn = await deps.fire.itemAction(loop, await carriedItem(ctx, deps, item), kind, args);
   if (!turn.ok) {
     return sendJson(ctx.res, 502, { error: "action_failed", message: turn.userNote ?? "the agent turn did not run" });
   }
@@ -456,7 +465,7 @@ async function followUpOnItem(ctx: ApiCtx): Promise<void> {
   try {
     const next = await deps.fire.followUp(
       loop,
-      item,
+      await carriedItem(ctx, deps, item),
       message || "Please review the attached files.",
       loaded.actorId,
       options,

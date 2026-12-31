@@ -153,6 +153,7 @@ export interface KeychainAsk {
   purpose: string;
   requestedMode?: GrantMode;
   botActor?: boolean;
+  webhookOrigin?: true;
   status: AskStatus;
   createdAt: number;
   expiresAt: number;
@@ -373,6 +374,7 @@ interface CreateAskInput {
   purpose: string;
   requestedMode?: GrantMode;
   botActor?: boolean;
+  webhookOrigin?: true;
   expiresAt?: number;
 }
 
@@ -1534,6 +1536,7 @@ export function createKeychain(deps: {
         purpose,
         ...(input.requestedMode ? { requestedMode: input.requestedMode } : {}),
         ...(input.botActor ? { botActor: true } : {}),
+        ...(input.webhookOrigin ? { webhookOrigin: true } : {}),
         status: "pending",
         createdAt: t,
         expiresAt: input.expiresAt ?? t + ASK_TTL_MS,

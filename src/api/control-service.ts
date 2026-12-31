@@ -821,6 +821,13 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           message: `cron ${id}'s fires don't read shift-change notes (it is loop-backed, one-shot, or runs a raw !run/!scratch task) — publish durable handoff state to this conversation's Files with the upload helper listed in GET /v1/apis and verify success. Keep the published file ID in the consuming workflow for GET /v1/files/:id/content; these fires cannot recover it from a note. If publication is unavailable, report it and retain needed local state on a scoped computer.`,
         };
       }
+      if (capability.origin === "webhook" && !cron.webhookOrigin) {
+        return {
+          ok: false,
+          code: "forbidden",
+          message: `cron ${id} wasn't created or changed by a webhook, so a run a webhook started can't leave it a note — put the outcome in your reply instead`,
+        };
+      }
       const fireEntry = ownFire ? await app.latestCronFireForThread(id, capability.threadRef!) : undefined;
       const outcome = await app.setCronFireNote(
         id,

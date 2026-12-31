@@ -98,13 +98,18 @@ type LoopFollowUpOptions = Pick<TurnRequest, "model" | "thinkingLevel" | "fastMo
 
 type StageOptions = LoopFollowUpOptions & Pick<TurnRequest, "readOnly"> & { onClaimed?: () => Promise<void> };
 
+interface LoopFireOptions {
+  enumerate?: boolean;
+  onClaimed?: () => Promise<void>;
+  webhookOrigin?: true;
+}
+
+function carryWebhook(loop: Loop, from: { webhookOrigin?: true } | undefined): Loop {
+  return from?.webhookOrigin ? { ...loop, webhookOrigin: true } : loop;
+}
+
 export interface LoopFireService {
-  fire(
-    loopId: string,
-    fireKey: string,
-    cronId?: string,
-    options?: { enumerate?: boolean; onClaimed?: () => Promise<void> },
-  ): Promise<LoopFireResult>;
+  fire(loopId: string, fireKey: string, cronId?: string, options?: LoopFireOptions): Promise<LoopFireResult>;
   followUp(
     loop: Loop,
     item: LoopItem,
@@ -119,7 +124,13 @@ export interface LoopFireService {
     args: Record<string, unknown>,
     options?: LoopFollowUpOptions,
   ): Promise<ItemTurnResult>;
-  shipOutput(loopId: string, outputId: string, actorId: string, note?: string): Promise<LoopOutput | null>;
+  shipOutput(
+    loopId: string,
+    outputId: string,
+    actorId: string,
+    note?: string,
+    options?: { webhookOrigin?: true },
+  ): Promise<LoopOutput | null>;
   previewTriage(loop: Loop, triage: Loop["triage"]): Promise<TriagePreview[]>;
   returnOutput(loopId: string, outputId: string, actorId: string, note: string): Promise<LoopOutput | null>;
   sweepStale(now: number): Promise<void>;
@@ -156,6 +167,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     }
     return runTrigger(deps.trigger, {
       ...cronTriggerAuthority(cron ?? loop),
+      ...(loop.webhookOrigin || cron?.webhookOrigin ? { webhookOrigin: true } : {}),
       ...(typeof input === "string" ? { input } : input),
       fireKey,
       threadRef,
@@ -296,7 +308,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     loopId: string,
     fireKey: string,
     cronId?: string,
-    options?: { enumerate?: boolean; onClaimed?: () => Promise<void> },
+    options?: LoopFireOptions,
   ): Promise<LoopFireResult> {
     try {
       const work = () => fireAdmitted(loopId, fireKey, cronId, options);
@@ -311,10 +323,11 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     loopId: string,
     fireKey: string,
     cronId?: string,
-    options?: { enumerate?: boolean; onClaimed?: () => Promise<void> },
+    options?: LoopFireOptions,
   ): Promise<LoopFireResult> {
-    const loop = await deps.loops.get(loopId);
-    if (!loop) return { status: "failed", note: "loop not found" };
+    const stored = await deps.loops.get(loopId);
+    if (!stored) return { status: "failed", note: "loop not found" };
+    const loop = carryWebhook(stored, options);
     try {
       await boundLoopCron(loop, deps.crons, cronId);
     } catch (e) {
@@ -385,7 +398,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
             const itemThreadRef = loopFireItemThreadRef(loopId, fireKey, item.id);
             const similar = all.filter((member) => heldIds.has(member.id) && member.triage?.groupId === item.id);
             const outcome = await stageTurn(
-              loop,
+              [item, ...similar].reduce(carryWebhook, loop),
               `${fireKey}:work:${item.id}:${item.attempts}`,
               itemThreadRef,
               workPrompt(loop, item, guidance, similar, await voiceProfile()),
@@ -418,7 +431,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
           captureOutputs: async ({ item }) => workOutputs.get(item.id) ?? [],
           evaluate: async ({ item, attempt }) => {
             const outcome = await stageTurn(
-              loop,
+              carryWebhook(loop, item),
               `${fireKey}:judge:${item.id}:${attempt}`,
               loopFireItemThreadRef(loopId, fireKey, item.id),
               judgePrompt(loop, item),
@@ -441,7 +454,11 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
               ? currentLoop
               : null;
           },
-          ship: async ({ output }) => shipOutput(loop.id, output.id, loop.owner, "auto-shipped by policy", true),
+          ship: async ({ output }) =>
+            shipOutput(loop.id, output.id, loop.owner, "auto-shipped by policy", {
+              requireAuto: true,
+              ...(loop.webhookOrigin ? { webhookOrigin: true } : {}),
+            }),
         },
         grants,
       );
@@ -477,7 +494,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     outputId: string,
     actorId: string,
     note?: string,
-    requireAuto = false,
+    options: { requireAuto?: boolean; webhookOrigin?: true } = {},
   ): Promise<LoopOutput | null> {
     let loop = await deps.loops.get(loopId);
     let output = await deps.outputs.get(outputId);
@@ -493,7 +510,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
       if (!item || item.status !== "ready" || !item.outputIds.includes(outputId)) return null;
       loop = await deps.loops.get(loopId);
       if (!loop || !isRunnable(loop)) return null;
-      if (requireAuto) {
+      if (options.requireAuto) {
         const grants = await deps.grants.byLoop(loopId);
         if (decideShip(loop, outputCandidate(output), grants).outcome !== "auto") return null;
       }
@@ -509,7 +526,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
       const fireKey = `loop:${loopId}:ship:${outputId}`;
       if (!(await deps.outputs.beginShipAttempt(outputId, claimToken, fireKey))) return null;
       const outcome = await stageTurn(
-        loop,
+        carryWebhook(carryWebhook(loop, options), item),
         fireKey,
         loopFireThreadRef(loopId, fireKey),
         shipPrompt(loop, claimed, note),
@@ -592,7 +609,13 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     const asked = { ...item, thread: (await deps.items.get(item.id))?.thread ?? item.thread };
     const fireKey = `loop:${loop.id}:item:${item.id}:followup:${Date.now()}`;
     const prompt = followUpPrompt(loop, asked, message, await loadInboxVoiceProfile(deps.files, loop));
-    const outcome = await stageTurn(loop, fireKey, loopItemThreadRef(loop.id, item.id), prompt, options);
+    const outcome = await stageTurn(
+      carryWebhook(loop, item),
+      fireKey,
+      loopItemThreadRef(loop.id, item.id),
+      prompt,
+      options,
+    );
     const failure = stageFailure("item turn", outcome);
     if (failure) {
       await deps.items.appendThread(item.id, [
@@ -627,7 +650,13 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
   ): Promise<ItemTurnResult> {
     const fireKey = `loop:${loop.id}:item:${item.id}:action:${kind}:${Date.now()}`;
     const prompt = itemActionPrompt(loop, item, kind, args, await loadInboxVoiceProfile(deps.files, loop));
-    const outcome = await stageTurn(loop, fireKey, loopItemThreadRef(loop.id, item.id), prompt, options);
+    const outcome = await stageTurn(
+      carryWebhook(loop, item),
+      fireKey,
+      loopItemThreadRef(loop.id, item.id),
+      prompt,
+      options,
+    );
     const failure = stageFailure("item action", outcome) ?? notDone("item action", outcome);
     if (failure) return { ok: false, note: failure.error.message, userNote: failure.userMessage };
     const { text } = liftBlock(outcome.reply ?? "", "done");

@@ -146,7 +146,7 @@ export function createLoopIngress(deps: LoopIngressDeps) {
           const entry = ledgerEntry(raw, prior);
           if (!entry) return [];
           if (prior && (entry.sourceAt ?? 0) > (prior.sourceAt ?? 0)) refreshed.push(prior.id);
-          return [entry];
+          return [source.kind === "webhook" ? { ...entry, webhookOrigin: true as const } : entry];
         });
         if ((await deps.outputs.byItem(refreshed)).some(awaitingConfirmation))
           throw new Error("Confirm the previous output before refreshing this conversation");
@@ -203,6 +203,7 @@ export function createLoopIngress(deps: LoopIngressDeps) {
         await deps.sources.merge(source.id, { nextWorkAt: Date.now() + 30_000 });
         const result = await deps.fire.fire(source.loopId, `loop-ingress:${source.id}:${randomUUID()}`, undefined, {
           enumerate: false,
+          ...(source.kind === "webhook" ? { webhookOrigin: true } : {}),
         });
         await deps.sources.merge(source.id, {
           nextWorkAt: Date.now() + (result.status === "failed" ? 60_000 : 5_000),

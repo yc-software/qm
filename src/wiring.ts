@@ -3038,8 +3038,8 @@ export function buildApp(
     crons,
     ...triggerDeps,
     leaderLease,
-    fireLoop: (loopId, fireKey, cronId, onClaimed) =>
-      loopFire.fire(loopId, fireKey, cronId, onClaimed ? { onClaimed } : undefined),
+    fireLoop: (loopId, fireKey, cronId, onClaimed, webhookOrigin) =>
+      loopFire.fire(loopId, fireKey, cronId, { onClaimed, webhookOrigin }),
     jobQueue,
     sweepAsks: async (now) => {
       if (!ingressMaintenance)

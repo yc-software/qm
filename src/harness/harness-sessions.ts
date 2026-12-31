@@ -1,3 +1,4 @@
+import { cronTriggerAuthority } from "../cron/authority.ts";
 import { randomUUID } from "node:crypto";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
@@ -78,6 +79,7 @@ export type CreateHarnessSession = Pick<
   | "ownerScopeId"
   | "createdBy"
   | "botActor"
+  | "webhookOrigin"
   | "destination"
   | "threadRef"
   | "harness"
@@ -268,9 +270,7 @@ export function createHarnessSessions(deps: {
 
   async function fire(s: HarnessSession, wake: HarnessWake) {
     const outcome = await runTrigger(deps.trigger, {
-      owner: s.owner,
-      ownerScopeId: s.ownerScopeId,
-      ...(s.botActor ? { botActor: true } : {}),
+      ...cronTriggerAuthority(s),
       ...wakeInput(s, wake),
       fireKey: `harness:${s.id}:${wake.seq}`,
       surface: "monitor",

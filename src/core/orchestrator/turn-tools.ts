@@ -27,6 +27,7 @@ export function createTurnBrokers(turn: {
   scopeId: ScopeId;
   memoryScopeId: ScopeId;
   defaultDestination: Destination | undefined;
+  webhookTurn: boolean;
   provision: TurnSandboxes["provision"];
   provisionJobSandbox: TurnSandboxes["provisionJobSandbox"];
   finishProcess: TurnSandboxes["finishProcess"];
@@ -92,6 +93,7 @@ export function createTurnBrokers(turn: {
           owner: actor.id,
           ownerScopeId: scopeId,
           ...(input.botActor ? { botActor: true } : {}),
+          ...(turn.webhookTurn ? { webhookOrigin: true } : {}),
           threadRef: conversation.threadRef,
           ...(defaultDestination ? { destination: defaultDestination } : {}),
           returnsToParent: isSubagentThreadRef(conversation.threadRef) && Boolean(session.parentSessionId),

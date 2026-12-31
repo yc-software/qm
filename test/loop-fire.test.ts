@@ -161,6 +161,24 @@ const openPrGrant = (loop: { id: string; policyVersion: number }) =>
     policyVersion: loop.policyVersion,
   });
 
+test("a loop, item or fire that came from a webhook restricts only its own turns", async () => {
+  const s = service(HAPPY);
+  const restricted = (from = 0) =>
+    s.turns.slice(from).map((turn) => turn.origin?.kind === "automation" && turn.origin.webhookOrigin === true);
+  const made = await makeLoop(s.loops, { name: "From a webhook", webhookOrigin: true });
+  await s.fire.fire(made.id, "made");
+  assert.deepEqual(restricted(), [true, true, true]);
+  const own = await makeLoop(s.loops);
+  await s.fire.fire(own.id, "hooked", undefined, { enumerate: true, webhookOrigin: true });
+  assert.deepEqual(restricted(3), [true, true, true]);
+  const { item } = await s.items.enqueue({ loopId: own.id, sourceKey: "typed" });
+  await s.fire.fire(own.id, "member", undefined, { enumerate: false });
+  assert.deepEqual(restricted(6), [false, false]);
+  await s.items.markWebhookOrigin(item.id);
+  await s.fire.followUp(own, (await s.items.get(item.id))!, "shorter", "josh");
+  assert.deepEqual(restricted(8), [true]);
+});
+
 test("a fire runs intake, work, and judge turns and holds the finished output", async () => {
   const s = service(HAPPY);
   const loop = await makeLoop(s.loops);

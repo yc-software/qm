@@ -318,7 +318,6 @@ export function createMessagingMethods(
       if (!before) return "missing";
       const outcome = await deps.crons.setFireNote(id, note, {
         editor: by.actorId,
-        webhookOrigin: by.origin === "webhook" || undefined,
       });
       if (outcome === "applied") auditCron("cron_note", before, by);
       return outcome;

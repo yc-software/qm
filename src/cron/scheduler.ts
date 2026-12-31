@@ -104,6 +104,7 @@ export interface SchedulerDeps {
     fireKey: string,
     cronId: string,
     onClaimed?: () => Promise<void>,
+    webhookOrigin?: true,
   ) => Promise<{ status?: TurnResult["status"]; note?: string; inFlight?: boolean; duplicate?: boolean }>;
   runtimeError?: RuntimeCheck;
 }
@@ -298,9 +299,15 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         result = { status: "failed", note: "loop service unavailable" };
       } else
         try {
-          result = await deps.fireLoop(cron.loopId, fireKey, cron.id, async () => {
-            await deps.crons.beginFire(cron.id, runningEntry);
-          });
+          result = await deps.fireLoop(
+            cron.loopId,
+            fireKey,
+            cron.id,
+            async () => {
+              await deps.crons.beginFire(cron.id, runningEntry);
+            },
+            cron.webhookOrigin,
+          );
         } catch (e) {
           result = { status: "failed", note: errMessage(e) };
         }

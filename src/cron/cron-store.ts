@@ -127,7 +127,7 @@ export interface CronStore {
   setFireNote(
     id: string,
     note: CronFireNote,
-    options: { editor: string; webhookOrigin?: true },
+    options: { editor: string },
   ): Promise<"applied" | "superseded" | "missing">;
   markFired(fired: Pick<Cron, "id" | "schedule">, at: number, scheduledAt?: number): Promise<void>;
   retireCompleted(fired: Pick<Cron, "id" | "schedule">): Promise<void>;
@@ -268,7 +268,6 @@ export function createCronStore(
             ]);
       const cron = await createDeduped<Cron>(backing, contentId, (id) => ({
         ...buildTriggerBase(input, id, input.watchCreatedAt ?? now),
-        ...(input.webhookOrigin ? { webhookOrigin: true } : {}),
         ...(input.connectorSource ? { connectorSource: input.connectorSource } : {}),
         ...(key !== undefined ? { watchKey: key } : {}),
         ...(input.watchSubmitSha !== undefined ? { watchSubmitSha: input.watchSubmitSha } : {}),
@@ -407,7 +406,7 @@ export function createCronStore(
     listFires: (id, opts) => fires.listByCron(id, opts),
     firesByThreadRefs: (threadRefs) => fires.listByThreadRefs(threadRefs),
     latestFireForThread: (id, threadRef) => fires.latestForThread(id, threadRef),
-    async setFireNote(id, note, { editor, webhookOrigin }) {
+    async setFireNote(id, note, { editor }) {
       let applied = false;
       const apply = (cron: Cron): Cron => {
         applied = !(cron.lastFireNote && cron.lastFireNote.at > note.at);
@@ -415,7 +414,6 @@ export function createCronStore(
         const lastFireNote = samePerson(editor, cron.owner) ? note : { ...note, by: editor };
         const next = { ...cron, lastFireNote };
         if (!ownerCronContext(next)) delete next.fullAutonomy;
-        if (webhookOrigin) next.webhookOrigin = true;
         return next;
       };
       if ((await backing.update(id, apply)) === null) return "missing";

@@ -1,5 +1,11 @@
 import { isAgentReply, type Item, proseText } from "./items.ts";
-import { answersPersonInChat, isPersonAuthored, isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
+import {
+  answersPersonInChat,
+  fromWebhook,
+  isPersonAuthored,
+  isSessionTurn,
+  sessionTurnOrigin,
+} from "../core/turn-origin.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import type { ScopePinResult } from "../api/app-types.ts";
 import type { SessionMailbox, SessionMessage } from "./session-mailbox.ts";
@@ -721,7 +727,8 @@ async function steerRunningTurn(
     !live ||
     (request.readOnly && !live.request.readOnly) ||
     (request.memoryNotebookOnly && !live.request.memoryNotebookOnly) ||
-    Boolean(request.botActor) !== Boolean(live.request.botActor)
+    Boolean(request.botActor) !== Boolean(live.request.botActor) ||
+    (fromWebhook(request.origin) && !fromWebhook(live.request.origin))
   )
     return undefined;
   const steered = await deps.steerRun(live, {

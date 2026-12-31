@@ -49,6 +49,7 @@ interface CallOptions {
   botActor?: boolean;
   guest?: boolean;
   personas?: Array<{ id: string; name: string }>;
+  origin?: string;
 }
 
 async function call(
@@ -58,7 +59,15 @@ async function call(
   body?: unknown,
   actor = "josh",
   mode: "capability" | "source" = "capability",
-  { signed = true, isAdmin = true, managesScope = false, botActor = false, guest = false, personas }: CallOptions = {},
+  {
+    signed = true,
+    isAdmin = true,
+    managesScope = false,
+    botActor = false,
+    guest = false,
+    personas,
+    origin,
+  }: CallOptions = {},
 ): Promise<{ status: number; body: unknown }> {
   const found = findRoute(loopRoutes as ReadonlyArray<Route<ApiCtx>>, method, path);
   assert.ok(found, `no route for ${method} ${path}`);
@@ -87,6 +96,7 @@ async function call(
             actorId: actor,
             scopeId: scopeId("personal", actor),
             ...run,
+            origin,
             ...(botActor ? { botActor: true, personAuthority: false } : {}),
             ...(guest ? { internalAudience: false, personAuthority: false } : {}),
             destinations: [{ key: "alerts", label: "Alerts", type: "slack", target: "C-alerts" }],
@@ -126,6 +136,33 @@ const CREATE = {
   successCondition: "a fix PR is linked",
   shipActions: [{ action: "open_pr", gate: "hold" }],
 };
+
+test("a webhook's loops, edits and fires carry its restriction; pausing does not", async () => {
+  const deps = loopServices();
+  const fired: unknown[] = [];
+  deps.fire = fakeFire({
+    fire: async (_id, _key, _cron, options) => {
+      fired.push(options?.webhookOrigin);
+      return { status: "ok" };
+    },
+  });
+  const hook = (method: string, path: string, body?: unknown) =>
+    call(deps, method, path, body, "josh", "capability", { origin: "webhook" });
+  const idOf = (out: { body: unknown }) => (out.body as { loop: { id: string } }).loop.id;
+  const own = idOf(await call(deps, "POST", "/v1/loops", { ...CREATE, schedule: { everyMs: 3_600_000 } }));
+  const made = await deps.store.get(
+    idOf(await hook("POST", "/v1/loops", { ...CREATE, schedule: { everyMs: 3_600_000 } })),
+  );
+  assert.notEqual(made?.id, own);
+  assert.deepEqual([made?.webhookOrigin, (await deps.crons.get(made!.cronId!))?.webhookOrigin], [true, true]);
+  await hook("POST", `/v1/loops/${own}/fire`);
+  await call(deps, "POST", `/v1/loops/${own}/fire`);
+  assert.deepEqual(fired, [true, undefined]);
+  await hook("PATCH", `/v1/loops/${own}`, { state: "paused" });
+  assert.equal((await deps.store.get(own))?.webhookOrigin, undefined);
+  await hook("PATCH", `/v1/loops/${own}`, { playbook: "do this instead" });
+  assert.equal((await deps.store.get(own))?.webhookOrigin, true);
+});
 
 test("creating a loop with a schedule creates a bound child cron", async () => {
   const deps = loopServices();

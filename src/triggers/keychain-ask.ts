@@ -117,6 +117,7 @@ export async function fireAskResolution(
             ...(ask.botActor ? { botActor: true } : {}),
           },
         ),
+        ...(ask.webhookOrigin || cron?.webhookOrigin ? { webhookOrigin: true } : {}),
         input: resolutionInput(ask, grant, recipient.subagent),
         fireKey: `ask:${ask.id}:${ask.status}`,
         surface: "keychain-ask",
@@ -156,6 +157,7 @@ export interface DropResolution {
   granted: boolean;
   pendingSiblings?: string[];
   botActor?: boolean;
+  webhookOrigin?: true;
 }
 
 function dropResolutionInput(drop: DropResolution, subagent?: Session): string {
@@ -192,6 +194,7 @@ export async function fireDropResolution(
         fireKey: `drop:${drop.id}`,
         surface: "secret-drop",
         ...(drop.botActor ? { botActor: true } : {}),
+        ...(drop.webhookOrigin ? { webhookOrigin: true } : {}),
         ...(drop.destination ? { destination: drop.destination } : {}),
         ...(recipient.threadRef ? { threadRef: recipient.threadRef } : {}),
       }).catch((error: unknown): TriggerOutcome => {

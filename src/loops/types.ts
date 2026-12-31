@@ -117,6 +117,7 @@ export interface LoopItem {
   verdict?: LoopItemVerdict;
   id: string;
   loopId: string;
+  webhookOrigin?: true;
   sourceKey: string;
   sourceSummary?: string;
   source?: string;

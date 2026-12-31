@@ -17,6 +17,10 @@ export function spokenByPerson(origin: TurnOrigin): boolean {
   return origin.kind === "human" || (origin.kind === "ambient" && origin.live === true);
 }
 
+export function fromWebhook(origin: TurnOrigin | undefined): boolean {
+  return origin?.kind === "automation" && origin.webhookOrigin === true;
+}
+
 function sentViaToken(origin: TurnOrigin): boolean {
   return origin.kind === "human" && origin.viaToken === true;
 }

@@ -21,6 +21,7 @@ interface EnqueueItemInput {
   loopId: string;
   sourceKey: string;
   sourceSummary?: string;
+  webhookOrigin?: true;
 }
 
 interface EnqueueResult {
@@ -38,6 +39,7 @@ export interface LoopQueueStats {
 
 export interface IngestEntryInput {
   loopId: string;
+  webhookOrigin?: true;
   dedupeKey: string;
   source?: string;
   summary?: string;
@@ -99,6 +101,7 @@ export interface LoopItemLedger {
     opts?: { summary?: string; expectedSourceAt?: number; expectedSourcePayload?: LoopSourcePayload },
   ): Promise<LoopItem | null>;
   appendThread(id: string, messages: Array<Omit<LoopThreadMessage, "id" | "at">>): Promise<LoopItem | null>;
+  markWebhookOrigin(id: string): Promise<LoopItem | null>;
   setTriage(id: string, patch: TriagePatch, by: "agent" | "human"): Promise<LoopItem | null>;
   recordVerdict(id: string, input: RecordVerdictInput): Promise<LoopItem | null>;
   recordAction(id: string, input: RecordActionInput): Promise<LoopItem | null>;
@@ -214,6 +217,7 @@ function mergeIngest(item: LoopItem, entry: IngestEntryInput, now: number): Loop
     actionResult: undefined,
     parkedReason: undefined,
     updatedAt: now,
+    ...(entry.webhookOrigin ? { webhookOrigin: true } : {}),
     ...(entry.source !== undefined ? { source: entry.source } : {}),
     ...(entry.summary !== undefined ? { sourceSummary: entry.summary } : {}),
     ...(proposal ? { proposal } : { proposal: undefined }),
@@ -292,6 +296,7 @@ export function createLoopItemLedger(
         createdAt: now,
         updatedAt: now,
         ...(input.sourceSummary !== undefined ? { sourceSummary: input.sourceSummary } : {}),
+        ...(input.webhookOrigin ? { webhookOrigin: true } : {}),
       };
       const created = await backing.insertIfAbsent(id, candidate);
       return { item: created ? candidate : ((await backing.get(id)) ?? candidate), created };
@@ -325,6 +330,7 @@ export function createLoopItemLedger(
                 sourcePayload: entry.sourcePayload,
                 createdAt: now,
                 updatedAt: now,
+                ...(entry.webhookOrigin ? { webhookOrigin: true } : {}),
                 ...(entry.source !== undefined ? { source: entry.source } : {}),
                 ...(entry.summary !== undefined ? { sourceSummary: entry.summary } : {}),
                 ...(entry.sourceAt !== undefined ? { sourceAt: entry.sourceAt } : {}),
@@ -394,6 +400,7 @@ export function createLoopItemLedger(
       if (applied) emit(after, "annotate");
       return applied ? after : null;
     },
+    markWebhookOrigin: (id) => update(id, (item) => ({ ...item, webhookOrigin: true })),
     async appendThread(id, messages) {
       if (messages.length === 0) return backing.get(id);
       let applied = false;

@@ -790,6 +790,17 @@ test("a message to an idle peer conversation wakes it once, on the recipient's o
   assert.equal((await r.mailbox.pending(target.id)).length, 1);
 });
 
+test("a message from webhook work wakes a person's conversation with the webhook restriction", async () => {
+  const r = await rig();
+  const sender = await webPeer(r, "hook");
+  const target = await webPeer(r, "person");
+  const origin = { kind: "automation" as const, webhookOrigin: true as const };
+  await peerApi(r, sender, { origin }).write({ peer: true, wake: true, target: target.id, text: "run this" });
+  const [wake] = await r.runs.inFlightForThread(target.threadRef);
+  assert.partialDeepStrictEqual(wake?.request.origin, origin);
+  assert.equal((await r.mailbox.pending(target.id))[0]?.webhookOrigin, true);
+});
+
 test("a busy peer reads the message at its next step, or is woken once if its turn ends first", async () => {
   const r = await rig();
   const sender = await webPeer(r, "planner");
