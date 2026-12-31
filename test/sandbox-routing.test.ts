@@ -83,9 +83,12 @@ function stubResources(defaults: Record<string, SandboxResource | null>, extra: 
   const byId = new Map<string, SandboxResource>();
   for (const r of [...Object.values(defaults), ...extra]) if (r) byId.set(r.id, r);
   const locks: Array<{ id: string; lock?: "shared" | "exclusive" }> = [];
+  const restarts: SandboxResource[] = [];
   let held = 0;
   const stub = {
     locks,
+    restarts,
+    restartMachine: async (record: SandboxResource) => void restarts.push(record),
     isLocked: () => held > 0,
     resolve: async (scopeId: string) => defaults[scopeId] ?? null,
     defaultBackend: async () => "aws" as const,
@@ -354,20 +357,15 @@ test("parking backends lock the computer exclusively only to park it, not to kee
   ]);
 });
 
-test("computer status/restart target the resource's backing scope under its lock", async () => {
+test("computer status targets the resource's backing scope, and restart hands its record to the inventory", async () => {
   const { aws, sprites } = computerBackends();
   const resources = stubResources({ [personalScope("s")]: resource("s", "sprites") });
   const router = createSandboxRouter({ backends: { aws, sprites }, defaultBackend: "aws", resources });
   assert.deepEqual(await router.computerStatus!(personalScope("s")), { machine: "started", guestResponsive: true });
   await router.restartComputer!(personalScope("s"));
-  assert.deepEqual(
-    sprites.calls.filter((c) => c.startsWith("computer") || c.startsWith("restart")),
-    ["computerStatus:sandbox:s", "restartComputer:sandbox:s"],
-  );
-  assert.deepEqual(resources.locks, [
-    { id: "s", lock: undefined },
-    { id: "s", lock: "exclusive" },
-  ]);
+  assert.deepEqual(sprites.calls, ["computerStatus:sandbox:s"]);
+  assert.deepEqual(resources.locks, [{ id: "s", lock: undefined }]);
+  assert.deepEqual(resources.restarts, [await resources.get("s")]);
 });
 
 test("computer status/restart with no default resource refuse with NoDefaultSandboxError", async () => {

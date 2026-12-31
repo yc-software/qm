@@ -349,6 +349,7 @@ export function createAgent(opts?: AgentOptions): Agent {
       backgroundJobTtlMaxMs: opts?.backgroundJobTtlMaxMs,
       memorySizedBackends: opts?.memorySizedBackends,
       sandboxImages: opts?.sandboxImages,
+      imageRestartBackends: opts?.imageRestartBackends,
     });
   }
   async function createTurnSession(

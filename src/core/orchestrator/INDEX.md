@@ -181,6 +181,7 @@ Model, history, replies:
 - `src/core/orchestrator/security-screen.ts#screenChunks` returns the strict verdict if any chunk was strict; otherwise an unscreened verdict when any chunk's verdict is missing or unscreened, or when it stopped early under `stopUnclean`.
 - Without `deps.agent.compactHistory`, or in a managed-group scope, an over-budget history is trimmed in memory and nothing is written, so the next turn trims again (`src/core/orchestrator/compaction.ts#boundRecent`).
 - Every open passes the turn's `runId`, so the router records the run as a holder of the computer; the pool only releases it (`src/core/orchestrator/sandboxes.ts#const releaseHold`).
+- A pooled handle is reused only while its `restarts` count matches the computer's record; after a restart by any run, the next use opens the computer again and keeps the old handle for release (`src/core/orchestrator/sandboxes.ts#const restarted`).
 - An eager `provision(true)` does not count as use; such a computer is torn down with `homeUnchanged` (`src/core/orchestrator/sandboxes.ts#scopedUsed`).
 - `src/core/orchestrator/capability-tokens.ts#mintControlPlaneTokens` writes into the caller's `connectorEnv` and adds the "Model access" block to `turnContextBlocks`. `src/core/orchestrator/sandboxes.ts#createTurnSandboxes` also writes `REVIEW_GATE_ENV` into `connectorEnv`.
 - `src/core/orchestrator/model-budget.ts#handleModelBudgetCap` returns text and also sends the admin notices. `suggest` in `src/core/orchestrator/next-prompt.ts#loadProfile` also starts a background profile rebuild.

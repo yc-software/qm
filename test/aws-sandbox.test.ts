@@ -235,27 +235,37 @@ test("blob staging is advertised only when the channel is actually wired", async
   assert.equal(supportsBlobStaging(wired), true, "wired up, aws can move bytes by reference");
 });
 
-test("a hydrate failure terminates the fresh body instead of cold-starting over the stored snapshot", async () => {
+async function restartFixture() {
   const fake = installFakeMicrovm();
-  const sb = makeSandbox(fake, { snapshotIntervalMs: 0 });
-  const scope = scopeId("personal", "U7");
-  const h1 = await sb.provision(scope);
-  await sb.writeFile(h1, "notes/todo.txt", "buy milk");
-  await sb.teardown(h1);
-  fake.killBody(h1.id);
+  const store = testMap<StoredMicrovm>();
+  const scope = personalScope("restart");
+  const booted: Array<string | undefined> = [];
+  let image: string | undefined;
+  const imageFor = async () => {
+    booted.push(image);
+    return image;
+  };
+  const sb = makeSandbox(fake, { store, snapshotIntervalMs: 60_000, imageFor });
+  const moveTo = (next?: string) => sb.restartComputer!(scope).then(() => void (image = next));
+  const first = await sb.provision(scope);
+  await sb.teardown(first);
+  await sb.writeFile(await sb.provision(scope), "keep.txt", "unsaved");
+  await sb.teardown(first);
+  return { fake, store, scope, booted, sb, moveTo, first };
+}
 
+test("a hydrate failure keeps the stored home, and the next open replaces a body left running", async () => {
+  const { fake, scope, sb, moveTo } = await restartFixture();
+  await moveTo("arn:small");
   fake.failS3Reads = true;
   await assert.rejects(() => sb.provision(scope), /hydration failed/);
-  assert.equal(
-    [...fake.bodies.values()].filter((b) => b.state === "RUNNING").length,
-    0,
-    "the half-provisioned body was terminated, not left orphaned",
-  );
+  assert.ok(![...fake.bodies.values()].some((b) => b.state === "RUNNING"), "the half-provisioned body was terminated");
   assert.equal(fake.s3store.size, 1, "the stored snapshot is untouched");
-
+  const stuck = [...fake.bodies.values()].at(-1)!;
+  stuck.state = "RUNNING";
   fake.failS3Reads = false;
-  const h2 = await sb.provision(scope);
-  assert.equal(await sb.readFile(h2, "notes/todo.txt"), "buy milk");
+  assert.equal(await sb.readFile(await sb.provision(scope), "keep.txt"), "unsaved");
+  assert.equal(stuck.state, "TERMINATED");
 });
 
 test("scope retirement terminates its body and removes only its snapshot, including after restart", async () => {
@@ -319,7 +329,7 @@ test("failed AWS readiness remains discoverable for retirement when immediate te
   const pending = await store.get(personalScope("failed-launch"));
   assert.ok(pending?.provisioning);
   fake.api.waitForState = wait;
-  await assert.rejects(sb.provision(personalScope("failed-launch")), /incomplete provisioning/);
+  await assert.rejects(sb.provision(personalScope("failed-launch")), /unavailable/);
   fake.api.terminate = terminate;
   await makeSandbox(fake, { store }).destroyScope!(personalScope("failed-launch"));
   assert.equal(fake.bodies.get(pending.microvmId)!.state, "TERMINATED");
@@ -432,6 +442,28 @@ test("a computer's chosen image is the microVM image, without the default image'
     [true, undefined],
     [false, "3"],
   ]);
+});
+
+test("restart saves the current home, then the next provision boots the chosen image with it", async () => {
+  const { fake, scope, booted, sb, moveTo } = await restartFixture();
+  for (const image of ["arn:large", undefined]) {
+    await sb.restartComputer!(scope);
+    assert.ok([...fake.bodies.values()].every((body) => body.state === "TERMINATED"));
+    await moveTo(image);
+    assert.equal(await sb.readFile(await sb.provision(scope), "keep.txt"), "unsaved");
+  }
+  assert.deepEqual(booted, [undefined, "arn:large", undefined]);
+});
+
+test("a restart that cannot save the home keeps the machine, its record and its image", async () => {
+  const { fake, store, scope, sb, moveTo, first } = await restartFixture();
+  const before = await store.get(scope);
+  fake.s3.send = async () => {
+    throw new Error("upload refused");
+  };
+  await assert.rejects(moveTo("arn:large"), /saving the home failed, so the computer was not replaced/);
+  assert.deepEqual(await store.get(scope), before);
+  assert.equal((await sb.provision(scope)).id, first.id);
 });
 
 describeTwoTenants("aws tenant separation", (db) => {
