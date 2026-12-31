@@ -223,8 +223,8 @@ function decisionDetails({ p, view }: ShownCall): string {
     for (const [key, value] of Object.entries(view.args)) lines.push(`${key}: ${JSON.stringify(value)}`);
   } else if (p.strictToolGrant) {
     const { tool, proposedInput } = p.strictToolGrant;
-    lines.push(`Allow permits one ${tool} call with any arguments this turn, not just the proposal below.`);
-    lines.push(`Proposed arguments: ${JSON.stringify(proposedInput)}`);
+    lines.push(`Allow permits one ${tool} call this turn with exactly these arguments.`);
+    lines.push(`Arguments: ${JSON.stringify(proposedInput)}`);
   } else {
     lines.push(`${p.completeText === "signoff" ? "Sign-off" : "Command"}: ${p.command}`);
   }

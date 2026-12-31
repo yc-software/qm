@@ -95,6 +95,7 @@ function fixture() {
         return { ok: true };
       },
       update: async (body: any) => {
+        if (body.text?.length > 4_000) throw Object.assign(new Error("refused"), { data: { error: "msg_too_long" } });
         updates.push(body);
         return { ok: true };
       },
@@ -215,8 +216,10 @@ test("a stale redraw and pending retry keep the whole proposal when the notice f
   await f.click("U2", "hilo_allow_once", showing(batch));
   assert.match(JSON.stringify(f.updates.at(-1).blocks), /still held/);
   for (const update of [f.updates[0], f.updates.at(-1)]) {
-    assert.equal(update.text, `${prefix}Command: ${command}\nFlagged as: destructive`);
-    assert.match(JSON.stringify(update.blocks), /hilo_allow_once/);
+    assert.equal(update.text, undefined);
+    const shown = JSON.stringify(update.blocks);
+    assert.equal(shown.match(/x{100,}/g)!.join("").length, command.length);
+    assert.match(shown, /hilo_allow_once/);
   }
 });
 
@@ -229,7 +232,7 @@ test("neither Allow action accepts incomplete details or a changed call with the
     f.state.batch = [send("x".repeat(45_000), "req-ann"), ...three.slice(1)];
     await f.click("U2", action, showing(f.state.batch));
     assert.doesNotMatch(JSON.stringify(f.updates.at(-1).blocks), /hilo_allow/);
-    assert.match(f.updates.at(-1).text, /^Decline all 3 requests. The request exceeds Slack's message text limit/);
+    assert.match(JSON.stringify(f.updates.at(-1).blocks), /Decline all 3 requests. The request exceeds Slack's/);
     assert.equal(f.submitted.length, 0);
   }
 });

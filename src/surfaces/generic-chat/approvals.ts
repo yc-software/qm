@@ -107,7 +107,7 @@ function commandDetail(p: ApprovalSubject, view: ReturnType<typeof toolCallView>
   if (p.kind === "input") return "";
   if (p.completeText === "signoff") return `**Sign-off:**\n${block(p.command)}`;
   if (p.strictToolGrant?.proposedInput)
-    return `**One ${inline(p.strictToolGrant.tool)} call with any arguments this turn. Proposed arguments:**\n${block(JSON.stringify(p.strictToolGrant.proposedInput))}`;
+    return `**One ${inline(p.strictToolGrant.tool)} call this turn with exactly these arguments:**\n${block(JSON.stringify(p.strictToolGrant.proposedInput))}`;
   if (!view) return `**Command:**\n${block(p.command)}`;
   const options = view.options ? `Call options:\n${block(JSON.stringify(view.options))}\n` : "";
   return (

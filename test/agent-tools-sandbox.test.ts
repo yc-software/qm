@@ -541,7 +541,7 @@ test("strict grants show the full proposal without turning it into an executable
     assert.deepEqual(pending.strictToolGrant, { tool: name, proposedInput: input });
     assert.equal(pending.summary, JSON.stringify(input));
     const msg = approvalMessage([{ requestId: "held", ...pending, grantCovers: pending.grant!.covers }]);
-    assert.ok(msg.text.includes(`one ${name} call with any arguments`));
+    assert.ok(msg.text.includes(`Allow permits one ${name} call this turn with exactly these arguments.`));
     for (const value of Object.values(input)) assert.ok(msg.text.includes(value));
     assert.match(JSON.stringify(msg.blocks), /hilo_allow_once/);
   }

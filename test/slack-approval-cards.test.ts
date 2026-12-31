@@ -324,7 +324,7 @@ test("a sign-off binds the exact decision and never a replayable command", async
       assert.ok(recovered);
       for (const pending of [fresh, { requestId: "req", ...recovered }]) {
         const msg = approvalMessage([pending]);
-        assert.doesNotMatch(JSON.stringify([msg, err]), /private-value|other-private|internal-id/);
+        assert.doesNotMatch(JSON.stringify([pending, msg, err]), /private-value|other-private|internal-id/);
         assert.equal(pending.executesOnApprove, undefined);
         assert.deepEqual(pending.grantModes, { session: false, always: false });
         if (expected) {
