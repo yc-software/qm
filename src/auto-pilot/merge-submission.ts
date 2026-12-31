@@ -15,16 +15,20 @@ type Read = Awaited<ReturnType<typeof followUps>>;
 type FollowUps = Exclude<Read, { why: string }>;
 
 export type Refusal = { refusal: { error: string; message: string; reason?: string }; cause?: string };
+export interface SubmittingWatch {
+  threadRef?: string | undefined;
+  check: () => Promise<true | string>;
+}
 export type ConsentCheck = (
   current: ReviewedTarget,
   pull?: PullEvidence,
-  watch?: { threadRef?: string | undefined },
+  watch?: SubmittingWatch,
 ) => Promise<true | Refusal | { absent: string }>;
 export interface MergeApproval {
   asked: boolean;
   check: ConsentCheck;
 }
-export type SubmissionApproval = (watch?: { threadRef?: string | undefined }) => ReturnType<ConsentCheck>;
+export type SubmissionApproval = (watch?: SubmittingWatch) => ReturnType<ConsentCheck>;
 export type Consent = { consent: ConsentCheck } | Refusal;
 
 export interface MergeReplies {
@@ -172,7 +176,7 @@ export async function settleApproval(
     return followUps(tenant, deps, chat, live, original);
   };
   return {
-    consent: async (current) => {
+    consent: async (current, _pull, watch) => {
       if (!isDeepStrictEqual(current, target)) return refuse("the reviewed range changed before submission");
       let verified = initial.evidence;
       while (Date.now() < deadline) {
@@ -182,6 +186,8 @@ export async function settleApproval(
           return refuse(latest.why);
         }
         if (!keepsEvidence(verified, latest.evidence)) return refuse("the recorded approval changed");
+        const watched = await watch?.check();
+        if (watched !== undefined && watched !== true) return refuse(watched);
         if (Date.now() >= deadline) break;
         if (latest.evidence.length === verified.length) {
           const claimed = await deps.questions.claim(tenant, recorded, run, replied, latest, chat.askedAt, rule);

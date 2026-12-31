@@ -116,13 +116,14 @@ export async function upFrontRequest(
       return no("QM could not tell which message asked for this merge", { unread: true });
     return { start, chat, judge };
   };
-  const decide = async (page: Item[], newer: Item[]) => {
-    let found = await read(page, newer.length > 0);
+  const decide = async (page: Item[], newer: number) => {
+    let found = await read(page, newer > 0);
     if ("why" in found) return found;
     let items = page;
-    if (newer.length) {
+    if (newer) {
       const { seq } = found.start;
-      items = [...page, ...newer].filter((item) => item.seq >= seq);
+      const since = await olderChat(deps.sessions, before.reply, before.reply.seq, page.length + newer);
+      items = since.items.filter((item) => item.seq >= seq);
       found = await read(items).catch(tooLong);
       if ("why" in found) return no(found.why, found.unread ? { unread: true } : {});
     }
@@ -136,9 +137,10 @@ export async function upFrontRequest(
     const { turns } = since;
     return { elsewhere, recorded, replied, chat: { ...chat, turns, askedAt: start.createdAt }, judge };
   };
-  let newer: Item[] = [];
+  let newer = 0;
+  let beforeSeq = before.reply.seq;
   for (let limit = CHAT_PAGE; ;) {
-    const older = await olderChat(deps.sessions, before.reply, newer[0]?.seq ?? before.reply.seq, limit);
+    const older = await olderChat(deps.sessions, before.reply, beforeSeq, limit);
     const decided = await decide(older.items, newer).catch((error: unknown) => {
       if (error instanceof ReviewTooLarge && limit > 1) return undefined;
       return tooLong(error);
@@ -148,7 +150,8 @@ export async function upFrontRequest(
       continue;
     }
     if (older.whole || !("why" in decided) || !decided.absent) return decided;
-    newer = [...older.items, ...newer];
+    newer += older.items.length;
+    beforeSeq = older.items[0]!.seq;
     limit *= 4;
   }
 }

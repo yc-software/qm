@@ -268,7 +268,8 @@ export function createTurnMethods(
         await deps.settleTreeWakes?.(session, botRunsOnly);
         return stopped;
       }
-      if (!session && !run) return false;
+      const only = run && !isTerminal(run.status) ? [run] : [];
+      if (!session) stopDeps.runs = { ...deps.runs, inFlightForThread: async () => only };
       const target = session ?? { id: threadRef, threadRef };
       const request = tree ? { reason: USER_STOP_ALL } : { reason: USER_STOP, scope: "session" as const };
       return (await stopSessionRuns(stopDeps, target, { ...request, botRunsOnly, pressedIn })).length > 0;

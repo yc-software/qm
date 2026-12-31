@@ -86,8 +86,7 @@ export const CHAT_INPUTS = chatInputs(
            JOIN jsonb_each_text($4::jsonb) t ON id=t.key AND turn_user_seq=t.value::bigint
            WHERE tenant_id=$1 AND session_id=($3::text[])[1]
              AND id IS DISTINCT FROM ($2::text[])[1] AND (status='done' OR (status='running' AND id=($2::text[])[2]))`,
-  `run_id=ANY($2::text[] || ARRAY(SELECT id FROM active))
-               AND (kind='abort' OR run_id=ANY(($2::text[])[1:2] || ARRAY(SELECT id FROM active)))`,
+  "run_id=ANY(($2::text[])[1:2] || ARRAY(SELECT id FROM active))",
   true,
 );
 

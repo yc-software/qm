@@ -56,6 +56,10 @@ const claimable = (
 
 const FENCE_HOLD_MS = 600_000;
 
+const WITHDRAW = `DELETE FROM runs WHERE id = ANY($1::text[]) AND status = 'pending'
+  AND (NOT $2::boolean OR (attempts = 0 AND turn_user_seq IS NULL)) AND tenant_id = COALESCE($3::uuid, tenant_id)
+  RETURNING id, ${NOTIFY_SESSION_AVAILABLE}`;
+
 export function createPostgresRunStore(connectionString: string, opts?: { maxClaims?: number }): PostgresRuntime {
   const maxClaims = opts?.maxClaims ?? Number.POSITIVE_INFINITY;
 
@@ -298,11 +302,14 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
     },
 
     async withdraw(runId: string, opts): Promise<boolean> {
-      const { rowCount } = await q(
-        `DELETE FROM runs WHERE id = $1 AND status = 'pending' AND (NOT $2::boolean OR (attempts = 0 AND turn_user_seq IS NULL)) RETURNING ${NOTIFY_SESSION_AVAILABLE}`,
-        [runId, Boolean(opts?.unstartedOnly)],
-      );
+      const { rowCount } = await q(WITHDRAW, [[runId], Boolean(opts?.unstartedOnly), null]);
       return (rowCount ?? 0) > 0;
+    },
+
+    async withdrawEach(tenant, runIds, opts) {
+      if (!runIds.length) return new Set();
+      const rows = await pg.forTenant(tenant).q(WITHDRAW, [runIds, Boolean(opts?.unstartedOnly), tenant.id]);
+      return new Set(rows.map((row) => row.id as string));
     },
 
     async withdrawPendingForThreads(tenant, threadRefs): Promise<number> {

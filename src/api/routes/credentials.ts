@@ -25,7 +25,7 @@ import type { PullEvidence, ReviewedTarget } from "../../auto-pilot/merge-gate.t
 import type { MergeQuestionStore } from "../../auto-pilot/merge-questions.ts";
 import { recordMergeContext } from "../../auto-pilot/merge-context.ts";
 import { chatMergeConsent, refusalStatus } from "../../auto-pilot/merge-consent.ts";
-import type { ConsentCheck, MergeApproval } from "../../auto-pilot/merge-submission.ts";
+import type { ConsentCheck, MergeApproval, SubmittingWatch } from "../../auto-pilot/merge-submission.ts";
 
 export function appBorrows(ctx: BaseCtx): (deployment: string, slug: string) => Promise<boolean> {
   return async (deployment, slug) => {
@@ -87,12 +87,12 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
   const upFrontApproval = async (
     target: ReviewedTarget,
     pull: PullEvidence | undefined,
-    watch?: { threadRef?: string | undefined },
+    watch?: SubmittingWatch,
   ): ReturnType<ConsentCheck> => {
     if (!deps.mergeQuestions) return { absent: "no approval records are configured" };
     const options = { pull, lowRisk: true as const, ...(watch ? { watch } : {}) };
     const decision = await consentFor(deps.mergeQuestions, target, options);
-    return "refusal" in decision ? decision : decision.consent(target);
+    return "refusal" in decision ? decision : decision.consent(target, pull, watch);
   };
   const call = (approval: MergeApproval) =>
     brokerCredentialCall({

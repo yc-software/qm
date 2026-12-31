@@ -132,8 +132,8 @@ export async function chatMergeConsent(
     const held = ({ cause, refusal }: Refusal) => heldElsewhere(target, cause ?? refusal.error, replied.id);
     if ("refusal" in settled) return { why: held(settled) };
     return {
-      consent: async (current) => {
-        const outcome = await settled.consent(current);
+      consent: async (...asked) => {
+        const outcome = await settled.consent(...asked);
         if (outcome === true) return { absent: "another conversation opened this PR" };
         return "absent" in outcome ? outcome : refuse(held(outcome));
       },

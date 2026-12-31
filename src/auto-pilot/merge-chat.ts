@@ -5,7 +5,6 @@ import type { ChatInput, RunSignalStore, UnansweredBoundary } from "../runs/run-
 import type { Run } from "../runs/run-store.ts";
 import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
 import { visibleMessages } from "../sessions/session-share.ts";
-import { PARENT_INTERRUPT } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 
@@ -47,16 +46,11 @@ export async function olderChat(
 export const hasFiles = ({ body: { attachments } }: Item) =>
   attachments != null && (!Array.isArray(attachments) || attachments.length > 0);
 
-function stopIn(inputs: ChatInput[]): { why: string; stopped?: true } | undefined {
+function stopIn(inputs: ChatInput[], asking: string[]): { why: string; stopped?: true } | undefined {
   const pressed = inputs.find(({ kind }) => kind === "stop");
   if (pressed) return { why: `the work was stopped ${pressed.reason}`, stopped: true };
-  for (const { kind, runId, scope, reason, botRunsOnly } of inputs) {
-    if (kind !== "abort" || botRunsOnly === true) continue;
-    const target = inputs.find((i) => i.runId === runId && ["pending", "running", "unrecorded"].includes(i.kind));
-    const automated = target?.origin && runStarter(target, false) !== "person";
-    if (automated && scope === "run" && reason === PARENT_INTERRUPT) continue;
+  if (inputs.some(({ kind, runId }) => kind === "abort" && asking.includes(runId)))
     return { why: "the run was stopped" };
-  }
 }
 
 export const chatLines = (items: Item[], actorId: string) =>
@@ -272,7 +266,7 @@ export async function followUps(
     ...inputs.filter(({ kind, runId }) => kind === "abort" || !settled.has(runId)),
     ...(unanswered?.inputs ?? []),
   ].sort((a, b) => Number(a.queued) - Number(b.queued) || a.id - b.id);
-  const stop = stopIn(received);
+  const stop = stopIn(received, [replied.id, run.id]);
   if (stop) return stop;
   const replies: (Reply & { queue: bigint | null })[] = [];
   let index = 0;

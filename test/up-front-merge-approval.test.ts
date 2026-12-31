@@ -29,7 +29,9 @@ test("an up-front merge request approves the PR it opened once, and nothing else
   for (const asked of [unasked, MERGE_REQUEST]) {
     const later = await kickoff(asked, "low-risk");
     await later.say("thanks");
+    world.judged = 0;
     assert.match(await later.watch(), /new instructions/, "a scheduled check returns to the person after any message");
+    assert.equal(world.judged, 0, "without asking the judge");
   }
   const unclear = await kickoff("Build it and maybe merge", "low-risk");
   assert.match(await unclear.watch(), /needs clarification/, "an unclear request is not treated as no request");
@@ -257,6 +259,7 @@ test("a message or Stop that arrives during submission is seen before the write"
     await strict.say("thanks");
   };
   assert.match(await strict.watch(), /new instructions/, "but a scheduled check returns to the person");
+  assert.equal(await strict.live("thanks"), 200, "and leaves the approval for the live chat");
   const widened = await kickoff(MERGE_REQUEST, "low-risk");
   world.claiming = async () => {
     world.claiming = undefined;

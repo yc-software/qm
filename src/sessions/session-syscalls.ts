@@ -438,7 +438,7 @@ export interface SessionSyscallDeps {
     | "descendantsOf"
   > &
     SubagentActivityDeps["sessions"];
-  runs: Pick<RunStore, "enqueue" | "inFlightForThread" | "getByDedupKey" | "get" | "withdraw"> &
+  runs: Pick<RunStore, "enqueue" | "inFlightForThread" | "getByDedupKey" | "get" | "withdraw" | "withdrawEach"> &
     SubagentActivityDeps["runs"];
   signals: Pick<RunSignalStore, "send" | "abort" | "pending">;
   steerRun(run: Run, signal: RunSignal): Promise<SteerResult>;
@@ -655,7 +655,7 @@ const unstarted = (run: Run): boolean => run.status === "pending" && run.attempt
 const interruptible = (run: Run): boolean => !unstarted(run) || Boolean(run.request.sessionSenderId);
 
 async function abortRuns(
-  deps: { runs: Pick<RunStore, "withdraw">; signals: Pick<RunSignalStore, "abort"> },
+  deps: { runs: Pick<RunStore, "withdrawEach">; signals: Pick<RunSignalStore, "abort"> },
   targets: { run: Run; stop: StopRequest }[],
   pressedIn?: string,
 ): Promise<{ id: string; withdrawn: boolean }[]> {
@@ -669,18 +669,17 @@ async function abortRuns(
   }));
   const [first] = targets;
   if (!first) return [];
-  await inTenant(first.run.tenantId, (tenant) => deps.signals.abort(tenant, aborts, pressedIn));
-  const stopped: { id: string; withdrawn: boolean }[] = [];
-  for (const { run, stop } of targets) {
-    const unstartedOnly = sparesDescendants(stop.scope);
-    const withdrawn = run.status === "pending" && (await deps.runs.withdraw(run.id, { unstartedOnly }));
-    stopped.push({ id: run.id, withdrawn });
-  }
-  return stopped;
+  const pending = targets.filter(({ run }) => run.status === "pending").map(({ run }) => run.id);
+  const unstartedOnly = sparesDescendants(first.stop.scope);
+  const withdrawn = await inTenant(first.run.tenantId, async (tenant) => {
+    await deps.signals.abort(tenant, aborts, pressedIn);
+    return deps.runs.withdrawEach(tenant, pending, { unstartedOnly });
+  });
+  return targets.map(({ run }) => ({ id: run.id, withdrawn: withdrawn.has(run.id) }));
 }
 
 export async function stopSessionRuns(
-  deps: { runs: Pick<RunStore, "inFlightForThread" | "withdraw">; signals: Pick<RunSignalStore, "abort"> },
+  deps: { runs: Pick<RunStore, "inFlightForThread" | "withdrawEach">; signals: Pick<RunSignalStore, "abort"> },
   session: Pick<Session, "id" | "threadRef">,
   stop: StopRequest & { pressedIn?: string | undefined },
   interrupt?: { by: string; mailbox: Pick<SessionMailbox, "send"> },
@@ -757,7 +756,7 @@ async function steerRunningTurn(
 export async function stopSessionTree(
   deps: {
     sessions: Pick<SessionStore, "descendantsOf" | "getMany">;
-    runs: Pick<RunStore, "inFlightForThreads" | "withdraw">;
+    runs: Pick<RunStore, "inFlightForThreads" | "withdrawEach">;
     signals: Pick<RunSignalStore, "abort">;
   },
   root: Session,

@@ -27,6 +27,10 @@ export async function watchHold(
   if (cron.schedule.until !== undefined && Date.now() > cron.schedule.until) return "The submission window expired.";
   if (mode === "queue" && advanceNextFireAt(cron.schedule, Date.now()) === undefined)
     return "This is the watch's last run, so nothing could follow the merge queue.";
+  const [latest] = await sessions.getItems(session, { messagesOnly: "user", limit: 1 });
+  if (!latest) return "The original request is missing.";
+  if (latest.createdAt >= cron.createdAt)
+    return "The original conversation has new instructions. Reassess in live chat.";
   return true;
 }
 
@@ -38,19 +42,10 @@ export async function watchSubmissionHold(
   mode?: WatchWrite,
   approve?: SubmissionApproval,
 ): Promise<true | string> {
-  const hold = await watchHold(cron, sessions, actor, target, mode);
-  if (hold !== true) return hold;
-  const newer = async () => {
-    const session = await watchSession(cron!, sessions);
-    const [latest] = session ? await sessions!.getItems(session, { messagesOnly: "user", limit: 1 }) : [];
-    if (!latest) return "The original request is missing.";
-    if (latest.createdAt >= cron!.createdAt)
-      return "The original conversation has new instructions. Reassess in live chat.";
-  };
-  const changed = await newer();
-  if (changed) return changed;
-  const approval = await approve?.({ threadRef: cron!.sessionRef });
-  if (approval && approval !== true && "refusal" in approval)
-    return approval.refusal.reason ?? approval.refusal.message;
-  return (await newer()) ?? true;
+  const check = () => watchHold(cron, sessions, actor, target, mode);
+  const hold = await check();
+  if (hold !== true || !approve) return hold;
+  const approval = await approve({ threadRef: cron!.sessionRef, check });
+  if (approval === true) return true;
+  return "refusal" in approval ? (approval.refusal.reason ?? approval.refusal.message) : check();
 }
