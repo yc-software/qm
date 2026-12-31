@@ -9,7 +9,6 @@ import {
   ownedBy,
 } from "../triggers/trigger-store.ts";
 import { claimThenBind } from "../tenants/claim.ts";
-import { currentTenant } from "../tenants/context.ts";
 
 interface CreateMonitorInput extends CreateTriggerInput {
   processId: string;
@@ -91,8 +90,8 @@ export function createMonitorStore(backing: DurableMap<Monitor>): MonitorStore {
       return (await backing.all()).filter((m) => m.enabled);
     },
     async claimEnabled() {
-      const claimed = await claimThenBind(backing.claimTenants, async () =>
-        (await backing.all()).filter((m) => m.enabled).map((m) => ({ ...m, tenantId: currentTenant() })),
+      const claimed = await claimThenBind(backing.claimTenants, async (_id, tenant) =>
+        (await backing.all()).filter((m) => m.enabled).map((m) => ({ ...m, tenantId: tenant.id })),
       );
       return claimed.flat();
     },

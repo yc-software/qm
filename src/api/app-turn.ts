@@ -22,6 +22,7 @@ import {
   stopSessionTree,
 } from "../sessions/session-syscalls.ts";
 import { isUserItem } from "../sessions/items.ts";
+import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import type { Conversation, Principal, TurnRequest, TurnResult } from "../types.ts";
 import { LINKED_CHAT_QUEUE_ONLY, linkedDirectChatRef } from "./linked-web-session.ts";
 import { conversationWriteAccess } from "./conversation-write-access.ts";
@@ -249,6 +250,7 @@ export function createTurnMethods(
     return live;
   }
   async function stopThread(
+    tenant: Tenant,
     threadRef: string,
     run: Run | undefined,
     tree: boolean,
@@ -256,22 +258,27 @@ export function createTurnMethods(
   ): Promise<boolean> {
     if (!deps.signals) return false;
     const stopDeps = { sessions: deps.sessions, runs: deps.runs, signals: deps.signals };
-    const pressedIn = botRunsOnly ? undefined : threadRef;
+    const pressed = botRunsOnly ? undefined : { tenant, threadRef };
     const stop = async () => {
       const session = await deps.sessions.getByThread(threadRef);
       if (session && tree) {
-        const stopped = await stopSessionTree(stopDeps, session, { reason: USER_STOP_ALL, botRunsOnly, pressedIn });
+        const stopped = await stopSessionTree(stopDeps, session, {
+          reason: USER_STOP_ALL,
+          botRunsOnly,
+          pressed,
+        });
         await deps.settleTreeWakes?.(session, botRunsOnly);
         return stopped;
       }
       if (!session && !run) return false;
       const target = session ?? { id: threadRef, threadRef };
       const request = tree ? { reason: USER_STOP_ALL } : { reason: USER_STOP, scope: "session" as const };
-      return (await stopSessionRuns(stopDeps, target, { ...request, botRunsOnly, pressedIn })).length > 0;
+      return (await stopSessionRuns(stopDeps, target, { ...request, botRunsOnly, pressed })).length > 0;
     };
     return deps.advisoryLock.withLock("session-tree-admission", stop);
   }
-  const stopRun = (run: Run, tree: boolean, botRunsOnly = false) => stopThread(run.sessionId, run, tree, botRunsOnly);
+  const stopRun = (tenant: Tenant, run: Run, tree: boolean, botRunsOnly = false) =>
+    stopThread(tenant, run.sessionId, run, tree, botRunsOnly);
   async function turnAccount(principal: string, chosen: ModelAccount | undefined, person: boolean) {
     const allowed = chosen && !(person && chosen === "company" && (await deps.config.getIndividualModelAuthDurable()));
     return allowed ? chosen : await deps.config.getModelAccountDurable(principal);
@@ -655,6 +662,7 @@ export function createTurnMethods(
         ? undefined
         : await unsharedAppRefusal(deps.personas, input, actor.id, conversationScope(req.conversation, actor.id));
       if (notShared && !stopsLiveWork(incoming)) return notShared;
+      const tenant = ambientTenant();
       let botTurn: Run | undefined;
       if (deps.signals && !queuedBefore && mayMeetLiveTurn(incoming)) {
         const ambientRef =
@@ -673,10 +681,10 @@ export function createTurnMethods(
         if (route.kind === "abort") {
           const stopped = await withCurrentRoster(async () => {
             const own = candidates.find(({ run }) => run?.sessionId === conversation.threadRef)?.run;
-            let any = await stopThread(conversation.threadRef, own, true, incoming.bot);
+            let any = await stopThread(tenant, conversation.threadRef, own, true, incoming.bot);
             for (const { run } of routes.filter((r) => r.route.kind === "abort"))
               if (run && run.sessionId !== conversation.threadRef)
-                any = (await stopRun(run, true, incoming.bot)) || any;
+                any = (await stopRun(tenant, run, true, incoming.bot)) || any;
             return any;
           });
           if (stopped === null) return rosterChanged();
@@ -748,7 +756,7 @@ export function createTurnMethods(
         const queued = await (queue ? queue(input) : deps.runs.enqueue(input));
         if (queued.deduped && queued.run.sessionId !== conversation.threadRef) return queued;
         if (botTurn)
-          await stopRun(botTurn, false, true).catch(
+          await stopRun(tenant, botTurn, false, true).catch(
             reportFailureAs("turn: stop the bot's turn behind a queued Steer", false, `run=${botTurn.id}`),
           );
         return queued;
@@ -1009,7 +1017,7 @@ export function createTurnMethods(
           return "mismatch" in prior ? { accepted: false, reason: "conversation_mismatch" } : signalSteerReply(prior);
       }
       if (signal.kind === "abort" && (signal.tree || !isTerminal(run.status)))
-        return (await stopRun(run, signal.tree === true))
+        return (await stopRun(tenant, run, signal.tree === true))
           ? { accepted: true }
           : { accepted: false, reason: "terminal" };
       if (isTerminal(run.status)) return { accepted: false, reason: "terminal" };
@@ -1067,14 +1075,14 @@ export function createTurnMethods(
       );
       if (route.kind === "abort") {
         if (signal.queuedRunId) await deps.runs.withdraw(signal.queuedRunId);
-        return (await stopRun(run, true)) ? { accepted: true } : { accepted: false, reason: "terminal" };
+        return (await stopRun(tenant, run, true)) ? { accepted: true } : { accepted: false, reason: "terminal" };
       }
       if (route.kind === "drop") return { accepted: false, reason: "text_required" };
       if (route.kind === "turn") {
         const request =
           signal.request ?? (viewer ? await viewerSteerRequest(run, viewer, signal.text ?? "") : undefined);
         if (route.reason === "bot-turn" && signal.queuedRunId) {
-          await stopRun(run, false, true);
+          await stopRun(tenant, run, false, true);
           return { accepted: false, reason: "queued_started" };
         }
         if (signal.queuedRunId || !request) return { accepted: false, reason: "not_steerable", why: route.reason };

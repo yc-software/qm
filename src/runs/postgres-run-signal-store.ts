@@ -4,6 +4,7 @@ import { jsonbStringify } from "../util/text.ts";
 import { subscribePostgresChannel } from "../persistence/postgres-listener.ts";
 import type {
   ChatInput,
+  PersonStop,
   RunSignal,
   RunSignalStore,
   SignalOutcome,
@@ -34,11 +35,11 @@ const SEND = `WITH RECURSIVE sent AS (
            SELECT r.tenant_id, r.id, r.request::jsonb FROM work w
            JOIN runs r ON r.tenant_id=w.tenant_id AND r.id IN (w.req->>'delegatingRunId', w.req->>'continuesRunId')
          ), stopped AS (
-           SELECT $3::text AS id WHERE $3::text IS NOT NULL
-           UNION SELECT id FROM work
+           SELECT tenant_id, $3::text AS id FROM sent WHERE $3::text IS NOT NULL
+           UNION SELECT tenant_id, id FROM work
          ), recorded AS (
-           INSERT INTO idempotency(id, json)
-           SELECT 'work-stopped:' || id, jsonb_build_object('key','work-stopped:' || id,'at',$2::bigint,
+           INSERT INTO idempotency(tenant_id, id, json)
+           SELECT tenant_id, 'work-stopped:' || id, jsonb_build_object('key','work-stopped:' || id,'at',$2::bigint,
                     'reason',$1::jsonb->0->'signal'->>'reason') FROM stopped ORDER BY id
            ON CONFLICT (tenant_id, id) DO UPDATE SET json=EXCLUDED.json
          )
@@ -140,20 +141,19 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
     });
   }
 
-  async function store(targets: { runId: string; signal: RunSignal }[], pressedIn?: string) {
-    const { rows } = await q(SEND, [jsonbStringify(targets), Date.now(), pressedIn ?? null]);
+  async function store(targets: { runId: string; signal: RunSignal }[], pressed?: PersonStop) {
+    const sent = [jsonbStringify(targets), Date.now(), pressed?.threadRef ?? null];
+    const rows = pressed ? await pg.forTenant(pressed.tenant).q(SEND, sent) : (await q(SEND, sent)).rows;
     return rows[0] ? String(rows[0].id) : undefined;
   }
 
   return {
     send: (runId, signal) => store([{ runId, signal }]),
-    async abort(targets, pressedIn) {
+
+    async abort(targets, pressed) {
       if (!targets.length) return;
-      const abort = { kind: "abort" as const };
-      await store(
-        targets.map(({ runId, signal }) => ({ runId, signal: { ...abort, ...signal } })),
-        pressedIn,
-      );
+      const aborts = targets.map(({ runId, signal }) => ({ runId, signal: { kind: "abort" as const, ...signal } }));
+      await store(aborts, pressed);
     },
 
     async runForDedupeKey(dedupeKey) {
