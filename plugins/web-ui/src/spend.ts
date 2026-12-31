@@ -94,8 +94,7 @@ const space = (c: SpendCron) => spaceName(c.scopeId, c.scopeName);
 function body(r: SpendReport) {
   const yours = r.people[0];
   const shared = r.scopes.reduce((sum, scope) => sum + (Number(scope.costUsd) || 0), 0);
-  const mine = r.crons.filter(named).filter((c) => c.owned);
-  const theirs = r.crons.filter(named).filter((c) => !c.owned);
+  const { mine = [], theirs = [] } = Object.groupBy(r.crons.filter(named), (c) => (c.owned ? "mine" : "theirs"));
   const hidden = r.crons.filter((c) => !named(c));
   const last = new Date(Date.parse(r.window.to) - DAY).toISOString().slice(0, 10);
   return html`${card(

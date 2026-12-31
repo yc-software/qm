@@ -9,6 +9,7 @@ async function withTabs(run: (requests: string[]) => Promise<void>): Promise<voi
     id,
     title: id,
     type: "dm",
+    surface: "web",
     scopeId: "personal:tester",
     threadRef: `web:tester:${id}`,
     createdAt: 1,

@@ -13,7 +13,7 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
   - `code` (read, edit, write, grep, find): `src/agent/agent-tools/code.ts#codeTools`.
   - `skills` (list, search, read, save, edit, share), `files` (read, write, share), `apps` (publish, share, and when `src/agent/agent-tools/workspace.ts#manageApp` is available via `src/tools/primitives.ts#APP_MANAGEMENT_ACTIONS`, list, get, archive and restore): `src/agent/agent-tools/workspace.ts#workspaceTools`, with share from `src/agent/agent-tools/control.ts#sharingTool`.
   - `app_files` (list, read, edit, write, delete): `src/agent/agent-tools/app-files.ts#appFileTools`.
-  - `auto_pilot` (review, waive, policy): `src/agent/agent-tools/auto-pilot.ts#autoPilotTools`.
+  - `auto_pilot` (review, waive, policy): `src/agent/agent-tools/auto-pilot.ts#autoPilotTools`. `policy` takes `owner/repo` for GitHub or `gitlab.com/group/project` for GitLab (`src/agent/agent-tools/auto-pilot.ts#Expected owner/repo or gitlab.com/group/project`).
   - `memory`, `history`: `src/agent/agent-tools/recall.ts#recallTools`.
   - `subagents`, `sessions`: `src/agent/agent-tools/sessions.ts#sessionTools`.
   - Guest chats with actions enabled use the same descriptions and schemas as other chats, except that sharing an app omits `move`. The limits are in the turn's prompt (`src/core/orchestrator.ts#if (allowGuestActions)`) and enforced below the tools.

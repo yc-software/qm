@@ -12,11 +12,13 @@ import { ProviderTurnError } from "../core/turn-error.ts";
 import { isCommit } from "../util/git.ts";
 import { WatchConflict } from "../cron/cron-store.ts";
 import { followUps } from "./merge-chat.ts";
-import { CI_WINDOW, pullWatchKey, withinWatchWindow } from "./pull-watch.ts";
+import { CI_WINDOW, pullLink, pullRef, pullWatchKey, withinWatchWindow } from "./pull-watch.ts";
 import type { ApprovalPolicy } from "./approval-policy.ts";
 import { liveBrokerRun, watchChatRun } from "./broker-chat-run.ts";
 import { fullAutonomyCall } from "./full-autonomy.ts";
+import { gitlabProject, restMergeRequest } from "./gitlab-merge.ts";
 import { reviewedHead, type MergeTarget } from "./merge-gate.ts";
+import { GITHUB, GITLAB } from "../credentials/git-remotes.ts";
 
 class WatchError extends Error {}
 
@@ -119,6 +121,41 @@ async function watchScope(
   return { scope, watchCreatedAt } as const;
 }
 
+type Project = Omit<MergeTarget, "sha" | "number">;
+
+function createdIn(url: URL): Project | undefined {
+  const gitlab = gitlabProject(url);
+  if (gitlab) return gitlab.rest.length ? undefined : gitlab.project;
+  const [, , owner, repo] = url.pathname.split("/");
+  if (url.origin === "https://api.github.com" && owner && repo && url.pathname === `/repos/${owner}/${repo}/pulls`)
+    return { host: GITHUB.host, owner, repo };
+}
+
+function restPull(project: Project, pr: any) {
+  const slug = `${project.owner}/${project.repo}`.toLowerCase();
+  const base = pr?.base?.repo?.full_name;
+  const head = pr?.head?.repo?.full_name;
+  if (
+    !Number.isSafeInteger(pr?.number) ||
+    pr.number < 1 ||
+    !isCommit(pr.head?.sha) ||
+    typeof pr.draft !== "boolean" ||
+    !["open", "closed"].includes(pr.state) ||
+    typeof base !== "string" ||
+    !base ||
+    typeof head !== "string" ||
+    !head
+  )
+    return;
+  return {
+    number: pr.number as number,
+    sha: pr.head.sha as string,
+    open: pr.state === "open",
+    draft: pr.draft as boolean,
+    sameProject: [base, head].every((name) => name.toLowerCase() === slug),
+  };
+}
+
 export async function watchCreatedPull(
   tenant: Tenant,
   deps: WatchDeps,
@@ -145,38 +182,25 @@ export async function watchCreatedPull(
   const { status, body, truncated } = result.json as { status?: number; body?: string; truncated?: boolean };
   if (status !== 201) return;
   const url = new URL(request.url);
-  const [, , owner, repo] = url.pathname.split("/");
-  if (url.origin !== "https://api.github.com" || !owner || !repo || url.pathname !== `/repos/${owner}/${repo}/pulls`)
-    return;
+  const project = createdIn(url);
+  if (!project) return;
   const live = await liveBrokerRun(deps.runs, claims).catch(failed("broker lease"));
   if (!live) throw new WatchError("No live broker run");
   if (live.request.approval) return;
-  if (truncated || typeof body !== "string") throw new WatchError("Incomplete GitHub PR response");
-  let pr;
+  if (truncated || typeof body !== "string") throw new WatchError("Incomplete PR response");
+  let answer: unknown;
   try {
-    pr = JSON.parse(body);
+    answer = JSON.parse(body);
   } catch {
-    throw new WatchError(`Invalid JSON in GitHub PR response (${status}, ${body.length} characters)`);
+    throw new WatchError(`Invalid JSON in PR response (${status}, ${body.length} characters)`);
   }
-  const number: number = pr?.number;
-  const sha: unknown = pr?.head?.sha;
-  const slug = `${owner}/${repo}`.toLowerCase();
-  if (!Number.isSafeInteger(number) || number < 1 || !isCommit(sha)) throw new WatchError("Incomplete PR identity");
-  const target = { owner, repo, number, sha };
+  const pr = project.host === GITLAB.host ? restMergeRequest(project, answer) : restPull(project, answer);
+  if (!pr) throw new WatchError("Incomplete PR identity");
+  const { number, sha } = pr;
+  const target = { ...project, number, sha };
   const watchKey = pullWatchKey(target);
-  const base = pr.base?.repo?.full_name;
-  const head = pr.head.repo?.full_name;
-  if (
-    !validWatchKey(watchKey) ||
-    typeof pr.draft !== "boolean" ||
-    !["open", "closed"].includes(pr.state) ||
-    typeof base !== "string" ||
-    !base ||
-    typeof head !== "string" ||
-    !head
-  )
-    throw new WatchError("Incomplete PR eligibility");
-  if (pr.state !== "open" || pr.draft || base.toLowerCase() !== slug || head.toLowerCase() !== slug) return;
+  if (!validWatchKey(watchKey)) throw new WatchError("Incomplete PR eligibility");
+  if (!pr.open || pr.draft || !pr.sameProject) return;
   const fullAutonomy = await fullAutonomyCall(deps, claims).catch(failed("full autonomy mode setting"));
   const review = await reviewedHead(target, deps.autoPilotReviews, fullAutonomy).catch(failed("review record"));
   if (typeof review === "string") throw new WatchError("No matching accepted review");
@@ -187,7 +211,7 @@ export async function watchCreatedPull(
   const origin = { watchKey, sessionRef: run.sessionId, ownerScopeId: claims.scopeId, owner: claims.actorId };
   const sessionId = await watchSession(origin, deps.sessions).catch(failed("watch session"));
   if (!sessionId) throw new WatchError("Origin session unavailable");
-  const policy = await policyFor(slug).catch(failed("policy"));
+  const policy = await policyFor(review.subject.repo).catch(failed("policy"));
   const deadline = Math.min(live.leaseExpiresAt!, claims.exp || Infinity);
   const plan = await watchScope(tenant, deps, live, run, sessionId, target, policy, deadline, disconnect).catch(
     failed("scope"),
@@ -208,14 +232,14 @@ export async function watchCreatedPull(
     ...(scope === "submit" || scope === "monitor" ? { everyMs: CHECK_INTERVAL, until: start + CI_WINDOW } : {}),
   });
   const submit = scope === "submit" || scope === "once";
-  const action = `Automatic follow-up for https://github.com/${slug}/pull/${number} (${review.subject.from}..${sha}). Verify Auto-pilot is still on and follow the auto-pilot skill's wake.md in full. On not_queued complete live PR and reviewThreads checks even on the last run. Respect each instruction's time scope. Never submit on PR-only work; preserve explicitly requested read-only status checks. Disable without touching the PR on draft, hold, cancellation or uncertainty. Don't duplicate active work or a reported outcome.`;
+  const action = `Automatic follow-up for ${pullLink(target)} (${review.subject.from}..${sha}). Verify Auto-pilot is still on and follow the auto-pilot skill's wake.md in full, with every live check it lists for this host even on the last run. Respect each instruction's time scope. Never submit on PR-only work; preserve explicitly requested read-only status checks. Disable without touching the PR on draft, hold, cancellation or uncertainty. Don't duplicate active work or a reported outcome.`;
   const made = await deps.control
     .createCron(
       tenant,
       {
         watchKey,
         ...(submit ? { watchSubmitSha: sha } : {}),
-        title: `Check ${slug}#${number}`,
+        title: `Check ${pullRef(target)}`,
         schedule: scheduleFor(watchCreatedAt),
         action,
       },

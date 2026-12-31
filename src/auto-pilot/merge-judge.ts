@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
-import { pullIdentity, pullRef, requestedPulls, reassessAfterHours } from "./merge-context.ts";
+import { pullIdentity, requestedPulls, reassessAfterHours } from "./merge-context.ts";
+import { pullRef } from "./pull-watch.ts";
 import { endingJson } from "./review.ts";
 import type { AskReviewer } from "./service.ts";
 import { errorCategory } from "../util/errors.ts";

@@ -97,20 +97,12 @@ export async function startSlackPlugin(
     ...(SLACK_API_URL ? { slackApiUrl: SLACK_API_URL } : {}),
   } as const;
   const CLIENT_OPTIONS = { ...DELIVERY_CLIENT_OPTIONS, rejectRateLimitedCalls: false } as const;
-  const IDENTITY_TOKENS: Record<string, string | undefined> = {
-    copilot: cfg.copilotBotToken,
-  };
   const deliveryClient = new WebClient(BOT_TOKEN, DELIVERY_CLIENT_OPTIONS);
-  const identityClients = new Map<string, WebClient>();
+  const copilotClient = cfg.copilotBotToken ? new WebClient(cfg.copilotBotToken, DELIVERY_CLIENT_OPTIONS) : undefined;
   function clientForIdentity(identity: string): WebClient {
-    const token = IDENTITY_TOKENS[identity];
-    if (!token) throw new Error(`no token for post identity "${identity}" (set its *_BOT_TOKEN env)`);
-    let c = identityClients.get(identity);
-    if (!c) {
-      c = new WebClient(token, DELIVERY_CLIENT_OPTIONS);
-      identityClients.set(identity, c);
-    }
-    return c;
+    if (identity !== "copilot" || !copilotClient)
+      throw new Error(`no token for post identity "${identity}" (set its *_BOT_TOKEN env)`);
+    return copilotClient;
   }
   let stopped = false;
   const CORE_SINGLETON = cfg.coreSingleton !== false;

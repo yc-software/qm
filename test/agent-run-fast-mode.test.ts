@@ -637,16 +637,8 @@ test("compaction retries a refused summary on the configured fallback model", as
 
 test("a Claude model with server-side refusal fallback keeps its beta when QM sets the beta header", async (t) => {
   const runtime = await buildModelRuntime({ anthropic: "sk-ant-test" });
-  const originalFetch = globalThis.fetch;
-  t.after(() => (globalThis.fetch = originalFetch));
-  let sent: { beta: string | null; fallbacks: unknown } | undefined;
-  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
-    sent = {
-      beta: new Headers(init?.headers).get("anthropic-beta"),
-      fallbacks: (JSON.parse(String(init?.body)) as { fallbacks?: unknown }).fallbacks,
-    };
-    return new Response("{}", { status: 400 });
-  }) as typeof fetch;
+  const { payloads, betas, restore } = stubFetch(() => new Response("{}", { status: 400 }));
+  t.after(restore);
   const fable = getRequiredModel("claude-fable-5", false) as Model<Api>;
   await runtime
     .streamSimple(
@@ -655,6 +647,6 @@ test("a Claude model with server-side refusal fallback keeps its beta when QM se
       { maxRetries: 0 },
     )
     .result();
-  assert.ok(sent?.fallbacks);
-  assert.ok(sent.beta?.split(",").includes("server-side-fallback-2026-07-01"), String(sent.beta));
+  assert.ok(payloads[0]?.fallbacks);
+  assert.ok(betas[0]?.split(",").includes("server-side-fallback-2026-07-01"), String(betas[0]));
 });

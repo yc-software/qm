@@ -96,7 +96,7 @@ export interface PersonaStore {
     sources: readonly ScopeId[],
     relay?: ScopeId,
   ): Promise<{ id: string; direct: boolean } | undefined>;
-  ownerGrants(): Promise<Array<{ personaId: string; scopeId: ScopeId | null }>>;
+  ownerGrants(): Promise<Array<{ personaId: string; name: string; scopeId: ScopeId | null }>>;
   addOwner(id: string, owner: ScopeId, by: string): Promise<void>;
   neverIconed(tenant: Tenant): Promise<Persona[]>;
   fillIcon(tenant: Tenant, id: string, icon: Icon): Promise<boolean>;
@@ -411,10 +411,14 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
     },
     async ownerGrants() {
       const rows = await q(
-        `SELECT p.id AS persona_id, a.grantee_scope_id FROM personas p LEFT JOIN persona_access a
+        `SELECT p.id AS persona_id, p.name, a.grantee_scope_id FROM personas p LEFT JOIN persona_access a
            ON a.tenant_id = p.tenant_id AND a.persona_id = p.id AND a.role = 'owner' ORDER BY p.id, a.grantee_scope_id`,
       );
-      return rows.map((r) => ({ personaId: r.persona_id as string, scopeId: r.grantee_scope_id as ScopeId | null }));
+      return rows.map((r) => ({
+        personaId: r.persona_id as string,
+        name: r.name as string,
+        scopeId: r.grantee_scope_id as ScopeId | null,
+      }));
     },
     async addOwner(id, owner, by) {
       await withPgTransaction(await pool(), async (db) => {

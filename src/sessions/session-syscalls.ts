@@ -244,7 +244,11 @@ function carriedTurnFields(from: CarriedTurnFields): CarriedTurnFields {
 export function sessionContextOf(input: OrchestratorInput): SpawnMeta {
   const origin: TurnOrigin =
     input.origin.kind === "automation"
-      ? { kind: "automation", ...(input.origin.destination ? { destination: input.origin.destination } : {}) }
+      ? {
+          kind: "automation",
+          ...(input.origin.requireCronApprovals ? { requireCronApprovals: true } : {}),
+          ...(input.origin.destination ? { destination: input.origin.destination } : {}),
+        }
       : sessionTurnOrigin(input.origin, "");
   return {
     origin,

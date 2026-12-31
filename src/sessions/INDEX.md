@@ -106,6 +106,7 @@ Tool output, retention, other:
 - Message edits and deletions as `Retraction` items: `src/sessions/message-revisions.ts#export async function currentVersions`, `src/sessions/message-revisions.ts#export function latestShownReply`.
 - Query tokenizing, tsquery building and snippets: `src/sessions/entry-search.ts#export function tsPrefixQuery`, `src/sessions/entry-search.ts#export function searchSnippet`.
 - Session tree walks: `src/sessions/session-syscalls.ts#export async function treeSessions`, `src/sessions/session-syscalls.ts#export async function sessionTreeRoot`, and in SQL `descendantsOf`, `sameScopeAncestors`, `dependentsOf` (`src/sessions/postgres-session-store.ts#async dependentsOf`).
+- An automation session keeps its fire's approval restriction in its stored origin (`src/sessions/session-syscalls.ts#input.origin.requireCronApprovals`), so a later cron edit cannot lift it for that root or its descendants.
 - Building and reading spawn context: `src/sessions/session-syscalls.ts#export function sessionContextOf`, `src/sessions/session-syscalls.ts#export function storedContext`. Bot-work visibility: `src/sessions/session-rows.ts#export function sessionVisibleTo`, `src/sessions/session-syscalls.ts#export async function hiddenFromBotWork`.
 - Origin and cron id from a thread ref: `src/sessions/session-store.ts#export function sessionOrigin`, `src/sessions/session-store.ts#export function cronIdOf`.
 - Cut text to a budget with a head-and-tail notice: `src/sessions/tool-output.ts#export function cutToChars`.

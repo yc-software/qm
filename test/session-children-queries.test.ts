@@ -196,7 +196,8 @@ test("full autonomy eligibility takes the same queries across 2 or 12 children o
     assert.ok(short > 0);
     assert.deepEqual([await queries(distinct), await queries(repeated)], [short, short]);
     assert.equal(await eligible([...distinct, await under(await schedule("unmarked"), "unmarked")]), false);
-    let sender = await built.sessions.getOrCreateByThread(shared, "dm", own, undefined, "web");
+    const fire = await built.sessions.getOrCreateByThread(shared, "dm", own, undefined, "web");
+    let sender = fire;
     const counts: number[] = [];
     for (let depth = 1; depth <= 12; depth++) {
       const source = await wake(sender);
@@ -215,6 +216,17 @@ test("full autonomy eligibility takes the same queries across 2 or 12 children o
     }
     t.diagnostic(`Queries across 2 and 12 automated chats: ${counts.join(", ")}`);
     assert.equal(counts[0], counts[1]);
+    for (const restricted of [true, false]) {
+      const origin = { kind: "automation" as const, ...(restricted ? { requireCronApprovals: true as const } : {}) };
+      const conversation = { kind: "dm" as const, threadRef: shared, audience: [] };
+      await built.sessions.setSpawnMeta(fire.id, {
+        surface: "cron",
+        actor: { id: "U1", type: "internal" },
+        conversation,
+        origin,
+      });
+      assert.equal(await eligible([sender]), !restricted);
+    }
     const id = cronIdOf(shared);
     assert.ok(id);
     await built.crons.delete(id);

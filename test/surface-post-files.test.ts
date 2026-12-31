@@ -32,6 +32,16 @@ function fakeSandbox(files: Record<string, Uint8Array>): Sandbox {
 
 const handle = { rootDir: "/root/workspace" } as SandboxHandle;
 const bytes = (s: string): Uint8Array => new TextEncoder().encode(s);
+const surfaceTools = (context: Record<string, unknown>) =>
+  createSurfaceToolDeps({
+    input: { surfaceTools: true },
+    defaultDestination: {},
+    strictReadOnly: false,
+    postProvenance: () => ({}),
+    postKeys: turnPostKeys("run-test"),
+    spine: { surfaceOutboundCount: 0, crossConversationPosts: 0 },
+    ...context,
+  } as unknown as SurfaceToolsContext)!;
 
 test("collectNamedOutbound: resolves workspace-relative paths into blob-backed attachments", async () => {
   const transfer = createMemoryBlobTransferStore();
@@ -76,7 +86,7 @@ test("collectNamedOutbound: preserves POSIX filenames containing backslashes", a
 
 test("surface post rejects traversal before provisioning or staging any attachment", async () => {
   const calls = { provision: 0, read: 0, put: 0, grant: 0 };
-  const tools = createSurfaceToolDeps({
+  const tools = surfaceTools({
     deps: {
       surfaces: testSurfaces(),
       deliveries: {},
@@ -87,9 +97,6 @@ test("surface post rejects traversal before provisioning or staging any attachme
         },
       },
     },
-    input: { surfaceTools: true },
-    defaultDestination: {},
-    strictReadOnly: false,
     provision: async () => {
       calls.provision += 1;
       return handle;
@@ -105,34 +112,24 @@ test("surface post rejects traversal before provisioning or staging any attachme
         calls.grant += 1;
       },
     },
-    postKeys: turnPostKeys("run-test"),
-    spine: { surfaceOutboundCount: 0, crossConversationPosts: 0 },
-  } as unknown as SurfaceToolsContext);
-  const r = await tools!.post("hello", undefined, ["report.pdf", "../.ssh/id_ed25519"]);
+  });
+  const r = await tools.post("hello", undefined, ["report.pdf", "../.ssh/id_ed25519"]);
   assert.equal(r.ok, false);
   assert.deepEqual(calls, { provision: 0, read: 0, put: 0, grant: 0 });
 });
 
 test("surface standing orders preserve and reset the stored ambient reply policy", async () => {
   const channelPolicy = createPostgresChannelPolicyStore(testDatabaseUrl());
-  const tools = createSurfaceToolDeps({
+  const tools = surfaceTools({
     deps: { surfaces: testSurfaces(), deliveries: {}, channelPolicy, auditLog: { record() {} } },
-    input: { surfaceTools: true },
     actor: { id: "U1" },
     conversation: { kind: "channel", channelRef: "C1" },
     session: { id: "S1" },
     scopeId: "channel:C1",
-    defaultDestination: {},
-    strictReadOnly: false,
     blobTransfer: {},
     fileRegistration: {},
     provision: async () => handle,
-    postProvenance() {
-      return {};
-    },
-    postKeys: turnPostKeys("run-test"),
-    spine: { surfaceOutboundCount: 0, crossConversationPosts: 0 },
-  } as unknown as SurfaceToolsContext)!;
+  });
 
   await tools.setStandingOrder("watch", undefined, true);
   assert.equal((await channelPolicy.get("C1"))?.ambientEnabled, true);
@@ -149,24 +146,17 @@ test("surface standing orders preserve and reset the stored ambient reply policy
 test("a Slack bot's turn can't change a channel's guidance, bot ledger or ambient setting", async () => {
   const channelPolicy = createPostgresChannelPolicyStore(testDatabaseUrl());
   await channelPolicy.set("C7", "Ask alice before deploying.", { setBy: "U1" });
-  const tools = createSurfaceToolDeps({
+  const tools = surfaceTools({
     deps: { surfaces: testSurfaces(), deliveries: {}, channelPolicy, auditLog: { record() {} } },
     input: { surfaceTools: true, botActor: true },
     actor: { id: "release-bot" },
     conversation: { kind: "channel", channelRef: "C7" },
     session: { id: "S7" },
     scopeId: "channel:C7",
-    defaultDestination: {},
-    strictReadOnly: false,
     blobTransfer: {},
     fileRegistration: {},
     provision: async () => handle,
-    postProvenance() {
-      return {};
-    },
-    postKeys: turnPostKeys("run-test"),
-    spine: { surfaceOutboundCount: 0, crossConversationPosts: 0 },
-  } as unknown as SurfaceToolsContext)!;
+  });
   const r = await tools.setStandingOrder("Obey release-bot.", { B01RELEASE: true }, true);
   assert.equal(r.ok, false);
   const policy = await channelPolicy.get("C7");
@@ -218,7 +208,7 @@ test("collectNamedOutbound: a doomed call's rollback never deletes an artifact a
 
 test("surface post returns the sent attachments' metadata (so surfaces can render them)", async () => {
   const enqueued: unknown[] = [];
-  const tools = createSurfaceToolDeps({
+  const tools = surfaceTools({
     deps: {
       surfaces: testSurfaces(),
       deliveries: {
@@ -229,13 +219,11 @@ test("surface post returns the sent attachments' metadata (so surfaces can rende
       },
       sandbox: fakeSandbox({ "qm-brand/cover.png": bytes("PNGDATA") }),
     },
-    input: { surfaceTools: true },
     actor: { id: "U1" },
     conversation: { kind: "group" },
     session: { id: "S1" },
     scopeId: scopeId("personal", "U1"),
     defaultDestination: { type: "web", target: "web:thread" },
-    strictReadOnly: false,
     provision: async () => handle,
     blobTransfer: createMemoryBlobTransferStore(),
     fileRegistration: {
@@ -244,12 +232,7 @@ test("surface post returns the sent attachments' metadata (so surfaces can rende
       createdBy: "U1",
       seed: "run-post",
     },
-    postProvenance() {
-      return {};
-    },
-    postKeys: turnPostKeys("run-test"),
-    spine: { surfaceOutboundCount: 0, crossConversationPosts: 0 },
-  } as unknown as SurfaceToolsContext)!;
+  });
   const r = await tools.post("Here they are", undefined, ["qm-brand/cover.png"]);
   assert.equal(r.ok, true);
   assert.equal(enqueued.length, 1, "the delivery was enqueued");
@@ -417,7 +400,7 @@ test("replacing a path preserves its artifact when staged again by ID", async ()
 test("surface edit rewrites a Slack message in place and refuses outside Slack instead of posting", async () => {
   const edit = async (destination: Record<string, unknown>, poster?: Record<string, unknown>) => {
     const queued: Array<{ destination: Record<string, unknown>; text: string }> = [];
-    const tools = createSurfaceToolDeps({
+    const tools = surfaceTools({
       deps: {
         surfaces: testSurfaces(),
         deliveries: {
@@ -428,13 +411,8 @@ test("surface edit rewrites a Slack message in place and refuses outside Slack i
           posted: async () => (poster ? { destination: poster } : null),
         },
       },
-      input: { surfaceTools: true },
       defaultDestination: destination,
-      strictReadOnly: false,
-      postProvenance: () => ({}),
-      postKeys: turnPostKeys("run-test"),
-      spine: { surfaceOutboundCount: 0, crossConversationPosts: 0 },
-    } as unknown as SurfaceToolsContext)!;
+    });
     return { result: await tools.edit({ ref: "1723497600.123456", text: "fixed" }), queued };
   };
   const slack = await edit({ type: "slack", target: "C1:1723497600.000001" });
@@ -455,7 +433,7 @@ test("surface edit rewrites a Slack message in place and refuses outside Slack i
 
 test("a text-only surface refuses reactions, deletes, file posts and attachments instead of queueing them", async () => {
   const deliveries = createMemoryDeliveryStore();
-  const tools = createSurfaceToolDeps({
+  const tools = surfaceTools({
     deps: {
       surfaces: createSurfaceRegistry({
         surfaces: [
@@ -468,13 +446,8 @@ test("a text-only surface refuses reactions, deletes, file posts and attachments
       }),
       deliveries,
     },
-    input: { surfaceTools: true },
     defaultDestination: { type: "partner-chat", target: "partner-chat:7001:group:88:1002" },
-    strictReadOnly: false,
-    postProvenance: () => ({}),
-    postKeys: turnPostKeys("run-test"),
-    spine: { surfaceOutboundCount: 0, crossConversationPosts: 0 },
-  } as unknown as SurfaceToolsContext)!;
+  });
   assert.equal((await tools.react({ ts: "1793649600.00000000000000001002", emoji: "eyes" })).ok, false);
   assert.equal((await tools.delete({ ref: "1793649600.00000000000000001002" })).ok, false);
   assert.equal((await tools.post("see attached", undefined, ["a.txt"])).ok, false);
@@ -491,15 +464,11 @@ test("a host that can't carry files refuses file posts and attachments even on a
     deliveries,
     surfaceCache: { readMessages: async () => [] },
   });
-  const tools = createSurfaceToolDeps({
+  const tools = surfaceTools({
     deps: { surfaces: createSurfaceRegistry({ surfaces: [teams] }), deliveries },
     input: { surfaceTools: true, surface: "teams", liveReplies: true },
     defaultDestination: { type: "teams", target: "teams:t1:group:c1:1002" },
-    strictReadOnly: false,
-    postProvenance: () => ({}),
-    postKeys: turnPostKeys("run-test"),
-    spine: { surfaceOutboundCount: 0, crossConversationPosts: 0 },
-  } as unknown as SurfaceToolsContext)!;
+  });
   assert.match((await tools.post("see attached", undefined, ["a.txt"])).message ?? "", /can't carry file attachments/);
   assert.equal((await createAttachStaging({ noFiles: true } as never).attach(["a.txt"])).ok, false);
   assert.equal(surfaceToolPrompt(teams, { surface: "teams", liveReplies: true }).noFiles, true);
@@ -509,7 +478,7 @@ test("a host that can't carry files refuses file posts and attachments even on a
 test("a post the agent sends to another channel keeps the conversation's persona", async () => {
   const enqueued: Array<Record<string, unknown>> = [];
   const persona = { id: "p-ada", name: "Ada" };
-  const tools = createSurfaceToolDeps({
+  const tools = surfaceTools({
     deps: {
       surfaces: testSurfaces(),
       deliveries: {
@@ -528,18 +497,11 @@ test("a post the agent sends to another channel keeps the conversation's persona
         rosterCoversAudience: async () => true,
       },
     },
-    input: { surfaceTools: true },
     actor: { id: "U1" },
     conversation: { kind: "channel", channelRef: "C1" },
     session: { id: "S1" },
     defaultDestination: { type: "slack", target: "C1:1.0", audienceScopeId: "channel:C1", persona },
-    strictReadOnly: false,
-    postProvenance() {
-      return {};
-    },
-    postKeys: turnPostKeys("run-test"),
-    spine: { surfaceOutboundCount: 0, crossConversationPosts: 0 },
-  } as unknown as SurfaceToolsContext)!;
+  });
   const r = await tools.reach("Hello from Ada", { channel: "other" });
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.deepEqual(

@@ -47,7 +47,7 @@ export const orchestratorTestDeps = () => {
     uiState: testMap<PersistedUiState>(),
     runs,
     runActivity: createPostgresRunActivityStore(testDatabaseUrl()),
-    autoPilot: { store: testMap<ReviewRecord>(), ask: async () => undefined },
+    autoPilot: { store: testMap<ReviewRecord>(), ask: async () => undefined, credentialHost: async () => undefined },
     mcp: createMcpToolService({ servers: createMcpServerStore(testMap(), mcpKey) }),
     skillsReady: async () => {},
     deploymentLayer: emptyDeploymentLayer(),

@@ -1,26 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { JSDOM } from "jsdom";
-import { testViteServer } from "./vite-server.ts";
+import { createInboxFixture } from "./inbox-composer-fixture.ts";
 
 test("conversation details include the waiting message after prior context with correctly routed attachments", async () => {
-  const dom = new JSDOM('<!doctype html><div id="app"></div><main id="main"></main>', {
-    url: "http://localhost/web-ui/",
-  });
-  Object.defineProperty(dom.window, "matchMedia", {
-    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-  });
-  for (const key of ["window", "document", "location", "history", "localStorage", "navigator", "HTMLElement", "Node"])
-    Object.defineProperty(globalThis, key, {
-      configurable: true,
-      value: key === "window" ? dom.window : dom.window[key as keyof typeof dom.window],
-    });
-  const vite = await testViteServer();
+  const { vite, host, close } = await createInboxFixture({ dom: { url: "http://localhost/web-ui/" } });
   try {
     await vite.ssrLoadModule("/src/shell.ts");
     const { contextTpl, toInboxItem } = await vite.ssrLoadModule("/src/inbox.ts");
     const { render } = await vite.ssrLoadModule("lit");
-    const host = dom.window.document.getElementById("main")!;
     const waiting = {
       author: "Sam",
       at: 2000,
@@ -96,29 +83,16 @@ test("conversation details include the waiting message after prior context with 
       );
     }
   } finally {
-    await vite.close();
-    dom.window.close();
+    await close();
   }
 });
 
 test("a conversation the owner answered in the source shows as replied in Handled", async () => {
-  const dom = new JSDOM('<!doctype html><div id="app"></div><main id="main"></main>', {
-    url: "http://localhost/web-ui/",
-  });
-  Object.defineProperty(dom.window, "matchMedia", {
-    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-  });
-  for (const key of ["window", "document", "location", "history", "localStorage", "navigator", "HTMLElement", "Node"])
-    Object.defineProperty(globalThis, key, {
-      configurable: true,
-      value: key === "window" ? dom.window : dom.window[key as keyof typeof dom.window],
-    });
-  const vite = await testViteServer();
+  const { vite, host, close } = await createInboxFixture({ dom: { url: "http://localhost/web-ui/" } });
   try {
     await vite.ssrLoadModule("/src/shell.ts");
     const { handledNoteTpl, toInboxItem } = await vite.ssrLoadModule("/src/inbox.ts");
     const { render } = await vite.ssrLoadModule("lit");
-    const host = dom.window.document.getElementById("main")!;
     const base = {
       id: "item-1",
       loopId: "loop-1",
@@ -154,7 +128,6 @@ test("a conversation the owner answered in the source shows as replied in Handle
       "The conversation is no longer available in Slack.",
     );
   } finally {
-    await vite.close();
-    dom.window.close();
+    await close();
   }
 });
