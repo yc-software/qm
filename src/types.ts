@@ -451,7 +451,7 @@ export interface WatchBinding {
 }
 
 export type TurnOrigin =
-  | { kind: "human"; id?: string; messageTs?: string; entryTs?: string }
+  | { kind: "human"; id?: string; messageTs?: string; entryTs?: string; viaToken?: true }
   | { kind: "ambient"; id?: string; entryTs?: string; live?: boolean }
   | {
       kind: "automation";

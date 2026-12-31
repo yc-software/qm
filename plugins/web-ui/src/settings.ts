@@ -2,6 +2,7 @@ import { settingsChoice, settingsSection as titledSection } from "./settings-lay
 import "./onboarding-welcome";
 import "./slack-account";
 import "./model-connect";
+import "./personal-tokens";
 import {
   alwaysSteer,
   fetchUiState,
@@ -564,6 +565,7 @@ function generalPane(): TemplateResult {
       ${can("auto-pilot") ? titledSection("Auto-pilot", fullAutonomyRow()) : nothing}
       ${titledSection("Approvals", approvalGrantRows(drawSettings), { id: "approvals" })}
       ${titledSection("Account", accountRow())}
+      <qm-personal-tokens></qm-personal-tokens>
     </div>
   `;
 }

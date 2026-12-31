@@ -217,7 +217,15 @@ async function gate(
   route:
     | Pick<
         Route,
-        "auth" | "actor" | "admin" | "allowedInStrict" | "internalAudience" | "browser" | "streamBody" | "tenant"
+        | "auth"
+        | "actor"
+        | "admin"
+        | "allowedInStrict"
+        | "internalAudience"
+        | "browser"
+        | "personalToken"
+        | "streamBody"
+        | "tenant"
       >
     | undefined,
   params: Record<string, string>,
@@ -315,7 +323,7 @@ async function gate(
     const rawToken = req.headers[PORTAL_IDENTITY_HEADER];
     const token = Array.isArray(rawToken) ? rawToken[0] : rawToken;
     if (browser) {
-      const signedIn = await browserIdentity(req, method, deps, route?.browser === "embed", tenant);
+      const signedIn = await browserIdentity(req, method, deps, route, tenant);
       if ("status" in signedIn) {
         sendJson(res, signedIn.status, { error: signedIn.error, message: signedIn.message });
         return null;
@@ -372,7 +380,7 @@ async function gate(
   const recheckBrowserSession =
     route?.streamBody && browser && actor
       ? async () => {
-          const signedIn = await browserIdentity(req, method, deps, route?.browser === "embed", tenant);
+          const signedIn = await browserIdentity(req, method, deps, route, tenant);
           if ("status" in signedIn) return signedIn;
           if ((route?.browser === "self" || route?.admin) && signedIn.imp)
             return { status: 403 as const, error: "forbidden", message: "Unavailable while impersonating." };

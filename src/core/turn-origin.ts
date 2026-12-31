@@ -17,6 +17,10 @@ export function spokenByPerson(origin: TurnOrigin): boolean {
   return origin.kind === "human" || (origin.kind === "ambient" && origin.live === true);
 }
 
+function sentViaToken(origin: TurnOrigin): boolean {
+  return origin.kind === "human" && origin.viaToken === true;
+}
+
 export function isOwnWork(turn: {
   actorId: string;
   scopeId: ScopeId;
@@ -64,6 +68,7 @@ export function answersPersonInChat(
   return (
     (input.surface === "web" || input.surface === "slack") &&
     personSpokeTurn(input, conversationKind) &&
+    !sentViaToken(input.origin) &&
     !input.botActor &&
     !input.approval &&
     !input.proactiveOpener &&
@@ -95,7 +100,7 @@ export function sessionTurnOrigin(origin: TurnOrigin | undefined, text: string):
     const { fire: _fire, ...relayed } = origin;
     return { ...relayed, screenData: text };
   }
-  if (origin.kind === "human") return { kind: "human" };
+  if (origin.kind === "human") return { kind: "human", ...(origin.viaToken ? { viaToken: true } : {}) };
   if (origin.kind === "ambient") return { kind: "ambient", ...(origin.live ? { live: true } : {}) };
   return { kind: "direct" };
 }
@@ -105,6 +110,7 @@ export function mayDriveDesktop(
 ): boolean {
   return (
     input.origin?.kind === "human" &&
+    !sentViaToken(input.origin) &&
     !input.botActor &&
     !input.proactiveOpener &&
     input.surfaceOrigin?.audience !== "external"
