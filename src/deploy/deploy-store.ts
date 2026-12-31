@@ -21,6 +21,8 @@ import {
 } from "./deploy-git-store.ts";
 
 export interface AppVersion {
+  supersededDraft?: Pick<AppDraft, "commit" | "savedAt">;
+  botActor?: true;
   version: number;
   createdAt: number;
   entrypoint: string;
@@ -89,6 +91,8 @@ export interface PublishedApp {
   id: string;
   ownerScopeId: ScopeId;
   createdBy: string;
+  botActor?: true;
+  botRollback?: true;
   createdInScope?: ScopeId;
   defaultAudience?: DefaultAudienceSnapshot;
   name?: string;
@@ -140,10 +144,12 @@ export function inPublisherLibrary(d: Pick<PublishedApp, "ownerScopeId" | "creat
   return d.ownerScopeId === scopeId("personal", d.createdBy);
 }
 
-export function lentConnectors(
-  d: Pick<PublishedApp, "ownerScopeId" | "createdBy" | "connectors" | "public">,
-): string[] {
-  return !d.public && inPublisherLibrary(d) ? (d.connectors ?? []) : [];
+export function needsPublisherVersion(d: PublishedApp): boolean {
+  return d.botActor === true && (d.currentVersion !== d.appliedVersion || currentVersionOf(d)?.botActor === true);
+}
+
+export function lentConnectors(d: PublishedApp): string[] {
+  return !d.public && inPublisherLibrary(d) && !needsPublisherVersion(d) ? (d.connectors ?? []) : [];
 }
 
 export interface AppThumbnail {
@@ -162,11 +168,24 @@ export interface AppDraft {
   failure?: string;
 }
 
+function sameDraft(draft: AppDraft, expected: Pick<AppDraft, "commit" | "savedAt">): boolean {
+  return draft.commit === expected.commit && draft.savedAt === expected.savedAt;
+}
+
+export function activeDraft(d: PublishedApp, draft: AppDraft | null): AppDraft | null {
+  const current = currentVersionOf(d);
+  if (!current || !draft) return null;
+  const replaced = current.supersededDraft;
+  return replaced && sameDraft(draft, replaced) ? null : draft;
+}
+
 export function currentVersionOf(d: PublishedApp | null): AppVersion | undefined {
-  return d?.versions.find((v) => v.version === d.currentVersion);
+  const version = d?.versions.find((v) => v.version === d.currentVersion);
+  return d?.botRollback && version ? { ...version, botActor: true } : version;
 }
 
 interface VersionInput {
+  botActor?: boolean;
   entrypoint: string;
   snapshotDir: string;
   homeDir?: string;
@@ -190,13 +209,18 @@ export interface DeployStore {
   findSeeded(createdBy: string, seed: string): Promise<PublishedApp | null>;
   setSeedHash(id: string, seedHash: string): Promise<void>;
   addVersion(id: string, input: VersionInput): Promise<AppVersion>;
-  addVersionFromCommit(id: string, commit: string): Promise<AppVersion | null>;
+  addVersionFromCommit(
+    id: string,
+    commit: string,
+    botActor?: boolean,
+    draft?: AppDraft | null,
+  ): Promise<AppVersion | null>;
   get(id: string): Promise<PublishedApp | null>;
   getByName(name: string): Promise<PublishedApp | null>;
   list(): Promise<PublishedApp[]>;
   listOwnedAppsInScope(actorId: string, scope: ScopeId): Promise<ReturnType<typeof appSummary>[]>;
   claimTenants(): Promise<ClaimedRow[]>;
-  setCurrentVersion(id: string, version: number): Promise<void>;
+  setCurrentVersion(id: string, version: number, botActor?: boolean, mode?: "rollback" | "restore"): Promise<void>;
   setVersionImage(id: string, version: number, image: string): Promise<void>;
   setStatus(id: string, status: AppStatus): Promise<void>;
   setEndpoint(id: string, endpoint: DeployEndpoint | null): Promise<void>;
@@ -223,10 +247,11 @@ export interface DeployStore {
   keepCommit(id: string, commit: string): Promise<void>;
   draftOf(id: string): Promise<AppDraft | null>;
   putDraft(draft: AppDraft): Promise<void>;
-  deleteDraft(id: string): Promise<void>;
+  deleteDraft(id: string, expected?: AppDraft): Promise<void>;
   drafts(): Promise<AppDraft[]>;
   claimDraftTenants(): Promise<ClaimedRow[]>;
   refOf(id: string, ref: string): Promise<string | null>;
+  restoreCurrentRef(before: PublishedApp, previous: string | null, registering: boolean): Promise<void>;
   repoUrl(id: string): Promise<string>;
 }
 
@@ -325,6 +350,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
       : undefined;
     return {
       version,
+      ...(input.botActor ? { botActor: true } : {}),
       createdAt: Date.now(),
       entrypoint: input.entrypoint,
       snapshotDir: input.snapshotDir,
@@ -341,9 +367,8 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     await git.setRef(appId, deployCommitRef(version.commit), version.commit);
   }
 
-  async function updateAppliedRef(appId: string, commit: string | undefined): Promise<void> {
-    if (commit) await git.setRef(appId, deployCurrentGitRef, commit);
-    else await git.deleteRef(appId, deployCurrentGitRef);
+  async function updateAppliedRef(appId: string, commit: string | undefined, persist = true): Promise<void> {
+    await git.setRef(appId, deployCurrentGitRef, commit, persist);
   }
 
   return {
@@ -354,6 +379,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
         id,
         ownerScopeId: input.ownerScopeId,
         createdBy: input.createdBy,
+        ...(input.botActor ? { botActor: true } : {}),
         ...(input.name ? { name: input.name } : {}),
         ...(input.createdInScope ? { createdInScope: input.createdInScope } : {}),
         ...(input.alwaysOn ? { alwaysOn: true } : {}),
@@ -377,20 +403,25 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
       await backingMap.update(id, (cur) => {
         if (cur.versions.length + 1 !== version) throw new Error(`app ${id} gained a version concurrently`);
         cur.versions.push(v);
+        delete cur.botRollback;
         cur.currentVersion = version;
         return cur;
       });
       await updateVersionRef(id, v);
       return v;
     },
-    async addVersionFromCommit(id, commit) {
+    async addVersionFromCommit(id, commit, botActor, draft) {
       let v: AppVersion | null = null;
       const d = await backingMap.update(id, (d) => {
         const current = currentVersionOf(d);
-        if (current?.commit === commit) return d;
+        if (current?.commit === commit && (!botActor || current.botActor)) return d;
         const version = d.versions.length + 1;
         v = {
           version,
+          ...(draft && draft.commit !== commit
+            ? { supersededDraft: { commit: draft.commit, savedAt: draft.savedAt } }
+            : {}),
+          ...((botActor ?? current?.botActor) ? { botActor: true } : {}),
           createdAt: Date.now(),
           entrypoint: current?.entrypoint ?? "",
           snapshotDir: current?.snapshotDir ?? "/unused",
@@ -400,6 +431,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
           ...(current?.commit ? { parentCommit: current.commit } : {}),
         };
         d.versions.push(v);
+        delete d.botRollback;
         d.currentVersion = version;
         return d;
       });
@@ -441,9 +473,13 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
       const [ds, accessAt] = await Promise.all([backingMap.all(), access.readAll()]);
       return ds.map((d) => withAccess(d, accessAt.get(d.id)));
     },
-    async setCurrentVersion(id, version) {
+    async setCurrentVersion(id, version, botActor, mode = "rollback") {
       await backingMap.update(id, (d) => {
-        if (!d.versions.some((x) => x.version === version)) throw new Error(`no such version ${version}`);
+        const target = d.versions.find((x) => x.version === version);
+        if (!target) throw new Error(`no such version ${version}`);
+        if (mode === "rollback" && d.appliedVersion === version) delete d.appliedVersion;
+        if (botActor && !target.botActor) d.botRollback = true;
+        else delete d.botRollback;
         d.currentVersion = version;
         return d;
       });
@@ -543,10 +579,19 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
       }),
     draftOf: (id) => backing.drafts.get(id),
     putDraft: (draft) => backing.drafts.put(draft.deploymentId, draft),
-    deleteDraft: (id) => backing.drafts.delete(id),
+    async deleteDraft(id, expected) {
+      if (expected) await backing.drafts.deleteIf(id, (draft) => sameDraft(draft, expected));
+      else await backing.drafts.delete(id);
+    },
     drafts: () => backing.drafts.all(),
     claimDraftTenants: () => backing.drafts.claimTenants(),
     refOf: (id, ref) => git.refOf(id, ref),
+    async restoreCurrentRef(before, previous, registering) {
+      const id = before.id;
+      const target = registering ? (activeDraft(before, await backing.drafts.get(id))?.commit ?? previous) : previous;
+      if ((await git.refOf(id, deployCurrentGitRef)) !== target)
+        await updateAppliedRef(id, target ?? undefined, registering);
+    },
     repoUrl: (id) => git.repoUrl(id),
   };
 }

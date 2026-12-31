@@ -108,8 +108,14 @@ test("a provider without applyBundle receives durable Git contents after a push"
     files: [{ path: "server.js", data: "v1" }],
   });
   const work = mkdtempSync(join(tmpdir(), "from-commit-apply-work-"));
-  pushCommit((await deploy.gitRepoPath(d.id))!, work, "v2");
+  const repo = (await deploy.gitRepoPath(d.id))!;
+  pushCommit(repo, work, "unregistered");
   await deploy.pushGit(d.id, async () => ({ result: true, ok: true }));
+  assert.deepEqual(applied, ["v1"], "a no-op must not apply an earlier unregistered push");
+  await deploy.pushGit(d.id, async () => {
+    pushCommit(repo, join(root, "changed"), "v2");
+    return { result: true, ok: true };
+  });
   assert.deepEqual(applied, ["v1", "v2"]);
 });
 

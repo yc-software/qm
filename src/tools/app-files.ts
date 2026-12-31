@@ -13,6 +13,7 @@ export function createAppFiles(deps: {
   app: string;
   actorId: string;
   botActor?: boolean;
+  publisherAuthority?: boolean;
   actingScopeId: ScopeId;
 }): AppFiles {
   const { deploy, app } = deps;
@@ -38,7 +39,10 @@ export function createAppFiles(deps: {
     },
     async save(edit) {
       await assertMayEdit();
-      return deploy.editSource(app, deps.actorId, edit);
+      return deploy.editSource(app, deps.actorId, edit, {
+        botActor: deps.botActor,
+        publisherAuthority: deps.publisherAuthority,
+      });
     },
   };
 }

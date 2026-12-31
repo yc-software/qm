@@ -391,6 +391,7 @@ test("a Slack bot's turn in the creation channel gets neither git write nor mana
     const own = await f.app.deploy({
       ownerScopeId: scopeId("personal", "release-bot"),
       createdBy: "release-bot",
+      botActor: true,
       entrypoint: "node server.js",
       files: [{ path: "server.js", data: "console.log('bot')" }],
       name: "bot-app",

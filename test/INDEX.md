@@ -16,6 +16,8 @@ Covers: `test/`
 
 `test/reach-app.test.ts#reach refuses Slack Connect` checks the named-channel audience gate against Postgres, including a roster confirmed during the context request and one that stays unconfirmed.
 
+`test/deploy-publisher-authority.test.ts#a bot rollback` covers connector lending through private publisher and bot rollbacks.
+
 Running tests:
 
 - `npm test` (`package.json#"pretest"` builds the connector SDK first) runs `scripts/run-pg-tests.mjs` over `test/*.test.ts`. One file: `node scripts/run-pg-tests.mjs test/<name>.test.ts`. Runner and Postgres needs: root `INDEX.md` (Tests) and `scripts/INDEX.md`.

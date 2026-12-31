@@ -2209,7 +2209,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           config: deps.config,
           ...(inInternalRoom ? { inInternalRoom } : {}),
           ...(allowGuestActions ? { allowGuestActions: isCurrentExternalRun } : {}),
-          ...(deps.control && controlClaims ? { control: deps.control, controlClaims } : {}),
+          controlClaims: runtimeClaims,
+          ...(deps.control && controlClaims ? { control: deps.control } : {}),
           ...(deps.apiBaseUrl && connectorEnv.AGENT_API_TOKEN
             ? {
                 ...(securityPolicy.posture !== "strict"

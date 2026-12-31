@@ -1,19 +1,12 @@
 import { z } from "zod";
-import type { AuditEvent } from "../audit/audit-log.ts";
+import type { PublicationDeps } from "./commit-publication.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { errMessage, reportFailure } from "../util/errors.ts";
 import { bytes, gitBlobSha, normalizeRelPath } from "./deploy-fs.ts";
 import type { DeployProvider } from "./deploy-provider.ts";
 import type { DeployGitTreeFile } from "./deploy-git-store.ts";
-import {
-  currentVersionOf,
-  type DeployEndpoint,
-  type DeployStore,
-  type PublishedApp,
-  type AppDraft,
-  type AppVersion,
-} from "./deploy-store.ts";
+import { activeDraft, currentVersionOf, type PublishedApp, type AppDraft, type AppVersion } from "./deploy-store.ts";
 
 export const LIVE_EDIT_PUBLISH_DELAY_MS = 2 * 60_000;
 
@@ -29,25 +22,22 @@ export interface LiveEditSaved {
   previousFailure?: string;
 }
 
-interface LiveEditDeps {
-  deployStore: DeployStore;
+interface LiveEditDeps extends PublicationDeps {
   provider: DeployProvider;
-  recordAudit: (e: AuditEvent) => void;
   leaderLease: LeaderLease;
   publishDelayMs?: number;
   withDeployLock<T>(id: string, fn: () => Promise<T>): Promise<T>;
-  applyVersion(id: string, version: AppVersion): Promise<DeployEndpoint>;
-  markVersionRunning(id: string, version: number, endpoint: DeployEndpoint): Promise<void>;
   withAppEnv(d: PublishedApp, version: AppVersion): Promise<AppVersion>;
 }
 
 type AppFile = { path: string; data: Uint8Array };
 type SavedSource =
   | { files: ReadonlyArray<{ path: string; data: string | Uint8Array }> }
-  | { commit: string }
+  | { commit: string; tree: DeployGitTreeFile[]; head: Omit<SavedApp, "tree"> | null }
   | { written: readonly AppFile[]; deletedPaths: readonly string[] };
 
 export interface SavedApp {
+  storedDraft: AppDraft | null;
   draft: AppDraft | null;
   commit: string;
   tree: DeployGitTreeFile[];
@@ -86,20 +76,25 @@ export function createLiveEdits(deps: LiveEditDeps) {
   const store = deps.deployStore;
   const publishDelayMs = deps.publishDelayMs ?? LIVE_EDIT_PUBLISH_DELAY_MS;
 
+  async function draftFor(d: PublishedApp) {
+    return activeDraft(d, await store.draftOf(d.id));
+  }
+
   async function runningVersion(d: PublishedApp): Promise<AppVersion | undefined> {
     const current = currentVersionOf(d);
-    const draft = current && deps.provider.liveEdit ? await store.draftOf(d.id) : null;
+    const draft = current && deps.provider.liveEdit ? await draftFor(d) : null;
     return current && draft ? draftVersion(current, draft) : current;
   }
 
   async function savedHeadOf(d: PublishedApp) {
-    const draft = await store.draftOf(d.id);
+    const storedDraft = await store.draftOf(d.id);
+    const draft = activeDraft(d, storedDraft);
     const commit = draft?.commit ?? currentVersionOf(d)?.commit;
-    return commit ? { draft, commit } : null;
+    return commit ? { storedDraft, draft, commit } : null;
   }
 
-  async function savedOf(d: PublishedApp): Promise<SavedApp | null> {
-    const head = await savedHeadOf(d);
+  async function savedOf(d: PublishedApp, knownHead?: Omit<SavedApp, "tree"> | null): Promise<SavedApp | null> {
+    const head = knownHead === undefined ? await savedHeadOf(d) : knownHead;
     return head ? { ...head, tree: await store.commitTreeOf(d.id, head.commit) } : null;
   }
 
@@ -122,7 +117,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
       };
     }
     if ("commit" in source) {
-      const tree = new Map((await store.commitTreeOf(id, source.commit)).map((f) => [f.path, f.sha]));
+      const tree = new Map(source.tree.map((f) => [f.path, f.sha]));
       return {
         tree,
         read: async (paths) =>
@@ -156,11 +151,19 @@ export function createLiveEdits(deps: LiveEditDeps) {
     before: PublishedApp,
     actor: string,
     source: SavedSource | SourceChange,
+    { botActor, beforeApply }: { botActor: boolean; beforeApply: () => Promise<void> },
   ): Promise<LiveEditSaved | null> {
     const current = currentVersionOf(before);
     const liveEdit = deps.provider.liveEdit;
-    if (!liveEdit || before.status !== "running" || !current?.commit) return null;
-    const base = "next" in source ? source.saved : await savedOf(before);
+    if (
+      !liveEdit ||
+      before.status !== "running" ||
+      before.currentVersion !== before.appliedVersion ||
+      !current?.commit ||
+      botActor !== !!current.botActor
+    )
+      return null;
+    const base = "next" in source ? source.saved : await savedOf(before, "head" in source ? source.head : undefined);
     if (!base) return null;
     const change = "next" in source ? source : await changeOf(before.id, base, source);
     const { next, deletedPaths } = change;
@@ -180,6 +183,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
     const switched = draft?.hot !== hot;
     const restart = !hot || switched || changed.some((f) => DEPENDENCY_MANIFESTS.has(f.path));
     const target = { ...current, entrypoint: dev ?? current.entrypoint };
+    await beforeApply();
     const [committed, edited] = await Promise.allSettled([
       next.commit(),
       deps
@@ -235,8 +239,14 @@ export function createLiveEdits(deps: LiveEditDeps) {
       const draft = await store.draftOf(id);
       if (!d || d.status !== "running" || !draft?.publishAt || draft.publishAt > Date.now()) return false;
       const current = currentVersionOf(d);
-      if (!current) {
-        await store.deleteDraft(id);
+      if (!current || !activeDraft(d, draft)) {
+        if (d.currentVersion === d.appliedVersion) await store.deleteDraft(id, draft);
+        else
+          await store.putDraft({
+            ...draft,
+            publishAt: undefined,
+            failure: `Version ${d.currentVersion} interrupted draft publication`,
+          });
         return false;
       }
       try {
@@ -244,7 +254,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
           draft.hot || !d.endpoint ? await deps.applyVersion(id, { ...current, commit: draft.commit }) : d.endpoint;
         const v = (await store.addVersionFromCommit(id, draft.commit)) ?? current;
         await deps.markVersionRunning(id, v.version, endpoint);
-        await store.deleteDraft(id);
+        await store.deleteDraft(id, draft);
         deps.recordAudit({
           at: Date.now(),
           principalId: draft.savedBy,
@@ -296,5 +306,13 @@ export function createLiveEdits(deps: LiveEditDeps) {
     return published ?? 0;
   }
 
-  return { runningVersion, savedHeadOf, savedOf, changeOf, save, publishDue };
+  return {
+    draftFor,
+    runningVersion,
+    savedHeadOf,
+    savedOf,
+    changeOf,
+    save,
+    publishDue,
+  };
 }

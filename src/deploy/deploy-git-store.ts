@@ -39,8 +39,7 @@ export interface DeployGitStore {
   filesOf(appId: string, commitSha: string, paths?: string[]): Promise<DeployGitInputFile[]>;
   filesIn(appId: string, entries: readonly DeployGitBlobRef[]): Promise<DeployGitInputFile[]>;
   bundle(appId: string, commitSha: string): Promise<Uint8Array>;
-  setRef(appId: string, ref: string, sha: string): Promise<void>;
-  deleteRef(appId: string, ref: string): Promise<void>;
+  setRef(appId: string, ref: string, sha: string | undefined, persist?: boolean): Promise<void>;
   refOf(appId: string, ref: string): Promise<string | null>;
   repoUrl(appId: string): Promise<string>;
 }
@@ -328,15 +327,10 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
         await rm(tmp, { recursive: true, force: true });
       }
     },
-    async setRef(appId, ref, sha) {
+    async setRef(appId, ref, sha, persist = true) {
       const repo = await ensureRepo(appId);
-      await git(["--git-dir", repo, "update-ref", ref, sha]);
-      await persistArchive(appId, repo);
-    },
-    async deleteRef(appId, ref) {
-      const repo = await ensureRepo(appId);
-      await git(["--git-dir", repo, "update-ref", "-d", ref]);
-      await persistArchive(appId, repo);
+      await git(["--git-dir", repo, "update-ref", ...(sha ? [ref, sha] : ["-d", ref])]);
+      if (persist) await persistArchive(appId, repo);
     },
     async refOf(appId, ref) {
       const repo = await ensureRepo(appId);

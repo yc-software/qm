@@ -158,6 +158,16 @@ test("republishing a running app writes only the changed files into it and keeps
   );
 });
 
+test("a selected but unapplied replacement requires a full publish before live editing", async () => {
+  const h = harness();
+  const d = await publishApp(h, "unapplied");
+  await h.deployStore.addVersion(d.id, { entrypoint: PRODUCTION, snapshotDir: "/unused", files: tree(true, "v2") });
+  const result = await h.save("unapplied", tree(true, "v3"));
+  assert.equal(result.liveEdit, undefined);
+  assert.equal(h.state.edits.length, 0);
+  assert.equal((await h.deployStore.get(d.id))!.appliedVersion, 3);
+});
+
 test("a git push to a running app is saved live like a republish", async () => {
   const h = harness();
   const d = await publishApp(h, "live-push");

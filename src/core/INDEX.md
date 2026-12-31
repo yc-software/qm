@@ -23,6 +23,8 @@ Covers: `src/core/`
 
 ## Can and can't
 
+- `src/core/orchestrator.ts#controlClaims: runtimeClaims` supplies the tool context with the turn's claims even without a control service. Those claims inform app publishing; they do not enable control tools.
+
 - `src/core/orchestrator.ts#const allowGuestActions` requires an opted-in workspace, a guest conversation with or without a selected connector, the signed partner chat host, and a human caller on a writable turn. The audience stays external. The caller can manage and share their own apps, including public links, and manage their own tasks created in that chat. The prompt states these limits once (`src/core/orchestrator.ts#if (allowGuestActions)`), rather than in guest-only tool descriptions.
 
 Turn flags that `handleTurn` computes and passes by name to the helpers in `src/core/orchestrator/`:
