@@ -4,10 +4,11 @@ import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { ProviderTurnError } from "../core/turn-error.ts";
 import { GITHUB, GITLAB } from "../credentials/git-remotes.ts";
 import { WatchConflict } from "../cron/cron-store.ts";
+import type { Run } from "../runs/run-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { errorCategory } from "../util/errors.ts";
 import { isCommit } from "../util/git.ts";
-import { liveBrokerRun, openingChatRun } from "./broker-chat-run.ts";
+import { continuedChatRun, liveBrokerRun, openingChatRun } from "./broker-chat-run.ts";
 import { gitlabProject, restMergeRequest } from "./gitlab-merge.ts";
 import type { MergeTarget } from "./merge-gate.ts";
 import { recordOpening, type RecordedOpening } from "./merge-opened.ts";
@@ -70,7 +71,6 @@ function pullCreation(claims: CapabilityClaims, request: BrokerRequest) {
   if (
     !claims.autoPilot ||
     !claims.personAuthority ||
-    !claims.chatReplyRunId ||
     claims.ephemeral ||
     claims.botActor ||
     claims.externalSlack ||
@@ -93,11 +93,14 @@ function pullHead({ body }: BrokerRequest): string | undefined {
   }
 }
 
+const askingRun = (deps: TrackingDeps, live: Run, replyId: string | undefined) =>
+  replyId ? openingChatRun(deps, live, replyId) : continuedChatRun(deps.runs, live);
+
 export async function openPull(tenant: Tenant, deps: TrackingDeps, claims: CapabilityClaims, request: BrokerRequest) {
   const creation = pullCreation(claims, request);
   const head = pullHead(request);
   const live = creation && head && deps.mergeQuestions && (await liveBrokerRun(deps.runs, claims));
-  const run = live && (await openingChatRun(deps, live, creation.replyId));
+  const run = live && (await askingRun(deps, live, creation.replyId));
   return run ? recordOpening(tenant, deps.mergeQuestions!, run, creation.project, head) : undefined;
 }
 
@@ -126,10 +129,10 @@ export async function createdPull(
   const pr = project.host === GITLAB.host ? restMergeRequest(project, answer) : restPull(project, answer);
   if (!pr) throw new WatchError("Incomplete PR identity");
   const target = { ...project, number: pr.number, sha: pr.sha };
-  const run = await openingChatRun(deps, live, replyId).catch(failed("chat origin"));
+  const run = await askingRun(deps, live, replyId).catch(failed("chat origin"));
   if (opening) {
     const opened = { ...target, from: isCommit(pr.base) ? pr.base : pr.sha };
     await opening.link(opened).catch(failed("opened PR record"));
   }
-  return { target, pr, live, run };
+  return replyId ? { target, pr, live, run } : undefined;
 }

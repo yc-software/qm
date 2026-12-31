@@ -75,3 +75,14 @@ export async function originalChatReply(runs: Pick<RunStore, "get">, live: Run, 
   )
     return run;
 }
+
+export async function continuedChatRun(runs: Pick<RunStore, "get">, live: Run) {
+  const seen = new Set<string>();
+  for (let id = live.request.continuesRunId; id && !seen.has(id);) {
+    seen.add(id);
+    const run: Run | null = await runs.get(id);
+    if (run?.request.actor.id !== live.request.actor.id) return;
+    if (answersPersonInChat(run.request, run.request.conversation.kind)) return run;
+    id = run.request.continuesRunId ?? run.request.delegatingRunId;
+  }
+}

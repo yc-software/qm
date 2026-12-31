@@ -52,6 +52,7 @@ export async function upFrontMerges(t: TestContext) {
     drafted: boolean;
     lost: boolean;
     autonomous: boolean;
+    woken: boolean;
     onGitLab: boolean;
     enrolled?: unknown;
     aged?: string | undefined;
@@ -68,6 +69,7 @@ export async function upFrontMerges(t: TestContext) {
     drafted: false,
     lost: false,
     autonomous: false,
+    woken: false,
     onGitLab: false,
   };
   await built.featureFlags.setEnabled("auto_pilot", scope, true, actor.id);
@@ -246,14 +248,17 @@ export async function upFrontMerges(t: TestContext) {
     };
     const first = await start(text);
     const create = { method: "POST", url: forge.pulls };
-    const opened = await first.call(
+    if (world.woken) await first.finish();
+    const wake = { origin: { kind: "automation" }, continuesRunId: first.run.id };
+    const opener = world.woken ? await start("Job done", wake, `agent:main:subagent:${randomUUID()}`) : first;
+    const opened = await opener.call(
       { ...create, body: JSON.stringify({ [world.onGitLab ? "source_branch" : "head"]: `b${number}` }) },
-      first.run.id,
+      world.woken ? undefined : first.run.id,
     );
     const { watchId } = opened.body as { watchId: string };
     if (world.autonomous || world.tooLong === Infinity)
-      assert.equal(!watchId, world.drafted || world.lost, JSON.stringify(opened));
-    await first.finish();
+      assert.equal(!watchId, world.drafted || world.lost || world.woken, JSON.stringify(opened));
+    await (world.woken ? opener : first).finish();
     const put = {
       method: "PUT",
       url: `${forge.pulls}/${number}/merge`,

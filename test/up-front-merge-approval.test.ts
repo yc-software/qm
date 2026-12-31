@@ -41,6 +41,12 @@ test("an up-front merge request approves the PR it opened once, and nothing else
   await draft.say("hold off");
   assert.equal(await draft.live("thanks"), 409, "a PR that got no watch is still tied to its request");
   world.drafted = false;
+  world.woken = true;
+  assert.equal(await (await kickoff(MERGE_REQUEST)).live("thanks"), 200);
+  const background = await kickoff(MERGE_REQUEST, "low-risk");
+  await background.say("hold off");
+  assert.equal(await background.live("thanks"), 409, "so is one opened after a background job finished");
+  world.woken = false;
   world.lost = true;
   for (const tier of TIERS)
     assert.equal(await (await kickoff(MERGE_REQUEST, tier)).live("thanks"), 403, "a PR whose link was lost asks");
