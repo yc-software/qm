@@ -1,10 +1,10 @@
 import type { WatchWrite } from "../cron/watch.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { isComposioHost, KeychainError } from "../credentials/keychain.ts";
+import { isComposioHost, GitLabLoginError, KeychainError } from "../credentials/keychain.ts";
 import { errMessage, errorCategory, swallow } from "../util/errors.ts";
 import { PrivateNetworkAddressError, publicFetch } from "../util/network.ts";
 import { createExactSecretValueMasker } from "../security/secret-masking.ts";
-import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
+import { maskSecretLiterals, redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 import {
   ACTOR_HEADERS,
   attestableActor,
@@ -18,6 +18,7 @@ import type { ScopeId } from "../types.ts";
 import type { CredentialUsageSink } from "../admin/credential-usage-sink.ts";
 import type { DecryptedServiceCredential, ServiceCredentialReader } from "../credentials/keychain.ts";
 import { credentialInjectionError, credentialRequestHeaders } from "../credentials/credential-injection.ts";
+import { isGitLab, takesJson } from "../auto-pilot/gitlab-hold.ts";
 import {
   autoPilotMergeCheck,
   changesIn,
@@ -92,11 +93,16 @@ const ALLOWED_CALLER_HEADERS = new Set(["accept", "accept-language", "content-ty
 
 const MAX_RESPONSE_BYTES = 5_000_000;
 
-export function callerHeaders(raw: unknown): Record<string, string> {
-  const caller: Record<string, string> = {};
+export function callerHeaders(raw: unknown, asJson = false): Record<string, string> {
+  const caller: Record<string, string> = asJson ? { "content-type": "application/json" } : {};
   if (raw && typeof raw === "object") {
     for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-      if (typeof v === "string" && ALLOWED_CALLER_HEADERS.has(k.toLowerCase())) caller[k] = v;
+      if (
+        typeof v === "string" &&
+        ALLOWED_CALLER_HEADERS.has(k.toLowerCase()) &&
+        !(asJson && k.toLowerCase() === "content-type")
+      )
+        caller[k] = v;
     }
   }
   return caller;
@@ -125,11 +131,11 @@ export const UPSTREAM_UNREACHABLE: BrokerResult = {
   json: { error: "upstream_unreachable", message: "the credential's host could not be reached" },
 };
 
-export function brokerAuditError(err: unknown, secret: string): string {
+export function brokerAuditError(err: unknown, secret: string, redact = redactSecrets): string {
   const trimmed = secret.trim();
   const variants = [secret, trimmed].flatMap((value) => (value ? [value, JSON.stringify(value).slice(1, -1)] : []));
   const mask = createExactSecretValueMasker(variants);
-  return redactSecrets(mask(errMessage(err)));
+  return redact(mask(errMessage(err)));
 }
 
 function brokerHostMatches(parsed: URL, pinnedHost: string): boolean {
@@ -169,6 +175,7 @@ interface BrokerDenial {
   code: string;
   message: string;
   host: string;
+  detail?: string;
 }
 
 function brokerMethodAllowed(method: string, allowedMethods?: string[]): boolean {
@@ -278,7 +285,9 @@ export async function grantedCredential(
     rec = await reader.getServiceCredentialSecret(orgScopeId, slug);
   } catch (error) {
     if (!(error instanceof KeychainError)) throw error;
-    return { status: error.status, code: "credential_unavailable", message: error.message, host: "" };
+    const code = "credential_unavailable";
+    const detail = error instanceof GitLabLoginError ? `${code}: ${brokerAuditError(error, "")}` : undefined;
+    return { status: error.status, code, message: error.message, host: "", detail };
   }
   if (!rec || !rec.enabled || rec.delivery === "env")
     return {
@@ -410,8 +419,8 @@ export async function brokerCredentialCall(opts: {
       ...(detail === undefined ? {} : { detail }),
     });
   };
-  const deny = (httpStatus: number, code: string, message: string, host: string): BrokerResult => {
-    log("denied", host, code);
+  const deny = (httpStatus: number, code: string, message: string, host: string, detail = code): BrokerResult => {
+    log("denied", host, detail);
     return { status: httpStatus, json: { error: code, message } };
   };
 
@@ -419,7 +428,7 @@ export async function brokerCredentialCall(opts: {
     return { status: 400, json: { error: "bad_request", message: "credential (slug) and url are required" } };
   }
   const grant = await grantedCredential(claims, slug, reader, orgScopeId, opts.appBorrows);
-  if (!grant.rec) return deny(grant.status, grant.code, grant.message, grant.host);
+  if (!grant.rec) return deny(grant.status, grant.code, grant.message, grant.host, grant.detail);
   const { rec, actor } = grant;
   let parsed: URL;
   try {
@@ -518,7 +527,11 @@ export async function brokerCredentialCall(opts: {
           opts.fullAutonomy,
         )
       : null;
-  if (typeof merge === "string") return deny(403, "auto_pilot_merge_held", merge, rec.host);
+  if (typeof merge === "string") {
+    const code = "auto_pilot_merge_held";
+    const why = isGitLab(parsed) ? `${code}: ${brokerAuditError(merge, rec.secret, maskSecretLiterals)}` : undefined;
+    return deny(403, code, merge, rec.host, why);
+  }
   if (!merge && opts.approvedMerge)
     return deny(403, "auto_pilot_merge_held", "Only a reviewed GitHub pull request can use consent.", rec.host);
   if (merge?.needsConsent && !opts.approvedMerge) {
@@ -559,7 +572,11 @@ export async function brokerCredentialCall(opts: {
   } else {
     result = await request(parsed, {
       method,
-      headers: brokerRequestHeaders(rec, callerHeaders(body.headers), actor),
+      headers: brokerRequestHeaders(
+        rec,
+        callerHeaders(body.headers, claims.autoPilot && method !== "GET" && takesJson(parsed)),
+        actor,
+      ),
       ...(typeof body.body === "string" ? { body: body.body } : {}),
     });
   }

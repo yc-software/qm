@@ -82,6 +82,7 @@ export interface TriggerSpec extends Pick<
   ownerScopeId: ScopeId;
   input: string | ((homeRoster: DirectoryMember[] | undefined) => string);
   securityScreenData?: string;
+  requireCronApprovals?: true;
   fireKey: string;
   surface: string;
   destination?: Destination;
@@ -526,6 +527,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       origin: {
         kind: "automation",
         fire: true,
+        ...(spec.requireCronApprovals ? { requireCronApprovals: true } : {}),
         ...(spec.securityScreenData !== undefined ? { screenData: spec.securityScreenData } : {}),
         ...(spec.destination && deliverable ? { destination: spec.destination } : {}),
       },

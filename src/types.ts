@@ -455,6 +455,7 @@ export type TurnOrigin =
   | { kind: "ambient"; id?: string; entryTs?: string; live?: boolean }
   | {
       kind: "automation";
+      requireCronApprovals?: true;
       mixedAmbientBatch?: true;
       requiredGrantId?: string;
       watch?: WatchBinding;

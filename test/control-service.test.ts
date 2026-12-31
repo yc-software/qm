@@ -553,6 +553,7 @@ test("a cron keeps full autonomy mode only while its instructions come from a fu
   const { cron } = (await control.createCron({ ...daily, action: "y" }, autonomous)) as { cron: Cron };
   assert.equal(cron.fullAutonomy, true);
   await control.patchCron(cron.id, { title: "renamed" }, channel);
+  assert.ok((await control.noteCron(cron.id, "all quiet", autonomous)).ok);
   assert.equal((await built.app.getCron(cron.id))?.fullAutonomy, true);
   await control.patchCron(cron.id, { action: "z" }, channel);
   assert.equal((await built.app.getCron(cron.id))?.fullAutonomy, undefined);
@@ -564,9 +565,26 @@ test("a cron keeps full autonomy mode only while its instructions come from a fu
     null,
     "a browser edit clears it",
   );
+  const admin = claims("admin-alice", undefined, { personAuthority: true, fullAutonomy: true });
+  assert.ok((await control.patchCron(cron.id, { title: "daily" }, admin)).ok);
+  assert.equal((await built.app.getCron(cron.id))?.fullAutonomy, undefined);
+  await control.patchCron(cron.id, { action: "updated" }, autonomous);
+  assert.equal((await built.app.getCron(cron.id))?.fullAutonomy, undefined);
+  await control.patchCron(cron.id, { action: "y", title: "owner title" }, autonomous);
+  assert.equal((await built.app.getCron(cron.id))?.fullAutonomy, true);
+  assert.deepEqual(await control.noteCron(cron.id, "handled", admin), { ok: true, applied: true });
+  assert.equal((await built.app.getCron(cron.id))?.fullAutonomy, undefined);
+  await control.patchCron(cron.id, { action: "summary" }, autonomous);
+  assert.equal((await built.app.getCron(cron.id))?.fullAutonomy, undefined);
   const { copy } = await built.app.shareCron(cron.id, "U2", "U1");
   assert.equal(copy.fullAutonomy, undefined);
-  await control.patchCron(copy.id, { action: "y" }, { ...claims("U2"), fullAutonomy: true });
+  await control.patchCron(copy.id, { action: "summary" }, { ...claims("U2"), fullAutonomy: true });
+  assert.equal((await built.app.getCron(copy.id))?.fullAutonomy, undefined);
+  await control.patchCron(
+    copy.id,
+    { action: "summary", title: "owner title" },
+    { ...claims("U2"), fullAutonomy: true },
+  );
   assert.equal((await built.app.getCron(copy.id))?.fullAutonomy, true);
   await control.patchCron(cron.id, { action: "from U1" }, claims("U1"));
   const rewritten = await built.app.getCron(copy.id);

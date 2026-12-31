@@ -25,8 +25,13 @@ import type { ApiCtx, BaseCtx } from "../src/api/routes/route.ts";
 import { orgScope } from "../src/config.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import { credentialRoutes } from "../src/api/routes/credentials.ts";
-import { withoutGitHubTokens } from "../src/core/orchestrator/credential-catalog.ts";
-import { personalCredentialId } from "../src/credentials/personal-git.ts";
+import { withoutGitTokens } from "../src/core/orchestrator/credential-catalog.ts";
+import {
+  brokerCredentialReader,
+  credentialUse,
+  personalCredentialId,
+  personalGitRemote,
+} from "../src/credentials/personal-git.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
 import { newApprovalRecord } from "../src/core/orchestrator/approvals.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
@@ -1559,11 +1564,75 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   const storedRun = await built.runs?.get(claims.runId);
   assert.ok(storedRun);
   assert.equal(storedRun.sessionId, claims.threadRef);
-  const guarded = withoutGitHubTokens({
+  const guarded = withoutGitTokens({
     handle: "gh:1",
     resolve: async () => ({ env: [], files: { files: [{ path: "h", contentBase64: hosts }] } as never }),
   });
-  await assert.rejects(guarded.resolve!(), /auto-pilot keeps raw GitHub tokens off this computer, and gh:1 holds one/);
+  await assert.rejects(
+    guarded.resolve!(),
+    /auto-pilot keeps raw GitHub and GitLab tokens off this computer, and gh:1 holds one/,
+  );
+  const deploy = withoutGitTokens({
+    handle: "gh:2",
+    resolve: async () => ({ env: [{ key: "DEPLOY", value: "gldt-deploy-token" }] }),
+  });
+  await assert.rejects(deploy.resolve!(), /gh:2 holds one/);
+  const hex = "0f".repeat(32);
+  for (const [saved, value, refused] of [
+    [{ service: "deploy" }, hex, true],
+    [{ service: "deploy", host: "Acme" }, JSON.stringify({ token: hex }), false],
+    [{ service: "deploy", host: "GitLab" }, hex, true],
+    [{ service: "deploy", host: "GitLab" }, "plain", false],
+    [{ service: "deploy", host: "registry.gitlab.com" }, "plain", true],
+    [{ service: "deploy", host: "not a host" }, hex, true],
+    [{ service: "deploy" }, `${"aB3_".repeat(12)}.01.0w1a2b3c4`, true],
+    [{ service: "deploy", host: "https://GitLab.com/acme" }, "anything", true],
+    [{ service: "deploy", host: "api.acme.com" }, hex, false],
+    [{ service: "github", host: "git.acme.com" }, "f".repeat(40), true],
+    [{ service: "deploy" }, `wafer_${hex}`, false],
+    [{ service: "deploy" }, "f".repeat(40), false],
+  ] as const) {
+    const resolve = async () => ({ env: [{ key: "DEPLOY", value }] });
+    const placed = withoutGitTokens({
+      handle: "deploy:3",
+      use: "other",
+      resolve: async () => ({ use: credentialUse(saved), ...(await resolve()) }),
+    }).resolve!();
+    if (refused)
+      await assert.rejects(placed, /deploy:3 (holds one|could be a GitLab login|is named for one of them)/, value);
+    else assert.equal((await placed).env[0]!.value, value);
+  }
+  for (const [service, host, brokered] of [
+    ["deploy", "gitlab.com", "gitlab.com"],
+    ["gitlab", "gitlab.acme.com", undefined],
+    ["gitlab", "gitlab-internal", undefined],
+    ["forum", "forum.gitlab.com", undefined],
+    ["deploy", "api.github.com", "github.com"],
+    ["gh", "https://www.GitHub.com/acme", "github.com"],
+    ["github", "GitHub", "github.com"],
+    ["github", "gitlab", undefined],
+    ["gitlab", undefined, "gitlab.com"],
+  ] as const)
+    assert.equal(personalGitRemote({ kind: "env", envKey: "TOKEN", service, host })?.host, brokered);
+  const swapped = await built.keychain!.save({
+    ownerId: "U1",
+    service: "swap",
+    host: "gitlab.com",
+    envKey: "SWAP",
+    secret: "old",
+  });
+  const getCredential = async (id: string) => {
+    const listed = await built.keychain!.getCredential(id);
+    await built.keychain!.save({ ownerId: "U1", service: "swap", host: "github.com", envKey: "SWAP", secret: "new" });
+    return listed;
+  };
+  const during = { serviceCreds: built.serviceCreds, keychain: { ...built.keychain!, getCredential } };
+  const handle = credentialHandle(swapped);
+  const sent = await brokerCredentialReader(handle, during, "U1", "api")!.getServiceCredentialSecret(
+    scopeId("org", "acme"),
+    handle,
+  );
+  assert.deepEqual([sent?.host, sent?.secret], ["api.github.com", "new"]);
   const ghLogin = credentialHandle(
     await built.keychain!.save({
       ownerId: "U1",
@@ -1577,12 +1646,19 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   const loginClaims = (await verifyCapabilityToken(loginEnv.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;
   assert.deepEqual(loginClaims.credentials, [ghLogin]);
   const fetched: string[] = [];
+  let oauth: object = {};
+  let oauthStatus = 0;
+  const denied: string[] = [];
   const deps = {
     ...testCore(),
     keychain: built.keychain,
+    auditLog: { record: (_t: unknown, e: { detail?: string }) => e.detail && denied.push(e.detail) },
     brokerFetch: async (url: string, init: { method: string; headers: Record<string, string> }) => {
       fetched.push(`${init.method} ${url} ${init.headers.Authorization}`);
-      return { status: 200, text: async () => "{}" };
+      const renewing = url.endsWith("/oauth/token");
+      if (renewing && !oauthStatus)
+        throw new TypeError("fetch failed", { cause: new Error("socket hang up old-refresh") });
+      return { status: renewing ? oauthStatus : 200, text: async () => JSON.stringify(renewing ? oauth : {}) };
     },
   } as unknown as ServerDeps;
   const broker = async (method: string, url: string, body?: string, credential = github, capability = claims) => {
@@ -1601,6 +1677,37 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   assert.equal(await broker("PUT", merge, JSON.stringify({ sha: "c".repeat(40) })), 403);
   assert.equal(await broker("GET", "https://api.github.com/user", undefined, ghLogin, loginClaims), 200);
   assert.equal(await broker("PUT", merge, JSON.stringify({ sha: "c".repeat(40) }), ghLogin, loginClaims), 403);
+  const glab = credentialHandle(
+    await built.keychain!.save({
+      ownerId: "U1",
+      service: "glab",
+      target: ".config/glab-cli/config.yml",
+      secret:
+        "hosts:\n  gitlab.com:\n    token: old-access\n    oauth2_refresh_token: old-refresh\n    oauth2_expiry_date: 2026-01-01T00:00:00Z\n",
+    }),
+  );
+  const glabEnv = await execute(glab);
+  assert.ok(!JSON.stringify(glabEnv).includes("old-"));
+  const glabClaims = (await verifyCapabilityToken(glabEnv.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;
+  const gitlabUser = "https://gitlab.com/api/v4/user";
+  denied.length = 0;
+  for (const [status, answer, why] of [
+    [0, 503, /credential_unavailable: .*socket hang up <redacted:credential>/],
+    [429, 503, /credential_unavailable: .*HTTP 429/],
+    [400, 410, /refused.*HTTP 400, invalid_grant/],
+    [200, 410, /unusable.*HTTP 200/],
+  ] as const) {
+    oauthStatus = status;
+    oauth = status === 400 ? { error: "invalid_grant" } : {};
+    const both = [1, 2].map(() => broker("GET", gitlabUser, undefined, glab, glabClaims));
+    assert.deepEqual(await Promise.all(both), [answer, answer]);
+    assert.match(denied.pop() ?? "", why);
+  }
+  oauth = { access_token: "new-access", refresh_token: "new-refresh", expires_in: 7200 };
+  assert.deepEqual(
+    await Promise.all([1, 2].map(() => broker("GET", gitlabUser, undefined, glab, glabClaims))),
+    [200, 200],
+  );
   const broken = credentialHandle(
     await built.keychain!.save({
       ownerId: "U1",
@@ -1614,6 +1721,8 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   assert.deepEqual(fetched, [
     "GET https://api.github.com/user Bearer ghp-owner-token",
     "GET https://api.github.com/user Bearer gho-login-token",
+    ...[1, 2, 3, 4, 5].map(() => "POST https://gitlab.com/oauth/token undefined"),
+    ...[1, 2].map(() => `GET ${gitlabUser} Bearer new-access`),
   ]);
 });
 
