@@ -24,7 +24,7 @@ function describeSaved(r: SourceSaved): string {
   const paths = [...r.saved.map((f) => f.path), ...r.deleted.map((path) => `${path} (deleted)`)];
   if (!paths.length)
     return r.liveEdit
-      ? "The saved files already had this content, but an earlier save had not fully reached the running app. It has now."
+      ? "The saved files already had this content, but an earlier save may not have fully reached the running app. It has now."
       : "Nothing to save: the app's files already have this content.";
   if (!r.liveEdit)
     return `Saved ${paths.join(", ")} and published it as v${r.version}. That was a full publish, not an edit of the running app, so it takes longer to show.`;

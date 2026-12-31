@@ -37,7 +37,7 @@ interface LiveEditDeps {
   publishDelayMs?: number;
   withDeployLock<T>(id: string, fn: () => Promise<T>): Promise<T>;
   applyVersion(id: string, version: AppVersion): Promise<DeployEndpoint>;
-  markVersionRunning(id: string, version: number, endpoint: DeployEndpoint): Promise<void>;
+  markVersionRunning(id: string, version: number, endpoint: DeployEndpoint, placedCommit?: string): Promise<void>;
   withAppEnv(d: PublishedApp, version: AppVersion): Promise<AppVersion>;
 }
 
@@ -92,11 +92,15 @@ export function createLiveEdits(deps: LiveEditDeps) {
     return current && draft ? draftVersion(current, draft) : current;
   }
 
-  async function behindOf(d: PublishedApp, wanted: string): Promise<"files" | "restart" | undefined> {
+  async function behindOf(
+    d: PublishedApp,
+    wanted: { commit: string; draft: AppDraft | null },
+  ): Promise<"files" | "restart" | undefined> {
     if (!deps.provider.placed) return undefined;
     const placed = await deps.provider.placed(d);
-    if (placed?.commit !== wanted) return "files";
-    return placed.started ? undefined : "restart";
+    if (placed?.commit !== wanted.commit || (d.appliedVersion ?? d.currentVersion) !== d.currentVersion) return "files";
+    const unpublished = wanted.draft?.failure && wanted.draft.publishAt === undefined;
+    return placed.started && !unpublished ? undefined : "restart";
   }
 
   async function savedHeadOf(d: PublishedApp) {
@@ -173,7 +177,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
     const { next, deletedPaths } = change;
     const { draft } = base;
     const changedPaths = change.changed.map((f) => f.path);
-    const behind = await behindOf(before, base.commit);
+    const behind = await behindOf(before, base);
     const unchanged = !changedPaths.length && !deletedPaths.length;
     if (unchanged && !behind)
       return {
@@ -229,7 +233,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
     if (edited.status === "rejected") throw edited.reason;
     if (!edited.value) {
       const endpoint = await deps.applyVersion(before.id, { ...target, commit: saved.commit });
-      await store.setEndpoint(before.id, endpoint);
+      await deps.markVersionRunning(before.id, current.version, endpoint, saved.commit);
     }
     return {
       changed: behind ? next.tree.size : changed.length + deletedPaths.length,
@@ -251,7 +255,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
         return false;
       }
       const target = { ...current, commit: draft.commit };
-      const behind = draft.hot || !d.endpoint ? "files" : await behindOf(d, draft.commit);
+      const behind = draft.hot || !d.endpoint ? "files" : await behindOf(d, { commit: draft.commit, draft });
       const restarted = async () =>
         deps.provider.liveEdit?.(d, await deps.withAppEnv(d, target), {
           files: [],

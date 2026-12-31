@@ -270,6 +270,10 @@ test("a publish whose production build fails keeps the edits running and records
   assert.equal((await h.deployStore.get(d.id))!.versions.length, 1);
   assert.equal(await h.deploy.publishDueLiveEdits(), 0);
 
+  await h.save("live-d", tree(true, "v2"));
+  assert.ok((await h.deployStore.draftOf(d.id))!.publishAt, "saving the same content again schedules the publish");
+  await h.dueNow(d.id);
+  await h.deploy.publishDueLiveEdits();
   const next = await h.save("live-d", tree(true, "v3"));
   assert.match(next.liveEdit?.previousFailure ?? "", /left-pad/);
   assert.equal((await h.deployStore.draftOf(d.id))!.failure, undefined);
@@ -324,6 +328,21 @@ test("an edit that never reached the app is placed whole by a retry or the next 
   await throttled(() => h.deploy.rollbackApp(d.id, 1));
   await h.save("live-h", tree(false, "v1", [{ path: "old.css", data: "body{}" }]));
   assert.deepEqual(h.state.reconciles.at(-1), await saved(), "a failed rollback is not taken for the running source");
+
+  const now = (await h.deployStore.get(d.id))!;
+  const update = { name: "live-h", ownerScopeId: now.ownerScopeId, createdBy: OWNER, entrypoint: "node other.js" };
+  const files1 = tree(false, "v1", [{ path: "old.css", data: "body{}" }]);
+  const switchEntrypoint = async () => {
+    const { currentVersion: version } = (await h.deployStore.get(d.id))!;
+    const draftCommit = (await h.deployStore.draftOf(d.id))?.commit;
+    return h.deploy.deployOrUpdate({ ...update, files: files1, expected: { id: d.id, version, draftCommit } });
+  };
+  await throttled(switchEntrypoint);
+  await switchEntrypoint();
+  assert.equal(h.state.reconciles.at(-1)!.entrypoint, "node other.js", "a failed settings change is tried again");
+  const placedAgain = h.state.reconciles.length;
+  assert.equal((await switchEntrypoint()).liveEdit?.changed, 0);
+  assert.equal(h.state.reconciles.length, placedAgain);
 });
 
 test("a new entrypoint publishes a version at once and discards saved edits", async () => {
