@@ -9,7 +9,7 @@ import type { Tenant } from "../tenants/context.ts";
 import { errorCategory } from "../util/errors.ts";
 import { isCommit } from "../util/git.ts";
 import { brokerRun, continuedChatRun, liveBrokerRun, openingChatRun } from "./broker-chat-run.ts";
-import { gitlabProject, restMergeRequest } from "./gitlab-merge.ts";
+import { gitlabProject, openedProject, restMergeRequest } from "./gitlab-merge.ts";
 import type { MergeTarget } from "./merge-gate.ts";
 import { recordOpening } from "./merge-opened.ts";
 
@@ -116,7 +116,7 @@ export async function createdPull(
   const creation = pullCreation(claims, request);
   const { status, body, truncated } = result.json as { status?: number; body?: string; truncated?: boolean };
   if (!creation || status !== 201) return;
-  const { project, replyId } = creation;
+  const { replyId } = creation;
   if (truncated || typeof body !== "string") throw new WatchError("Incomplete PR response");
   let answer: unknown;
   try {
@@ -124,7 +124,9 @@ export async function createdPull(
   } catch {
     throw new WatchError(`Invalid JSON in PR response (${status}, ${body.length} characters)`);
   }
-  const pr = project.host === GITLAB.host ? restMergeRequest(project, answer) : restPull(project, answer);
+  const gitlab = creation.project.host === GITLAB.host;
+  const project = gitlab ? { ...creation.project, ...openedProject(creation.project, answer) } : creation.project;
+  const pr = gitlab ? restMergeRequest(project, answer) : restPull(project, answer);
   if (!pr) throw new WatchError("Incomplete PR identity");
   const target = { ...project, number: pr.number, sha: pr.sha };
   if (opening) {

@@ -1,3 +1,4 @@
+import { GITLAB } from "../credentials/git-remotes.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import { samePerson } from "../directory/person.ts";
 import { typedBy, type Item } from "../sessions/items.ts";
@@ -30,8 +31,10 @@ export function heldElsewhere(target: MergeTarget, by: string, openedBy: string)
 
 function openingKey({ host, owner, repo }: Repo, head: string) {
   const colon = head.indexOf(":");
-  const account = colon < 0 ? owner : head.slice(0, colon);
-  return `chat-pr-opening:${`${host}/${owner}/${repo}:${account}`.toLowerCase()}:${head.slice(colon + 1)}`;
+  const gitlab = host === GITLAB.host;
+  const account = colon < 0 ? `${owner}${gitlab ? `/${repo}` : ""}` : head.slice(0, colon);
+  const from = gitlab ? `${host}/${account}` : `${host}/${owner}/${repo}:${account}`;
+  return `chat-pr-opening:${from.toLowerCase()}:${head.slice(colon + 1)}`;
 }
 
 export async function recordOpening(tenant: Tenant, questions: MergeQuestionStore, run: Run, repo: Repo, head: string) {

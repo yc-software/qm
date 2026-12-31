@@ -83,6 +83,14 @@ test("GitLab merge requests keep their request, holds and lost links too", async
     assert.equal(await (await kickoff(MERGE_REQUEST, tier)).live("thanks"), 403, "a lost link asks");
     world.lost = false;
   }
+  world.forked = true;
+  for (const lost of [false, true]) {
+    world.lost = lost;
+    const forked = await kickoff(MERGE_REQUEST, "low-risk");
+    await forked.say("hold off");
+    assert.equal(await forked.live("thanks"), lost ? 403 : 409, "a hold counts for one opened from a fork");
+  }
+  world.lost = world.forked = false;
   world.within = false;
   assert.match(await (await kickoff(MERGE_REQUEST)).watch(), /adds billing/);
 });

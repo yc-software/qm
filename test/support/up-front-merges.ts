@@ -56,6 +56,7 @@ export async function upFrontMerges(t: TestContext) {
     woken: false | "job" | "helper" | "secret" | "stranger";
     onGitLab: boolean;
     late: boolean;
+    forked: boolean;
     enrolled?: unknown;
     compared?: string;
     aged?: string | undefined;
@@ -75,6 +76,7 @@ export async function upFrontMerges(t: TestContext) {
     woken: false,
     onGitLab: false,
     late: false,
+    forked: false,
   };
   await built.featureFlags.setEnabled("auto_pilot", scope, true, actor.id);
   await built.uiState.put(fullAutonomyKey(actor.id), { value: true, updatedAt: Date.now() });
@@ -107,9 +109,16 @@ export async function upFrontMerges(t: TestContext) {
     ),
   );
   const gitlabAnswer = (url: string) => {
-    const project = { source_project_id: 3, target_project_id: 3, references: { full: `g/sub/r!${world.number}` } };
+    const project = {
+      source_project_id: world.forked ? 4 : 3,
+      target_project_id: 3,
+      references: { full: `g/sub/r!${world.number}` },
+    };
     const mr = { iid: world.number, sha, state: "opened", draft: world.drafted, target_branch: "main", ...project };
-    if (url.endsWith("/graphql")) return gitlabMergeRequest(sha, { sourceBranch: `b${world.number}` });
+    if (url.endsWith("/graphql")) {
+      const sourceProject = { fullPath: world.forked ? "me/r" : "g/sub/r" };
+      return gitlabMergeRequest(sha, { sourceBranch: `b${world.number}`, sourceProject });
+    }
     if (url.includes("/merge_base?")) return { id: from };
     const diffs = [{ old_path: "a.ts", new_path: "a.ts", new_file: true, diff: "+1" }];
     if (url.includes("/compare?")) return { diffs, compare_timeout: false };
@@ -257,7 +266,7 @@ export async function upFrontMerges(t: TestContext) {
       return { child, request, run: (await built.runs.enqueue({ sessionId: child.threadRef, request })).run };
     };
     const first = await start(text);
-    const create = { method: "POST", url: forge.pulls };
+    const create = { method: "POST", url: world.forked ? forge.pulls.replace("g%2Fsub%2Fr", "me%2Fr") : forge.pulls };
     if (world.woken || world.late) await first.finish();
     const colleague = world.woken === "secret" || world.woken === "stranger";
     const other = colleague ? { actor: { id: "U2", type: "internal" as const } } : {};
@@ -277,7 +286,11 @@ export async function upFrontMerges(t: TestContext) {
     );
     const { watchId } = opened.body as { watchId: string };
     if (world.autonomous || world.tooLong === Infinity)
-      assert.equal(!watchId, world.drafted || world.lost || !!world.woken || world.late, JSON.stringify(opened));
+      assert.equal(
+        !watchId,
+        world.drafted || world.lost || !!world.woken || world.late || world.forked,
+        JSON.stringify(opened),
+      );
     await (world.woken ? opener : first).finish();
     const put = {
       method: "PUT",

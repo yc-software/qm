@@ -10,7 +10,7 @@ const mergeRequestQuery = `query ReviewedMergeRequest($project: ID!, $iid: Strin
   project(fullPath: $project) {
     fullPath
     mergeRequest(iid: $iid) {
-      id state draft diffHeadSha sourceBranch targetBranch autoMergeEnabled mergeTrainCar { id }
+      id state draft diffHeadSha sourceBranch sourceProject { fullPath } targetBranch autoMergeEnabled mergeTrainCar { id }
       ... @include(if: $gate) {
         detailedMergeStatus approvalsLeft
         headPipeline { status sha mergeRequestEventType }
@@ -35,6 +35,7 @@ interface MergeRequest {
   draft: boolean;
   diffHeadSha: string;
   sourceBranch: string;
+  sourceProject?: { fullPath: string } | null;
   targetBranch: string;
   autoMergeEnabled: boolean;
   mergeTrainCar: { id: string } | null;
@@ -84,6 +85,14 @@ interface RestMergeRequest {
   source_project_id: number;
   target_project_id: number;
   references: { full: string };
+}
+
+export function openedProject(source: Project, answer: unknown): Project {
+  const mr = answer as Partial<RestMergeRequest> | undefined;
+  const path = mr?.references?.full?.split("!")[0]?.split("/") ?? [];
+  const repo = path.pop();
+  if (!repo || !path.length || mr?.source_project_id === mr?.target_project_id) return source;
+  return { owner: path.join("/"), repo };
 }
 
 export function restMergeRequest(project: Project, answer: unknown) {
@@ -233,7 +242,7 @@ export async function readMergeRequest(
         isMergeQueueEnabled: train.json,
         isDraft: mr.draft,
         headRefName: mr.sourceBranch,
-        headRepositoryOwner: { login: target.owner },
+        headRepositoryOwner: { login: mr.sourceProject?.fullPath ?? projectPath(target) },
       },
     };
   }
