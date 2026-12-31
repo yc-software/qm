@@ -66,7 +66,7 @@ export async function loadPersonaSlack(personaId: string, redraw: () => void): P
   } catch (e) {
     if (seq !== loadSeq || !state || state.personaId !== personaId) return;
     state.loading = false;
-    state.error = errMessage(e, "Couldn't load Slack app status.");
+    state.error ||= errMessage(e, "Couldn't load Slack app status.");
   }
   redraw();
 }
@@ -184,6 +184,10 @@ export function personaSlackSection(
 
   const bodyTpl = (): TemplateResult => {
     if (current.loading) return html`<div class="hint">Loading…</div>`;
+    if (!status)
+      return html`<button class="btn small" type="button" @click=${() => void loadPersonaSlack(personaId, redraw)}>
+        Try again
+      </button>`;
     if (status?.status === "connected") {
       return html`<div class="persona-slack-connected">
         <div class="hint">
@@ -249,8 +253,7 @@ export function personaSlackSection(
           Disconnect
         </button>`;
     }
-    if (!current.showSetup || !status)
-      return html`<div class="hint">Give this bot its own Slack bot user and @handle.</div>`;
+    if (!current.showSetup) return html`<div class="hint">Give this bot its own Slack bot user and @handle.</div>`;
     if (current.showManual)
       return html`<form class="bot-setup" @submit=${submitManual}>
         <p class="bot-setup-lead">

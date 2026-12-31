@@ -63,7 +63,7 @@ let personaPins: Record<
 > = {};
 let patchGate: Promise<unknown> = Promise.resolve();
 let personaVersion = 3;
-let slackStatus: Record<string, unknown> = {};
+let slackStatus: Record<string, unknown> | null = {};
 
 const json = (body: unknown, status = 200) => Promise.resolve(Response.json(body, { status }));
 
@@ -150,7 +150,8 @@ const { vite, dom, close } = await browserEnv({
         return json({ error: "confirm_credential_exposure", message: confirmExposure }, 409);
       return json({ credential: { grantId: "g-2" } });
     }
-    if (path.startsWith("/api/personas/") && path.endsWith("/slack")) return json(slackStatus);
+    if (path.startsWith("/api/personas/") && path.endsWith("/slack"))
+      return slackStatus ? json(slackStatus) : json({ error: "internal", message: "Slack is unavailable" }, 500);
     if (path.startsWith("/api/personas/") && path.endsWith("/access")) {
       const body = calls.at(-1)!.body;
       if (confirmExposure && body?.confirmPublicCredentialAccess !== true)
@@ -843,28 +844,25 @@ test("when Slack refuses the bot's new icon for its Slack app, saving says so an
 test("a failed Slack install explains itself on the bot's page, and an admin can reconnect an inactive app", async () => {
   const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
   appState.me = { ...appState.me, permissions: ["admin"] };
-  slackStatus = { status: "unconnected", inactive: true, hasOrgConfigToken: true, publicUrlConfigured: true };
+  slackStatus = null;
   const reason = "Slack is rate-limiting this connection. Try installing again in 3 seconds.";
   window.history.replaceState(null, "", `/bots/p-ada/manage?slack_error=${encodeURIComponent(reason)}`);
-  const { main, personasModule } = await mountPage("p-ada");
+  const { main } = await mountPage("p-ada");
   await settle();
   const section = () => main.querySelector(".persona-slack-section")!;
   assert.ok(section().querySelector('[role="alert"]')?.textContent?.includes(reason));
+  slackStatus = { status: "unconnected", inactive: true, hasOrgConfigToken: true, publicUrlConfigured: true };
+  button(section(), "Try again").click();
+  await settle();
+  assert.equal(section().querySelector('[role="alert"]'), null);
   button(section(), "Reconnect").click();
   assert.ok(section().querySelector('input[name="botToken"]'));
-  assert.equal(section().querySelector('[role="alert"]'), null);
   button(section(), "Cancel").click();
-  await settle();
   assert.ok(button(section(), "Reconnect"));
   assert.equal(
     calls.some((c) => c.path.endsWith("/slack/create")),
     false,
   );
-
-  personasModule.openPersonaById("p-ada");
-  await personasModule.renderPersonasPage();
-  await settle();
-  assert.equal(section().querySelector('[role="alert"]'), null);
 });
 
 test("the only owner's row renders a static Owner label with no role menu, until another owner is added", async () => {
