@@ -12,10 +12,36 @@ import type {
 } from "./run-signal-store.ts";
 import { spokenByPerson } from "../core/turn-origin.ts";
 import { claimRows } from "../tenants/claim.ts";
+import { runLineage } from "./run-lineage.ts";
 
 const CHANNEL = "run_signals";
 
-const chatInputs = (turns: string, signaled = "ARRAY(SELECT id FROM active)") => `WITH active AS (
+const STOPS = `stops AS (
+           SELECT (json->>'at')::bigint AS at, json->>'reason' AS reason FROM idempotency
+           WHERE tenant_id=$1 AND id=ANY(ARRAY(SELECT 'work-stopped:' || w FROM unnest(ARRAY[($3::text[])[1]] || $2::text[] || ARRAY(SELECT jsonb_object_keys($4::jsonb))) w)) AND (json->>'at')::bigint >=
+             (SELECT min(created_at) FROM runs WHERE tenant_id=$1 AND id=ANY(($2::text[])[1] || ($2::text[])[3:]))
+         ), `;
+
+const ABORT = `WITH RECURSIVE sent AS (
+           INSERT INTO run_signals(tenant_id, run_id, kind, payload, created_at)
+           SELECT $4, t->>'runId', 'abort', t->'signal', $2 FROM jsonb_array_elements($1::jsonb) t
+           RETURNING tenant_id, run_id
+         ), ${runLineage("sent JOIN runs r ON r.tenant_id=sent.tenant_id AND r.id=sent.run_id WHERE $3::text IS NOT NULL")}, stopped AS (
+           SELECT $4::uuid AS tenant_id, $3::text AS id WHERE $3::text IS NOT NULL
+           UNION SELECT tenant_id, id FROM work
+         ), recorded AS (
+           INSERT INTO idempotency(tenant_id, id, json)
+           SELECT tenant_id, 'work-stopped:' || id, jsonb_build_object('key','work-stopped:' || id,'at',$2::bigint,
+                    'reason',$5::text) FROM stopped ORDER BY id
+           ON CONFLICT (tenant_id, id) DO UPDATE SET json=EXCLUDED.json
+         )
+         SELECT pg_notify('${CHANNEL}', run_id) FROM sent`;
+
+const chatInputs = (
+  turns: string,
+  signaled = "run_id=ANY(ARRAY(SELECT id FROM active))",
+  stops = false,
+) => `WITH ${stops ? STOPS : ""}active AS (
            ${turns}
          ), inputs AS (
            SELECT id, run_id, CASE WHEN kind IN ('steer','abort') THEN kind ELSE 'unknown' END AS kind,
@@ -25,11 +51,17 @@ const chatInputs = (turns: string, signaled = "ARRAY(SELECT id FROM active)") =>
                   payload->'botRunsOnly' AS "botRunsOnly", payload->>'queuedSeq' AS "queuedSeq",
                   CASE WHEN consumed_at IS NOT NULL AND replay_outcome->>'kind'='replayed' THEN replay_outcome->>'runId' END AS "replayedTo"
            FROM run_signals WHERE tenant_id=$1 AND kind <> 'client_result'
-             AND run_id=ANY(${signaled})
+             AND (${signaled})
              AND NOT ((kind='abort' OR COALESCE(replay_outcome->>'kind'='replayed' AND replay_outcome->>'runId'<>'',false))
                       AND run_id=ANY(ARRAY(SELECT id FROM active WHERE status='earlier')))
            UNION ALL
-           SELECT seq, id, status, CASE WHEN status='done' THEN req->>'text' ELSE COALESCE(req->>'displayText',req->>'text') END, NULL, status IN ('pending','running'), req, req->'origin', true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL FROM active
+           SELECT seq, id, status, CASE WHEN status='done' OR id=ANY($2::text[]) THEN req->>'text' ELSE COALESCE(req->>'displayText',req->>'text') END, NULL, status IN ('pending','running'), req, req->'origin', true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL FROM active${
+             stops
+               ? `
+           UNION ALL
+           SELECT at, 'stop', 'stop', NULL, NULL, false, NULL, NULL, false, at, NULL, reason, NULL, NULL, NULL, NULL FROM stops`
+               : ""
+           }
          )
          SELECT id::float8 AS id, queued, run_id AS "runId", kind, text, ts, pending, scope, reason, "queuedRunId", "botRunsOnly", "queuedSeq", "replayedTo", created_at::float8 AS "createdAt", origin, req->>'surface' AS surface,
                 req->'actor'->>(CASE WHEN queued THEN 'id' ELSE 'externalId' END) AS "actorId",
@@ -43,12 +75,14 @@ const chatInputs = (turns: string, signaled = "ARRAY(SELECT id FROM active)") =>
 export const CHAT_INPUTS = chatInputs(
   `SELECT id, seq, status, request::jsonb AS req, created_at
            FROM runs WHERE tenant_id=$1 AND session_id=ANY($3::text[]) AND status IN ('pending','running')
-             AND NOT (id=ANY($2::text[]))
+             AND NOT (id=ANY(($2::text[])[1:2]))
            UNION ALL
            SELECT id, seq, status, request::jsonb, created_at FROM runs
            JOIN jsonb_each_text($4::jsonb) t ON id=t.key AND turn_user_seq=t.value::bigint
-           WHERE tenant_id=$1 AND session_id=($3::text[])[1] AND status='done' AND NOT (id=ANY($2::text[]))`,
-  "$2::text[] || ARRAY(SELECT id FROM active)",
+           WHERE tenant_id=$1 AND session_id=($3::text[])[1]
+             AND id IS DISTINCT FROM ($2::text[])[1] AND (status='done' OR (status='running' AND id=($2::text[])[2]))`,
+  "run_id=ANY(($2::text[])[1:2] || ARRAY(SELECT id FROM active))",
+  true,
 );
 
 const TURN_INPUTS = chatInputs(
@@ -117,6 +151,13 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
         ],
       );
       return rows[0] ? String(rows[0].id) : undefined;
+    },
+
+    async abort(tenant, targets, pressed) {
+      const aborts = targets.map(({ runId, signal }) => ({ runId, signal: { kind: "abort", ...signal } }));
+      await pg
+        .forTenant(tenant)
+        .q(ABORT, [jsonbStringify(aborts), Date.now(), pressed?.in ?? null, tenant.id, pressed?.reason ?? null]);
     },
 
     async runForDedupeKey(dedupeKey) {

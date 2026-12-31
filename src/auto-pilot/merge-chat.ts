@@ -5,11 +5,12 @@ import type { ChatInput, RunSignalStore, UnansweredBoundary } from "../runs/run-
 import type { Run } from "../runs/run-store.ts";
 import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
 import { visibleMessages } from "../sessions/session-share.ts";
-import { PARENT_INTERRUPT, USER_STOP, USER_STOP_ALL } from "../sessions/session-syscalls.ts";
+import { PARENT_INTERRUPT } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
+import { ReviewTooLarge } from "./service.ts";
 
-const CHAT_PAGE = 50;
+export const CHAT_PAGE = 50;
 const speaker = (own: boolean) => (own ? "person" : "someone else");
 const LABEL = { QM: "QM", person: "Person", "someone else": "Someone else" };
 type Said = { from: keyof typeof LABEL; text: string; at: number };
@@ -33,7 +34,68 @@ async function postResults(
   return sessions.getItems(sessionId, { resultsFor, sinceSeq: page[0]!.seq, ...range });
 }
 
-export async function chatBefore(
+export async function olderChat(
+  sessions: Pick<SessionStore, "getItems">,
+  { sessionId, seq }: Item,
+  beforeSeq: number,
+  limit: number,
+) {
+  const page = await sessions.getItems(sessionId, { beforeSeq, limit, messagesOnly: "chat" });
+  const results = await postResults(sessions, sessionId, page, seq);
+  return { items: [...page, ...results].sort((a, b) => a.seq - b.seq), whole: page.length < limit };
+}
+
+export const hasFiles = ({ body: { attachments } }: Item) =>
+  attachments != null && (!Array.isArray(attachments) || attachments.length > 0);
+
+const activeRuns = (inputs: ChatInput[]) =>
+  new Map(inputs.filter((i) => ["pending", "running", "unrecorded"].includes(i.kind)).map((i) => [i.runId, i]));
+
+function stopIn(inputs: ChatInput[]): { why: string; stopped?: true } | undefined {
+  const pressed = inputs.find(({ kind }) => kind === "stop");
+  if (pressed) return { why: `the work was stopped ${pressed.reason}`, stopped: true };
+  const active = activeRuns(inputs);
+  const spared = ({ runId, botRunsOnly, scope, reason }: ChatInput) => {
+    const target = active.get(runId);
+    if (botRunsOnly === true && target?.botActor === true) return true;
+    return !!target?.origin && runStarter(target, false) !== "person" && scope === "run" && reason === PARENT_INTERRUPT;
+  };
+  if (inputs.some((input) => input.kind === "abort" && !spared(input))) return { why: "the run was stopped" };
+}
+
+export const chatLines = (items: Item[], actorId: string) =>
+  visibleMessages(items).map(({ seq, role, text, speakerId, createdAt: at }) => {
+    const from: Said["from"] = role === "assistant" ? "QM" : speaker(samePerson(speakerId, actorId));
+    return { seq, from, text, at };
+  });
+
+export const chatText = (lines: ReturnType<typeof chatLines>) =>
+  JSON.stringify(lines.map(({ seq, from, text }) => [seq, from, text]));
+
+export async function withFittingChat<T extends { seq: number }, R>(
+  items: T[],
+  askedSeq: number,
+  attempt: (items: T[]) => Promise<R>,
+): Promise<{ items: T[]; result: R }> {
+  for (let shown = items; ;)
+    try {
+      return { items: shown, result: await attempt(shown) };
+    } catch (error) {
+      const earlier = shown.filter(({ seq }) => seq < askedSeq).length;
+      if (!(error instanceof ReviewTooLarge) || !earlier) throw error;
+      shown = shown.slice(Math.ceil(earlier / 2));
+    }
+}
+
+export function askedSince(items: Item[], actorId: string): { turns: string[] } | { why: string } {
+  const said = items.filter(spoke);
+  if (!said.every((item) => samePerson(typedBy(item), actorId))) return { why: "someone else also spoke" };
+  if (said.some(hasFiles)) return { why: "one has attachments" };
+  const turns = new Set(said.map(({ turnId }) => turnId ?? ""));
+  return turns.has("") ? { why: "one has no recorded turn" } : { turns: [...turns] };
+}
+
+export async function askedMessage(
   sessions: Pick<SessionStore, "getByThread" | "getItems">,
   { sessionId, id, turnUserSeq }: Pick<Run, "sessionId" | "id" | "turnUserSeq">,
 ) {
@@ -42,22 +104,32 @@ export async function chatBefore(
   if (!session) return { why: "the original conversation is unavailable" } as const;
   const [reply] = await sessions.getItems(session.id, { turnId: id, seqs: [turnUserSeq], messagesOnly: true });
   if (!reply || !spoke(reply)) return { why: "the original reply is not a visible personal message" } as const;
+  return { sessionId: session.id, reply };
+}
+
+export async function chatBefore(
+  sessions: Pick<SessionStore, "getByThread" | "getItems">,
+  run: Parameters<typeof askedMessage>[1],
+) {
+  const found = await askedMessage(sessions, run);
+  if (found.why !== undefined) return { why: found.why } as const;
+  const { sessionId, reply } = found;
   const items: Item[] = [];
   const include = async (page: Item[]) => {
-    const results = await postResults(sessions, session.id, page, reply.seq);
+    const results = await postResults(sessions, sessionId, page, reply.seq);
     items.unshift(...page, ...results);
     if (results.length) items.sort((a, b) => a.seq - b.seq);
     return visibleMessages(items);
   };
   for (let beforeSeq = reply.seq, span = CHAT_PAGE; ;) {
     const sinceSeq = Math.max(0, beforeSeq - span);
-    const page = await sessions.getItems(session.id, { sinceSeq, beforeSeq, limit: CHAT_PAGE, messagesOnly: "chat" });
+    const page = await sessions.getItems(sessionId, { sinceSeq, beforeSeq, limit: CHAT_PAGE, messagesOnly: "chat" });
     const startSeq = page.length === CHAT_PAGE ? page[0]!.seq : sinceSeq;
     let shown = await include(page);
     const questionRunId = shown.findLast((message) => message.role === "assistant")?.turnId;
     if (questionRunId) {
       if (startSeq > 0) {
-        const earlier = await sessions.getItems(session.id, {
+        const earlier = await sessions.getItems(sessionId, {
           turnId: questionRunId,
           beforeSeq: startSeq,
           messagesOnly: "chat",
@@ -83,11 +155,11 @@ export async function chatBefore(
         unnamed,
         questionRunId,
         posts: own.slice(own.findLastIndex((m) => m.role === "user") + 1).filter((m) => m.turnId === questionRunId),
-        sessionId: session.id,
+        sessionId,
         reply,
       };
     }
-    if (!startSeq) return { why: "no visible merge question or status precedes the reply" } as const;
+    if (!startSeq) return { text: "", everyone: [], unnamed: [], posts: [], sessionId, reply };
     beforeSeq = startSeq;
     if (!page.length) span *= 2;
   }
@@ -157,13 +229,13 @@ export async function holdViews(
 export async function followUps(
   tenant: Tenant,
   { signals, sessions }: { signals: ChatSignals; sessions: Pick<SessionStore, "getItems"> },
-  { sessionId, reply }: { sessionId: string; reply: Item },
+  { sessionId, reply, askedAt, turns = [] }: { sessionId: string; reply: Item; askedAt?: number; turns?: string[] },
   run: Run,
   replied: Run,
   signal?: AbortSignal,
-  askedAt?: number,
 ): Promise<
   | {
+      runIds: string[];
       evidence: Reply[];
       userItems: Item[];
       inputs: ChatInput[];
@@ -171,7 +243,7 @@ export async function followUps(
       completed: Record<string, number>;
       boundary?: UnansweredBoundary;
     }
-  | { why: string; stopped?: true }
+  | { why: string; stopped?: true; running?: true }
 > {
   const { actor, conversation, text } = replied.request;
   const approval = typedText(replied.request);
@@ -208,41 +280,32 @@ export async function followUps(
     !isDeepStrictEqual(original, reply)
   )
     return { why: "the recorded reply does not match the person's original message" };
-  const runIds = [replied.id, run.id],
+  const runIds = [replied.id, run.id, ...turns],
     threadRefs = [replied.sessionId, run.sessionId];
   const recorded = later.filter((item) => item.kind === "SteeringMessage");
-  const turns = later.filter((item) => item.kind === "UserMessage");
-  const byTurn = new Map(turns.map((item) => [item.turnId, item]));
-  if (byTurn.has(null) || byTurn.size !== turns.length) return { why: "a later turn has ambiguous messages" };
-  const completed = Object.fromEntries(turns.map((item) => [item.turnId, item.seq]));
+  const starts = later.filter((item) => item.kind === "UserMessage");
+  const byTurn = new Map(starts.map((item) => [item.turnId, item]));
+  if (byTurn.has(null) || byTurn.size !== starts.length) return { why: "a later turn has ambiguous messages" };
+  const completed = Object.fromEntries(starts.map((item) => [item.turnId, item.seq]));
   const inputs = await signals.chatSignals(tenant, runIds, threadRefs, completed);
   const unanswered = askedAt === undefined ? undefined : await signals.unanswered(tenant, runIds, threadRefs, askedAt);
   const settled = new Set(unanswered?.inputs.map(({ runId }) => runId));
-  const received = [...inputs.filter(({ runId }) => !settled.has(runId)), ...(unanswered?.inputs ?? [])].sort(
-    (a, b) => Number(a.queued) - Number(b.queued) || a.id - b.id,
-  );
+  const received = [
+    ...inputs.filter(({ kind, runId }) => kind === "abort" || !settled.has(runId)),
+    ...(unanswered?.inputs ?? []),
+  ].sort((a, b) => Number(a.queued) - Number(b.queued) || a.id - b.id);
+  const stop = stopIn(received);
+  if (stop) return stop;
   const replies: (Reply & { queue: bigint | null })[] = [];
   let index = 0;
   let lastRecordedAt = 0;
-  const active = new Map(
-    received.filter((i) => ["pending", "running", "unrecorded"].includes(i.kind)).map((i) => [i.runId, i]),
-  );
+  const active = activeRuns(received);
   const replays = new Map<string, ChatInput>();
   for (const input of received) {
-    const { kind, runId, ts, origin, replayedTo } = input;
+    const { runId, ts, origin, replayedTo } = input;
+    const kind = input.kind === "running" && runId === run.id ? "done" : input.kind;
     const target = active.get(runId);
-    if (kind === "abort") {
-      if (input.botRunsOnly === true && target?.botActor === true) continue;
-      if (
-        target?.origin &&
-        runStarter(target, false) !== "person" &&
-        input.scope === "run" &&
-        input.reason === PARENT_INTERRUPT
-      )
-        continue;
-      if (input.reason === USER_STOP || input.reason === USER_STOP_ALL) return { why: input.reason, stopped: true };
-      return { why: "the run was stopped" };
-    }
+    if (kind === "abort" || kind === "stop") continue;
     if (kind === "unknown") return { why: "unverified steering receipt" };
     const item = kind === "done" ? byTurn.get(runId) : recorded[index];
     const saved = item && (kind === "done" || (ts && messageTs(item) === ts));
@@ -258,7 +321,7 @@ export async function followUps(
     if (input.isApproval || isSessionTurn(input)) continue;
     if (mixed(input)) return { why: "an ambient batch contains both bot and personal messages" };
     if (!personal(input)) continue;
-    if (kind === "running") return { why: "another personal turn is running in this conversation" };
+    if (kind === "running") return { why: "another personal turn is running in this conversation", running: true };
     if (!input.actorId) return { why: "a later message has no verified sender" };
     const own = samePerson(input.actorId, actor.id);
     if (!own && conversation.kind === "dm") return { why: "a different person replied" };
@@ -270,9 +333,7 @@ export async function followUps(
     const text = typedText(input);
     if (!text || (kind === "steer" && !ts)) return { why: "missing chat identity or text" };
     if (saved && storedText(item, input) !== text) return { why: "a later message does not match its recorded words" };
-    const files = saved ? item.body.attachments : null;
-    if (input.attachments || (files != null && (!Array.isArray(files) || files.length)))
-      return { why: "the reply has attachments" };
+    if (input.attachments || (saved && hasFiles(item))) return { why: "the reply has attachments" };
     const queuedSteer =
       kind === "steer" &&
       target?.kind === "pending" &&
@@ -333,6 +394,7 @@ export async function followUps(
   });
   const evidence = replies.map(({ queue: _queue, ...said }) => said);
   return {
+    runIds,
     evidence,
     userItems,
     inputs,

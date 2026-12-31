@@ -7,8 +7,10 @@ import {
 } from "../credential-broker.ts";
 import { personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { brokerConnectorCall } from "../connector-broker.ts";
+import { createdPull, openPull } from "../../auto-pilot/created-pull.ts";
 import { watchCreatedPull, watchFailure } from "../../auto-pilot/watch-created-pull.ts";
-import { watchSubmissionHold } from "../../auto-pilot/watch-submission.ts";
+import { admitWatchedMerge, watchHold } from "../../auto-pilot/watch-submission.ts";
+import { swallowAs } from "../../util/errors.ts";
 import { fullAutonomyCall } from "../../auto-pilot/full-autonomy.ts";
 import { sendJson } from "../http.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
@@ -18,8 +20,12 @@ import type { BaseCtx } from "./route.ts";
 import { brokerCredentialReader, personalCredentialId } from "../../credentials/personal-git.ts";
 import { readApprovalPolicy } from "../../auto-pilot/approval-policy.ts";
 import { memoryForRequest } from "./memory-access.ts";
+import { cronIdOf } from "../../sessions/session-store.ts";
+import type { PullEvidence, ReviewedTarget } from "../../auto-pilot/merge-gate.ts";
+import type { MergeQuestionStore } from "../../auto-pilot/merge-questions.ts";
 import { recordMergeContext } from "../../auto-pilot/merge-context.ts";
-import { chatMergeConsent, refusalStatus, type ConsentCheck } from "../../auto-pilot/merge-consent.ts";
+import { chatMergeConsent, refusalStatus } from "../../auto-pilot/merge-consent.ts";
+import type { ConsentCheck, MergeApproval, SubmittingWatch } from "../../auto-pilot/merge-submission.ts";
 
 export function appBorrows(ctx: BaseCtx): (deployment: string, slug: string) => Promise<boolean> {
   return async (deployment, slug) => {
@@ -64,7 +70,34 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       capability?.memory,
     );
   const questions = typeof slug === "string" && personalCredentialId(slug) ? deps.mergeQuestions : undefined;
-  const call = (approvedMerge?: ConsentCheck) =>
+  const consentFor = (
+    questions: MergeQuestionStore,
+    target: ReviewedTarget,
+    options: Pick<Parameters<typeof chatMergeConsent>[1], "pull" | "questionOnly" | "watch" | "lowRisk">,
+  ) => {
+    const ask = deps.autoPilotAsk ? { ask: deps.autoPilotAsk } : {};
+    const { runs, sessions, signals } = deps;
+    return chatMergeConsent(
+      tenantOf(ctx),
+      { runs, sessions, signals, questions, ...ask, ...options },
+      capability!,
+      target,
+    );
+  };
+  const upFrontApproval = async (
+    target: ReviewedTarget,
+    pull: PullEvidence | undefined,
+    watch?: SubmittingWatch,
+  ): ReturnType<ConsentCheck> => {
+    if (!deps.mergeQuestions) {
+      const message = "Leave the PR open: approval records are unavailable.";
+      return { refusal: { error: "auto_pilot_merge_held", message } };
+    }
+    const options = { pull, lowRisk: true as const, ...(watch ? { watch } : {}) };
+    const decision = await consentFor(deps.mergeQuestions, target, options);
+    return "refusal" in decision ? decision : decision.consent(target, pull, watch);
+  };
+  const call = (approval: MergeApproval) =>
     brokerCredentialCall({
       tenant: tenantOf(ctx),
       claims: capability!,
@@ -72,14 +105,9 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       orgScopeId: orgScope,
       reader,
       appBorrows: appBorrows(ctx),
-      scheduledSubmission: async (id, target, mode) => {
+      scheduledSubmission: async (id, target, mode, approve) => {
         const watch = await deps.crons.get(id);
-        const decision = await watchSubmissionHold(watch, deps.sessions, capability!, target);
-        if (decision !== true) return decision;
-        return (
-          (await deps.crons.admitWatchWrite(watch!, mode)) ||
-          "Watch changed, already attempted, or lacks queue follow-up. Check status; do not retry."
-        );
+        return admitWatchedMerge(tenantOf(ctx), deps, watch, capability!, target, mode, approve);
       },
       fetchImpl: deps.brokerFetch ?? realBrokerFetch,
       usage: deps.credentialUsage,
@@ -89,40 +117,37 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
         ? { recordPullRead: (verify) => recordMergeContext(tenantOf(ctx), questions, deps, capability, verify) }
         : {}),
       ...(deps.autoPilotReviews ? { reviews: deps.autoPilotReviews } : {}),
-      ...(approvedMerge ? { approvedMerge } : {}),
+      approval,
       fullAutonomy: () => fullAutonomyCall(deps, capability),
     });
-  const result = await call();
-  if (capability && upstreamStatus(result) === 201) {
-    const enrollment = await watchCreatedPull(
-      tenantOf(ctx),
-      deps,
-      capability,
-      body as BrokerRequest,
-      result,
-      policyFor,
-      ctx.req && "signal" in ctx.req && ctx.req.signal instanceof AbortSignal ? ctx.req.signal : undefined,
-    ).catch((error: unknown) => watchFailure(error, capability.runId));
+  const opening = capability ? await openPull(tenantOf(ctx), deps, capability, body as BrokerRequest) : undefined;
+  const result = await call({ asked: false, check: upFrontApproval });
+  const answered = upstreamStatus(result);
+  if (answered >= 400 && answered < 500)
+    await opening?.forget().catch(swallowAs("auto-pilot: PR opening cleanup", undefined));
+  if (capability && answered === 201) {
+    const disconnect =
+      ctx.req && "signal" in ctx.req && ctx.req.signal instanceof AbortSignal ? ctx.req.signal : undefined;
+    const sent = body as BrokerRequest;
+    const enrollment = await createdPull(deps, capability, sent, result, opening)
+      .then(
+        (created) => created && watchCreatedPull(tenantOf(ctx), deps, capability, sent, created, policyFor, disconnect),
+      )
+      .catch((error: unknown) => watchFailure(error, capability.runId));
     if (enrollment && typeof result.json === "object" && result.json) result.json = { ...result.json, ...enrollment };
   }
   if (!questions || !capability) return sendJson(res, result.status, result.json);
   if (result.mergeContext) await recordMergeContext(tenantOf(ctx), questions, deps, capability, result.mergeContext);
   const target = result.mergeQuestion ?? result.mergeConsent;
   if (!target) return sendJson(res, result.status, result.json);
-  const decision = await chatMergeConsent(
-    tenantOf(ctx),
-    {
-      runs: deps.runs,
-      sessions: deps.sessions,
-      questions,
-      signals: deps.signals,
-      changesAt: result.changesAt,
-      questionOnly: !!result.mergeQuestion,
-      ...(deps.autoPilotAsk ? { ask: deps.autoPilotAsk } : {}),
-    },
-    capability,
-    target,
-  );
+  const cronId = cronIdOf(capability.threadRef);
+  const watch = cronId ? await deps.crons.get(cronId) : null;
+  const hold = cronId && (await watchHold(watch, deps.sessions, capability, target));
+  const decision = await consentFor(questions, target, {
+    pull: result.pull,
+    questionOnly: !!result.mergeQuestion,
+    ...(hold ? { watch: hold === true ? { threadRef: watch!.sessionRef! } : { hold } } : {}),
+  });
   if ("refusal" in decision) return sendJson(res, refusalStatus(decision), decision.refusal);
   if (!result.mergeConsent) return sendJson(res, result.status, result.json);
   const personal = personalScope(capability.actorId);
@@ -134,7 +159,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       error: "private_connections",
       message: "Use your GitHub or GitLab connection in your own conversation, or open sharing to this conversation.",
     });
-  const merged = await call(decision.consent);
+  const merged = await call({ asked: true, check: decision.consent });
   const upstream = upstreamStatus(merged);
   if (merged.status === 200 && (upstream < 200 || upstream >= 300))
     return sendJson(res, upstream >= 400 ? upstream : 502, merged.json);

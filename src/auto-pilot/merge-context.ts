@@ -8,7 +8,8 @@ import type { MergeQuestionStore } from "./merge-questions.ts";
 import { isPullKey, pullLink, pullRef } from "./pull-watch.ts";
 import { brokerChatRun, liveBrokerRun } from "./broker-chat-run.ts";
 import type { Run } from "../runs/run-store.ts";
-import type { chatBefore } from "./merge-chat.ts";
+import { hasFiles, type chatBefore } from "./merge-chat.ts";
+import type { Item } from "../sessions/items.ts";
 
 export const pullIdentity = (target: Omit<MergeTarget, "sha">) => pullRef(target).toLowerCase();
 
@@ -67,24 +68,21 @@ export async function recordMergeContext(
     swallow("auto-pilot: conflicting PR context", key);
 }
 
+export const personalRequest = (replied: Run, reply: Item) =>
+  replied.request.origin.kind === "human" && !replied.request.attachments?.length && !hasFiles(reply);
+
 export async function requestEvidence(
   tenant: Tenant,
   questions: MergeQuestionStore,
   chat: Extract<Awaited<ReturnType<typeof chatBefore>>, { posts: unknown }>,
-  statusRunId: string,
+  statusRunId: string | undefined,
   resumeAt: number | undefined,
   replied: Run,
   target: ReviewedTarget,
 ) {
-  const files = chat.reply.body.attachments;
-  if (
-    replied.request.origin.kind !== "human" ||
-    replied.request.attachments?.length ||
-    (files != null && (!Array.isArray(files) || files.length))
-  )
-    return "no uninterrupted personal merge request";
+  if (!personalRequest(replied, chat.reply)) return "no uninterrupted personal merge request";
   const post = chat.posts.findLast((m) => citesPull(m.text, target));
-  if (!post || !(post.createdAt <= replied.createdAt)) return "no visible status for this PR";
+  if (!statusRunId || !post || !(post.createdAt <= replied.createdAt)) return "no visible status for this PR";
   const recorded = await questions.matches(
     tenant,
     {

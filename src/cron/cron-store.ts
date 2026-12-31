@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { samePerson } from "../directory/person.ts";
-import { assertWatch, submissionHead, validateEdit, type WatchWrite } from "./watch.ts";
+import { assertWatch, submissionHead, validateEdit, watchWriteHold, type WatchWrite } from "./watch.ts";
 import { effectiveFire, isPullKey } from "../auto-pilot/pull-watch.ts";
 import type { Destination } from "../types.ts";
 import type { Cron, CronFireLogEntry, CronFireNote, CronSchedule, CronScript } from "../triggers/types.ts";
@@ -423,13 +423,11 @@ export function createCronStore(
     async admitWatchWrite(watch, mode) {
       let admitted = false;
       await backing.update(watch.id, (cron) => {
-        const now = Date.now();
         admitted =
           !!cron.watchKey &&
           !!submissionHead(cron) &&
           hasPendingFire(cron) &&
-          (cron.schedule.until === undefined || now <= cron.schedule.until) &&
-          (mode !== "queue" || advanceNextFireAt(cron.schedule, now) !== undefined) &&
+          !watchWriteHold(cron, mode, Date.now()) &&
           isDeepStrictEqual(cron, watch);
         return admitted && mode === "direct" ? { ...cron, directMergeClaimed: true } : cron;
       });

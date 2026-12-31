@@ -58,6 +58,14 @@ test("a submission claim checks the transcript, queue, lease and question in the
   const reserve = (candidate: typeof one) => questions.record(testTenant, candidate, true);
   assert.deepEqual((await Promise.all([reserve(one), reserve(two)])).sort(), [false, true]);
   assert.ok(await questions.record(testTenant, q));
+  const branch = `chat-pr-opening:${randomUUID()}`;
+  const [sent, refused] = [await questions.open(testTenant, branch), await questions.open(testTenant, branch)];
+  await questions.forget(testTenant, branch, refused);
+  assert.equal(await questions.unlinked(testTenant, branch), true, "an opening with no known PR stays on record");
+  const opened = { ...q, key: `chat-pr-opened:${randomUUID()}`, replyRunId: "sent" };
+  await questions.link(testTenant, branch, sent, opened);
+  assert.equal(await questions.unlinked(testTenant, branch), false);
+  assert.partialDeepStrictEqual(await questions.matches(testTenant, opened, Date.now()), { replyRunId: "sent" });
   const request = {
     actor,
     origin: { kind: "human" as const },
@@ -91,8 +99,16 @@ test("a submission claim checks the transcript, queue, lease and question in the
   const last = await append(run.id, "yes");
   const recorded = await questions.matches(testTenant, q, run.createdAt);
   assert.ok(recorded && typeof recorded !== "string");
-  const claim = (snapshot: typeof before, lease = live) =>
-    questions.claim(testTenant, recorded, lease, run, snapshot, last, {}, 1, missed.boundary);
+  const claim = (snapshot: typeof before, lease = live, spend = true) =>
+    questions.claim(
+      testTenant,
+      recorded,
+      lease,
+      run,
+      { runIds: [run.id, lease.id], inputs: snapshot, lastUserItem: last, completed: {}, boundary: missed.boundary },
+      1,
+      { live: true, spend },
+    );
   const typed = { envelopeWrapped: true, typedOn: { desktopApp: false as const } };
   await signals.send(run.id, { kind: "steer", ts: "repeat", request: { ...run.request, ...typed } as never });
   assert.partialDeepStrictEqual((await read()).at(-1), { displayText: "yes", ...typed });
@@ -111,6 +127,7 @@ test("a submission claim checks the transcript, queue, lease and question in the
   }
   missed = await unread();
   assert.equal(await claim(fresh, { ...live, leaseToken: "superseded" }), "expired");
+  assert.equal(await claim(fresh, { ...live, leaseToken: "superseded" }, false), "expired");
   assert.deepEqual((await Promise.all([claim(fresh), claim(fresh)])).sort(), ["claimed", "used"]);
   await append(randomUUID(), "wait");
   assert.equal(await claim(fresh), "changed");
@@ -126,6 +143,29 @@ test("a submission claim checks the transcript, queue, lease and question in the
     (await unread(Date.now() + 1)).inputs.map(({ kind }) => kind),
     ["abort", "unrecorded"],
   );
+  const { run: quiet } = await runs.enqueue({ sessionId: threadRef, request });
+  const working = await runs.claimById(quiet.id, "worker", 60000);
+  const press = () => built.app.signalRun(testTenant, quiet.id, { kind: "abort", tree: true }, undefined);
+  const { run: waiting } = await runs.enqueue({ sessionId: threadRef, request });
+  await press();
+  assert.equal(await runs.get(waiting.id), null, "a Stop on the earlier turn removes a waiting yes");
+  const { run: yes } = await runs.enqueue({ sessionId: threadRef, request });
+  await runs.complete(quiet.id, working!.leaseToken!, { status: "silent" });
+  assert.ok(await runs.claimById(yes.id, "worker", 60000));
+  await press();
+  const stops = await signals.chatSignals(testTenant, [yes.id, yes.id], [threadRef, threadRef], {});
+  assert.ok(
+    stops.some(({ kind }) => kind === "stop"),
+    "and one after it reaches the yes",
+  );
+});
+
+test("a withdrawn approval counts however the repository name is capitalized", async () => {
+  const { mergeQuestions: questions } = buildApp(signedConfig());
+  const pull = { host: "github.com" as const, owner: "Acme", repo: "App", number: 1 };
+  const reply = randomUUID();
+  await questions!.withdraw(testTenant, reply, { ...pull, owner: "acme", repo: "app" }, { reason: "asked to hold" });
+  assert.equal(await questions!.spent(testTenant, reply, pull), "asked to hold");
 });
 
 test("a message with no verified sender blocks a merge however it arrived, in one lookup", async (t) => {

@@ -200,3 +200,20 @@ test("a session QM stops ends without waking it", async () => {
   assert.equal(calls.length, 0);
   assert.equal(await harness.get(s.id), null);
 });
+
+test("each wake names the turn whose command it answers, and wakes from different turns stay apart", async () => {
+  const { harness, calls, create, sync, thread } = setup();
+  const s = await create();
+  thread.busy = true;
+  await harness.command(s.id, { type: "send", text: "first", by: "U1" }, "run-1");
+  await sync(s.id, [{ seq: 1, kind: "turn_done" }]);
+  await harness.command(s.id, { type: "send", text: "second", by: "U1" }, "run-2");
+  await sync(s.id, [{ seq: 2, kind: "turn_done" }]);
+  thread.busy = false;
+  await harness.threadFreed("thread-1");
+  await until(() => calls.length === 2);
+  assert.deepEqual(
+    calls.map(({ continuesRunId }) => continuesRunId),
+    ["run-1", "run-2"],
+  );
+});

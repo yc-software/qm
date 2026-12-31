@@ -9,6 +9,7 @@ import { countedClaims, isTerminal, runPriority, stopErrorCode, withTraceCarrier
 import { createRunWatch, NOTIFY_SESSION_AVAILABLE } from "./run-watch.ts";
 import { createRunReturns } from "./run-returns.ts";
 import { createRunReads } from "./run-reads.ts";
+import { runLineage } from "./run-lineage.ts";
 import { parked, rowToRun, turnOrder } from "./run-rows.ts";
 import { claimRows, claimThenBind, claimThenLoad, type ClaimedRow } from "../tenants/claim.ts";
 
@@ -303,6 +304,15 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
         [runId, Boolean(opts?.unstartedOnly)],
       );
       return (rowCount ?? 0) > 0;
+    },
+
+    async lineage(tenant, runId) {
+      const rows = await pg.forTenant(tenant).q(
+        `WITH RECURSIVE ${runLineage("runs r WHERE r.tenant_id=$1 AND r.id=$2")}
+           SELECT runs.* FROM work JOIN runs ON runs.tenant_id=work.tenant_id AND runs.id=work.id`,
+        [tenant.id, runId],
+      );
+      return rows.map(rowToRun);
     },
 
     async withdrawPendingForThreads(tenant, threadRefs): Promise<number> {

@@ -103,10 +103,15 @@ function heldWrite(
   if ("reviewer_state" in parsed) return APPROVAL_REFUSED;
 }
 
-export function gitlabHold(method: string, url: URL, body: string | undefined): { refused?: string; merge: boolean } {
+export function gitlabHold(
+  method: string,
+  url: URL,
+  body: string | undefined,
+): { refused?: string; merge: boolean; create: boolean } {
   const at = gitlabRoute(url);
   return {
     refused: heldWrite(method, url, body, at),
     merge: at.resource === "merge_requests" && at.path.at(-1) === "merge",
+    create: method === "POST" && at.resource === "merge_requests" && at.path.length === 1,
   };
 }

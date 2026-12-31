@@ -153,7 +153,7 @@ async function cancelSessionGoal(ctx: ApiCtx): Promise<void> {
   const { res, app } = ctx;
   const principalId = bodyPrincipal(ctx);
   if (!principalId) return;
-  const out = await app.cancelSessionGoal(ctx.params.id!, principalId);
+  const out = await app.cancelSessionGoal(tenantOf(ctx), ctx.params.id!, principalId);
   if (!out) return sendJson(res, 404, { error: "not_found" });
   if (!out.cancelled)
     return sendJson(res, 409, {

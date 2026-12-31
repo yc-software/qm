@@ -785,6 +785,7 @@ test("an armed turn merges through the broker only the head core cleared", async
   for (const [method, url, body] of [
     ["PUT", "https://api.github.com/repos/o/r/pulls/7/merge", "{}"],
     ["POST", "https://api.github.com/repos/o/r/merges", JSON.stringify({ base: "main", head: "x" })],
+    ["POST", "https://api.github.com/repos/o/%72/pulls", JSON.stringify({ base: "main", head: "x" })],
     ["POST", "https://api.github.com/graphql", graphql],
     ["PUT", "https://api.github.com/repos/o/r/contents/a.md", JSON.stringify({ message: "m", content: "" })],
     ["POST", "https://api.github.com/repos/o/r/git/refs", JSON.stringify({ ref: "refs/heads/x", sha: cleared })],
@@ -805,6 +806,8 @@ test("an armed turn merges through the broker only the head core cleared", async
     ["PUT", "https://gitlab.com/api/v4/projects//1/merge_requests/2/merge", "{}"],
     ["POST", "https://gitlab.com/%2F/api/v4/%2F/projects/1/repository%2Fcommits", "{}"],
     ["POST", `${gitlab}/merge_requests/2/approve`, "{}"],
+    ["POST", `${gitlab}/merge_requests`, '{"source_branch":"x"}'],
+    ["POST", "https://gitlab.com/api/v4/projects/g%2Fp/merge_requests.json", '{"source_branch":"x"}'],
     ["POST", `${gitlab}/repository/commits`, "{}"],
     ["PUT", `${gitlab}/merge_requests/2/rebase`, "{}"],
     ["POST", `${gitlab}/merge_requests/2/notes`, '{"body":"/rebase"}'],
@@ -830,6 +833,8 @@ test("an armed turn merges through the broker only the head core cleared", async
     assert.deepEqual(await call("gitlab", method, url, body), held, `${url} ${body}`);
   assert.deepEqual(await call("gitlab", "POST", `${gitlab}/merge_requests/2/notes`, '{"body":"see a/merge"}'), ok);
   assert.deepEqual(await call("gitlab", "POST", `${gitlab}/releases`, '{"tag_name":"v1"}'), ok);
+  const named = "https://gitlab.com/api/v4/projects/g%2Fp/merge_requests";
+  assert.deepEqual(await call("gitlab", "POST", named, '{"source_branch":"x"}'), ok);
   assert.deepEqual(await call("gitlab", "PUT", "https://registry.gitlab.com/v2/g/r/manifests/v1", "layers"), ok);
   assert.deepEqual(await call("gitlab", "PUT", `${gitlab}/packages/generic/app/1.0/a.txt?status=hidden`, "/merge"), ok);
   const commit = `${gitlab}/repository/commits/${cleared}`;
@@ -1084,7 +1089,7 @@ test("a reviewed GitLab merge request merges or joins the train only when every 
   });
   const { result } = await merge({}, { reviews: { get: untiered } as never });
   assert.match(
-    JSON.stringify(await result.changesAt!({ ...result.mergeConsent!, sha, from })),
+    JSON.stringify(await result.pull!.changesAt({ ...result.mergeConsent!, sha, from })),
     /compare_timeout: true/,
   );
   const discussions = (node: object, hasNextPage = false) => ({
@@ -1251,8 +1256,10 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
     brokerCredentialCall({
       ...options,
       reviews: requiresConsent,
-      approvedMerge: async () =>
-        current ? true : { refusal: { error: "auto_pilot_merge_held", message: "withdrawn" } },
+      approval: {
+        asked: true,
+        check: async () => current || { refusal: { error: "auto_pilot_merge_held", message: "withdrawn" } },
+      },
     });
   const upstream = async () => {
     const result = (await queue()).json as { status: number; body: string };

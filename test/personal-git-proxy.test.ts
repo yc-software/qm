@@ -322,6 +322,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
           answer === "absent"
             ? undefined
             : async (_system: string, prompt: string) => {
+                if (!prompt.startsWith("{")) return { answer: '{"consent":false}', model: "test" };
                 calls++;
                 classified = JSON.parse(prompt).target;
                 if (answer === "offline")
@@ -338,7 +339,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
                   };
                   await built.signals.send(run.id, { kind: "steer", text: request.text, ts: "hold", request });
                 }
-                return { answer, model: "test" };
+                return { answer: `**${JSON.stringify({ scope: answer })}**`, model: "test" };
               },
         brokerFetch: async () => ({ status, text: async () => text }),
       },
@@ -539,8 +540,8 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   assert.equal(await send({ number: 45 }, delegated), true);
   const deferred = await childControl.createCron(testTenant, extraCheck, childClaims);
   assert.ok(!deferred.ok && !deferred.message.includes(monitored.id) && deferred.message.includes(uncertain.id));
-  await built.signals.send(opened.run.id, { kind: "abort", reason: USER_STOP });
-  assert.equal(await send({ number: 77 }, delegated), undefined);
+  await built.signals.abort(testTenant, [{ runId: opened.run.id, signal: { reason: USER_STOP } }]);
+  assert.equal(await send({ number: 77 }, delegated), true, "an interrupted run leaves its follow-up unverified");
   answer = "offline";
   const warnings = t.mock.method(console, "warn", () => {});
   assert.equal(await send({ number: 47 }), true);
@@ -592,7 +593,10 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   steer = true;
   await send({ number: 46 }, resumed);
   assert.equal(calls, before + 1);
-  await built.signals.send(run.id, { kind: "abort", reason: USER_STOP });
+  await built.signals.abort(testTenant, [{ runId: run.id, signal: { reason: USER_STOP } }], {
+    in: run.sessionId,
+    reason: USER_STOP,
+  });
   assert.equal(await send({ number: 51 }, resumed), undefined);
   await built.sessions.setParentSession(child.id, null);
   assert.equal(await send({ number: 52 }, resumed), true);
@@ -748,7 +752,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         (await built.idempotency.once(mergeClaimKey(reply.id, q), async () => {})) ? "claimed" : "used",
       withdraw: async () => {},
       spent: async (_t: unknown, id: string, q: Parameters<typeof mergeClaimKey>[1]) =>
-        (await built.idempotency.committed(mergeClaimKey(id, q))) ? "used" : undefined,
+        (await built.idempotency.committed(mergeClaimKey(id, q))) ? "this reply already approved a merge" : undefined,
     },
     signals: {
       turnInputs: async () => [],
@@ -778,7 +782,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         return [
           ...(pending ? [{ ...source, actorId: sender, ts: "first", text: pending, createdAt: 2 }] : []),
           ...saved,
-          ...controlSignals,
+          ...controlSignals.map((sent) => ({ runId: ids[1], ...sent })),
           ...(queued ? [{ ...receipt("other"), kind: "pending", text: queued, createdAt: 3, queuedSeq: "3" }] : []),
         ];
       },
@@ -931,7 +935,10 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
       if (request.text === "ship it after review") superseded = true;
       if (prompt.includes("<revisions>"))
         return {
-          answer: JSON.stringify({ routine: !prompt.includes("charge customer"), reason: "would charge customer" }),
+          answer: JSON.stringify({
+            routine: prompt.includes("charge customer") ? "unclear" : true,
+            reason: "would charge customer",
+          }),
           model: "m",
         };
       if (prompt.includes("would charge customer"))
@@ -1096,7 +1103,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   currentBase = reviewedBase = "a".repeat(40);
   revision = "";
   headRefOid = "d".repeat(40);
-  const updated = { ...input, body: input.body.replace(sha, headRefOid) };
+  let updated = { ...input, body: input.body.replace(sha, headRefOid) };
   reviewVerdict = "request-changes";
   assert.equal((await run(updated, continuation, "slack-reply")).status, 403);
   reviewVerdict = "accept";
@@ -1140,6 +1147,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   const both = await run(updated, { ...claims, runId: "pinned-and-material" });
   assert.equal((both.response as { reason: string }).reason, "the approved revision changed\nwould charge customer");
   revision = "round cents";
+  headRefOid = "e".repeat(40);
+  updated = { ...input, body: input.body.replace(sha, headRefOid) };
   const changedScope = await run(updated, { ...claims, runId: "scope-question" });
   assert.equal((changedScope.response as { error: string }).error, "merge_consent_required");
   request.text = "ship it";
@@ -1261,6 +1270,9 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.equal((await run()).status, 403);
   controlSignals.pop();
   controlSignals.push({ kind: "abort", runId: "wake", reason: USER_STOP, scope: "session" });
+  assert.equal((await run()).status, 403);
+  controlSignals.pop();
+  controlSignals.push({ kind: "stop", reason: USER_STOP });
   assert.equal((await run()).status, 403);
   controlSignals.pop();
   controlSignals.push({ kind: "abort" });

@@ -4,12 +4,13 @@ import { json, pullNumber, segments } from "./broker-request.ts";
 import { gitlabHold, isGitLab } from "./gitlab-hold.ts";
 import {
   compareGitLab,
+  gitlabProject,
   mergeBaseGitLab,
   mergeRequestFromUrl,
   readMergeRequest,
   restMergeRequest,
 } from "./gitlab-merge.ts";
-import { compareBase, readPull, type ForgeRequest } from "./github-merge.ts";
+import { compareBase, githubProject, readPull, type ForgeRequest } from "./github-merge.ts";
 import { cleared, mergeable, type ReviewStore } from "./review.ts";
 import { isCommit } from "../util/git.ts";
 
@@ -47,14 +48,18 @@ function mergeRequest(method: string, url: URL, body: string | undefined): Merge
     };
   if (!github) {
     if (m === "GET" || graphql || !isGitLab(url)) return null;
-    const { refused, merge } = gitlabHold(m, url, body);
+    const { refused, merge, create } = gitlabHold(m, url, body);
     if (refused) return { refused };
+    if (create && !gitlabProject(url))
+      return { refused: "POST to /api/v4/projects/<URL-encoded project path>/merge_requests" };
     if (!merge) return null;
     const pull = m === "PUT" ? mergeRequestFromUrl(url) : null;
     return pull
       ? { heads: bodyField(body, "sha").map(String), pull, ready: false }
       : { refused: "PUT to /api/v4/projects/<URL-encoded project path>/merge_requests/<number>/merge" };
   }
+  if (m === "POST" && segs.at(-1) === "pulls" && !githubProject(url))
+    return { refused: "POST to https://api.github.com/repos/<owner>/<repository>/pulls" };
   if (m === "POST" && segs.length >= 4 && segs.at(-1) === "merges" && segs.slice(0, -3).includes("repos"))
     return { refused: "a branch merge skips the pull request and its review" };
   const repo = segs.indexOf("repos");
@@ -269,6 +274,21 @@ function reviewedChanges(compared: Comparison, base: string, sha: string, fileLi
 export type ReviewedTarget = MergeTarget & { from: string };
 export type ChangesAt = (target: ReviewedTarget) => Promise<ReturnType<typeof reviewedChanges>>;
 
+export interface PullEvidence {
+  changesAt: ChangesAt;
+  headBranch?: string;
+}
+
+export function changesIn(forge: ForgeRequest, slug: string, target: ReviewedTarget, known?: Comparison): ChangesAt {
+  return async ({ sha, from }) => {
+    if (!isCommit(sha) || !isCommit(from)) return { why: "invalid revision for comparison" };
+    if (target.host === GITLAB.host) return reviewedChanges(await compareGitLab(forge, target, from, sha), from, sha);
+    const diff =
+      known && sha === target.sha && from === target.from ? known : await compareBase(forge, slug, from, sha);
+    return reviewedChanges(diff, from, sha, githubCompareFileLimit);
+  };
+}
+
 type MergeCheck =
   | string
   | {
@@ -277,7 +297,7 @@ type MergeCheck =
       fullAutonomy?: boolean;
       queuePullId?: string;
       readyPullId?: string;
-      changesAt?: ChangesAt;
+      pull?: PullEvidence;
     };
 
 export async function autoPilotMergeCheck(
@@ -330,13 +350,9 @@ export async function autoPilotMergeCheck(
     target,
     needsConsent,
     fullAutonomy,
-    async changesAt({ sha, from }) {
-      if (!isCommit(sha) || !isCommit(from)) return { why: "invalid revision for comparison" };
-      if (target.host === GITLAB.host)
-        return reviewedChanges(await compareGitLab(github, target, from, sha), from, sha);
-      const diff =
-        sha === head && from === target.from && compared ? compared : await compareBase(github, slug, from, sha);
-      return reviewedChanges(diff, from, sha, githubCompareFileLimit);
+    pull: {
+      changesAt: changesIn(github, slug, target, compared),
+      ...(pr.headRepositoryOwner ? { headBranch: `${pr.headRepositoryOwner.login}:${pr.headRefName}` } : {}),
     },
     ...(pr.isMergeQueueEnabled ? { queuePullId: pr.id } : {}),
   };

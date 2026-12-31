@@ -1,13 +1,21 @@
 import type { BrokerResult } from "../api/credential-broker.ts";
+import { GITHUB } from "../credentials/git-remotes.ts";
 import { errMessage } from "../util/errors.ts";
 
 export type ForgeRequest = (path: string, body?: string, method?: "POST" | "PUT") => Promise<BrokerResult>;
+
+export function githubProject(url: URL) {
+  const [, , owner, repo] = url.pathname.split("/");
+  if (!owner || !repo || url.pathname.includes("%")) return null;
+  if (url.href !== `https://api.github.com/repos/${owner}/${repo}/pulls`) return null;
+  return { host: GITHUB.host, owner, repo };
+}
 
 const githubGraphqlConnectionMaximum = 100;
 const pullQuery = `query ReviewedPull($owner: String!, $repo: String!, $number: Int!, $gate: Boolean!, $after: String, $checksAfter: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      id state headRefOid baseRefOid isMergeQueueEnabled isInMergeQueue isDraft autoMergeRequest { enabledAt }
+      id state headRefOid baseRefOid isMergeQueueEnabled isInMergeQueue isDraft autoMergeRequest { enabledAt } headRefName headRepositoryOwner { login }
       ... @include(if: $gate) {
         mergeStateStatus
         statusCheckRollup {
@@ -55,6 +63,8 @@ export interface ReadPull {
   isInMergeQueue: boolean;
   isDraft: boolean;
   autoMergeRequest?: { enabledAt: string } | null;
+  headRefName: string;
+  headRepositoryOwner: { login: string } | null;
 }
 
 type Page<T> = { nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
