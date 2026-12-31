@@ -1,12 +1,13 @@
-import { CHAT_INPUTS } from "../runs/postgres-run-signal-store.ts";
-import type { ChatInput } from "../runs/run-signal-store.ts";
+import { CHAT_INPUTS, unansweredBoundary } from "../runs/postgres-run-signal-store.ts";
+import type { ChatInput, UnansweredBoundary } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
 import { USER_KINDS, type Item } from "../sessions/items.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { jsonbStringify } from "../util/text.ts";
-import type { ReviewedTarget } from "./merge-gate.ts";
-import { pullRef, reassessScope } from "./merge-context.ts";
+import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
+import { reassessScope } from "./merge-context.ts";
+import { pullRef } from "./pull-watch.ts";
 import { createHash } from "node:crypto";
 
 interface MergeQuestion extends ReviewedTarget {
@@ -16,8 +17,7 @@ interface MergeQuestion extends ReviewedTarget {
   disclosure?: string;
 }
 
-export const mergeClaimKey = (id: string, q: Pick<MergeQuestion, "owner" | "repo" | "number">) =>
-  `chat-merge:${id}:${pullRef(q)}`;
+export const mergeClaimKey = (id: string, q: Omit<MergeTarget, "sha">) => `chat-merge:${id}:${pullRef(q)}`;
 
 export type MergeQuestionStore = ReturnType<typeof createMergeQuestionStore>;
 
@@ -110,7 +110,9 @@ export function createMergeQuestionStore(pg: PgPool) {
       reply: Run,
       inputs: ChatInput[],
       lastUserItem: Pick<Item, "sessionId" | "seq">,
-      completed: Record<string, number> = {},
+      completed: Record<string, number>,
+      askedAt: number,
+      boundary: UnansweredBoundary | undefined,
     ) {
       const key = mergeClaimKey(reply.id, question);
       const [row] = await pg.forTenant(tenant).q(
@@ -119,7 +121,8 @@ export function createMergeQuestionStore(pg: PgPool) {
          checked AS (
            SELECT COALESCE(jsonb_agg(i),'[]'::jsonb) = $14::jsonb AND
              (SELECT MAX(seq) FROM items WHERE tenant_id=$1 AND session_id=$12 AND seq >= $13
-              AND kind IN ${USER_KINDS} AND variant IS NULL) = $13 AS unchanged FROM current_inputs i
+              AND kind IN ${USER_KINDS} AND variant IS NULL) = $13
+             AND (${unansweredBoundary("$15")}) = $16::jsonb AS unchanged FROM current_inputs i
          ),
          eligible AS (
            SELECT ms FROM clock, runs r, idempotency q
@@ -146,6 +149,8 @@ export function createMergeQuestionStore(pg: PgPool) {
           lastUserItem.sessionId,
           lastUserItem.seq,
           jsonbStringify(inputs),
+          askedAt,
+          boundary && jsonbStringify(boundary),
         ],
       );
       if (row!.claimed === true) return "claimed";
@@ -153,7 +158,7 @@ export function createMergeQuestionStore(pg: PgPool) {
       if (row!.unchanged == null) return "expired";
       return row!.unchanged === true ? "used" : "changed";
     },
-    async spent(tenant: Tenant, replyId: string, pull: Pick<MergeQuestion, "owner" | "repo" | "number">) {
+    async spent(tenant: Tenant, replyId: string, pull: Omit<MergeTarget, "sha">) {
       const rows = await pg
         .forTenant(tenant)
         .q(`SELECT json ? 'withdrawn' AS withdrawn FROM idempotency WHERE tenant_id=$1 AND id=$2`, [
@@ -166,7 +171,7 @@ export function createMergeQuestionStore(pg: PgPool) {
     async withdraw(
       tenant: Tenant,
       replyId: string,
-      pull: Pick<MergeQuestion, "owner" | "repo" | "number">,
+      pull: Omit<MergeTarget, "sha">,
       withdrawn: { reason: string; model: string },
     ) {
       const key = mergeClaimKey(replyId, pull);

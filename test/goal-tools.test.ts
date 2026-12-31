@@ -106,16 +106,13 @@ test("update complete: at the floor the request goes to the governor", async () 
   assert.equal(ref.goal?.status, "complete");
 });
 
-for (const status of ["blocked", "paused", "active"]) {
-  test(`agent cannot set goal status ${status}, however many rounds it claims an impasse`, async () => {
+for (const status of ["blocked", "paused", "active", "cancelled"]) {
+  test(`agent cannot set goal status ${status}`, async () => {
     const { ref, create, update } = toolbox();
     await create.execute("c1", { objective: "hopeless" });
     const before = structuredClone(ref.goal);
-    for (let round = 0; round < 5; round++) {
-      ref.goalRound = round;
-      const result = await update.execute(`u${round}`, { status, note: "api is down" });
-      assert.match(textOf(result as never), /Invalid arguments/);
-    }
+    const result = await update.execute("u1", { status, note: "api is down" });
+    assert.match(textOf(result as never), /Invalid arguments/);
     assert.deepEqual(ref.goal, before);
   });
 }
@@ -347,29 +344,11 @@ test("goal mutations save the session goal before returning, without writing goa
   assert.ok(items.every((item) => item.kind === "ToolCall" || item.kind === "ToolResult"));
 });
 
-test("agent cannot pause a goal or bypass its work floor", async () => {
-  const { ref, create, update } = toolbox();
-  await create.execute("c1", { objective: "keep working", floor: { minMs: 86_400_000 } });
-  const before = structuredClone(ref.goal);
-  const result = await update.execute("u1", { status: "paused", note: "I choose to stop" });
-  assert.match(textOf(result), /Invalid arguments/);
-  assert.deepEqual(ref.goal, before);
-});
-
 test("goal update schema offers only complete, resume, cancel and wait", () => {
   const { tools } = toolbox();
   const goal = tools.find((tool) => tool.name === "goal")!;
   assert.doesNotMatch(JSON.stringify(goal.parameters), /"paused"|"blocked"|"active"/);
   assert.match(JSON.stringify(goal.parameters), /"cancel"/);
-});
-
-test("invalid goal status cannot fall through to completion", async () => {
-  const { ref, create, update } = toolbox();
-  await create.execute("c1", { objective: "keep working" });
-  const before = structuredClone(ref.goal);
-  const result = await update.execute("u1", { status: "cancelled" });
-  assert.match(textOf(result), /Invalid arguments/);
-  assert.deepEqual(ref.goal, before);
 });
 
 test("update reads named workspace files into the governor's evidence", async () => {

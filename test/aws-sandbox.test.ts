@@ -380,6 +380,14 @@ test("failed overlapping preparation releases only its own sandbox lease", async
   assert.equal(fake.bodies.get(first.id)?.state, "SUSPENDED");
 });
 
+test("the deployment's tools are installed on every new microVM", async () => {
+  const sb = makeSandbox(installFakeMicrovm(), {
+    layerToolFiles: () => [{ to: "/root/bin/acme", mode: "0755", content: "#!/bin/sh\necho acme works\n" }],
+  });
+  const h = await sb.provision(scopeId("personal", "tools"));
+  assert.equal((await sb.run(h, "/root/bin/acme")).stdout.trim(), "acme works");
+});
+
 test("a computer's chosen image is the microVM image, without the default image's version", async () => {
   const fake = installFakeMicrovm();
   const runs: unknown[] = [];

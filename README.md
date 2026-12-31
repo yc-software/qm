@@ -122,6 +122,29 @@ npm run dev-instance:both   # web and Slack together
 
 `npm test` creates a throwaway database per test file and test app. Run `npm run dev-instance:doctor` to check local prerequisites and Slack pool slots; bare `npm run dev-instance` defaults to web for new instances and keeps the active surface on reload.
 
+## Start QM from a script
+
+Create a personal token in Settings → General → Personal tokens. It works with your own sessions until it expires or you revoke it.
+
+```sh
+export QM_URL=https://qm.example.com QM_TOKEN=qm_pat_...
+qm chat "Summarize yesterday's support tickets"
+qm chat "Now draft a reply to the oldest one" --session <id>
+```
+
+Without the CLI:
+
+```sh
+auth="Authorization: Bearer $QM_TOKEN"
+curl "$QM_URL/api/sessions" -H "$auth"
+curl "$QM_URL/api/sessions/<id>?tailTurns=5" -H "$auth"
+curl "$QM_URL/api/sessions" -H "$auth" --json '{}'
+curl "$QM_URL/api/turn" -H "$auth" --json '{"text":"Hello","threadRef":"<threadRef>","scopeId":"<scopeId>"}'
+curl -N "$QM_URL/api/runs/<runId>/events" -H "$auth"
+```
+
+These list your sessions, read one, start one, send it a message and stream the reply. `threadRef` and `scopeId` come from the session. A token reads the sessions you can see, but only sends to ones on the web: a Slack conversation stays read-only. Nothing else in the API accepts a token, and an admin's token only reads. The agent still works as you in a session a token starts, so keep the token as safe as a password.
+
 ## Security and secrets
 
 QM follows local coding agents (OpenCode, Codex, Claude Code): the agent acts as the person it works for, using their credentials and permissions, with security-relevant actions recorded in the audit log. An org sets a baseline security posture (`HARNESS_SECURITY_POSTURE`) that narrower scopes can only tighten:

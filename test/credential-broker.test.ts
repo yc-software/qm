@@ -3,7 +3,13 @@ import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
-import { brokerCredentialCall, realBrokerFetch, type BrokerFetch } from "../src/api/credential-broker.ts";
+import { findingText, type ReviewRecord } from "../src/auto-pilot/review.ts";
+import {
+  callerHeaders,
+  brokerCredentialCall,
+  realBrokerFetch,
+  type BrokerFetch,
+} from "../src/api/credential-broker.ts";
 import { brokerConnectorCall } from "../src/api/connector-broker.ts";
 import type { CapabilityClaims } from "../src/auth/capability-token.ts";
 import type { DecryptedServiceCredential, ServiceCredentialReader } from "../src/credentials/keychain.ts";
@@ -12,7 +18,7 @@ import { testDatabaseUrl, testMap } from "./support/test-database.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
 import type { CronSchedule } from "../src/triggers/types.ts";
-import { check, clearedReview, githubPull, rollup } from "./support/reviewed-pull.ts";
+import { check, clearedReview, githubPull, rollup, gitlabMergeRequest } from "./support/reviewed-pull.ts";
 
 import { installPrincipalLinks } from "../src/directory/person.ts";
 import { personalScope } from "../src/types.ts";
@@ -745,15 +751,17 @@ test("an armed turn merges through the broker only the head core cleared", async
   const cleared = "a".repeat(40);
   const from = "c".repeat(40);
   const reviews = clearedReview(cleared, from);
+  const audited: (string | undefined)[] = [];
   const call = (slug: string, method: string, url: string, body: string | undefined, armed = true) => {
     const cap = captureFetch(JSON.stringify(githubPull(cleared, from)));
     return brokerCredentialCall(
       base({
         claims: { ...claims([slug]), ...(armed ? { autoPilot: true as const } : {}) },
         body: { credential: slug, method, url, ...(body ? { body } : {}) },
-        reader: reader({ slug, host: new URL(url).hostname, allowedMethods: ["GET", "POST", "PUT"] }),
+        reader: reader({ slug, host: new URL(url).hostname, allowedMethods: ["GET", "POST", "PUT", "DELETE"] }),
         fetchImpl: cap.fetch,
         reviews,
+        audit: (e) => audited.push(e.detail),
       }),
     ).then((r) => ({ status: r.status, fetched: cap.calls.length }));
   };
@@ -782,16 +790,106 @@ test("an armed turn merges through the broker only the head core cleared", async
     ["POST", "https://api.github.com/repos/o/r/git/refs", JSON.stringify({ ref: "refs/heads/x", sha: cleared })],
   ] as const)
     assert.deepEqual(await call("github", method, url, body), held, `${url} ${body}`);
-  const gitlab = `https://gitlab.com/api/v4/projects/1/merge_requests/2/merge?sha=${cleared}`;
-  assert.deepEqual(await call("gitlab", "PUT", gitlab, undefined), held);
+  const gitlab = "https://gitlab.com/api/v4/projects/1";
+  for (const [method, url, body] of [
+    ["PUT", `${gitlab}/merge_requests/2/merge?sha=${cleared}`, undefined],
+    ["PUT", `${gitlab}/merge_requests/2/merge.json`, JSON.stringify({ sha: cleared })],
+    ["POST", `${gitlab}/merge_trains/merge_requests/2`, "{}"],
+    ["POST", `${gitlab}/merge_requests/2/notes`, '{"body":"done\\n/Merge "}'],
+    ["PUT", `${gitlab}/issues/2`, '{"features":{"description":{"text":["/merge"]}}}'],
+    ["POST", `${gitlab}/merge_requests/2/notes?body=/merge`, "{}"],
+    ["POST", `${gitlab}/merge_requests/2/notes`, "body=/merge"],
+    ["PUT", `${gitlab}/merge_requests/2/packages`, "body=/merge"],
+    ["PUT", "https://gitlab.com/api%2Fv4/projects/g%2Fp/merge_requests/2/merge", "{}"],
+    ["PUT", "https://gitlab.com/api/v4/projects%252F1/merge_requests/2/merge", "{}"],
+    ["PUT", "https://gitlab.com/api/v4/projects//1/merge_requests/2/merge", "{}"],
+    ["POST", "https://gitlab.com/%2F/api/v4/%2F/projects/1/repository%2Fcommits", "{}"],
+    ["POST", `${gitlab}/merge_requests/2/approve`, "{}"],
+    ["POST", `${gitlab}/repository/commits`, "{}"],
+    ["PUT", `${gitlab}/merge_requests/2/rebase`, "{}"],
+    ["POST", `${gitlab}/merge_requests/2/notes`, '{"body":"/rebase"}'],
+    ["PUT", "https://gitlab.com/api/v4/suggestions/5/apply", "{}"],
+    ["PUT", "https://gitlab.com/api/v4/suggestions/batch_apply", '{"ids":[5]}'],
+    ["POST", `${gitlab}/releases`, '{"tag_name":"v1","ref":"main"}'],
+    ["POST", `${gitlab}/repository/commits/a%2Fcomments/cherry_pick`, '{"branch":"main"}'],
+    ["POST", `${gitlab}/repository/commits/a/revert?dry_run=false`, '{"branch":"main","dry_run":true}'],
+    ["DELETE", `${gitlab}/repository/files/branches`, '{"branch":"main"}'],
+    ["POST", `${gitlab}/repository/files/graphql`, '{"branch":"main"}'],
+    ["PUT", `${gitlab}/repository/files/a%2Fgraphql.ts`, '{"branch":"main"}'],
+    ["POST", `${gitlab}/repository/commits/${cleared}/comments`, '{"note":"/tag v1"}'],
+    ["POST", "https://gitlab.com/api/v4/projects/user/7", '{"merge_requests_template":"/merge"}'],
+    ["PUT", `${gitlab}/repository/commits/${cleared}/discussions/d1/notes/3`, '{"body":"/tag v1"}'],
+    ["POST", `${gitlab}/access_tokens`, "{}"],
+    ["POST", `${gitlab}/deploy_tokens`, "{}"],
+    ["POST", `${gitlab}/deploy_keys.json`, "{}"],
+    ["POST", "https://gitlab.com/api/v4/user/keys", "{}"],
+    ["POST", "https://gitlab.com/api/v4/mcp", '{"method":"tools/call","params":{"name":"accept_merge_request"}}'],
+    ["POST", "https://gitlab.com/api/v4/groups/1/service_accounts/2/personal_access_tokens/3/rotate", undefined],
+    ["POST", "https://gitlab.com/api/graphql", "query=%6Dutation"],
+  ] as const)
+    assert.deepEqual(await call("gitlab", method, url, body), held, `${url} ${body}`);
+  assert.deepEqual(await call("gitlab", "POST", `${gitlab}/merge_requests/2/notes`, '{"body":"see a/merge"}'), ok);
+  assert.deepEqual(await call("gitlab", "POST", `${gitlab}/releases`, '{"tag_name":"v1"}'), ok);
+  assert.deepEqual(await call("gitlab", "PUT", "https://registry.gitlab.com/v2/g/r/manifests/v1", "layers"), ok);
+  assert.deepEqual(await call("gitlab", "PUT", `${gitlab}/packages/generic/app/1.0/a.txt?status=hidden`, "/merge"), ok);
+  const commit = `${gitlab}/repository/commits/${cleared}`;
+  for (const path of ["comments", "discussions", "discussions/d1/notes/3"])
+    assert.deepEqual(await call("gitlab", "PUT", `${commit}/${path}`, '{"note":"x"}'), ok);
+  for (const path of [`commits/${cleared}/discussions/d1/notes/3`, "branches/old%2Fone", "tags/v1"])
+    assert.deepEqual(await call("gitlab", "DELETE", `${gitlab}/repository/${path}`, undefined), ok);
+  for (const action of ["cherry_pick", "revert"])
+    assert.deepEqual(await call("gitlab", "POST", `${commit}/${action}`, '{"branch":"main","dry_run":true}'), ok);
+  assert.match(
+    audited.findLast(Boolean)!,
+    /^auto_pilot_merge_held: .* may only read GitHub and GitLab through GraphQL/,
+  );
+  assert.deepEqual(await call("gitlab", "DELETE", `${gitlab}/access_tokens/3`, undefined), ok);
+  for (const name of ["MONKEYS", "repository"])
+    assert.deepEqual(await call("gitlab", "PUT", `${gitlab}/variables/${name}`, '{"description":"/merge"}'), ok);
+  assert.deepEqual(await call("github", "POST", "https://api.github.com/graphql?a=b", "{ viewer { login } }"), ok);
   assert.deepEqual(
     await call("github", "POST", "https://api.github.com/graphql", '{"query":"{ viewer { login } }"}'),
     ok,
   );
   assert.deepEqual(await call("linear", "POST", "https://api.linear.app/graphql", '{"query":"mutation { a }"}'), ok);
+  assert.deepEqual(callerHeaders({ "Content-Type": "text/plain", Accept: "text/html" }, true), {
+    "content-type": "application/json",
+    Accept: "text/html",
+  });
 });
 
 const pendingCheck = { ...check(), status: "IN_PROGRESS", conclusion: null };
+
+test("full autonomy mode merges a needs-human or waived review, but not open findings, no review or failing checks", async () => {
+  const [sha, from] = ["a".repeat(40), "c".repeat(40)];
+  const accepted = (await clearedReview(sha, from).get(sha))!;
+  const finding = { where: "a.ts:1", guardrail: "SC", severity: "high", why: "w", fix: "f" };
+  const flagged = { ...accepted, verdict: "request-changes" as const, findings: [finding] };
+  const waived = { ...flagged, waivers: [{ finding: findingText(finding), reason: "wrong", by: "U1", at: 0 }] };
+  const merge = async (record: ReviewRecord | null, fullAutonomy: boolean, conclusion?: string) => {
+    const pull = githubPull(sha, from);
+    if (conclusion) pull.data.repository.pullRequest.statusCheckRollup = rollup(sha, check(conclusion));
+    const fetchImpl = captureFetch(JSON.stringify(pull)).fetch;
+    return (
+      await brokerCredentialCall(
+        base({
+          ...reviewedMerge(sha, from),
+          reviews: { get: async () => record },
+          fullAutonomy: async () => fullAutonomy,
+          fetchImpl,
+        }),
+      )
+    ).status;
+  };
+  const sensitive = { ...accepted, tier: { decision: "needs-human" as const, reason: "login" } };
+  for (const record of [sensitive, waived]) {
+    assert.equal(await merge(record, true), 200);
+    assert.equal(await merge(record, false), 403);
+    assert.equal(await merge(record, true, "FAILURE"), 403);
+  }
+  assert.equal(await merge(flagged, true), 403);
+  assert.equal(await merge(null, true), 403);
+});
 const reviewedMerge = (sha: string, from: string, threadRef?: string) => ({
   claims: { ...claims(["github"]), autoPilot: true as const, threadRef },
   body: {
@@ -921,12 +1019,105 @@ test("an armed merge is held with GitHub's reason unless the pull request is ope
     [advanced, /diverges from e{40}, but QM reviewed the diff from c{40}/, "e".repeat(40)],
     [{ ...pr, errors: [{ message: "queue unavailable" }] }, /queue unavailable/],
     [githubPull("f".repeat(40), from), /got OPEN at f{40}/],
-    [404, /could not read pull request 7: GitHub answered HTTP 404: .*Not Found/],
+    [404, /could not read pull request 7: HTTP 404: .*Not Found/],
   ];
   for (const [pull, why, mergeBase] of holds) {
     const held = await merge(pull, mergeBase);
     assert.equal(held.merged, false, String(why));
     assert.match(held.message, why);
+  }
+});
+
+test("a reviewed GitLab merge request merges or joins the train only when every gate passes", async () => {
+  const sha = "a".repeat(40);
+  const from = "c".repeat(40);
+  const project = "https://gitlab.com/api/v4/projects/g%2Fsub%2Fr";
+  const merge = async (
+    fields: object,
+    {
+      trains = false,
+      mergeBase = from,
+      url = `${project}/merge_requests/7/merge`,
+      status = "mergeable",
+      reviewed = "gitlab.com/g/sub/r",
+      reviews = clearedReview(sha, from, reviewed),
+      asked = {},
+    },
+  ) => {
+    const writes: string[] = [];
+    const result = await brokerCredentialCall(
+      base({
+        ...reviewedMerge(sha, from),
+        body: { credential: "github", method: "PUT", url, body: JSON.stringify({ sha, ...asked }) },
+        reader: reader({ slug: "github", host: "gitlab.com", allowedMethods: ["GET", "POST", "PUT"] }),
+        reviews,
+        fetchImpl: async (path, init) => {
+          let answer: object = { merge_method: "ff", merge_trains_enabled: trains };
+          if (path === `${project}/merge_requests/7`) answer = { detailed_merge_status: status };
+          else if (path.endsWith("/graphql")) answer = gitlabMergeRequest(sha, fields);
+          else if (path.includes("/commits/"))
+            answer = {
+              parent_ids: { 1: [from, sha], 2: [from, from], 3: [sha], 4: ["b".repeat(40), sha] }[path.at(-1)!],
+            };
+          else if (path.includes("/merge_base?")) answer = { id: mergeBase };
+          else if (path.includes("/compare?")) answer = { diffs: [], compare_timeout: true };
+          else if (init.method !== "GET") writes.push(`${init.method} ${path.slice(project.length)} ${init.body}`);
+          return {
+            status: init.method === "POST" && trains && writes.length ? 201 : 200,
+            text: async () => JSON.stringify(answer),
+          };
+        },
+      }),
+    );
+    return { writes, answer: JSON.stringify(result.json), result };
+  };
+  assert.deepEqual((await merge({}, {})).writes, [`PUT /merge_requests/7/merge {"sha":"${sha}"}`]);
+  const ran = (digit: string, mergeRequestEventType = "MERGED_RESULT") => ({
+    headPipeline: { status: "SUCCESS", sha: digit.repeat(40), mergeRequestEventType },
+  });
+  const train = await merge({ detailedMergeStatus: "NEED_REBASE", ...ran("1") }, { trains: true });
+  assert.deepEqual(train.writes, [`POST /merge_trains/merge_requests/7 {"sha":"${sha}"}`]);
+  assert.match(train.answer, /"status":202.*queued/);
+  const untiered = async (id: string) => ({
+    ...(await clearedReview(sha, from, "gitlab.com/g/sub/r").get(id))!,
+    tier: undefined,
+  });
+  const { result } = await merge({}, { reviews: { get: untiered } as never });
+  assert.match(
+    JSON.stringify(await result.changesAt!({ ...result.mergeConsent!, sha, from })),
+    /compare_timeout: true/,
+  );
+  const discussions = (node: object, hasNextPage = false) => ({
+    discussions: { nodes: [node], pageInfo: { hasNextPage } },
+  });
+  for (const [fields, why, options] of [
+    [{ diffHeadSha: "f".repeat(40) }, /got opened at f{40}/],
+    [{ state: "merged" }, /got merged/],
+    [{ draft: true }, /draft/],
+    [{ headPipeline: { status: "FAILED" } }, /pipeline .* is FAILED/],
+    [{ headPipeline: { status: "RUNNING" } }, /pipeline .* is RUNNING/],
+    [{ headPipeline: null }, /pipeline .* is missing/],
+    [ran("1", "DETACHED"), /pipeline ran on 1{40}, not on/],
+    [ran("2"), /pipeline ran on 2{40}, not on/],
+    [ran("3"), /pipeline ran on 3{40}, not on/],
+    [ran("4"), /merge into b{40}, which is not on main/],
+    [{ approvalsLeft: 1 }, /approvals are missing/],
+    [{ approvalsLeft: null }, /approvals are missing/],
+    [discussions({ resolvable: true, resolved: false }), /unresolved discussions/],
+    [discussions({ resolvable: false }, true), /incomplete discussions/],
+    [{ detailedMergeStatus: "NEED_REBASE" }, /NEED_REBASE/],
+    [{}, /still working out whether it can merge \(checking\).*send the merge again/, { status: "checking" }],
+    [{ mergeTrainCar: { id: "car" } }, /already on a merge train/],
+    [{ autoMergeEnabled: true }, /already on a merge train/],
+    [{}, /diverges from e{40}/, { mergeBase: "e".repeat(40) }],
+    [{}, /not gitlab.com\/g\/other/, { url: `${project.replace("sub%2Fr", "other")}/merge_requests/7/merge` }],
+    [{}, /URL-encoded project path/, { url: "https://gitlab.com/api/v4/projects/12/merge_requests/7/merge" }],
+    [{}, /for g\/sub\/r, not gitlab.com\/g\/sub\/r/, { reviewed: "g/sub/r" }],
+    [{}, /only the reviewed sha/, { asked: { auto_merge: true } }],
+  ] as [object, RegExp, Parameters<typeof merge>[1]?][]) {
+    const held = await merge(fields, options ?? {});
+    assert.deepEqual(held.writes, [], String(why));
+    assert.match(held.answer, why);
   }
 });
 
@@ -1055,7 +1246,7 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
     },
   };
   const held = await brokerCredentialCall({ ...options, reviews: requiresConsent });
-  assert.deepEqual(held.mergeConsent, { owner: "o", repo: "r", number: 7, sha, from });
+  assert.deepEqual(held.mergeConsent, { host: "github.com", owner: "o", repo: "r", number: 7, sha, from });
   const queue = (current = true) =>
     brokerCredentialCall({
       ...options,

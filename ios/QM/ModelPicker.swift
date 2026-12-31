@@ -4,6 +4,7 @@ extension View {
   func modelPicker(isPresented: Binding<Bool>, model: ChatModel) -> some View {
     sheet(isPresented: isPresented) {
       NavigationStack { ModelPicker(model: model) }
+        .task { await model.loadRuntime() }
         .presentationDetents([.fraction(0.72)])
         .presentationDragIndicator(.visible)
         .presentationBackground(QMTheme.paper)
@@ -50,9 +51,6 @@ struct ModelPicker: View {
         .accessibilityLabel("Close")
       }
     }
-    .task {
-      if model.runtimeConfiguration == nil { await model.loadRuntime() }
-    }
   }
 
   private func list(_ configuration: RuntimeConfiguration) -> some View {
@@ -74,8 +72,11 @@ struct ModelPicker: View {
             }
         }
         NavigationLink {
-          ModelCatalog(configuration: configuration, saved: Set(shown.map(\.value))) { id in
-            add(id, configuration)
+          if let latest = model.runtimeConfiguration {
+            let saved = Set(shownPicks(latest).map(\.value))
+            ModelCatalog(configuration: latest, saved: saved) { id in
+              add(id, latest)
+            }
           }
         } label: {
           HStack(spacing: 12) {
@@ -135,8 +136,10 @@ struct ModelPicker: View {
     }
     if active {
       NavigationLink {
-        ModelEffortView(model: model, configuration: configuration) { effort, fast in
-          update(configuration, effort: effort, fast: fast)
+        if let latest = model.runtimeConfiguration {
+          ModelEffortView(model: model, configuration: latest) { effort, fast in
+            update(latest, effort: effort, fast: fast)
+          }
         }
       } label: {
         label

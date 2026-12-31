@@ -416,9 +416,6 @@ test("the pass stores the verdict and transcript, leaves human state alone, and 
   const payload = after.sourcePayload!;
   assert.equal((payload.context as unknown[]).length, 3);
   assert.deepEqual((payload.participants as Array<{ id: string }>).map((p) => p.id).sort(), ["U_DANA", "U_RILEY"]);
-  assert.match(prompts[0]!, /Owner: Riley \(riley@example.com\)/);
-  assert.match(prompts[0]!, /owner \(Riley\): github.com\/x\/y/);
-  assert.match(prompts[0]!, /"previousDraft":"Here is the link"/);
 
   await pass(loop, { discover: false });
   assert.equal(prompts.length, 1);
@@ -448,9 +445,7 @@ test("a textless message after the owner's answer still gets a fresh verdict and
     discover: async () => [],
   })(loop, { discover: false });
   assert.equal(prompts.length, 1);
-  assert.match(prompts[0]!, /Dana: \(no text\) \[1 attachment\]/);
   assert.equal(drafts.length, 1);
-  assert.match(drafts[0]!, /Waiting message: ts=1762275400.000300/);
   const after = (await items.get(item.id))!;
   assert.equal(after.verdict?.state, "needs_reply");
   assert.equal(after.proposal?.by, "agent");

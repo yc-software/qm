@@ -2,9 +2,9 @@ import type { ScopeId } from "../types.ts";
 import { parseScopeId, scopeId } from "../types.ts";
 import { orgId as orgIdOf } from "../config.ts";
 import { foreignSkillCollision, type SkillManifest } from "../skills/skill-store.ts";
-import type { SkillPack, SkillPackStore } from "../skills/skill-pack-store.ts";
+import { failedImport, type SkillPack, type SkillPackStore } from "../skills/skill-pack-store.ts";
 import type { SkillPackFetcher } from "../skills/pack-fetcher.ts";
-import { planIngest, importPack, collectSharedBundle, type ImportResult } from "../skills/ingest.ts";
+import { planIngest, importPack, collectSharedBundle, type FetchedRepo, type ImportResult } from "../skills/ingest.ts";
 import { computeBundleHash } from "../skills/skill-bundle-store.ts";
 import { persistedSkillRecordPaths, SKILL_MATERIALIZATION_LOCK } from "../skills/skill-collision.ts";
 import { authorPublishesSkill, sharedSkillRefused, type SkillEditor } from "./artifact-share.ts";
@@ -70,7 +70,7 @@ function requireRegistry(deps: AppDeps): { packs: SkillPackStore; fetcher: Skill
 
 async function recordImportFailure(packs: SkillPackStore, pack: SkillPack, e: unknown): Promise<void> {
   console.error("%s", `[skills] pack ${pack.id} import failed:`, errMessage(e));
-  await packs.recordImport(pack.id, { at: Date.now(), commit: pack.ref, status: "error", error: errText(e) });
+  await packs.recordImport(pack.id, failedImport(pack, errText(e)));
 }
 
 function nativeNames(all: readonly Skill[], packId: string, scope: ScopeId): Set<string> {
@@ -79,6 +79,13 @@ function nativeNames(all: readonly Skill[], packId: string, scope: ScopeId): Set
       .filter((s) => s.scopeId === scope && s.status !== "archived" && s.pack?.packId !== packId)
       .map((s) => s.manifest.name),
   );
+}
+
+async function planPack(deps: AppDeps, repo: FetchedRepo, pack: SkillPack) {
+  return planIngest(repo, {
+    ...(pack.config ? { config: pack.config } : {}),
+    nativeNames: nativeNames(await deps.skills.list(), pack.id, pack.targetScopeId),
+  });
 }
 
 async function importedPackSkills(
@@ -166,10 +173,7 @@ async function reconcilePack(
     }
     try {
       const bundleFiles = collectSharedBundle(repo, pack.config);
-      const canonPlan = planIngest(repo, {
-        ...(pack.config ? { config: pack.config } : {}),
-        nativeNames: nativeNames(await deps.skills.list(), id, pack.targetScopeId),
-      });
+      const canonPlan = await planPack(deps, repo, pack);
       const imported: string[] = [];
       const updated: string[] = [];
       const skipped: string[] = [];
@@ -345,10 +349,7 @@ export function createSkillMethods(
       const pack = await packs.create(input);
       try {
         const repo = await fetcher.fetch(pack);
-        const plan = planIngest(repo, {
-          ...(pack.config ? { config: pack.config } : {}),
-          nativeNames: nativeNames(await deps.skills.list(), pack.id, pack.targetScopeId),
-        });
+        const plan = await planPack(deps, repo, pack);
         return await packs.updateStatus(pack.id, { available: plan.counts.eligible });
       } catch (e) {
         await recordImportFailure(packs, pack, e);
@@ -364,10 +365,7 @@ export function createSkillMethods(
       const pack = await packs.get(id);
       if (!pack) throw new Error(`unknown skill pack: ${id}`);
       const repo = await fetcher.fetch(pack);
-      const plan = planIngest(repo, {
-        ...(pack.config ? { config: pack.config } : {}),
-        nativeNames: nativeNames(await deps.skills.list(), id, pack.targetScopeId),
-      });
+      const plan = await planPack(deps, repo, pack);
       const bundlePaths = collectSharedBundle(repo, pack.config).map((file) => file.path);
       const byUpstream = Map.groupBy(await importedPackSkills(deps, id), (s) => s.upstreamName);
       return {

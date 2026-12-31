@@ -17,6 +17,7 @@ import { orgWide, plural, scopeName, scopeRows, scopeSelect, when } from "./acti
 import { cronName } from "./history.ts";
 import { errChain } from "../../../chassis/src/errors.ts";
 import { headSlice } from "../../../chassis/src/text.ts";
+import { uploadFile } from "../file-upload.ts";
 
 type Row = Record<string, any>;
 const queries = new Map<string, string>();
@@ -104,14 +105,6 @@ function files(page: AdminPage, data: Row, header: Header) {
   });
 }
 
-function uploadError(text: string) {
-  try {
-    return JSON.parse(text).message || JSON.parse(text).error;
-  } catch {
-    return text.trim();
-  }
-}
-
 async function upload(page: AdminPage, e: Event, status: Row, paint: () => void) {
   const input = e.target as HTMLInputElement;
   const picked = [...(input.files || [])];
@@ -121,15 +114,7 @@ async function upload(page: AdminPage, e: Event, status: Row, paint: () => void)
   let uploaded = 0;
   try {
     for (const file of picked) {
-      const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
-      const sha = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-      const query = new URLSearchParams({ scope: page.scope, sha, name: file.name || "file" });
-      const response = await fetch(page.apiBase + "/files/upload?" + query, {
-        method: "POST",
-        headers: { "content-type": file.type || "application/octet-stream" },
-        body: file,
-      });
-      if (!response.ok) throw new Error(uploadError(await response.text()) || `Upload failed (${response.status}).`);
+      await uploadFile(file, page.scope, page.apiBase + "/files/upload");
       uploaded++;
     }
     return void (await mount(page));

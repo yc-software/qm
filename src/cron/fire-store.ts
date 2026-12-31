@@ -7,12 +7,17 @@ export interface CronFireRecord extends CronFireLogEntry {
   cronId: string;
 }
 
-export type BeginFireResult = { begun: true } | { begun: false; running?: CronFireLogEntry };
+export type BeginFireResult = { begun: true } | { begun: false; running?: CronFireLogEntry; alreadyFired?: true };
 
 export interface CronFireStore {
   record(cronId: string, entry: CronFireLogEntry): Promise<void>;
 
-  beginExclusive(cronId: string, entry: CronFireLogEntry, staleRunningMs: number): Promise<BeginFireResult>;
+  beginExclusive(
+    cronId: string,
+    entry: CronFireLogEntry,
+    staleRunningMs: number,
+    unlessFiredSince?: number,
+  ): Promise<BeginFireResult>;
 
   sweepStranded(now: number, staleRunningMs: number, note: string): Promise<number>;
   listRunning(firedAfter: number): Promise<CronFireRecord[]>;
@@ -82,18 +87,22 @@ export function createPostgresCronFireStore(connectionString: string): CronFireS
     async record(cronId, entry) {
       await query(UPSERT_FIRE, fireParams(cronId, entry));
     },
-    async beginExclusive(cronId, entry, staleRunningMs) {
+    async beginExclusive(cronId, entry, staleRunningMs, unlessFiredSince) {
       return withPgTransaction(await pool(), async (client) => {
         await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`cron_fires:${cronId}`]);
-        const running = await client.query(
+        const conflict = await client.query(
           `SELECT ${FIRE_COLUMNS} FROM cron_fires
-            WHERE cron_id = $1 AND fire_key <> $2 AND status = 'running' AND fired_at > $3
+            WHERE tenant_id = qm_bound_tenant() AND cron_id = $1 AND fire_key <> $2
+              AND ((status = 'running' AND fired_at > $3) OR fired_at >= $4)
             ORDER BY fired_at DESC, fire_key DESC
             LIMIT 1`,
-          [cronId, entry.fireKey, entry.firedAt - staleRunningMs],
+          [cronId, entry.fireKey, entry.firedAt - staleRunningMs, unlessFiredSince ?? null],
         );
-        const row = running.rows[0] as Record<string, unknown> | undefined;
-        if (row) return { begun: false, running: rowToEntry(row) };
+        const row = conflict.rows[0] as Record<string, unknown> | undefined;
+        if (row) {
+          if (row.status === "running") return { begun: false, running: rowToEntry(row) };
+          return { begun: false, alreadyFired: true };
+        }
         await client.query(UPSERT_FIRE, fireParams(cronId, entry));
         return { begun: true };
       });

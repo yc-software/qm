@@ -16,6 +16,10 @@ interface ImportRecord {
   counts?: Record<string, number>;
 }
 
+export function failedImport(pack: SkillPack, error: string): ImportRecord {
+  return { at: Date.now(), commit: pack.ref, status: "error", error };
+}
+
 export interface SkillPack {
   id: string;
   kind: PackKind;

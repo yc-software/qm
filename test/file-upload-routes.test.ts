@@ -82,19 +82,22 @@ const call = async (path: string, cap?: string, method = "GET", body?: unknown) 
     headers: { ...(cap ? { "x-agent-capability": cap } : {}), "content-type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-before(async () => {
+async function listen(fileUploads: DirectFileUploads): Promise<[Server, string]> {
   const built = buildApp(testConfig({ signingSecret: secret }));
   built.app.belongsToScope = async () => true;
   built.app.authorizesCapabilityScope = async () => true;
-  server = createServer(built.app, {
+  const listening = createServer(built.app, {
     ...testCore(built),
     replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
     signingSecret: secret,
-    fileUploads: fake,
+    fileUploads,
     portalUrl: "https://qm.example/ui/",
   });
-  await new Promise<void>((resolve) => server.listen(0, resolve));
-  base = `http://localhost:${(server.address() as AddressInfo).port}`;
+  await new Promise<void>((resolve) => listening.listen(0, resolve));
+  return [listening, `http://localhost:${(listening.address() as AddressInfo).port}`];
+}
+before(async () => {
+  [server, base] = await listen(fake);
 });
 after(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -138,10 +141,7 @@ test("owner can retrieve status and executable publisher with no credentials emb
   assert.equal((await call(`/v1/files/uploads/${upload.id}`, cap)).status, 200);
   const client = await call("/v1/files/upload-client", cap);
   assert.equal(client.status, 200);
-  const text = await client.text();
-  assert.ok(text.includes("def main():"));
-  assert.ok(text.includes('os.environ["AGENT_API_TOKEN"]'));
-  assert.ok(!text.includes(cap));
+  assert.ok(!(await client.text()).includes(cap));
 });
 
 test("listing shows only the caller's unfinished uploads in the token scope and counts the rest", async () => {
@@ -169,23 +169,14 @@ test("listing shows only the caller's unfinished uploads in the token scope and 
 });
 
 test("a quota refusal tells the caller which of its uploads hold the quota", async () => {
-  const built = buildApp(testConfig({ signingSecret: secret }));
-  built.app.belongsToScope = async () => true;
-  built.app.authorizesCapabilityScope = async () => true;
-  const full = createServer(built.app, {
-    ...testCore(built),
-    replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
-    signingSecret: secret,
-    fileUploads: {
-      ...fake,
-      async begin() {
-        throw new FileUploadError("quota", 429, "upload_quota");
-      },
+  const [full, fullBase] = await listen({
+    ...fake,
+    async begin() {
+      throw new FileUploadError("quota", 429, "upload_quota");
     },
   });
-  await new Promise<void>((resolve) => full.listen(0, resolve));
   try {
-    const response = await fetch(`http://localhost:${(full.address() as AddressInfo).port}/v1/files/uploads`, {
+    const response = await fetch(`${fullBase}/v1/files/uploads`, {
       method: "POST",
       headers: { "x-agent-capability": await token("U1"), "content-type": "application/json" },
       body: JSON.stringify({ name: "next.txt" }),

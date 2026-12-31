@@ -650,7 +650,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--muted-foreground);
-  font-size: var(--font-12);
+  font-size: inherit;
   font-weight: 400;
   white-space: nowrap;
 }

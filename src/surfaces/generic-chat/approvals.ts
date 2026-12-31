@@ -1,5 +1,5 @@
 import type { App } from "../../api/app-types.ts";
-import { userFacingFailureClause } from "../../core/failure-copy.ts";
+import { userFacingFailureClause } from "../../../plugins/chassis/src/failure-copy.ts";
 import type { KeychainApprovalView, KeychainApprovals } from "../../credentials/keychain-approval.ts";
 import { samePerson } from "../../directory/person.ts";
 import { automationDestination } from "../../core/turn-origin.ts";

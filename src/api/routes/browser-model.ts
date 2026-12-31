@@ -25,7 +25,7 @@ const REQUEST_FIELDS = new Set([
 
 async function browserModel(ctx: ApiCtx): Promise<void> {
   const { capability, deps, body, res } = ctx;
-  if (!capability?.browserModel || !capability.browserAccount)
+  if (!capability?.browserModel || !capability.modelAccount)
     return sendJson(res, 403, { error: "browser model grant required" });
   if ((await deps.config.getSecurityPostureDurable(capability.scopeId)) === "strict")
     return sendJson(res, 403, { error: "browser model requests are disabled in strict posture" });
@@ -39,7 +39,7 @@ async function browserModel(ctx: ApiCtx): Promise<void> {
     Object.keys(input).some((key) => !REQUEST_FIELDS.has(key))
   )
     return sendJson(res, 400, { error: "invalid browser model request" });
-  const account = capability.browserAccount;
+  const account = capability.modelAccount;
   const personal =
     account === "company"
       ? undefined
