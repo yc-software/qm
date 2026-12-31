@@ -52,9 +52,8 @@ function stopIn(inputs: ChatInput[]): { why: string; stopped?: true } | undefine
   const pressed = inputs.find(({ kind }) => kind === "stop");
   if (pressed) return { why: `the work was stopped ${pressed.reason}`, stopped: true };
   for (const { kind, runId, scope, reason, botRunsOnly } of inputs) {
-    if (kind !== "abort") continue;
+    if (kind !== "abort" || botRunsOnly === true) continue;
     const target = inputs.find((i) => i.runId === runId && ["pending", "running", "unrecorded"].includes(i.kind));
-    if (botRunsOnly === true && target?.botActor === true) continue;
     const automated = target?.origin && runStarter(target, false) !== "person";
     if (automated && scope === "run" && reason === PARENT_INTERRUPT) continue;
     if (reason === USER_STOP || reason === USER_STOP_ALL) return { why: reason, stopped: true };

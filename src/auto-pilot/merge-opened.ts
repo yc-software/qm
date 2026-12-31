@@ -22,8 +22,9 @@ type Repo = Omit<MergeTarget, "sha" | "number">;
 
 const HELD_ELSEWHERE = "the conversation that opened this PR does not clear it to merge";
 
-export function heldElsewhere(target: MergeTarget) {
-  swallow("auto-pilot: merge held by the conversation that opened the PR", new Error(pullIdentity(target)));
+export function heldElsewhere(target: MergeTarget, by: string, openedBy: string) {
+  const held = `auto-pilot: merge held by the conversation that opened the PR run=${openedBy}`;
+  swallow(held, new Error(`${pullIdentity(target)}: ${by}`));
   return HELD_ELSEWHERE;
 }
 
@@ -67,8 +68,9 @@ export async function upFrontRequest(
   target: ReviewedTarget,
 ) {
   let elsewhere = false;
+  let openedBy = "unknown";
   const no = (why: string, more: Omit<NoUpFrontApproval, "why"> = {}): NoUpFrontApproval =>
-    elsewhere && !more.absent ? { why: heldElsewhere(target) } : { why, ...more };
+    elsewhere && !more.absent ? { why: heldElsewhere(target, "its request", openedBy) } : { why, ...more };
   const { questions, rule, headBranch } = deps;
   const unlinked = !!headBranch && (await questions.unlinked(tenant, openingKey(target, headBranch)));
   const recorded = await questions.matches(tenant, { ...sameCase(target), key: openedKey(target) }, Date.now());
@@ -78,6 +80,7 @@ export async function upFrontRequest(
     return no("no request is recorded as opening this PR", { absent: true });
   }
   elsewhere = recorded.threadRef !== threadRef;
+  openedBy = recorded.replyRunId;
   if (elsewhere && rule.spend) return no("another conversation opened this PR", { absent: true });
   const replied = await deps.runs.get(recorded.replyRunId);
   if (replied?.sessionId !== recorded.threadRef || (rule.live && replied.request.actor.id !== actorId))

@@ -1223,6 +1223,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     { kind: "steer", text: "ambient update", origin: { kind: "automation" }, botActor: true },
     { ...receipt("bot"), kind: "pending", botActor: true, text: "bot says wait" },
     { kind: "abort", runId: "bot", botRunsOnly: true, reason: USER_STOP, scope: "session" },
+    { kind: "abort", runId: "finished-bot", botRunsOnly: true, reason: USER_STOP, scope: "session" },
     { kind: "running", runId: "wake", text: "automated wake", origin: { kind: "automation" } },
     { kind: "abort", runId: "wake", reason: PARENT_INTERRUPT, scope: "run" },
   ];

@@ -742,9 +742,12 @@ export async function stopSessionTree(
   root: Session,
   reason?: string,
   botRunsOnly?: boolean,
+  stopping?: (threads: string[], live: Run[]) => Promise<void>,
 ): Promise<boolean> {
   const tree = (await treeSessions(deps.sessions, root)).filter((session) => session.scopeId === root.scopeId);
-  const live = await deps.runs.inFlightForThreads(tree.map((session) => session.threadRef));
+  const threads = tree.map((session) => session.threadRef);
+  const live = await deps.runs.inFlightForThreads(threads);
+  await stopping?.(threads, live);
   const inFlightForThread = async (threadRef: string) => live.filter((run) => run.sessionId === threadRef);
   const treeDeps = { signals: deps.signals, runs: { withdraw: deps.runs.withdraw, inFlightForThread } };
   let stopped = false;

@@ -161,7 +161,7 @@ export async function chatMergeConsent(
         },
       };
     const raise = () => {
-      if (basis.elsewhere) return refuse(heldElsewhere(target));
+      if (basis.elsewhere) return refuse(heldElsewhere(target, "a change beyond its request", replied.id));
       const disclosure = [...concerns].join("\n");
       return askAgain(disclosure, source, disclosure);
     };
@@ -210,7 +210,7 @@ export async function chatMergeConsent(
     const initial = await followUps(tenant, deps, chat, run, replied);
     if ("why" in initial) {
       if (initial.stopped) await withdrawStopped(replied, recorded, initial.why);
-      if (elsewhere) return { why: heldElsewhere(target) };
+      if (elsewhere) return { why: heldElsewhere(target, "a Stop or unverified message", replied.id) };
       return initial.running
         ? refuse(initial.why)
         : { why: initial.why, disclosure: initial.stopped ? initial.why : undefined };
@@ -222,12 +222,14 @@ export async function chatMergeConsent(
       original: async (live) => ((await conversation(live)) === threadRef ? deps.runs.get(replied.id) : null),
     });
     if (!elsewhere) return settled;
-    if ("refusal" in settled) return { why: heldElsewhere(target) };
+    if ("refusal" in settled) return { why: heldElsewhere(target, "a later message or change", replied.id) };
     return {
       consent: async (current) => {
         const outcome = await settled.consent(current);
         if (outcome === true) return { absent: "another conversation opened this PR" };
-        return "absent" in outcome ? outcome : refuse(heldElsewhere(target));
+        return "absent" in outcome
+          ? outcome
+          : refuse(heldElsewhere(target, "a message or Stop during submission", replied.id));
       },
     };
   };

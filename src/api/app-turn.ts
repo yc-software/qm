@@ -20,7 +20,6 @@ import {
   sessionTreeRuns,
   stopSessionRuns,
   stopSessionTree,
-  treeSessions,
 } from "../sessions/session-syscalls.ts";
 import { isUserItem } from "../sessions/items.ts";
 import { recordPersonStop } from "../sessions/person-stops.ts";
@@ -262,19 +261,18 @@ export function createTurnMethods(
     const reason = tree ? USER_STOP_ALL : USER_STOP;
     const stop = async () => {
       const session = await deps.sessions.getByThread(threadRef);
-      if (!botRunsOnly) {
-        const below = session && tree ? await treeSessions(deps.sessions, session) : [];
-        const helpers = below.filter(({ scopeId }) => scopeId === session!.scopeId).map((helper) => helper.threadRef);
-        const threads = [...new Set([threadRef, ...helpers])];
-        const live = await deps.runs.inFlightForThreads(threads);
-        if (live.length) await recordPersonStop(deps, { threads, live, reason });
-      }
+      const record = async (threads: string[], live: Run[]) => {
+        if (!botRunsOnly && live.length) await recordPersonStop(deps, { threads, live, reason });
+      };
       if (session && tree) {
-        const stopped = await stopSessionTree(stopDeps, session, reason, botRunsOnly);
+        const stopped = await stopSessionTree(stopDeps, session, reason, botRunsOnly, record);
         await deps.settleTreeWakes?.(session, botRunsOnly);
         return stopped;
       }
-      if (session) return (await stopSessionRuns(stopDeps, session, { reason, scope, botRunsOnly })).length > 0;
+      const live = await deps.runs.inFlightForThread(threadRef);
+      await record([threadRef], live);
+      const found = { ...stopDeps, runs: { withdraw: deps.runs.withdraw, inFlightForThread: async () => live } };
+      if (session) return (await stopSessionRuns(found, session, { reason, scope, botRunsOnly })).length > 0;
       if (!run || run.status === "done" || run.status === "failed" || (botRunsOnly && !run.request.botActor))
         return false;
       await stopDeps.signals.send(run.id, {
