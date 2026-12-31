@@ -309,10 +309,10 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
     async lineage(tenant, runId) {
       const rows = await pg.forTenant(tenant).q(
         `WITH RECURSIVE ${runLineage("runs r WHERE r.tenant_id=$1 AND r.id=$2")}
-           SELECT runs.*, work.child FROM work JOIN runs ON runs.tenant_id=work.tenant_id AND runs.id=work.id`,
+           SELECT runs.* FROM work JOIN runs ON runs.tenant_id=work.tenant_id AND runs.id=work.id`,
         [tenant.id, runId],
       );
-      return rows.map((row) => ({ run: rowToRun(row), child: row.child as string | null }));
+      return rows.map(rowToRun);
     },
 
     async withdrawPendingForThreads(tenant, threadRefs): Promise<number> {

@@ -304,7 +304,7 @@ export async function upFrontMerges(t: TestContext) {
     if (world.autonomous || world.tooLong === Infinity)
       assert.equal(
         !watchId,
-        world.drafted || world.lost || !!world.woken || world.late || world.forked,
+        world.drafted || world.lost || !!world.woken || world.late || world.forked || world.steered,
         JSON.stringify(opened),
       );
     await (world.woken ? opener : first).finish();

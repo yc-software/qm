@@ -42,7 +42,8 @@ function openingKey({ host, owner, repo }: Repo, head: string) {
 export async function recordOpening(
   tenant: Tenant,
   questions: MergeQuestionStore,
-  run: Run | undefined,
+  run: Run,
+  ambiguous: boolean,
   repo: Repo,
   head: string,
 ) {
@@ -50,8 +51,13 @@ export async function recordOpening(
   const attempt = await questions.open(tenant, key);
   return {
     link: async (target: ReviewedTarget) => {
-      if (!run) return;
-      const opened = { ...sameCase(target), key: openedKey(target), threadRef: run.sessionId, replyRunId: run.id };
+      const opened = {
+        ...sameCase(target),
+        ...(ambiguous ? { ambiguous: true as const } : {}),
+        key: openedKey(target),
+        threadRef: run.sessionId,
+        replyRunId: run.id,
+      };
       await questions.link(tenant, key, attempt, { ...opened, actorId: run.request.actor.id });
     },
     forget: () => questions.forget(tenant, key, attempt),

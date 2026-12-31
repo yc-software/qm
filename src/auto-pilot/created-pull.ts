@@ -99,8 +99,9 @@ export async function openPull(tenant: Tenant, deps: TrackingDeps, claims: Capab
   const { project, replyId } = creation;
   const asked = await requestingRun(tenant, deps, from, replyId);
   if (!asked) return;
-  const run = asked === "ambiguous" ? undefined : asked;
-  return { run, ...(await recordOpening(tenant, deps.mergeQuestions!, run, project, head)) };
+  const ambiguous = asked === "ambiguous";
+  const run = ambiguous ? from : asked;
+  return { run, ambiguous, ...(await recordOpening(tenant, deps.mergeQuestions!, run, ambiguous, project, head)) };
 }
 
 export type CreatedPull = NonNullable<Awaited<ReturnType<typeof createdPull>>>;
@@ -135,6 +136,7 @@ export async function createdPull(
   const live = await liveBrokerRun(deps.runs, claims).catch(failed("broker lease"));
   if (!live) throw new WatchError("No live broker run");
   if (!replyId) return;
+  if (opening?.ambiguous) throw new WatchError("More than one request may have asked for this PR");
   const run = opening?.run ?? (await openingChatRun(deps, live, replyId).catch(failed("chat origin")));
   return { target, pr, live, run };
 }

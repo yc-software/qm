@@ -15,6 +15,7 @@ interface MergeQuestion extends ReviewedTarget {
   actorId: string;
   disclosure?: string;
   replyRunId?: string;
+  ambiguous?: true;
 }
 
 export interface ApprovalRule {
@@ -75,7 +76,7 @@ export function createMergeQuestionStore(pg: PgPool) {
       return "the question or reply has invalid evidence or timestamps";
     return recorded;
   }
-  async function put(q: Query, tenant: Tenant, question: MergeQuestion & { ambiguous?: true }, questionOnly = false) {
+  async function put(q: Query, tenant: Tenant, question: MergeQuestion, questionOnly = false) {
     const [row] = await q(
       `INSERT INTO idempotency (tenant_id, id, json) VALUES ($1, $2, $3)
        ON CONFLICT (tenant_id, id) DO UPDATE SET json = idempotency.json || '{"ambiguous":true}'::jsonb
