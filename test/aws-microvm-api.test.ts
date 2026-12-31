@@ -164,6 +164,14 @@ test(
   },
 );
 
+test("a throttled write is sent again", async () => {
+  const { fetchImpl, calls } = fakeFetch((_r, n) => ({ status: n ? 200 : 429, headers: { "retry-after": "0" } }));
+  const api = { createAuthToken: async () => "tok" } as unknown as AwsMicrovmApi;
+  const client = createMicrovmClient(api, { agentPort: 8080, tokenTtlMinutes: 30, fetchImpl });
+  await client.writeAbs("mvm-1", "mvm-1.example.on.aws", "/app/a.js", Buffer.from("a"));
+  assert.equal(calls.length, 2);
+});
+
 test("waitDaemon: a transient 429 blip still proves readiness on the next probe", { timeout: 15_000 }, async () => {
   const { fetchImpl, calls } = fakeFetch((_r, n) => ({ status: n === 0 ? 429 : 200 }));
   const api = { createAuthToken: async () => "tok" } as unknown as AwsMicrovmApi;

@@ -166,7 +166,9 @@ export function createLiveEdits(deps: LiveEditDeps) {
     const { next, deletedPaths } = change;
     const { draft } = base;
     const changedPaths = change.changed.map((f) => f.path);
-    if (!changedPaths.length && !deletedPaths.length)
+    const unplaced = draft ? draft.unplaced : (before.appliedVersion ?? current.version) !== current.version;
+    const unchanged = !changedPaths.length && !deletedPaths.length;
+    if (unchanged && !unplaced)
       return {
         changed: 0,
         hot: draft?.hot ?? false,
@@ -181,10 +183,11 @@ export function createLiveEdits(deps: LiveEditDeps) {
     const restart = !hot || switched || changed.some((f) => DEPENDENCY_MANIFESTS.has(f.path));
     const target = { ...current, entrypoint: dev ?? current.entrypoint };
     const [committed, edited] = await Promise.allSettled([
-      next.commit(),
-      deps
-        .withAppEnv(before, target)
-        .then((version) => liveEdit(before, version, { files: changed, deletedPaths, restart })),
+      unchanged ? base.commit : next.commit(),
+      !unplaced &&
+        deps
+          .withAppEnv(before, target)
+          .then((version) => liveEdit(before, version, { files: changed, deletedPaths, restart })),
     ]);
     if (committed.status === "rejected")
       throw edited.status === "rejected"
@@ -203,6 +206,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
       savedBy: actor,
       savedAt: now,
       publishAt,
+      ...(edited.status === "rejected" || !edited.value ? { unplaced: true } : {}),
       reloads: (draft?.reloads ?? 0) + (!hot || switched ? 1 : 0),
     };
     await store.putDraft(saved).catch((put: unknown) => {
@@ -219,9 +223,10 @@ export function createLiveEdits(deps: LiveEditDeps) {
     if (!edited.value) {
       const endpoint = await deps.applyVersion(before.id, { ...target, commit: saved.commit });
       await store.setEndpoint(before.id, endpoint);
+      await store.putDraft({ ...saved, unplaced: undefined });
     }
     return {
-      changed: changed.length + deletedPaths.length,
+      changed: unplaced ? next.tree.size : changed.length + deletedPaths.length,
       hot,
       ...(draft ? {} : { first: true }),
       publishAt,
@@ -241,7 +246,9 @@ export function createLiveEdits(deps: LiveEditDeps) {
       }
       try {
         const endpoint =
-          draft.hot || !d.endpoint ? await deps.applyVersion(id, { ...current, commit: draft.commit }) : d.endpoint;
+          draft.hot || draft.unplaced || !d.endpoint
+            ? await deps.applyVersion(id, { ...current, commit: draft.commit })
+            : d.endpoint;
         const v = (await store.addVersionFromCommit(id, draft.commit)) ?? current;
         await deps.markVersionRunning(id, v.version, endpoint);
         await store.deleteDraft(id);
@@ -269,7 +276,13 @@ export function createLiveEdits(deps: LiveEditDeps) {
           detail: failure,
         });
         await store
-          .putDraft({ ...draft, publishAt: undefined, failure, reloads: draft.reloads + 1 })
+          .putDraft({
+            ...draft,
+            publishAt: undefined,
+            unplaced: restore.length > 0,
+            failure,
+            reloads: draft.reloads + 1,
+          })
           .catch((put: unknown) => {
             throw new AggregateError([e, ...restore, put], "publishing the saved edits failed and recording it failed");
           });

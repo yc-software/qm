@@ -1,3 +1,4 @@
+import { parseTar } from "../src/sandbox/tar.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -921,6 +922,7 @@ test("liveEdit: writes changed files into the running app, keeps executables, re
   const d = publishedApp(ID);
   await p.apply(d, version(localSnapshot("src/App.jsx", "v1")));
   const startsBefore = execs.filter((c) => c.includes("setsid")).length;
+  const writesBefore = writes.length;
 
   const edited = await p.liveEdit!(d, version("/unused", { entrypoint: "npm run dev" }), {
     files: [
@@ -931,12 +933,16 @@ test("liveEdit: writes changed files into the running app, keeps executables, re
     restart: false,
   });
   assert.equal(edited, true);
-  assert.equal(Buffer.from(writes.findLast((w) => w.path === "/app/src/App.jsx")!.b64, "base64").toString(), "v2");
-  assert.ok(
-    execs.some((c) => c.startsWith("rm -f") && c.includes("'/app/old.css'")),
-    "deleted file removed",
+  const [tar, ...rest] = writes.slice(writesBefore);
+  assert.equal(rest.length, 0, "all files travel in one request");
+  assert.deepEqual(
+    (await parseTar(Buffer.from(tar!.b64, "base64"))).map((f) => [f.path, f.data.toString()]),
+    [
+      ["src/App.jsx", "v2"],
+      ["bin/run", "#!/bin/sh"],
+    ],
   );
-  assert.ok(execs.includes("chmod +x '/app/bin/run'"), "executables keep their bit");
+  assert.match(execs.at(-1)!, /tar -xf .* && rm -f '\/app\/old.css' && cp -R .* && chmod \+x '\/app\/bin\/run'$/);
   assert.equal(execs.filter((c) => c.includes("setsid")).length, startsBefore, "no restart without one asked for");
 
   await p.liveEdit!(d, version("/unused", { entrypoint: "npm run dev" }), {

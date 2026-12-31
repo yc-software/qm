@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { orgId as configOrgId } from "../config.ts";
 import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts";
@@ -10,6 +11,7 @@ import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createKeyedQueue, sleep } from "../util/async.ts";
 import { shq } from "../util/shell.ts";
+import { makeTar } from "../sandbox/tar.ts";
 import { bootTenant } from "../tenants/boot.ts";
 import { boundTenant } from "../tenants/context.ts";
 import { execFailure, swallow, swallowAs } from "../util/errors.ts";
@@ -661,21 +663,23 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
       const desc = stored ? await api.tryGetMicrovm(stored.microvmId) : null;
       if (!stored || !desc || desc.state === "TERMINATED" || desc.state === "TERMINATING") return false;
       await ensureRunning(stored.microvmId, stored.endpoint, desc);
-      await Promise.all(
-        edit.files.map((f) =>
-          writeAbs(stored.microvmId, stored.endpoint, posixJoin(APP_DIR, normalizeRelPath(f.path)), f.data),
-        ),
-      );
+      const inApp = (paths: string[]) => paths.map((p) => shq(posixJoin(APP_DIR, normalizeRelPath(p)))).join(" ");
       const executables = edit.files.filter((f) => f.mode === "100755").map((f) => f.path);
-      if (executables.length) {
-        const paths = executables.map((p) => shq(posixJoin(APP_DIR, normalizeRelPath(p)))).join(" ");
-        const r = await execRaw(stored.microvmId, stored.endpoint, `chmod +x ${paths}`, 30);
-        if (r.code !== 0) throw execFailure("aws live edit chmod", r);
+      const stage = `/tmp/qm-live-edit-${randomUUID()}`;
+      if (edit.files.length) {
+        const tar = await makeTar(edit.files.map((f) => ({ path: normalizeRelPath(f.path), data: f.data })));
+        await writeAbs(stored.microvmId, stored.endpoint, `${stage}.tar`, tar);
       }
-      if (edit.deletedPaths.length) {
-        const paths = edit.deletedPaths.map((p) => shq(posixJoin(APP_DIR, normalizeRelPath(p)))).join(" ");
-        const r = await execRaw(stored.microvmId, stored.endpoint, `rm -f ${paths}`, 30);
-        if (r.code !== 0) throw execFailure("aws live edit delete", r);
+      const steps = [
+        ...(edit.files.length ? [`mkdir ${stage}`, `tar -xf ${stage}.tar -C ${stage}`] : []),
+        ...(edit.deletedPaths.length ? [`rm -f ${inApp(edit.deletedPaths)}`] : []),
+        ...(edit.files.length ? [`cp -R ${stage}/. ${shq(APP_DIR)}`] : []),
+        ...(executables.length ? [`chmod +x ${inApp(executables)}`] : []),
+      ];
+      if (steps.length) {
+        const script = `trap 'rm -rf ${stage} ${stage}.tar' EXIT; ${steps.join(" && ")}`;
+        const r = await execRaw(stored.microvmId, stored.endpoint, script, 180);
+        if (r.code !== 0) throw execFailure("aws live edit", r);
       }
       if (edit.restart) await startApp(d, stored.microvmId, stored.endpoint, version);
       return true;

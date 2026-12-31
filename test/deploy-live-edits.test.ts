@@ -33,6 +33,7 @@ interface ProviderState {
   body: boolean;
   resolved: DeployEndpoint | null;
   failEntrypoint?: string;
+  throttled?: boolean;
   rotate?: boolean;
   reconciles: Array<{ commit: string | undefined; entrypoint: string }>;
   edits: Edit[];
@@ -46,6 +47,7 @@ function harness(opts: { liveEdits?: boolean } = {}) {
       throw new Error("git-backed versions are reconciled");
     },
     applyBundle: async (_d, version) => {
+      if (state.throttled) throw new Error("microVM exec failed (429)");
       if (version.entrypoint === state.failEntrypoint) throw new Error("build failed: cannot find module 'left-pad'");
       state.reconciles.push({ commit: version.commit, entrypoint: version.entrypoint });
       state.body = true;
@@ -58,6 +60,7 @@ function harness(opts: { liveEdits?: boolean } = {}) {
       ? {}
       : {
           liveEdit: async (_d, version, edit) => {
+            if (state.throttled) throw new Error("microVM write failed (429)");
             if (!state.body) return false;
             state.edits.push({
               entrypoint: version.entrypoint,
@@ -286,6 +289,30 @@ test("an app without a dev script restarts on each edit and publishes without an
   assert.equal(await h.deploy.publishDueLiveEdits(), 1);
   assert.equal(h.state.reconciles.length, 1, "the restarted app already runs the production entrypoint");
   assert.equal((await h.deployStore.get(d.id))!.appliedVersion, 2);
+});
+
+test("an edit that never reached the app is placed whole by a retry or the next publish", async () => {
+  const h = harness();
+  const d = await publishApp(h, "live-h", false);
+  const throttled = async (attempt: () => Promise<unknown>) => {
+    h.state.throttled = true;
+    await assert.rejects(attempt(), /429/);
+    h.state.throttled = false;
+  };
+  const saved = async () => ({ commit: (await h.deployStore.draftOf(d.id))!.commit, entrypoint: PRODUCTION });
+  await throttled(() => h.save("live-h", tree(false, "v2")));
+  assert.equal((await h.save("live-h", tree(false, "v2"))).liveEdit?.changed, 2);
+  assert.deepEqual(h.state.reconciles.at(-1), await saved());
+
+  await throttled(() => h.save("live-h", tree(false, "v3")));
+  const missed = await saved();
+  await h.dueNow(d.id);
+  await h.deploy.publishDueLiveEdits();
+  assert.deepEqual(h.state.reconciles.at(-1), missed);
+
+  await throttled(() => h.deploy.rollbackApp(d.id, 1));
+  await h.save("live-h", tree(false, "v4"));
+  assert.deepEqual(h.state.reconciles.at(-1), await saved(), "a failed rollback is not taken for the running source");
 });
 
 test("a new entrypoint publishes a version at once and discards saved edits", async () => {
