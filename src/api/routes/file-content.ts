@@ -12,8 +12,7 @@ import {
 import { tenantOf, usesBrowserSession, withActor, type ApiCtx, type Route } from "./route.ts";
 import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
 
-const PLAYGROUND_CSP = [
-  "sandbox allow-scripts allow-pointer-lock",
+const OFFLINE_DIRECTIVES = [
   "default-src 'none'",
   "script-src 'unsafe-inline'",
   "style-src 'unsafe-inline'",
@@ -25,6 +24,8 @@ const PLAYGROUND_CSP = [
   "base-uri 'none'",
   "form-action 'none'",
 ].join("; ");
+
+const PLAYGROUND_CSP = `sandbox allow-scripts allow-pointer-lock; ${OFFLINE_DIRECTIVES}`;
 
 function viewerOf(ctx: ApiCtx): string | null {
   const viewer = ctx.capability?.actorId ?? ctx.actor?.p;
@@ -89,6 +90,10 @@ async function getFileContent(ctx: ApiCtx): Promise<void> {
   if (!opened) return;
   const { range, sizeBytes } = opened;
   const contentType = contentTypeWithUtf8Charset(opened.mimetype);
+  const sandbox =
+    headerValue(ctx.req, "sec-fetch-dest") === "document"
+      ? UNTRUSTED_CONTENT_SANDBOX_CSP
+      : `${UNTRUSTED_CONTENT_SANDBOX_CSP}; ${OFFLINE_DIRECTIVES}`;
   const appsDomain = ctx.deps.deployAppsDomain;
   const ancestors = frameAncestorsDirective(appsDomain ? [`*.${appsDomain}`] : []);
   ctx.res.removeHeader("x-frame-options");
@@ -97,13 +102,12 @@ async function getFileContent(ctx: ApiCtx): Promise<void> {
     "content-length": String(range ? range.end - range.start + 1 : sizeBytes),
     "accept-ranges": "bytes",
     "cache-control": opened.editable ? "private, no-cache, no-transform" : "private, no-cache",
-    vary: withVary(ctx.res, "x-file-editable"),
+    vary: withVary(ctx.res, "x-file-editable, sec-fetch-dest"),
     etag: opened.etag,
     ...(opened.editable ? { "x-file-editable": "1" } : {}),
     ...(range ? { "content-range": `bytes ${range.start}-${range.end}/${sizeBytes}` } : {}),
     "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(opened.name)}`,
-    "content-security-policy":
-      contentType === "application/pdf" ? ancestors : `${UNTRUSTED_CONTENT_SANDBOX_CSP}; ${ancestors}`,
+    "content-security-policy": contentType === "application/pdf" ? ancestors : `${sandbox}; ${ancestors}`,
     "x-content-type-options": "nosniff",
   });
   streamFile(ctx, opened.stream);

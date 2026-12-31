@@ -103,9 +103,11 @@ async function frontDoor(t: TestContext, deps: Partial<ServerDeps> = {}): Promis
 
 const asAlice = { headers: { cookie: browserSessionCookie("alice") } };
 
-test("inline file artifacts are sandboxed to an opaque origin (no same-origin XSS)", async (t) => {
+test("inline file artifacts are sandboxed to an opaque origin and, when framed, cut off from other hosts", async (t) => {
   const base = await frontDoor(t);
-  const r = await fetch(`${base}/api/files/${ids.html}/content`, asAlice);
+  const load = (dest: string) =>
+    fetch(`${base}/api/files/${ids.html}/content`, { headers: { ...asAlice.headers, "sec-fetch-dest": dest } });
+  const r = await load("iframe");
   assert.equal(r.status, 200);
   const csp = r.headers.get("content-security-policy") ?? "";
   assert.match(csp, /^sandbox\b/, "served under a CSP sandbox");
@@ -113,6 +115,11 @@ test("inline file artifacts are sandboxed to an opaque origin (no same-origin XS
   assert.equal(r.headers.get("x-content-type-options"), "nosniff");
   assert.match(csp, /frame-ancestors 'self'/, "our own surfaces may unfurl it inline");
   assert.equal(r.headers.get("x-frame-options"), null, "a blanket DENY would defeat frame-ancestors");
+  assert.ok(
+    ["default-src 'none'", "connect-src 'none'", "form-action 'none'"].every((d) => csp.includes(d)),
+    csp,
+  );
+  assert.doesNotMatch((await load("document")).headers.get("content-security-policy") ?? "", /default-src/);
 });
 
 test("inert types (PDF) are served without a CSP sandbox so the browser viewer renders them", async (t) => {
@@ -208,7 +215,7 @@ test("a text file is saved in place only from the version that was opened", asyn
   const opened = first.headers.get("etag")!;
   assert.deepEqual(
     [first.headers.get("vary"), first.headers.get("cache-control")],
-    ["Origin, x-file-editable", "private, no-cache"],
+    ["Origin, x-file-editable, sec-fetch-dest", "private, no-cache"],
   );
   assert.equal((await save("bob", "bob's", opened)).status, 404);
   assert.equal((await save("alice", "no-header")).status, 428);
@@ -229,7 +236,7 @@ test("a text file is saved in place only from the version that was opened", asyn
   });
   assert.deepEqual(
     [now.headers.get("x-file-editable"), now.headers.get("vary"), now.headers.get("cache-control"), item.etag],
-    ["1", "Origin, x-file-editable", "private, no-cache, no-transform", saved2.headers.get("etag")],
+    ["1", "Origin, x-file-editable, sec-fetch-dest", "private, no-cache, no-transform", saved2.headers.get("etag")],
   );
   assert.deepEqual(
     [(await fetch(url, asAlice)).headers.get("x-file-editable"), now.headers.get("etag")],
