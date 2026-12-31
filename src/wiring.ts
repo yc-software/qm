@@ -215,6 +215,7 @@ import {
   currentSharedScopesOf,
   currentTeamMemberships,
   rosterAdmits,
+  createUsableSandboxScopes,
   type CanReadScope,
   type CanManageScope,
   type ManagesArtifactHome,
@@ -702,7 +703,6 @@ export function buildApp(
   const membership: {
     canReadScope?: CanReadScope;
     canManageScope?: CanManageScope;
-    canUseSandboxScope?: CanManageScope;
     managesArtifactHome?: ManagesArtifactHome;
   } = {};
   const acl = createAclStore(createPostgresGrantStore(databaseUrl), {
@@ -1314,7 +1314,10 @@ export function buildApp(
       );
       return { egressToken };
     },
-    canUseScope: (actorId, scopeId) => membership.canUseSandboxScope!(actorId, scopeId),
+    canUseScope: Object.assign(
+      async (actorId: string, scope: ScopeId) => (await usableSandboxScopes(actorId, [scope])).includes(scope),
+      { many: (actorId: string, scopes: readonly ScopeId[]) => usableSandboxScopes(actorId, scopes) },
+    ),
   });
   const sandbox: Sandbox = createSandboxRouter({
     resources: sandboxResources,
@@ -2024,9 +2027,7 @@ export function buildApp(
   );
   membership.canReadScope = canReadScope;
   membership.canManageScope = canManageScope;
-  membership.canUseSandboxScope = async (actorId, scopeId) =>
-    identity.isInternal(identity.classify(actorId)) &&
-    ((await isOrgAdmin(actorId)) || (await canWriteScope(actorId, scopeId)));
+  const usableSandboxScopes = createUsableSandboxScopes(writeMembership, isActiveMember, isOrgAdmin);
   membership.managesArtifactHome = managesArtifactHome;
   const deliveries = withOffChatRecipients(
     withWebTranscriptDeliveries(createPostgresDeliveryStore(databaseUrl), sessions, runs, sessionStateBus),

@@ -120,6 +120,7 @@ export interface SandboxResources {
   eachJobComputer(work: (computer: SandboxResource) => Promise<void>): Promise<void>;
   retireJobComputer(id: string, seenState: SandboxResource["state"]): Promise<void>;
   access(actorId: string, id: string): Promise<SandboxResource>;
+  accessible(actorId: string, ids: readonly string[]): Promise<SandboxResource[]>;
   status(actorId: string, id: string): Promise<ComputerStatus>;
   restart(actorId: string, id: string, memoryGb?: number): Promise<void>;
   imageFor(backingScopeId: string): Promise<string | undefined>;
@@ -134,7 +135,7 @@ export interface SandboxResources {
   load(id: string): Promise<LoadSample | null>;
   release(id: string, runId: string | undefined, isLive: (runId: string) => Promise<boolean>): Promise<boolean>;
   setDefault(actorId: string, scopeId: ScopeId, id: string | null): Promise<void>;
-  resolve(scopeId: ScopeId): Promise<SandboxResource | null>;
+  resolve(scopeId: ScopeId, actorId?: string): Promise<SandboxResource | null>;
   get(id: string): Promise<SandboxResource>;
   getMany(ids: readonly string[]): Promise<SandboxResource[]>;
   defaultBackend(): Promise<SandboxBackendName>;
@@ -306,7 +307,7 @@ export function createSandboxResources(opts: {
   beforeDefaultChange?: (scopeId: string) => Promise<void>;
   beforeRetire?: (record: SandboxResource) => Promise<void>;
   lock: AdvisoryLock;
-  canUseScope(actorId: string, scopeId: ScopeId): Promise<boolean>;
+  canUseScope: IsCurrentSharedScopeMember;
 }): SandboxResources {
   const upgraded = perTenant<{ done?: Promise<void> }>(() => ({}));
   const initialize = async (): Promise<void> => {
@@ -343,10 +344,14 @@ export function createSandboxResources(opts: {
     if (!record) throw new SandboxAccessError(`sandbox not found: ${id}`);
     return record;
   };
+  const agentRefusal = (actorId: string, record: SandboxResource, retiring = false) => {
+    if (record.jobOnly) return JOB_ONLY_REFUSAL;
+    if (!retiring && actsAsAnother(record, actorId)) return ACTS_AS_CREATOR_REFUSAL;
+  };
   const agentRecord = async (actorId: string, id: string, retiring = false): Promise<SandboxResource> => {
     const record = await get(id);
-    if (record.jobOnly) throw new SandboxAccessError(JOB_ONLY_REFUSAL);
-    if (!retiring && actsAsAnother(record, actorId)) throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
+    const refusal = agentRefusal(actorId, record, retiring);
+    if (refusal) throw new SandboxAccessError(refusal);
     await authorize(actorId, record.ownerScopeId);
     return record;
   };
@@ -535,6 +540,19 @@ export function createSandboxResources(opts: {
       });
     },
     access: agentRecord,
+    async accessible(actorId, ids) {
+      await initialize();
+      const records = (await opts.records.getMany(ids)).filter(
+        (record) => !agentRefusal(actorId, record) && parseScopeId(record.ownerScopeId).kind,
+      );
+      const scopes = [...new Set(records.map((record) => record.ownerScopeId))];
+      const held = new Set(
+        opts.canUseScope.many
+          ? await opts.canUseScope.many(actorId, scopes)
+          : await Promise.all(scopes.map(async (scope) => ((await opts.canUseScope(actorId, scope)) ? scope : null))),
+      );
+      return records.filter((record) => held.has(record.ownerScopeId));
+    },
     async status(actorId, id) {
       const record = await agentRecord(actorId, id);
       const backend = provider(record.backend);
@@ -557,10 +575,11 @@ export function createSandboxResources(opts: {
         "exclusive",
       );
     },
-    async resolve(scopeId) {
+    async resolve(scopeId, actorId) {
       await initialize();
       const route = await opts.defaults.get(scopeId);
-      return route?.sandboxId ? get(route.sandboxId) : null;
+      if (!route?.sandboxId) return null;
+      return actorId === undefined ? get(route.sandboxId) : agentRecord(actorId, route.sandboxId);
     },
     async list(actorId, scopeId) {
       await authorize(actorId, scopeId);

@@ -1,4 +1,11 @@
+import "./support/auto-fake-sprites.ts";
+import pg from "pg";
 import { spawnSync } from "node:child_process";
+import type { AddressInfo } from "node:net";
+import { createServer } from "../src/api/server.ts";
+import { mintCapabilityToken, CAPABILITY_TTL_MS } from "../src/auth/capability-token.ts";
+import { buildApp } from "./support/build-app.ts";
+import { testConfig, TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { defaultSandboxLoadLine, sandboxLoadLine } from "../src/core/orchestrator/prompt-blocks.ts";
 import type { LoadSample } from "../src/sandbox/load-probe.ts";
 import { createBackgroundBroker } from "../src/connectors/background-exec-broker.ts";
@@ -136,6 +143,78 @@ function fixture(configure?: (backend: Sandbox) => void, legacyScopes = ["person
   };
   return { records, defaults, routes, resources, router, provisioned, backend, options, marker, upgrade, renamed };
 }
+
+test("harness sessions follow the current computer permissions", async (t) => {
+  const { resources, records } = fixture();
+  const box = await resources.create("alice", "personal:alice", "local");
+  const { createdBy: actorId, ownerScopeId: scopeId } = box;
+  await resources.setDefault(actorId, scopeId, box.id);
+  const threadRef = "thread";
+  const built = buildApp(testConfig({ signingSecret: "test-harness-".repeat(3) }));
+  const server = createServer(built.app, { ...built, sandboxResources: resources });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/harness-sessions`;
+  const session = await built.harness.create({
+    owner: actorId,
+    ownerScopeId: scopeId,
+    createdBy: actorId,
+    threadRef,
+    sandboxId: box.id,
+    harness: "claude-code",
+    purpose: "test",
+  });
+  const token = await mintCapabilityToken(
+    { actorId, scopeId, threadRef, internalAudience: true, exp: Date.now() + CAPABILITY_TTL_MS },
+    TEST_CAPABILITY_SECRET,
+  );
+  const headers = { "x-agent-capability": token, "content-type": "application/json" };
+  const list = async () => {
+    const result = await fetch(url, { headers });
+    assert.equal(result.status, 200);
+    return ((await result.json()) as { sessions: { id: string }[] }).sessions.map((s) => s.id);
+  };
+  const read = () => fetch(`${url}/${session.id}`, { headers });
+  assert.deepEqual(await list(), [session.id]);
+  assert.equal((await read()).status, 200);
+  await records.put(box.id, { ...box, internalOnly: true });
+  assert.deepEqual(await list(), []);
+  assert.equal((await read()).status, 404);
+  for (const [path, data] of Object.entries({ commands: { type: "stop" }, wait: { timeoutSeconds: 0 } })) {
+    const result = await fetch(`${url}/${session.id}/${path}`, { method: "POST", headers, body: JSON.stringify(data) });
+    assert.equal(result.status, 404);
+  }
+  assert.equal((await built.harness.get(session.id))?.commandSeq, 0);
+  await records.put(box.id, { ...box, ownerScopeId: "personal:bob" });
+  assert.deepEqual(await list(), []);
+  const body = JSON.stringify({ purpose: "test", cwd: "/workspace", model: "main", smallModel: "small" });
+  const create = await fetch(url, { method: "POST", headers, body });
+  assert.equal(create.status, 400);
+  assert.equal(((await create.json()) as { error: string }).error, "unknown_computer");
+  await records.put(box.id, { ...box, state: "retired" });
+  assert.equal((await read()).status, 404);
+});
+
+test("checking harness computers batches repeated and distinct owning scopes", async (t) => {
+  const { personas, sandboxResources } = buildApp(testConfig());
+  const ids: string[] = [];
+  for (const name of ["one", "two", "three", "four"]) {
+    const bot = await personas!.create("alice", { name });
+    assert.equal(bot.status, "ok");
+    ids.push((await sandboxResources.create("alice", `persona:${bot.value.id}`, "sprites")).id);
+  }
+  const query = t.mock.method(pg.Client.prototype, "query");
+  const count = async (batch: string[]) => {
+    query.mock.resetCalls();
+    const allowed = await sandboxResources.accessible("alice", batch);
+    assert.deepEqual(new Set(allowed.map((box) => box.id)), new Set(batch));
+    return query.mock.callCount();
+  };
+  const small = await count(ids.slice(0, 2));
+  assert.ok(small > 0);
+  assert.equal(await count([...ids, ...ids]), small);
+  assert.deepEqual(await sandboxResources.accessible("bob", ids), []);
+});
 
 test("blank sandbox identities coexist and default changes never copy files or redirect existing handles", async () => {
   const { resources, router } = fixture();
