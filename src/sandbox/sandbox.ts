@@ -247,6 +247,7 @@ export interface Sandbox {
 export interface ReleaseNotices {
   authorized(authorization: string | undefined): boolean;
   logPaths: readonly string[];
+  ignoredLogLines?: readonly string[];
 }
 
 export class CapabilityUnsupportedError extends Error {

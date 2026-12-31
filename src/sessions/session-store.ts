@@ -67,6 +67,16 @@ export interface SessionPin extends NewSessionPin {
 
 export const isWebThread = (threadRef: string): boolean => threadRef.startsWith("web:");
 
+export interface ComputerToolCall {
+  sessionId: string;
+  title: string | null;
+  at: number;
+  tool: string;
+  input: Record<string, unknown>;
+  result: string | null;
+  isError: boolean;
+}
+
 export interface GetItemsOptions {
   sinceClear?: boolean;
   seqs?: readonly number[];
@@ -643,6 +653,8 @@ export interface SessionStore {
   scopeActivity(): Promise<ScopeActivity[]>;
 
   scopeConversationCount(scope: ScopeId): Promise<number>;
+
+  toolCallsOnComputer(scope: ScopeId, sandboxId: string, since: number): Promise<ComputerToolCall[]>;
 
   spendRollup(range: { from: number; to: number }): Promise<SpendRow[]>;
 

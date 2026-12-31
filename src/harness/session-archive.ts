@@ -2,10 +2,11 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { fileArtifactId, type FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
-import type { Sandbox } from "../sandbox/sandbox.ts";
+import type { ReleaseNotices, Sandbox } from "../sandbox/sandbox.ts";
+import type { ComputerToolCall } from "../sessions/session-store.ts";
 import type { SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
 import type { ScopeId } from "../types.ts";
-import { fileWebUrl } from "../util/conversation-links.ts";
+import { conversationWebUrl, fileWebUrl } from "../util/conversation-links.ts";
 import { reportFailure } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
 import type { HarnessSession } from "./harness-sessions.ts";
@@ -81,6 +82,7 @@ export interface SessionArchivesDeps {
   computers: Pick<SandboxResources, "getMany">;
   backends: Readonly<Record<string, Pick<Sandbox, "releaseNotices">>>;
   liveHarnessSessions: (ownerScopeId: ScopeId) => Promise<HarnessSession[]>;
+  toolCallsOnComputer: (ownerScopeId: ScopeId, sandboxId: string, since: number) => Promise<ComputerToolCall[]>;
   collectorSource: () => Promise<string>;
   now?: () => number;
 }
@@ -139,28 +141,40 @@ export function createSessionArchives(deps: SessionArchivesDeps) {
     const notices = deps.backends[computer.backend]?.releaseNotices;
     if (!notices?.authorized(authorization)) return "unauthorized";
     if (computer.state === "retired") return "retired";
-    return archiveComputer(computer, notice.reason, notices.logPaths);
+    return archiveComputer(computer, notice.reason, notices);
   }
 
   async function archiveComputer(
     computer: SandboxResource,
     reason: string,
-    logPaths: readonly string[],
+    notices: Pick<ReleaseNotices, "logPaths" | "ignoredLogLines">,
   ): Promise<SavedArchive> {
     const sessions = (await deps.liveHarnessSessions(computer.ownerScopeId)).filter((s) => s.sandboxId === computer.id);
+    const calls = await deps.toolCallsOnComputer(computer.ownerScopeId, computer.id, Date.parse(computer.createdAt));
+    const tasks = [...new Set(calls.flatMap((call) => call.title ?? []))];
     const handle = await deps.sandbox.provision(computer.ownerScopeId, { sandboxId: computer.id });
     try {
       const work = `.qm-session-archive-${randomUUID()}`;
       const dir = `${handle.rootDir}/${work}`;
       await deps.sandbox.writeFile(handle, `${work}/collect-logs.mjs`, await deps.collectorSource());
+      if (calls.length)
+        await deps.sandbox.writeFile(
+          handle,
+          `${work}/agent-commands.jsonl`,
+          calls
+            .map((call) => JSON.stringify({ ...call, url: conversationWebUrl(deps.webUrl, call.sessionId) }))
+            .join("\n"),
+        );
       const command = [
         "node",
         shq(`${dir}/collect-logs.mjs`),
         "--no-upload",
-        `--label ${shq(`${computer.name}: ${reason}`)}`,
+        `--label ${shq(`${tasks.length ? `${tasks.join("; ")} (${computer.name})` : computer.name}: ${reason}`)}`,
         `--since ${shq(new Date(computer.createdAt).toISOString())}`,
         `--out ${shq(`${dir}/out`)}`,
-        ...logPaths.map((path) => `--path ${shq(path)}`),
+        ...(calls.length ? [`--qm-transcript ${shq(`${dir}/agent-commands.jsonl`)}`] : []),
+        ...notices.logPaths.map((path) => `--path ${shq(path)}`),
+        ...(notices.ignoredLogLines ?? []).map((line) => `--ignore ${shq(line)}`),
         ...sessions.flatMap((s) => [
           `--harness-dir "$HOME"/${shq(`.qm-harness/${s.id}`)}`,
           ...(s.nativeSessionId ? [`--claude-session ${shq(s.nativeSessionId)}`] : []),
@@ -188,8 +202,8 @@ export function createSessionArchives(deps: SessionArchivesDeps) {
   }
 
   async function beforeRetire(computer: SandboxResource): Promise<SavedArchive | undefined> {
-    const logPaths = deps.backends[computer.backend]?.releaseNotices?.logPaths;
-    return logPaths ? archiveComputer(computer, "retired by QM", logPaths) : undefined;
+    const notices = deps.backends[computer.backend]?.releaseNotices;
+    return notices ? archiveComputer(computer, "retired by QM", notices) : undefined;
   }
 
   return { save, releaseNotice, beforeRetire, collectorSource: deps.collectorSource };
