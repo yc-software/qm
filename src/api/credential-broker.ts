@@ -1,10 +1,10 @@
 import type { WatchWrite } from "../cron/watch.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { isComposioHost, KeychainError } from "../credentials/keychain.ts";
+import { isComposioHost, GitLabLoginError, KeychainError } from "../credentials/keychain.ts";
 import { errMessage, errorCategory, swallow } from "../util/errors.ts";
 import { PrivateNetworkAddressError, publicFetch } from "../util/network.ts";
 import { createExactSecretValueMasker } from "../security/secret-masking.ts";
-import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
+import { maskSecretLiterals, redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 import {
   ACTOR_HEADERS,
   attestableActor,
@@ -18,6 +18,8 @@ import type { ScopeId } from "../types.ts";
 import type { CredentialUsageSink } from "../admin/credential-usage-sink.ts";
 import type { DecryptedServiceCredential, ServiceCredentialReader } from "../credentials/keychain.ts";
 import { credentialInjectionError, credentialRequestHeaders } from "../credentials/credential-injection.ts";
+import { GITLAB } from "../credentials/git-remotes.ts";
+import { isGitLab, takesJson } from "../auto-pilot/gitlab-hold.ts";
 import {
   autoPilotMergeCheck,
   mergeStatus,
@@ -28,8 +30,9 @@ import {
   reviewedHead,
   type ReviewedTarget,
 } from "../auto-pilot/merge-gate.ts";
-import { enqueuePull, markReady, type GitHubRequest } from "../auto-pilot/github-merge.ts";
+import { enqueuePull, markReady, type ForgeRequest } from "../auto-pilot/github-merge.ts";
 import { refusalStatus, type ConsentCheck } from "../auto-pilot/merge-consent.ts";
+import { submitMergeRequest } from "../auto-pilot/gitlab-merge.ts";
 import { describeMerge } from "../auto-pilot/merge-judge.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
@@ -91,11 +94,16 @@ const ALLOWED_CALLER_HEADERS = new Set(["accept", "accept-language", "content-ty
 
 const MAX_RESPONSE_BYTES = 5_000_000;
 
-export function callerHeaders(raw: unknown): Record<string, string> {
-  const caller: Record<string, string> = {};
+export function callerHeaders(raw: unknown, asJson = false): Record<string, string> {
+  const caller: Record<string, string> = asJson ? { "content-type": "application/json" } : {};
   if (raw && typeof raw === "object") {
     for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-      if (typeof v === "string" && ALLOWED_CALLER_HEADERS.has(k.toLowerCase())) caller[k] = v;
+      if (
+        typeof v === "string" &&
+        ALLOWED_CALLER_HEADERS.has(k.toLowerCase()) &&
+        !(asJson && k.toLowerCase() === "content-type")
+      )
+        caller[k] = v;
     }
   }
   return caller;
@@ -124,11 +132,11 @@ export const UPSTREAM_UNREACHABLE: BrokerResult = {
   json: { error: "upstream_unreachable", message: "the credential's host could not be reached" },
 };
 
-export function brokerAuditError(err: unknown, secret: string): string {
+export function brokerAuditError(err: unknown, secret: string, redact = redactSecrets): string {
   const trimmed = secret.trim();
   const variants = [secret, trimmed].flatMap((value) => (value ? [value, JSON.stringify(value).slice(1, -1)] : []));
   const mask = createExactSecretValueMasker(variants);
-  return redactSecrets(mask(errMessage(err)));
+  return redact(mask(errMessage(err)));
 }
 
 function brokerHostMatches(parsed: URL, pinnedHost: string): boolean {
@@ -168,6 +176,7 @@ interface BrokerDenial {
   code: string;
   message: string;
   host: string;
+  detail?: string;
 }
 
 function brokerMethodAllowed(method: string, allowedMethods?: string[]): boolean {
@@ -277,7 +286,9 @@ export async function grantedCredential(
     rec = await reader.getServiceCredentialSecret(orgScopeId, slug);
   } catch (error) {
     if (!(error instanceof KeychainError)) throw error;
-    return { status: error.status, code: "credential_unavailable", message: error.message, host: "" };
+    const code = "credential_unavailable";
+    const detail = error instanceof GitLabLoginError ? `${code}: ${brokerAuditError(error, "")}` : undefined;
+    return { status: error.status, code, message: error.message, host: "", detail };
   }
   if (!rec || !rec.enabled || rec.delivery === "env")
     return {
@@ -403,8 +414,8 @@ export async function brokerCredentialCall(opts: {
       ...(detail === undefined ? {} : { detail }),
     });
   };
-  const deny = (httpStatus: number, code: string, message: string, host: string): BrokerResult => {
-    log("denied", host, code);
+  const deny = (httpStatus: number, code: string, message: string, host: string, detail = code): BrokerResult => {
+    log("denied", host, detail);
     return { status: httpStatus, json: { error: code, message } };
   };
 
@@ -412,7 +423,7 @@ export async function brokerCredentialCall(opts: {
     return { status: 400, json: { error: "bad_request", message: "credential (slug) and url are required" } };
   }
   const grant = await grantedCredential(claims, slug, reader, orgScopeId, opts.appBorrows);
-  if (!grant.rec) return deny(grant.status, grant.code, grant.message, grant.host);
+  if (!grant.rec) return deny(grant.status, grant.code, grant.message, grant.host, grant.detail);
   const { rec, actor } = grant;
   let parsed: URL;
   try {
@@ -444,9 +455,9 @@ export async function brokerCredentialCall(opts: {
     log("ok", rec.host, claims.deployment ? `deployment:${claims.deployment}` : undefined, resp.status);
     return result;
   };
-  const github: GitHubRequest = async (path, payload) => {
-    const url = new URL(path, "https://api.github.com");
-    const verb = payload ? "POST" : "GET";
+  const forge: ForgeRequest = async (path, payload, write = "POST") => {
+    const url = new URL(path, isGitLab(parsed) ? "https://gitlab.com" : "https://api.github.com");
+    const verb = payload ? write : "GET";
     const denial = brokerRequestDenial(rec, verb, url, undefined);
     if (denial) return deny(denial.status, denial.code, denial.message, denial.host);
     return request(url, {
@@ -458,7 +469,7 @@ export async function brokerCredentialCall(opts: {
   if (body.mergeQuestionFor !== undefined) {
     if (!claims.autoPilot || method !== "GET" || body.mergeStatusFor !== undefined || body.body !== undefined)
       return deny(400, "bad_request", "Use an auto-pilot GET with only the merge question and no body.", rec.host);
-    const status = await mergeStatus(parsed, body.mergeQuestionFor, github);
+    const status = await mergeStatus(parsed, body.mergeQuestionFor, forge);
     if (status.status !== 200) return status;
     const target = "openTarget" in status ? status.openTarget : undefined;
     if (!target)
@@ -479,7 +490,7 @@ export async function brokerCredentialCall(opts: {
     const mergeContext = await verifiedPullContext(
       target,
       base,
-      github,
+      forge,
       opts.reviews,
       mergeUrl ? { mergeUrl, actorId: claims.actorId } : undefined,
     );
@@ -491,7 +502,7 @@ export async function brokerCredentialCall(opts: {
   };
   if (body.mergeStatusFor !== undefined) {
     if (method !== "GET") return deny(400, "bad_request", "Merge status is read-only. Use GET.", rec.host);
-    const status = await mergeStatus(parsed, body.mergeStatusFor, github);
+    const status = await mergeStatus(parsed, body.mergeStatusFor, forge);
     if (!claims.autoPilot || !claims.chatReplyRunId || !("openTarget" in status) || !status.openTarget) return status;
     const mergeContext = await verifiedContext(status.openTarget, status.base);
     return mergeContext ? { status: status.status, json: status.json, mergeContext } : status;
@@ -503,15 +514,19 @@ export async function brokerCredentialCall(opts: {
           parsed,
           typeof body.body === "string" ? body.body : undefined,
           opts.reviews,
-          github,
+          forge,
           opts.approvedMerge ? true : undefined,
           opts.approvalRevision,
           opts.fullAutonomy,
         )
       : null;
-  if (typeof merge === "string") return deny(403, "auto_pilot_merge_held", merge, rec.host);
+  if (typeof merge === "string") {
+    const code = "auto_pilot_merge_held";
+    const why = isGitLab(parsed) ? `${code}: ${brokerAuditError(merge, rec.secret, maskSecretLiterals)}` : undefined;
+    return deny(403, code, merge, rec.host, why);
+  }
   if (!merge && opts.approvedMerge)
-    return deny(403, "auto_pilot_merge_held", "Only a reviewed GitHub pull request can use consent.", rec.host);
+    return deny(403, "auto_pilot_merge_held", "Only a reviewed GitHub or GitLab change can use consent.", rec.host);
   if (merge?.needsConsent && !opts.approvedMerge) {
     const reason = `auto-pilot holds this merge: commit ${merge.target.sha} needs a person to approve this merge.`;
     return {
@@ -537,16 +552,23 @@ export async function brokerCredentialCall(opts: {
   let result: BrokerResult;
   let action = opts.approvedMerge ? "credential.broker.merge_consent" : undefined;
   if (merge?.fullAutonomy) action ??= "credential.broker.full_autonomy_merge";
-  if (merge?.readyPullId) {
+  if (merge && merge.target.host === GITLAB.host) {
+    action ??= merge.queuePullId ? "credential.broker.merge_queue" : undefined;
+    result = await submitMergeRequest(forge, merge.target, !!merge.queuePullId);
+  } else if (merge?.readyPullId) {
     action = "credential.broker.ready";
-    result = await markReady(github, merge.readyPullId, merge.target.sha);
+    result = await markReady(forge, merge.readyPullId, merge.target.sha);
   } else if (merge?.queuePullId) {
     action ??= "credential.broker.merge_queue";
-    result = await enqueuePull(github, merge.queuePullId, merge.target.sha);
+    result = await enqueuePull(forge, merge.queuePullId, merge.target.sha);
   } else {
     result = await request(parsed, {
       method,
-      headers: brokerRequestHeaders(rec, callerHeaders(body.headers), actor),
+      headers: brokerRequestHeaders(
+        rec,
+        callerHeaders(body.headers, claims.autoPilot && method !== "GET" && takesJson(parsed)),
+        actor,
+      ),
       ...(typeof body.body === "string" ? { body: body.body } : {}),
     });
   }

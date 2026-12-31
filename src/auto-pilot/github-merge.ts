@@ -1,7 +1,7 @@
 import type { BrokerResult } from "../api/credential-broker.ts";
 import { errMessage } from "../util/errors.ts";
 
-export type GitHubRequest = (path: string, body?: string) => Promise<BrokerResult>;
+export type ForgeRequest = (path: string, body?: string, method?: "POST" | "PUT") => Promise<BrokerResult>;
 
 const githubGraphqlConnectionMaximum = 100;
 const pullQuery = `query ReviewedPull($owner: String!, $repo: String!, $number: Int!, $gate: Boolean!, $after: String, $checksAfter: String) {
@@ -30,7 +30,7 @@ const enqueueMutation = `mutation EnqueueReviewedPullRequest($input: EnqueuePull
   enqueuePullRequest(input: $input) { mergeQueueEntry { id } }
 }`;
 
-function read<T>(result: BrokerResult): { json: T } | { why: string } {
+export function read<T>(result: BrokerResult): { json: T } | { why: string } {
   const { status, body, error, message } = result.json as {
     status?: number;
     body?: string;
@@ -38,12 +38,23 @@ function read<T>(result: BrokerResult): { json: T } | { why: string } {
     message?: string;
   };
   if (error) return { why: `${error}: ${message}` };
-  if (status !== 200 || typeof body !== "string") return { why: `GitHub answered HTTP ${status}: ${body ?? ""}` };
+  if (status !== 200 || typeof body !== "string") return { why: `HTTP ${status}: ${body ?? ""}` };
   try {
     return { json: JSON.parse(body) as T };
   } catch (err) {
-    return { why: `GitHub's answer was not JSON: ${errMessage(err)}: ${body}` };
+    return { why: `the answer was not JSON: ${errMessage(err)}: ${body}` };
   }
+}
+
+export interface ReadPull {
+  id: string;
+  state: string;
+  headRefOid: string;
+  baseRefOid: string;
+  isMergeQueueEnabled: boolean;
+  isInMergeQueue: boolean;
+  isDraft: boolean;
+  autoMergeRequest?: { enabledAt: string } | null;
 }
 
 type Page<T> = { nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
@@ -105,7 +116,7 @@ function checkFailure(checks: Check[]): string | undefined {
 }
 
 async function pullPage(
-  request: GitHubRequest,
+  request: ForgeRequest,
   owner: string,
   repo: string,
   number: number,
@@ -119,15 +130,7 @@ async function pullPage(
     errors?: unknown;
     data?: {
       repository?: {
-        pullRequest?: {
-          id: string;
-          state: string;
-          headRefOid: string;
-          baseRefOid: string;
-          isMergeQueueEnabled: boolean;
-          isInMergeQueue: boolean;
-          isDraft: boolean;
-          autoMergeRequest: { enabledAt: string } | null;
+        pullRequest?: ReadPull & {
           mergeStateStatus: string;
           statusCheckRollup: { commit: { oid: string }; contexts: Page<Check> } | null;
           reviewThreads: Page<{ isResolved: boolean }>;
@@ -150,7 +153,7 @@ async function pullPage(
   return { json: pr };
 }
 
-export async function readPull(request: GitHubRequest, owner: string, repo: string, number: number, head?: string) {
+export async function readPull(request: ForgeRequest, owner: string, repo: string, number: number, head?: string) {
   const cursors = new Set<string>();
   let after: string | undefined;
   let checksAfter: string | undefined;
@@ -188,14 +191,14 @@ export async function readPull(request: GitHubRequest, owner: string, repo: stri
   }
 }
 
-export async function compareBase(request: GitHubRequest, repo: string, base: string, head: string) {
+export async function compareBase(request: ForgeRequest, repo: string, base: string, head: string) {
   return read<{
     merge_base_commit?: { sha?: string };
     files?: { filename: string; previous_filename?: string; status: string; patch?: string }[];
   }>(await request(`/repos/${repo}/compare/${base}...${head}?per_page=1`));
 }
 
-export async function markReady(request: GitHubRequest, pullRequestId: string, head: string): Promise<BrokerResult> {
+export async function markReady(request: ForgeRequest, pullRequestId: string, head: string): Promise<BrokerResult> {
   const query = `mutation ReadyReviewedPull($input: MarkPullRequestReadyForReviewInput!) {
     markPullRequestReadyForReview(input: $input) { pullRequest { id isDraft headRefOid } }
   }`;
@@ -216,7 +219,7 @@ export async function markReady(request: GitHubRequest, pullRequestId: string, h
 }
 
 export async function enqueuePull(
-  request: GitHubRequest,
+  request: ForgeRequest,
   pullRequestId: string,
   expectedHeadOid: string,
 ): Promise<BrokerResult> {
