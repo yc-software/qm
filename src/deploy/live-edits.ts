@@ -93,11 +93,10 @@ export function createLiveEdits(deps: LiveEditDeps) {
   }
 
   async function behindOf(d: PublishedApp, wanted: string): Promise<"files" | "restart" | undefined> {
-    if (!deps.provider.liveEdit) return undefined;
-    const placed = await deps.provider.placed?.(d);
-    const applied = (d.appliedVersion ?? d.currentVersion) === d.currentVersion;
-    if (placed ? placed.commit !== wanted : !applied) return "files";
-    return applied && (!placed || placed.started) ? undefined : "restart";
+    if (!deps.provider.placed) return undefined;
+    const placed = await deps.provider.placed(d);
+    if (placed?.commit !== wanted) return "files";
+    return placed.started ? undefined : "restart";
   }
 
   async function savedHeadOf(d: PublishedApp) {
