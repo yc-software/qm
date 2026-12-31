@@ -150,6 +150,7 @@ const { vite, dom, close } = await browserEnv({
         return json({ error: "confirm_credential_exposure", message: confirmExposure }, 409);
       return json({ credential: { grantId: "g-2" } });
     }
+    if (path === "/api/admin/slack-config-token") return json({ configured: true, warning: "Wrong workspace." });
     if (path.startsWith("/api/personas/") && path.endsWith("/slack"))
       return slackStatus ? json(slackStatus) : json({ error: "internal", message: "Slack is unavailable" }, 500);
     if (path.startsWith("/api/personas/") && path.endsWith("/access")) {
@@ -858,6 +859,14 @@ test("a failed Slack install explains itself on the bot's page, and an admin can
   assert.ok(section().querySelector('input[name="botToken"]'));
   button(section(), "Cancel").click();
   assert.ok(button(section(), "Reconnect"));
+  slackStatus = { status: "unconnected", hasOrgConfigToken: false, publicUrlConfigured: true };
+  await mountPage("p-ada");
+  await settle();
+  button(section(), "Add Slack app").click();
+  section().querySelector<HTMLInputElement>('input[name="token"]')!.value = "xoxe-1-other";
+  button(section(), "Create app").click();
+  await settle();
+  assert.equal(section().querySelector('[role="alert"]')?.textContent, "No bot app was created. Wrong workspace.");
   assert.equal(
     calls.some((c) => c.path.endsWith("/slack/create")),
     false,

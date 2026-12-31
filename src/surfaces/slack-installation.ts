@@ -19,7 +19,7 @@ import {
 } from "../credentials/secret-store.ts";
 import { SLACK_AUTH_ERRORS } from "../slack/payloads.ts";
 import type { EnvelopeStaging } from "../slack/envelope-staging.ts";
-import { errMessage, reportFailure, swallowAs } from "../util/errors.ts";
+import { errMessage, swallowAs } from "../util/errors.ts";
 import { constantTimeEqual } from "../util/crypto.ts";
 import { publicFetch } from "../util/network.ts";
 import { slackAppIconPng } from "./slack-app-icon.ts";
@@ -104,6 +104,7 @@ interface SlackInstallationStatus {
 
 interface SlackConfigTokenStatus {
   configured: boolean;
+  warning?: string;
   hasRefreshToken: boolean;
   expiresAt?: number;
   updatedAt?: number;
@@ -241,8 +242,8 @@ function formatSlackError(method: string, data: SlackApiResult): string {
   return details ? `${method}: ${data.error ?? "unknown"} (${details})` : `${method}: ${data.error ?? "unknown"}`;
 }
 
-function wrongWorkspace(message: string): Error {
-  return Object.assign(new Error(message), { code: "wrong_workspace" });
+function installFailure(code: "wrong_workspace" | "invalid_state", message: string): Error {
+  return Object.assign(new Error(message), { code });
 }
 
 export function createSlackInstallationStore(
@@ -764,6 +765,16 @@ export function createSlackInstallationStore(
       } else if (accessToken && !accessToken.startsWith("xoxe.xoxp-")) {
         throw new Error("Slack App Configuration access token must start with xoxe.xoxp-.");
       }
+      const owner =
+        workspace && accessToken
+          ? await callSlack("auth.test", accessToken).catch(
+              swallowAs("slack-app: verify configuration token workspace", undefined),
+            )
+          : undefined;
+      const authorized =
+        workspace && workspace !== "unverified" && matchesWorkspace(workspace, owner?.team_id, owner?.enterprise_id)
+          ? workspace
+          : undefined;
       const updatedAt = Date.now();
       const [accessTokenEnc, refreshTokenEnc] = await Promise.all([
         accessToken ? secrets.put(secretName("config-access"), accessToken) : Promise.resolve(undefined),
@@ -772,7 +783,7 @@ export function createSlackInstallationStore(
       await putConfigToken({
         kind: "config-token",
         orgId,
-        ...(workspace && workspace !== "unverified" ? { personaWorkspace: workspace } : {}),
+        ...(authorized ? { personaWorkspace: authorized } : {}),
         ...(accessTokenEnc ? { accessTokenEnc } : {}),
         ...(refreshTokenEnc ? { refreshTokenEnc } : {}),
         expiresAt,
@@ -781,6 +792,11 @@ export function createSlackInstallationStore(
       });
       return {
         configured: true,
+        ...(workspace && !authorized
+          ? {
+              warning: `Token saved for setting up the main QM app only. ${owner?.team_id ? "It belongs to a different Slack workspace" : "Slack didn't confirm its workspace"}, so it can't manage bot apps. Generate one in your organization's workspace and save it here.`,
+            }
+          : {}),
         hasRefreshToken: Boolean(refreshToken),
         expiresAt,
         updatedAt,
@@ -904,7 +920,7 @@ export function createSlackInstallationStore(
       const redirectUri = oauthCallbackUrl();
       if (!redirectUri) throw new Error("PUBLIC_WEB_URL is not configured.");
       const dot = input.state.indexOf(".");
-      if (dot <= 0) throw new Error("Invalid OAuth state");
+      if (dot <= 0) throw installFailure("invalid_state", "Invalid OAuth state");
       const target = input.state.slice(0, dot);
       const personaId = target === BASE_TARGET ? undefined : target;
       const storageKey = keyFor(personaId);
@@ -917,7 +933,7 @@ export function createSlackInstallationStore(
         !rec.clientId ||
         !rec.clientSecretEnc
       ) {
-        throw new Error("OAuth state mismatch or no pending Slack app install found.");
+        throw installFailure("invalid_state", "OAuth state mismatch or no pending Slack app install found.");
       }
       if (personaId && (!rec.personaWorkspace || rec.personaId !== personaId))
         throw new Error("Re-create the persona app for this workspace.");
@@ -931,10 +947,7 @@ export function createSlackInstallationStore(
           redirect_uri: redirectUri,
         }).toString(),
         true,
-      ).catch((error: unknown) => {
-        reportFailure("slack-installation: exchange OAuth code", error, `target=${target}`);
-        throw error;
-      });
+      );
       const botToken = exchanged.access_token;
       if (!botToken || !botToken.startsWith("xoxb-")) {
         throw new Error("Slack OAuth did not return a bot token (xoxb-).");
@@ -942,24 +955,20 @@ export function createSlackInstallationStore(
       const teamObj = typeof exchanged.team === "object" && exchanged.team ? exchanged.team : undefined;
       const teamId = teamObj?.id ?? exchanged.team_id;
       if (personaId) {
-        try {
-          const workspace = await requireWorkspace(input.workspace);
-          const auth = await callSlack("auth.test", botToken);
-          const enterpriseId = exchanged.enterprise?.id ?? exchanged.enterprise_id ?? auth.enterprise_id;
-          if (!matchesWorkspace(workspace, auth.team_id, auth.enterprise_id))
-            throw wrongWorkspace(
-              auth.team_id !== workspace.teamId
-                ? "Slack OAuth bot team differs from the organization's workspace."
-                : "Slack OAuth bot enterprise differs from the organization's workspace.",
-            );
-          if (!matchesWorkspace(workspace, teamId, enterpriseId))
-            throw wrongWorkspace("Slack OAuth exchange disagrees with the bot's verified workspace.");
-          if (!matchesWorkspace(rec.personaWorkspace, teamId, enterpriseId))
-            throw wrongWorkspace("Slack workspace changed since the app was created.");
-        } catch (error) {
-          reportFailure("slack-installation: verify persona OAuth workspace", error, `persona=${personaId}`);
-          throw error;
-        }
+        const workspace = await requireWorkspace(input.workspace);
+        const auth = await callSlack("auth.test", botToken);
+        const enterpriseId = exchanged.enterprise?.id ?? exchanged.enterprise_id ?? auth.enterprise_id;
+        if (!matchesWorkspace(workspace, auth.team_id, auth.enterprise_id))
+          throw installFailure(
+            "wrong_workspace",
+            auth.team_id !== workspace.teamId
+              ? "Slack OAuth bot team differs from the organization's workspace."
+              : "Slack OAuth bot enterprise differs from the organization's workspace.",
+          );
+        if (!matchesWorkspace(workspace, teamId, enterpriseId))
+          throw installFailure("wrong_workspace", "Slack OAuth exchange disagrees with the bot's verified workspace.");
+        if (!matchesWorkspace(rec.personaWorkspace, teamId, enterpriseId))
+          throw installFailure("wrong_workspace", "Slack workspace changed since the app was created.");
       }
       const teamName = teamObj?.name ?? (typeof exchanged.team === "string" ? exchanged.team : undefined);
       const updatedAt = Date.now();

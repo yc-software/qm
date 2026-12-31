@@ -1,6 +1,6 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { api } from "./core-fetch";
-import { errMessage } from "../../chassis/src/errors";
+import { errMessage, swallow } from "../../chassis/src/errors";
 import { can } from "./shell-state";
 
 interface PersonaSlackStatus {
@@ -72,7 +72,8 @@ export async function loadPersonaSlack(personaId: string, redraw: () => void): P
   } catch (e) {
     if (seq !== loadSeq || !state || state.personaId !== personaId) return;
     state.loading = false;
-    state.error ||= errMessage(e, "Couldn't load Slack app status.");
+    if (state.error) swallow("persona slack: load status", e);
+    else state.error = errMessage(e, "Couldn't load Slack app status.");
   }
   redraw();
 }
@@ -145,7 +146,11 @@ export function personaSlackSection(
     const createBody = raw.startsWith("xoxe.") ? { configToken: raw } : { refreshToken: raw };
     await act("Couldn't save config token.", async () => {
       if (isOrgAdmin && form.has("saveOrg")) {
-        await api("/api/admin/slack-config-token", { method: "PUT", body: JSON.stringify(tokenBody) });
+        const saved = await api<{ warning?: string }>("/api/admin/slack-config-token", {
+          method: "PUT",
+          body: JSON.stringify(tokenBody),
+        });
+        if (saved.warning) throw new Error(`No bot app was created. ${saved.warning}`);
         await runCreate({});
       } else {
         await runCreate(createBody);

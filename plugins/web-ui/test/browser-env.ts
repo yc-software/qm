@@ -44,6 +44,8 @@ export async function browserEnv(
     sessionStorage: win.sessionStorage,
     navigator: win.navigator,
     HTMLElement: win.HTMLElement,
+    HTMLFormElement: win.HTMLFormElement,
+    FormData: win.FormData,
     HTMLAnchorElement: win.HTMLAnchorElement,
     HTMLDetailsElement: win.HTMLDetailsElement,
     HTMLInputElement: win.HTMLInputElement,

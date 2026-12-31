@@ -7,6 +7,7 @@ import { SettingState } from "./setting-state.ts";
 const SLACK_ERRORS: Record<string, string> = {
   slack_install_cancelled:
     "The install was cancelled in Slack. Choose Add to Slack in your QM conversation when you're ready.",
+  ratelimited: "Slack is limiting requests. Wait a minute, then choose Add to Slack again.",
   workspace_already_connected: "That Slack workspace is already connected to another QM workspace.",
   workspace_not_enabled: "QM can't be added to that Slack workspace. Choose your own company's workspace.",
 };

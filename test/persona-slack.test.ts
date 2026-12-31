@@ -154,7 +154,7 @@ describe("unified slackInstallationStore provisioning", () => {
           });
         }
         if (url.endsWith("/auth.test")) {
-          assert.ok(new Headers(init?.headers).get("authorization")?.startsWith("Bearer xoxb-"));
+          assert.match(new Headers(init?.headers).get("authorization")!, /^Bearer (xoxb-|xoxe\.xoxp-)/);
           if (throttleAuth) return new Response("busy", { status: 429, headers: { "retry-after": "3" } });
           return Response.json({
             ok: true,
@@ -191,12 +191,22 @@ describe("unified slackInstallationStore provisioning", () => {
       assert.equal(await store.get(), null);
       const baseState = new URL(baseCreated.oauthAuthorizeUrl).searchParams.get("state")!;
       const errors = t.mock.method(console, "error", () => {});
+      const landing = async (state: string) => {
+        const callback = mockRes();
+        await slackOAuthCallback({
+          url: new URL(`https://qm.example.com/callback?code=busy&state=${encodeURIComponent(state)}`),
+          res: callback.res,
+          tenant,
+          deps: { slackInstallation: store, publicUrl: "https://qm.example.com" },
+        } as unknown as ApiCtx);
+        const { pathname, searchParams } = new URL(String(callback.res.getHeader("location")));
+        return [pathname, searchParams.get("slack_error")];
+      };
       throttleExchange = true;
-      await assert.rejects(store.completeOAuth({ code: "busy", state: baseState }), { code: "ratelimited" });
-      assert.equal(errors.mock.callCount(), 1);
-      errors.mock.restore();
+      assert.deepEqual(await landing(baseState), ["/settings/slack-settings", "ratelimited"]);
       throttleExchange = false;
-      await assert.rejects(store.completeOAuth({ code: "code-base", state: `${baseState}0` }), /state mismatch/);
+      assert.match((await landing(`${baseState}0`))[1]!, /state mismatch/);
+      assert.equal(errors.mock.callCount(), 1);
       const baseDone = await store.completeOAuth({ code: "code-base", state: baseState });
       assert.equal(baseDone.personaId, undefined);
       assert.equal((await store.get())?.signingSecret, "sign-1");
@@ -248,16 +258,9 @@ describe("unified slackInstallationStore provisioning", () => {
       await assert.rejects(store.completeOAuth({ code: "unused", state: personaState }), /Re-create/);
       await map.put(key, pending);
       throttleAuth = true;
-      const callback = mockRes();
-      await slackOAuthCallback({
-        url: new URL(`https://qm.example.com/callback?code=busy&state=${encodeURIComponent(personaState)}`),
-        res: callback.res,
-        tenant,
-        deps: { slackInstallation: store, publicUrl: "https://qm.example.com" },
-      } as unknown as ApiCtx);
-      const landed = new URL(String(callback.res.getHeader("location")));
-      assert.equal(landed.pathname, "/bots/p-1/manage");
-      assert.equal(landed.searchParams.get("slack_error"), "ratelimited");
+      assert.deepEqual(await landing(personaState), ["/bots/p-1/manage", "ratelimited"]);
+      assert.equal(errors.mock.callCount(), 2);
+      errors.mock.restore();
       throttleAuth = false;
       await assert.rejects(store.completeOAuth({ workspace, code: "wrong-team", state: personaState }), {
         code: "wrong_workspace",
@@ -515,9 +518,15 @@ describe("unified slackInstallationStore provisioning", () => {
       const orgTokenCalls: string[] = [];
       let rotateOk = true;
       let duringRotation: (() => Promise<unknown>) | undefined;
+      let configOwner: Record<string, unknown> | undefined;
       const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
         const method = String(input).split("/").pop()!;
-        if (method === "auth.test") return Response.json({ ok: true, team_id: "T0BYO", bot_id: "B0BYO" });
+        if (method === "auth.test") {
+          const bearer = new Headers(init?.headers).get("authorization")!;
+          if (configOwner && bearer.startsWith("Bearer xoxe.")) return Response.json(configOwner);
+          const enterprise_id = bearer.endsWith("-grid") ? "E1" : undefined;
+          return Response.json({ ok: true, team_id: "T0BYO", bot_id: "B0BYO", enterprise_id });
+        }
         if (method === "bots.info") return Response.json({ ok: true, bot: { app_id: "A0BYO" } });
         if (method === "tooling.tokens.rotate") {
           await duringRotation?.();
@@ -562,5 +571,22 @@ describe("unified slackInstallationStore provisioning", () => {
       await assert.rejects(create(), /changed during rotation/);
       assert.equal((await store.configTokenStatus()).configured, false);
       assert.deepEqual(orgTokenCalls, ['apps.manifest.delete {"app_id":"A0BYO"}']);
+      duringRotation = undefined;
+      const save = async (owner: Record<string, unknown>, token: object = { refreshToken: "xoxe-1-next" }) => {
+        configOwner = owner;
+        const { warning } = await store.setConfigToken({ ...enroll, ...token });
+        assert.equal((await store.configTokenStatus()).configured, true);
+        const usable = (await store.appStatus("p-2", undefined, enroll.workspace)).hasOrgConfigToken;
+        assert.equal(usable, !warning);
+        return warning;
+      };
+      assert.match((await save({ ok: true, team_id: "T2" }))!, /different Slack workspace/);
+      assert.match((await save({ ok: true, team_id: "T2" }, { accessToken: "xoxe.xoxp-x" }))!, /different Slack/);
+      assert.match((await save({ ok: true, team_id: "T0BYO", enterprise_id: "E1" }))!, /different Slack workspace/);
+      assert.match((await save({ ok: false, error: "fatal_error" }))!, /didn't confirm/);
+      assert.equal(await save({ ok: true, team_id: "T0BYO" }), undefined);
+      await store.set({ botToken: "xoxb-grid", teamId: "T0BYO", updatedBy: "admin" });
+      assert.equal(await save({ ok: true, team_id: "T0BYO", enterprise_id: "E1" }), undefined);
+      assert.match((await save({ ok: true, team_id: "T0BYO" }))!, /different Slack workspace/);
     }));
 });
