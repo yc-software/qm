@@ -245,7 +245,7 @@ function choiceRow(
 
 function openBehaviorRow(): TemplateResult {
   return choiceRow(
-    "When QM opens",
+    `When ${brandName()} opens`,
     "Reopen the conversations you had open last time, or start on a new chat.",
     [
       { value: false, label: "Last session" },
@@ -271,7 +271,7 @@ function pinPromptRow(): TemplateResult {
 
 function sendWhileWorkingRow(): TemplateResult {
   return choiceRow(
-    "Sending while QM is working",
+    `Sending while ${brandName()} is working`,
     `Steer folds your message into the running task instead of waiting for it to finish. Press ${modKey}↵ to do the other one for a single message.`,
     [
       { value: false, label: "Queue" },
@@ -391,7 +391,7 @@ function desktopRow(): TemplateResult {
     <div class="settings-row">
       <div class="settings-row-copy">
         <div class="settings-row-title">Desktop app</div>
-        <div class="settings-row-note">QM for Mac. Requires Apple Silicon and macOS 13 or later.</div>
+        <div class="settings-row-note">${brandName()} for Mac. Requires Apple Silicon and macOS 13 or later.</div>
       </div>
       <a class="btn settings-row-action" href=${desktopDownloadUrl()} target="_blank" rel="noreferrer noopener">
         ${icon(Download, 15)}<span>Download for Mac</span>
