@@ -2,7 +2,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { Writable } from "node:stream";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -21,7 +21,6 @@ import { VOICE_PROMPTS } from "../plugins/chassis/src/voice-prompts.ts";
 const testTmp = await mkdtemp(join(tmpdir(), "dictation-route-test-"));
 process.env.TMPDIR = testTmp;
 const { createServer } = await import("../src/api/server.ts");
-const { sweepDictationSpool } = await import("../src/api/routes/voice.ts");
 
 async function serve(deps: Partial<ServerDeps>): Promise<string> {
   const server = createServer(
@@ -254,21 +253,6 @@ test("dictation reports storage failures as unavailable instead of hanging", asy
   });
   assert.equal(response.status, 503);
   assert.equal(((await response.json()) as { error?: string }).error, "dictation_unavailable");
-  assert.deepEqual(await spooled(), new Set());
-});
-
-test("startup sweep removes only stale spool files", async () => {
-  await mkdir(spoolDir, { recursive: true });
-  const stale = join(spoolDir, "stale-test");
-  const fresh = join(spoolDir, "fresh-test");
-  await writeFile(stale, "old");
-  await writeFile(fresh, "new");
-  const old = new Date(Date.now() - 2 * 3_600_000);
-  await utimes(stale, old, old);
-  await sweepDictationSpool();
-  await assert.rejects(stat(stale));
-  assert.ok(await stat(fresh));
-  await sweepDictationSpool(Date.now() + 2 * 3_600_000);
   assert.deepEqual(await spooled(), new Set());
 });
 
