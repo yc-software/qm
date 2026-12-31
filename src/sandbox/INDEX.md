@@ -50,6 +50,7 @@ Router (`src/sandbox/sandbox-routing.ts`):
 
 - The router has an optional method (process sessions, export, status, restart, blob staging, deep-idle reaping) when at least one constructed backend has it. Calling it on a handle whose backend lacks it throws `CapabilityUnsupportedError` and reports `capability_unsupported` once per backend and method (`src/sandbox/sandbox-routing.ts#requireCap`).
 - On backends whose profile sets `src/sandbox/sandbox.ts#parksOnTeardown` (local, E2B, AWS, Managed Agents), a plain teardown becomes `keepWarm` while the record has holders (`src/sandbox/sandbox-routing.ts#const held = parks`).
+- An error from a backend call on a handle has the handle's secret env values masked before it leaves the router, because a provider can quote the command, env exports included, when it refuses to start one (`src/sandbox/sandbox-routing.ts#maskExecutionError(error`). E2B quotes the command it was given, so its client passes the script in an env variable and gives E2B only a fixed line that runs it (`src/sandbox/e2b-client.ts#RUN_SCRIPT`).
 - Reports `io_pressure_high` once per episode when a command's load sample shows 60-second full IO pressure of 75% or more; the episode ends below 40% (`src/sandbox/sandbox-routing.ts#notePressure`).
 
 Egress and environment:

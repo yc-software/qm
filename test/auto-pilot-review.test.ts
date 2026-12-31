@@ -68,9 +68,10 @@ function pilot(dir: string, answer: string, facts: string[] = [], approval: { te
     credentialHost: async (handle) =>
       ({ "glab:1": "gitlab.com", "org-git": "GitLab.com:443", "gh:1": "github.com" })[handle],
     gitProxy: "https://core.test/v1/credentials/git/",
-    run: async () => async (command) => {
+    run: async () => async (command, input) => {
       try {
-        return { stdout: execFileSync("sh", ["-c", command], { cwd: dir, encoding: "utf8" }), stderr: "", code: 0 };
+        const options = { cwd: dir, encoding: "utf8", input, maxBuffer: Infinity } as const;
+        return { stdout: execFileSync("sh", ["-c", command], options), stderr: "", code: 0 };
       } catch (error) {
         return { stdout: "", stderr: String((error as { stderr?: string }).stderr), code: 1 };
       }
@@ -229,7 +230,7 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
       ask: async (system, prompt) => (system === TIER_REVIEWER_PROMPT ? reply() : turn.ask(system, prompt)),
       run: async () => {
         const run = await turn.run();
-        return (command) => run(step && command.includes(step) ? git + command : command);
+        return (command, input) => run(step && command.includes(step) ? git + command : command, input);
       },
     });
     const { tier } = (await refused.review({ dir, base: "main" })).record;
@@ -301,6 +302,18 @@ test("the tier reviewer sees a changed file's callers through imports, skills an
   assert.match(unresolved, /broken\/package\.json is not readable JSON/);
 });
 
+test("a change that names more files than one command argument can hold still gets a tier", async () => {
+  const { dir, sh } = checkout();
+  for (let i = 0; i < 700; i++) {
+    const at = join(dir, `${"long-name-".repeat(5)}${i}`);
+    mkdirSync(at);
+    writeFileSync(join(at, "package.json"), "{}");
+  }
+  sh("git add -A && git commit -qm many");
+  const { record } = await pilot(dir, ACCEPT).autoPilot.review({ dir, base: "main" });
+  assert.deepEqual(record.tier, { decision: "low-risk", reason: "copy" });
+});
+
 test("a base that already holds HEAD is refused, and the record keeps the commit the reviewed diff started at", async () => {
   const { dir, sh, head } = checkout();
   sh("git branch ahead && git checkout -q ahead && git commit -q --allow-empty -m later && git checkout -q change");
@@ -335,8 +348,8 @@ test("output the computer cut short is never reviewed", async () => {
     const run = await turn.run();
     const short = createAutoPilot({
       ...turn,
-      run: async () => async (command) => {
-        const r = await run(command);
+      run: async () => async (command, input) => {
+        const r = await run(command, input);
         return command.includes("mktemp") ? { ...r, stdout: cut(r.stdout) } : r;
       },
     });

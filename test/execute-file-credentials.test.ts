@@ -515,6 +515,13 @@ test("background start output masks the command's credential values", async (t) 
   assert.ok(!started.output.includes(SECRET_TOKEN));
   assert.ok(!started.output.includes(btoa(SECRET_TOKEN)));
   assert.ok(!JSON.stringify(await bg.registry.get(started.processId)).includes(SECRET_TOKEN));
+  bg.sandbox.startProcess = async (_h, _c, o) => {
+    throw new Error(`cannot start 'export API_TOKEN=${o?.env?.API_TOKEN}': argument list too long`);
+  };
+  await assert.rejects(
+    bg.ctx().backgroundStart("true", { purpose: "Run a job", credentials: ["token"] }),
+    /API_TOKEN=<redacted:credential>': argument list too long/,
+  );
 });
 
 test("a failed background writeback keeps the refresh for a later retry", async (t) => {
