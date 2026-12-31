@@ -85,11 +85,11 @@ export async function upFrontRequest(
   openedBy = recorded.replyRunId;
   if (elsewhere && rule.spend) return no("another conversation opened this PR", { absent: true });
   const replied = await deps.runs.get(recorded.replyRunId);
-  if (replied?.sessionId !== recorded.threadRef || (rule.live && replied.request.actor.id !== actorId))
+  if (replied?.sessionId !== recorded.threadRef || (rule.spend && replied.request.actor.id !== actorId))
     return no("the request that opened this PR is unavailable");
   const before = await askedMessage(deps.sessions, replied);
   if (before.why !== undefined) return no(before.why, replied.request.origin.kind === "human" ? {} : { absent: true });
-  if (rule.live && !personalRequest(replied, before.reply))
+  if (rule.spend && !personalRequest(replied, before.reply))
     return no("the request that opened this PR is not a plain personal message");
   const spent = await questions.spent(tenant, replied.id, recorded);
   if (spent) return no(spent, { disclosure: spent });

@@ -102,9 +102,9 @@ export async function chatMergeConsent(
     return claims.chatReplyRunId && (await openingChatRun(deps, live, claims.chatReplyRunId))?.sessionId;
   };
   const fromOpened = async (): Promise<Consent | NoUpFrontApproval> => {
+    if (deps.watch?.hold && !deps.questionOnly) return refuse(deps.watch.hold);
     const threadRef = await conversation(run);
-    if (!threadRef && !deps.lowRisk)
-      return { why: deps.watch?.hold ?? "this turn does not answer the person's own message", absent: true };
+    if (!threadRef && !deps.lowRisk) return { why: "this turn does not answer the person's own message", absent: true };
     const opened = await upFrontRequest(
       tenant,
       { ...deps, ask, rule, headBranch: deps.pull?.headBranch },

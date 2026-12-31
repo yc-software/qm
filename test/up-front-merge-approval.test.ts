@@ -32,6 +32,7 @@ test("an up-front merge request approves the PR it opened once, and nothing else
     world.judged = 0;
     assert.match(await later.watch(), /new instructions/, "a scheduled check returns to the person after any message");
     assert.equal(world.judged, 0, "without asking the judge");
+    assert.equal(await later.live("thanks"), 200);
   }
   const unclear = await kickoff("Build it and maybe merge", "low-risk");
   assert.match(await unclear.watch(), /needs clarification/, "an unclear request is not treated as no request");

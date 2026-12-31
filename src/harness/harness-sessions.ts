@@ -47,6 +47,7 @@ interface HarnessWake {
   at: number;
   from: number;
   events: HarnessEvent[];
+  continuesRunId?: string;
   firedAt?: number;
 }
 
@@ -173,7 +174,13 @@ function fold(session: HarnessSession, events: HarnessEvent[], at: number): Harn
   }
   if (next.pending.length && next.state !== "exited") next.state = "waiting";
   if (!next.stopRequested && events.some((e) => WAKE_KINDS.has(e.kind))) {
-    next.wakes.push({ seq: next.ackedSeq, at, from: next.sinceWakeFrom, events: next.sinceWake });
+    next.wakes.push({
+      seq: next.ackedSeq,
+      at,
+      from: next.sinceWakeFrom,
+      events: next.sinceWake,
+      ...(session.continuesRunId ? { continuesRunId: session.continuesRunId } : {}),
+    });
     next.sinceWake = [];
     next.sinceWakeFrom = next.ackedSeq + 1;
   }
@@ -232,11 +239,12 @@ function heldEvents(s: HarnessSession): HarnessEvent[] {
 
 function mergeWakes(wakes: HarnessWake[], firedAt: number): HarnessWake {
   const [first] = wakes;
+  const other = wakes.findIndex((wake) => wake.continuesRunId !== first!.continuesRunId);
+  const together = other < 0 ? wakes : wakes.slice(0, other);
   return {
-    seq: wakes.at(-1)!.seq,
-    at: first!.at,
-    from: first!.from,
-    events: wakeTail(wakes.flatMap((w) => w.events)),
+    ...first!,
+    seq: together.at(-1)!.seq,
+    events: wakeTail(together.flatMap((w) => w.events)),
     firedAt,
   };
 }
@@ -276,7 +284,7 @@ export function createHarnessSessions(deps: {
       fireKey: `harness:${s.id}:${wake.seq}`,
       surface: "monitor",
       threadRef: s.threadRef,
-      ...(s.continuesRunId ? { continuesRunId: s.continuesRunId } : {}),
+      ...(wake.continuesRunId ? { continuesRunId: wake.continuesRunId } : {}),
       redrivesHandOff: true,
       ...(s.destination ? { destination: s.destination } : {}),
     });
@@ -286,7 +294,8 @@ export function createHarnessSessions(deps: {
       wakes: current.wakes.filter((w) => w.seq > wake.seq),
       ...(outcome.authzFailed ? { enabled: false } : {}),
     }));
-    if (after) await dropIfDone(after);
+    if (after?.wakes.length) await deliver(after.id);
+    else if (after) await dropIfDone(after);
   }
 
   function claimable(c: HarnessSession, at: number) {
@@ -304,8 +313,9 @@ export function createHarnessSessions(deps: {
     let due: HarnessWake | undefined;
     const claimed = await store.update(id, (c) => {
       const next = claimable(c, now());
-      due = next.due;
-      return { ...c, wakes: due ? [due] : next.unseen };
+      const claiming = next.due;
+      due = claiming;
+      return { ...c, wakes: claiming ? [claiming, ...next.unseen.filter((w) => w.seq > claiming.seq)] : next.unseen };
     });
     if (!claimed) return;
     if (due) await fire(claimed, due);
