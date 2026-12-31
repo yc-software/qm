@@ -25,7 +25,7 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
   - One tool per page-declared client tool (`src/types.ts#ClientToolDeclaration`): `src/agent/agent-tools/client.ts#pageClientTools`.
   - Connector (MCP) tools, `tool_search`, `mcp_call`: `src/agent/agent-tools/mcp.ts#mcpTools`.
 - Which tools a turn gets and the turn-kind filters: see `src/agent/INDEX.md` (Tools the model gets).
-- Used from other directories: `src/agent/agent-tools/record.ts#capResultText` by `src/cron/script.ts#capResultText`; `src/agent/agent-tools/wrappers.ts#approvalCallText` by `src/api/action-approval.ts#approvalCallText` and `src/tools/sign-off.ts#approvalCallText`.
+- Used from other directories: `src/agent/agent-tools/record.ts#capResultText` by `src/cron/script.ts#capResultText`; `src/agent/agent-tools/wrappers.ts#approvalCallText` by `src/api/action-approval.ts#approvalCallText`.
 
 ## Can and can't
 
