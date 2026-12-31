@@ -2939,6 +2939,17 @@ export function createChatSurface(
       out?.state === "exited"
         ? `exited${out.exitCode !== undefined ? ` (${out.exitCode})` : ""}`
         : timeLeft(j.expiresAt);
+    const head = html`
+      ${icon(Terminal, 13)}
+      ${
+        j.purpose
+          ? html`<span class="bg-row-cmd bg-job-purpose">${j.purpose}</span>`
+          : html`<code class="bg-row-cmd">${j.command}</code>`
+      }
+      <span class="bg-row-meta">started ${relTime(j.startedAt)} · ${status}</span>
+    `;
+    if (appState.me?.impersonatedBy)
+      return html`<div class="bg-row watch"><div class="bg-row-head static">${head}</div></div>`;
     return html`
       <div class="bg-row ${open ? "open" : ""}">
         <button
@@ -2948,13 +2959,7 @@ export function createChatSurface(
           ${tip(open ? "Hide output" : "Show live output")}
           @click=${() => toggleJobOutput(j.processId)}
         >
-          ${icon(Terminal, 13)}
-          ${
-            j.purpose
-              ? html`<span class="bg-row-cmd bg-job-purpose">${j.purpose}</span>`
-              : html`<code class="bg-row-cmd">${j.command}</code>`
-          }
-          <span class="bg-row-meta">started ${relTime(j.startedAt)} · ${status}</span>
+          ${head}
           <span class="bg-row-toggle">${icon(ChevronRight, 13)}</span>
         </button>
         ${open ? html`<pre class="bg-row-output">${j.purpose ? `${j.command}\n\n` : ""}${out ? out.text || "(no output yet)" : "Loading output…"}</pre>` : nothing}
