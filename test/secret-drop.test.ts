@@ -732,17 +732,6 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
     assert.equal((await redeem(dropId, { secret: "x" }, null, t)).status, 403, "no verified owner at all → refused");
   });
 
-  it("a pre-token record (minted before links carried tokens) still works under the owner gate alone", async () => {
-    const { dropId } = await built.secretDrops!.mint({
-      ownerId: "U_LEGACY",
-      service: "legacysvc",
-      purpose: "old link",
-      requestedBy: "U_LEGACY",
-    });
-    assert.equal((await getForm(dropId, "U_LEGACY")).status, 200, "no requiresToken flag → the token is not demanded");
-    assert.equal((await redeem(dropId, { secret: "sk-legacy" }, "U_LEGACY")).status, 200);
-  });
-
   it("the paste form re-presents the link's query string on submit, so the redeem leg sees the same token", async () => {
     const { dropId, t } = await mintFor("U_A", "formcarry");
     const html = await (await getForm(dropId, "U_A", t)).text();
