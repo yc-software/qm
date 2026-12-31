@@ -188,16 +188,12 @@ async function sync(ctx: ApiCtx) {
   return result ? sendJson(res, 200, result) : sendJson(res, 410, { error: "gone" });
 }
 
-async function archive(ctx: ApiCtx, input: Omit<SessionArchive, "body" | "label"> & { label?: string }) {
+async function archive(ctx: ApiCtx, input: Omit<SessionArchive, "body">) {
   const archives = ctx.deps.sessionArchives;
   if (!archives) return archivesOff(ctx);
   const parsed = sessionArchiveBody.safeParse(ctx.body);
   if (!parsed.success) return sendJson(ctx.res, 400, { error: "bad_request", message: parsed.error.message });
-  const saved = await archives.save({
-    ...input,
-    label: input.label ?? parsed.data.label ?? "coding session",
-    body: parsed.data,
-  });
+  const saved = await archives.save({ ...input, body: parsed.data });
   audit(ctx, {
     principalId: input.createdBy,
     action: "session.archive",
@@ -213,11 +209,7 @@ async function archiveFromConversation(ctx: ApiCtx) {
   const scope = uploadScope(capability, capability.actorId);
   if (!scope || !(await scopeAuthorized(ctx, capability.actorId, scope)))
     return sendJson(ctx.res, 403, { error: "forbidden" });
-  return archive(ctx, {
-    ownerScopeId: scope,
-    createdBy: capability.actorId,
-    ...(capability.destination ? { destination: capability.destination } : {}),
-  });
+  return archive(ctx, { ownerScopeId: scope, createdBy: capability.actorId });
 }
 
 async function archiveFromBridge(ctx: ApiCtx) {
@@ -227,12 +219,7 @@ async function archiveFromBridge(ctx: ApiCtx) {
   const session = await deps.harness.get(id);
   if (!session || session.ownerScopeId !== capability.scopeId || !samePerson(session.owner, capability.actorId))
     return sendJson(res, 410, { error: "gone" });
-  return archive(ctx, {
-    ownerScopeId: session.ownerScopeId,
-    createdBy: session.owner,
-    ...(session.destination ? { destination: session.destination } : {}),
-    label: `Claude Code: ${session.purpose}`,
-  });
+  return archive(ctx, { ownerScopeId: session.ownerScopeId, createdBy: session.owner });
 }
 
 async function collector(ctx: ApiCtx) {
