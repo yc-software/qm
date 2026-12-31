@@ -7,7 +7,7 @@ import type { ComputerToolCall } from "../sessions/session-store.ts";
 import type { SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
 import type { ScopeId } from "../types.ts";
 import { conversationWebUrl, fileWebUrl } from "../util/conversation-links.ts";
-import { reportFailure } from "../util/errors.ts";
+import { errMessage, reportFailure } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
 import type { HarnessSession } from "./harness-sessions.ts";
 
@@ -150,26 +150,26 @@ export function createSessionArchives(deps: SessionArchivesDeps) {
     logPaths: readonly string[],
   ): Promise<SavedArchive> {
     const sessions = (await deps.liveHarnessSessions(computer.ownerScopeId)).filter((s) => s.sandboxId === computer.id);
+    let readFailed: string | undefined;
     const calls = await deps
       .toolCallsOnComputer(computer.ownerScopeId, computer.id, Date.parse(computer.createdAt))
       .catch((error) => {
         reportFailure("session archive: read the agent's commands", error, computer.id);
+        readFailed = errMessage(error);
         return [];
       });
     const tasks = [...new Set(calls.flatMap((call) => call.title ?? []))];
+    const transcript = [
+      ...calls.map((call) => JSON.stringify({ ...call, url: conversationWebUrl(deps.webUrl, call.sessionId) })),
+      ...(readFailed ? [JSON.stringify({ readFailed })] : []),
+    ];
     const handle = await deps.sandbox.provision(computer.ownerScopeId, { sandboxId: computer.id });
     try {
       const work = `.qm-session-archive-${randomUUID()}`;
       const dir = `${handle.rootDir}/${work}`;
       await deps.sandbox.writeFile(handle, `${work}/collect-logs.mjs`, await deps.collectorSource());
-      if (calls.length)
-        await deps.sandbox.writeFile(
-          handle,
-          `${work}/agent-commands.jsonl`,
-          calls
-            .map((call) => JSON.stringify({ ...call, url: conversationWebUrl(deps.webUrl, call.sessionId) }))
-            .join("\n"),
-        );
+      if (transcript.length)
+        await deps.sandbox.writeFile(handle, `${work}/agent-commands.jsonl`, transcript.join("\n"));
       const command = [
         "node",
         shq(`${dir}/collect-logs.mjs`),
@@ -177,7 +177,7 @@ export function createSessionArchives(deps: SessionArchivesDeps) {
         `--label ${shq(`${tasks.length ? `${tasks.join("; ")} (${computer.name})` : computer.name}: ${reason}`)}`,
         `--since ${shq(new Date(computer.createdAt).toISOString())}`,
         `--out ${shq(`${dir}/out`)}`,
-        ...(calls.length ? [`--qm-transcript ${shq(`${dir}/agent-commands.jsonl`)}`] : []),
+        ...(transcript.length ? [`--qm-transcript ${shq(`${dir}/agent-commands.jsonl`)}`] : []),
         ...logPaths.map((path) => `--path ${shq(path)}`),
         ...sessions.flatMap((s) => [
           `--harness-dir "$HOME"/${shq(`.qm-harness/${s.id}`)}`,

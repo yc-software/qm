@@ -270,21 +270,12 @@ function supervisorCrash(line) {
 }
 
 function jsonProblems(name, entry) {
-  const failed = Object.entries(entry).filter(
-    ([key, value]) => key.startsWith("failed") && Array.isArray(value) && value.length,
-  );
   const level = entry.level ?? entry.severity;
   const error = entry.error ?? entry.err;
   const leveled = typeof level === "number" ? level >= PINO_ERROR_LEVEL : ERROR_LEVELS.has(String(level).toLowerCase());
+  if (!leveled && !(error && typeof error !== "boolean")) return false;
   const what = error?.message ?? error ?? entry.message ?? entry.msg;
-  const isError = leveled || (error && typeof error !== "boolean");
-  const described = typeof what === "string" ? what : JSON.stringify(entry);
-  const message = isError ? described : "";
-  const steps = failed.map(
-    ([key, value]) => `${key}: ${value.map((v) => (typeof v === "string" ? v : JSON.stringify(v))).join(", ")}`,
-  );
-  if (!message && !steps.length) return false;
-  note("error", name, [message, ...steps].filter(Boolean).join("; "));
+  note("error", name, typeof what === "string" ? what : JSON.stringify(entry));
   return true;
 }
 
@@ -349,6 +340,7 @@ function harnessProblems(name, text) {
 
 function qmProblems(name, text) {
   for (const call of entries(text)) {
+    if (call.readFailed) note("error", name, `reading the agent's commands failed: ${call.readFailed}`);
     const failedExit = typeof call.code === "number" && call.code !== 0;
     if (!call.isError && !call.timedOut && !failedExit) continue;
     let how = "failed";
