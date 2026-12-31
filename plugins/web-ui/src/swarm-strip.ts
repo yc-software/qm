@@ -144,11 +144,7 @@ export function createSwarmStrip(redraw: () => void) {
     </div>`;
   };
   const tree = (view: SwarmView, status: Map<string, Status>): TemplateResult[] => {
-    const children = new Map<string, SwarmPeer[]>();
-    for (const peer of view.peers) {
-      if (!peer.parentId) continue;
-      children.set(peer.parentId, [...(children.get(peer.parentId) ?? []), peer]);
-    }
+    const children = Map.groupBy(view.peers, (peer) => peer.parentId);
     const out: TemplateResult[] = [];
     const walk = (peer: SwarmPeer, seen: Set<string>): void => {
       if (seen.has(peer.id)) return;
