@@ -931,16 +931,14 @@ test("liveEdit: writes changed files into the running app, keeps executables, re
     ],
     deletedPaths: ["old.css"],
     restart: false,
+    commit: Promise.resolve("c2"),
   });
   assert.equal(edited, true);
-  const [tar, ...rest] = writes.slice(writesBefore);
-  assert.equal(rest.length, 0, "all files travel in one request");
+  assert.equal(writes.length, writesBefore + 1, "all files travel in one request");
+  const sent = await parseTar(Buffer.from(writes.at(-1)!.b64, "base64"));
   assert.deepEqual(
-    (await parseTar(Buffer.from(tar!.b64, "base64"))).map((f) => [f.path, f.data.toString()]),
-    [
-      ["src/App.jsx", "v2"],
-      ["bin/run", "#!/bin/sh"],
-    ],
+    sent.map((f) => `${f.path} ${f.data}`),
+    ["src/App.jsx v2", "bin/run #!/bin/sh"],
   );
   assert.match(execs.at(-1)!, /tar -xf .* && rm -f '\/app\/old.css' && cp -R .* && chmod \+x '\/app\/bin\/run'$/);
   assert.equal(execs.filter((c) => c.includes("setsid")).length, startsBefore, "no restart without one asked for");
@@ -949,6 +947,7 @@ test("liveEdit: writes changed files into the running app, keeps executables, re
     files: [],
     deletedPaths: [],
     restart: true,
+    commit: Promise.resolve("c2"),
   });
   assert.ok(
     execs.some((c) => c.includes("setsid") && c.includes("npm run dev")),
@@ -957,7 +956,7 @@ test("liveEdit: writes changed files into the running app, keeps executables, re
   assert.equal(counts.run, 1, "edits reuse the running microVM");
 });
 
-test("behind: says what a write that did not finish left the microVM without", async () => {
+test("placed: names the commit only once its files arrived, and started only once it runs", async () => {
   const daemon = fakeDaemon();
   let refuse: RegExp | undefined;
   const p = provider(fakeApi().api, (async (url, init) =>
@@ -965,21 +964,16 @@ test("behind: says what a write that did not finish left the microVM without", a
       ? new Response("", { status: 400 })
       : daemon.fetchImpl(url, init)) as typeof fetch);
   const d = publishedApp(ID);
-  const files = [{ path: "a.js", data: Buffer.from("x") }];
-  const app = version(localSnapshot("a.js", "1"));
-  const edit = () => p.liveEdit!(d, app, { files, deletedPaths: [], restart: true });
-  for (const [act, refused, left] of [
-    [() => p.apply(d, app), /a\.js/, "files"],
-    [edit, /\.tar/, "files"],
-    [edit, /setsid/, "restart"],
-  ] as const) {
-    refuse = refused;
-    await assert.rejects(act());
-    assert.equal(await p.behind!(d), left);
-    refuse = undefined;
-    await p.apply(d, app);
-    assert.equal(await p.behind!(d), undefined);
-  }
+  const app = version(localSnapshot("a.js", "1"), { commit: "c1" });
+  refuse = /a\.js/;
+  await assert.rejects(p.apply(d, app));
+  assert.deepEqual(await p.placed!(d), {});
+  refuse = /setsid/;
+  await assert.rejects(p.apply(d, app));
+  assert.deepEqual(await p.placed!(d), { commit: "c1" });
+  refuse = undefined;
+  await p.apply(d, app);
+  assert.deepEqual(await p.placed!(d), { commit: "c1", started: true });
 });
 
 test("liveEdit: reports false when no microVM is running the app", async () => {
@@ -989,6 +983,7 @@ test("liveEdit: reports false when no microVM is running the app", async () => {
     files: [{ path: "a.js", data: Buffer.from("x") }],
     deletedPaths: [],
     restart: false,
+    commit: Promise.resolve("c2"),
   });
   assert.equal(edited, false);
 });

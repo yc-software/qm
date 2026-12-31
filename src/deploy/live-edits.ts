@@ -92,6 +92,14 @@ export function createLiveEdits(deps: LiveEditDeps) {
     return current && draft ? draftVersion(current, draft) : current;
   }
 
+  async function behindOf(d: PublishedApp, wanted: string): Promise<"files" | "restart" | undefined> {
+    if (!deps.provider.liveEdit) return undefined;
+    const placed = await deps.provider.placed?.(d);
+    const applied = (d.appliedVersion ?? d.currentVersion) === d.currentVersion;
+    if (placed ? placed.commit !== wanted : !applied) return "files";
+    return applied && (!placed || placed.started) ? undefined : "restart";
+  }
+
   async function savedHeadOf(d: PublishedApp) {
     const draft = await store.draftOf(d.id);
     const commit = draft?.commit ?? currentVersionOf(d)?.commit;
@@ -166,7 +174,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
     const { next, deletedPaths } = change;
     const { draft } = base;
     const changedPaths = change.changed.map((f) => f.path);
-    const behind = await deps.provider.behind?.(before);
+    const behind = await behindOf(before, base.commit);
     const unchanged = !changedPaths.length && !deletedPaths.length;
     if (unchanged && !behind)
       return {
@@ -182,12 +190,13 @@ export function createLiveEdits(deps: LiveEditDeps) {
     const switched = draft?.hot !== hot;
     const restart = behind === "restart" || !hot || switched || changed.some((f) => DEPENDENCY_MANIFESTS.has(f.path));
     const target = { ...current, entrypoint: dev ?? current.entrypoint };
+    const commit = unchanged ? Promise.resolve(base.commit) : next.commit();
     const [committed, edited] = await Promise.allSettled([
-      unchanged ? base.commit : next.commit(),
+      commit,
       behind !== "files" &&
         deps
           .withAppEnv(before, target)
-          .then((version) => liveEdit(before, version, { files: changed, deletedPaths, restart })),
+          .then((version) => liveEdit(before, version, { files: changed, deletedPaths, restart, commit })),
     ]);
     if (committed.status === "rejected")
       throw edited.status === "rejected"
@@ -224,7 +233,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
       await store.setEndpoint(before.id, endpoint);
     }
     return {
-      changed: behind === "files" ? next.tree.size : changed.length + deletedPaths.length,
+      changed: behind ? next.tree.size : changed.length + deletedPaths.length,
       hot,
       ...(draft ? {} : { first: true }),
       publishAt,
@@ -244,7 +253,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
       }
       try {
         const endpoint =
-          draft.hot || !d.endpoint || (await deps.provider.behind?.(d)) === "files"
+          draft.hot || !d.endpoint || (await behindOf(d, draft.commit))
             ? await deps.applyVersion(id, { ...current, commit: draft.commit })
             : d.endpoint;
         const v = (await store.addVersionFromCommit(id, draft.commit)) ?? current;
@@ -301,5 +310,5 @@ export function createLiveEdits(deps: LiveEditDeps) {
     return published ?? 0;
   }
 
-  return { runningVersion, savedHeadOf, savedOf, changeOf, save, publishDue };
+  return { runningVersion, behindOf, savedHeadOf, savedOf, changeOf, save, publishDue };
 }
