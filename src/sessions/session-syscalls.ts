@@ -668,9 +668,8 @@ async function abortRuns(
     },
   }));
   const [first] = targets;
-  if (first && pressedIn !== undefined)
-    await inTenant(first.run.tenantId, (tenant) => deps.signals.abort(aborts, { tenant, threadRef: pressedIn }));
-  else await deps.signals.abort(aborts);
+  if (!first) return [];
+  await inTenant(first.run.tenantId, (tenant) => deps.signals.abort(tenant, aborts, pressedIn));
   const stopped: { id: string; withdrawn: boolean }[] = [];
   for (const { run, stop } of targets) {
     const unstartedOnly = sparesDescendants(stop.scope);

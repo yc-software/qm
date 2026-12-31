@@ -1117,11 +1117,16 @@ test("stopping a session tree tells its root who stopped it and its descendants 
       },
       runs: {
         inFlightForThreads: async (threadRefs: readonly string[]) =>
-          threadRefs.map((threadRef) => ({ id: `run-${threadRef}`, sessionId: threadRef, status: "running" })) as Run[],
+          threadRefs.map((threadRef) => ({
+            id: `run-${threadRef}`,
+            tenantId: testTenant.id,
+            sessionId: threadRef,
+            status: "running",
+          })) as Run[],
         withdraw: async () => true,
       },
       signals: {
-        abort: async (targets) => void sent.push(...targets),
+        abort: async (_tenant, targets) => void sent.push(...targets),
       },
     },
     root,

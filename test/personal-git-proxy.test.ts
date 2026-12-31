@@ -540,7 +540,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   assert.equal(await send({ number: 45 }, delegated), true);
   const deferred = await childControl.createCron(testTenant, extraCheck, childClaims);
   assert.ok(!deferred.ok && !deferred.message.includes(monitored.id) && deferred.message.includes(uncertain.id));
-  await built.signals.abort([{ runId: opened.run.id, signal: { reason: USER_STOP } }]);
+  await built.signals.abort(testTenant, [{ runId: opened.run.id, signal: { reason: USER_STOP } }]);
   assert.equal(await send({ number: 77 }, delegated), true, "an interrupted run leaves its follow-up unverified");
   answer = "offline";
   const warnings = t.mock.method(console, "warn", () => {});
@@ -593,10 +593,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   steer = true;
   await send({ number: 46 }, resumed);
   assert.equal(calls, before + 1);
-  await built.signals.abort([{ runId: run.id, signal: { reason: USER_STOP } }], {
-    tenant: testTenant,
-    threadRef: run.sessionId,
-  });
+  await built.signals.abort(testTenant, [{ runId: run.id, signal: { reason: USER_STOP } }], run.sessionId);
   assert.equal(await send({ number: 51 }, resumed), undefined);
   await built.sessions.setParentSession(child.id, null);
   assert.equal(await send({ number: 52 }, resumed), true);
