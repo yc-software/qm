@@ -1,7 +1,14 @@
 import type { BrokerResult } from "../api/credential-broker.ts";
+import { GITHUB } from "../credentials/git-remotes.ts";
 import { errMessage } from "../util/errors.ts";
 
 export type ForgeRequest = (path: string, body?: string, method?: "POST" | "PUT") => Promise<BrokerResult>;
+
+export function githubProject(url: URL) {
+  const [, owner, repo] = /^\/repos\/([\w.-]+)\/([\w.-]+)\/pulls$/.exec(url.pathname) ?? [];
+  if (url.origin !== "https://api.github.com" || url.search || url.hash || !owner || !repo) return null;
+  return { host: GITHUB.host, owner, repo };
+}
 
 const githubGraphqlConnectionMaximum = 100;
 const pullQuery = `query ReviewedPull($owner: String!, $repo: String!, $number: Int!, $gate: Boolean!, $after: String, $checksAfter: String) {

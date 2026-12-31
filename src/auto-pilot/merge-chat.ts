@@ -7,6 +7,7 @@ import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from
 import { visibleMessages } from "../sessions/session-share.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
+import { ReviewTooLarge } from "./service.ts";
 
 export const CHAT_PAGE = 50;
 const speaker = (own: boolean) => (own ? "person" : "someone else");
@@ -58,6 +59,24 @@ export const chatLines = (items: Item[], actorId: string) =>
     const from: Said["from"] = role === "assistant" ? "QM" : speaker(samePerson(speakerId, actorId));
     return { seq, from, text, at };
   });
+
+export const chatText = (lines: ReturnType<typeof chatLines>) =>
+  JSON.stringify(lines.map(({ seq, from, text }) => [seq, from, text]));
+
+export async function withFittingChat<T extends { seq: number }, R>(
+  items: T[],
+  askedSeq: number,
+  attempt: (items: T[]) => Promise<R>,
+): Promise<{ items: T[]; result: R }> {
+  for (let shown = items; ;)
+    try {
+      return { items: shown, result: await attempt(shown) };
+    } catch (error) {
+      const earlier = shown.filter(({ seq }) => seq < askedSeq).length;
+      if (!(error instanceof ReviewTooLarge) || !earlier) throw error;
+      shown = shown.slice(Math.ceil(earlier / 2));
+    }
+}
 
 export function askedSince(items: Item[], actorId: string): { turns: string[] } | { why: string } {
   const said = items.filter(spoke);

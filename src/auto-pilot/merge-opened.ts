@@ -4,7 +4,7 @@ import { samePerson } from "../directory/person.ts";
 import { typedBy, type Item } from "../sessions/items.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { swallow } from "../util/errors.ts";
-import { askedMessage, askedSince, CHAT_PAGE, chatLines, olderChat } from "./merge-chat.ts";
+import { askedMessage, askedSince, CHAT_PAGE, chatLines, chatText, olderChat, withFittingChat } from "./merge-chat.ts";
 import { personalRequest, pullIdentity } from "./merge-context.ts";
 import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
 import { chatJudge } from "./merge-judge.ts";
@@ -37,14 +37,20 @@ function openingKey({ host, owner, repo }: Repo, head: string) {
   return `chat-pr-opening:${from.toLowerCase()}:${head.slice(colon + 1)}`;
 }
 
-export async function recordOpening(tenant: Tenant, questions: MergeQuestionStore, run: Run, repo: Repo, head: string) {
-  const { id: replyRunId, sessionId: threadRef, request } = run;
+export async function recordOpening(
+  tenant: Tenant,
+  questions: MergeQuestionStore,
+  run: Run | undefined,
+  repo: Repo,
+  head: string,
+) {
   const key = openingKey(repo, head);
   const attempt = await questions.open(tenant, key);
   return {
-    link: (target: ReviewedTarget) => {
-      const opened = { ...sameCase(target), key: openedKey(target), threadRef };
-      return questions.link(tenant, key, attempt, { ...opened, actorId: request.actor.id, replyRunId });
+    link: async (target: ReviewedTarget) => {
+      if (!run) return;
+      const opened = { ...sameCase(target), key: openedKey(target), threadRef: run.sessionId, replyRunId: run.id };
+      await questions.link(tenant, key, attempt, { ...opened, actorId: run.request.actor.id });
     },
     forget: () => questions.forget(tenant, key, attempt),
   };
@@ -79,7 +85,7 @@ export async function upFrontRequest(
   const recorded = await questions.matches(tenant, { ...sameCase(target), key: openedKey(target) }, Date.now());
   if (typeof recorded === "string") return no(recorded);
   if (!recorded?.replyRunId) {
-    if (unlinked) return no("QM opened a PR from this branch, but which one was not recorded");
+    if (unlinked) return no("QM opened a PR from this branch, but could not record which request asked for it");
     return no("no request is recorded as opening this PR", { absent: true });
   }
   elsewhere = recorded.threadRef !== threadRef;
@@ -105,7 +111,7 @@ export async function upFrontRequest(
     const chat = {
       ...before,
       everyone,
-      text: JSON.stringify(everyone.map(({ seq, from, text }) => [seq, from, text])),
+      text: chatText(everyone),
       askedAt: replied.createdAt,
     };
     const judge = chatJudge(tenant, questions, deps.ask, target, chat, replied, null, apart ? "apart" : "whole");
@@ -123,13 +129,10 @@ export async function upFrontRequest(
     let items = page;
     if (newer || !whole) {
       const { seq } = found.start;
-      const context = page.length + newer + CHAT_PAGE;
-      ({ items } = await olderChat(deps.sessions, before.reply, before.reply.seq, context));
-      found = await read(items).catch((error: unknown) => {
-        if (!(error instanceof ReviewTooLarge)) throw error;
-        items = items.filter((item) => item.seq >= seq);
-        return read(items).catch(tooLong);
-      });
+      ({ items } = await olderChat(deps.sessions, before.reply, before.reply.seq, Number.MAX_SAFE_INTEGER));
+      const fitted = await withFittingChat(items, seq, read).catch(tooLong);
+      if ("why" in fitted) return fitted;
+      ({ items, result: found } = fitted);
       if ("why" in found) return no(found.why, found.unread ? { unread: true } : {});
     }
     const { start, chat, judge } = found;
@@ -140,7 +143,13 @@ export async function upFrontRequest(
     );
     if ("why" in since) return no(`the messages since this merge was asked for do not count because ${since.why}`);
     const { turns } = since;
-    return { elsewhere, recorded, replied, chat: { ...chat, turns, askedAt: start.createdAt }, judge };
+    return {
+      elsewhere,
+      recorded,
+      replied,
+      chat: { ...chat, turns, askedAt: start.createdAt, asked: { seq: start.seq, lines: chat.everyone } },
+      judge,
+    };
   };
   let newer = 0;
   let beforeSeq = before.reply.seq;

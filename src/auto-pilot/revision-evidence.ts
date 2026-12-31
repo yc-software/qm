@@ -41,6 +41,10 @@ export async function compareRevisions(
     availableParallelism(),
     async ([index, [file, { original, current }]]) => {
       if (hold) return;
+      if (!from) {
+        delta[index] = `${file}\n${current}`;
+        return;
+      }
       if (!original || !current) {
         delta[index] = `${file}\n${JSON.stringify(original ? { original } : { current })}`;
         return;
@@ -58,10 +62,11 @@ export async function compareRevisions(
     },
   );
   if (hold) return { hold };
-  const scope = await ask(
-    from ? REVISION_PROMPT : REQUEST_PROMPT,
-    `<work>\n${untrustedText(work)}\n</work>\n<revisions>\n${untrustedText(delta.join("\n"))}\n</revisions>`,
-  );
+  const evidence = [
+    `<revisions>\n${untrustedText(delta.join("\n"))}\n</revisions>`,
+    `<work>\n${untrustedText(work)}\n</work>`,
+  ];
+  const scope = await ask(from ? REVISION_PROMPT : REQUEST_PROMPT, (from ? evidence.reverse() : evidence).join("\n"));
   if (!scope) return { hold: "no model is available to compare revisions" };
   const unreadable = {
     hold: `QM could not read the scope comparison from ${scope.model}: ${scope.answer}`,

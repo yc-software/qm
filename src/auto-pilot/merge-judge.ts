@@ -4,7 +4,7 @@ import { pullIdentity, requestedPulls, reassessAfterHours } from "./merge-contex
 import { pullRef } from "./pull-watch.ts";
 import { endingJson } from "./review.ts";
 import type { AskReviewer } from "./service.ts";
-import type { holdViews } from "./merge-chat.ts";
+import type { chatLines, holdViews } from "./merge-chat.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
 import type { Run } from "../runs/run-store.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -33,6 +33,7 @@ export type Chat = Parameters<typeof holdViews>[1] & {
   questionRunId?: string;
   askedAt: number;
   turns?: string[];
+  asked?: { seq: number; lines: ReturnType<typeof chatLines> };
 };
 export type Recorded = Exclude<Awaited<ReturnType<MergeQuestionStore["matches"]>>, string | null>;
 

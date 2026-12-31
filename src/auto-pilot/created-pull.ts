@@ -2,13 +2,13 @@ import type { BrokerRequest, BrokerResult } from "../api/credential-broker.ts";
 import type { ServerDeps } from "../api/deps.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { ProviderTurnError } from "../core/turn-error.ts";
-import { GITHUB, GITLAB } from "../credentials/git-remotes.ts";
+import { GITLAB } from "../credentials/git-remotes.ts";
 import { WatchConflict } from "../cron/cron-store.ts";
-import type { Run } from "../runs/run-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { errorCategory } from "../util/errors.ts";
 import { isCommit } from "../util/git.ts";
 import { brokerRun, continuedChatRun, liveBrokerRun, openingChatRun } from "./broker-chat-run.ts";
+import { githubProject } from "./github-merge.ts";
 import { gitlabProject, openedProject, restMergeRequest } from "./gitlab-merge.ts";
 import type { MergeTarget } from "./merge-gate.ts";
 import { recordOpening } from "./merge-opened.ts";
@@ -36,9 +36,7 @@ function createdIn(url: URL | null): Project | undefined {
   if (!url) return;
   const gitlab = gitlabProject(url);
   if (gitlab) return gitlab.rest.length ? undefined : gitlab.project;
-  const [, , owner, repo] = url.pathname.split("/");
-  if (url.origin === "https://api.github.com" && owner && repo && url.pathname === `/repos/${owner}/${repo}/pulls`)
-    return { host: GITHUB.host, owner, repo };
+  return githubProject(url) ?? undefined;
 }
 
 function restPull(project: Project, pr: any) {
@@ -93,15 +91,16 @@ function pullHead({ body }: BrokerRequest): string | undefined {
   }
 }
 
-const askingRun = (deps: TrackingDeps, live: Run, replyId: string | undefined) =>
-  replyId ? openingChatRun(deps, live, replyId) : continuedChatRun(deps.runs, live);
-
 export async function openPull(tenant: Tenant, deps: TrackingDeps, claims: CapabilityClaims, request: BrokerRequest) {
   const creation = pullCreation(claims, request);
   const head = pullHead(request);
   const from = creation && head && deps.mergeQuestions && (await brokerRun(deps.runs, claims));
-  const run = from && (await askingRun(deps, from, creation.replyId));
-  return run ? { run, ...(await recordOpening(tenant, deps.mergeQuestions!, run, creation.project, head)) } : undefined;
+  if (!from) return;
+  const { project, replyId } = creation;
+  const asked = await (replyId ? openingChatRun(deps, from, replyId) : continuedChatRun(tenant, deps.runs, from));
+  if (!asked) return;
+  const run = asked === "ambiguous" ? undefined : asked;
+  return { run, ...(await recordOpening(tenant, deps.mergeQuestions!, run, project, head)) };
 }
 
 export type CreatedPull = NonNullable<Awaited<ReturnType<typeof createdPull>>>;
@@ -135,6 +134,7 @@ export async function createdPull(
   }
   const live = await liveBrokerRun(deps.runs, claims).catch(failed("broker lease"));
   if (!live) throw new WatchError("No live broker run");
-  const run = opening?.run ?? (await askingRun(deps, live, replyId).catch(failed("chat origin")));
-  return replyId ? { target, pr, live, run } : undefined;
+  if (!replyId) return;
+  const run = opening?.run ?? (await openingChatRun(deps, live, replyId).catch(failed("chat origin")));
+  return { target, pr, live, run };
 }

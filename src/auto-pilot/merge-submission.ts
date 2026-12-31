@@ -3,7 +3,7 @@ import type { CapabilityClaims } from "../auth/capability-token.ts";
 import type { Run } from "../runs/run-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { followUps, holdViews, type ChatSignals } from "./merge-chat.ts";
+import { chatText, followUps, holdViews, withFittingChat, type ChatSignals } from "./merge-chat.ts";
 import type { PullEvidence, ReviewedTarget } from "./merge-gate.ts";
 import { describeMerge, type Chat, type chatJudge, type Recorded } from "./merge-judge.ts";
 import type { ApprovalRule, MergeQuestionStore } from "./merge-questions.ts";
@@ -13,6 +13,7 @@ import type { AskReviewer } from "./service.ts";
 
 type Read = Awaited<ReturnType<typeof followUps>>;
 type FollowUps = Exclude<Read, { why: string }>;
+type HeldChat = Parameters<typeof holdViews>[1];
 
 export type Refusal = { refusal: { error: string; message: string; reason?: string }; cause?: string };
 export interface SubmittingWatch {
@@ -87,8 +88,14 @@ function approvalReview(
     if (!reason) return refuse("the approval record disappeared before submission");
     return { ...(await used(reason, recorded, source)), cause: "the approval was used or withdrawn" };
   };
-  const messages = async (update: FollowUps) => {
-    for (const view of await holdViews(deps.sessions, chat, update)) {
+  const fitted = async <R>(attempt: (shown: Chat & HeldChat) => Promise<R>) => {
+    if (!chat.asked) return attempt(chat);
+    const { seq, lines } = chat.asked;
+    return (await withFittingChat(lines, seq, (everyone) => attempt({ ...chat, everyone, text: chatText(everyone) })))
+      .result;
+  };
+  const messagesIn = async (update: FollowUps, shown: Chat & HeldChat) => {
+    for (const view of await holdViews(deps.sessions, shown, update)) {
       const { consent, withdrawal, reason: unread } = await judge(view.pending, view.chat);
       if (consent === true) continue;
       if (!withdrawal) return refuse(unread);
@@ -97,12 +104,14 @@ function approvalReview(
       return spent();
     }
   };
-  const change = async (update: FollowUps) => {
+  const messages = (update: FollowUps) => fitted((shown) => messagesIn(update, shown));
+  const change = (update: FollowUps) => fitted((shown) => changeIn(update, shown));
+  const changeIn = async (update: FollowUps, shown: Chat) => {
     const { pull } = deps;
     if (!pull) return refuse("cannot compare the reviewed revisions");
     const own = update.evidence.filter(({ from }) => from === "person");
     const said = own.slice(0, opened ? undefined : 1).map(({ text }) => text);
-    const work = [chat.text, ...said].join("\n");
+    const work = [shown.text, ...said].join("\n");
     const from = opened ? undefined : recorded;
     let unsettled: { hold: string; cause?: string } | { why: string } | undefined;
     const compared = async (): Promise<Record<string, unknown>> => {

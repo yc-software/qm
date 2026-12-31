@@ -10,7 +10,7 @@ import {
   readMergeRequest,
   restMergeRequest,
 } from "./gitlab-merge.ts";
-import { compareBase, readPull, type ForgeRequest } from "./github-merge.ts";
+import { compareBase, githubProject, readPull, type ForgeRequest } from "./github-merge.ts";
 import { cleared, mergeable, type ReviewStore } from "./review.ts";
 import { isCommit } from "../util/git.ts";
 
@@ -58,6 +58,8 @@ function mergeRequest(method: string, url: URL, body: string | undefined): Merge
       ? { heads: bodyField(body, "sha").map(String), pull, ready: false }
       : { refused: "PUT to /api/v4/projects/<URL-encoded project path>/merge_requests/<number>/merge" };
   }
+  if (m === "POST" && segs.at(-1) === "pulls" && !githubProject(url))
+    return { refused: "POST to https://api.github.com/repos/<owner>/<repository>/pulls" };
   if (m === "POST" && segs.length >= 4 && segs.at(-1) === "merges" && segs.slice(0, -3).includes("repos"))
     return { refused: "a branch merge skips the pull request and its review" };
   const repo = segs.indexOf("repos");

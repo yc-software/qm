@@ -6,6 +6,7 @@ import pg from "pg";
 import { MERGE_REQUEST, upFrontMerges, type Kickoff } from "./support/up-front-merges.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { createGoalRecord } from "../src/agent/goal.ts";
+import type { Run } from "../src/runs/run-store.ts";
 import { PARENT_INTERRUPT } from "../src/sessions/session-syscalls.ts";
 
 const TIERS = ["needs-human", "low-risk"] as const;
@@ -50,6 +51,8 @@ test("an up-front merge request approves the PR it opened once, and nothing else
     await background.say("hold off");
     assert.equal(await background.live("thanks"), 409, `so is one opened by a background ${woken}`);
   }
+  world.woken = "both";
+  assert.equal(await (await kickoff(MERGE_REQUEST, "low-risk")).live("thanks"), 403, "two possible requests ask");
   world.woken = "stranger";
   assert.equal(
     await (await kickoff(MERGE_REQUEST)).live("thanks"),
@@ -161,12 +164,24 @@ test("a person's Stop anywhere in the conversation withdraws an up-front merge",
       const { threadRef, runId } = await worked(delegate(run));
       await stopQueued((await queue("Job done", { ...automation, continuesRunId: runId }, threadRef)).run);
     },
+    "a busy conversation it messaged": async ({ run, start }) => {
+      const busy = await start("Something else", {}, randomUUID());
+      await steer(busy.run, { delegatingRunId: run.id, spawned: true });
+      await stop(busy.run);
+    },
     "work it asked another conversation for": async ({ run, queue }) =>
       stopQueued((await queue("Do this", { ...automation, delegatingRunId: run.id }, randomUUID())).run),
   };
+  const steer = (run: Run, link: object) =>
+    built.signals.send(run.id, { kind: "steer", text: "Also this", request: { ...run.request, ...link } as never });
   const spares: Record<string, (kicked: Kickoff) => Promise<unknown>> = {
     "another conversation": async ({ queue }) =>
       stopQueued((await queue("research something else", {}, randomUUID())).run),
+    "a conversation whose message only claims the link": async ({ run, start }) => {
+      const busy = await start("Something else", {}, randomUUID());
+      await steer(busy.run, { delegatingRunId: run.id });
+      await stop(busy.run);
+    },
     "an unrelated scheduled task": async ({ queue }) =>
       stopQueued((await queue("Issue filed", automation, `cron:${randomUUID()}:fire:1`)).run),
     "unrelated automation in a helper's chat": async ({ run, queue, delegate }) => {
@@ -254,7 +269,7 @@ test("an earlier message can carry the merge request, however far back", async (
     assert.equal(await near.live("thanks"), 200, "older messages never push out a request that fits");
     world.tooLong = Infinity;
   }
-  for (const more of [24, 60]) {
+  for (const more of [24, 60, 260]) {
     const described = ["The page lists every office", MERGE_REQUEST, ...Array(more).fill("Use blue")];
     assert.equal(await (await kickoff("Use the second option", "needs-human", ...described)).live("thanks"), 200);
     assert.match(
@@ -263,6 +278,10 @@ test("an earlier message can carry the merge request, however far back", async (
       "the change is compared with work described before the request",
     );
   }
+  const limits = ["Keep it to one page", ...Array(130).fill("Noted"), MERGE_REQUEST, "Use blue"];
+  assert.equal(await (await kickoff("Use the second option", "needs-human", ...limits)).live("thanks"), 200);
+  assert.match(world.compared!, /Keep it to one page/, "however far before it that work was described");
+  assert.match(world.compared!, /<revisions>\n.*\n\+1\n<\/revisions>\n<work>/, "the plain patch comes first");
   for (const submit of SUBMITS) {
     const chat = await later("low-risk", MERGE_REQUEST);
     await stop(chat.run);

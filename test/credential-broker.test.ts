@@ -785,6 +785,7 @@ test("an armed turn merges through the broker only the head core cleared", async
   for (const [method, url, body] of [
     ["PUT", "https://api.github.com/repos/o/r/pulls/7/merge", "{}"],
     ["POST", "https://api.github.com/repos/o/r/merges", JSON.stringify({ base: "main", head: "x" })],
+    ["POST", "https://api.github.com/repos/o/%72/pulls", JSON.stringify({ base: "main", head: "x" })],
     ["POST", "https://api.github.com/graphql", graphql],
     ["PUT", "https://api.github.com/repos/o/r/contents/a.md", JSON.stringify({ message: "m", content: "" })],
     ["POST", "https://api.github.com/repos/o/r/git/refs", JSON.stringify({ ref: "refs/heads/x", sha: cleared })],

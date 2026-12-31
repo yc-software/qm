@@ -2,6 +2,7 @@ import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { answersPersonInChat } from "../core/turn-origin.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
+import type { Tenant } from "../tenants/context.ts";
 import { delegatedAuthorization, isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 
 type RunClaims = Pick<CapabilityClaims, "actorId" | "runId" | "runLeaseToken" | "threadRef">;
@@ -76,14 +77,19 @@ export async function originalChatReply(runs: Pick<RunStore, "get">, live: Run, 
     return run;
 }
 
-export async function continuedChatRun(runs: Pick<RunStore, "get">, live: Run) {
+export async function continuedChatRun(tenant: Tenant, runs: Pick<RunStore, "lineage">, live: Run) {
+  const lineage = Map.groupBy(await runs.lineage(tenant, live.id), ({ child }) => child);
+  const asking = new Map<string, Run>();
   const seen = new Set([live.id]);
-  for (let run: Run | null = live; run;) {
-    if (run !== live && answersPersonInChat(run.request, run.request.conversation.kind))
-      return run.request.actor.id === live.request.actor.id || run.sessionId === live.sessionId ? run : undefined;
-    const id: string | undefined = run.request.continuesRunId ?? run.request.delegatingRunId;
-    if (!id || seen.has(id)) return;
-    seen.add(id);
-    run = await runs.get(id);
-  }
+  for (const id of seen)
+    for (const { run } of lineage.get(id) ?? [])
+      if (answersPersonInChat(run.request, run.request.conversation.kind)) asking.set(run.id, run);
+      else seen.add(run.id);
+  asking.delete(live.id);
+  const asked = [...asking.values()].sort((a, b) => b.createdAt - a.createdAt);
+  const [run] = asked;
+  if (!run) return;
+  if (!asked.every((other) => other.sessionId === run.sessionId && other.request.actor.id === run.request.actor.id))
+    return "ambiguous";
+  if (run.request.actor.id === live.request.actor.id || run.sessionId === live.sessionId) return run;
 }

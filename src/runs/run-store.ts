@@ -174,6 +174,7 @@ export interface RunStore {
   onTerminal(listener: (run: Run) => void): void;
 
   get(runId: string): Promise<Run | null>;
+  lineage(tenant: Tenant, runId: string): Promise<{ run: Run; child: string | null }[]>;
 
   requestSources(
     tenant: Tenant,
@@ -190,6 +191,7 @@ export interface RunStore {
   inFlight(tenant: Tenant, actorIds: string[]): Promise<Run[]>;
 
   withdraw(runId: string, opts?: { unstartedOnly?: boolean }): Promise<boolean>;
+  withdrawEach(tenant: Tenant, runIds: string[], opts?: { unstartedOnly?: boolean }): Promise<Set<string>>;
   withdrawPendingForThreads(tenant: Tenant, threadRefs: readonly string[]): Promise<number>;
   steerQueued(tenant: Tenant, queuedRunId: string, targetRunId: string, signal: RunSignal): Promise<string | undefined>;
 

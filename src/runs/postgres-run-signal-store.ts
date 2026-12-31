@@ -12,6 +12,7 @@ import type {
 } from "./run-signal-store.ts";
 import { spokenByPerson } from "../core/turn-origin.ts";
 import { claimRows } from "../tenants/claim.ts";
+import { runLineage } from "./run-lineage.ts";
 
 const CHANNEL = "run_signals";
 
@@ -25,13 +26,7 @@ const ABORT = `WITH RECURSIVE sent AS (
            INSERT INTO run_signals(tenant_id, run_id, kind, payload, created_at)
            SELECT $4, t->>'runId', 'abort', t->'signal', $2 FROM jsonb_array_elements($1::jsonb) t
            RETURNING tenant_id, run_id
-         ), work AS (
-           SELECT r.tenant_id, r.id, r.request::jsonb AS req
-           FROM sent JOIN runs r ON r.tenant_id=sent.tenant_id AND r.id=sent.run_id WHERE $3::text IS NOT NULL
-           UNION
-           SELECT r.tenant_id, r.id, r.request::jsonb FROM work w
-           JOIN runs r ON r.tenant_id=w.tenant_id AND r.id IN (w.req->>'delegatingRunId', w.req->>'continuesRunId')
-         ), stopped AS (
+         ), ${runLineage("sent JOIN runs r ON r.tenant_id=sent.tenant_id AND r.id=sent.run_id WHERE $3::text IS NOT NULL")}, stopped AS (
            SELECT $4::uuid AS tenant_id, $3::text AS id WHERE $3::text IS NOT NULL
            UNION SELECT tenant_id, id FROM work
          ), recorded AS (

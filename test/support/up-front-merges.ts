@@ -53,7 +53,7 @@ export async function upFrontMerges(t: TestContext) {
     drafted: boolean;
     lost: boolean;
     autonomous: boolean;
-    woken: false | "job" | "helper" | "secret" | "stranger";
+    woken: false | "job" | "helper" | "secret" | "stranger" | "both";
     onGitLab: boolean;
     late: boolean;
     forked: boolean;
@@ -265,12 +265,14 @@ export async function upFrontMerges(t: TestContext) {
       const request = { ...source.request, ...origin, origin: { kind: "automation" as const }, conversation };
       return { child, request, run: (await built.runs.enqueue({ sessionId: child.threadRef, request })).run };
     };
+    const typo = world.woken === "both" ? await queue("Fix a typo", {}, randomUUID()) : undefined;
+    const second = typo ? { delegatingRunId: typo.run.id } : {};
     const first = await start(text);
     const create = { method: "POST", url: world.forked ? forge.pulls.replace("g%2Fsub%2Fr", "me%2Fr") : forge.pulls };
     if (world.woken || world.late) await first.finish();
     const colleague = world.woken === "secret" || world.woken === "stranger";
     const other = colleague ? { actor: { id: "U2", type: "internal" as const } } : {};
-    const wake = { origin: { kind: "automation" }, continuesRunId: first.run.id, ...other };
+    const wake = { origin: { kind: "automation" }, continuesRunId: first.run.id, ...second, ...other };
     const job = world.woken === "helper" ? await queue("Job done", wake, `agent:main:subagent:${randomUUID()}`) : first;
     const helped = { origin: { kind: "automation" }, delegatingRunId: job.run.id };
     const opener = world.woken

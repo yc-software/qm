@@ -9,6 +9,7 @@ import { countedClaims, isTerminal, runPriority, stopErrorCode, withTraceCarrier
 import { createRunWatch, NOTIFY_SESSION_AVAILABLE } from "./run-watch.ts";
 import { createRunReturns } from "./run-returns.ts";
 import { createRunReads } from "./run-reads.ts";
+import { runLineage } from "./run-lineage.ts";
 import { parked, rowToRun, turnOrder } from "./run-rows.ts";
 import { claimRows, claimThenBind, claimThenLoad, type ClaimedRow } from "../tenants/claim.ts";
 
@@ -303,6 +304,26 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
         [runId, Boolean(opts?.unstartedOnly)],
       );
       return (rowCount ?? 0) > 0;
+    },
+
+    async withdrawEach(tenant, runIds, opts) {
+      if (!runIds.length) return new Set();
+      const rows = await pg
+        .forTenant(tenant)
+        .q(
+          `DELETE FROM runs WHERE tenant_id = $1 AND id = ANY($2::text[]) AND status = 'pending' AND (NOT $3::boolean OR (attempts = 0 AND turn_user_seq IS NULL)) RETURNING id, ${NOTIFY_SESSION_AVAILABLE}`,
+          [tenant.id, runIds, Boolean(opts?.unstartedOnly)],
+        );
+      return new Set(rows.map((row) => row.id as string));
+    },
+
+    async lineage(tenant, runId) {
+      const rows = await pg.forTenant(tenant).q(
+        `WITH RECURSIVE ${runLineage("runs r WHERE r.tenant_id=$1 AND r.id=$2")}
+           SELECT runs.*, work.child FROM work JOIN runs ON runs.tenant_id=work.tenant_id AND runs.id=work.id`,
+        [tenant.id, runId],
+      );
+      return rows.map((row) => ({ run: rowToRun(row), child: row.child as string | null }));
     },
 
     async withdrawPendingForThreads(tenant, threadRefs): Promise<number> {

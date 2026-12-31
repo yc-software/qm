@@ -5,7 +5,9 @@ import { createControlService } from "../src/api/control-service.ts";
 import { candidateDestinationsFor } from "../src/core/orchestrator/turn-helpers.ts";
 import { jsonbStringify } from "../src/util/text.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
+import { randomUUID } from "node:crypto";
 import { test } from "node:test";
+import pg from "pg";
 import { createAgentTools } from "../src/agent/agent-tools.ts";
 import { call, fakeToolContext } from "./support/agent-tools-fixtures.ts";
 import assert from "node:assert/strict";
@@ -845,14 +847,32 @@ test("stop still signals a queued child claimed during withdrawal", async () => 
   const run = (await r.runs.inFlightForThread(child.threadRef))[0]!;
   const runs = {
     ...r.runs,
-    withdraw: async (id: string) => {
-      await r.runs.claimById(id, "racer", 60_000);
-      return false;
+    withdrawEach: async (_tenant: unknown, [id]: string[]) => {
+      await r.runs.claimById(id!, "racer", 60_000);
+      return new Set<string>();
     },
   };
   await stopSessionTree({ ...r, runs }, r.room);
   assert.equal((await r.runs.get(run.id))!.status, "running");
   assert.equal((await r.signals.pending(run.id))[0]!.signal.kind, "abort");
+});
+
+test("stopping a conversation takes the same number of queries however much is queued", async (t) => {
+  const r = await rig();
+  const queries = t.mock.method(pg.Client.prototype, "query");
+  const counts = [];
+  const origin = { kind: "human" as const };
+  const text = "x";
+  for (const queued of [1, 1, 50, 200]) {
+    const room = await r.sessions.getOrCreateByThread(randomUUID(), "dm", scope);
+    const request = { actor, conversation: { ...conversation, threadRef: room.threadRef }, origin, text };
+    for (let i = 0; i < queued; i++) await r.runs.enqueue({ sessionId: room.threadRef, request });
+    queries.mock.resetCalls();
+    await stopSessionTree(r, room, "by user", false, room.threadRef);
+    counts.push(queries.mock.callCount());
+    assert.deepEqual(await r.runs.inFlightForThread(room.threadRef), []);
+  }
+  assert.equal(new Set(counts.slice(1)).size, 1, String(counts));
 });
 
 for (const surface of ["slack", "web"] as const) {
@@ -1118,7 +1138,7 @@ test("stopping a session tree tells its root who stopped it and its descendants 
             sessionId: threadRef,
             status: "running",
           })) as Run[],
-        withdraw: async () => true,
+        withdrawEach: async () => new Set<string>(),
       },
       signals: {
         abort: async (_tenant, targets) => void sent.push(...targets),
