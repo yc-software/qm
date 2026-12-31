@@ -115,6 +115,7 @@ Sessions and shared chats (`src/api/app-sessions.ts`, `src/api/app-participants.
 
 Files, skills and SOUL (`src/api/app-sessions.ts`, `src/api/app-skills.ts`)
 
+- Registration, the catalog preview and reconciliation build the same ingest plan, excluding the target scope's non-archived names the pack does not own (`src/api/app-skills.ts#planPack`).
 - Registration and reconciliation failures use `src/api/app-skills.ts#recordImportFailure`. The import record has the same shape as a tracked MCP listing limit failure (`src/skills/skill-pack-store.ts#failedImport`).
 
 - A file can be uploaded into a scope the uploader can use; the call passes `maxBytes: MAX_ATTACHMENT_BYTES` to the file store. The file's home is the uploader's personal scope unless the scope is a persona; the creation scope then gets a `read` grant (`src/api/app-sessions.ts#async uploadFileForViewer(`, `src/api/app-sessions.ts#holdsItsFiles`).
