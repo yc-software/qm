@@ -50,7 +50,18 @@ test("an up-front merge request approves the PR it opened once, and nothing else
     await background.say("hold off");
     assert.equal(await background.live("thanks"), 409, `so is one opened by a background ${woken}`);
   }
+  world.woken = "stranger";
+  assert.equal(
+    await (await kickoff(MERGE_REQUEST)).live("thanks"),
+    403,
+    "someone else's work elsewhere borrows nothing",
+  );
   world.woken = false;
+  world.late = true;
+  const late = await kickoff(MERGE_REQUEST, "low-risk");
+  await late.say("hold off");
+  assert.equal(await late.live("thanks"), 409, "a PR opened by a command that outlived its turn keeps its request");
+  world.late = false;
   world.lost = true;
   for (const tier of TIERS)
     assert.equal(await (await kickoff(MERGE_REQUEST, tier)).live("thanks"), 403, "a PR whose link was lost asks");

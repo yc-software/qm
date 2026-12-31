@@ -79,7 +79,7 @@ async function watchScope(
   const { repo, policy: rules, holds, guidance } = policy;
   const { from: _from, ...target } = reviewed;
   const ask = deps.autoPilotAsk;
-  let turns: string[] = [];
+  let chat: Parameters<typeof followUps>[2] = { sessionId, reply, turns: [] };
   let mergeRequested: boolean | undefined;
   if (!fullAutonomy) {
     const { mergeQuestions: questions } = deps;
@@ -96,9 +96,9 @@ async function watchScope(
       const why = upFront.disclosure === undefined ? upFront.why : "the approval was already used or withdrawn";
       if (upFront.unread) throw new WatchError(`Unread merge request: ${why}`);
       swallow(`auto-pilot: no up-front merge request run=${run.id}`, why);
-    } else turns = upFront.chat.turns;
+    } else chat = upFront.chat;
   }
-  const snapshot = () => followUps(tenant, deps, { sessionId, reply, turns }, live, run, signal);
+  const snapshot = () => followUps(tenant, deps, chat, live, run, signal);
   const prior = await snapshot();
   if ("why" in prior) {
     if (prior.stopped) return stopped(prior.why);

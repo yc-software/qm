@@ -493,7 +493,7 @@ export function createTurnMethods(
         ...(req.spawned && req.sessionSenderId ? { sessionSenderId: req.sessionSenderId } : {}),
         ...(req.spawned && req.reportTo ? { reportTo: req.reportTo } : {}),
         ...(req.spawned && req.delegatingRunId ? { delegatingRunId: req.delegatingRunId } : {}),
-        ...(req.continuesRunId ? { continuesRunId: req.continuesRunId } : {}),
+        ...(req.continuesRunId && origin.kind === "automation" ? { continuesRunId: req.continuesRunId } : {}),
         ...(sameApprovedMessage && approvedRequest?.sessionSenderId
           ? { sessionSenderId: approvedRequest.sessionSenderId }
           : {}),

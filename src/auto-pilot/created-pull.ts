@@ -8,7 +8,7 @@ import type { Run } from "../runs/run-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { errorCategory } from "../util/errors.ts";
 import { isCommit } from "../util/git.ts";
-import { continuedChatRun, liveBrokerRun, openingChatRun } from "./broker-chat-run.ts";
+import { brokerRun, continuedChatRun, liveBrokerRun, openingChatRun } from "./broker-chat-run.ts";
 import { gitlabProject, restMergeRequest } from "./gitlab-merge.ts";
 import type { MergeTarget } from "./merge-gate.ts";
 import { recordOpening } from "./merge-opened.ts";
@@ -99,8 +99,8 @@ const askingRun = (deps: TrackingDeps, live: Run, replyId: string | undefined) =
 export async function openPull(tenant: Tenant, deps: TrackingDeps, claims: CapabilityClaims, request: BrokerRequest) {
   const creation = pullCreation(claims, request);
   const head = pullHead(request);
-  const live = creation && head && deps.mergeQuestions && (await liveBrokerRun(deps.runs, claims));
-  const run = live && (await askingRun(deps, live, creation.replyId));
+  const from = creation && head && deps.mergeQuestions && (await brokerRun(deps.runs, claims));
+  const run = from && (await askingRun(deps, from, creation.replyId));
   return run ? { run, ...(await recordOpening(tenant, deps.mergeQuestions!, run, creation.project, head)) } : undefined;
 }
 
@@ -117,8 +117,6 @@ export async function createdPull(
   const { status, body, truncated } = result.json as { status?: number; body?: string; truncated?: boolean };
   if (!creation || status !== 201) return;
   const { project, replyId } = creation;
-  const live = await liveBrokerRun(deps.runs, claims).catch(failed("broker lease"));
-  if (!live) throw new WatchError("No live broker run");
   if (truncated || typeof body !== "string") throw new WatchError("Incomplete PR response");
   let answer: unknown;
   try {
@@ -129,10 +127,12 @@ export async function createdPull(
   const pr = project.host === GITLAB.host ? restMergeRequest(project, answer) : restPull(project, answer);
   if (!pr) throw new WatchError("Incomplete PR identity");
   const target = { ...project, number: pr.number, sha: pr.sha };
-  const run = opening?.run ?? (await askingRun(deps, live, replyId).catch(failed("chat origin")));
   if (opening) {
     const opened = { ...target, from: isCommit(pr.base) ? pr.base : pr.sha };
     await opening.link(opened).catch(failed("opened PR record"));
   }
+  const live = await liveBrokerRun(deps.runs, claims).catch(failed("broker lease"));
+  if (!live) throw new WatchError("No live broker run");
+  const run = opening?.run ?? (await askingRun(deps, live, replyId).catch(failed("chat origin")));
   return replyId ? { target, pr, live, run } : undefined;
 }
