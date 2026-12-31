@@ -26,6 +26,14 @@
   --font-22: max(12px, 22px * var(--text-scale));
   --font-24: max(12px, 24px * var(--text-scale));
   --font-26: max(12px, 26px * var(--text-scale));
+  --text-sm: calc(0.875rem * var(--text-scale));
+  --text-base: calc(1rem * var(--text-scale));
+  --text-lg: calc(1.125rem * var(--text-scale));
+  --text-xl: calc(1.25rem * var(--text-scale));
+  --text-2xl: calc(1.5rem * var(--text-scale));
+  --text-3xl: calc(1.875rem * var(--text-scale));
+  --text-4xl: calc(2.25rem * var(--text-scale));
+  --text-5xl: calc(3rem * var(--text-scale));
   --content-w: 820px;
   --radius-sm: 8px;
   --radius-md: 10px;
@@ -63,15 +71,6 @@
     --text-scale: 0.9;
     --session-title-size: 12.5px;
     --content-w: 740px;
-    --text-xs: 0.75rem;
-    --text-sm: 0.7875rem;
-    --text-base: 0.9rem;
-    --text-lg: 1.0125rem;
-    --text-xl: 1.125rem;
-    --text-2xl: 1.35rem;
-    --text-3xl: 1.6875rem;
-    --text-4xl: 2.025rem;
-    --text-5xl: 2.7rem;
   }
 }
 
@@ -383,7 +382,6 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
 }
 .new-chat-nav .new-chat-menu-head {
   padding: 3px 8px 2px;
-  font-size: var(--font-12);
   color: var(--muted-foreground);
 }
 .layout.sidebar-closed .new-chat-nav .new-chat-menu-btn {
@@ -7408,7 +7406,7 @@ h3.ambient-field-label {
 }
 .ambient-bot-id {
   color: var(--muted-foreground);
-  font-size: var(--font-12);
+  font-size: inherit;
 }
 .ambient-bot-add {
   display: flex;
@@ -12004,7 +12002,7 @@ body.app-edit-embed .main {
 }
 .project-icon-section {
   padding: 10px 6px 4px;
-  font-size: var(--font-12, 12px);
+  font-size: 12px;
   font-weight: 500;
   color: var(--muted-foreground);
 }

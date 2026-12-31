@@ -38,7 +38,7 @@ This is the browser side of the web UI: one flat folder of TypeScript that rende
 - **Build time and stylesheets**
   - `plugins/web-ui/vite.config.ts#qm-emoji-table` calls `plugins/web-ui/src/emoji-source.ts#emojiTableModule`; the same config sets the import aliases (see the Traps in `plugins/web-ui/INDEX.md`).
   - `plugins/web-ui/src/shell.css` is imported by the three page entries only: `plugins/web-ui/src/main.ts#./shell.css`, `plugins/web-ui/src/shared-session.ts#./shell.css` and `plugins/web-ui/src/file-page.ts#./shell.css` (see Traps for how the other sheets load). The shared page and the file page get `media.css` and `file-viewer.css` only through the dynamic imports in `plugins/web-ui/src/file-open.ts#openFilePreviews`.
-  - `shell.css` starts with the base sheet of `@earendil-works/pi-web-ui` and KaTeX, then tokens (`plugins/web-ui/src/shell.css#--text-scale`, the dark palette at `plugins/web-ui/src/shell.css#--mention-bg-hover: color-mix`).
+  - `shell.css` starts with the base sheet of `@earendil-works/pi-web-ui` and KaTeX, then tokens (`plugins/web-ui/src/shell.css#--text-scale`, which also scales the base sheet's Tailwind `--text-*` steps at `plugins/web-ui/src/shell.css#--text-sm: calc(0.875rem`, the dark palette at `plugins/web-ui/src/shell.css#--mention-bg-hover: color-mix`).
 
 ## Can and can't
 
