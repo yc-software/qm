@@ -77,7 +77,7 @@ test("0082-seal-mcp-credentials seals every tenant's plaintext once, or changes 
   const plain = server({ auth: "bearer", bearerToken: "sample", clientSecret: "example" });
   await pg.q("INSERT INTO mcp_servers(tenant_id, id, json) SELECT id, 'crm', $1 FROM tenants", [JSON.stringify(plain)]);
   const stored = async () => (await pg.q("SELECT json FROM mcp_servers")).map((row) => row.json as StoredMcpServer);
-  await assert.rejects(migrateDatabase(url), /mcp_servers_sealed_credentials/);
+  await assert.rejects(migrateDatabase(url), { constraint: "mcp_servers_sealed_credentials", detail: undefined });
   assert.deepEqual(await stored(), [plain, plain]);
   const prepare = mcpCredentialMigration(mcpKey);
   await Promise.all([migrateDatabase(url, { prepare }), migrateDatabase(url, { prepare })]);
