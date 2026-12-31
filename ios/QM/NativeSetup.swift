@@ -5,16 +5,11 @@ struct NativeSetupView: View {
   let identity: Identity
   var body: some View {
     QMList {
-      Section {
-        VStack(alignment: .leading, spacing: 14) {
-          Text("Make QM your own.")
-            .font(.custom("IowanOldStyle-Roman", size: 34, relativeTo: .largeTitle))
-          Text(
-            "Connect the tools you work with, choose your AI account, and give QM the context it needs."
-          )
-          .foregroundStyle(.secondary)
-        }.padding(.vertical, 12)
-      }.listRowBackground(QMTheme.paper)
+      QMPageHeading(
+        title: "Make QM your own.",
+        subtitle:
+          "Connect the tools you work with, choose your AI account, and give QM the context it needs."
+      )
       Section("Connect your work") {
         NavigationLink {
           NativeConnectedApps(client: client)

@@ -194,8 +194,6 @@ struct NativeSkillDetail: View {
           Text(body).textSelection(.enabled)
         } else if loader.loading && error == nil {
           NativeParagraphLoading(label: "Loading instructions")
-        } else if error == nil {
-          Text("Instructions are not included in this skill listing.").foregroundStyle(.secondary)
         }
         if let error {
           Text(error).foregroundStyle(.red)
