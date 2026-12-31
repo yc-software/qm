@@ -1,4 +1,7 @@
+import { GITHUB, gitRemoteAt } from "../credentials/git-remotes.ts";
 import { swallow } from "../util/errors.ts";
+import { json, segments } from "./broker-request.ts";
+import { gitlabHold, isGitLab } from "./gitlab-hold.ts";
 import { compareBase, readPull, type GitHubRequest } from "./github-merge.ts";
 import { cleared, mergeable, type ReviewStore } from "./review.ts";
 import { isCommit } from "../util/git.ts";
@@ -6,62 +9,40 @@ import { isCommit } from "../util/git.ts";
 type Pull = Omit<MergeTarget, "sha">;
 type Merge = { heads: string[]; pull: Pull; ready: boolean } | { refused: string };
 
-function segments(pathname: string): string[] {
-  let path = pathname;
-  for (let i = 0; i < 4; i++) {
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(path);
-    } catch {
-      break;
-    }
-    if (decoded === path) break;
-    path = decoded;
-  }
-  return path.toLowerCase().split("/").filter(Boolean);
-}
-
 const endsWith = (segs: string[], under: string, kind: string) =>
   segs.length >= 4 && segs.at(-1) === "merge" && segs.at(-3) === kind && segs.slice(0, -3).includes(under);
-
-function json(body: string | undefined): Record<string, unknown> | undefined {
-  try {
-    const value: unknown = JSON.parse(body ?? "");
-    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 function bodyField(body: string | undefined, key: string): unknown[] {
   const parsed = json(body);
   return parsed && key in parsed ? [parsed[key]] : [];
 }
 
-function graphqlWrite(body: string | undefined): boolean {
+function graphqlWrite(url: URL, body: string | undefined): boolean {
+  if (isGitLab(url) && url.search) return true;
   try {
     return JSON.stringify(JSON.parse(body ?? "")).includes("mutation");
   } catch {
-    return Boolean(body?.includes("mutation"));
+    return isGitLab(url) || Boolean(body?.includes("mutation"));
   }
 }
-
-const onHost = (url: URL, host: string) => url.hostname === host || url.hostname.endsWith(`.${host}`);
 
 function mergeRequest(method: string, url: URL, body: string | undefined): Merge | null {
   const segs = segments(url.pathname);
   const m = method.toUpperCase();
-  const github = onHost(url, "github.com");
-  if (!github && !onHost(url, "gitlab.com")) return null;
-  if (m === "POST" && segs.at(-1) === "graphql" && graphqlWrite(body))
+  const remote = gitRemoteAt(url.hostname);
+  if (!remote) return null;
+  const github = remote === GITHUB;
+  const graphql = github ? segs.at(-1) === "graphql" : segs.length === 2 && segs[1]!.split(".")[0] === "graphql";
+  if (m === "POST" && graphql && graphqlWrite(url, body))
     return {
       refused:
         "auto-pilot turns may only read GitHub and GitLab through GraphQL; make writes with the REST API, and a merge with the reviewed head as sha",
     };
-  if (!github)
-    return m === "PUT" && endsWith(segs, "projects", "merge_requests")
-      ? { refused: "auto-pilot merges only GitHub pull requests without a human" }
-      : null;
+  if (!github) {
+    if (m === "GET" || graphql || !isGitLab(url)) return null;
+    const refused = gitlabHold(m, url, body);
+    return refused ? { refused } : null;
+  }
   if (m === "POST" && segs.length >= 4 && segs.at(-1) === "merges" && segs.slice(0, -3).includes("repos"))
     return { refused: "a branch merge skips the pull request and its review" };
   const repo = segs.indexOf("repos");

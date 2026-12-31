@@ -24,6 +24,7 @@ import { posixJoin, workspacePathOf } from "../sandbox/exec-file-ops.ts";
 import { shq } from "../util/shell.ts";
 import { DROPPED_PROXY_ENV } from "../sandbox/sandbox-env.ts";
 import { interpolateSplitEnv } from "../deployment/deployment-layer.ts";
+import type { CredentialUse } from "../credentials/personal-git.ts";
 import type { CredentialPathSpec } from "../credentials/resident-paths.ts";
 import type { ComputerStatus, ExecResult, Sandbox, SandboxHandle } from "../sandbox/sandbox.ts";
 import { CapabilityUnsupportedError, hasParentPathSegment, supportsAgentComputerExport } from "../sandbox/sandbox.ts";
@@ -210,9 +211,10 @@ export interface CommandCredential {
   handle: string;
   grantScope?: ScopeId;
   scratchOnly?: boolean;
-  github?: boolean;
+  use?: CredentialUse;
   env?: Array<{ key: string; value: string; secret?: boolean }>;
   resolve?: () => Promise<{
+    use?: CredentialUse;
     commit?: () => Promise<void>;
     singleUse?: boolean;
     files?: ExecutionFileCredential;
