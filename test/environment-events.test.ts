@@ -138,7 +138,7 @@ test("standing obligations list a webhook by its title, falling back to its task
     createdBy: "u1",
     createdAt: 0,
     enabled: true,
-    action: "triage the issue and post a summary",
+    action: `triage the issue and post a summary ${"🚀".repeat(40)}`,
     verification: { scheme: "github" as const },
   };
   const text = renderStandingObligations(
@@ -150,7 +150,7 @@ test("standing obligations list a webhook by its title, falling back to its task
     [],
   );
   assert.match(text, /^- Webhook: GitHub issue triage$/m);
-  assert.match(text, /^- Webhook: triage the issue and post a summary$/m);
+  assert.match(text, /^- Webhook: triage the issue and post a summary 🚀{30}…$/mu);
 });
 
 const revision = (version: number, content: string, sessionId?: string) => ({
