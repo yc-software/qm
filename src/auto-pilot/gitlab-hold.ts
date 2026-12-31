@@ -96,6 +96,8 @@ function heldWrite(
   const parsed = body ? json(body) : {};
   if (url.search || !parsed) return "put a GitLab write's parameters in one JSON object body, not in the URL or a form";
   if (resource === "releases" && "ref" in parsed) return PUSH_ONLY;
+  if (action === "merge" && Object.keys(parsed).some((key) => key !== "sha"))
+    return "QM sends a GitLab merge with only the reviewed sha; drop the other options and set squash on the merge request";
   if (heldQuickAction(parsed, quickActionFields(resource, write === "comment")))
     return `a note may not carry the quick actions ${HELD_QUICK_ACTIONS.join(", ")}`;
   if ("reviewer_state" in parsed) return APPROVAL_REFUSED;

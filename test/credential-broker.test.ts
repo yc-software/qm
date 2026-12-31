@@ -1041,13 +1041,14 @@ test("a reviewed GitLab merge request merges or joins the train only when every 
       status = "mergeable",
       reviewed = "gitlab.com/g/sub/r",
       reviews = clearedReview(sha, from, reviewed),
+      asked = {},
     },
   ) => {
     const writes: string[] = [];
     const result = await brokerCredentialCall(
       base({
         ...reviewedMerge(sha, from),
-        body: { credential: "github", method: "PUT", url, body: JSON.stringify({ sha, auto_merge: true }) },
+        body: { credential: "github", method: "PUT", url, body: JSON.stringify({ sha, ...asked }) },
         reader: reader({ slug: "github", host: "gitlab.com", allowedMethods: ["GET", "POST", "PUT"] }),
         reviews,
         fetchImpl: async (path, init) => {
@@ -1112,7 +1113,8 @@ test("a reviewed GitLab merge request merges or joins the train only when every 
     [{}, /not gitlab.com\/g\/other/, { url: `${project.replace("sub%2Fr", "other")}/merge_requests/7/merge` }],
     [{}, /URL-encoded project path/, { url: "https://gitlab.com/api/v4/projects/12/merge_requests/7/merge" }],
     [{}, /for g\/sub\/r, not gitlab.com\/g\/sub\/r/, { reviewed: "g/sub/r" }],
-  ] as [object, RegExp, { mergeBase?: string; url?: string; reviewed?: string; status?: string }?][]) {
+    [{}, /only the reviewed sha/, { asked: { auto_merge: true } }],
+  ] as [object, RegExp, Parameters<typeof merge>[1]?][]) {
     const held = await merge(fields, options ?? {});
     assert.deepEqual(held.writes, [], String(why));
     assert.match(held.answer, why);
