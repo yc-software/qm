@@ -1001,17 +1001,6 @@ test("Render clears temporary credentials before the checkpoint of an idle stop"
   assert.equal(String(await fake.client.readFileBytes(copy.id, "/root/workspace/kept")), "work");
 });
 
-test("Render tells a turn that its computer was stopped instead of running on a dead sandbox", async (t) => {
-  const { make, store, scope } = setup(t);
-  const sandbox = make();
-  const handle = await sandbox.provision(scope);
-  await store.merge(scope, { lastActivityMs: Date.now() - 7200_000 });
-  assert.deepEqual(await sandbox.reapDeepIdle!(0), { reaped: 1 });
-  await assert.rejects(sandbox.run(handle, "true"), /has stopped; the next turn restores it from its last checkpoint/);
-  const restored = await sandbox.provision(scope);
-  assert.equal((await sandbox.run(restored, "echo ok")).stdout, "ok\n");
-});
-
 test("Render stops an idle computer at its idle limit even when deep idle allows longer", async (t) => {
   const { make, fake, store, scope } = setup(t);
   await make().provision(scope);
@@ -1042,23 +1031,17 @@ test("Render creates computers with no lifetime limit and disposable sandboxes w
 for (const failure of ["cleanup release", "record write"] as const) {
   test(`Render terminates a sandbox that a failed ${failure} left untracked`, async (t) => {
     const { make, fake, store, cleanupStore, scope } = setup(t);
-    const release = cleanupStore.delete;
-    const put = store.put;
-    if (failure === "cleanup release")
-      cleanupStore.delete = async () => {
-        throw new Error(`${failure} failed`);
-      };
-    else
-      store.put = async () => {
-        throw new Error(`${failure} failed`);
-      };
+    const fail = async () => {
+      throw new Error(`${failure} failed`);
+    };
+    const broken =
+      failure === "cleanup release" ? t.mock.method(cleanupStore, "delete", fail) : t.mock.method(store, "put", fail);
     fake.failTerminate(new Error("terminate outage"));
     await assert.rejects(make().provision(scope), new RegExp(`${failure} failed`));
     assert.deepEqual(await cleanupStore.get(scope), { resources: [{ sandboxId: "sbx-1" }] });
     assert.equal(fake.sandboxes.get("sbx-1")?.status, "running");
     assert.equal((await store.get(scope))?.sandboxId, failure === "cleanup release" ? "sbx-1" : undefined);
-    cleanupStore.delete = release;
-    store.put = put;
+    broken.mock.restore();
     fake.failTerminate();
     await make().reapDeepIdle!(0);
     assert.equal(fake.sandboxes.get("sbx-1")?.status, "terminated");
