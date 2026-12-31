@@ -852,7 +852,7 @@ test("a failed Slack install explains itself on the bot's page, and an admin can
   const section = () => main.querySelector(".persona-slack-section")!;
   assert.ok(section().querySelector('[role="alert"]')?.textContent?.includes(reason));
   slackStatus = { status: "unconnected", inactive: true, hasOrgConfigToken: true, publicUrlConfigured: true };
-  button(section(), "Try again").click();
+  button(section(), "Reload Slack status").click();
   await settle();
   assert.equal(section().querySelector('[role="alert"]'), null);
   button(section(), "Reconnect").click();

@@ -186,7 +186,7 @@ export function personaSlackSection(
     if (current.loading) return html`<div class="hint">Loading…</div>`;
     if (!status)
       return html`<button class="btn small" type="button" @click=${() => void loadPersonaSlack(personaId, redraw)}>
-        Try again
+        Reload Slack status
       </button>`;
     if (status?.status === "connected") {
       return html`<div class="persona-slack-connected">
