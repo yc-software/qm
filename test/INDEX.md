@@ -112,7 +112,7 @@ Live runner:
 - A turn that must fail, with its logged errors: `test/support/failed-turn.ts#failedTurnError`. Default sandbox for a scope: `test/support/default-sandbox.ts#selectDefaultSandbox` (same job as `test/support/orchestrator-app.ts#selectComputer`). Org command denylist: `test/support/command-rules.ts#withCommandRules`.
 - Callers in HTTP tests: portal cookies and signed headers from `test/support/browser-session.ts#browserSessionCookie` and its siblings; server shapes: `src/api/INDEX.md` (Tests).
 - Model wire fakes: `test/support/gateway-stream.ts#replyEvents` (a message of thinking, text and tool-use blocks; `textReplyEvents` and `toolUseEvents` wrap it), `test/support/gateway-stream.ts#gatedSse` (holds the last event until a promise resolves), `test/support/model-verification-upstream.ts#verificationUpstream`.
-- `test/mcp-connectors.test.ts#MCP rollback` uses `test/support/test-database.ts#mcpKey` to check both stored credential formats and protection against replacing sealed rows.
+- `test/mcp-connectors.test.ts#MCP credentials are stored only as ciphertext` uses `test/support/test-database.ts#mcpKey`; `test/mcp-connectors.test.ts#0082-seal-mcp-credentials` reruns that migration over two tenants' plaintext rows.
 - MCP server for tests: `test/support/mcp-test-server.ts#startMcpTestServer`.
 - Skill pack budgets: `test/mcp-pack-fetcher.test.ts#the MCP client lists skills` uses a local HTTP server; `test/skill-sync-engine.test.ts#one failing pack` checks which lookup errors change import records.
 - Deploy service without a whole app: `test/support/deploy-service.ts#testDeployService` (stub provider answering on `127.0.0.1`); `test/support/deploy-service.ts#deployGitUrl` mints an app git URL with an access token.

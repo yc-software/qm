@@ -126,7 +126,7 @@ import { createPostgresMap, createPostgresMapFactory, type DurableMap } from "./
 import type { PersistedUiState, UiStateStore } from "./surfaces/ui-state.ts";
 import { slackUserClientFactory } from "./loops/sources/slack.ts";
 import { createPersonalTokenStore, type PersonalTokenStore } from "./auth/personal-token.ts";
-import { configurePgCaTrust, configurePgPooling } from "./persistence/pg-pool.ts";
+import { configurePgCaTrust, configurePgPooling, type MigrationPreparations } from "./persistence/pg-pool.ts";
 import { configurePublicFetch } from "./util/network.ts";
 import { createPostgresLeaderLease, type LeaderLease } from "./persistence/leader-lease.ts";
 import { createPostgresAdvisoryLock, type AdvisoryLock } from "./persistence/advisory-lock.ts";
@@ -231,7 +231,7 @@ import {
   type MemoryRegistryStore,
 } from "./memory/registry.ts";
 import { createPostgresMemoryService } from "./memory/postgres-memory-service.ts";
-import { createMcpServerStore, type StoredMcpServer } from "./mcp/mcp-server-store.ts";
+import { createMcpServerStore, mcpCredentialMigration, type StoredMcpServer } from "./mcp/mcp-server-store.ts";
 import { createMcpToolService, mcpServerAuth } from "./mcp/mcp-tool-service.ts";
 import { createMcpClient } from "./mcp/mcp-client.ts";
 import { createMcpPackFetcher } from "./skills/mcp-pack-fetcher.ts";
@@ -531,6 +531,7 @@ export function stopWithBackstop(
 export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   personalTokens: PersonalTokenStore;
   auditResourcePage: ReturnType<typeof createPostgresAuditLog>["resourcePage"];
+  migrationPreparations: MigrationPreparations;
   checkReadiness: (signal: AbortSignal) => Promise<void>;
   drain: DrainController;
   suggestedActivities?: ReturnType<typeof createSuggestedActivityService>;
@@ -931,10 +932,8 @@ export function buildApp(
     }),
     (scope) => memoryTidy.ensure(scope),
   );
-  const mcpServers = createMcpServerStore(
-    artifactMap<StoredMcpServer>("mcp_servers"),
-    deriveConnectorKey(connectorSecretKey, "mcp-servers"),
-  );
+  const mcpServerKey = deriveConnectorKey(connectorSecretKey, "mcp-servers");
+  const mcpServers = createMcpServerStore(artifactMap<StoredMcpServer>("mcp_servers"), mcpServerKey);
   const errors = withErrorReporting(createPostgresErrorLog(databaseUrl));
   const recordAmbientError = (event: Omit<ErrorEvent, "ts">, error?: unknown): void =>
     recordErrorInBinding(errors, event, error);
@@ -3441,6 +3440,7 @@ export function buildApp(
   return {
     ...appDeps,
     auditResourcePage: auditLog.resourcePage,
+    migrationPreparations: mcpCredentialMigration(mcpServerKey),
     ...coreSettings(config, sandbox, drain),
     inProcessApi,
     personalTokens: createPersonalTokenStore(pgArtifactMap.pool),

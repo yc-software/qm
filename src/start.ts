@@ -110,7 +110,7 @@ export async function startQm(
   { env = {}, ...overrides }: Parameters<typeof buildApp>[1] & { env?: NodeJS.ProcessEnv } = {},
 ) {
   const built = buildApp(config, overrides);
-  if (config.databaseUrl) await migrateDatabase(config.databaseUrl);
+  if (config.databaseUrl) await migrateDatabase(config.databaseUrl, { prepare: built.migrationPreparations });
   if (config.databaseUrl)
     await installCronQueue(config.databaseUrl).catch((error: unknown) => {
       if (!cronQueueMisconfigured(error)) throw error;
