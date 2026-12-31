@@ -548,14 +548,14 @@ export async function brokerCredentialCall(opts: {
   const cronId = cronIdOf(claims.threadRef);
   const { approval } = opts;
   if (approval && merge && !merge.fullAutonomy && !merge.readyPullId)
-    approve = { asked: approval.asked, check: (watch) => approval.check(merge.target, merge.pull, watch) };
+    approve = (watch) => approval.check(merge.target, merge.pull, watch);
   if (approve && !cronId) {
-    const current = await approve.check();
+    const current = await approve();
     if (current !== true && "refusal" in current) {
       const { error, message } = current.refusal;
       return { ...deny(refusalStatus(current), error, message, rec.host), json: current.refusal };
     }
-    if (current !== true && approve.asked) return deny(403, "auto_pilot_merge_held", current.absent, rec.host);
+    if (current !== true && approval?.asked) return deny(403, "auto_pilot_merge_held", current.absent, rec.host);
   }
   if (merge && cronId) {
     let mode: WatchWrite = "direct";

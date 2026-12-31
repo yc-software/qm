@@ -26,19 +26,11 @@ test("an up-front merge request approves the PR it opened once, and nothing else
   assert.match(await (await kickoff(unasked)).watch(), /did not authorize/);
   for (const submit of SUBMITS)
     assert.equal(await (await kickoff(unasked, "low-risk"))[submit]("thanks"), MERGED[submit]);
-  for (const [asked, tier] of [
-    [unasked, "low-risk"],
-    [MERGE_REQUEST, "needs-human"],
-  ] as const) {
-    const later = await kickoff(asked, tier);
+  for (const asked of [unasked, MERGE_REQUEST]) {
+    const later = await kickoff(asked, "low-risk");
     await later.say("thanks");
     assert.match(await later.watch(), /new instructions/, "a scheduled check returns to the person after any message");
   }
-  const read = await kickoff(MERGE_REQUEST, "low-risk");
-  await read.say("thanks");
-  world.judged = 0;
-  assert.equal(await read.watch(), "merged", "except on a low-risk change they asked to merge");
-  assert.equal(world.judged, 2);
   const unclear = await kickoff("Build it and maybe merge", "low-risk");
   assert.match(await unclear.watch(), /needs clarification/, "an unclear request is not treated as no request");
   world.drafted = true;
@@ -62,7 +54,7 @@ test("GitLab merge requests keep their request, holds and lost links too", async
   for (const tier of TIERS) {
     const held = await kickoff(MERGE_REQUEST, tier);
     await held.say("hold off");
-    assert.match(await held.watch(), /asked to hold/);
+    assert.equal(await held.live("thanks"), 409);
     world.lost = true;
     assert.equal(await (await kickoff(MERGE_REQUEST, tier)).live("thanks"), 403, "a lost link asks");
     world.lost = false;
@@ -78,9 +70,8 @@ test("a later hold, a wider change or an unreadable answer stops an up-front mer
     await held.queue("hold off for now");
     assert.match(await held.watch(), /asked to hold/, "a queued withdrawal holds");
     const busy = await kickoff(MERGE_REQUEST, tier);
-    const turn = await busy.start("thanks");
-    assert.match(await busy.watch(), /another personal turn is running/);
-    await turn.finish();
+    await busy.queue("thanks");
+    assert.equal(await busy.watch(), "merged", "a harmless queued message does not");
     const passing = await kickoff(MERGE_REQUEST, tier);
     world.readable = false;
     assert.match(await passing.watch(), /could not read/);
@@ -256,23 +247,23 @@ test("a message or Stop that arrives during submission is seen before the write"
   const talking = await kickoff(MERGE_REQUEST, "low-risk");
   const during = (said: string) => async () => {
     world.claiming = undefined;
-    await talking.say(said);
+    await talking.queue(said);
   };
   world.claiming = during("thanks");
-  assert.equal(await talking.watch(), "merged", "a harmless message is read and the merge goes on");
+  assert.equal(await talking.live("thanks"), 200, "a harmless message is read and the merge goes on");
   const strict = await kickoff(MERGE_REQUEST);
   world.claiming = async () => {
     world.claiming = undefined;
     await strict.say("thanks");
   };
-  assert.match(await strict.watch(), /new instructions/, "but a change that needs a person returns to them");
+  assert.match(await strict.watch(), /new instructions/, "but a scheduled check returns to the person");
   const widened = await kickoff(MERGE_REQUEST, "low-risk");
   world.claiming = async () => {
     world.claiming = undefined;
     world.within = false;
-    await widened.say("Use blue");
+    await widened.queue("Use blue");
   };
-  assert.match(await widened.watch(), /adds billing/, "one that changes the work is checked against it");
+  assert.equal(await widened.live("thanks"), 403, "one that changes the work is checked against it");
   world.within = true;
   const halted = await kickoff(MERGE_REQUEST);
   world.claiming = () => stop(halted.run);

@@ -47,13 +47,10 @@ export async function watchSubmissionHold(
     if (latest.createdAt >= cron!.createdAt)
       return "The original conversation has new instructions. Reassess in live chat.";
   };
-  const changed = approve?.asked ? await newer() : undefined;
+  const changed = await newer();
   if (changed) return changed;
-  const approval = await approve?.check({ threadRef: cron!.sessionRef });
+  const approval = await approve?.({ threadRef: cron!.sessionRef });
   if (approval && approval !== true && "refusal" in approval)
     return approval.refusal.reason ?? approval.refusal.message;
-  if (approval === true && !approve!.asked) return true;
-  const since = await newer();
-  if (!since) return true;
-  return approval && approval !== true ? `${since} ${approval.absent}` : since;
+  return (await newer()) ?? true;
 }

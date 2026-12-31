@@ -24,10 +24,7 @@ export interface MergeApproval {
   asked: boolean;
   check: ConsentCheck;
 }
-export interface SubmissionApproval {
-  asked: boolean;
-  check: (watch?: { threadRef?: string | undefined }) => ReturnType<ConsentCheck>;
-}
+export type SubmissionApproval = (watch?: { threadRef?: string | undefined }) => ReturnType<ConsentCheck>;
 export type Consent = { consent: ConsentCheck } | Refusal;
 
 export interface MergeReplies {

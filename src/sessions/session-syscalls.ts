@@ -40,13 +40,13 @@ import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import {
   classifySteerResult,
   type RunSignal,
-  type PersonStop,
   type RunSignalStore,
   type SteerDelivery,
   type SteerResult,
 } from "../runs/run-signal-store.ts";
 import type { SessionStore } from "./session-store.ts";
 import type { SwarmService } from "../swarms/swarm-service.ts";
+import { inTenant } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
 import { isPeerMessage, wakeOwnParent, wakePeer } from "./subagent-mail.ts";
@@ -657,19 +657,20 @@ const interruptible = (run: Run): boolean => !unstarted(run) || Boolean(run.requ
 async function abortRuns(
   deps: { runs: Pick<RunStore, "withdraw">; signals: Pick<RunSignalStore, "abort"> },
   targets: { run: Run; stop: StopRequest }[],
-  pressed?: PersonStop,
+  pressedIn?: string,
 ): Promise<{ id: string; withdrawn: boolean }[]> {
-  await deps.signals.abort(
-    targets.map(({ run, stop: { reason, scope, botRunsOnly } }) => ({
-      runId: run.id,
-      signal: {
-        ...(reason ? { reason } : {}),
-        ...(scope ? { scope } : {}),
-        ...(botRunsOnly ? { botRunsOnly: true } : {}),
-      },
-    })),
-    pressed,
-  );
+  const aborts = targets.map(({ run, stop: { reason, scope, botRunsOnly } }) => ({
+    runId: run.id,
+    signal: {
+      ...(reason ? { reason } : {}),
+      ...(scope ? { scope } : {}),
+      ...(botRunsOnly ? { botRunsOnly: true as const } : {}),
+    },
+  }));
+  const [first] = targets;
+  if (first && pressedIn !== undefined)
+    await inTenant(first.run.tenantId, (tenant) => deps.signals.abort(aborts, { tenant, threadRef: pressedIn }));
+  else await deps.signals.abort(aborts);
   const stopped: { id: string; withdrawn: boolean }[] = [];
   for (const { run, stop } of targets) {
     const unstartedOnly = sparesDescendants(stop.scope);
@@ -682,7 +683,7 @@ async function abortRuns(
 export async function stopSessionRuns(
   deps: { runs: Pick<RunStore, "inFlightForThread" | "withdraw">; signals: Pick<RunSignalStore, "abort"> },
   session: Pick<Session, "id" | "threadRef">,
-  stop: StopRequest & { pressed?: PersonStop | undefined },
+  stop: StopRequest & { pressedIn?: string | undefined },
   interrupt?: { by: string; mailbox: Pick<SessionMailbox, "send"> },
 ): Promise<{ id: string; withdrawn: boolean }[]> {
   const targets: { run: Run; stop: StopRequest }[] = [];
@@ -704,7 +705,7 @@ export async function stopSessionRuns(
     }
     targets.push({ run, stop });
   }
-  const stopped = await abortRuns(deps, targets, stop.pressed);
+  const stopped = await abortRuns(deps, targets, stop.pressedIn);
   return stopped.map(({ id, withdrawn }) => ({ id, withdrawn: withdrawn && !foreign.has(id) }));
 }
 
@@ -761,7 +762,7 @@ export async function stopSessionTree(
     signals: Pick<RunSignalStore, "abort">;
   },
   root: Session,
-  { reason, botRunsOnly, pressed }: Omit<StopRequest, "scope"> & { pressed?: PersonStop | undefined } = {},
+  { reason, botRunsOnly, pressedIn }: Omit<StopRequest, "scope"> & { pressedIn?: string | undefined } = {},
 ): Promise<boolean> {
   const tree = (await treeSessions(deps.sessions, root)).filter((session) => session.scopeId === root.scopeId);
   const live = await deps.runs.inFlightForThreads(tree.map((session) => session.threadRef));
@@ -772,7 +773,7 @@ export async function stopSessionTree(
         run.sessionId === root.threadRef ? { reason } : { reason: ANCESTOR_STOP, scope: "ancestor" };
       return { run, stop: { ...stop, ...(botRunsOnly ? { botRunsOnly } : {}) } };
     });
-  return (await abortRuns(deps, targets, pressed)).length > 0;
+  return (await abortRuns(deps, targets, pressedIn)).length > 0;
 }
 
 export async function sessionTreeRuns(
