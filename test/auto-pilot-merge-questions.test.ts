@@ -141,7 +141,17 @@ test("a submission claim checks the transcript, queue, lease and question in the
   await press((await queue({ delegatingRunId: helper.id })).id);
   assert.equal((await stopsOf(asked)).length, 1, "a Stop reaches the request through each run it came from");
   const kept = await queue();
-  await press((await queue({ origin: { kind: "automation" }, continuesRunId: kept.id })).id);
+  const principal = { externalId: "U1" };
+  const woken = await built.app.turn({
+    actor: principal,
+    surface: "monitor",
+    origin: { kind: "automation" },
+    conversation: { kind: "dm", threadRef: randomUUID(), audience: [principal] },
+    text: "Job done",
+    continuesRunId: kept.id,
+    async: true,
+  });
+  await press(woken.runId!);
   assert.equal((await stopsOf(kept)).length, 1, "a Stop on a background wake reaches the request it continues");
   const messaged = await queue();
   const claimsLink = await queue();
