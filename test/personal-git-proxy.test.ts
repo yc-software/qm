@@ -1263,6 +1263,9 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   controlSignals.push({ kind: "abort", runId: "wake", reason: USER_STOP, scope: "session" });
   assert.equal((await run()).status, 403);
   controlSignals.pop();
+  controlSignals.push({ kind: "stop", reason: USER_STOP });
+  assert.equal((await run()).status, 403);
+  controlSignals.pop();
   controlSignals.push({ kind: "abort" });
   assert.equal((await run()).status, 403);
   controlSignals.pop();

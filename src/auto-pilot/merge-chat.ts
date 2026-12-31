@@ -243,6 +243,7 @@ export async function followUps(
       if (input.reason === USER_STOP || input.reason === USER_STOP_ALL) return { why: input.reason, stopped: true };
       return { why: "the run was stopped" };
     }
+    if (kind === "stop") return { why: `the work was stopped ${input.reason}`, stopped: true };
     if (kind === "unknown") return { why: "unverified steering receipt" };
     const item = kind === "done" ? byTurn.get(runId) : recorded[index];
     const saved = item && (kind === "done" || (ts && messageTs(item) === ts));
