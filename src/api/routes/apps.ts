@@ -1395,7 +1395,7 @@ async function withViewerContext<T extends { ownerScopeId?: string; createdBy: s
 
 async function listApps(ctx: ApiCtx): Promise<void> {
   const { res, app, url, capability, actor } = ctx;
-  const secret = ctx.deps.signingSecret;
+  const secret = actor?.imp ? undefined : ctx.deps.signingSecret;
   const principalId = capability?.actorId ?? actor?.p ?? url.searchParams.get("principalId");
   if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
   const viewer = capability ?? { actorId: principalId };
@@ -1506,7 +1506,7 @@ async function sendAppDetail(
   manage: boolean,
 ): Promise<void> {
   const { app, res } = ctx;
-  const secret = ctx.deps.signingSecret;
+  const secret = ctx.actor?.imp ? undefined : ctx.deps.signingSecret;
   const [view] = await withViewerContext(ctx, [{ ...appView(stored), canShare: manage }]);
   const draft = permission === "write" || manage ? (await app.appLiveEdit(stored.id))?.draft : null;
   const webUrl = app.appUrl(stored);
