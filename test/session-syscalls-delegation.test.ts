@@ -400,6 +400,7 @@ test("delegated human origin keeps its identity boundaries", async () => {
   assert.deepEqual(await delegatedAuthorization(r.run.request, r), {
     origin: { kind: "human" },
     readOnly: false,
+    request: r.parent.request,
     chatReplyRunId: r.parent.id,
     startedBy: [(await r.sessions.get(r.room.id))!],
   });
@@ -420,6 +421,7 @@ test("delegated human origin keeps its identity boundaries", async () => {
   assert.deepEqual(await delegatedAuthorization({ ...r.run.request, readOnly: true }, r), {
     origin: r.parent.request.origin,
     readOnly: true,
+    request: r.parent.request,
     chatReplyRunId: r.parent.id,
     startedBy: [(await r.sessions.get(r.room.id))!],
   });

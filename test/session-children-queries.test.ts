@@ -14,6 +14,8 @@ import { testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
 import { fullAutonomyTurn } from "../src/auto-pilot/full-autonomy.ts";
 import { testCore } from "./support/build-app.ts";
+import { testTenant } from "./support/test-tenant.ts";
+import type { OrchestratorInput } from "../src/core/orchestrator/types.ts";
 
 const refs = (sessions: Session[]) => sessions.map((s) => s.threadRef);
 
@@ -153,15 +155,19 @@ test("full autonomy eligibility costs the same number of queries for a chain of 
       });
       return `cron:${cron.id}:fire:1`;
     };
-    const eligible = (chain: Session[]) =>
+    const request = { surface: "web", origin: { kind: "human" as const } };
+    const eligible = (chain: Session[], continuesRunId?: string) =>
       fullAutonomyTurn(
+        testTenant,
         {
           personAuthority: true,
           readOnly: false,
           posture: "auto",
           actorId: "U1",
           session: chain[0]!,
-          startedBy: chain.slice(1),
+          request: { ...request, ...(continuesRunId ? { continuesRunId } : {}) },
+          delegated:
+            chain.length > 1 ? { request: request as OrchestratorInput, startedBy: chain.slice(1) } : undefined,
         },
         built,
       );
@@ -179,6 +185,25 @@ test("full autonomy eligibility costs the same number of queries for a chain of 
     assert.ok(short > 0);
     assert.deepEqual([await queries(distinct), await queries(repeated)], [short, short]);
     assert.equal(await eligible([...distinct, await under(await schedule("unmarked"), "unmarked")]), false);
+    const chat = await built.sessions.getOrCreateByThread("web:U1:chat", "dm", own, undefined, "web");
+    const counts: number[] = [];
+    let continuesRunId: string | undefined;
+    for (let wakes = 0; wakes <= 12; wakes++) {
+      if (wakes === 2 || wakes === 12)
+        counts.push(await queriesOf(async () => assert.equal(await eligible([chat], continuesRunId), true)));
+      const { run } = await built.runs.enqueue({
+        sessionId: chat.threadRef,
+        request: {
+          ...request,
+          ...(continuesRunId ? { continuesRunId, origin: { kind: "automation" } } : {}),
+          actor: { id: "U1", type: "internal" },
+          conversation: { kind: "dm", threadRef: chat.threadRef, audience: [] },
+          text: "continue",
+        },
+      });
+      continuesRunId = run.id;
+    }
+    assert.equal(counts[0], counts[1], "a longer line of wakes costs no more queries");
   } finally {
     await built.runtime.stop();
   }

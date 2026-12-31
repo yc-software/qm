@@ -71,7 +71,7 @@ Connection watches:
 
 ## Already here, don't rebuild
 
-- `runTrigger` carries the scheduler's `requireCronApprovals` into the automation origin (`src/triggers/run-trigger.ts#spec.requireCronApprovals`); a resumed approval retains it (`src/triggers/approval-continuation.ts#origin?.requireCronApprovals`). It can only restrict a turn; the current cron still has to qualify (`src/auto-pilot/INDEX.md`).
+- `runTrigger` carries the scheduler's `requireCronApprovals` into the automation origin (`src/triggers/run-trigger.ts#spec.requireCronApprovals`); a resumed approval retains it (`src/triggers/approval-continuation.ts#origin?.requireCronApprovals`) and continues the run that raised the card (`src/core/orchestrator/approvals.ts#continuesRunId: input.runId`). It can only restrict a turn; the current cron still has to qualify (`src/auto-pilot/INDEX.md`).
 - Starting any automated turn with owner checks, once-only firing and delivery: `src/triggers/run-trigger.ts#export async function runTrigger`, driven by a `TriggerSpec`. The owner, scope and bot fields of a spec from a stored row: `src/cron/authority.ts#cronTriggerAuthority`.
 - "Can this actor still see this destination": `src/triggers/run-trigger.ts#export async function destinationVisible`.
 - Persona id from a persona-homed scope: `src/triggers/run-trigger.ts#ownerPersona`.

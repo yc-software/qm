@@ -1421,13 +1421,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const fullAutonomy =
         autoPilot === "full" &&
         (await fullAutonomyTurn(
+          tenant,
           {
             personAuthority: personAuthorityTurn,
             readOnly: strictReadOnly,
             posture: securityPolicy.posture,
             actorId: actor.id,
             session,
-            startedBy: delegated?.startedBy ?? [],
+            request: input,
+            delegated,
           },
           deps,
         ));

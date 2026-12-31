@@ -97,10 +97,12 @@ test("an embedded chat's card wakes on expiry in that client, and a Slack click 
     conversation: { kind: "dm", threadRef: "web:U_OWNER:c1", audience: [owner] },
     text: "go",
     origin: { kind: "human" },
+    runId: "run-1",
   };
   const card = newApprovalRecord({ sessionId: "s1", command: "x" }, input, { session: false, always: false }, true);
   assert.equal(await expiredWake("A1", card, "expired note", queue), true);
   assert.deepEqual([runs[0]?.surface, runs[0]?.clientSurface], ["web", "embedded"]);
+  assert.equal(runs[0]?.continuesRunId, "run-1");
   const clicked = recoveredApprovalContext(JSON.parse(JSON.stringify(card)), { channel: "D1" });
   assert.deepEqual([clicked?.turn.surface, "clientSurface" in clicked!.turn], ["web", false]);
 });

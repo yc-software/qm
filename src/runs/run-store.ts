@@ -125,6 +125,8 @@ export interface ApprovalDecisionsInFlight {
   replies: Array<{ threadRef: string; actor: string; at: number }>;
 }
 
+export type LineageRun = Pick<Run, "id" | "sessionId" | "request">;
+
 export interface RunStore {
   readonly maxClaims?: number;
 
@@ -174,6 +176,7 @@ export interface RunStore {
   onTerminal(listener: (run: Run) => void): void;
 
   get(runId: string): Promise<Run | null>;
+  lineage(tenant: Tenant, runId: string): Promise<LineageRun[]>;
 
   requestSources(
     tenant: Tenant,
