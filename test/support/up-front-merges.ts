@@ -58,6 +58,7 @@ export async function upFrontMerges(t: TestContext) {
     late: boolean;
     forked: boolean;
     turnedAway: boolean;
+    steered: boolean;
     enrolled?: unknown;
     compared?: string;
     aged?: string | undefined;
@@ -79,6 +80,7 @@ export async function upFrontMerges(t: TestContext) {
     late: false,
     forked: false,
     turnedAway: false,
+    steered: false,
   };
   await built.featureFlags.setEnabled("auto_pilot", scope, true, actor.id);
   await built.uiState.put(fullAutonomyKey(actor.id), { value: true, updatedAt: Date.now() });
@@ -276,6 +278,11 @@ export async function upFrontMerges(t: TestContext) {
     const second = typo ? { delegatingRunId: typo.run.id } : {};
     const first = await start(text);
     const create = { method: "POST", url: world.forked ? forge.pulls.replace("g%2Fsub%2Fr", "me%2Fr") : forge.pulls };
+    if (world.steered) {
+      const asking = (await queue("Fix a typo", {}, randomUUID())).run;
+      const request = { ...first.run.request, delegatingRunId: asking.id, spawned: true } as never;
+      await built.signals.send(first.run.id, { kind: "steer", text: "Also this", request });
+    }
     if (world.woken || world.late) await first.finish();
     const colleague = world.woken === "secret" || world.woken === "stranger";
     const other = colleague ? { actor: { id: "U2", type: "internal" as const } } : {};

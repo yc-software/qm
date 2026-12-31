@@ -167,7 +167,10 @@ export async function chatMergeConsent(
       }
     }
   }
-  if (typeof proposal === "string") return askAgain(proposal, source);
+  if (typeof proposal === "string") {
+    const given = await fromOpened();
+    return "why" in given ? askAgain(proposal, source, given.disclosure) : given;
+  }
   const matched = proposal && pullIdentity(proposal) === pullIdentity(target) ? proposal : null;
   if (deps.questionOnly && matched && run.id !== replied.id)
     return refuse("a continuation cannot prepare another question for this reply");

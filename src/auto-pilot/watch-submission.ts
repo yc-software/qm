@@ -1,3 +1,5 @@
+import type { ServerDeps } from "../api/deps.ts";
+import type { Tenant } from "../tenants/context.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { hasPendingFire } from "../cron/cron-store.ts";
 import { watchSession, watchWriteHold, type WatchWrite } from "../cron/watch.ts";
@@ -46,4 +48,20 @@ export async function watchSubmissionHold(
   const approval = await approve({ threadRef: cron!.sessionRef, check });
   if (approval === true) return true;
   return "refusal" in approval ? (approval.refusal.reason ?? approval.refusal.message) : check();
+}
+
+export async function admitWatchedMerge(
+  tenant: Tenant,
+  { crons, sessions, mergeQuestions }: Pick<ServerDeps, "crons" | "sessions" | "mergeQuestions">,
+  watch: Cron | null,
+  actor: CapabilityClaims,
+  target: MergeTarget,
+  mode: WatchWrite,
+  approve?: SubmissionApproval,
+): Promise<true | string> {
+  const hold = await watchSubmissionHold(watch, sessions, actor, target, mode, approve);
+  if (hold !== true) return hold;
+  if (await crons.admitWatchWrite(watch!, mode)) return true;
+  if (approve && actor.runId) await mergeQuestions?.release(tenant, actor.runId, target);
+  return "Watch changed, already attempted, or lacks queue follow-up. Check status; do not retry.";
 }

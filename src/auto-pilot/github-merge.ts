@@ -5,8 +5,9 @@ import { errMessage } from "../util/errors.ts";
 export type ForgeRequest = (path: string, body?: string, method?: "POST" | "PUT") => Promise<BrokerResult>;
 
 export function githubProject(url: URL) {
-  const [, owner, repo] = /^\/repos\/([\w.-]+)\/([\w.-]+)\/pulls$/.exec(url.pathname) ?? [];
-  if (url.origin !== "https://api.github.com" || url.search || url.hash || !owner || !repo) return null;
+  const [, , owner, repo] = url.pathname.split("/");
+  if (!owner || !repo || url.pathname.includes("%")) return null;
+  if (url.href !== `https://api.github.com/repos/${owner}/${repo}/pulls`) return null;
   return { host: GITHUB.host, owner, repo };
 }
 

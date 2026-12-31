@@ -9,7 +9,7 @@ import { personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { brokerConnectorCall } from "../connector-broker.ts";
 import { createdPull, openPull } from "../../auto-pilot/created-pull.ts";
 import { watchCreatedPull, watchFailure } from "../../auto-pilot/watch-created-pull.ts";
-import { watchHold, watchSubmissionHold } from "../../auto-pilot/watch-submission.ts";
+import { admitWatchedMerge, watchHold } from "../../auto-pilot/watch-submission.ts";
 import { swallowAs } from "../../util/errors.ts";
 import { fullAutonomyCall } from "../../auto-pilot/full-autonomy.ts";
 import { sendJson } from "../http.ts";
@@ -107,11 +107,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       appBorrows: appBorrows(ctx),
       scheduledSubmission: async (id, target, mode, approve) => {
         const watch = await deps.crons.get(id);
-        const hold = await watchSubmissionHold(watch, deps.sessions, capability!, target, mode, approve);
-        if (hold !== true) return hold;
-        if (await deps.crons.admitWatchWrite(watch!, mode)) return true;
-        if (approve && capability?.runId) await deps.mergeQuestions?.release(tenantOf(ctx), capability.runId, target);
-        return "Watch changed, already attempted, or lacks queue follow-up. Check status; do not retry.";
+        return admitWatchedMerge(tenantOf(ctx), deps, watch, capability!, target, mode, approve);
       },
       fetchImpl: deps.brokerFetch ?? realBrokerFetch,
       usage: deps.credentialUsage,

@@ -77,16 +77,31 @@ export async function originalChatReply(runs: Pick<RunStore, "get">, live: Run, 
     return run;
 }
 
-export async function continuedChatRun(tenant: Tenant, runs: Pick<RunStore, "lineage">, live: Run) {
+async function askingRuns(tenant: Tenant, runs: Pick<RunStore, "lineage">, live: Run) {
   const lineage = Map.groupBy(await runs.lineage(tenant, live.id), ({ child }) => child);
   const asking = new Map<string, Run>();
   const seen = new Set([live.id]);
   for (const id of seen)
-    for (const { run } of lineage.get(id) ?? [])
+    for (const { run } of lineage.get(id) ?? []) {
+      seen.add(run.id);
       if (answersPersonInChat(run.request, run.request.conversation.kind)) asking.set(run.id, run);
-      else seen.add(run.id);
+    }
   asking.delete(live.id);
-  const asked = [...asking.values()].sort((a, b) => b.createdAt - a.createdAt);
+  return [...asking.values()];
+}
+
+export async function requestingRun(
+  tenant: Tenant,
+  deps: BrokerChatDeps & { runs: Pick<RunStore, "lineage"> },
+  live: Run,
+  replyId?: string,
+) {
+  const asking = await askingRuns(tenant, deps.runs, live);
+  if (replyId) {
+    const answered = await openingChatRun(deps, live, replyId);
+    return answered && asking.some(({ sessionId }) => sessionId !== answered.sessionId) ? "ambiguous" : answered;
+  }
+  const asked = asking.sort((a, b) => b.createdAt - a.createdAt);
   const [run] = asked;
   if (!run) return;
   if (!asked.every((other) => other.sessionId === run.sessionId && other.request.actor.id === run.request.actor.id))

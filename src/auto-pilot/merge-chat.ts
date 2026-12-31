@@ -5,6 +5,7 @@ import type { ChatInput, RunSignalStore, UnansweredBoundary } from "../runs/run-
 import type { Run } from "../runs/run-store.ts";
 import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
 import { visibleMessages } from "../sessions/session-share.ts";
+import { PARENT_INTERRUPT } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { ReviewTooLarge } from "./service.ts";
@@ -47,11 +48,19 @@ export async function olderChat(
 export const hasFiles = ({ body: { attachments } }: Item) =>
   attachments != null && (!Array.isArray(attachments) || attachments.length > 0);
 
-function stopIn(inputs: ChatInput[], asking: string[]): { why: string; stopped?: true } | undefined {
+const activeRuns = (inputs: ChatInput[]) =>
+  new Map(inputs.filter((i) => ["pending", "running", "unrecorded"].includes(i.kind)).map((i) => [i.runId, i]));
+
+function stopIn(inputs: ChatInput[]): { why: string; stopped?: true } | undefined {
   const pressed = inputs.find(({ kind }) => kind === "stop");
   if (pressed) return { why: `the work was stopped ${pressed.reason}`, stopped: true };
-  if (inputs.some(({ kind, runId }) => kind === "abort" && asking.includes(runId)))
-    return { why: "the run was stopped" };
+  const active = activeRuns(inputs);
+  const spared = ({ runId, botRunsOnly, scope, reason }: ChatInput) => {
+    const target = active.get(runId);
+    if (botRunsOnly === true && target?.botActor === true) return true;
+    return !!target?.origin && runStarter(target, false) !== "person" && scope === "run" && reason === PARENT_INTERRUPT;
+  };
+  if (inputs.some((input) => input.kind === "abort" && !spared(input))) return { why: "the run was stopped" };
 }
 
 export const chatLines = (items: Item[], actorId: string) =>
@@ -285,14 +294,12 @@ export async function followUps(
     ...inputs.filter(({ kind, runId }) => kind === "abort" || !settled.has(runId)),
     ...(unanswered?.inputs ?? []),
   ].sort((a, b) => Number(a.queued) - Number(b.queued) || a.id - b.id);
-  const stop = stopIn(received, [replied.id, run.id]);
+  const stop = stopIn(received);
   if (stop) return stop;
   const replies: (Reply & { queue: bigint | null })[] = [];
   let index = 0;
   let lastRecordedAt = 0;
-  const active = new Map(
-    received.filter((i) => ["pending", "running", "unrecorded"].includes(i.kind)).map((i) => [i.runId, i]),
-  );
+  const active = activeRuns(received);
   const replays = new Map<string, ChatInput>();
   for (const input of received) {
     const { runId, ts, origin, replayedTo } = input;

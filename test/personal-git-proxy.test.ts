@@ -1227,7 +1227,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     { kind: "steer", text: "session update", origin: request.origin, sessionSenderId: "another-session" },
     { kind: "steer", text: "ambient update", origin: { kind: "automation" }, botActor: true },
     { ...receipt("bot"), kind: "pending", botActor: true, text: "bot says wait" },
-    { kind: "abort", runId: "bot", reason: USER_STOP, scope: "session" },
+    { kind: "abort", runId: "bot", botRunsOnly: true, reason: USER_STOP, scope: "session" },
     { kind: "running", runId: "wake", text: "automated wake", origin: { kind: "automation" } },
     { kind: "abort", runId: "wake", reason: PARENT_INTERRUPT, scope: "run" },
   ];
@@ -1264,6 +1264,12 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     surface: "web",
     conversationKind: "dm",
   });
+  assert.equal((await run()).status, 403);
+  controlSignals.pop();
+  controlSignals.push({ kind: "abort", runId: "bot", reason: USER_STOP, scope: "session" });
+  assert.equal((await run()).status, 403);
+  controlSignals.pop();
+  controlSignals.push({ kind: "abort", runId: "wake", reason: USER_STOP, scope: "session" });
   assert.equal((await run()).status, 403);
   controlSignals.pop();
   controlSignals.push({ kind: "stop", reason: USER_STOP });
@@ -1389,7 +1395,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   const moved = { ...colleague, kind: "steer", ts: "moved", text: "please wait", pending: false, replayedTo: "moved" };
   const landed = { ...colleague, runId: "moved", text: "please wait", queuedSeq: "2" };
   for (const [signal, status] of [
-    [{ ...bot, kind: "abort" }, 200],
+    [{ ...bot, kind: "abort", botRunsOnly: true }, 200],
+    [{ ...bot, kind: "abort" }, 403],
     [{ ...moved, text: "nice work" }, 200],
     [moved, 403],
   ] as const) {

@@ -61,6 +61,12 @@ test("an up-front merge request approves the PR it opened once, and nothing else
     await background.say("hold off");
     assert.equal(await background.live("thanks"), 409, `so is one opened by a background ${woken}`);
   }
+  world.steered = true;
+  for (const woken of [false, "job"] as const) {
+    world.woken = woken;
+    assert.equal(await (await kickoff(MERGE_REQUEST, "low-risk")).live("thanks"), 403, "work two chats asked for asks");
+  }
+  world.steered = false;
   world.woken = "both";
   assert.equal(await (await kickoff(MERGE_REQUEST, "low-risk")).live("thanks"), 403, "two possible requests ask");
   world.woken = "stranger";
@@ -178,6 +184,10 @@ test("a person's Stop anywhere in the conversation withdraws an up-front merge",
       const busy = await start("Something else", {}, randomUUID());
       await steer(busy.run, { delegatingRunId: run.id, spawned: true });
       await stop(busy.run);
+    },
+    "a wake in this chat credited to other work": async ({ queue }) => {
+      const other = (await queue("Something else", {}, randomUUID())).run;
+      await stopQueued((await queue("Job done", { ...automation, continuesRunId: other.id })).run);
     },
     "work it asked another conversation for": async ({ run, queue }) =>
       stopQueued((await queue("Do this", { ...automation, delegatingRunId: run.id }, randomUUID())).run),

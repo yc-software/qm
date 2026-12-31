@@ -7,7 +7,7 @@ import { WatchConflict } from "../cron/cron-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { errorCategory } from "../util/errors.ts";
 import { isCommit } from "../util/git.ts";
-import { brokerRun, continuedChatRun, liveBrokerRun, openingChatRun } from "./broker-chat-run.ts";
+import { brokerRun, liveBrokerRun, openingChatRun, requestingRun } from "./broker-chat-run.ts";
 import { githubProject } from "./github-merge.ts";
 import { gitlabProject, openedProject, restMergeRequest } from "./gitlab-merge.ts";
 import type { MergeTarget } from "./merge-gate.ts";
@@ -97,7 +97,7 @@ export async function openPull(tenant: Tenant, deps: TrackingDeps, claims: Capab
   const from = creation && head && deps.mergeQuestions && (await brokerRun(deps.runs, claims));
   if (!from) return;
   const { project, replyId } = creation;
-  const asked = await (replyId ? openingChatRun(deps, from, replyId) : continuedChatRun(tenant, deps.runs, from));
+  const asked = await requestingRun(tenant, deps, from, replyId);
   if (!asked) return;
   const run = asked === "ambiguous" ? undefined : asked;
   return { run, ...(await recordOpening(tenant, deps.mergeQuestions!, run, project, head)) };

@@ -12,6 +12,7 @@ import { openedKey, type ApprovalRule, type MergeQuestionStore } from "./merge-q
 import { ReviewTooLarge, type AskReviewer } from "./service.ts";
 
 const LONGEST_CHAT_CHARS = 8_000_000;
+const LARGEST_PAGE = CHAT_PAGE * 64;
 const REQUEST_WINDOW_MS = 7 * 24 * 60 * 60_000;
 
 const sameCase = (target: ReviewedTarget) => ({
@@ -124,25 +125,24 @@ export async function upFrontRequest(
       return no("QM could not tell which message asked for this merge", { unread: true });
     return { start, chat, judge };
   };
-  const withEarlier = async (items: Item[]) => {
-    const size = (some: Item[]) => some.reduce((sum, { text }) => sum + (text?.length ?? 0) + 20, 0);
-    let chars = size(items);
-    for (let whole = !items.length; !whole && chars < LONGEST_CHAT_CHARS;) {
-      const older = await olderChat(deps.sessions, before.reply, items[0]!.seq, CHAT_PAGE);
-      items = [...older.items, ...items];
-      chars += size(older.items);
+  const wholeChat = async () => {
+    const items: Item[] = [];
+    let beforeSeq = before.reply.seq;
+    for (let whole = false, chars = 0; !whole && chars < LONGEST_CHAT_CHARS;) {
+      const older = await olderChat(deps.sessions, before.reply, beforeSeq, LARGEST_PAGE);
+      items.unshift(...older.items);
+      for (const { text } of older.items) chars += (text?.length ?? 0) + 20;
       whole = older.whole;
+      beforeSeq = items[0]?.seq ?? 0;
     }
     return items;
   };
-  const decide = async (page: Item[], newer: Item[], whole: boolean) => {
-    let found = await read(page, newer.length > 0);
+  const decide = async (page: Item[], latest: boolean, whole: boolean) => {
+    let found = await read(page, !latest);
     if ("why" in found) return found;
-    let items = [...page, ...newer];
-    if (newer.length || !whole) {
-      const { seq } = found.start;
-      if (!whole) items = await withEarlier(items);
-      const fitted = await withFittingChat(items, seq, read).catch(tooLong);
+    let items = page;
+    if (!latest || !whole) {
+      const fitted = await withFittingChat(await wholeChat(), found.start.seq, read).catch(tooLong);
       if ("why" in fitted) return fitted;
       ({ items, result: found } = fitted);
       if ("why" in found) return no(found.why, found.unread ? { unread: true } : {});
@@ -163,11 +163,10 @@ export async function upFrontRequest(
       judge,
     };
   };
-  let newer: Item[] = [];
   let beforeSeq = before.reply.seq;
   for (let limit = CHAT_PAGE; ;) {
     const older = await olderChat(deps.sessions, before.reply, beforeSeq, limit);
-    const decided = await decide(older.items, newer, older.whole).catch((error: unknown) => {
+    const decided = await decide(older.items, beforeSeq === before.reply.seq, older.whole).catch((error: unknown) => {
       if (error instanceof ReviewTooLarge && limit > 1) return undefined;
       return tooLong(error);
     });
@@ -176,8 +175,7 @@ export async function upFrontRequest(
       continue;
     }
     if (older.whole || !("why" in decided) || !decided.absent) return decided;
-    newer = [...older.items, ...newer];
     beforeSeq = older.items[0]!.seq;
-    limit *= 4;
+    limit = Math.min(limit * 4, LARGEST_PAGE);
   }
 }

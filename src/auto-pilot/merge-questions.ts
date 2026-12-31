@@ -37,7 +37,8 @@ const stored = ({ at, ...question }: MergeQuestion & { at: number }) => ({
   [question.replyRunId ? "openedAt" : "at"]: at,
 });
 
-export const mergeClaimKey = (id: string, q: Omit<MergeTarget, "sha">) => `chat-merge:${id}:${pullIdentity(q)}`;
+const CLAIM = "chat-merge:";
+export const mergeClaimKey = (id: string, q: Omit<MergeTarget, "sha">) => `${CLAIM}${id}:${pullIdentity(q)}`;
 
 export const openedKey = (target: Omit<MergeTarget, "sha">) => `chat-pr-opened:${pullIdentity(target)}`;
 
@@ -222,8 +223,8 @@ export function createMergeQuestionStore(pg: PgPool) {
       await pg
         .forTenant(tenant)
         .q(
-          `DELETE FROM idempotency c USING idempotency o WHERE c.tenant_id=$1 AND o.tenant_id=$1 AND o.id=$2 AND c.id='chat-merge:' || (o.json->>'replyRunId') || ':' || $3 AND c.json->>'by'=$4 AND NOT (c.json ? 'withdrawn')`,
-          [tenant.id, openedKey(pull), mergeClaimKey("", pull).slice("chat-merge::".length), runId],
+          `DELETE FROM idempotency c USING idempotency o WHERE c.tenant_id=$1 AND o.tenant_id=$1 AND o.id=$2 AND c.id=$5 || (o.json->>'replyRunId') || ':' || $3 AND c.json->>'by'=$4 AND NOT (c.json ? 'withdrawn')`,
+          [tenant.id, openedKey(pull), pullIdentity(pull), runId, CLAIM],
         );
     },
     async withdraw(
