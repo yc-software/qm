@@ -1,6 +1,8 @@
 import type { IncomingMessage } from "node:http";
 import { deriveKey, impersonationFor, openSession, readCookie } from "../../plugins/portal/src/session.ts";
 import { originOf, sameOriginRequest } from "../../plugins/chassis/src/http.ts";
+import { openPersonalToken } from "../auth/personal-token.ts";
+import { personalTokenOf } from "../../plugins/chassis/src/personal-token.ts";
 import type { PortalIdentity } from "../auth/portal-identity.ts";
 import { isStrongSigningSecret, MIN_SIGNING_SECRET_LENGTH } from "../auth/source-auth.ts";
 import { orgId } from "../config.ts";
@@ -15,6 +17,9 @@ import { activePrincipal } from "./routes/shared.ts";
 import type { Tenant } from "../tenants/context.ts";
 
 export const API_ALIASES: ReadonlyMap<string, string> = new Map([
+  ["GET /api/personal-tokens", "/v1/personal-tokens"],
+  ["POST /api/personal-tokens", "/v1/personal-tokens"],
+  ["DELETE /api/personal-tokens/:id", "/v1/personal-tokens/:id"],
   ["GET /api/sessions", "/v1/sessions"],
   ["GET /api/sessions/row", "/v1/sessions/row"],
   ["GET /api/sessions/tails", "/v1/sessions/tails"],
@@ -134,6 +139,8 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["GET /api/composio/callback", "/v1/composio/callback"],
   ["GET /api/dictation", "/v1/web/dictation"],
   ["POST /api/dictation", "/v1/web/dictation"],
+  ["GET /api/full-autonomy", "/v1/web/full-autonomy"],
+  ["PUT /api/full-autonomy", "/v1/web/full-autonomy"],
   ["GET /api/voice", "/v1/web/voice"],
   ["PUT /api/voice", "/v1/web/voice"],
   ["POST /api/voice/sessions", "/v1/web/voice/sessions"],
@@ -237,7 +244,7 @@ const aliasMatchers = [...API_ALIASES].map(([key, target]) => {
   return { method, path: compilePath(path), target: target.split("/") };
 });
 
-export function apiAlias(method: string, pathname: string): string | null {
+export function apiAlias(method: string, pathname: string, signedInOnly = false): string | null {
   for (const alias of aliasMatchers) {
     const params: Record<string, string> = {};
     if (alias.method !== method || !alias.path.test(method, pathname, params)) continue;
@@ -245,7 +252,7 @@ export function apiAlias(method: string, pathname: string): string | null {
       .map((seg) => (seg.startsWith(":") ? encodeURIComponent(params[seg.slice(1)]!) : seg))
       .join("/");
     const route = findRoute(apiRoutes, method, target)?.route;
-    return route?.browser || route?.auth === "public" ? target : null;
+    return route?.browser || (route?.auth === "public" && !signedInOnly) ? target : null;
   }
   return null;
 }
@@ -270,6 +277,8 @@ export function sessionCookieTenant(req: IncomingMessage, secret: string, maxAge
 
 export function browserSessionTenant(req: IncomingMessage, deps: BrowserLaneDeps): string | undefined {
   if (misconfiguration(deps)) return undefined;
+  if (personalTokenOf(req.headers.authorization) !== null)
+    return openPersonalToken(req.headers.authorization, deps.portalSession!.secret)?.tenant;
   return sessionCookieTenant(req, deps.portalSession!.secret, deps.portalSession!.maxAgeSeconds);
 }
 
@@ -307,7 +316,7 @@ export async function browserIdentity(
   req: IncomingMessage,
   method: string,
   deps: ServerDeps,
-  embeddable: boolean,
+  route: Pick<Route, "browser" | "personalToken"> | undefined,
   tenant: Tenant | undefined,
 ): Promise<PortalIdentity | BrowserRefusal> {
   const now = Date.now();
@@ -317,6 +326,26 @@ export async function browserIdentity(
     return { status: 503, error: "unavailable", message: "browser sign-in is not configured on this server" };
   }
   const { secret, maxAgeSeconds, apiOrigins } = deps.portalSession!;
+  for (const header of RELAY_IDENTITY_HEADERS) delete req.headers[header];
+  if (personalTokenOf(req.headers.authorization) !== null) {
+    const opened = openPersonalToken(req.headers.authorization, secret);
+    const owner =
+      opened && tenant?.id === opened.tenant ? await deps.personalTokens?.identity(tenant, opened.id) : undefined;
+    if (!owner) return { status: 401, error: "unauthorized", message: "invalid, expired or revoked personal token" };
+    if (!route?.personalToken)
+      return {
+        status: 403,
+        error: "sign_in_required",
+        message: "A personal token can't do this. Sign in to QM instead.",
+      };
+    if (method !== "GET" && (await deps.admin?.adminStatusOf(tenant!, { id: owner.p, type: "internal" }))?.isAdmin)
+      return {
+        status: 403,
+        error: "read_only_token",
+        message: "An admin's personal token can only read sessions. Sign in to QM to send messages.",
+      };
+    return owner;
+  }
   const cookies = req.headers.cookie;
   const session = openSession(
     readCookie(cookies, "portal_session"),
@@ -332,10 +361,11 @@ export async function browserIdentity(
   if (session.appOnly)
     return { status: 403, error: "app_only_session", message: "this sign-in only permits access to shared apps" };
   const listedOrigin =
-    embeddable && typeof req.headers.origin === "string" && apiOrigins?.has(req.headers.origin) === true;
+    route?.browser === "embed" &&
+    typeof req.headers.origin === "string" &&
+    apiOrigins?.has(req.headers.origin) === true;
   if (method !== "GET" && method !== "HEAD" && !listedOrigin && !sameOriginRequest(req, originOf(deps.portalUrl!)))
     return { status: 403, error: "forbidden", message: "cross-origin request refused" };
-  for (const header of RELAY_IDENTITY_HEADERS) delete req.headers[header];
   await deps.identity?.refresh();
   const sub = canonicalPerson(session.sub);
   const foreign = req.headers.origin !== undefined && !sameOriginRequest(req, originOf(deps.portalUrl!));

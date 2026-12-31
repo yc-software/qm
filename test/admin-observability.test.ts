@@ -754,8 +754,10 @@ test("principal deliveries render as delivery events and later DM turns get stru
     assert.equal((await s.built.app.turn(turn)).status, "ok");
     const reqs = await s.built.sessions.listLlmRequests(session!.id);
     const latest = reqs[reqs.length - 1] as any;
-    const userMessage = latest.promptEnvelope.messages.at(-1).content;
-    assert.match(userMessage, /the deploy is done/);
+    const [post, message] = latest.promptEnvelope.messages;
+    assert.match(post.content, /the deploy is done/);
+    assert.doesNotMatch(message.content, /the deploy is done/);
+    assert.deepEqual((await s.built.sessions.getItems(session!.id))[0]!.body.files, ["rsi.gif"]);
   } finally {
     await s.close();
   }

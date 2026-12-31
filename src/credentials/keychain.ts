@@ -24,7 +24,7 @@ import { connectorEnvKey } from "./connector-token.ts";
 import { connectorHostLabel } from "../connectors/oauth.ts";
 import { credentialAuthFields, credentialInjectionError, type CredentialInjection } from "./credential-injection.ts";
 import { claimThenBind } from "../tenants/claim.ts";
-import { personalGitRemote } from "./personal-git.ts";
+import { gitConfigEnv, personalGitRemote } from "./personal-git.ts";
 import { currentTenant } from "../tenants/context.ts";
 import { singleLine } from "../util/text.ts";
 
@@ -273,6 +273,7 @@ export interface ServiceCredentialStore extends ServiceCredentialReader {
     expectedUpdatedAt: number,
   ): Promise<number | null>;
   listServiceCredentials(orgScopeId: ScopeId): Promise<PublicServiceCredential[]>;
+  serviceCredentialHost(orgScopeId: ScopeId, slug: string): Promise<string | undefined>;
   deleteServiceCredential(orgScopeId: ScopeId, slug: string): Promise<void>;
   deleteServiceCredentialIfCurrent(orgScopeId: ScopeId, slug: string, expectedUpdatedAt: number): Promise<boolean>;
 }
@@ -411,6 +412,7 @@ interface MaterializedFileCred {
 }
 
 export type MaterializedCred = ({ kind: "env" } & MaterializedEnvCred) | ({ kind: "file" } & MaterializedFileCred);
+export type KeychainMaterial = MaterializedCred & { credential: KeychainCredentialMeta };
 
 export class KeychainError extends Error {
   readonly status: number;
@@ -420,6 +422,8 @@ export class KeychainError extends Error {
     this.status = status;
   }
 }
+
+export class GitLabLoginError extends KeychainError {}
 
 interface GrantListFilter {
   ownerId?: string;
@@ -435,6 +439,11 @@ export interface Keychain extends ServiceCredentialStore, ConnectorTokenStore {
     materialized: Extract<MaterializedCred, { kind: "file" }>,
     files: CredentialFile[],
   ): Promise<CredentialFileSave>;
+  refreshFiles(
+    materialized: Extract<MaterializedCred, { kind: "file" }>,
+    expiresAt: (files: CredentialFile[]) => number | undefined,
+    refresh: (stored: CredentialFile[], now: number) => Promise<CredentialFile[]>,
+  ): Promise<CredentialFile[]>;
   writebackBaseline(
     source: FileCredentialSource,
     fileHashes: Record<string, string>,
@@ -479,11 +488,11 @@ export interface Keychain extends ServiceCredentialStore, ConnectorTokenStore {
     scopeId: ScopeId,
     usedBy: string,
   ): Promise<{
-    materialized: MaterializedCred;
+    materialized: KeychainMaterial;
     singleUse: boolean;
     commit(): Promise<void>;
   }>;
-  materializeOwnById(ownerId: string, credentialId: string, scopeId: ScopeId): Promise<MaterializedCred>;
+  materializeOwnById(ownerId: string, credentialId: string, scopeId: ScopeId): Promise<KeychainMaterial>;
   materializeOwn(ownerId: string): Promise<MaterializedEnvCred[]>;
   materializeOwnFiles(ownerId: string): Promise<MaterializedFileCred[]>;
 }
@@ -845,6 +854,7 @@ export function createKeychain(deps: {
   const oauthId = (host: string, principalId: string, accountType?: string) =>
     credId(principalId, host.toLowerCase(), oauthSlot(accountType));
   const inflightRefreshes = new Map<string, Promise<string | null>>();
+  const inflightFileRefreshes = new Map<string, Promise<CredentialFile[]>>();
 
   const sameVersion = (a: KeychainCredential, b: KeychainCredential) =>
     a.updatedAt === b.updatedAt && a.fingerprint === b.fingerprint;
@@ -956,11 +966,38 @@ export function createKeychain(deps: {
     return msg.length > 500 ? `${msg.slice(0, 497)}...` : msg;
   }
 
-  const refreshDue = (rec: KeychainCredential) =>
-    rec.expiresAt !== undefined && now() >= rec.expiresAt - oauthRefreshMargin;
+  const refreshDue = ({ expiresAt }: { expiresAt?: number }) =>
+    expiresAt !== undefined && now() >= expiresAt - oauthRefreshMargin;
   const accessTokenOf = (rec: KeychainCredential) => tryDecrypt(rec, (r) => secrets.get(r.secretEnc));
   const unexpiredAccessToken = async (rec: KeychainCredential) =>
     oauthExpired(rec, now(), oauthSkew) ? null : accessTokenOf(rec);
+
+  async function withStoredFiles<T>(
+    source: Pick<FileCredentialSource, "credentialId" | "ownerId">,
+    use: (current: KeychainCredential, files: CredentialFile[]) => Promise<T>,
+  ): Promise<T> {
+    return lock.withLock(`keychain-file-update:${source.credentialId}`, async () => {
+      const current = await deps.creds.get(source.credentialId);
+      if (!current) throw new KeychainError(410, "Credential was removed during execution");
+      if (current.kind !== "file" || !samePerson(current.ownerId, source.ownerId))
+        throw new KeychainError(409, "Credential changed during execution");
+      return use(current, (await decryptToFiles(current)).files);
+    });
+  }
+
+  async function storeFiles(current: KeychainCredential, files: CredentialFile[]): Promise<void> {
+    const secret = JSON.stringify(files);
+    const secretEnc = await secrets.put(secretName(current.id, "secret"), secret);
+    const written = await deps.creds.update(current.id, (latest) => ({
+      ...latest,
+      targets: files.map((file) => file.path),
+      secretEnc,
+      fingerprint: fingerprintOf(secret),
+      updatedAt: now(),
+    }));
+    await deleteDroppedSecrets(current, written, [secretEnc]);
+    if (!written) throw new KeychainError(410, "Credential was removed during execution");
+  }
 
   async function refreshAndStore(id: string, host: string, refresh: OAuthRefresh): Promise<string | null> {
     return lock.withLock(`keychain-connector-refresh:${id}`, async () => {
@@ -1016,20 +1053,24 @@ export function createKeychain(deps: {
     });
   }
 
+  function joinRefresh<T>(inflight: Map<string, Promise<T>>, id: string, start: () => Promise<T>): Promise<T> {
+    const key = `${currentTenant()}\0${id}`;
+    const running = inflight.get(key);
+    if (running) return running;
+    const started = start().finally(() => inflight.delete(key));
+    inflight.set(key, started);
+    return started;
+  }
+
   async function connectorTokenForRecord(rec: KeychainCredential): Promise<string | null> {
     const refresh = deps.refreshConnector;
     if (refresh && rec.refresh?.refreshTokenEnc && rec.host && refreshDue(rec)) {
-      const refreshKey = `${currentTenant()}\0${rec.id}`;
-      let pending = inflightRefreshes.get(refreshKey);
-      if (!pending) {
-        pending = refreshAndStore(rec.id, rec.host, refresh).catch((e) => {
+      return joinRefresh(inflightRefreshes, rec.id, () =>
+        refreshAndStore(rec.id, rec.host!, refresh).catch((e) => {
           console.error(`[keychain] connector token refresh could not run for ${rec.host}: ${errMessage(e)}`);
           return unexpiredAccessToken(rec);
-        });
-        inflightRefreshes.set(refreshKey, pending);
-        void pending.finally(() => inflightRefreshes.delete(refreshKey));
-      }
-      return pending;
+        }),
+      );
     }
     return unexpiredAccessToken(rec);
   }
@@ -1123,7 +1164,7 @@ export function createKeychain(deps: {
   async function materializeConnectorEnv(
     cred: KeychainCredential,
     extra?: { grantId: string; purpose: string },
-  ): Promise<MaterializedCred> {
+  ): Promise<KeychainMaterial> {
     const value = cred.host ? await connectorTokenForRecord(cred) : null;
     if (!value || !cred.host) {
       throw new KeychainError(
@@ -1133,6 +1174,7 @@ export function createKeychain(deps: {
     }
     return {
       kind: "env",
+      credential: toMeta(cred),
       credentialId: cred.id,
       ownerId: cred.ownerId,
       service: cred.service,
@@ -1144,13 +1186,13 @@ export function createKeychain(deps: {
   async function materializeDecrypted(
     cred: KeychainCredential,
     extra?: { grantId: string; purpose: string },
-  ): Promise<MaterializedCred> {
+  ): Promise<KeychainMaterial> {
     if (isBackendCredential(cred))
       throw new KeychainError(403, "Composio keys stay in the backend; use /v1/composio through the agent API");
-    const materialized = await tryDecrypt(cred, async (c): Promise<MaterializedCred> =>
+    const materialized = await tryDecrypt(cred, async (c): Promise<KeychainMaterial> =>
       c.kind === "file"
-        ? { kind: "file" as const, ...(await decryptToFiles(c, extra)) }
-        : { kind: "env" as const, ...(await decryptToEnv(c, extra)) },
+        ? { kind: "file" as const, credential: toMeta(c), ...(await decryptToFiles(c, extra)) }
+        : { kind: "env" as const, credential: toMeta(c), ...(await decryptToEnv(c, extra)) },
     );
     if (!materialized) {
       throw new KeychainError(422, "credential does not decrypt under the current key");
@@ -1306,12 +1348,7 @@ export function createKeychain(deps: {
       const baseline = new Map(Object.entries(materialized.baseline ?? credentialFileHashes(materialized.files)));
       const ours = Object.entries(credentialFileHashes(normalized));
       if (ours.length === baseline.size && ours.every(([path, hash]) => baseline.get(path) === hash)) return unchanged;
-      return lock.withLock(`keychain-file-update:${materialized.credentialId}`, async () => {
-        const current = await deps.creds.get(materialized.credentialId);
-        if (!current) throw new KeychainError(410, "Credential was removed during execution");
-        if (current.kind !== "file" || !samePerson(current.ownerId, materialized.ownerId))
-          throw new KeychainError(409, "Credential changed during execution");
-        const currentFiles = (await decryptToFiles(current)).files;
+      return withStoredFiles(materialized, async (current, currentFiles) => {
         const merged = mergeCredentialFiles({
           baseline,
           stored: currentFiles,
@@ -1325,19 +1362,7 @@ export function createKeychain(deps: {
           );
           return { overruled: merged.overruled };
         }
-        if (fingerprint(next) !== fingerprint(currentFiles)) {
-          const secret = JSON.stringify(next);
-          const secretEnc = await secrets.put(secretName(current.id, "secret"), secret);
-          const written = await deps.creds.update(materialized.credentialId, (latest) => ({
-            ...latest,
-            targets: next.map((file) => file.path),
-            secretEnc,
-            fingerprint: fingerprintOf(secret),
-            updatedAt: now(),
-          }));
-          await deleteDroppedSecrets(current, written, [secretEnc]);
-          if (!written) throw new KeychainError(410, "Credential was removed during execution");
-        }
+        if (fingerprint(next) !== fingerprint(currentFiles)) await storeFiles(current, next);
         if (merged.overruled.length)
           console.warn(
             `[credentials] ${materialized.credentialId}: kept the stored version of ${merged.overruled.join(", ")} over a concurrent change`,
@@ -1348,6 +1373,18 @@ export function createKeychain(deps: {
           );
         return { overruled: merged.overruled };
       });
+    },
+
+    async refreshFiles(materialized, expiresAt, refresh) {
+      if (!refreshDue({ expiresAt: expiresAt(materialized.files) })) return materialized.files;
+      return joinRefresh(inflightFileRefreshes, materialized.credentialId, () =>
+        withStoredFiles(materialized, async (current, stored) => {
+          if (!refreshDue({ expiresAt: expiresAt(stored) })) return stored;
+          const next = checkedFiles(await refresh(stored, now()));
+          await storeFiles(current, next);
+          return next;
+        }),
+      );
     },
 
     async writebackBaseline(source, fileHashes) {
@@ -1624,6 +1661,10 @@ export function createKeychain(deps: {
         .map(brokerToPublic);
     },
 
+    async serviceCredentialHost(orgScopeId, slug) {
+      return (await brokerRecord(orgScopeId, slug))?.host;
+    },
+
     async deleteServiceCredential(orgScopeId, slug) {
       await deleteDroppedSecrets(await deps.creds.take(brokerId(orgScopeId, slug)), null);
     },
@@ -1761,14 +1802,14 @@ export function fileCredentialEnvironment(files: CredentialFile[], home: string)
     [/^\.aws\/credentials$/, "AWS_SHARED_CREDENTIALS_FILE"],
     [/^\.aws\/config$/, "AWS_CONFIG_FILE"],
     [/^\.kube\/config$/, "KUBECONFIG"],
-    [/^\.config\/gh\/hosts\.yml$/, "GH_CONFIG_DIR", true],
-    [/^(?:\.config\/(?:glab-cli|glab)|Library\/Application Support\/glab-cli)\/config\.yml$/, "GLAB_CONFIG_DIR", true],
     [/^\.docker\/config\.json$/, "DOCKER_CONFIG", true],
     [/^\.npmrc$/, "NPM_CONFIG_USERCONFIG"],
     [/^\.netrc$/, "NETRC"],
   ];
   for (const file of files) {
     const rel = homeRelativePath(file.path);
+    const git = gitConfigEnv(rel);
+    if (git) env[git] ??= `${home}/${rel.slice(0, rel.lastIndexOf("/"))}`;
     for (const [pattern, key, directory] of pointers) {
       if (pattern.test(rel) && !(key in env)) env[key] = `${home}/${directory ? rel.replace(/\/[^/]*$/, "") : rel}`;
     }

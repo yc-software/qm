@@ -113,7 +113,7 @@
     "modal": "^0.10.1",
     "nodemailer": "^10.6.8",
     "officeparser": "^8.0.0",
-    "openai": "^7.80.0",
+    "openai": "^7.82.1",
     "pg": "8.23.1",
     "pg-boss": "^12.26.1",
     "pg-connection-string": "2.14.0",
@@ -139,7 +139,7 @@
     "ajv": {
       "fast-uri": "3.1.9"
     },
-    "brace-expansion": "^5.0.12",
+    "brace-expansion": "^5.1.6",
     "cross-spawn": "7.1.1",
     "fast-json-stringify": {
       "fast-uri": "4.2.3"
@@ -151,8 +151,8 @@
     },
     "ip-address": "10.7.4",
     "protobufjs": "7.6.6",
-    "glob": "14.0.6",
-    "minimatch": "11.0.9",
+    "glob": "15.0.5",
+    "minimatch": "11.0.25",
     "semver": "7.8.6"
   },
   "devDependencies": {
