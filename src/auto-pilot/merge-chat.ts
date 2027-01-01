@@ -15,6 +15,7 @@ const speaker = (own: boolean) => (own ? "person" : "someone else");
 const LABEL = { QM: "QM", person: "Person", "someone else": "Someone else" };
 type Said = { from: keyof typeof LABEL; text: string; at: number };
 const quote = (said: Said[]) => said.map(({ from, text }) => `${LABEL[from]}: ${text}`).join("\n\n");
+const transcript = (messages: Said[]) => JSON.stringify(messages.map(({ from, text }) => [from, text]));
 const storedText = ({ text, body }: Item, { envelopeWrapped }: { envelopeWrapped?: boolean }) =>
   typedText({ envelopeWrapped, text, displayText: typeof body.display === "string" ? body.display : "" });
 const mixed = ({ origin }: Pick<ChatInput, "origin">) => origin?.kind === "automation" && !!origin.mixedAmbientBatch;
@@ -79,7 +80,7 @@ export async function requestChat(
       return { why: `the conversation before this request is longer than the ${room} tokens the judge reads` };
   }
   const everyone = saidBy(messages, typedBy(reply));
-  const text = quote(everyone.filter(({ from }) => from !== "someone else"));
+  const text = transcript(everyone);
   return { sessionId: session.id, reply, everyone, text, unnamed };
 }
 
@@ -163,7 +164,7 @@ interface Reply {
 
 export async function holdViews(
   sessions: Pick<SessionStore, "getItems">,
-  { reply, text, everyone }: { reply: Item; text: string; everyone: Said[] },
+  { reply, everyone }: { reply: Item; text: string; everyone: Said[] },
   { evidence, userItems }: { evidence: Reply[]; userItems: Item[] },
 ) {
   const earlier = evidence.filter((e) => e.earlier);
@@ -171,7 +172,7 @@ export async function holdViews(
   const own = said.filter(({ from }) => from === "person");
   const shared = earlier.length || [...everyone, ...said].some(({ from }) => from === "someone else");
   const views = [
-    ...(own.length > 1 ? [{ chat: text, said: own }] : []),
+    ...(own.length > 1 ? [{ chat: quote(everyone.filter(({ from }) => from !== "someone else")), said: own }] : []),
     ...(shared ? [{ chat: quote([...everyone, ...earlier].sort((a, b) => a.at - b.at)), said }] : []),
   ];
   if (!views.length) return [];
@@ -192,10 +193,10 @@ export async function holdViews(
   const results = await postResults(sessions, reply.sessionId, answers);
   const posts = visibleMessages([...userItems, ...answers, ...results].sort((a, b) => a.seq - b.seq))
     .filter(({ role }) => role === "assistant")
-    .map(({ text, createdAt }) => ({ from: "QM", text, at: createdAt }));
+    .map(({ text, createdAt }) => ({ from: "QM" as const, text, at: createdAt }));
   return views.map(({ chat, said }) => {
     const seen = [...posts.filter(({ at }) => at <= said.at(-1)!.at), ...said.slice(1)];
-    return { chat, pending: JSON.stringify(seen.sort((a, b) => a.at - b.at).map(({ from, text }) => [from, text])) };
+    return { chat, pending: transcript(seen.sort((a, b) => a.at - b.at)) };
   });
 }
 

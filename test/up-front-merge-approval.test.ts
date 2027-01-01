@@ -50,13 +50,14 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
   const judge = async (_: string, prompt: string) => {
     asks++;
     let answer: object = { consent: /<reply>\n.*merge it when green/.test(prompt), requests: [`o/r#${number}`] };
+    if (prompt.includes("Do what they said") && !prompt.includes("don't touch pricing")) answer = { consent: "ask" };
     if (prompt.includes("show me first")) answer = { consent: "ask" };
     if (prompt.includes("<pending>")) answer = { consent: !prompt.includes("hold off"), reason: "asked to hold" };
     if (prompt.includes("<revisions>")) {
       compared = prompt;
       comparisons++;
       await reviewing?.();
-      answer = { routine: within, reason: "adds billing" };
+      answer = { routine: prompt.includes("don't touch pricing") ? false : within, reason: "adds billing" };
     }
     return { model: "test", answer: JSON.stringify(answer) };
   };
@@ -66,7 +67,8 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
     const threadRef = randomUUID();
     const session = await built.sessions.getOrCreateByThread(threadRef, "dm", scope, undefined, "web");
     await built.sessions.addParticipant(session.id, actor.id);
-    const past = { kind: "UserMessage" as const, text: "Noted", body: { speakerId } };
+    const prior = speakerId === "U2" ? "merge it when green, don't touch pricing" : "Noted";
+    const past = { kind: "UserMessage" as const, text: prior, body: { speakerId } };
     for (let i = 0; i < earlier; i++)
       await built.sessions.append({ sessionId: session.id, turnId: randomUUID() }, past);
     if (posted) {
@@ -148,6 +150,9 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
   assert.match(await asked.merge(), /already approved/, "one request merges once");
   assert.notEqual(await (await kickoff("Build it and open a PR")).merge(), "merged");
   assert.notEqual(await (await kickoff(`${ASKED}, but show me first`)).merge(), "merged");
+
+  assert.notEqual(await (await kickoff("Build it", 1, "U2")).merge(), "merged");
+  assert.match(await (await kickoff("Do what they said and merge it when green", 1, "U2")).merge(), /adds billing/);
 
   const held = await kickoff(ASKED);
   await held.say("hold off");
