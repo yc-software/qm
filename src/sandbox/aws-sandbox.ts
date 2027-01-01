@@ -428,6 +428,22 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     writeStdin: procSessions.writeStdin,
     signalProcess: procSessions.signalProcess,
     listProcesses: procSessions.listProcesses,
+    async peekProcesses(scope) {
+      const stored = await store.get(scope);
+      const body = stored && (await api.tryGetMicrovm(stored.microvmId));
+      if (!body || body.state === "TERMINATED" || body.state === "TERMINATING") {
+        const why = [body?.state ?? "not found", body?.stateReason].filter(Boolean).join(": ");
+        reportError(
+          "process_session",
+          "computer_gone",
+          `microVM ${stored?.microvmId ?? "(none stored)"} ${why}`,
+          scope,
+        );
+        return [];
+      }
+      endpointById.set(stored.microvmId, stored.endpoint);
+      return procSessions.listProcesses({ id: stored.microvmId, rootDir: WORKSPACE_DIR, homeDir: HOME_DIR });
+    },
     ...execFileOps,
     ...blobStaging,
 
