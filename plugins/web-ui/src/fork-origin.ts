@@ -23,13 +23,11 @@ export function createForkOriginController<T>(options: {
   redraw(): void;
   setError(error: string): void;
 }) {
-  let toggleGeneration = 0;
-  let loadingGeneration: number | null = null;
+  let loading: object | null = null;
   return {
     reset() {
       options.setError("");
-      toggleGeneration++;
-      loadingGeneration = null;
+      loading = null;
     },
     async navigate() {
       try {
@@ -40,24 +38,24 @@ export function createForkOriginController<T>(options: {
       }
     },
     async toggle() {
-      if (loadingGeneration !== null) return;
+      if (loading) return;
       options.setError("");
       if (!options.state.inheritedExpanded && !options.state.inheritedLoaded) {
-        const generation = ++toggleGeneration;
-        loadingGeneration = generation;
+        const token = {};
+        loading = token;
         try {
           const messages = await options.load();
-          if (generation !== toggleGeneration || !options.current()) return;
+          if (loading !== token || !options.current()) return;
           options.state.inheritedMessages = messages;
           options.state.inheritedLoaded = true;
         } catch {
-          if (generation === toggleGeneration && options.current()) {
+          if (loading === token && options.current()) {
             options.setError("Couldn't load the original conversation's history.");
             options.redraw();
           }
           return;
         } finally {
-          if (loadingGeneration === generation) loadingGeneration = null;
+          if (loading === token) loading = null;
         }
       }
       options.state.inheritedExpanded = !options.state.inheritedExpanded;

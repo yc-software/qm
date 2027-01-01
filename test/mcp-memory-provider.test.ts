@@ -11,16 +11,13 @@ import { structuredRecall } from "./support/structured-recall.ts";
 import { closedPort, routedTo, startMcpTestServer } from "./support/mcp-test-server.ts";
 import { personalScope } from "../src/types.ts";
 
+const stub = (callTool: McpClient["callTool"]): McpClient => ({ listTools: async () => ({ tools: [] }), callTool });
+
 function client(calls: Array<{ tool: string; args: Record<string, unknown> }>, text = "result"): McpClient {
-  return {
-    async listTools() {
-      return { tools: [] };
-    },
-    async callTool(tool, args) {
-      calls.push({ tool, args });
-      return { content: [{ type: "text", text }] };
-    },
-  };
+  return stub(async (tool, args) => {
+    calls.push({ tool, args });
+    return { content: [{ type: "text", text }] };
+  });
 }
 
 test("MCP provider passes query, actor, and explicit writes through configured tools", async () => {
@@ -72,14 +69,7 @@ test("MCP recall is locally bounded and times out", async () => {
   });
   assert.equal(recallText(await bounded.recall("org:acme", { maxChars: 4 })), "abcd");
 
-  const hanging: McpClient = {
-    async listTools() {
-      return { tools: [] };
-    },
-    async callTool() {
-      return new Promise(() => {});
-    },
-  };
+  const hanging = stub(() => new Promise(() => {}));
   const timed = createMcpMemoryProvider({ read: { client: hanging, tool: "read", timeoutMs: 10 } });
   await assert.rejects(timed.recall("org:acme"), TimeoutError);
 
@@ -96,13 +86,10 @@ test(
   { timeout: 5_000 },
   async () => {
     const sent: Array<Record<string, unknown>> = [];
-    const brain: McpClient = {
-      listTools: async () => ({ tools: [] }),
-      callTool: (_tool, args, _headers, signal) => {
-        sent.push(args);
-        return new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason)));
-      },
-    };
+    const brain = stub((_tool, args, _headers, signal) => {
+      sent.push(args);
+      return new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason)));
+    });
     const provider = createMcpMemoryProvider({
       read: { client: brain, tool: "recall", actorArg: "member", timeoutMs: 100 },
       attestActor: true,
@@ -251,23 +238,18 @@ test("a brain forget reports each ref done, pending, unknown or failed, and a re
     6: "applying",
     8: "applying\n[memory_provider_failed] stop",
   };
-  const brain: McpClient = {
-    async listTools() {
-      return { tools: [] };
-    },
-    async callTool(_tool, args) {
-      sent.push(args);
-      mostInFlight = Math.max(mostInFlight, ++inFlight);
-      await sleep(5);
-      inFlight--;
-      if (args.id === 2 && sent.filter(({ id }) => id === 2).length === 1) await new Promise(() => {});
-      if (args.id === 9) throw new McpCallError("mcp tools/call failed (HTTP 502)", { status: 502 });
-      if (args.id === 7) throw new McpCallError("Fact id 7 already expired.", { code: "fact_already_expired" });
-      const state = states[args.id as number];
-      if (!state) throw new McpCallError("mcp tool forget_fact error: not on your page", { code: "fact_not_found" });
-      return { content: [{ type: "text", text: state }], structuredContent: { ...args, state } };
-    },
-  };
+  const brain = stub(async (_tool, args) => {
+    sent.push(args);
+    mostInFlight = Math.max(mostInFlight, ++inFlight);
+    await sleep(5);
+    inFlight--;
+    if (args.id === 2 && sent.filter(({ id }) => id === 2).length === 1) await new Promise(() => {});
+    if (args.id === 9) throw new McpCallError("mcp tools/call failed (HTTP 502)", { status: 502 });
+    if (args.id === 7) throw new McpCallError("Fact id 7 already expired.", { code: "fact_already_expired" });
+    const state = states[args.id as number];
+    if (!state) throw new McpCallError("mcp tool forget_fact error: not on your page", { code: "fact_not_found" });
+    return { content: [{ type: "text", text: state }], structuredContent: { ...args, state } };
+  });
   const forgetting = (client: McpClient) =>
     createMcpMemoryProvider({
       read: { client, tool: "memory_recall", timeoutMs: 1_000 },
@@ -374,14 +356,7 @@ test("a refused recall yields no rows even with facts attached, and a malformed 
   const answering = (facts: unknown) =>
     createMcpMemoryProvider({
       read: {
-        client: {
-          async listTools() {
-            return { tools: [] };
-          },
-          async callTool() {
-            return { content: [{ type: "text", text: "x" }], structuredContent: { facts } };
-          },
-        },
+        client: stub(async () => ({ content: [{ type: "text", text: "x" }], structuredContent: { facts } })),
         tool: "memory_recall",
         timeoutMs: 100,
       },
@@ -411,14 +386,7 @@ test("a refused recall yields no rows even with facts attached, and a malformed 
 });
 
 function answering(answer: () => Promise<Record<string, unknown>>): McpClient {
-  return {
-    async listTools() {
-      return { tools: [] };
-    },
-    async callTool() {
-      return { content: [], structuredContent: await answer() };
-    },
-  };
+  return stub(async () => ({ content: [], structuredContent: await answer() }));
 }
 
 const facts = (count: number) => Array.from({ length: count }, (_, i) => `fact ${i + 1}`);
@@ -516,16 +484,11 @@ test("a split write is pending when any of its batches is, with its last batch's
 test("a split write sends no batch once its deadline has passed", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 0 });
   let calls = 0;
-  const blocking: McpClient = {
-    async listTools() {
-      return { tools: [] };
-    },
-    callTool() {
-      calls++;
-      t.mock.timers.tick(70);
-      return Promise.resolve({ content: [], structuredContent: { status: "committed" } });
-    },
-  };
+  const blocking = stub(() => {
+    calls++;
+    t.mock.timers.tick(70);
+    return Promise.resolve({ content: [], structuredContent: { status: "committed" } });
+  });
   const memory = createMcpMemoryProvider({
     read: { client: blocking, tool: "read", timeoutMs: 100 },
     write: { client: blocking, tool: "write", timeoutMs: 100, factsArg: "facts" },

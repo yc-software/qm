@@ -26,6 +26,13 @@ function closeComposerMenus(keepOpenWithin: Element | null): boolean {
   return changed;
 }
 
+function closeOverlays(): void {
+  closeComposerMenus(null);
+  closeFormMenus();
+  closeOpenSessionMenu();
+  closeUserMenu();
+}
+
 document.addEventListener("click", (e) => {
   const target = e.target as Element | null;
   const inside = target?.closest(".menu-control, .composer-wrap") ?? null;
@@ -43,11 +50,8 @@ document.addEventListener("keydown", approveFromPage);
 
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
-  closeComposerMenus(null);
-  closeOpenSessionMenu();
+  closeOverlays();
   clearSessionSelection();
-  closeFormMenus();
-  closeUserMenu();
 });
 
 onPhoneChange(() => {
@@ -64,20 +68,12 @@ document.addEventListener(
     if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) return;
     e.preventDefault();
     e.stopPropagation();
-    closeComposerMenus(null);
-    closeFormMenus();
-    closeOpenSessionMenu();
-    closeUserMenu();
+    closeOverlays();
   },
   true,
 );
 
-document.addEventListener("qm:close-overlays", () => {
-  closeComposerMenus(null);
-  closeFormMenus();
-  closeOpenSessionMenu();
-  closeUserMenu();
-});
+document.addEventListener("qm:close-overlays", closeOverlays);
 
 let sheetSwipe: { y: number; el: HTMLElement } | null = null;
 document.addEventListener(
@@ -98,10 +94,7 @@ document.addEventListener(
     const dy = t ? t.clientY - sheetSwipe.y : 0;
     sheetSwipe = null;
     if (dy < 72) return;
-    closeComposerMenus(null);
-    closeFormMenus();
-    closeOpenSessionMenu();
-    closeUserMenu();
+    closeOverlays();
   },
   { passive: true },
 );

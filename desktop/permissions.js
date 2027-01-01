@@ -45,12 +45,13 @@ async function refresh() {
       label.classList.toggle("pending", !state[permission]);
     }
     const granted = Object.keys(names).filter((permission) => state[permission]).length;
-    const ready = granted === Object.keys(names).length;
+    const total = Object.keys(names).length;
+    const ready = granted === total;
     enable.hidden = ready;
     proceed.hidden = !ready;
     document.querySelector(".help").hidden = ready;
     document.getElementById("check").hidden = ready;
-    message.textContent = ready ? "All set." : `${granted} of 3 allowed · checking automatically`;
+    message.textContent = ready ? "All set." : `${granted} of ${total} allowed · checking automatically`;
     render();
   } catch (error) {
     message.textContent = error.message;

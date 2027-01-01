@@ -205,8 +205,7 @@ export function createApprovals(deps: {
         samePerson((await directory.classifyActor(client, clickerId)).externalId, ctx.requesterId));
     if (!requesterMatches) return { state: "foreign" };
     const own: PendingApproval = { requestId: cardId, ...ctx };
-    const batch = fetched.state === "found" ? fetched.stored.batch : undefined;
-    return { state: "ready", ctx, own, calls: batch && batch.length > 1 ? batch : [own] };
+    return { state: "ready", ctx, own, calls: cardCalls(fetched.state === "found" ? fetched.stored : {}, own) };
   }
 
   interface PostedCard {
@@ -346,7 +345,7 @@ export function createApprovals(deps: {
       const now = await fetchStoredApproval(cardId);
       if (now.state === "gone") return null;
       if (now.state === "unavailable") return displayed;
-      return now.stored.batch && now.stored.batch.length > 1 ? now.stored.batch : [own];
+      return cardCalls(now.stored, own);
     };
     const reopen = async (
       text: string,
@@ -502,4 +501,8 @@ export function createApprovals(deps: {
   }
 
   return { rememberSlackApprovals, registerActions };
+}
+
+function cardCalls({ batch }: { batch?: PendingApproval[] | undefined }, own: PendingApproval): PendingApproval[] {
+  return batch && batch.length > 1 ? batch : [own];
 }

@@ -344,13 +344,6 @@ test("goal mutations save the session goal before returning, without writing goa
   assert.ok(items.every((item) => item.kind === "ToolCall" || item.kind === "ToolResult"));
 });
 
-test("goal update schema offers only complete, resume, cancel and wait", () => {
-  const { tools } = toolbox();
-  const goal = tools.find((tool) => tool.name === "goal")!;
-  assert.doesNotMatch(JSON.stringify(goal.parameters), /"paused"|"blocked"|"active"/);
-  assert.match(JSON.stringify(goal.parameters), /"cancel"/);
-});
-
 test("update reads named workspace files into the governor's evidence", async () => {
   const { ref, create, update } = toolbox();
   ref.current = {

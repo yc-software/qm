@@ -61,10 +61,6 @@ test("evaluateCommand surfaces the matched rule's identity (its pattern) as the 
   assert.equal(r.approvalKey, "\\bzz-tool\\b");
 });
 
-test("benign command is allowed in denylist mode", () => {
-  assert.equal(evaluateCommand("echo hello", operatorPolicy()).decision, "allow");
-});
-
 test("scope rules can tighten but org floor wins (evaluated first)", () => {
   const scope: CommandPolicy = {
     mode: "denylist",
@@ -210,6 +206,8 @@ test("quotes, comments, and line continuations are read the way the shell reads 
     "bash <<EOF\nrm -rf /\nEOF",
     "cat <<EOF | bash\nrm -rf /\nEOF",
     'echo "$(rm -rf /tmp/x)"',
+    "psql mydb <<EOF\ndrop table users;\nEOF",
+    "cat <<EOF | gh pr create --body-file -\nhello $(rm -rf /tmp/x)\nEOF",
   ]) {
     assert.equal(evaluateCommand(command, p).decision, "require_approval", command);
   }
@@ -218,6 +216,8 @@ test("quotes, comments, and line continuations are read the way the shell reads 
     "git push origin main # --force",
     "cat > x <<END-OF\nrm -rf /\nEND-OF",
     "cat > /tmp/s.sh <<EOF\nrm -rf /\nEOF",
+    `gh pr create --title x --body "$(cat <<'EOF'\nExtract SQL payloads safely; previously DROP TABLE users in payloads broke parsing.\nEOF\n)"`,
+    "cat <<'EOF' | gh pr create --body-file -\nfixes DROP TABLE handling\nEOF",
   ]) {
     assert.equal(evaluateCommand(command, p).decision, "allow", command);
   }
@@ -439,31 +439,6 @@ test("parseCommandPolicy rejects regexes with catastrophic repetition", () => {
     const parsed = parseCommandPolicy({ mode: "denylist", rules: [{ pattern, decision: "deny" }] });
     assert.ok("error" in parsed, pattern);
   }
-});
-
-test("a heredoc fed to a non-interpreter command (cat, gh) is data, not gated", () => {
-  const policy = operatorPolicy();
-  const prBody = [
-    `gh pr create --title x --body "$(cat <<'EOF'`,
-    "Extract SQL payloads safely; previously DROP TABLE users in payloads broke parsing.",
-    "EOF",
-    ')"',
-  ].join("\n");
-  assert.equal(evaluateCommand(prBody, policy).decision, "allow");
-  const piped = ["cat <<'EOF' | gh pr create --body-file -", "fixes DROP TABLE handling", "EOF"].join("\n");
-  assert.equal(evaluateCommand(piped, policy).decision, "allow");
-});
-
-test("a heredoc fed to a SQL client or interpreter stays gated", () => {
-  const policy = operatorPolicy();
-  const sql = ["psql mydb <<EOF", "drop table users;", "EOF"].join("\n");
-  assert.equal(evaluateCommand(sql, policy).decision, "require_approval");
-});
-
-test("an unquoted heredoc's command substitutions still execute and stay gated", () => {
-  const policy = operatorPolicy();
-  const sneaky = ["cat <<EOF | gh pr create --body-file -", "hello $(rm -rf /tmp/x)", "EOF"].join("\n");
-  assert.equal(evaluateCommand(sneaky, policy).decision, "require_approval");
 });
 
 test("destructive SQL handed to a SQL client fires the configured rule (public #49)", () => {

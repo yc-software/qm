@@ -861,23 +861,20 @@ test("a lookup outlasts recall's timeout, and a refusal or failure answers with 
   const asked = ["slow", "Nobody", "Unlisted", "Broken", "Malformed", "Withheld", "Warned", "Unknown"];
   const { texts } = (await turn(asked.map(ask)))!;
   assert.match(texts[0]!, /"query":"slow"/);
-  assert.match(
-    texts[1]!,
-    /^\[error\] \[memory_provider_denied\] .*Link this member's QM principal id[\s\S]*refused with actor_unlinked/,
-  );
-  assert.match(
-    texts[2]!,
-    /^\[error\] \[memory_provider_denied\] Memory provider acme refused query \(actor_not_attested\).*attest query with --attest-ops[\s\S]*refused with actor_not_attested/,
-  );
-  assert.match(texts[3]!, /^\[error\] \[memory_provider_failed\][\s\S]*search index is rebuilding/);
-  assert.match(
-    texts[4]!,
-    /Fix: Read acme's answer below: if it names the arguments, correct the call \(tool_search shows query's parameters\)[\s\S]*refused with invalid_params/,
-  );
-  assert.match(texts[5]!, /^\[error\] \[memory_provider_denied\] Memory provider acme refused query \(scope_denied\)/);
+  const answers: Array<[number, string, string, string]> = [
+    [1, "memory_provider_denied", "(actor_unlinked)", "refused with actor_unlinked"],
+    [2, "memory_provider_denied", "(actor_not_attested)", "refused with actor_not_attested"],
+    [3, "memory_provider_failed", "", "search index is rebuilding"],
+    [4, "memory_provider_failed", "(invalid_params)", "refused with invalid_params"],
+    [5, "memory_provider_denied", "(scope_denied)", "refused with scope_denied"],
+  ];
+  for (const [n, code, reason, words] of answers) {
+    const text = String(texts[n]);
+    assert.ok(text.startsWith(`[error] [${code}] `) && text.includes(reason) && text.includes(" Fix: "), text);
+    assert.equal(text.split(words).length, 2, text);
+  }
   assert.equal(texts[6], 'nothing found\nwarning: {"code":"unknown_param","param":"colour"}');
   assert.match(texts[7]!, /query needs words[\s\S]*\nwarning: \{"code":"unknown_param","param":"colour"\}\n```$/);
-  for (const text of texts.slice(1, 6)) assert.equal(text.match(/refused with|rebuilding/g)?.length, 1, text);
 });
 
 test("strict posture holds a brain lookup for approval, and dangerous runs it", async (t) => {

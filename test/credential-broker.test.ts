@@ -1235,7 +1235,7 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
   ]) {
     const result = await brokerCredentialCall({ ...options, approvalRevision });
     assert.equal(result.status, 403);
-    assert.match(JSON.stringify(result.json), /approval policy/);
+    assert.match(JSON.stringify(result.json), /approval policy (changed|\(offline\))/);
     assert.equal(result.mergeConsent, undefined);
   }
   assert.equal(writes.length, 0);

@@ -1,4 +1,5 @@
 import type { TestContext } from "node:test";
+import { createModelRoutes } from "../../src/model/model-route.ts";
 
 type SseEvent = Record<string, unknown>;
 
@@ -94,3 +95,15 @@ export function recordRequests(t: TestContext, reply = "ok"): Array<{ url: strin
 
 export const contextHeaders = (headers: Headers) =>
   Object.fromEntries([...headers].filter(([name]) => name.startsWith("x-qm-")));
+
+export const gatewayRoutes = (models: Record<string, string>, defaultModelId?: string) =>
+  createModelRoutes({
+    defaultModelId,
+    modelGateway: {
+      url: "https://gateway.test",
+      apiKey: "k",
+      apiKeyHeader: "api-key",
+      models,
+      actorKey: "test-actor-key",
+    },
+  });

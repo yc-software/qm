@@ -415,21 +415,20 @@ export function createSandboxResources(opts: {
     const where = elsewhere.length ? `; it is available on ${elsewhere.join(", ")}` : "";
     throw new Error(`image ${image} is not set up for ${backend}${where}${remedy}`);
   };
-  const recentlyUsed = async (record: SandboxResource): Promise<boolean> => {
-    const idleMs = opts.backends[record.backend]?.profile.liveLimit?.idleMs;
-    if (idleMs === undefined || Date.now() - Date.parse(record.createdAt) < idleMs) return true;
-    return Date.now() - ((await opts.loads.get(record.id))?.sampledAt ?? 0) < idleMs;
-  };
   const checkLiveLimit = async (limit: LiveComputerLimit, scopeId: ScopeId): Promise<void> => {
+    const idleSince = (record: SandboxResource, since: number): boolean =>
+      Date.now() - since >= (opts.backends[record.backend]?.profile.liveLimit?.idleMs ?? Infinity);
     const candidates = (await opts.records.all()).filter(
       (record) =>
         !record.jobOnly &&
         (record.state === "provisioning" || record.state === "ready" || record.state === "unverified") &&
         opts.backends[record.backend]?.profile.liveLimit?.group === limit.group,
     );
-    const live = (
-      await Promise.all(candidates.map(async (record) => ((await recentlyUsed(record)) ? record : null)))
-    ).filter((record): record is SandboxResource => record !== null);
+    const stale = candidates.filter((record) => idleSince(record, Date.parse(record.createdAt)));
+    const sampledAt = new Map(stale.length ? (await opts.loads.entries()).map(([id, l]) => [id, l.sampledAt]) : []);
+    const live = candidates.filter(
+      (record) => !stale.includes(record) || !idleSince(record, sampledAt.get(record.id) ?? 0),
+    );
     if (
       limit.perScope !== undefined &&
       live.filter((record) => record.ownerScopeId === scopeId).length >= limit.perScope

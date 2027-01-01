@@ -4,6 +4,11 @@ import { getRequiredModel, modelSupportsFastMode } from "../src/model/pi-models.
 import { buildModelRuntime, probeModel } from "../src/model/model-runtime.ts";
 
 const bindingBeta = "thinking-binding-controls-2026-08-01";
+const ADAPTIVE_BOUND = {
+  type: "adaptive",
+  display: "summarized",
+  block_binding: { prefix_mismatch_behavior: "drop_block" },
+};
 const context = { messages: [{ role: "user" as const, content: "Reply OK.", timestamp: 0 }] };
 
 for (const modelId of ["claude-opus-5-5", "claude-sonnet-5-5"])
@@ -11,15 +16,7 @@ for (const modelId of ["claude-opus-5-5", "claude-sonnet-5-5"])
     assertMandatoryThinkingWire(t, modelId));
 
 test("claude-haiku-5-5 wire requests bind adaptive thinking at every effort and turn thinking off only without one", async (t) => {
-  const originalFetch = globalThis.fetch;
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-  const requests: Array<{ headers: Headers; body: Record<string, unknown> }> = [];
-  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
-    requests.push({ headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
-    return okStream("claude-haiku-5-5");
-  }) as typeof fetch;
+  const requests = captureRequests(t, "claude-haiku-5-5");
   const model = getRequiredModel("claude-haiku-5-5", false);
   const runtime = await buildModelRuntime({ anthropic: "sk-offline-test-key" });
   for (const effort of ["low", "medium", "high", "xhigh", "max"] as const) {
@@ -27,11 +24,7 @@ test("claude-haiku-5-5 wire requests bind adaptive thinking at every effort and 
     assert.equal(response.stopReason, "stop", response.errorMessage);
     const request = requests.at(-1)!;
     assert.ok(request.headers.get("anthropic-beta")?.includes(bindingBeta));
-    assert.deepEqual(request.body.thinking, {
-      type: "adaptive",
-      display: "summarized",
-      block_binding: { prefix_mismatch_behavior: "drop_block" },
-    });
+    assert.deepEqual(request.body.thinking, ADAPTIVE_BOUND);
     assert.deepEqual(request.body.output_config, { effort });
     assert.equal(request.body.temperature, undefined);
   }
@@ -42,6 +35,15 @@ test("claude-haiku-5-5 wire requests bind adaptive thinking at every effort and 
   assert.equal(probe.body.speed, undefined);
   assert.ok(!probe.headers.get("anthropic-beta")?.includes("fast-mode-2026-02-01"));
 });
+
+function captureRequests(t: TestContext, modelId: string) {
+  const requests: Array<{ headers: Headers; body: Record<string, unknown> }> = [];
+  t.mock.method(globalThis, "fetch", async (_url: string | URL | Request, init?: RequestInit) => {
+    requests.push({ headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
+    return okStream(modelId);
+  });
+  return requests;
+}
 
 function okStream(modelId: string): Response {
   const events = [
@@ -68,15 +70,7 @@ function okStream(modelId: string): Response {
 }
 
 async function assertMandatoryThinkingWire(t: TestContext, modelId: string): Promise<void> {
-  const originalFetch = globalThis.fetch;
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-  const requests: Array<{ headers: Headers; body: Record<string, unknown> }> = [];
-  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
-    requests.push({ headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
-    return okStream(modelId);
-  }) as typeof fetch;
+  const requests = captureRequests(t, modelId);
   const model = { ...getRequiredModel(modelId, false), headers: { "anthropic-beta": "prior-beta" } };
   const runtime = await buildModelRuntime({ anthropic: "sk-offline-test-key" });
   for (const effort of [undefined, "low", "xhigh", "max"] as const) {
@@ -91,21 +85,13 @@ async function assertMandatoryThinkingWire(t: TestContext, modelId: string): Pro
     const request = requests.at(-1)!;
     assert.ok(request.headers.get("anthropic-beta")?.includes("prior-beta"));
     assert.ok(request.headers.get("anthropic-beta")?.includes(bindingBeta));
-    assert.deepEqual(request.body.thinking, {
-      type: "adaptive",
-      display: "summarized",
-      block_binding: { prefix_mismatch_behavior: "drop_block" },
-    });
+    assert.deepEqual(request.body.thinking, ADAPTIVE_BOUND);
     assert.deepEqual(request.body.metadata, { user_id: "caller-hook" });
     if (effort) assert.deepEqual(request.body.output_config, { effort });
   }
   const streamed = await runtime.stream(model, context, { maxRetries: 0 }).result();
   assert.equal(streamed.stopReason, "stop", streamed.errorMessage);
-  assert.deepEqual(requests.at(-1)!.body.thinking, {
-    type: "adaptive",
-    display: "summarized",
-    block_binding: { prefix_mismatch_behavior: "drop_block" },
-  });
+  assert.deepEqual(requests.at(-1)!.body.thinking, ADAPTIVE_BOUND);
   const fast = modelSupportsFastMode(modelId);
   await probeModel(model, { anthropic: "sk-offline-test-key" }, AbortSignal.timeout(10_000), fast);
   assert.equal(requests.at(-1)!.body.speed, fast ? "fast" : undefined);

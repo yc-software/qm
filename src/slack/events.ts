@@ -240,8 +240,7 @@ export function registerSlackEvents(
         });
       }
       if (m.subtype === "message_changed" && m.message?.subtype === "tombstone" && m.message.ts && m.channel) {
-        const type = m.channel_type;
-        if (type === "channel" || type === "group" || type === "mpim" || type === "im")
+        if (knownChannelType(m.channel_type))
           await mirrorDeletionEvent(client, { container: m.channel, ts: m.message.ts });
         return;
       }
@@ -277,10 +276,9 @@ export function registerSlackEvents(
         return;
       }
       if (m.subtype === "message_deleted" && m.deleted_ts) {
-        const type = m.channel_type;
         const prev = m.previous_message;
         const selfDelete = Boolean(prev && isOwnSlackMessage(prev, ids.botUserId, ids.ownBotId));
-        if (m.channel && (type === "channel" || type === "group" || type === "mpim" || type === "im"))
+        if (m.channel && knownChannelType(m.channel_type))
           await mirrorDeletionEvent(client, {
             container: m.channel,
             ts: m.deleted_ts,
@@ -303,7 +301,7 @@ export function registerSlackEvents(
         return;
       }
 
-      if (m.channel_type === "channel" || m.channel_type === "group" || m.channel_type === "mpim") {
+      if (knownChannelType(m.channel_type)) {
         if (m.channel_type === "mpim" && m.channel) syncForUnseenGroup(client, m.channel);
         const threadReply = isThreadReply(m);
         const isMention = mentionsBot(m.text ?? "", ids.botUserId);
@@ -400,4 +398,8 @@ export function registerSlackEvents(
     if (reaction.user === ids.botUserId) return;
     await handleReactionEvent(reaction, parseEventId(body), client, false);
   });
+}
+
+function knownChannelType(type: string | undefined): boolean {
+  return type === "channel" || type === "group" || type === "mpim" || type === "im";
 }

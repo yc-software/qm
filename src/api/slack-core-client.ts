@@ -507,9 +507,6 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
     async fulfillContextRequest(id, outcome) {
       await deps.app
         .fulfillContextRequest(id, outcome)
-        .then((ok) => {
-          if (!ok) return;
-        })
         .catch(swallowAs("slack-core-client: fulfill context request", undefined));
     },
   };

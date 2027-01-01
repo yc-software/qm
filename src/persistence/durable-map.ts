@@ -12,7 +12,7 @@ interface FoldMatch<T> {
   and?: FoldMatch<T>;
 }
 
-export interface DurableMapSelect<T, K extends Extract<keyof T, string>> {
+interface DurableMapSelect<T, K extends Extract<keyof T, string>> {
   omit?: readonly K[];
   pickNested?: Partial<Record<Extract<keyof T, string>, readonly string[]>>;
   where?: FoldMatch<T>;

@@ -8,18 +8,14 @@ thread_local! {
     static FOUND: std::cell::RefCell<HashMap<(i32, u32), El>> = std::cell::RefCell::new(HashMap::new());
 }
 
-fn assigned_to_space(id: u32) -> bool {
-    crate::skylight::on_a_space(id).unwrap_or_else(|why| {
-        eprintln!("{why}");
-        false
-    })
-}
-
 fn off_space(pid: i32) -> Vec<u32> {
     let [owner, layer, onscreen, number] = unsafe { [kCGWindowOwnerPID, kCGWindowLayer, kCGWindowIsOnscreen, kCGWindowNumber] }
         .map(|name| unsafe { CFString::wrap_under_get_rule(name) });
     let Some(windows) = copy_window_info(kCGWindowListOptionAll, 0) else {
         eprintln!("Listing all windows for off-Space discovery failed");
+        return vec![];
+    };
+    let Some(on_a_space) = crate::skylight::on_a_space().map_err(|why| eprintln!("{why}")).ok() else {
         return vec![];
     };
     windows
@@ -32,7 +28,7 @@ fn off_space(pid: i32) -> Vec<u32> {
                 .then(|| read(&number).and_then(|id| u32::try_from(id).ok()))
                 .flatten()
         })
-        .filter(|id| assigned_to_space(*id))
+        .filter(|id| on_a_space(*id))
         .collect()
 }
 

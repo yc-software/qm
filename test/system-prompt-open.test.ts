@@ -6,17 +6,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { createAgent } from "../src/agent/agent-run.ts";
-import { createModelRoutes } from "../src/model/model-route.ts";
-import { anthropicStream, contextHeaders, recordRequests } from "./support/gateway-stream.ts";
+import { anthropicStream, contextHeaders, gatewayRoutes, recordRequests } from "./support/gateway-stream.ts";
 import { settle } from "./support/settle.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { withModelRequestContext } from "../src/model/request-context.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { createSkillStore } from "../src/skills/skill-store.ts";
-import { scopeId, type Conversation, personalScope } from "../src/types.ts";
+import { scopeId, personalScope } from "../src/types.ts";
 import { testDatabaseUrl, testAdvisoryLock, testMap } from "./support/test-database.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
-import { ORG, actor, readSandbox, buildOrchestrator, dm } from "./support/system-prompt-order.ts";
+import { ORG, actor, readSandbox, buildOrchestrator, channel, dm } from "./support/system-prompt-order.ts";
 
 for (const mode of ["off", "writable", "skip"] as const) {
   test(`Open respects memory ${mode}`, async () => {
@@ -38,13 +37,7 @@ for (const mode of ["off", "writable", "skip"] as const) {
       const result = await orchestrator.handleTurn({
         surface: "test",
         actor,
-        conversation: {
-          kind: "channel",
-          channelRef: "C1",
-          threadRef: `C1:disabled:${mode}:${text}`,
-          audience: [actor],
-          publishMembers: [actor],
-        },
+        conversation: channel(`C1:disabled:${mode}:${text}`),
         origin: { kind: "human" },
         text,
         ...(mode === "skip" ? { skipMemory: true } : {}),
@@ -80,13 +73,7 @@ test("Open source memory is never exported into a reusable sandbox bearer token"
     surface: "test",
     actor,
     origin: { kind: "human" },
-    conversation: {
-      kind: "channel",
-      channelRef: "C1",
-      threadRef: "C1:token",
-      audience: [actor],
-      publishMembers: [actor],
-    },
+    conversation: channel("C1:token"),
     text: "!run echo ok",
   });
   assert.equal(result.status, "ok", result.reason);
@@ -177,13 +164,7 @@ for (const location of [
       surface: "test",
       actor,
       origin: { kind: "human" },
-      conversation: {
-        kind: "channel",
-        channelRef: "C1",
-        threadRef: `C1:screen-${location}`,
-        audience: [actor],
-        publishMembers: [actor],
-      },
+      conversation: channel(`C1:screen-${location}`),
       text: "!sysprompt",
     });
     assert.equal(result.status, "ok", result.reason);
@@ -193,13 +174,7 @@ for (const location of [
       surface: "test",
       actor,
       origin: { kind: "human" },
-      conversation: {
-        kind: "channel",
-        channelRef: "C1",
-        threadRef: `C1:read-screen-${location}`,
-        audience: [actor],
-        publishMembers: [actor],
-      },
+      conversation: channel(`C1:read-screen-${location}`),
       text: "!skill carried-method",
     });
     assert.equal(read.status, "ok", read.reason);
@@ -210,13 +185,7 @@ for (const location of [
       surface: "test",
       actor,
       origin: { kind: "human" },
-      conversation: {
-        kind: "channel",
-        channelRef: "C1",
-        threadRef: `C1:read-local-${location}`,
-        audience: [actor],
-        publishMembers: [actor],
-      },
+      conversation: channel(`C1:read-local-${location}`),
       text: "!skill local-method",
     });
     assert.equal(localRead.status, "ok", localRead.reason);
@@ -243,15 +212,7 @@ test("carried skill and steer screens tell the model gateway which session they 
   await skills.publish(skill.id);
   const agent = createMockAgent();
   agent.screenSecurity = createAgent({
-    routes: createModelRoutes({
-      modelGateway: {
-        url: "https://gateway.test",
-        apiKey: "k",
-        apiKeyHeader: "api-key",
-        models: { "claude-haiku-5-5": "m" },
-        actorKey: "test-actor-key",
-      },
-    }),
+    routes: gatewayRoutes({ "claude-haiku-5-5": "m" }),
   }).screenSecurity;
   const { orchestrator, config, sessions } = buildOrchestrator({
     skills,
@@ -259,13 +220,7 @@ test("carried skill and steer screens tell the model gateway which session they 
     isCurrentSharedScopeMember: async () => true,
   });
   await config.setSharingPosture(scopeId("org", ORG), "open");
-  const conversation: Conversation = {
-    kind: "channel",
-    channelRef: "C1",
-    threadRef: "C1:carried-context",
-    audience: [actor],
-    publishMembers: [actor],
-  };
+  const conversation = channel("C1:carried-context");
   const result = await orchestrator.handleTurn({
     surface: "test",
     actor,
@@ -324,16 +279,7 @@ test("a steer delivered by notification is screened in the context of the turn i
   const signals = createPostgresRunSignalStore(testDatabaseUrl());
   const { orchestrator } = buildOrchestrator({
     agent: createAgent({
-      routes: createModelRoutes({
-        defaultModelId: "claude-haiku-4-5",
-        modelGateway: {
-          url: "https://gateway.test",
-          apiKey: "k",
-          apiKeyHeader: "api-key",
-          models: { "claude-haiku-4-5": "m", "claude-haiku-5-5": "m" },
-          actorKey: "test-actor-key",
-        },
-      }),
+      routes: gatewayRoutes({ "claude-haiku-4-5": "m", "claude-haiku-5-5": "m" }, "claude-haiku-4-5"),
       signals,
     }),
   });
@@ -412,13 +358,7 @@ test("Open uses the exact skill snapshot that passed screening despite an in-fli
     surface: "test",
     actor,
     origin: { kind: "human" },
-    conversation: {
-      kind: "channel",
-      channelRef: "C1",
-      threadRef: "C1:skill-snapshot",
-      audience: [actor],
-      publishMembers: [actor],
-    },
+    conversation: channel("C1:skill-snapshot"),
     text: "!skill snapshot-method",
   });
   assert.equal(result.status, "ok", result.reason);

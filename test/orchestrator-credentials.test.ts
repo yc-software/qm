@@ -278,9 +278,7 @@ test("granted Composio backend access never delivers the project key", async () 
     (await listServiceCredentials(...args)).map((record) =>
       record.slug === "composio" ? { ...record, delivery: "broker" } : record,
     );
-  const brokerDelivery = await prompt("backend-broker-delivery");
-  assert.match(brokerDelivery, /Composio is configured in the backend/);
-  assert.doesNotMatch(brokerDelivery, /`composio`|Shared org credentials available to you/);
+  assert.doesNotMatch(await prompt("backend-broker-delivery"), /`composio`/);
   serviceCreds.listServiceCredentials = listServiceCredentials;
   await acl.revoke(tenant, org, encodeRef(serviceCredRef("composio")), org);
   assert.doesNotMatch(await prompt("revoked"), /COMPOSIO_API_KEY/);

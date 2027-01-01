@@ -4,6 +4,7 @@ import { createPostgresAdvisoryLock } from "../src/persistence/advisory-lock.ts"
 import { createPostgresMap } from "../src/persistence/durable-map.ts";
 import { createPgPool, configurePgPooling } from "../src/persistence/pg-pool.ts";
 import { TEST_TENANT } from "./support/test-tenant.ts";
+import { settle } from "./support/settle.ts";
 
 const direct = process.env.DATABASE_URL;
 const pooled = process.env.DATABASE_POOL_URL;
@@ -123,17 +124,14 @@ test(
     const store = createPgPool(direct!);
     const queue = createPgBossCronQueue(direct!, "pooled_cron_test");
     let fired = false;
+    const onFire = async () => {
+      fired = true;
+    };
     try {
       await store.q("SELECT 1");
-      await queue.start({
-        onFire: async () => {
-          fired = true;
-        },
-      });
+      await queue.start({ onFire });
       await queue.enqueueFire({ tenantId: TEST_TENANT, cronId: "pool-test", scheduledAt: Date.now() });
-      const deadline = Date.now() + 10_000;
-      while (!fired && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
-      assert.ok(fired);
+      await settle(() => fired, 10_000);
       const observer = await (await store.sessionPool()).connect();
       try {
         const result = await observer.query(
@@ -146,15 +144,9 @@ test(
       await queue.stop();
       assert.equal((await store.q("SELECT 42 AS answer"))[0]!.answer, 42);
       fired = false;
-      await queue.start({
-        onFire: async () => {
-          fired = true;
-        },
-      });
+      await queue.start({ onFire });
       await queue.enqueueFire({ tenantId: TEST_TENANT, cronId: "pool-test-restart", scheduledAt: Date.now() });
-      const restartedDeadline = Date.now() + 10_000;
-      while (!fired && Date.now() < restartedDeadline) await new Promise((r) => setTimeout(r, 50));
-      assert.ok(fired);
+      await settle(() => fired, 10_000);
     } finally {
       await queue.stop();
       await store.close();

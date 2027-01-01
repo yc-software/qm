@@ -226,6 +226,19 @@ async function finishBrowserSignIn(url) {
 
 const ALLOWED_PERMISSIONS = new Set(["clipboard-sanitized-write", "notifications"]);
 
+function workspaceChrome(session) {
+  return {
+    ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 20, y: 20 } } : {}),
+    webPreferences: {
+      session,
+      preload: path.join(directory, "workspace-preload.cjs"),
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+    },
+  };
+}
+
 function instanceRequest(pathname, method, signal, type, body) {
   const origin = new URL(target).origin;
   return instanceSession(target).fetch(new URL(pathname, origin).href, {
@@ -259,14 +272,7 @@ async function showInstance(url) {
     minWidth: 800,
     minHeight: 600,
     backgroundColor: "#f5f4f0",
-    ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 20, y: 20 } } : {}),
-    webPreferences: {
-      session: instanceSession(url),
-      preload: path.join(directory, "workspace-preload.cjs"),
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
-    },
+    ...workspaceChrome(instanceSession(url)),
   });
   mainWindow = window;
   const origin = new URL(url).origin;
@@ -430,16 +436,7 @@ async function showInstance(url) {
             height: 800,
             minWidth: 600,
             minHeight: 400,
-            ...(process.platform === "darwin"
-              ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 20, y: 20 } }
-              : {}),
-            webPreferences: {
-              session,
-              preload: path.join(directory, "workspace-preload.cjs"),
-              nodeIntegration: false,
-              contextIsolation: true,
-              sandbox: true,
-            },
+            ...workspaceChrome(session),
           },
         };
       } else openExternal(destination);

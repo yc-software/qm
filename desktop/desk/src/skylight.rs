@@ -24,11 +24,14 @@ pub(crate) fn connection() -> Result<i32, String> {
     }
 }
 
-pub(crate) fn on_a_space(window: u32) -> Result<bool, String> {
+pub(crate) fn on_a_space() -> Result<impl Fn(u32) -> bool, String> {
     let copy = unsafe { symbol::<Spaces>(c"SLSCopySpacesForWindows") }.ok_or("Window Space lookup is unavailable")?;
-    let windows = CFArray::from_CFTypes(&[CFNumber::from(window as i32)]);
-    let raw = unsafe { copy(connection()?, ALL_SPACES, windows.as_CFTypeRef()) };
-    Ok(!raw.is_null() && !unsafe { CFArray::<CFType>::wrap_under_create_rule(raw as _) }.is_empty())
+    let connection = connection()?;
+    Ok(move |window: u32| {
+        let windows = CFArray::from_CFTypes(&[CFNumber::from(window as i32)]);
+        let raw = unsafe { copy(connection, ALL_SPACES, windows.as_CFTypeRef()) };
+        !raw.is_null() && !unsafe { CFArray::<CFType>::wrap_under_create_rule(raw as _) }.is_empty()
+    })
 }
 
 pub(crate) struct Unoccluded {
