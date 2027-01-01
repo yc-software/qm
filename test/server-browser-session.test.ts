@@ -238,7 +238,6 @@ test("impersonation refuses browser writes and connected reads before dispatch",
       "GET /api/composio/toolkits",
       "GET /api/composio/connections",
       "GET /api/todos",
-      "GET /api/personas/example/slack",
       "GET /api/sessions/example/background/example/output",
     ]) {
       const [method, path] = alias.split(" ") as [string, string];

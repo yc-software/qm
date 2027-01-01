@@ -29,6 +29,8 @@ import { createPostgresUserStore } from "../src/identity/user-store.ts";
 import { testMigratedDatabaseUrl } from "./support/test-database.ts";
 import type { AddressInfo } from "node:net";
 import { createInsecureTestServer } from "../src/api/server.ts";
+import { personaRoutes } from "../src/api/routes/personas.ts";
+import { findRoute, type ApiCtx } from "../src/api/routes/route.ts";
 import { CAPABILITY_TTL_MS, mintCapabilityToken, verifyCapabilityToken } from "../src/auth/capability-token.ts";
 import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { holdThread, liveRunClaims, liveRunStore } from "./support/live-run.ts";
@@ -94,6 +96,36 @@ function ok<T>(result: PersonaResult<T>): T {
   assert.equal(result.status, "ok", JSON.stringify(result));
   return (result as { value: T }).value;
 }
+
+test("an impersonated session reads a persona's Slack status without the link that finishes its install", async () => {
+  const { built, personas } = setup();
+  const ada = ok(await personas.create(ALICE, { name: "Ada" }));
+  const pending = {
+    status: "pending_install" as const,
+    appId: "A1",
+    oauthAuthorizeUrl: "https://slack.example/install",
+    hasOrgConfigToken: false,
+    publicUrlConfigured: true,
+    manifestCreateUrl: "https://slack.example/new",
+  };
+  built.slackInstallation.appStatus = async () => pending;
+  const { route } = findRoute(personaRoutes, "GET", `/v1/personas/${ada.id}/slack`)!;
+  assert.equal(route.browser, true);
+  for (const imp of [undefined, "U_ADMIN"]) {
+    let sent = "";
+    await route.handle({
+      app: built.app,
+      deps: testCore(built),
+      params: { id: ada.id },
+      url: new URL(`http://core.test/v1/personas/${ada.id}/slack?principalId=${ALICE}`),
+      actor: { p: ALICE, imp, exp: 0 },
+      res: { writeHead() {}, setHeader() {}, getHeader() {}, end: (text: string) => void (sent = text) },
+    } as unknown as ApiCtx);
+    const { oauthAuthorizeUrl, ...status } = JSON.parse(sent);
+    const { oauthAuthorizeUrl: link, ...expected } = pending;
+    assert.deepEqual([status, oauthAuthorizeUrl], [expected, imp ? undefined : link]);
+  }
+});
 
 test("the creator owns the personas they make and others cannot see them", async () => {
   const { personas } = setup();

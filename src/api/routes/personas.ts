@@ -512,7 +512,8 @@ async function getPersonaSlack(ctx: ApiCtx): Promise<void> {
   if (!principalId) return;
   const persona = await authorizePersonaSlack(ctx, principalId);
   if (!persona) return;
-  sendJson(ctx.res, 200, await ctx.deps.slackInstallation.appStatus(persona.id, persona.name));
+  const status = await ctx.deps.slackInstallation.appStatus(persona.id, persona.name);
+  sendJson(ctx.res, 200, ctx.actor?.imp ? { ...status, oauthAuthorizeUrl: undefined } : status);
 }
 
 async function createPersonaSlack(ctx: ApiCtx): Promise<void> {
@@ -593,7 +594,7 @@ export const personaRoutes: ReadonlyArray<Route<ApiCtx>> = [
     { method: "GET", path: "/v1/personas", browser: true, auth: "either", handle: listPersonas },
     { method: "GET", path: "/v1/personas/:id", browser: true, auth: "either", handle: getPersona },
     { method: "GET", path: "/v1/personas/:id/versions", browser: true, auth: "either", handle: listPersonaVersions },
-    { method: "GET", path: "/v1/personas/:id/slack", browser: "self", auth: "either", handle: getPersonaSlack },
+    { method: "GET", path: "/v1/personas/:id/slack", browser: true, auth: "either", handle: getPersonaSlack },
   ]),
   ...withActor("body.principalId", [
     { method: "POST", path: "/v1/personas", browser: true, auth: "either", handle: createPersona },

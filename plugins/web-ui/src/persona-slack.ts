@@ -1,7 +1,7 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
-import { can } from "./shell-state";
+import { can, impersonating } from "./shell-state";
 
 interface PersonaSlackStatus {
   status: "unconnected" | "pending_install" | "connected";
@@ -174,26 +174,37 @@ export function personaSlackSection(
         <div class="hint">
           Connected${status.teamName ? ` to ${status.teamName}` : ""}${status.appId ? ` · App ${status.appId}` : ""}
         </div>
-        <div class="actions">
-          <button class="btn small" type="button" ?disabled=${current.busy} @click=${() => void disconnect(false)}>
-            Disconnect
-          </button>
-          ${
-            status.hasOrgConfigToken && status.appId
-              ? html`<button
+        ${
+          impersonating()
+            ? nothing
+            : html`<div class="actions">
+                <button
                   class="btn small"
                   type="button"
                   ?disabled=${current.busy}
-                  @click=${() => void disconnect(true)}
+                  @click=${() => void disconnect(false)}
                 >
-                  Disconnect &amp; delete in Slack
-                </button>`
-              : nothing
-          }
-        </div>
+                  Disconnect
+                </button>
+                ${
+                  status.hasOrgConfigToken && status.appId
+                    ? html`<button
+                        class="btn small"
+                        type="button"
+                        ?disabled=${current.busy}
+                        @click=${() => void disconnect(true)}
+                      >
+                        Disconnect &amp; delete in Slack
+                      </button>`
+                    : nothing
+                }
+              </div>`
+        }
       </div>`;
     }
     if (status?.status === "pending_install") {
+      if (impersonating())
+        return html`<div class="hint">App created (${status.appId ?? "pending"}). Not installed yet.</div>`;
       return html`<div class="persona-slack-pending">
         <div class="hint">App created (${status.appId ?? "pending"}). Finish installing it in Slack:</div>
         <div class="actions">
@@ -214,6 +225,7 @@ export function personaSlackSection(
         </div>
       </div>`;
     }
+    if (status && impersonating()) return html`<div class="hint">Not connected.</div>`;
     if (!current.showSetup || !status)
       return html`<div class="hint">Give this bot its own Slack bot user and @handle.</div>`;
     if (current.showManual)
@@ -286,7 +298,7 @@ export function personaSlackSection(
     <div class="persona-section-head">
       <h3>Slack app</h3>
       ${
-        status?.status === "unconnected"
+        status?.status === "unconnected" && !impersonating()
           ? html`<button class="btn persona-action" type="button" ?disabled=${current.busy} @click=${onAddClick}>
               ${current.showSetup ? "Cancel" : "Add Slack app"}
             </button>`
