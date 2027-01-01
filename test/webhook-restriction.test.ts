@@ -6,6 +6,7 @@ import { findRoute, type ApiCtx } from "../src/api/routes/route.ts";
 import { harnessSessionRoutes } from "../src/api/routes/harness-sessions.ts";
 import { loopRoutes } from "../src/api/routes/loops.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
+import { createScheduler } from "../src/cron/scheduler.ts";
 import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
@@ -16,6 +17,7 @@ import { buildApp } from "./support/build-app.ts";
 import { fakeFire, loopServices } from "./support/loop-services.ts";
 import { fakeRes } from "./support/route-response.ts";
 import { actor, conversation, recordContext, rig, scope, testSessionSyscalls } from "./support/session-syscalls.ts";
+import { singleProcessDeps } from "./support/single-process.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testAdvisoryLock, testMap } from "./support/test-database.ts";
 import { testTenant } from "./support/test-tenant.ts";
@@ -28,6 +30,32 @@ const triggers = () => ({
   deliveries: createMemoryDeliveryStore(),
   idempotency: createIdempotencyStore(testMap()),
   identity: createIdentityService(testMap(), { externalMembers: testMap() }),
+});
+
+const recordingFire = (fired: unknown[]) =>
+  fakeFire({
+    fire: async (_id, _key, _cron, options) => {
+      fired.push(options?.webhookOrigin);
+      return { status: "ok" };
+    },
+  });
+
+test("a webhook's manual fire stays restricted when shutdown re-drives it, and does not mark the member's cron", async () => {
+  const { crons } = loopServices();
+  const calls: TurnRequest[] = [];
+  const run = async (req: TurnRequest): Promise<TurnResult> =>
+    calls.push(req) === 1 ? { status: "queued", sessionId: "s1", runId: "r1" } : { status: "ok", reply: "finished" };
+  const scheduler = createScheduler({ ...singleProcessDeps(), ...triggers(), crons, run });
+  const cron = await crons.create({ ...own, action: "check", schedule: { everyMs: 3_600_000 } });
+  const started = await scheduler.runNow(cron.id, { webhookOrigin: true });
+  assert.ok(started.started);
+  await started.settled;
+  await scheduler.tick(Date.now() + 10 * 60_000);
+  await scheduler.drained();
+  const { runs } = await crons.listFires(cron.id);
+  assert.deepEqual([runs.length, runs[0]?.status, runs[0]?.webhookOrigin], [1, "ok", true]);
+  assert.deepEqual(calls.map(restricted), [true, true]);
+  assert.equal((await crons.get(cron.id))?.webhookOrigin, undefined);
 });
 
 test("a message from webhook work wakes a person's conversation with the webhook restriction", async () => {
@@ -106,28 +134,16 @@ async function callAs(deps: object, origin: string | undefined, method: string, 
   const { res, out } = fakeRes();
   const capability = { actorId: "U1", scopeId: own.ownerScopeId, internalAudience: true, actAsActor: true, origin };
   const ctx = { req: { headers: {} }, res, method, pathname: path, url: new URL(`http://x${path}`), body };
-  const app = (deps as ReturnType<typeof buildApp>).app;
-  await found.route.handle({
-    ...ctx,
-    params: found.params,
-    capability,
-    app,
-    deps,
-    tenant: testTenant,
-  } as unknown as ApiCtx);
+  const { app } = deps as ReturnType<typeof buildApp>;
+  const call = { ...ctx, params: found.params, capability, app, deps, tenant: testTenant };
+  await found.route.handle(call as unknown as ApiCtx);
   return { status: out.status, id: (out.body as { loop?: { id: string } }).loop?.id ?? "" };
 }
 
 test("a webhook's loops, edits and fires carry its restriction; pausing does not", async () => {
   const built = buildApp(testConfig());
   const fired: unknown[] = [];
-  const fire = fakeFire({
-    fire: async (_id, _key, _cron, options) => {
-      fired.push(options?.webhookOrigin);
-      return { status: "ok" };
-    },
-  });
-  const deps = { ...built, loops: { ...built.loops, fire } };
+  const deps = { ...built, loops: { ...built.loops, fire: recordingFire(fired) } };
   const create = { ...LOOP, schedule: { everyMs: 3_600_000 } };
   const mine = (await callAs(deps, undefined, "POST", "/v1/loops", create)).id;
   const made = await built.loops.store.get((await callAs(deps, "webhook", "POST", "/v1/loops", create)).id);
@@ -174,12 +190,7 @@ test("a signed event delivered to a loop restricts the item and its turns", asyn
     deliveries: testMap(),
     lock: testAdvisoryLock(),
     tenants: { gmailTenants: async () => [] },
-    fire: {
-      fire: async (_loop, _key, _cron, options) => {
-        fired.push(options?.webhookOrigin);
-        return { status: "ok" };
-      },
-    },
+    fire: recordingFire(fired),
   });
   const { loop } = await loops.create({ ...own, ...LOOP });
   const source = await ingress.create(loop, { kind: "webhook" });
