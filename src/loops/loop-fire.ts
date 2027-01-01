@@ -98,17 +98,18 @@ type LoopFollowUpOptions = Pick<TurnRequest, "model" | "thinkingLevel" | "fastMo
 
 type StageOptions = LoopFollowUpOptions & Pick<TurnRequest, "readOnly"> & { onClaimed?: () => Promise<void> };
 
+interface LoopFireOptions {
+  enumerate?: boolean;
+  onClaimed?: () => Promise<void>;
+  webhookOrigin?: true;
+}
+
 function carryWebhook(loop: Loop, from: { webhookOrigin?: true } | undefined): Loop {
   return from?.webhookOrigin ? { ...loop, webhookOrigin: true } : loop;
 }
 
 export interface LoopFireService {
-  fire(
-    loopId: string,
-    fireKey: string,
-    cronId?: string,
-    options?: { enumerate?: boolean; onClaimed?: () => Promise<void> },
-  ): Promise<LoopFireResult>;
+  fire(loopId: string, fireKey: string, cronId?: string, options?: LoopFireOptions): Promise<LoopFireResult>;
   followUp(
     loop: Loop,
     item: LoopItem,
@@ -307,7 +308,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     loopId: string,
     fireKey: string,
     cronId?: string,
-    options?: { enumerate?: boolean; onClaimed?: () => Promise<void> },
+    options?: LoopFireOptions,
   ): Promise<LoopFireResult> {
     try {
       const work = () => fireAdmitted(loopId, fireKey, cronId, options);
@@ -322,10 +323,11 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     loopId: string,
     fireKey: string,
     cronId?: string,
-    options?: { enumerate?: boolean; onClaimed?: () => Promise<void> },
+    options?: LoopFireOptions,
   ): Promise<LoopFireResult> {
-    const loop = await deps.loops.get(loopId);
-    if (!loop) return { status: "failed", note: "loop not found" };
+    const stored = await deps.loops.get(loopId);
+    if (!stored) return { status: "failed", note: "loop not found" };
+    const loop = carryWebhook(stored, options);
     try {
       await boundLoopCron(loop, deps.crons, cronId);
     } catch (e) {
@@ -456,7 +458,10 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
               : null;
           },
           ship: async ({ output }) =>
-            shipOutput(loop.id, output.id, loop.owner, "auto-shipped by policy", { requireAuto: true }),
+            shipOutput(loop.id, output.id, loop.owner, "auto-shipped by policy", {
+              requireAuto: true,
+              ...(loop.webhookOrigin ? { webhookOrigin: true } : {}),
+            }),
         },
         grants,
       );

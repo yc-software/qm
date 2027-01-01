@@ -499,7 +499,7 @@ async function fireLoopNow(ctx: ApiCtx): Promise<void> {
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;
   const fireKey = `loop:${loop.id}:manual:${Date.now()}`;
   void deps.fire
-    .fire(loop.id, fireKey)
+    .fire(loop.id, fireKey, undefined, webhookMark(ctx.capability))
     .then((result) => {
       if (result.status === "failed")
         console.error("%s", `[loops] manual fire of ${loop.id} failed: ${result.note ?? ""}`);

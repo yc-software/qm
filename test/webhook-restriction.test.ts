@@ -11,6 +11,7 @@ import { fullAutonomyKey } from "../src/auto-pilot/full-autonomy.ts";
 import { verifyCapabilityToken } from "../src/auth/capability-token.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import { fromWebhook } from "../src/core/turn-origin.ts";
+import { createScheduler } from "../src/cron/scheduler.ts";
 import { createLoopFireService } from "../src/loops/loop-fire.ts";
 import type { TurnRequest, TurnResult } from "../src/types.ts";
 import { buildApp } from "./support/build-app.ts";
@@ -21,6 +22,7 @@ import { dm, freshApp, signedConfig } from "./support/orchestrator-app.ts";
 import { fakeRes } from "./support/route-response.ts";
 import * as syscalls from "./support/session-syscalls.ts";
 import { settle } from "./support/settle.ts";
+import { singleProcessDeps } from "./support/single-process.ts";
 import { TEST_CAPABILITY_SECRET, testConfig } from "./support/test-config.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
@@ -32,6 +34,23 @@ const triggers = () => {
   const { deliveries, idempotency, identity } = buildApp(testConfig());
   return { deliveries, idempotency, identity };
 };
+
+test("a webhook's manual fire stays restricted when shutdown re-drives it, and does not mark the member's cron", async () => {
+  const { crons } = loopServices();
+  const calls: TurnRequest[] = [];
+  const run = async (req: TurnRequest): Promise<TurnResult> =>
+    calls.push(req) === 1 ? { status: "queued", sessionId: "s1", runId: "r1" } : { status: "ok", reply: "finished" };
+  const scheduler = createScheduler({ ...singleProcessDeps(), ...triggers(), crons, run });
+  const cron = await crons.create({ ...own, action: "check", schedule: { everyMs: 3_600_000 } });
+  await scheduler.runNow(cron.id, { webhookOrigin: true });
+  await scheduler.drained();
+  await scheduler.tick(Date.now() + 10 * 60_000);
+  await scheduler.drained();
+  assert.partialDeepStrictEqual((await crons.listFires(cron.id)).runs, [{ status: "ok", webhookOrigin: true }]);
+  assert.deepEqual(calls.map(restricted), [true, true]);
+  assert.doesNotMatch(calls.map(({ text }) => text).join(), /action="note"/, "it may not leave a note");
+  assert.equal((await crons.get(cron.id))?.webhookOrigin, undefined);
+});
 
 test("a message, or a conversation started from a webhook's thread, carries the webhook restriction", async () => {
   const r = await rig();
@@ -82,7 +101,7 @@ test("a message, or a conversation started from a webhook's thread, carries the 
 const shipActions = [{ action: "open_pr", gate: "hold" as const }];
 const LOOP = { name: "Triage", playbook: "triage the issues", successCondition: "a fix is linked", shipActions };
 
-test("a loop or item that came from a webhook restricts only its own turns", async () => {
+test("a loop, item or fire that came from a webhook restricts only its own turns", async () => {
   const services = loopServices();
   const { store: loops, items } = services;
   const turns: TurnRequest[] = [];
@@ -106,7 +125,8 @@ test("a loop or item that came from a webhook restricts only its own turns", asy
   const made = (await loops.create({ ...own, ...LOOP, name: "Hooked", webhookOrigin: true })).loop;
   const { loop } = await loops.create({ ...own, ...LOOP });
   await fire.fire(made.id, "made");
-  assert.deepEqual(took(), Array(3).fill(true));
+  await fire.fire(loop.id, "hooked", undefined, { enumerate: true, webhookOrigin: true });
+  assert.deepEqual(took(), Array(6).fill(true));
   const { item } = await items.enqueue({ loopId: loop.id, sourceKey: "typed" });
   await fire.fire(loop.id, "member", undefined, { enumerate: false });
   assert.deepEqual(took(), [false, false]);
@@ -139,13 +159,18 @@ async function callAs(
   return { status: out.status, id: (out.body as { loop?: { id: string } }).loop?.id ?? "" };
 }
 
-test("a webhook's loops, items, edits and credential requests carry its restriction; pausing and dismissing do not", async () => {
+test("a webhook's loops, items, edits, fires and credential requests carry its restriction; pausing and dismissing do not", async () => {
   const built = buildApp(testConfig());
-  const deps = { ...built, loops: { ...built.loops, fire: fakeFire({}) } };
+  const fired: unknown[] = [];
+  const fire = fakeFire({ fire: async (...[, , , by]) => (fired.push(by?.webhookOrigin), { status: "ok" }) });
+  const deps = { ...built, loops: { ...built.loops, fire } };
   const create = { ...LOOP, schedule: { everyMs: 3_600_000 } };
   const mine = (await callAs(deps, undefined, "POST", "/v1/loops", create)).id;
   const made = (await built.loops.store.get((await callAs(deps, "webhook", "POST", "/v1/loops", create)).id))!;
   assert.ok(made.id !== mine && made.webhookOrigin && (await built.crons.get(made.cronId!))?.webhookOrigin);
+  await callAs(deps, "webhook", "POST", `/v1/loops/${mine}/fire`);
+  await callAs(deps, undefined, "POST", `/v1/loops/${mine}/fire`);
+  assert.deepEqual(fired, [true, undefined]);
   const { runId } = await built.app.turn(dm("go", { async: true, origin: { kind: "automation" } }));
   const ships = { ...LOOP, name: "Ships", shipActions: [{ action: "open_pr", gate: "auto" }] };
   await callAs(deps, "webhook", "POST", "/v1/loops", ships, { sessionId: "s1", runId });

@@ -881,7 +881,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           code: "bad_request",
           message: `cron ${id} is ${cron.archived ? "archived" : "paused"} — enable it before firing it on demand`,
         };
-      const result = await scheduler.runNow(id);
+      const result = await scheduler.runNow(id, webhookMark(capability));
       if (!result.started) {
         const refusal = describeRunNowRefusal(id, result)!;
         return { ok: false, code: refusal.error, message: refusal.message };
