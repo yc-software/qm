@@ -202,50 +202,48 @@ export function botHeaderTpl(bot: RailBot): TemplateResult {
   </button>`;
 }
 
-export async function openBot(bot: RailBot, replacing?: CoreSession): Promise<void> {
+async function guardedOpen(
+  bot: RailBot,
+  fresh: boolean,
+  where: string,
+  failed: string,
+  open: (current: () => boolean) => Promise<void>,
+): Promise<void> {
   if (opening) return;
-  opening = { bot: bot.key, fresh: false };
-  openError = "";
-  if (!replacing) {
-    detailsOpen = true;
-    routinesOpen = false;
-  }
-  renderList();
-  try {
-    const user = appState.me?.user;
-    const current = mainChatOf(bot.key, sessionsState.list);
-    const session =
-      current?.canContinue && (current.personaId ?? PERSONAL_BOT) === bot.key
-        ? current
-        : await startPrivateChat(bot.key, true);
-    if (appState.me?.user !== user || opening?.bot !== bot.key || (replacing && !onlyChat(replacing))) return;
-    await openSession(session, undefined, undefined, replacing ? "replace" : "push");
-  } catch (error) {
-    reportHandledError("web:open_bot_chat", error);
-    openError = errMessage(error, `Couldn't open your chat with ${bot.name}.`);
-  } finally {
-    opening = null;
-    renderList();
-  }
-}
-
-async function startSession(bot: RailBot): Promise<void> {
-  if (opening) return;
-  const started = (opening = { bot: bot.key, fresh: true });
+  const started = (opening = { bot: bot.key, fresh });
   openError = "";
   renderList();
+  const user = appState.me?.user;
   try {
-    const user = appState.me?.user;
-    const session = await (bot.persona ? startPersonaChat(bot.persona.id) : startPrivateChat());
-    if (appState.me?.user !== user || opening !== started) return;
-    await openStartedChat(session);
+    await open(() => appState.me?.user === user && opening === started);
   } catch (error) {
-    reportHandledError("web:start_bot_session", error);
-    openError = errMessage(error, `Couldn't start a session with ${bot.name}.`);
+    reportHandledError(where, error);
+    openError = errMessage(error, `Couldn't ${failed} ${bot.name}.`);
   } finally {
     if (opening === started) opening = null;
     renderList();
   }
+}
+
+export async function openBot(bot: RailBot, replacing?: CoreSession): Promise<void> {
+  if (!opening && !replacing) {
+    detailsOpen = true;
+    routinesOpen = false;
+  }
+  await guardedOpen(bot, false, "web:open_bot_chat", "open your chat with", async (current) => {
+    const main = mainChatOf(bot.key, sessionsState.list);
+    const session =
+      main?.canContinue && (main.personaId ?? PERSONAL_BOT) === bot.key ? main : await startPrivateChat(bot.key, true);
+    if (!current() || (replacing && !onlyChat(replacing))) return;
+    await openSession(session, undefined, undefined, replacing ? "replace" : "push");
+  });
+}
+
+async function startSession(bot: RailBot): Promise<void> {
+  await guardedOpen(bot, true, "web:start_bot_session", "start a session with", async (current) => {
+    const session = await (bot.persona ? startPersonaChat(bot.persona.id) : startPrivateChat());
+    if (current()) await openStartedChat(session);
+  });
 }
 
 export async function landOnMainChat(): Promise<void> {

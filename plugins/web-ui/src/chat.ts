@@ -2620,7 +2620,7 @@ export function createChatSurface(
       .base=${withBase("")}
       .widget=${{ apps: "apps", add_to_slack: "slack", link_slack: "slack-account" }[card.kind]}
       .toolkit=${card.toolkit}
-      @slack-installed=${() => void continueAfterConnection("QM to our Slack workspace")}
+      @slack-installed=${() => void continueAfterConnection(`${brandName()} to our Slack workspace`)}
       .returnKey=${`card:${card.callId}`}
       .setupOnly=${true}
       .animateWelcome=${false}
