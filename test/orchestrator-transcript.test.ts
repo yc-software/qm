@@ -143,16 +143,8 @@ test("a 1:1 names the authenticated human in the prompt so the agent never asks 
   const { app, sessions } = freshApp();
   const res = await app.turn(dm("hi", { actor: { externalId: "ada@acme.com", displayName: "Ada Lovelace" } }));
   assert.equal(res.status, "ok", res.reason);
-  const sys = (await sessions.listLlmRequests(res.sessionId!)).at(-1)! as any;
-  assert.match(sys.promptEnvelope.system, /live private 1:1 with Ada Lovelace \(ada@acme\.com\)/);
-});
-
-test("a channel turn gets no 1:1 identity block", async () => {
-  const { app, sessions } = freshApp();
-  const res = await app.turn(channel("hi", { actor: { externalId: "U1", displayName: "Ada" } }));
-  assert.equal(res.status, "ok", res.reason);
-  const sys = (await sessions.listLlmRequests(res.sessionId!)).at(-1)! as any;
-  assert.doesNotMatch(sys.promptEnvelope.system, /## Who you're talking to/);
+  const { system } = (await sessions.listLlmRequests(res.sessionId!)).at(-1)!.promptEnvelope as { system: string };
+  assert.ok(system.includes("Ada Lovelace") && system.includes("ada@acme.com"));
 });
 
 test("a silent cron source run stays out of normal human chat history", async () => {

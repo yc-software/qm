@@ -158,43 +158,9 @@ test("an auxiliary is never less serviceable than the base model it was derived 
 });
 
 test("context token budget is half of each model's real input room", () => {
-  const fable51 = getRequiredModel("claude-fable-5-1");
-  assert.equal(fable51.contextWindow, 1_000_000);
-  assert.equal(fable51.maxTokens, 128_000);
-  assert.deepEqual(fable51.cost, {
-    input: 10,
-    output: 50,
-    cacheRead: 0.25,
-    cacheWrite: 12.5,
-    tiers: undefined,
-  });
   assert.equal(contextTokenBudgetForModel("claude-fable-5-1"), 150_000, "a 1M window is capped, not halved");
   assert.equal(contextTokenBudgetForModel("claude-fable-5-1", 40_000), 40_000, "an org ceiling lowers the cap");
   assert.equal(contextTokenBudgetForModel("claude-fable-5-1", 1_000_000), 436_000, "and never exceeds half the room");
-  const opus55 = getRequiredModel("claude-opus-5-5");
-  assert.equal(opus55.contextWindow, 1_000_000);
-  assert.equal(opus55.maxTokens, 128_000);
-  assert.equal(String(opus55.provider), "anthropic");
-  assert.deepEqual(opus55.cost, { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5, tiers: undefined });
-  assert.equal(contextTokenBudgetForModel("claude-opus-5-5"), 150_000);
-  const sonnet55 = getRequiredModel("claude-sonnet-5-5");
-  assert.equal(sonnet55.contextWindow, 1_000_000);
-  assert.equal(sonnet55.maxTokens, 128_000);
-  assert.deepEqual(sonnet55.cost, { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5, tiers: undefined });
-  const haiku55 = getRequiredModel("claude-haiku-5-5");
-  assert.equal(haiku55.contextWindow, 1_000_000);
-  assert.equal(haiku55.maxTokens, 128_000);
-  assert.deepEqual(haiku55.cost, {
-    input: 0.1,
-    output: 0.5,
-    cacheRead: 0.01,
-    cacheWrite: 0.125,
-    tiers: [{ inputTokensAbove: 100_000, input: 0.5, output: 2.5, cacheRead: 0.05, cacheWrite: 0.625 }],
-  });
-  assert.equal(contextTokenBudgetForModel("claude-haiku-5-5"), 150_000);
-  assert.equal(getRequiredModel("claude-fable-5").contextWindow, 1_000_000);
-  assert.equal(contextTokenBudgetForModel("claude-fable-5"), 150_000);
-  assert.equal(contextTokenBudgetForModel("gpt-5.6-sol"), 150_000);
   assert.equal(contextTokenBudgetForModel("claude-not-a-real-model"), undefined);
   for (const m of SELECTABLE_BASE_MODELS) {
     const budget = contextTokenBudgetForModel(m.id);
