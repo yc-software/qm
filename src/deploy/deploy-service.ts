@@ -594,6 +594,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       const liveEdit = await liveEdits.save(before, input.actor ?? before.createdBy, { files: input.files });
       if (liveEdit) return { ...(await deps.deployStore.get(id))!, liveEdit };
     }
+    await deps.deployStore.deleteDraft(id);
     const snapshotDir = await snapshotFiles(deps.deployDir, input.files);
     let homeDir = input.homeFiles === undefined ? current?.homeDir : undefined;
     if (input.homeFiles?.length) homeDir = await snapshotFiles(deps.deployDir, input.homeFiles);
@@ -604,7 +605,6 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       ...(homeDir ? { homeDir } : {}),
       ...(env ? { env } : {}),
     });
-    await deps.deployStore.deleteDraft(id);
     const endpoint = await applyVersion(id, v, input.alwaysOn);
     await markVersionRunning(id, v.version, endpoint);
     recordAudit({

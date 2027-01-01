@@ -15,7 +15,6 @@ import { testDeployBackings } from "./support/test-database.ts";
 const deploySecretKey = deriveConnectorKey(randomBytes(32), "deploy-secrets");
 const seal = (value: string) => encryptSecret(value, deploySecretKey);
 const app = { ownerScopeId: scopeId("personal", "U1"), createdBy: "U1", entrypoint: "x", snapshotDir: "/snap" };
-const file = { path: "app.js", data: "" };
 const mark = { deploySecretsSealed: true };
 const refused = (change: Promise<unknown>) => assert.rejects(change, /Cannot replace sealed/);
 
@@ -70,10 +69,10 @@ test("a sealed app refuses every publish before its app, saved edits or record c
   await deployStore.putDraft({ ...draft, publishAt: 1 });
   await deployments.merge(id, { ...mark, status: "running", connectors: ["www.googleapis.com"] });
   const sealed = await deployments.get(id);
-  const change = { ...app, files: [], actor: "U2" };
+  const change = { ...app, files: [{ path: "app.js", data: "" }], actor: "U2" };
   const expected = { id, version: 1, draftCommit: "c" };
   await refused(deploy.redeploy(id, change));
-  await refused(deploy.deployOrUpdate({ ...change, name: "renamed", renameFrom: "notes", files: [file], expected }));
+  await refused(deploy.deployOrUpdate({ ...change, name: "renamed", renameFrom: "notes", expected }));
   await refused(deploy.editSource(id, "U2", () => assert.fail("the source was edited")));
   await refused(deploy.pushGit(id, () => assert.fail("the push was received"), "U2"));
   assert.deepEqual(await deployStore.draftOf(id), { ...draft, publishAt: 1 });
