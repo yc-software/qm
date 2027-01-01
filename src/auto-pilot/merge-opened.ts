@@ -44,7 +44,7 @@ export async function upFrontRequest(
   const message = await recordedMessage(deps.sessions, replied);
   if (message.why !== undefined) return no(message.why);
   if (!personalRequest(replied, message.reply)) return no("the request that opened this PR is not a plain message");
-  const found = await requestChat(deps.sessions, message, room);
+  const found = await requestChat(deps.sessions, message, room, deadline);
   if (found.why !== undefined) return no(found.why);
   if (await unverifiedSender(tenant, deps.signals, found.unnamed))
     return no("a message before this request has no verified sender");

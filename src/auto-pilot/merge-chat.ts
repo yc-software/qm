@@ -56,13 +56,18 @@ export async function requestChat(
   sessions: Pick<SessionStore, "getItems">,
   { session, reply }: { session: { id: string }; reply: Item },
   room: number,
+  deadline: number,
 ) {
   const { messages, read, openPosts } = messageReader();
   const unnamed: Item[] = [];
   let tokens = 0;
-  for (let sinceSeq = 0; sinceSeq < reply.seq; sinceSeq += CHAT_PAGE * 10) {
-    const range = { sinceSeq, beforeSeq: Math.min(sinceSeq + CHAT_PAGE * 10, reply.seq) };
-    const page = await sessions.getItems(session.id, { ...range, messagesOnly: "chat" });
+  const limit = CHAT_PAGE * 10;
+  for (let sinceSeq = 0, beforeSeq = reply.seq; sinceSeq < beforeSeq;) {
+    if (Date.now() >= deadline) return { why: "time ran out while reading the conversation before this request" };
+    const window = { sinceSeq, beforeSeq, limit, oldestFirst: true };
+    const page = await sessions.getItems(session.id, { ...window, messagesOnly: "chat" });
+    const range = { sinceSeq, beforeSeq: page.length === limit ? page.at(-1)!.seq + 1 : beforeSeq };
+    sinceSeq = range.beforeSeq;
     const resultsFor = [...openPosts(), ...page.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []))];
     const results = resultsFor.length ? await sessions.getItems(session.id, { ...range, resultsFor }) : [];
     const seen = messages.length;

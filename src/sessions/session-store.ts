@@ -94,6 +94,7 @@ export interface GetItemsOptions {
   sinceSeq?: number;
   beforeSeq?: number;
   limit?: number;
+  oldestFirst?: boolean;
 }
 
 export type SessionCategory = "conversation" | "background";
