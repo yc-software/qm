@@ -60,7 +60,7 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
     return { model: "test", answer: JSON.stringify(answer) };
   };
   const autoPilotAsk = Object.assign(judge, { room: async () => room });
-  const kickoff = async (text: string, earlier = 0, speakerId: string | undefined = actor.id) => {
+  const kickoff = async (text: string, earlier = 0, speakerId: string | undefined = actor.id, posted = "") => {
     number++;
     const threadRef = randomUUID();
     const session = await built.sessions.getOrCreateByThread(threadRef, "dm", scope, undefined, "web");
@@ -68,6 +68,11 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
     const past = { kind: "UserMessage" as const, text: "Noted", body: { speakerId } };
     for (let i = 0; i < earlier; i++)
       await built.sessions.append({ sessionId: session.id, turnId: randomUUID() }, past);
+    if (posted) {
+      const at = { sessionId: session.id, turnId: randomUUID() };
+      await built.sessions.append(at, { kind: "ToolCall", callId: "post", body: { action: "post", text: posted } });
+      await built.sessions.append(at, { kind: "ToolResult", callId: "post", body: { ok: true } });
+    }
     const start = async (said: string, continued: object = {}, replyId?: string) => {
       const conversation = { kind: "dm" as const, threadRef, audience: [actor] };
       const request = { actor, surface: "web", origin: { kind: "human" as const }, conversation, text: said };
@@ -189,6 +194,8 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
     /longer than the 1000 tokens/,
     "until the judge can't read it",
   );
+  const post = await kickoff(ASKED, 0, actor.id, "long ".repeat(2_000));
+  assert.match(await post.merge(), /longer than the 1000 tokens/, "what QM posted counts too");
   room = undefined;
   assert.match(await (await kickoff(ASKED)).merge(), /does not report how much/, "no limit is assumed");
   room = 100_000;
