@@ -14,6 +14,7 @@ import { testDeployBackings } from "./support/test-database.ts";
 
 const deploySecretKey = deriveConnectorKey(randomBytes(32), "deploy-secrets");
 const seal = (value: string) => encryptSecret(value, deploySecretKey);
+const app = { ownerScopeId: scopeId("personal", "U1"), createdBy: "U1", entrypoint: "x", snapshotDir: "/snap" };
 const file = { path: "app.js", data: "" };
 const mark = { deploySecretsSealed: true };
 const refused = (change: Promise<unknown>) => assert.rejects(change, /Cannot replace sealed/);
@@ -64,12 +65,10 @@ test("a sealed app refuses every publish before its app, saved edits or record c
   const deployStore = { ...createDeployStore({ ...backing, deployments, deploySecretKey }), filesOf: async () => [] };
   const apply = async () => assert.fail("the running app changed");
   const { deploy } = testDeployService({ deployStore, provider: { ...stubDeployProvider(), apply } });
-  const app = { ownerScopeId: scopeId("personal", "U1"), createdBy: "U1", entrypoint: "x", snapshotDir: "/snap" };
   const { id } = await deployStore.create({ ...app, name: "notes" });
   const draft = { deploymentId: id, commit: "c", entrypoint: "dev", hot: true, savedBy: "U1", savedAt: 0, reloads: 0 };
   await deployStore.putDraft({ ...draft, publishAt: 1 });
-  const connectors = ["www.googleapis.com"];
-  await deployments.merge(id, { ...mark, status: "running", connectors });
+  await deployments.merge(id, { ...mark, status: "running", connectors: ["www.googleapis.com"] });
   const sealed = await deployments.get(id);
   const change = { ...app, files: [], actor: "U2" };
   const expected = { id, version: 1, draftCommit: "c" };
@@ -87,7 +86,6 @@ test("an app whose sealed record cannot be opened stays listed and fails backgro
   const { deployments, ...backing } = testDeployBackings();
   const deployStore = createDeployStore({ ...backing, deployments });
   const { deploy } = testDeployService({ deployStore });
-  const app = { ownerScopeId: scopeId("personal", "U1"), createdBy: "U1", entrypoint: "x", snapshotDir: "/snap" };
   for (const id of ["a", "b"]) await deployStore.create({ ...app, id, env: { SAMPLE: seal("a") } });
   await deployments.merge("a", { ...mark, status: "running" });
   await deployStore.setStatus("b", "running");

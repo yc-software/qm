@@ -205,6 +205,7 @@ export function createE2bDeployProvider(opts: E2bDeployProviderOptions): DeployP
 
     destroy: (d) =>
       serialized(d, async () => {
+        await store.requireWritable(d.id);
         resolveCache.delete(d.id);
         const stored = await store.get(d.id);
         if (stored) await client.kill(stored.sandboxId);

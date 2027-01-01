@@ -107,7 +107,7 @@ test("e2b deploy updates in place, keeping the sandbox and its data directory", 
   assert.equal(await get("/data"), "kept");
 });
 
-test("e2b deploy resolves a paused app without waking it, forgets a killed one and creates nothing for a sealed one", async () => {
+test("e2b deploy resolves a paused app without waking it, forgets a killed one and neither kills nor creates for a sealed one", async () => {
   const { provider, store, fake } = await make();
   const d = publishedApp("dep-cccccccccccc");
   const endpoint = await provider.apply(d, version("1"));
@@ -115,11 +115,14 @@ test("e2b deploy resolves a paused app without waking it, forgets a killed one a
   fake.pause(name);
   assert.deepEqual(await provider.resolveEndpoint!(d, version("1")), endpoint);
   assert.equal(fake.current(name)!.state, "paused");
+  const unsealed = (await store.get(d.id))!;
+  const sealed = Object.assign({ deploySecretsSealed: true }, unsealed, { trafficAccessToken: undefined });
+  await store.put(d.id, sealed);
+  await assert.rejects(provider.destroy(d), /Cannot replace sealed/);
+  await store.put(d.id, unsealed);
   await fake.client.kill(fake.current(name)!.sandboxId);
   assert.equal(await provider.resolveEndpoint!(d, version("1")), null);
   assert.equal(await store.get(d.id), null);
-  const body = { deploymentId: d.id, sandboxId: "gone", host: "app.invalid", createdAtMs: 0 };
-  const sealed = { ...body, deploySecretsSealed: true };
   await store.put(d.id, sealed);
   await assert.rejects(provider.apply(d, version("1")), /Cannot replace sealed/);
   assert.equal(fake.createdCount(name), 1);
