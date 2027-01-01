@@ -52,6 +52,21 @@ export async function recordedMessage(
   return { session, reply };
 }
 
+function withoutSilentPosts(items: Item[], posted: boolean): Item[] {
+  const calls = new Map<Item["callId"], Item>();
+  return items.flatMap((item) => {
+    if (item.kind === "ToolCall") calls.set(item.callId, item);
+    if (item.kind !== "ToolCall" && item.kind !== "ToolResult")
+      return closesPosts(item) || (item.variant === "files_delivered" && !isHidden(item)) ? [item] : [];
+    const call = calls.get(item.callId);
+    if (item.kind === "ToolCall" || !call || call.turnId !== item.turnId) return [];
+    calls.delete(item.callId);
+    if (posted && !visibleMessages([call, item]).length) return [];
+    posted = true;
+    return [call, item];
+  });
+}
+
 export async function requestChat(
   sessions: Pick<SessionStore, "getItems">,
   { session, reply }: { session: { id: string }; reply: Item },
@@ -62,6 +77,7 @@ export async function requestChat(
   let tokens = 0;
   let carried: Item[][] = [];
   let carriedTokens = 0;
+  let carriedPost = false;
   let endSeq = reply.seq;
   const count = (items: Item[]) =>
     countTokensUntilOverBudget(
@@ -81,17 +97,23 @@ export async function requestChat(
     const sent = new Set(results.map(({ callId }) => callId));
     const read = [...page.filter(({ kind, callId }) => kind !== "ToolCall" || sent.has(callId)), ...results];
     const start = page.find((item, i) => isUserItem(item) || (i > 0 && closesPosts(page[i - 1]!)))?.seq;
-    const from = more ? (start ?? Infinity) : 0;
-    const rest = read.filter(({ seq }) => seq < from).sort((a, b) => a.seq - b.seq);
+    const last = page.at(-1);
+    const from = more ? (start ?? (last && closesPosts(last) ? last.seq + 1 : Infinity)) : 0;
     if (from !== Infinity) {
       const turns = [...read.filter(({ seq }) => seq >= from), ...carried.flat()].sort((a, b) => a.seq - b.seq);
       unnamed.unshift(...turns.filter((item) => spoke(item) && !typedBy(item)));
       everyone.unshift(...saidBy(visibleMessages(turns), typedBy(reply)));
       carried = [];
       carriedTokens = 0;
+      carriedPost = false;
       tokens += count(turns);
       endSeq = from;
     }
+    const rest = withoutSilentPosts(
+      read.filter(({ seq }) => seq < from).sort((a, b) => a.seq - b.seq),
+      carriedPost,
+    );
+    carriedPost ||= rest.some(({ kind }) => kind === "ToolResult");
     carried.push(rest);
     carriedTokens += count(rest.filter((item) => !isAgentReply(item)));
     if (tokens + carriedTokens > room)

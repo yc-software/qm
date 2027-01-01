@@ -73,7 +73,13 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
       await built.sessions.append(at, { kind: "ToolCall", callId: "post", body: { action: "post", text: posted } });
       const unsent = { kind: "ToolCall" as const, body: { action: "post", text: "Unsent" } };
       for (let i = 0; i < 501; i++) await built.sessions.append(at, { ...unsent, callId: `unsent-${i}` });
+      for (let i = 0; i < 501; i++) {
+        const callId = `silent-${i}`;
+        await built.sessions.append(at, { kind: "ToolCall", callId, body: { action: "post", text: "" } });
+        await built.sessions.append(at, { kind: "ToolResult", callId, body: { ok: true } });
+      }
       await built.sessions.append(at, { kind: "ToolResult", callId: "post", body: { ok: true } });
+      await built.sessions.append(at, { kind: "AgentMessage", text: "Draft: show me first", body: {} });
     }
     const start = async (said: string, continued: object = {}, replyId?: string) => {
       const conversation = { kind: "dm" as const, threadRef, audience: [actor] };
