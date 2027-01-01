@@ -5,6 +5,7 @@ import {
   HARNESS_COMMAND_TYPES,
   HARNESS_PERMISSION_MODES,
   HARNESS_WAIT_DEFAULT_SECONDS,
+  type HarnessSession,
 } from "../../harness/harness-sessions.ts";
 import { harnessLaunchScript, HARNESS_SYNC_PATH } from "../../harness/harness-launch.ts";
 import {
@@ -51,7 +52,12 @@ const waitBody = z.strictObject({
   timeoutSeconds: z.number().int().min(0).default(HARNESS_WAIT_DEFAULT_SECONDS),
 });
 
-const event = z.looseObject({ seq: z.number().int().positive(), at: z.number(), kind: z.string().min(1) });
+const event = z.looseObject({
+  seq: z.number().int().positive(),
+  at: z.number(),
+  kind: z.string().min(1),
+  command: z.number().int().positive().nullish(),
+});
 const syncBody = z.strictObject({
   events: z.array(event),
   commandCursor: z.number().int().min(0),
@@ -95,6 +101,7 @@ async function create(ctx: ApiCtx) {
     ...(capability.origin === "webhook" ? { webhookOrigin: true } : {}),
     ...(capability.destination ? { destination: capability.destination } : {}),
     threadRef: capability.threadRef,
+    ...(capability.runId ? { continuesRunId: capability.runId } : {}),
     ...fields,
     sandboxId: computer.id,
   });
@@ -143,14 +150,16 @@ async function owned(ctx: ApiCtx) {
   return session;
 }
 
+const shown = ({ askedBy: _askedBy, ...session }: HarnessSession) => session;
+
 async function list(ctx: ApiCtx) {
   if (!ctx.capability) return sendJson(ctx.res, 403, { error: "forbidden" });
-  return sendJson(ctx.res, 200, { sessions: await ctx.deps.harness.list(ctx.capability.scopeId) });
+  return sendJson(ctx.res, 200, { sessions: (await ctx.deps.harness.list(ctx.capability.scopeId)).map(shown) });
 }
 
 async function read(ctx: ApiCtx) {
   const session = await owned(ctx);
-  if (session) sendJson(ctx.res, 200, { session });
+  if (session) sendJson(ctx.res, 200, { session: shown(session) });
 }
 
 async function command(ctx: ApiCtx) {
@@ -165,11 +174,9 @@ async function command(ctx: ApiCtx) {
       : "this session's computer is not on record, so a webhook-started turn cannot command it";
     if (refusal) return sendJson(ctx.res, 403, { error: "forbidden", message: refusal });
   }
-  const added = await ctx.deps.harness.command(session.id, {
-    ...parsed.data,
-    by: "qm",
-    onBehalfOf: ctx.capability!.actorId,
-  });
+  const sent = { ...parsed.data, by: "qm", onBehalfOf: ctx.capability!.actorId };
+  const continuesRunId = samePerson(session.owner, ctx.capability!.actorId) ? ctx.capability!.runId : undefined;
+  const added = await ctx.deps.harness.command(session.id, sent, continuesRunId);
   if (!added) return sendJson(ctx.res, 409, { error: "session_ended" });
   return sendJson(ctx.res, 201, { command: added });
 }

@@ -78,8 +78,9 @@ test("the bridge restarts after a crash, replays its log after core was down and
           behavior: "allow",
           answers: { "Which?": "B" },
         });
-    if ([...received.values()].some((e) => e.kind === "turn_done") && commands.length === 3)
-      commands.push({ seq: 4, type: "stop" });
+    if (commands.length === 3) commands.push({ seq: 4, type: "answer", requestId: commands[2]!.requestId });
+    if ([...received.values()].some((e) => e.kind === "turn_done") && commands.length === 4)
+      commands.push({ seq: 5, type: "stop" });
     const ackedSeq = Math.max(0, ...received.keys());
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ ackedSeq, commands: commands.filter((c) => (c.seq as number) > body.commandCursor) }));
@@ -145,6 +146,11 @@ test("the bridge restarts after a crash, replays its log after core was down and
     "turn_done",
     "exited",
   ]);
+  assert.deepEqual(
+    [3, 6, 7, 9, 10].map((seq) => received.get(seq)!.command),
+    [1, 1, 2, 3, 3],
+    "each event names the command being worked on",
+  );
   const input = received.get(3)!;
   assert.deepEqual([input.from, input.onBehalfOf], ["qm", "U1"]);
   assert.deepEqual(received.get(5)!.input, { command: "ls" });

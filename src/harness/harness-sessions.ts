@@ -32,6 +32,7 @@ export interface HarnessEvent {
   seq: number;
   at: number;
   kind: string;
+  command?: number | null | undefined;
   [field: string]: unknown;
 }
 
@@ -48,6 +49,7 @@ interface HarnessWake {
   at: number;
   from: number;
   events: HarnessEvent[];
+  continuesRunId?: string;
   firedAt?: number;
 }
 
@@ -63,6 +65,7 @@ export interface HarnessSession extends TriggerBase {
   stopRequested?: boolean;
   commandSeq: number;
   commands: HarnessCommand[];
+  askedBy?: { command: number; runId: string }[];
   pending: PendingRequest[];
   sinceWake: HarnessEvent[];
   sinceWakeFrom: number;
@@ -82,6 +85,7 @@ export type CreateHarnessSession = Pick<
   | "webhookOrigin"
   | "destination"
   | "threadRef"
+  | "continuesRunId"
   | "harness"
   | "purpose"
   | "sandboxId"
@@ -142,7 +146,19 @@ function contiguous(events: HarnessEvent[], ackedSeq: number): HarnessEvent[] {
   return fresh;
 }
 
-function fold(session: HarnessSession, events: HarnessEvent[], at: number): HarnessSession {
+function foldByRun(session: HarnessSession, events: HarnessEvent[], at: number): HarnessSession {
+  const runs = new Map(session.askedBy?.map(({ command, runId }) => [command, runId]));
+  const groups: { runId: string | undefined; events: HarnessEvent[] }[] = [];
+  for (const event of events) {
+    const runId = event.command === undefined ? session.continuesRunId : runs.get(event.command ?? 0);
+    const last = groups.at(-1);
+    if (last && last.runId === runId) last.events.push(event);
+    else groups.push({ runId, events: [event] });
+  }
+  return groups.reduce((folded, group) => fold(folded, group.events, at, group.runId), session);
+}
+
+function fold(session: HarnessSession, events: HarnessEvent[], at: number, runId?: string): HarnessSession {
   const next = {
     ...session,
     pending: [...session.pending],
@@ -174,7 +190,13 @@ function fold(session: HarnessSession, events: HarnessEvent[], at: number): Harn
   }
   if (next.pending.length && next.state !== "exited") next.state = "waiting";
   if (!next.stopRequested && events.some((e) => WAKE_KINDS.has(e.kind))) {
-    next.wakes.push({ seq: next.ackedSeq, at, from: next.sinceWakeFrom, events: next.sinceWake });
+    next.wakes.push({
+      seq: next.ackedSeq,
+      at,
+      from: next.sinceWakeFrom,
+      events: next.sinceWake,
+      ...(runId ? { continuesRunId: runId } : {}),
+    });
     next.sinceWake = [];
     next.sinceWakeFrom = next.ackedSeq + 1;
   }
@@ -233,11 +255,12 @@ function heldEvents(s: HarnessSession): HarnessEvent[] {
 
 function mergeWakes(wakes: HarnessWake[], firedAt: number): HarnessWake {
   const [first] = wakes;
+  const other = wakes.findIndex((wake) => wake.continuesRunId !== first!.continuesRunId);
+  const together = other < 0 ? wakes : wakes.slice(0, other);
   return {
-    seq: wakes.at(-1)!.seq,
-    at: first!.at,
-    from: first!.from,
-    events: wakeTail(wakes.flatMap((w) => w.events)),
+    ...first!,
+    seq: together.at(-1)!.seq,
+    events: wakeTail(together.flatMap((w) => w.events)),
     firedAt,
   };
 }
@@ -275,6 +298,7 @@ export function createHarnessSessions(deps: {
       fireKey: `harness:${s.id}:${wake.seq}`,
       surface: "monitor",
       threadRef: s.threadRef,
+      ...(wake.continuesRunId ? { continuesRunId: wake.continuesRunId } : {}),
       redrivesHandOff: true,
       ...(s.destination ? { destination: s.destination } : {}),
     });
@@ -284,7 +308,8 @@ export function createHarnessSessions(deps: {
       wakes: current.wakes.filter((w) => w.seq > wake.seq),
       ...(outcome.authzFailed ? { enabled: false } : {}),
     }));
-    if (after) await dropIfDone(after);
+    if (after?.wakes.length) await deliver(after.id, after);
+    else if (after) await dropIfDone(after);
   }
 
   function claimable(c: HarnessSession, at: number) {
@@ -293,8 +318,8 @@ export function createHarnessSessions(deps: {
     return { unseen, due: unseen.length && !inFlight ? mergeWakes(unseen, at) : undefined };
   }
 
-  async function deliver(id: string) {
-    const s = await store.get(id);
+  async function deliver(id: string, known?: HarnessSession) {
+    const s = known ?? (await store.get(id));
     if (!s?.wakes.length) return;
     const peek = claimable(s, now());
     if (!peek.due && peek.unseen.length === s.wakes.length) return;
@@ -302,8 +327,9 @@ export function createHarnessSessions(deps: {
     let due: HarnessWake | undefined;
     const claimed = await store.update(id, (c) => {
       const next = claimable(c, now());
-      due = next.due;
-      return { ...c, wakes: due ? [due] : next.unseen };
+      const claiming = next.due;
+      due = claiming;
+      return { ...c, wakes: claiming ? [claiming, ...next.unseen.filter((w) => w.seq > claiming.seq)] : next.unseen };
     });
     if (!claimed) return;
     if (due) await fire(claimed, due);
@@ -380,7 +406,11 @@ export function createHarnessSessions(deps: {
       const held = await store.selectEntries({ where: { field: "threadRef", anyOfFold: [threadRef] } });
       for (const [id, s] of held) if (s.wakes.length) await deliver(id);
     },
-    async command(id: string, command: Omit<HarnessCommand, "seq" | "at">): Promise<HarnessCommand | null> {
+    async command(
+      id: string,
+      command: Omit<HarnessCommand, "seq" | "at">,
+      continuesRunId?: string,
+    ): Promise<HarnessCommand | null> {
       let added: HarnessCommand | null = null;
       await store.update(id, (s) => {
         if (!s.enabled) return s;
@@ -389,6 +419,7 @@ export function createHarnessSessions(deps: {
           ...s,
           commandSeq: added.seq,
           commands: [...s.commands, added],
+          ...(continuesRunId ? { askedBy: [...(s.askedBy ?? []), { command: added.seq, runId: continuesRunId }] } : {}),
           ...(command.type === "stop" ? { stopRequested: true, wakes: [] } : {}),
         };
       });
@@ -444,7 +475,7 @@ export function createHarnessSessions(deps: {
       const synced = await store.update(id, (s) => {
         fresh = contiguous(body.events, s.ackedSeq);
         wakesBefore = s.wakes.length;
-        return { ...fold(s, fresh, now()), commands: s.commands.filter((c) => c.seq > body.commandCursor) };
+        return { ...foldByRun(s, fresh, now()), commands: s.commands.filter((c) => c.seq > body.commandCursor) };
       });
       if (!synced) return null;
       if (fresh.length) {
