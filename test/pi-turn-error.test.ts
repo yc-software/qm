@@ -4,24 +4,7 @@ import { piLastAssistantTextOrThrow, piTurnError } from "../src/agent/pi-message
 import { refusalFallbackNote } from "../src/agent/turn-fallback.ts";
 import { ProviderTurnError, turnFailureMessage } from "../src/core/turn-error.ts";
 
-test("Pi assistant error messages fail the turn instead of becoming a blank reply", () => {
-  const session = {
-    getLastAssistantText: () => undefined,
-    messages: [
-      { role: "user", content: [{ type: "text", text: "hello" }] },
-      {
-        role: "assistant",
-        stopReason: "error",
-        errorMessage: "provider quota exhausted",
-        content: [],
-      },
-    ],
-  } as unknown as Parameters<typeof piLastAssistantTextOrThrow>[0];
-
-  assert.throws(() => piLastAssistantTextOrThrow(session), /provider quota exhausted/);
-});
-
-type FailedFields = { errorMessage?: string; providerError?: unknown; rawStopReason?: string };
+type FailedFields = { errorMessage?: string; providerError?: unknown; rawStopReason?: string; stopReason?: string };
 const failedSession = (...messages: FailedFields[]) =>
   ({
     getLastAssistantText: () => undefined,
@@ -35,6 +18,11 @@ const overloaded = {
     body: { type: "error", error: { type: "overloaded_error", message: "Overloaded" } },
   },
 };
+
+test("Pi assistant error messages fail the turn instead of becoming a blank reply", () => {
+  const session = failedSession({ errorMessage: "provider quota exhausted" });
+  assert.throws(() => piLastAssistantTextOrThrow(session), /provider quota exhausted/);
+});
 
 test("Pi provider errors are surfaced from the structured body as readable chat errors", () => {
   const session = failedSession({
@@ -83,11 +71,7 @@ test("Pi retryability comes from status and type, never errorMessage", () => {
 });
 
 test("piTurnError falls back to the thrown error when the session has no structured error", () => {
-  const session = {
-    getLastAssistantText: () => undefined,
-    messages: [{ role: "assistant", stopReason: "stop", content: [] }],
-  } as unknown as Parameters<typeof piTurnError>[0];
-
+  const session = failedSession({ stopReason: "stop" });
   assert.equal(piTurnError(session, new Error("socket hang up")).message, "socket hang up");
   assert.equal(piTurnError(session, "boom").message, "boom");
 });
