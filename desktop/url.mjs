@@ -17,37 +17,32 @@ export function externalUrl(value) {
   }
 }
 
+const sameOrigin = (url, origin, protocols = ["https:", "http:"]) =>
+  url.origin === origin && !url.username && !url.password && protocols.includes(url.protocol);
+
+const resumable = (url, origin) => sameOrigin(url, origin) && !url.pathname.startsWith("/auth/");
+
 export function browserLoginUrl(value, origin) {
   const url = new URL(value);
-  return url.origin === origin && /^\/auth\/(login|trusted\/login)(?:\/|$)/.test(url.pathname);
+  return (
+    url.origin === origin &&
+    ["/auth/login", "/auth/trusted/login"].some(
+      (route) => url.pathname === route || url.pathname.startsWith(`${route}/`),
+    )
+  );
 }
 
 export function loginDestination(value, instance, current = instance) {
   const base = new URL(instance);
   const page = new URL(current || instance);
-  const safePage =
-    ["https:", "http:"].includes(page.protocol) &&
-    page.origin === base.origin &&
-    !page.username &&
-    !page.password &&
-    !page.pathname.startsWith("/auth/");
   let fallback = base.pathname.startsWith("/auth/") ? new URL("/", base).href : base.href;
-  if (safePage) fallback = page.href;
+  if (resumable(page, base.origin)) fallback = page.href;
   try {
     const login = new URL(value);
-    if (!browserLoginUrl(login.href, base.origin)) return fallback;
-    const returnTo = login.searchParams.get("returnTo");
+    const returnTo = browserLoginUrl(login.href, base.origin) && login.searchParams.get("returnTo");
     if (!returnTo) return fallback;
     const destination = new URL(returnTo, base.origin);
-    if (
-      !["https:", "http:"].includes(destination.protocol) ||
-      destination.origin !== base.origin ||
-      destination.username ||
-      destination.password ||
-      destination.pathname.startsWith("/auth/")
-    )
-      return fallback;
-    return destination.href;
+    return resumable(destination, base.origin) ? destination.href : fallback;
   } catch {
     return fallback;
   }
@@ -56,10 +51,7 @@ export function loginDestination(value, instance, current = instance) {
 export function internalUrl(value, origin) {
   if (value === "about:blank") return true;
   try {
-    const url = new URL(value);
-    return (
-      url.origin === origin && !url.username && !url.password && ["https:", "http:", "blob:"].includes(url.protocol)
-    );
+    return sameOrigin(new URL(value), origin, ["https:", "http:", "blob:"]);
   } catch {
     return false;
   }
