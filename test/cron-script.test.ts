@@ -63,13 +63,16 @@ test("script trials and scheduled work retain the caller's computer restrictions
   const ordinary = await control.createCron({ ...task, script: { command: "true" } }, webhook);
   assert.ok(ordinary.ok && ordinary.cron.webhookOrigin);
   refused(await control.patchCron(ordinary.cron.id, { script }, claims()));
-  const plain = await control.createCron(task, claims());
-  assert.ok(plain.ok);
-  assert.partialDeepStrictEqual(await control.noteCron(plain.cron.id, "hi", webhook), { code: "forbidden" });
-  const paused = await control.patchCron(plain.cron.id, { enabled: false }, webhook);
-  assert.ok(paused.ok && !paused.cron.webhookOrigin);
-  const resumed = await control.setCronEnabled(plain.cron.id, true, webhook);
-  assert.ok(resumed.ok && resumed.cron.webhookOrigin);
+  const plain = await built.crons.create({ ...task, owner: OWNER, createdBy: OWNER, ownerScopeId: HOME });
+  const copy = await built.crons.create({ ...plain, sharedFrom: plain.id });
+  assert.partialDeepStrictEqual(await control.noteCron(plain.id, "hi", webhook), { code: "forbidden" });
+  const marks = () => Promise.all([plain, copy].map(async ({ id }) => (await built.crons.get(id))?.webhookOrigin));
+  await control.patchCron(plain.id, { enabled: false }, webhook);
+  assert.deepEqual(await marks(), [undefined, undefined]);
+  await control.setCronEnabled(plain.id, true, webhook);
+  assert.deepEqual(await marks(), [true, undefined]);
+  await control.patchCron(plain.id, { action: "v2" }, webhook);
+  assert.deepEqual(await marks(), [true, true]);
 });
 
 async function fireOnce(script: CronScript) {

@@ -207,3 +207,7 @@ export async function swarmFixture(
     template,
   };
 }
+
+export function webhookCaller(caller: SwarmCaller): SwarmCaller {
+  return caller.kind === "agent" ? { ...caller, claims: { ...caller.claims, origin: "webhook" } } : caller;
+}

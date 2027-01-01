@@ -40,6 +40,7 @@ import type { OrchestratorInput } from "../core/orchestrator.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import { rosterChanged } from "../core/orchestrator/admit.ts";
 import {
+  fromWebhook,
   desktopClientForTurn,
   isOwnWork,
   isPersonAuthored,
@@ -373,6 +374,7 @@ export function createTurnMethods(
         const liveRoot = liveLinked && (liveLinked === true ? live.id : liveLinked.sourceRunId);
         if (linked && (linked === true || linked.sourceRunId !== liveRoot)) return null;
         const liveOrigin = live.request.origin;
+        if (fromWebhook(record.request?.origin) && !fromWebhook(liveOrigin)) return null;
         if (
           !samePerson(live.request.actor.id, actorId) ||
           isSessionTurn(live.request) ||

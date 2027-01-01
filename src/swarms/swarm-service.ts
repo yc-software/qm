@@ -1007,8 +1007,10 @@ export function createSwarmService(deps: {
         assertCallerMayDirect(caller, auth, current);
         const member = current.members.find((peer) => peer.id === target.id)!;
         if (member.control === "stopped") throw new Error("stopped workers cannot be resumed");
-        if (input.state === "active") delete member.control;
-        else member.control = input.state;
+        if (input.state === "active") {
+          delete member.control;
+          Object.assign(current, callerMark(caller));
+        } else member.control = input.state;
         withdrawing.length = 0;
         if (input.state !== "paused") return;
         for (const message of current.messages)

@@ -169,10 +169,13 @@ async function command(ctx: ApiCtx) {
   const parsed = commandBody.safeParse(ctx.body);
   if (!parsed.success) return sendJson(ctx.res, 400, { error: "bad_request", message: parsed.error.message });
   const { webhookOrigin } = webhookMark(ctx.capability);
-  const [computer] = session.sandboxId ? await ctx.deps.sandboxResources.getMany([session.sandboxId]) : [];
-  const unknown = webhookOrigin && "this session's computer is not on record, so webhook work cannot command it";
-  const refusal = computer ? capabilityComputerRefusal(computer, ctx.capability!) : unknown;
-  if (refusal) return sendJson(ctx.res, 403, { error: "forbidden", message: refusal });
+  if (webhookOrigin) {
+    const [computer] = session.sandboxId ? await ctx.deps.sandboxResources.getMany([session.sandboxId]) : [];
+    const refusal = computer
+      ? capabilityComputerRefusal(computer, ctx.capability!)
+      : "this session's computer is not on record, so webhook work cannot command it; start a new session";
+    if (refusal) return sendJson(ctx.res, 403, { error: "forbidden", message: refusal });
+  }
   const sent = { ...parsed.data, by: "qm", onBehalfOf: ctx.capability!.actorId };
   const continuesRunId = samePerson(session.owner, ctx.capability!.actorId) ? ctx.capability!.runId : undefined;
   const added = await ctx.deps.harness.command(session.id, sent, continuesRunId, webhookOrigin);

@@ -34,7 +34,7 @@ import { currentTenant, type Tenant } from "../tenants/context.ts";
 
 const conflicts = {
   ownership: "ownership or destination changed",
-  webhook: "was made or changed by webhook work, or this request comes from it; delete it or use another watchKey",
+  webhook: "was made or changed by webhook work; delete it and create it again",
   submission: "has different submission limits",
   head: "has a different or unverified read-only head",
   inactive: "is stopped, expired or has no next run",
@@ -296,7 +296,7 @@ export function createCronStore(
           contentPart(cron.destination) !== contentPart(input.destination)
         )
           throw new WatchConflict(contentId, "ownership");
-        if (cron.webhookOrigin !== input.webhookOrigin) throw new WatchConflict(contentId, "webhook");
+        if (cron.webhookOrigin && !input.webhookOrigin) throw new WatchConflict(contentId, "webhook");
         assertWatch(cron);
         if (cron.watchSubmitSha !== input.watchSubmitSha) throw new WatchConflict(contentId, "submission");
         if (input.watchedHeadSha !== undefined && cron.watchedHeadSha !== input.watchedHeadSha)

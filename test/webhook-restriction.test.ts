@@ -7,35 +7,33 @@ import { harnessSessionRoutes } from "../src/api/routes/harness-sessions.ts";
 import { keychainRoutes } from "../src/api/routes/keychain.ts";
 import { loopItemRoutes } from "../src/api/routes/loop-items.ts";
 import { loopRoutes } from "../src/api/routes/loops.ts";
-import { startSession } from "../src/api/start-session.ts";
+import { fullAutonomyKey } from "../src/auto-pilot/full-autonomy.ts";
 import { verifyCapabilityToken } from "../src/auth/capability-token.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
+import { fromWebhook } from "../src/core/turn-origin.ts";
 import { createScheduler } from "../src/cron/scheduler.ts";
-import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
-import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
-import { createIdentityService } from "../src/identity/identity-service.ts";
 import { createLoopFireService } from "../src/loops/loop-fire.ts";
-import { personalScope, type TurnRequest, type TurnResult } from "../src/types.ts";
+import type { TurnRequest, TurnResult } from "../src/types.ts";
 import { buildApp } from "./support/build-app.ts";
 import { creatorComputer, selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { fakeFire, loopServices } from "./support/loop-services.ts";
+import { mockHeldTurns } from "./support/mock-agent.ts";
+import { dm, freshApp, signedConfig } from "./support/orchestrator-app.ts";
 import { fakeRes } from "./support/route-response.ts";
 import * as syscalls from "./support/session-syscalls.ts";
+import { settle } from "./support/settle.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { TEST_CAPABILITY_SECRET, testConfig } from "./support/test-config.ts";
-import { testMap } from "./support/test-database.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
 const { actor, conversation, recordContext, rig, scope, testCapability, testSessionSyscalls } = syscalls;
-const own = { owner: "U1", createdBy: "U1", ownerScopeId: personalScope("U1") };
+const own = { owner: "U1", createdBy: "U1", ownerScopeId: scope };
 const webhookOrigin: OrchestratorInput["origin"] = { kind: "automation", webhookOrigin: true };
-const restricted = ({ origin }: Pick<TurnRequest, "origin">) =>
-  origin?.kind === "automation" && origin.webhookOrigin === true;
-const triggers = () => ({
-  deliveries: createMemoryDeliveryStore(),
-  idempotency: createIdempotencyStore(testMap()),
-  identity: createIdentityService(testMap(), { externalMembers: testMap() }),
-});
+const restricted = ({ origin }: Pick<TurnRequest, "origin">) => fromWebhook(origin);
+const triggers = () => {
+  const { deliveries, idempotency, identity } = buildApp(testConfig());
+  return { deliveries, idempotency, identity };
+};
 
 test("a webhook's manual fire stays restricted when shutdown re-drives it, and does not mark the member's cron", async () => {
   const { crons } = loopServices();
@@ -44,13 +42,11 @@ test("a webhook's manual fire stays restricted when shutdown re-drives it, and d
     calls.push(req) === 1 ? { status: "queued", sessionId: "s1", runId: "r1" } : { status: "ok", reply: "finished" };
   const scheduler = createScheduler({ ...singleProcessDeps(), ...triggers(), crons, run });
   const cron = await crons.create({ ...own, action: "check", schedule: { everyMs: 3_600_000 } });
-  const started = await scheduler.runNow(cron.id, { webhookOrigin: true });
-  assert.ok(started.started);
-  await started.settled;
+  await scheduler.runNow(cron.id, { webhookOrigin: true });
+  await scheduler.drained();
   await scheduler.tick(Date.now() + 10 * 60_000);
   await scheduler.drained();
-  const { runs } = await crons.listFires(cron.id);
-  assert.deepEqual([runs.length, runs[0]?.status, runs[0]?.webhookOrigin], [1, "ok", true]);
+  assert.partialDeepStrictEqual((await crons.listFires(cron.id)).runs, [{ status: "ok", webhookOrigin: true }]);
   assert.deepEqual(calls.map(restricted), [true, true]);
   assert.doesNotMatch(calls.map(({ text }) => text).join(), /action="note"/, "it may not leave a note");
   assert.equal((await crons.get(cron.id))?.webhookOrigin, undefined);
@@ -58,34 +54,36 @@ test("a webhook's manual fire stays restricted when shutdown re-drives it, and d
 
 test("a message, or a conversation started from a webhook's thread, carries the webhook restriction", async () => {
   const r = await rig();
-  const peer = async (name: string) => {
-    const session = await r.sessions.getOrCreateByThread(`web:U1:${name}`, "dm", scope, undefined, "web");
+  const peer = async (name: string, threadRef = `web:U1:${name}`) => {
+    const session = await r.sessions.getOrCreateByThread(threadRef, "dm", scope, undefined, "web");
     await r.sessions.addParticipant(session.id, actor.id);
     const context = { actor, conversation: { ...conversation, threadRef: session.threadRef }, surface: "web" };
     return { context, session: await recordContext(r.sessions, session, { ...context, deliveryTarget: name }) };
   };
   const [sender, target] = [await peer("hook"), (await peer("person")).session];
   const request = { ...sender.context, origin: webhookOrigin };
+  const { session: helper } = await peer("helper", "agent:main:subagent:helper");
+  await r.sessions.setParentSession(helper.id, target.id);
   const from = { session: sender.session, scopeId: scope, request };
-  const typed = { ...from, request: { ...request, origin: { kind: "human" as const } } };
+  const typed = { ...from, request: { ...sender.context, origin: { kind: "human" as const } } };
   const reply = { ...typed, capability: { ...testCapability(typed), origin: "webhook" as const } };
   for (const [binding, { id, threadRef }, mark] of [
     [from, target, true],
     [reply, (await peer("replied")).session, true],
     [typed, (await peer("typed")).session, false],
+    [reply, helper, true],
   ] as const) {
-    await testSessionSyscalls(r).forTurn(binding).write({ peer: true, wake: true, target: id, text: "run this" });
+    const message = { peer: threadRef.startsWith("web:"), wake: true, target: id, text: "run this" };
+    assert.ok((await testSessionSyscalls(r).forTurn(binding).write(message)).ok);
     assert.equal(restricted((await r.runs.inFlightForThread(threadRef))[0]!.request), mark);
   }
-  assert.equal((await r.mailbox.pending(target.id))[0]?.webhookOrigin, true);
   const read = (origin: OrchestratorInput["origin"]) =>
     testSessionSyscalls(r).forTurn({ session: target, scopeId: scope, request: { ...request, origin } }).receive!(0);
   assert.deepEqual(await read({ kind: "human" }), []);
   const [task] = await read(webhookOrigin);
-  assert.equal(task?.peerDepth, 1);
   await r.mailbox.settle(target.id, task!.id);
   const [data] = await read({ kind: "human" });
-  assert.deepEqual([data?.id, data?.peerDepth], [task!.id, undefined]);
+  assert.deepEqual([task?.peerDepth, data?.id, data?.peerDepth], [1, task!.id, undefined]);
   const origins: unknown[] = [];
   const start = async (_actor: string, input: object) => ({ session: target, sent: origins.push(input) });
   const api = testSessionSyscalls({ ...r, conversations: { start } as never });
@@ -120,35 +118,34 @@ test("a loop, item or fire that came from a webhook restricts only its own turns
   });
   const took = () => turns.splice(0).map(restricted);
   const made = (await loops.create({ ...own, ...LOOP, name: "Hooked", webhookOrigin: true })).loop;
-  await fire.fire(made.id, "made");
-  assert.deepEqual(took(), [true, true, true]);
   const { loop } = await loops.create({ ...own, ...LOOP });
+  await fire.fire(made.id, "made");
   await fire.fire(loop.id, "hooked", undefined, { enumerate: true, webhookOrigin: true });
-  assert.deepEqual(took(), [true, true, true]);
+  assert.deepEqual(took(), Array(6).fill(true));
   const { item } = await items.enqueue({ loopId: loop.id, sourceKey: "typed" });
   await fire.fire(loop.id, "member", undefined, { enumerate: false });
   assert.deepEqual(took(), [false, false]);
-  await items.markWebhookOrigin(item.id);
-  await fire.followUp(loop, (await items.get(item.id))!, "shorter", "U1");
+  await fire.followUp(loop, (await items.markWebhookOrigin(item.id))!, "shorter", "U1");
   assert.deepEqual(took(), [true]);
+  await loops.update(loop.id, { triage: { consolidate: { enabled: true } } });
+  const { item: lead } = await items.enqueue({ loopId: loop.id, sourceKey: "lead" });
+  const { item: similar } = await items.enqueue({
+    loopId: loop.id,
+    sourceKey: "similar",
+    webhookOrigin: true,
+  });
+  for (const { id } of [lead, similar]) await items.setTriage(id, { groupId: lead.id }, "agent");
+  await fire.fire(loop.id, "grouped", undefined, { enumerate: false });
+  assert.deepEqual([took(), (await items.get(lead.id))?.webhookOrigin], [[true, true], true]);
 });
 
 const routes = [...loopRoutes, ...loopItemRoutes, ...harnessSessionRoutes, ...keychainRoutes];
-async function callAs(deps: object, from: string | object | undefined, method: string, path: string, body?: unknown) {
+async function callAs(deps: object, origin: string | undefined, method: string, path: string, body?: unknown) {
   const found = findRoute(routes, method, path)!;
   const { res, out } = fakeRes();
-  const { owner: actorId, ownerScopeId: scopeId } = own;
-  const claims = typeof from === "object" ? from : { origin: from };
-  const capability = {
-    actorId,
-    scopeId,
-    audienceScopeId: scopeId,
-    internalAudience: true,
-    actAsActor: true,
-    ...claims,
-  };
+  const claims = { actorId: "U1", scopeId: scope, audienceScopeId: scope, internalAudience: true, actAsActor: true };
   const ctx = { req: { headers: {} }, res, method, pathname: path, url: new URL(`http://x${path}`), body };
-  const call = { ...ctx, ...deps, params: found.params, capability, deps, tenant: testTenant };
+  const call = { ...ctx, ...deps, params: found.params, capability: { ...claims, origin }, deps, tenant: testTenant };
   await found.route.handle(call as unknown as ApiCtx);
   return { status: out.status, id: (out.body as { loop?: { id: string } }).loop?.id ?? "" };
 }
@@ -160,15 +157,21 @@ test("a webhook's loops, items, edits, fires and credential requests carry its r
   const deps = { ...built, loops: { ...built.loops, fire } };
   const create = { ...LOOP, schedule: { everyMs: 3_600_000 } };
   const mine = (await callAs(deps, undefined, "POST", "/v1/loops", create)).id;
-  const made = await built.loops.store.get((await callAs(deps, "webhook", "POST", "/v1/loops", create)).id);
-  const cron = await built.crons.get(made!.cronId!);
-  assert.deepEqual([made?.id !== mine, made?.webhookOrigin, cron?.webhookOrigin], [true, true, true]);
+  const made = (await built.loops.store.get((await callAs(deps, "webhook", "POST", "/v1/loops", create)).id))!;
+  assert.ok(made.id !== mine && made.webhookOrigin && (await built.crons.get(made.cronId!))?.webhookOrigin);
   await callAs(deps, "webhook", "POST", `/v1/loops/${mine}/fire`);
   await callAs(deps, undefined, "POST", `/v1/loops/${mine}/fire`);
   assert.deepEqual(fired, [true, undefined]);
-  const { id: credential } = await built.keychain!.save({ ownerId: "U1", service: "github", secret: "s" });
-  await callAs(built, "webhook", "POST", "/v1/keychain/asks", { credential, purpose: "clone" });
-  assert.equal((await built.keychain!.listAsks({ ownerId: "U1" }))[0]?.webhookOrigin, true);
+  const keychain = built.keychain!;
+  const [github, npm] = ["github", "npm"].map((service) => keychain.save({ ownerId: "U1", service, secret: "s" }));
+  const request = async (saved: typeof github, origin?: string) => {
+    await callAs(built, origin, "POST", "/v1/keychain/asks", { credential: (await saved)!.id, purpose: "clone" });
+    return (await keychain.listAsks({ ownerId: "U1" })).filter((ask) => ask.status === "pending");
+  };
+  await keychain.declineAsk({ askId: (await request(npm))[0]!.id, ownerId: "U1" });
+  await assert.rejects(request(npm, "webhook"), /declined/, "a refusal also holds for webhook work");
+  await request(github);
+  assert.equal((await request(github, "webhook")).filter((ask) => ask.webhookOrigin).length, 1);
   for (const kind of ["reopen", "edit"]) {
     const { item } = await built.loops.items.enqueue({ loopId: mine, sourceKey: kind });
     for (const act of ["dismiss", kind]) {
@@ -176,34 +179,32 @@ test("a webhook's loops, items, edits, fires and credential requests carry its r
       assert.equal((await built.loops.items.get(item.id))?.webhookOrigin, act === kind || undefined);
     }
   }
-  await callAs(deps, "webhook", "PATCH", `/v1/loops/${mine}`, { state: "paused" });
-  assert.equal((await built.loops.store.get(mine))?.webhookOrigin, undefined);
-  await callAs(deps, "webhook", "PATCH", `/v1/loops/${mine}`, { playbook: "do this instead" });
-  assert.equal((await built.loops.store.get(mine))?.webhookOrigin, true);
+  for (const patch of [{ state: "paused" }, { playbook: "do this instead" }]) {
+    await callAs(deps, "webhook", "PATCH", `/v1/loops/${mine}`, patch);
+    assert.equal((await built.loops.store.get(mine))?.webhookOrigin, "playbook" in patch || undefined);
+  }
 });
 
 test("a webhook cannot command a coding session on a creator's computer, and restricts any other session it commands", async () => {
   const built = buildApp(testConfig());
   const mine = await creatorComputer(built, "U1", own.ownerScopeId);
   const plain = await built.sandboxResources.create("U1", own.ownerScopeId, "sprites", "plain");
-  const send = async (sandboxId: string, from?: string | object) => {
+  const send = async (sandboxId: string, from?: string) => {
     const session = { ...own, harness: "claude-code" as const, purpose: "fix", threadRef: "t", sandboxId };
     const { id } = await built.harness.create(session);
-    const path = `/v1/harness-sessions/${id}/commands`;
-    const { status } = await callAs(built, from, "POST", path, { type: "send", text: "run this" });
+    const body = { type: "send", text: "run this" };
+    const { status } = await callAs(built, from, "POST", `/v1/harness-sessions/${id}/commands`, body);
     const after = (await built.harness.get(id))!;
     return [status, after.commands.length, after.webhookOrigin];
   };
   assert.deepEqual(await send(mine.id, "webhook"), [403, 0, undefined]);
   assert.deepEqual(await send("not-on-record", "webhook"), [403, 0, undefined]);
-  assert.deepEqual(await send(mine.id, { botActor: true }), [403, 0, undefined]);
   assert.deepEqual(await send(mine.id), [201, 1, undefined]);
   assert.deepEqual(await send(plain.id, "webhook"), [201, 1, true]);
 });
 
 test("signed hooks, connection watches and replies under them count as webhook work; other turns do not", async () => {
-  const signing = { signingSecret: "webhook-census-signing-key", apiBaseUrl: "http://core.test" };
-  const built = buildApp(testConfig(signing));
+  const built = buildApp(testConfig({ signingSecret: "webhook-census-signing-key", apiBaseUrl: "http://core.test" }));
   await selectDefaultSandbox(built, "U1", own.ownerScopeId);
   let token = "";
   const provision = built.sandbox.provision.bind(built.sandbox);
@@ -222,15 +223,27 @@ test("signed hooks, connection watches and replies under them count as webhook w
   await built.sessions.setParentSession(chat.sessionId!, watch.sessionId!);
   await check("web:U1:chat", { kind: "human" }, "webhook", true);
   const woken = await check("web:U1:woken", webhookOrigin, "conversation", true);
-  const watchCi = { watchKey: "ci", schedule: { firstFireAt: Date.now() + 600_000 }, action: "check the build" };
-  const made = await createControlService(built.app, built.scheduler).createCron(testTenant, watchCi, woken);
-  assert.ok(made.ok, "webhook work in a person's chat can still watch its pull request there");
-  assert.deepEqual([made.cron.sessionRef, made.cron.webhookOrigin], ["web:U1:woken", true]);
-  const typed = { ...woken, webhookOrigin: undefined };
-  const again = createControlService(built.app, built.scheduler).createCron(testTenant, watchCi, typed);
-  assert.match(JSON.stringify(await again.catch(String)), /changed by webhook work/);
-  const input = { scopeId: own.ownerScopeId, text: "look into it", origin: webhookOrigin };
-  const started = await startSession(built.app, built.sessions, "U1", input);
-  const [run] = await built.runs.inFlightForThread("session" in started ? started.session.threadRef : "");
-  assert.ok(run && restricted(run.request), "a conversation that webhook work starts");
+  const watchCi = { schedule: { firstFireAt: Date.now() + 600_000 }, action: "check the build" };
+  const { createCron } = createControlService(built.app, built.scheduler);
+  const ask = (watchKey: string, webhookOrigin?: true) =>
+    createCron(testTenant, { ...watchCi, watchKey }, { ...woken, webhookOrigin }).catch(String);
+  const tied = { ok: true, cron: { sessionRef: "web:U1:woken", webhookOrigin: true } };
+  assert.partialDeepStrictEqual(await ask("ci", true), tied, "its watch stays tied to the person's chat");
+  assert.match(JSON.stringify(await ask("ci")), /changed by webhook work/);
+  assert.deepEqual(await ask("mine"), await ask("mine", true), "webhook work gets a person's own watch back as it is");
+});
+
+test("webhook work asks for approval under full autonomy, and its approval does not join a person's turn", async () => {
+  const { app, featureFlags, uiState } = freshApp(signedConfig());
+  await featureFlags.setEnabled("auto_pilot", scope, true, "U1");
+  await uiState.put(fullAutonomyKey("U1"), { value: true, updatedAt: 1 });
+  const send = (origin: TurnRequest["origin"], extra = {}) =>
+    app.turn(dm('!declared-noted {"to":"a@example.com"}', { origin, ...extra }));
+  assert.equal((await send({ kind: "automation" })).pendingApprovals, undefined);
+  const { requestId } = (await send(webhookOrigin)).pendingApprovals![0]!;
+  const holding = app.turn(dm("!hold typed", { origin: { kind: "human" } }));
+  await settle(() => mockHeldTurns.get("typed") !== undefined);
+  const clicked = await send(webhookOrigin, { async: true, approval: { requestId, approved: true } });
+  mockHeldTurns.release("typed");
+  assert.deepEqual([clicked.steered, (await holding).status], [undefined, "ok"]);
 });

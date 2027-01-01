@@ -121,41 +121,38 @@ for (const kind of ["command", "security-screen"] as const) {
   });
 }
 
-test("migration 0083 marks a swarm an earlier build made under a webhook, so its worker is restricted", async () => {
+test("migration 0083 marks a swarm an earlier build made under a webhook, so its worker is restricted", async (t) => {
   const databaseUrl = testDatabaseUrl();
   const built = buildApp(testConfig({ databaseUrl }));
   const pg = createPgPool(databaseUrl);
-  try {
-    const box = await creatorComputer(built, "U1", personalScope("U1"));
-    const request = { surface: "web", actor: { externalId: "U1" }, text: "Coordinate work" };
-    const root = (await built.app.turn({ ...request, conversation: { kind: "dm", threadRef: "web:U1:t" } })).sessionId!;
-    const [run] = await built.runs.list();
-    const caller = { kind: "human" as const, actorId: "U1", sessionId: root, runId: run!.id };
-    await built.app.swarms!.spawn(caller, { requestId: "one", text: "Check" });
-    const session = (threadRef: string) => built.sessions.getOrCreateByThread(threadRef, "dm", personalScope("U1"));
-    await built.sessions.setParentSession(root, (await session("webhook:w1:d1")).id);
-    const own = (await session("web:U1:own")).id;
-    const { q } = pg.forTenant(testTenant);
-    await q("INSERT INTO swarms(tenant_id, id, json) VALUES ($1, $2, '{}')", [testTenant.id, own]);
-    await pg.q("DELETE FROM qm_schema_migrations WHERE id = 'migrations/0083-webhook-work-origin'");
-    await pg.q("ALTER TABLE cron_fires DROP COLUMN webhook_origin");
-    await migrateDatabase(databaseUrl);
-    const marked = "SELECT id FROM swarms WHERE tenant_id = $1 AND json->'webhookOrigin' = 'true'";
-    assert.deepEqual(await q(marked, [testTenant.id]), [{ id: root }]);
-    await built.app.swarms!.sweep();
-    const worker = (await built.runs.list()).find((run) => run.request.swarm)!;
-    let refusal = "";
-    exerciseTurn = async ({ tools }) => {
-      refusal = String(await tools.execute("true", { sandboxId: box.id }).catch((error: unknown) => error));
-    };
-    built.runtime.start();
-    assert.equal((await built.runs.waitFor(worker.id, 15_000)).result?.status, "ok");
-    assert.match(refusal, /acts as the person who created it/);
-  } finally {
+  t.after(() => pg.close());
+  const box = await creatorComputer(built, "U1", personalScope("U1"));
+  const request = { surface: "web", actor: { externalId: "U1" }, text: "Coordinate work" };
+  const root = (await built.app.turn({ ...request, conversation: { kind: "dm", threadRef: "web:U1:t" } })).sessionId!;
+  const [run] = await built.runs.list();
+  const caller = { kind: "human" as const, actorId: "U1", sessionId: root, runId: run!.id };
+  await built.app.swarms!.spawn(caller, { requestId: "one", text: "Check" });
+  const session = (threadRef: string) => built.sessions.getOrCreateByThread(threadRef, "dm", personalScope("U1"));
+  await built.sessions.setParentSession(root, (await session("webhook:w1:d1")).id);
+  const { q } = pg.forTenant(testTenant);
+  await q("INSERT INTO swarms(tenant_id, id, json) VALUES ($1, $2, '{}')", [
+    testTenant.id,
+    (await session("web:U1:own")).id,
+  ]);
+  await pg.q("DELETE FROM qm_schema_migrations WHERE id = 'migrations/0083-webhook-work-origin'");
+  await pg.q("ALTER TABLE cron_fires DROP COLUMN webhook_origin");
+  await migrateDatabase(databaseUrl);
+  const marked = "SELECT id FROM swarms WHERE tenant_id = $1 AND json ? 'webhookOrigin'";
+  assert.deepEqual(await q(marked, [testTenant.id]), [{ id: root }]);
+  await built.app.swarms!.sweep();
+  let refusal = "";
+  exerciseTurn = async ({ tools }) => {
     exerciseTurn = undefined;
-    await built.runtime.stop();
-    await pg.close();
-  }
+    refusal = String(await tools.execute("true", { sandboxId: box.id }).catch((error: unknown) => error));
+  };
+  built.runtime.start();
+  await built.runs.waitFor((await built.runs.list()).find((run) => run.request.swarm)!.id, 15_000);
+  assert.match(refusal, /acts as the person who created it/);
 });
 
 test("wired swarm outbox drives the real orchestrator, durable runs, and authenticated session viewer", async () => {

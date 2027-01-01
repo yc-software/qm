@@ -191,7 +191,7 @@ async function ownerInstructs(ctx: ApiCtx, loop: Loop, actorId: string): Promise
 
 async function carriedItem(ctx: ApiCtx, deps: LoopServiceDeps, item: LoopItem): Promise<LoopItem> {
   const mark = webhookMark(ctx.capability);
-  if (mark.webhookOrigin) await deps.items.markWebhookOrigin(item.id);
+  if (mark.webhookOrigin && !item.webhookOrigin) await deps.items.markWebhookOrigin(item.id);
   return { ...item, ...mark };
 }
 

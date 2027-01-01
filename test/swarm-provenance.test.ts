@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { forkOfBotWork } from "../src/sessions/session-syscalls.ts";
 import { testTenant } from "./support/test-tenant.ts";
-import { swarmFixture } from "./support/swarm-fixture.ts";
+import { swarmFixture, webhookCaller } from "./support/swarm-fixture.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import { createSwarmService, type SwarmCaller } from "../src/swarms/swarm-service.ts";
 import { errMessage } from "../src/util/errors.ts";
@@ -36,10 +36,13 @@ function reverseKeys(value: unknown): unknown {
 }
 
 test("a worker binding keeps the computer restriction of the turn that sent its work", async () => {
-  const bound = async (f: Awaited<ReturnType<typeof dispatch>>) =>
-    (await createSwarmService(f.serviceOptions).binding(testTenant, f.input))?.webhookOrigin === true;
-  assert.equal(await bound(await dispatch({ claims: { origin: "webhook" } })), true);
-  assert.equal(await bound(await dispatch({ claims: { origin: "conversation" } })), false);
+  const [hooked, f] = [await dispatch({ claims: { origin: "webhook" } }), await dispatch()];
+  assert.equal((await hooked.service.binding(testTenant, hooked.input))?.webhookOrigin, true);
+  assert.equal((await f.service.binding(testTenant, f.input))?.webhookOrigin, undefined);
+  for (const state of ["paused", "active"] as const) {
+    await f.service.control(webhookCaller(f.caller), { memberId: f.input.swarm!.recipientId, state });
+    assert.equal((await f.store.get(f.root.id))?.webhookOrigin === true, state === "active");
+  }
 });
 
 test("durable request provenance is independent of JSON object key order", async () => {

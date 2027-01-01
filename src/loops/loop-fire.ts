@@ -397,6 +397,8 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
             const heldIds = (held ??= heldMembers(loop, all));
             const itemThreadRef = loopFireItemThreadRef(loopId, fireKey, item.id);
             const similar = all.filter((member) => heldIds.has(member.id) && member.triage?.groupId === item.id);
+            if (!item.webhookOrigin && similar.some((member) => member.webhookOrigin))
+              await deps.items.markWebhookOrigin(item.id);
             const outcome = await stageTurn(
               [item, ...similar].reduce(carryWebhook, loop),
               `${fireKey}:work:${item.id}:${item.attempts}`,
@@ -430,8 +432,9 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
           },
           captureOutputs: async ({ item }) => workOutputs.get(item.id) ?? [],
           evaluate: async ({ item, attempt }) => {
+            const worked = (await deps.items.get(item.id)) ?? item;
             const outcome = await stageTurn(
-              carryWebhook(loop, item),
+              carryWebhook(loop, worked),
               `${fireKey}:judge:${item.id}:${attempt}`,
               loopFireItemThreadRef(loopId, fireKey, item.id),
               judgePrompt(loop, item),

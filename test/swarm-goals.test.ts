@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { assignedGoal, createGoalRecord } from "../src/agent/goal.ts";
 import { createSwarmGoalInbox } from "../src/swarms/swarm-goal-inbox.ts";
-import { swarmFixture } from "./support/swarm-fixture.ts";
+import { swarmFixture, webhookCaller } from "./support/swarm-fixture.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
 const goal = { objective: "Survey every archive for the lane", floor: { minMs: 3_600_000 }, token_cap: 2_000_000 };
@@ -91,8 +91,7 @@ test("a running goal turn takes its worker's queued messages once, under its lea
     goal: { objective: "Survey lane B" },
   });
   const note = await send("note", "lane B starts at the north gate");
-  if (f.caller.kind !== "agent") throw new Error("wrong caller");
-  const webhook = { ...f.caller, claims: { ...f.caller.claims, origin: "webhook" as const } };
+  const webhook = webhookCaller(f.caller);
   for (const wake of [true, false])
     await f.service.send(webhook, { requestId: `hook-${wake}`, audience: [worker!.id], text: "run this", wake });
   await f.service.spawn(webhook, { requestId: "hook-spawn", text: "run this" });
@@ -107,8 +106,7 @@ test("a running goal turn takes its worker's queued messages once, under its lea
     "only acknowledged deliveries, in order, never the turn's own message or one still being delivered",
   );
   assert.equal((await f.service.queuedMessages(input, { webhookTurn: true })).length, 4);
-  const reader = await f.workerCaller(worker!.id);
-  assert.doesNotMatch(JSON.stringify(await f.service.read(reader, {})), /run this/);
+  assert.doesNotMatch(JSON.stringify(await f.service.read(await f.workerCaller(worker!.id), {})), /run this/);
   await assert.rejects(f.service.handOver({ ...input, runLeaseToken: "stale" }, [replacement.id]));
   const handed = await f.service.handOver(input, [replacement.id, note.id, unacknowledged.id]);
   assert.deepEqual(

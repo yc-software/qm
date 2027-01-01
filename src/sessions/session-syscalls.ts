@@ -1021,7 +1021,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           );
         const request: OrchestratorInput = {
           ...binding.request,
-          origin: binding.request.origin ?? { kind: "automation" },
+          origin: carriedOrigin ?? { kind: "automation" },
           text: "",
         };
         return { request: deps.prepareRequest ? await deps.prepareRequest(request) : request, current };
@@ -1387,7 +1387,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                   deps,
                   binding.session,
                   target,
-                  { ...binding.request, origin: carriedOrigin, peerDepth: messageDepth },
+                  { ...binding.request, origin: caller.origin, peerDepth: messageDepth },
                   mail,
                 ).catch((error: unknown) => ({ failed: errMessage(error) }));
                 if (typeof woken === "object") return leaveMail(woken.failed);
@@ -1396,7 +1396,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               }
               if (!target.parentSessionId || (target.id === binding.session.parentSessionId && !input.interrupt)) {
                 if (caller.readOnly) return leaveMail("a read-only subagent cannot start a turn in its parent");
-                const source = { ...binding.request, origin: carriedOrigin };
+                const source = { ...binding.request, origin: caller.origin };
                 const woken = await wakeOwnParent(deps, binding.session.id, target, source, mail).catch(
                   (error: unknown) => ({ failed: errMessage(error) }),
                 );
