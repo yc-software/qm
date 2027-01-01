@@ -6,7 +6,15 @@ import { metadata } from "./model-metadata.ts";
 
 type Status = "active" | "paused" | "cancelled";
 
-const goal = (status: Status) => ({ objective: "ship the fix", status, createdAt: 1000, updatedAt: 1000 });
+const goal = (status: Status) => ({
+  objective: "ship the fix",
+  status,
+  createdAt: 1000,
+  updatedAt: 1000,
+  tokensUsed: 1200,
+  pauseReason: "the deploy key",
+  governor: { verdict: "pause", reasons: "Nothing left to try without it." },
+});
 
 async function openGoalBar(action: "resume" | "cancel", before: Status, after: Status) {
   const posts: string[] = [];
@@ -54,10 +62,16 @@ async function openGoalBar(action: "resume" | "cancel", before: Status, after: S
   return { h, chat, posts, bar };
 }
 
-test("the play button on a paused goal bar resumes the goal and sends the turn that continues it", async () => {
+test("a paused goal opens to its details, and its play button resumes the goal and sends the turn that continues it", async () => {
   const { h, chat, posts, bar } = await openGoalBar("resume", "paused", "paused");
   try {
     assert.match(bar()!.textContent ?? "", /Goal paused/);
+    const toggle = bar()!.querySelector<HTMLButtonElement>(".goal-strip-toggle")!;
+    toggle.click();
+    assert.equal(document.getElementById(toggle.getAttribute("aria-controls")!)?.parentElement, bar());
+    assert.match(bar()!.textContent ?? "", /Waiting on\s*the deploy key[^]*1,200[^]*Needs you\s*Nothing left to try/);
+    toggle.click();
+    assert.equal(bar()!.querySelector(".goal-details"), null);
     const sent: unknown[] = [];
     const agent = chat.state.agent!;
     agent.prompt = (async (message: unknown) => {

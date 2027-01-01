@@ -9887,8 +9887,72 @@ h3.ambient-field-label {
   background: var(--card);
 }
 .goal-strip.paused {
-  opacity: 0.7;
   border-style: dashed;
+}
+.goal-strip.paused:not(.open) {
+  opacity: 0.7;
+}
+.goal-strip.open {
+  flex-wrap: wrap;
+}
+.goal-strip-toggle {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.goal-strip-toggle:hover {
+  color: var(--foreground);
+}
+.goal-strip-toggle:focus-visible {
+  outline: 1px solid var(--muted-foreground);
+}
+.goal-strip-chevron {
+  display: inline-flex;
+  flex: none;
+  margin-inline-start: auto;
+  transition: transform 0.12s ease;
+}
+.goal-strip.open .goal-strip-chevron {
+  transform: rotate(90deg);
+}
+.goal-details {
+  flex: 1 0 100%;
+  max-height: 42vh;
+  padding: 6px 0 8px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.goal-details-objective {
+  margin: 0 0 10px;
+  color: var(--foreground);
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+.goal-details dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 16px;
+  margin: 0;
+}
+.goal-details dd {
+  margin: 0;
+  color: var(--foreground);
+  white-space: pre-wrap;
+}
+.goal-details strong {
+  display: block;
+  font-weight: 600;
 }
 .goal-strip-icon {
   display: inline-flex;

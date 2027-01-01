@@ -87,7 +87,7 @@ A run is one queued agent turn: a row in Postgres table `runs` holding the turn 
 | `src/runs/run-stream-events.ts`           | `RunStreamEvent` union; `emitRunText`, `emitRunReasoning`, `reasoningKey`.                                                                                         |
 | `src/runs/run-watch.ts`                   | `createRunWatch`: `subscribeAvailable` with its availability probe, `watchSession`, `waitFor` over channel `qm_run_available`.                                     |
 | `src/runs/session-state-bus.ts`           | Types `SessionStateEvent`, `UiSignal`, `SessionStateBus`.                                                                                                          |
-| `src/runs/turn-stream.ts`                 | `createTurnStream`: per-run live state in memory (text, first block, reasoning, goal, runtime, persona). `goalView`.                                               |
+| `src/runs/turn-stream.ts`                 | `createTurnStream`: per-run live state in memory (text, first block, reasoning, goal, runtime, persona). `goalView`: the goal fields clients see.                  |
 | `src/runs/worker-main.ts`                 | Entry script of the standalone worker process.                                                                                                                     |
 | `src/runs/worker.ts`                      | `createWorker` claim loop, `processRun` (one attempt, heartbeat, shutdown hand-back), `createRunPreemption`, shutdown timing constants.                            |
 
