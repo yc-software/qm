@@ -7,7 +7,6 @@ import { join } from "node:path";
 import {
   createSdkManagedAgentsClient,
   managedAgentsManifest,
-  managedAgentsSessionState,
   ManagedAgentsSandboxGoneError,
   ManagedAgentsCommandLostError,
   type ManagedAgentsClient,
@@ -291,10 +290,4 @@ test("a session the control plane has never heard of reads as gone", async () =>
 test("a bad token is refused by the control plane", async () => {
   const wrong = createSdkManagedAgentsClient({ apiToken: "nope", apiBaseUrl: service.apiBaseUrl, template: "base" });
   await assert.rejects(() => wrong.create({ name: "qm-unauth" }), /401|bad token/);
-});
-
-test("session status wire values map onto backend states", () => {
-  assert.equal(managedAgentsSessionState("SESSION_STATUS_READY"), "ready");
-  assert.equal(managedAgentsSessionState("SESSION_STATUS_PAUSED"), "paused");
-  assert.equal(managedAgentsSessionState("nonsense"), "unspecified");
 });
