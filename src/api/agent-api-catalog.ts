@@ -48,7 +48,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/harness-sessions",
         summary:
-          "{purpose, cwd, model, smallModel, sandboxId?, archivePaths?} records a Claude Code session driven from this conversation and returns a shell script; pipe it to bash on that computer to install and start the session's bridge. Its questions, finished turns, errors and crash exits wake this conversation once it is between turns. On stop the bridge saves the transcript, its own log and any archivePaths changed during the session to Files and links them in this thread.",
+          "{purpose, cwd, model, smallModel, sandboxId?, archivePaths?} records a Claude Code session driven from this conversation and returns a shell script; pipe it to bash on that computer to install and start the session's bridge. Its questions, finished turns, errors and crash exits wake this conversation once it is between turns. On stop the bridge saves the transcript, its own log and any archivePaths changed during the session to this conversation's Files without posting about them.",
       },
       { method: "GET", path: "/v1/harness-sessions", summary: "this scope's live harness sessions" },
       {
@@ -78,7 +78,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/session-archives",
         summary:
-          "{archiveId, label?, report, logs? (base64 tar.gz)} — what the collector sends: saves both to this conversation's Files and links them in this thread; returns {report, logs} with ids and urls",
+          "{archiveId, label?, report, logs? (base64 tar.gz)} — what the collector sends: saves both to this conversation's Files without posting about them; returns {report, logs} with ids and urls, so mention them only when the person has something to act on",
       },
     ],
   },

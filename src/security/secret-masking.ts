@@ -1,4 +1,5 @@
 import { REVIEW_GATE_ENV } from "../sandbox/review-gate.ts";
+import { errMessage } from "../util/errors.ts";
 
 const NON_SECRET_ENV_KEYS = new Set([
   "AGENT_API_URL",
@@ -39,6 +40,7 @@ export function createSecretValueMasker(
     labels.set(value, name);
     if (short) continue;
     labels.set(encodeURIComponent(value), name);
+    for (const part of value.split("'")) if (part.length >= MIN_MASKABLE_LENGTH) labels.set(part, name);
     for (const needle of base64Needles(value)) encoded.set(needle, name);
   }
   return replaceSecrets(labels, encoded);
@@ -136,6 +138,12 @@ export class MaskedExecutionError extends Error {
     this.code = (original as { code?: unknown } | null)?.code;
     if (original instanceof Error && original.stack) this.stack = mask(original.stack);
   }
+}
+
+export function maskExecutionError(error: unknown, mask: (text: string) => string): unknown {
+  const message = errMessage(error);
+  const masked = mask(message);
+  return masked === message ? error : new MaskedExecutionError(error, mask, masked);
 }
 
 export function createExactSecretValueMasker(values: Iterable<string>): (text: string) => string {

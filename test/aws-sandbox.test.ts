@@ -105,6 +105,7 @@ test("durable $HOME: state survives the body dying via the S3 snapshot", async (
   const fake = installFakeMicrovm();
   const sb = makeSandbox(fake, { snapshotIntervalMs: 0 });
   const scope = scopeId("personal", "U3");
+  await sb.provision(scope);
   const h1 = await sb.provision(scope);
   await sb.writeFile(h1, "notes/todo.txt", "buy milk");
   await sb.teardown(h1);
@@ -117,6 +118,24 @@ test("durable $HOME: state survives the body dying via the S3 snapshot", async (
   assert.equal(fake.runCount, 2);
   assert.equal(h2.coldStart, false, "rehydrated from S3, so not cold");
   assert.equal(await sb.readFile(h2, "notes/todo.txt"), "buy milk");
+});
+
+test("a run's keep-warm teardown saves the home, leaves the body running and still owes the last teardown a save", async () => {
+  const fake = installFakeMicrovm();
+  const store = testMap<StoredMicrovm>();
+  const sb = makeSandbox(fake, { store });
+  const scope = scopeId("personal", "keep-warm");
+  const handle = { ...(await sb.provision(scope)), runId: "run" };
+  await sb.teardown(handle, { keepWarm: true, homeUnchanged: true });
+  assert.equal(fake.s3store.size, 0);
+  await sb.teardown(handle, { keepWarm: true });
+  assert.equal(fake.s3store.size, 1);
+  assert.equal(fake.bodies.get(handle.id)!.state, "RUNNING");
+  await sb.writeFile(handle, "job.txt", "finished later");
+  await sb.teardown(handle, { homeUnchanged: true });
+  assert.equal(fake.bodies.get(handle.id)!.state, "SUSPENDED");
+  fake.killBody(handle.id);
+  assert.equal(await sb.readFile(await sb.provision(scope), "job.txt"), "finished later");
 });
 
 test("a body nearing the 8h cap is rotated: snapshot, terminate, relaunch, rehydrate", async () => {
@@ -159,13 +178,97 @@ test("a body nearing the 8h cap is rotated: snapshot, terminate, relaunch, rehyd
   );
 });
 
+test("peeking at a computer's processes wakes it without replacing it, and a dead one has none", async () => {
+  const fake = installFakeMicrovm();
+  const gone: string[] = [];
+  const onError = ({ code, message }: { code: string; message: string }) =>
+    void (code === "computer_gone" && gone.push(message));
+  const sb = makeSandbox(fake, { rotateAfterSeconds: 0, onError });
+  const scope = scopeId("personal", "U-peek");
+  const h = await sb.provision(scope);
+  const { processId } = await sb.startProcess!(h, "sleep 30");
+  await sb.teardown(h);
+  await sleep(3);
+  assert.deepEqual(
+    (await sb.peekProcesses!(scope)).map((job) => [job.processId, job.status.state]),
+    [[processId, "running"]],
+  );
+  assert.equal(fake.bodies.get(h.id)!.state, "RUNNING");
+  assert.equal(fake.runCount, 1);
+  assert.deepEqual(gone, []);
+  await sb.signalProcess!(h, processId, "KILL");
+  fake.killBody(h.id);
+  assert.deepEqual(await sb.peekProcesses!(scope), []);
+  assert.deepEqual(gone, [`microVM ${h.id} TERMINATED`]);
+});
+
+test("a suspended body's unsaved home is saved until no job runs on it", async () => {
+  const fake = installFakeMicrovm();
+  const store = testMap<StoredMicrovm>();
+  const errors: string[] = [];
+  const sb = makeSandbox(fake, { store, onError: (e: { code: string }) => errors.push(e.code) });
+  const scope = scopeId("personal", "job-output");
+  const handle = { ...(await sb.provision(scope)), runId: "run" };
+  const { processId } = await sb.startProcess!(handle, "sleep 60");
+  await sb.teardown(handle, { keepWarm: true });
+  const saves = async (idleMs: number) => {
+    const before = (await store.get(scope))!.lastSnapshotMs;
+    await sleep(2);
+    await sb.reapDeepIdle!(idleMs);
+    return (await store.get(scope))!.lastSnapshotMs !== before;
+  };
+  assert.equal(await saves(60_000), false, "a running body is left alone");
+  await fake.api.suspend(handle.id);
+  assert.equal(await saves(60_000), true);
+  await sb.writeFile(handle, "job.txt", "finished later");
+  await sb.signalProcess!(handle, processId, "TERM");
+  while ((await sb.listProcesses!(handle)).some((p) => p.status.state === "running")) await sleep(20);
+  await fake.api.suspend(handle.id);
+  assert.equal(await saves(0), true, "the job was still running at the last save");
+  await fake.api.suspend(handle.id);
+  assert.equal(await saves(0), false, "nothing changed since the job ended");
+  fake.killBody(handle.id);
+  assert.equal(await sb.readFile(await sb.provision(scope), "job.txt"), "finished later");
+  await store.merge(scope, { homeDirty: true });
+  fake.killBody((await store.get(scope))!.microvmId);
+  await sb.reapDeepIdle!(0);
+  assert.deepEqual(errors, ["home_lost"]);
+  assert.equal(await store.get(scope), null);
+});
+
+test("one home's failure leaves the others saved, and a job does not survive its body", async () => {
+  const fake = installFakeMicrovm();
+  const store = testMap<StoredMicrovm>();
+  const errors: string[] = [];
+  const sb = makeSandbox(fake, { store, onError: (e: { code: string }) => errors.push(e.code) });
+  const [failing, saved] = [scopeId("personal", "failing"), scopeId("personal", "saved")];
+  for (const scope of [failing, saved]) {
+    const handle = await sb.provision(scope);
+    await sb.startProcess!(handle, "sleep 60");
+    await fake.api.suspend(handle.id);
+  }
+  const look = fake.api.tryGetMicrovm;
+  const { microvmId } = (await store.get(failing))!;
+  fake.api.tryGetMicrovm = async (id) => (id === microvmId ? Promise.reject(new Error("throttled")) : look(id));
+  await sb.reapDeepIdle!(0);
+  assert.deepEqual(errors, ["deep_idle_reap_failed"]);
+  assert.equal(fake.s3store.size, 1);
+  fake.killBody((await store.get(saved))!.microvmId);
+  const [job] = await sb.listProcesses!(await sb.provision(saved));
+  assert.deepEqual(job?.status, { state: "exited", code: 137 });
+});
+
 test("reapDeepIdle terminates a parked body but keeps its durable S3 state", async () => {
   const fake = installFakeMicrovm();
-  const sb = makeSandbox(fake, { snapshotIntervalMs: 0 });
+  const store = testMap<StoredMicrovm>();
+  const sb = makeSandbox(fake, { store, snapshotIntervalMs: 0 });
   const scope = scopeId("personal", "U5");
   const h1 = await sb.provision(scope);
   await sb.writeFile(h1, "state.txt", "x");
   await sb.teardown(h1);
+  await store.merge(scope, { lastActivityMs: 1 });
+  await sb.provision(scope);
+  assert.equal((await sb.reapDeepIdle!(60_000)).reaped, 0, "a reopened body is not idle");
   await sleep(5);
 
   const { reaped } = await sb.reapDeepIdle!(1);
@@ -212,27 +315,37 @@ test("blob staging is advertised only when the channel is actually wired", async
   assert.equal(supportsBlobStaging(wired), true, "wired up, aws can move bytes by reference");
 });
 
-test("a hydrate failure terminates the fresh body instead of cold-starting over the stored snapshot", async () => {
+async function restartFixture() {
   const fake = installFakeMicrovm();
-  const sb = makeSandbox(fake, { snapshotIntervalMs: 0 });
-  const scope = scopeId("personal", "U7");
-  const h1 = await sb.provision(scope);
-  await sb.writeFile(h1, "notes/todo.txt", "buy milk");
-  await sb.teardown(h1);
-  fake.killBody(h1.id);
+  const store = testMap<StoredMicrovm>();
+  const scope = personalScope("restart");
+  const booted: Array<string | undefined> = [];
+  let image: string | undefined;
+  const imageFor = async () => {
+    booted.push(image);
+    return image;
+  };
+  const sb = makeSandbox(fake, { store, snapshotIntervalMs: 60_000, imageFor });
+  const moveTo = (next?: string) => sb.restartComputer!(scope).then(() => void (image = next));
+  const first = await sb.provision(scope);
+  await sb.teardown(first);
+  await sb.writeFile(await sb.provision(scope), "keep.txt", "unsaved");
+  await sb.teardown(first);
+  return { fake, store, scope, booted, sb, moveTo, first };
+}
 
+test("a hydrate failure keeps the stored home, and the next open replaces a body left running", async () => {
+  const { fake, scope, sb, moveTo } = await restartFixture();
+  await moveTo("arn:small");
   fake.failS3Reads = true;
   await assert.rejects(() => sb.provision(scope), /hydration failed/);
-  assert.equal(
-    [...fake.bodies.values()].filter((b) => b.state === "RUNNING").length,
-    0,
-    "the half-provisioned body was terminated, not left orphaned",
-  );
+  assert.ok(![...fake.bodies.values()].some((b) => b.state === "RUNNING"), "the half-provisioned body was terminated");
   assert.equal(fake.s3store.size, 1, "the stored snapshot is untouched");
-
+  const stuck = [...fake.bodies.values()].at(-1)!;
+  stuck.state = "RUNNING";
   fake.failS3Reads = false;
-  const h2 = await sb.provision(scope);
-  assert.equal(await sb.readFile(h2, "notes/todo.txt"), "buy milk");
+  assert.equal(await sb.readFile(await sb.provision(scope), "keep.txt"), "unsaved");
+  assert.equal(stuck.state, "TERMINATED");
 });
 
 test("scope retirement terminates its body and removes only its snapshot, including after restart", async () => {
@@ -296,7 +409,7 @@ test("failed AWS readiness remains discoverable for retirement when immediate te
   const pending = await store.get(personalScope("failed-launch"));
   assert.ok(pending?.provisioning);
   fake.api.waitForState = wait;
-  await assert.rejects(sb.provision(personalScope("failed-launch")), /incomplete provisioning/);
+  await assert.rejects(sb.provision(personalScope("failed-launch")), /unavailable/);
   fake.api.terminate = terminate;
   await makeSandbox(fake, { store }).destroyScope!(personalScope("failed-launch"));
   assert.equal(fake.bodies.get(pending.microvmId)!.state, "TERMINATED");
@@ -409,6 +522,28 @@ test("a computer's chosen image is the microVM image, without the default image'
     [true, undefined],
     [false, "3"],
   ]);
+});
+
+test("restart saves the current home, then the next provision boots the chosen image with it", async () => {
+  const { fake, scope, booted, sb, moveTo } = await restartFixture();
+  for (const image of ["arn:large", undefined]) {
+    await sb.restartComputer!(scope);
+    assert.ok([...fake.bodies.values()].every((body) => body.state === "TERMINATED"));
+    await moveTo(image);
+    assert.equal(await sb.readFile(await sb.provision(scope), "keep.txt"), "unsaved");
+  }
+  assert.deepEqual(booted, [undefined, "arn:large", undefined]);
+});
+
+test("a restart that cannot save the home keeps the machine, its record and its image", async () => {
+  const { fake, store, scope, sb, moveTo, first } = await restartFixture();
+  const before = await store.get(scope);
+  fake.s3.send = async () => {
+    throw new Error("upload refused");
+  };
+  await assert.rejects(moveTo("arn:large"), /saving the home failed, so the computer was not replaced/);
+  assert.deepEqual(await store.get(scope), before);
+  assert.equal((await sb.provision(scope)).id, first.id);
 });
 
 describeTwoTenants("aws tenant separation", (db) => {

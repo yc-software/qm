@@ -2,7 +2,7 @@
 
 Covers: `src/processes/`
 
-A process session is a long-running command on a sandbox computer, tracked by a row in `process_sessions` so it outlives the turn that started it. This directory holds the row store (`ProcessRegistry`), the reaper that kills jobs past `expires_at` and bot-started jobs whose bot may not use the computer, the reconciliation that marks rows `exited` once the sandbox stops running them, and the sweep that retires job computers (sandbox records marked `jobOnly`, created for one background job by `src/core/orchestrator/sandboxes.ts#provisionJobComputer`). Nothing here starts a process: the background-job broker does, and registers the row (`src/connectors/background-exec-broker.ts#deps.registry.register`). Wiring builds the registry, and with it the reaper, only when the sandbox router supports process sessions (`src/wiring.ts#supportsProcessSessions(sandbox)`).
+A process session is a long-running command on a sandbox computer, tracked by a row in `process_sessions` so it outlives the turn that started it. This directory holds the row store (`ProcessRegistry`), the reaper that kills jobs past `expires_at` and bot-started jobs whose bot may not use the computer, the reconciliation that marks rows `exited` once the sandbox stops running them, the sweep that keeps computers with live jobs from suspending, and the sweep that retires job computers (sandbox records marked `jobOnly`, created for one background job by `src/core/orchestrator/sandboxes.ts#provisionJobComputer`). Nothing here starts a process: the background-job broker does, and registers the row (`src/connectors/background-exec-broker.ts#deps.registry.register`). Wiring builds the registry, and with it the reaper, only when the sandbox router supports process sessions (`src/wiring.ts#supportsProcessSessions(sandbox)`).
 
 ## Entry points
 
@@ -11,6 +11,7 @@ A process session is a long-running command on a sandbox computer, tracked by a 
 - `src/processes/process-reaper.ts#createReaperKillHook`: the reaper's `kill` option. Wiring passes only `onExit`, the credential write-back `src/credentials/execute-files.ts#finishProcessCredentials`.
 - `src/processes/job-computers.ts#claimBarredBotJobs`: the reaper's `claimOwed` option.
 - `src/processes/job-computers.ts#createJobComputerSweep`: the reaper's `afterSweep` option.
+- `src/processes/job-computers.ts#createJobWarmSweep`: its own periodic worker (`src/wiring.ts#jobWarmSweeper`), built only when some backend suspends idle computers, on the reaper's interval or half the shortest contact interval if that is less, under leader lease `processes:warm`.
 - `src/processes/reconcile.ts#reconcileProcesses`: called when a turn provisions its scoped computer (`src/core/orchestrator/sandboxes.ts#await reconcileProcesses(`; a failure there is recorded, not thrown) and by the job-computer sweep.
 
 ## Can and can't
@@ -21,6 +22,7 @@ A process session is a long-running command on a sandbox computer, tracked by a 
 - Barred bot jobs (`src/processes/job-computers.ts#claimBarredBotJobs`): for each live job with a `botActor`, calls `src/sandbox/sandbox-resources.ts#assertBotMayUseComputer` with the rule from `src/sandbox/sandbox-resources.ts#botMayUseComputers`. A `SandboxAccessError` (refused, or the computer record is missing) puts the job on the stop list; any other error rejects the whole call. Checks are memoized per (scope, computer, bot actor) within one tenant's batch.
 - Job-computer sweep, per `jobOnly` computer (`src/processes/job-computers.ts#createJobComputerSweep`): still `provisioning` 15 minutes after `createdAt`: retired. `retired` or carrying an `error`: retired again. No registry rows: retired after a 2-minute grace counted from the first sweep that saw it empty. Live rows (status `running`, or credentials pending): provisioned, reconciled, torn down warm, and kept only if a row is still live. Rows but none live: retired. An error for one computer goes to `onError` and the sweep continues.
 - The sweep makes at most one attempt per computer per 5 minutes (`src/processes/job-computers.ts#RETRY_EVERY_MS`) for the stuck-provisioning retire, the retired-or-errored retire, and the provision-and-reconcile. The retire of an empty or finished computer is not throttled; once a destroy has failed the record is `retired` with an `error`, so later retries are.
+- Keeping jobs awake (`src/processes/job-computers.ts#createJobWarmSweep`): a backend whose profile sets `suspendsAfterIdleMs` (only AWS) suspends a computer that gets no inbound traffic, which freezes its jobs. Once a third of that time has passed since the later of its last contact and its newest job's start (`src/wiring.ts#const warmEveryMs`), the sweep lists the computer's processes through `src/sandbox/sandbox.ts#peekProcesses`, which counts as traffic. A live row whose process is gone or has exited is marked `exited`, so contact stops (AWS records `computer_gone` when the MicroVM itself is gone); with credentials pending it stays `running` until a reconcile or the reaper writes them back. One computer's or tenant's failure does not stop the rest, and a slow contact holds them up by at most that third.
 - Reconcile (`src/processes/reconcile.ts#reconcileProcesses`): among the scope's rows on the handle's computer, a `running` row the sandbox no longer lists, or lists as exited, is marked `exited`. `onExit` then runs for those and for finished rows with credentials still pending; failures are collected into one `AggregateError`. It does not look at `expires_at`.
 - Kinds: `register` rejects any kind other than `build`, `dev-server`, `background` (`src/processes/process-registry.ts#process kind not declared`). The only non-test `register` call passes `background` (`src/connectors/background-exec-broker.ts#kind: "background"`); `build` and `dev-server` rows are created only by tests.
 - Expiry is fixed at `register` (`expiresAt = now + ttlMs`). Nothing extends it: no registry method and no other code updates `expires_at`.
@@ -32,38 +34,39 @@ A process session is a long-running command on a sandbox computer, tracked by a 
 - `credential_files` is JSON kept until credential write-back finishes; `credentialsPending` is true while it is non-null (`src/processes/process-registry.ts#credentialsPending: true`).
 - `bot_actor` is not written by `register`. `claimLiveBotJobs` fills it first: the SQL function sets it from the row's run to the actor id for a bot's run and to `''` otherwise (`db/schema.sql#fill_process_session_bot_actors`). A record has no `botActor` before that.
 - SQL functions `claim_expired_process_sessions` and `claim_live_bot_process_sessions` (`db/schema.sql#claim_expired_process_sessions`): return `(tenant_id, process_id)` across tenants, skipping tenants whose settings say `serving: false` (`db/schema.sql#qm_serving_tenants`).
-- In memory, per process, lost on restart: the job-computer sweep's `attemptedAt` and `emptySince` maps (a restart restarts the 2-minute grace and clears the 5-minute throttle), and the reaper's interval timer.
+- In memory, per process, lost on restart: the job-computer sweep's `attemptedAt` and `emptySince` maps and the warm sweep's `contactedAt` (each replica keeps its own, so losing it or changing lease holder only makes a contact come sooner; a restart restarts the 2-minute grace and clears the 5-minute throttle), and the reaper's interval timer.
 
 ## Already here, don't rebuild
 
 - Listing jobs: `listLive`, `liveByScope`; for a session's job list `backgroundJobsFor` (running background jobs in the scope plus any background job of that `sessionRef`, running first, newest first).
 - Finding a job to reattach to: `runningJobStartedBy` matches scope, computer, command and the starting run's actor id and bot flag (`src/connectors/background-exec-broker.ts#runningJobStartedBy` is the caller).
 - TERM then KILL exists twice. The reaper's `src/processes/process-reaper.ts#createReaperKillHook` (5 s, 2 s) handles expiry and barred bots. A turn stopping a job goes through the broker's own `stop` (2 s, 1 s; `src/connectors/background-exec-broker.ts#DEFAULT_TERM_GRACE_MS`).
-- Marking vanished jobs exited: `src/processes/reconcile.ts#reconcileProcesses`.
+- Marking vanished jobs exited: `src/processes/reconcile.ts#markEnded` from a process listing, `src/processes/reconcile.ts#reconcileProcesses` from an open computer.
 - Claim across tenants, then work inside each: see `src/tenants/INDEX.md` (Already here).
 - `src/runs/reaper.ts#createReaper` is a different reaper: it works on runs (`reapExpired`), not processes.
 
 ## Files
 
-| File                                | What it is                                                                                                                                                          |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/processes/process-registry.ts` | `ProcessRegistry` over `process_sessions` (`createPostgresProcessRegistry`); types `ProcessRecord`, `ProcessKind`, `ProcessStatus`, `JobStarter`; `isDeclaredKind`. |
-| `src/processes/process-reaper.ts`   | `createProcessReaper` (leased periodic sweep) and `createReaperKillHook` (TERM, KILL, `onExit`).                                                                    |
-| `src/processes/job-computers.ts`    | `claimBarredBotJobs` (bot jobs whose bot lost the computer) and `createJobComputerSweep` (retire idle, finished or stuck job computers).                            |
-| `src/processes/reconcile.ts`        | `reconcileProcesses`: mark rows exited when the sandbox no longer runs them, then run `onExit`.                                                                     |
+| File                                | What it is                                                                                                                                                                                                            |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/processes/process-registry.ts` | `ProcessRegistry` over `process_sessions` (`createPostgresProcessRegistry`); types `ProcessRecord`, `ProcessKind`, `ProcessStatus`, `JobStarter`; `isDeclaredKind`.                                                   |
+| `src/processes/process-reaper.ts`   | `createProcessReaper` (leased periodic sweep) and `createReaperKillHook` (TERM, KILL, `onExit`).                                                                                                                      |
+| `src/processes/job-computers.ts`    | `claimBarredBotJobs` (bot jobs whose bot lost the computer), `createJobWarmSweep` (contact computers with live jobs before they suspend) and `createJobComputerSweep` (retire idle, finished or stuck job computers). |
+| `src/processes/reconcile.ts`        | `markEnded`: mark rows exited when the sandbox no longer runs them. `reconcileProcesses`: do that on an open computer, then run `onExit`.                                                                             |
 
 ## Tests
 
 - Runner and Postgres needs: root `INDEX.md` (Tests). The sandbox is a fake, except in `test/execute-file-credentials.test.ts`, which runs real child processes on the host.
 - `test/process-reaper.test.ts`: a row is marked `reaped` only after a confirmed kill; TERM then KILL; a failed kill is retried next sweep; only the lease holder's timer sweeps. Uses short real sleeps.
 - `test/process-registry.test.ts`: expiry stamp, undeclared kinds rejected, `claimExpired` leaves status alone, credential files persist across a new registry until cleared, bot-run jobs are claimed as bot jobs.
-- `test/job-computers.test.ts`: retire only after jobs exit and write back; the grace period; the 15-minute provisioning limit; the 5-minute retry.
+- `test/job-computers.test.ts`: retire only after jobs exit and write back; the grace period; the 15-minute provisioning limit; the 5-minute retry; a computer that suspends when idle is contacted only while a job is live on it.
 - `test/swarm-bot-computers.test.ts`: a bot's jobs are stopped once a person uses or directs its computers (`claimBarredBotJobs` through the reaper).
 - `test/durable-process-sessions.test.ts`: a live row keeps the computer warm at turn end; an exited or vanished one is reconciled. `test/execute-file-credentials.test.ts`: credential write-back at exit, and retry of a failed save.
 - `test/tenant-background-sweeps.test.ts`, `test/tenant-background-serving.test.ts`: the sweeps work each row under its own tenant; claims skip a tenant with `serving: false`.
 
 ## Traps
 
+- Do not keep a computer awake by provisioning it: on AWS that can replace a MicroVM older than `rotateAfterSeconds` (`src/sandbox/aws-sandbox.ts#rotateAfterMs`), which stops the job.
 - The claim functions do not lock rows or change `status`. Exclusivity comes only from the leader lease around `sweepNow`. `claimLiveBotJobs` does write: it fills `bot_actor`.
 - `markStatus` updates by `process_id` with no check of the current status, so it returns true whenever the row exists (`src/processes/process-registry.ts#async markStatus`). The reaper's `running` check is a separate earlier read.
 - `get`, `listByScope`, `liveByScope`, `listLive`, `markStatus`, `delete`, `credentialFiles` and `setCredentialFiles` have no `tenant_id` predicate; see tenant scoping in `src/persistence/INDEX.md`. Only `backgroundJobsFor`, `runningJobStartedBy` and `getMany` take a `Tenant`.

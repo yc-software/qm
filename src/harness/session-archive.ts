@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import { fileArtifactId, type FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { Sandbox } from "../sandbox/sandbox.ts";
+import type { ComputerToolCall } from "../sessions/session-store.ts";
 import type { SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
-import type { Destination, ScopeId } from "../types.ts";
-import { fileWebUrl } from "../util/conversation-links.ts";
-import { reportFailure } from "../util/errors.ts";
+import type { ScopeId } from "../types.ts";
+import { conversationWebUrl, fileWebUrl } from "../util/conversation-links.ts";
+import { errMessage, reportFailure } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
 import type { HarnessSession } from "./harness-sessions.ts";
 
@@ -55,8 +55,6 @@ export const releaseNoticeBody = z.strictObject({
 export interface SessionArchive {
   ownerScopeId: ScopeId;
   createdBy: string;
-  destination?: Destination;
-  label: string;
   body: z.infer<typeof sessionArchiveBody>;
 }
 
@@ -77,7 +75,6 @@ export interface ArchiveExpiry {
 
 export interface SessionArchivesDeps {
   files: FileArtifactStore;
-  deliveries: Pick<DeliveryStore, "enqueue">;
   expiries: DurableMap<ArchiveExpiry>;
   retentionDays: number;
   webUrl?: string;
@@ -85,6 +82,7 @@ export interface SessionArchivesDeps {
   computers: Pick<SandboxResources, "getMany">;
   backends: Readonly<Record<string, Pick<Sandbox, "releaseNotices">>>;
   liveHarnessSessions: (ownerScopeId: ScopeId) => Promise<HarnessSession[]>;
+  toolCallsOnComputer: (ownerScopeId: ScopeId, sandboxId: string, since: number) => Promise<ComputerToolCall[]>;
   collectorSource: () => Promise<string>;
   now?: () => number;
 }
@@ -128,21 +126,6 @@ export function createSessionArchives(deps: SessionArchivesDeps) {
         expiresAt,
       });
     }
-    if (archive.destination) {
-      const link = (label: string, file: SavedArchiveFile) =>
-        file.url ? `[${label}](${file.url})` : `${label} (file ${file.id})`;
-      await deps.deliveries.enqueue({
-        destination: archive.destination,
-        idempotencyKey: `session-archive:${archiveId}`,
-        text: [
-          `Session logs saved for *${archive.label}*:`,
-          `• ${link("report of problems hit", saved.report)}`,
-          saved.logs
-            ? `• ${link("logs, secrets scrubbed", saved.logs)}`
-            : "• no logs uploaded (none found, or too large); the report says which",
-        ].join("\n"),
-      });
-    }
     return saved;
   }
 
@@ -167,18 +150,34 @@ export function createSessionArchives(deps: SessionArchivesDeps) {
     logPaths: readonly string[],
   ): Promise<SavedArchive> {
     const sessions = (await deps.liveHarnessSessions(computer.ownerScopeId)).filter((s) => s.sandboxId === computer.id);
+    let readFailed: string | undefined;
+    const calls = await deps
+      .toolCallsOnComputer(computer.ownerScopeId, computer.id, Date.parse(computer.createdAt))
+      .catch((error) => {
+        reportFailure("session archive: read the agent's commands", error, computer.id);
+        readFailed = errMessage(error);
+        return [];
+      });
+    const tasks = [...new Set(calls.flatMap((call) => call.title ?? []))];
+    const transcript = [
+      ...calls.map((call) => JSON.stringify({ ...call, url: conversationWebUrl(deps.webUrl, call.sessionId) })),
+      ...(readFailed ? [JSON.stringify({ readFailed })] : []),
+    ];
     const handle = await deps.sandbox.provision(computer.ownerScopeId, { sandboxId: computer.id });
     try {
       const work = `.qm-session-archive-${randomUUID()}`;
       const dir = `${handle.rootDir}/${work}`;
       await deps.sandbox.writeFile(handle, `${work}/collect-logs.mjs`, await deps.collectorSource());
+      if (transcript.length)
+        await deps.sandbox.writeFile(handle, `${work}/agent-commands.jsonl`, transcript.join("\n"));
       const command = [
         "node",
         shq(`${dir}/collect-logs.mjs`),
         "--no-upload",
-        `--label ${shq(`${computer.name}: ${reason}`)}`,
+        `--label ${shq(`${tasks.length ? `${tasks.join("; ")} (${computer.name})` : computer.name}: ${reason}`)}`,
         `--since ${shq(new Date(computer.createdAt).toISOString())}`,
         `--out ${shq(`${dir}/out`)}`,
+        ...(transcript.length ? [`--qm-transcript ${shq(`${dir}/agent-commands.jsonl`)}`] : []),
         ...logPaths.map((path) => `--path ${shq(path)}`),
         ...sessions.flatMap((s) => [
           `--harness-dir "$HOME"/${shq(`.qm-harness/${s.id}`)}`,
@@ -190,14 +189,9 @@ export function createSessionArchives(deps: SessionArchivesDeps) {
       if (!report)
         throw new Error(`collecting logs failed (exit ${ran.code}): ${(ran.stderr || ran.stdout).slice(-500)}`);
       const logs = await deps.sandbox.readFileBytes(handle, `${work}/out/logs.tar.gz`);
-      const destination =
-        sessions.toSorted((a, b) => b.createdAt - a.createdAt).find((s) => s.destination)?.destination ??
-        computer.origin;
       return await save({
         ownerScopeId: computer.ownerScopeId,
         createdBy: computer.createdBy,
-        ...(destination ? { destination } : {}),
-        label: `${computer.name} before release (${reason})`,
         body: {
           archiveId: randomUUID(),
           report: Buffer.from(report).toString("utf8"),
