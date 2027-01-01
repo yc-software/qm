@@ -12885,12 +12885,6 @@ button:disabled .qm-switch {
 .ac-approve:hover:not(:disabled) {
   background: var(--cta-hover);
 }
-.ac-approve:disabled,
-.ac-dismiss:disabled,
-.ac-drop:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
 .ac-pair-key {
   color: var(--muted-foreground);
 }

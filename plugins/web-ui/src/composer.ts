@@ -1243,7 +1243,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function composerApprovalPanel(approvals: PendingApproval[], docked = false): TemplateResult {
     const resolving = ctx.chat.state.resolvingApprovals;
-    const busy = resolving.size > 0 || impersonating();
+    const busy = resolving.size > 0;
     const decide = (decision: ApprovalAnswer): void => {
       if (resolving.has(decision.requestId)) return;
       widened.delete(cardKey(approvals));
@@ -1255,6 +1255,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const scope = scopeFor(approvals);
     return html`<div class="composer-approval-panel ${docked ? "docked" : ""}">
       ${approvalCard(approvals, {
+        viewOnly: impersonating(),
         docked,
         typing: docked && !!composerState.draft.trim() && declinedByReply(approvals).length > 0,
         busy,

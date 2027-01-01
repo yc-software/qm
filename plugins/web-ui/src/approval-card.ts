@@ -30,6 +30,7 @@ function grantNote(a: PendingApproval, scope: GrantScope, count: number): Templa
 }
 
 export interface ApprovalCardOptions {
+  viewOnly: boolean;
   docked: boolean;
   typing: boolean;
   busy: boolean;
@@ -113,7 +114,7 @@ function approvalBody(a: PendingApproval): TemplateResult {
 
 function grantChoice(approvals: PendingApproval[], o: ApprovalCardOptions): TemplateResult | typeof nothing {
   const scopes = offeredScopes(approvals);
-  if (scopes.length < 2) return nothing;
+  if (o.viewOnly || scopes.length < 2) return nothing;
   return html`<div class="ac-grant">
     <div class="settings-choice" role="radiogroup" aria-label="How long this approval lasts">
       ${scopes.map(
@@ -136,7 +137,7 @@ function grantChoice(approvals: PendingApproval[], o: ApprovalCardOptions): Temp
 }
 
 function footer(count: number, o: ApprovalCardOptions): TemplateResult | typeof nothing {
-  if (o.docked) return nothing;
+  if (o.docked || o.viewOnly) return nothing;
   return html`<div class="ac-actions">
     <button type="button" class="ac-approve" ?disabled=${o.busy} @click=${o.approveAll}>
       ${approveLabel(count, o.scope)}
@@ -166,7 +167,7 @@ function card(
 ) {
   const n = approvals.length;
   const escape = (e: KeyboardEvent): void => {
-    if (e.key !== "Escape" || e.defaultPrevented || o.busy) return;
+    if (e.key !== "Escape" || e.defaultPrevented || o.busy || o.viewOnly) return;
     e.preventDefault();
     o.declineAll();
   };
@@ -179,9 +180,19 @@ function card(
     <header class="ac-head">
       <span class="ac-eyebrow">${eyebrow(approvals)}</span>
       ${toolLine(tool)}
-      <button type="button" class="ac-dismiss" aria-keyshortcuts="Escape" ?disabled=${o.busy} @click=${o.declineAll}>
-        ${n > 1 ? "Decline all" : "Decline"}
-      </button>
+      ${
+        o.viewOnly
+          ? nothing
+          : html`<button
+              type="button"
+              class="ac-dismiss"
+              aria-keyshortcuts="Escape"
+              ?disabled=${o.busy}
+              @click=${o.declineAll}
+            >
+              ${n > 1 ? "Decline all" : "Decline"}
+            </button>`
+      }
     </header>
     ${body} ${footer(n, o)}
   </section>`;
@@ -215,7 +226,8 @@ interface Row {
   tool?: string;
 }
 
-function rowButton(row: Row, o: ApprovalCardOptions, approved: boolean): TemplateResult {
+function rowButton(row: Row, o: ApprovalCardOptions, approved: boolean): TemplateResult | typeof nothing {
+  if (o.viewOnly) return nothing;
   const label = approved ? "Approve this one" : "Decline this one";
   const scope = approved ? { scope: "once" as const } : {};
   return html`<button

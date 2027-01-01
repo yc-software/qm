@@ -59,8 +59,8 @@ for (const path of [`/s/${SESSION.id}`, "/settings/connections"])
       assert.equal(document.querySelector(".multi-select-bar"), null);
       assert.equal(document.querySelector('.members-button[aria-label*="add people"]'), null);
       if (path.startsWith("/s/")) {
-        await settle(() => document.querySelector(".ac-approve") !== null);
-        assert.equal(document.querySelector<HTMLButtonElement>(".ac-approve")?.disabled, true);
+        await settle(() => document.querySelector(".ac-card") !== null);
+        assert.equal(document.querySelector(".ac-card button"), null);
         assert.equal(h.visibleConversation().composer.keyboardApproval(), null);
         await settle(() => document.querySelector(".queued-chip, .side-chat-marker") !== null);
         assert.match(document.querySelector(".chat-bottom-dock .subagent-row")?.textContent ?? "", /Kid/);
