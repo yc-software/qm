@@ -11,6 +11,7 @@ export interface CreateTriggerInput {
   createdBy: string;
   destination?: Destination;
   botActor?: boolean;
+  continuesRunId?: string | undefined;
 }
 
 export function contentPart(value: unknown): string {
@@ -45,6 +46,7 @@ export function buildTriggerBase(input: CreateTriggerInput, id: string, createdA
     createdAt,
     ...(input.destination ? { destination: input.destination } : {}),
     ...(input.botActor ? { botActor: true } : {}),
+    ...(input.continuesRunId ? { continuesRunId: input.continuesRunId } : {}),
   };
 }
 

@@ -317,7 +317,8 @@ async function openResource(
   }
   authorize?.(access);
   const policy = JSON.stringify({ egress, credentialScopeId });
-  if (cached?.ready && cached.policy === policy) return cached.ready;
+  const ready = cached?.policy === policy && cached.ready;
+  if (ready && ready.restarts === resource.restarts) return ready;
   return openSlot(
     pool,
     key,
@@ -452,9 +453,15 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
       handle,
       processId,
     );
+  const restarted = async ({ resourceId, restarts }: SandboxHandle): Promise<boolean> =>
+    !!resourceId && (await deps.sandboxResources?.get(resourceId))?.restarts !== restarts;
   const provision = async (eager = false): Promise<SandboxHandle> => {
     if (!eager) scopedUsed = true;
-    const opening = pool.get(SCOPED)?.opening;
+    let opening = pool.get(SCOPED)?.opening;
+    if (opening && (await restarted(await opening))) {
+      const latest = pool.get(SCOPED)?.opening;
+      opening = latest === opening ? null : latest;
+    }
     const handle = opening
       ? await opening
       : await openSlot(pool, SCOPED, (slot) =>

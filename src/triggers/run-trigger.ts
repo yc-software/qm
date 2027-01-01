@@ -74,6 +74,7 @@ export interface TriggerSpec extends Pick<
   | "botActor"
   | "approval"
   | "displayText"
+  | "continuesRunId"
 > {
   runtime?: import("../agent/agent.ts").RuntimeChoice | null;
   title?: string;
@@ -549,6 +550,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       ...(spec.attachments?.length ? { attachments: spec.attachments } : {}),
       ...(spec.readOnly ? { readOnly: true } : {}),
       ...(spec.approval ? { approval: spec.approval } : {}),
+      ...(spec.continuesRunId ? { continuesRunId: spec.continuesRunId } : {}),
       ...(spec.memoryNotebookOnly ? { memoryNotebookOnly: true } : {}),
       ...(typeof spec.turnWallClockMs === "number" ? { turnWallClockMs: spec.turnWallClockMs } : {}),
       ...(liveDelivery ? { surfaceTools: true, addressed: true } : {}),

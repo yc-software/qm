@@ -48,7 +48,7 @@ export function createTurnSkills(ctx: TurnSkillsContext) {
   const skillsRoot = (r: SkillResolution) => `${SKILLS_ROOT}/${turnSessionKey}/${treeIdentity(r.skill!)}`;
   const laidTrees = new Set<string>();
   const materializeSkillTree = async (handle: SandboxHandle, r: SkillResolution): Promise<void> => {
-    const treeKey = `${handle.resourceId ?? handle.id}:${skillDir(skillsRoot(r), r)}`;
+    const treeKey = `${handle.resourceId ?? handle.id}:${handle.restarts}:${skillDir(skillsRoot(r), r)}`;
     if (laidTrees.has(treeKey)) return;
     try {
       const bundles = r.screenedBundles ?? (deps.skillBundles ? await loadActiveBundles(deps.skillBundles, [r]) : []);

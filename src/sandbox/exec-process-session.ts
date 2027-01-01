@@ -42,6 +42,8 @@ const REAP_SH = [
   `_bootid() { ${BOOT_ID_SH}; }`,
   `_reap() { if [ -s "$1/code" ]; then return 0; fi; b=$(_bootid); o=$(cat "$1/boot" 2>/dev/null || true); if [ -n "$b" ] && [ -n "$o" ] && [ "$b" != "$o" ]; then ${writeCodeSh("$1", REBOOT_RC)}; fi; return 0; }`,
 ].join("\n");
+export const endUnfinishedSessionsSh = (homeDir: string): string =>
+  `for d in ${shq(homeDir)}/.agent-proc/*/; do [ -d "$d" ] || continue; ${writeCodeSh("$d", REBOOT_RC)}; done`;
 const DEFAULT_MAX_BYTES = 64 * 1024;
 const ALLOWED_SIGNALS = new Set(["TERM", "KILL", "INT", "HUP", "QUIT"]);
 const ID_RE = /^[0-9a-f-]{36}$/;
