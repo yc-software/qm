@@ -2,17 +2,19 @@ import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { answersPersonInChat } from "../core/turn-origin.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
+import type { Tenant } from "../tenants/context.ts";
 import { delegatedAuthorization, isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 
-export async function liveBrokerRun(
-  runs: Pick<RunStore, "get">,
-  claims: Pick<CapabilityClaims, "actorId" | "runId" | "runLeaseToken" | "threadRef">,
-) {
+type RunClaims = Pick<CapabilityClaims, "actorId" | "runId" | "runLeaseToken" | "threadRef">;
+
+export async function brokerRun(runs: Pick<RunStore, "get">, claims: RunClaims) {
   const run = claims.runId ? await runs.get(claims.runId) : undefined;
-  return run &&
-    run.request.actor.id === claims.actorId &&
-    run.sessionId === claims.threadRef &&
-    run.status === "running" &&
+  return run?.request.actor.id === claims.actorId && run.sessionId === claims.threadRef ? run : undefined;
+}
+
+export async function liveBrokerRun(runs: Pick<RunStore, "get">, claims: RunClaims) {
+  const run = await brokerRun(runs, claims);
+  return run?.status === "running" &&
     run.leaseToken &&
     run.leaseToken === claims.runLeaseToken &&
     (run.leaseExpiresAt ?? 0) > Date.now()
@@ -29,6 +31,13 @@ export async function watchChatRun(deps: BrokerChatDeps, live: Run, replyId: str
   if (live.id === replyId) return brokerChatRun(deps, live, replyId);
   if (live.request.conversation.threadRef !== live.sessionId) return;
   return delegationReply(deps, live, replyId);
+}
+
+async function openingChatRun(deps: BrokerChatDeps, live: Run, replyId: string) {
+  const { approval } = live.request;
+  if (!approval) return watchChatRun(deps, live, replyId);
+  const answered = await originalChatReply(deps.runs, live, replyId);
+  return approval.approved && answered?.sessionId === live.sessionId ? answered : undefined;
 }
 
 export async function delegatedChatRun(deps: BrokerChatDeps, live: Run, replyId?: string) {
@@ -66,4 +75,22 @@ export async function originalChatReply(runs: Pick<RunStore, "get">, live: Run, 
     answersPersonInChat(run.request, run.request.conversation.kind)
   )
     return run;
+}
+
+export async function requestingRun(
+  tenant: Tenant,
+  deps: BrokerChatDeps & { runs: Pick<RunStore, "lineage"> },
+  live: Run,
+  replyId?: string,
+) {
+  const answered = replyId ? await openingChatRun(deps, live, replyId) : undefined;
+  if (replyId && !answered) return;
+  const asked = (await deps.runs.lineage(tenant, [live.id]))
+    .filter(({ id, request }) => id !== live.id && answersPersonInChat(request, request.conversation.kind))
+    .sort((a, b) => b.createdAt - a.createdAt);
+  const run = answered ?? asked[0];
+  if (!run) return;
+  if (!asked.every((other) => other.sessionId === run.sessionId && other.request.actor.id === run.request.actor.id))
+    return "ambiguous";
+  if (run.request.actor.id === live.request.actor.id || run.sessionId === live.sessionId) return run;
 }

@@ -46,14 +46,15 @@ export function createRunReads(
     async lineage(tenant, runIds) {
       const rows = await pg.forTenant(tenant).q(
         `WITH RECURSIVE ${runLineage("runs r WHERE r.tenant_id = $1 AND r.id = ANY($2::text[])")}
-         SELECT r.id, r.session_id,
-                (w.req || '{"text":""}') - '{displayText,attachments,priorTurns,overheard}'::text[] #- '{origin,screenData}' AS request
+         SELECT r.id, r.session_id, r.created_at,
+                (w.req || '{"text":""}') - '{attachments,priorTurns,overheard}'::text[] #- '{origin,screenData}' AS request
          FROM work w JOIN runs r ON r.tenant_id = w.tenant_id AND r.id = w.id`,
         [tenant.id, runIds],
       );
       return rows.map((row) => ({
         id: row.id as string,
         sessionId: row.session_id as string,
+        createdAt: Number(row.created_at),
         request: row.request as Run["request"],
       }));
     },
