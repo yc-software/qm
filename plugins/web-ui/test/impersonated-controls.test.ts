@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { harness, SESSION, settle } from "./deep-link-boot-fixture.ts";
+import { harness, runtimeConfig, SESSION, settle } from "./deep-link-boot-fixture.ts";
 
 for (const path of [`/s/${SESSION.id}`, "/settings/connections"])
   test(`impersonating draws a notice instead of refused controls at ${path}`, async () => {
@@ -8,10 +8,15 @@ for (const path of [`/s/${SESSION.id}`, "/settings/connections"])
     const writes: string[] = [];
     const h = await harness({
       path,
-      listSessions: [{ ...SESSION, unread: true }],
+      listSessions: [
+        { ...SESSION, unread: true },
+        { ...SESSION, id: "other", threadRef: "web:tester:other", title: "Other chat" },
+      ],
+      approvals: () => [{ requestId: "a-1", command: "git push", reason: "ask", subagent: "Kid", blocksInput: false }],
       api: (asked, init) => {
         if ((init?.method ?? "GET") !== "GET") writes.push(asked);
         if (asked === "/me") return Response.json(me);
+        if (asked.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
         if (asked.endsWith("/members")) return Response.json({ chat: { members: [], canAdd: true, canRemove: true } });
         return undefined;
       },
@@ -29,6 +34,16 @@ for (const path of [`/s/${SESSION.id}`, "/settings/connections"])
       row?.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }));
       assert.equal(document.querySelector(".multi-select-bar"), null);
       assert.equal(document.querySelector('.members-button[aria-label*="add people"]'), null);
+      if (path.startsWith("/s/")) {
+        await settle(() => document.querySelector(".ac-approve") !== null);
+        assert.equal(document.querySelector<HTMLButtonElement>(".ac-approve")?.disabled, true);
+        assert.equal(h.visibleConversation().composer.keyboardApproval(), null);
+        const hover = new window.MouseEvent("pointermove", { bubbles: true });
+        Object.defineProperty(hover, "pointerType", { value: "mouse" });
+        document.querySelector('.session-row a[href$="/other"]')?.dispatchEvent(hover);
+        await settle(() => document.querySelector(".chat-peek-card") !== null);
+        assert.ok(document.querySelector(".chat-peek-card"));
+      }
     } finally {
       await h.close();
     }

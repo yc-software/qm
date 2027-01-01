@@ -1366,7 +1366,9 @@ export function sessionRow(s: CoreSession, projectChild = false, source = true):
         @dragstart=${(e: DragEvent) => onSessionDragStart(e, s)}
         @dragend=${() => endSessionDrag()}
         @pointermove=${(e: PointerEvent) =>
-          peekOnHover(e, () => (selectable && !isActiveRow(s) && !sessionsState.openMenuId ? sessionPeek(s) : null))}
+          peekOnHover(e, () =>
+            saved && !botRailLayout() && !isActiveRow(s) && !sessionsState.openMenuId ? sessionPeek(s) : null,
+          )}
         @pointerleave=${leavePeek}
         @mousedown=${(e: MouseEvent) => {
           if (selectable && e.shiftKey) e.preventDefault();
@@ -1471,7 +1473,7 @@ function liftForDragSnapshot(target: EventTarget | null): void {
 }
 
 export function onSessionDragStart(e: DragEvent, s: CoreSession): void {
-  if (!s.id) {
+  if (!s.id || (s.parentSessionId && appState.me?.impersonatedBy)) {
     e.preventDefault();
     return;
   }

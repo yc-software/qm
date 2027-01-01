@@ -2476,6 +2476,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   function keyboardApproval(): (() => void) | null {
     const docked = dockedApprovals();
     if (
+      appState.me?.impersonatedBy ||
       !ctx.visible() ||
       !docked.length ||
       composerState.draft.trim() ||
