@@ -53,6 +53,7 @@ export interface LoopPatch {
   state?: LoopState;
   playbookEdit?: PlaybookEdit;
   restore?: Loop;
+  health?: LoopHealth;
   quarantineClearedBy?: string;
   quarantineClearedAt?: number;
 }
@@ -213,6 +214,7 @@ export function createLoopStore(backing: DurableMap<Loop>): LoopStore {
         if (patch.triage !== undefined) fields.triage = mergeTriage(loop.triage, patch.triage);
         if (patch.cronId !== undefined) fields.cronId = patch.cronId;
         if (patch.state !== undefined) Object.assign(fields, stateFields(patch.state));
+        if (patch.health !== undefined) fields.health = patch.health;
         if (patch.quarantineClearedBy !== undefined) fields.quarantineClearedBy = patch.quarantineClearedBy;
         if (patch.quarantineClearedAt !== undefined) fields.quarantineClearedAt = patch.quarantineClearedAt;
         if (patch.playbookEdit !== undefined && patch.playbookEdit.playbook !== loop.playbook) {

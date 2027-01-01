@@ -396,12 +396,13 @@ test("clearing quarantine raises an approval card and the approved clearance is 
   const created = await call(deps, "POST", "/v1/loops", CREATE);
   const id = (created.body as { loop: Loop }).loop.id;
   await call(deps, "PATCH", `/v1/loops/${id}`, { state: "quarantined" }, "josh", "capability", unsigned);
-  for (const state of ["paused", "archived"]) {
+  cardRaised(await call(deps, "PATCH", `/v1/loops/${id}`, { state: "enabled" }, "josh", "capability", unsigned));
+  for (const [state, status] of Object.entries({ paused: 409, archived: 200 })) {
     const stopped = await call(deps, "PATCH", `/v1/loops/${id}`, { state }, "ada", "source", { isAdmin: true });
-    assert.equal(stopped.status, 409);
+    assert.equal(stopped.status, status);
   }
   cardRaised(await call(deps, "PATCH", `/v1/loops/${id}`, { state: "enabled" }, "josh", "capability", unsigned));
-  assert.equal((await deps.store.get(id))?.state, "quarantined");
+  assert.equal((await deps.store.get(id))?.state, "archived");
   const cleared = await call(deps, "PATCH", `/v1/loops/${id}`, { state: "enabled" });
   const loop = (cleared.body as { loop: Loop }).loop;
   assert.equal(loop.quarantineClearedBy, "josh");

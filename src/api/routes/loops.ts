@@ -349,11 +349,13 @@ async function applyLoopPatch(ctx: ApiCtx): Promise<void> {
         message: "state must be enabled|paused|quarantined|archived",
       });
     patch.state = b.state as LoopState;
-    if (requiresReactivation(loop.state) && patch.state !== loop.state) {
+    if (loop.state === "quarantined" && patch.state === "archived") {
+      patch.health = "quarantined";
+    } else if (requiresReactivation(loop.state) && patch.state !== loop.state) {
       if (patch.state !== "enabled")
         return sendJson(ctx.res, 409, { error: "conflict", message: `Loop is ${loop.state}.` });
       if (!(await requireSignOff(ctx, `Re-enable loop "${loop.name}"`))) return;
-      if (loop.state === "quarantined") {
+      if (loop.state === "quarantined" || loop.health === "quarantined") {
         patch.quarantineClearedBy = acting.actorId;
         patch.quarantineClearedAt = Date.now();
       }
