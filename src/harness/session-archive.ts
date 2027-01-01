@@ -23,12 +23,7 @@ export const SESSION_ARCHIVE_MAX_BODY_BYTES = Math.ceil((MAX_LOGS_BYTES * 4) / 3
 
 export const sessionArchiveBody = z.strictObject({
   archiveId: z.uuid(),
-  label: z
-    .string()
-    .trim()
-    .min(1)
-    .transform((label) => label.slice(0, 300))
-    .optional(),
+  label: z.string().trim().min(1).optional(),
   report: z
     .string()
     .min(1)
@@ -48,7 +43,6 @@ export const releaseNoticeBody = z.strictObject({
     .string()
     .trim()
     .min(1)
-    .transform((reason) => reason.slice(0, 300))
     .refine((reason) => !reason.includes("<") && !reason.includes(">"), "reason may not contain < or >"),
 });
 
