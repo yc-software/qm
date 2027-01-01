@@ -33,7 +33,10 @@ export interface MonitorStore {
   delete(id: string): Promise<void>;
   deleteDefunct(now: number): Promise<number>;
   advance(id: string, fields: { cursor: number; tail?: string; firedAt?: number }): Promise<void>;
-  update(id: string, fields: { instructions?: string; pattern?: string; cursor?: number }): Promise<void>;
+  update(
+    id: string,
+    fields: { instructions?: string; pattern?: string; cursor?: number; continuesRunId?: string },
+  ): Promise<void>;
   recordError(id: string, error: string): Promise<void>;
 }
 

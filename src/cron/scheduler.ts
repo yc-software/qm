@@ -345,6 +345,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           threadRef,
           surface: "cron",
           sourceId: cron.id,
+          ...(cron.continuesRunId ? { continuesRunId: cron.continuesRunId } : {}),
           ...(!cron.fullAutonomy || !ownerCronContext(cron) ? { requireCronApprovals: true } : {}),
           ...(cron.connectorSource ? { connectorSource: cron.connectorSource } : {}),
           redrivesHandOff: true,
