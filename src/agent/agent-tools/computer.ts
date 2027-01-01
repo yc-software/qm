@@ -204,10 +204,25 @@ export function computerTools(kit: ToolKit) {
   const sandboxActions = ["status", "restart", "list", "create", ...(opts?.botActor ? [] : ["set_default"]), "retire"];
   const memorySizedBackends = opts?.memorySizedBackends ?? [];
   const sandboxImages = opts?.sandboxImages ?? [];
+  const imageRestartBackends = opts?.imageRestartBackends ?? [];
+  const imageKinds = [
+    ...(sandboxImages.length ? [Type.String({ enum: sandboxImages })] : []),
+    ...(imageRestartBackends.length ? [Type.Null()] : []),
+  ];
+  const imageUse = [
+    ...(sandboxImages.length
+      ? ["create: boot this named image instead of the provider's default; list shows which providers offer it."]
+      : []),
+    ...(imageRestartBackends.length
+      ? [
+          `restart (${imageRestartBackends.join(", ")} only): move to this image, or null for the default, keeping the home; omit to keep the image.`,
+        ]
+      : []),
+  ].join(" ");
   const sandboxManagement = defineTool({
     name: "sandbox",
     label: "sandbox",
-    description: `Manage sandbox computers. list: providers, inventory, this scope's default. create: a blank sandbox (default unchanged). ${opts?.botActor ? "" : "set_default: route commands there (null clears). "}status: health. restart: stop processes, recover state where supported. retire: delete (not while default or running jobs). If work needs a computer and there is no default, ${opts?.botActor ? "list or create one and pass its sandbox_id" : "run the command anyway: the first one creates a computer on the default provider and makes it the default"}; report blocked only if creation fails. Durable outputs belong in git or Files.`,
+    description: `Manage sandbox computers. list: providers, inventory, this scope's default. create: a blank sandbox (default unchanged). ${opts?.botActor ? "" : "set_default: route commands there (null clears). "}status: health. restart: stop every run's processes, recover state where supported; files written meanwhile may be lost. retire: delete (not while default or running jobs). If work needs a computer and there is no default, ${opts?.botActor ? "list or create one and pass its sandbox_id" : "run the command anyway: the first one creates a computer on the default provider and makes it the default"}; report blocked only if creation fails. Durable outputs belong in git or Files.`,
     parameters: Type.Object({
       action: Type.String({ enum: sandboxActions }),
       sandbox_id: Type.Optional(
@@ -232,24 +247,14 @@ export function computerTools(kit: ToolKit) {
             ),
           }
         : {}),
-      ...(sandboxImages.length
-        ? {
-            image: Type.Optional(
-              Type.String({
-                enum: sandboxImages,
-                description:
-                  "create: boot this named image instead of the provider's default; list shows which providers offer it.",
-              }),
-            ),
-          }
-        : {}),
+      ...(imageKinds.length ? { image: Type.Optional(Type.Union(imageKinds, { description: imageUse })) } : {}),
       purpose: Type.String({ description: "As for execute." }),
     }),
     async execute(callId, params) {
       const tc = ref.current;
       if (!tc) return text("[error] no active tool context");
       const memoryGib = (params as { memory_gib?: number }).memory_gib;
-      const image = (params as { image?: string }).image;
+      const image = (params as { image?: string | null }).image;
       await recordCall(callId, {
         tool: "sandbox",
         action: params.action,
@@ -270,7 +275,7 @@ export function computerTools(kit: ToolKit) {
               name: params.name,
               sandboxId: params.sandbox_id,
               ...(memoryGib !== undefined ? { memoryGb: memoryGib } : {}),
-              ...(image !== undefined ? { image } : {}),
+              ...(image ? { image } : {}),
               ...(params.persona ? { persona: true } : {}),
             },
           );
@@ -278,7 +283,7 @@ export function computerTools(kit: ToolKit) {
         }
         if (params.sandbox_id === null) throw new Error("null only clears a default");
         if (params.action === "restart") {
-          await tc.restartComputer(params.sandbox_id, memoryGib);
+          await tc.restartComputer(params.sandbox_id, memoryGib, image);
           return recordResult(
             callId,
             { tool: "sandbox", action: "restart", restarted: true },
@@ -631,7 +636,7 @@ export function computerTools(kit: ToolKit) {
 const operationFields: Record<string, Record<string, string[]>> = {
   sandbox: {
     status: ["sandbox_id"],
-    restart: ["sandbox_id", "memory_gib"],
+    restart: ["sandbox_id", "memory_gib", "image"],
     list: [],
     create: ["backend", "name", "memory_gib", "image", "persona"],
     set_default: ["sandbox_id"],

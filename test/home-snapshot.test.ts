@@ -24,6 +24,7 @@ import {
   type HomeSnapshotSessionIo,
   type HomeSnapshotStore,
 } from "../src/sandbox/home-snapshot.ts";
+import { createExecProcessSessions } from "../src/sandbox/exec-process-session.ts";
 import { testSnapshotStore } from "./support/snapshot-stores.ts";
 import { EGRESS_PROXY_AUD, verifyCapabilityToken } from "../src/auth/capability-token.ts";
 import { randomUUID } from "node:crypto";
@@ -101,6 +102,25 @@ test("only signed requests and receipts cross core; the fresh home has the files
   assert.equal(readlinkSync(join(b.home, "link")), name);
   assert.equal(readlinkSync(join(b.home, "dangling")), "missing");
   assert.ok(statSync(join(b.home, "empty")).isDirectory());
+});
+
+test("a job cut off when its machine was replaced reads as exited after the restore", async () => {
+  const a = box();
+  const jobs = (b: Box) =>
+    createExecProcessSessions({
+      run: async (_handle, script) => {
+        const r = spawnSync("sh", ["-c", script], { env: { ...process.env, HOME: b.home }, encoding: "utf8" });
+        return { code: r.status ?? -1, stdout: r.stdout, stderr: r.stderr, timedOut: false };
+      },
+    });
+  const handle = { id: "t", rootDir: a.root };
+  const { processId } = await jobs(a).startProcess(handle, "sleep 30");
+  const store = testSnapshotStore();
+  await ops(a, store).snapshotHome("scope", a);
+  await jobs(a).signalProcess(handle, processId, "KILL");
+  const b = box();
+  await ops(b, store).hydrateHome("scope", b);
+  assert.deepEqual((await jobs(b).readProcess(handle, processId)).status, { state: "exited", code: 137 });
 });
 
 test("a home over 2 GiB reaches multipart signing with a size-scaled deadline without staging a tar", async () => {

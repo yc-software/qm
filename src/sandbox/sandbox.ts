@@ -4,6 +4,7 @@ import type { LoadSample } from "./load-probe.ts";
 
 export interface SandboxHandle {
   resourceId?: string;
+  restarts?: number;
   providerSandboxId?: string;
   id: string;
   rootDir: string;
@@ -76,6 +77,7 @@ export interface AgentComputerProfile {
   egressEnforcement?: EgressEnforcement;
   spec?: AgentComputerSpec;
   sizesMemory?: boolean;
+  changesImageOnRestart?: boolean;
 }
 
 export interface LiveComputerLimit {
@@ -85,7 +87,7 @@ export interface LiveComputerLimit {
   idleMs?: number;
 }
 
-export type ImageFor = (scopeId: string) => Promise<string | undefined>;
+export type ImageFor = (scopeId: string, sandboxId?: string) => Promise<string | undefined>;
 
 export function effectiveEgressEnforcement(
   profile: AgentComputerProfile,

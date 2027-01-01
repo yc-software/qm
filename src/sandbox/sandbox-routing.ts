@@ -201,7 +201,11 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
         return { ...handle, backend, scopeId: scope };
       }
       if (!resource) throw new NoDefaultSandboxError();
-      const sized = resource.memoryGb ? { ...provOpts, memoryGb: resource.memoryGb } : provOpts;
+      const sized = {
+        ...provOpts,
+        sandboxId: resource.id,
+        ...(resource.memoryGb ? { memoryGb: resource.memoryGb } : {}),
+      };
       const runId = provOpts?.runId;
       const open = async (): Promise<SandboxHandle> => {
         const handle = await provision(resource.backingScopeId, sized);
@@ -209,6 +213,7 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
         return {
           ...handle,
           ...(runId ? { runId } : {}),
+          ...(resource.restarts ? { restarts: resource.restarts } : {}),
           backend: resource.backend,
           scopeId: resource.ownerScopeId,
           resourceId: resource.id,
@@ -353,12 +358,8 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
       ? {
           restartComputer: async (scopeId: string, _memoryGb?: number, sandboxId?: string) => {
             const target = await computerTarget(scopeId, sandboxId);
-            const action = () =>
-              requireCap(target.sandbox, "restartComputer", scopeId).restartComputer(
-                target.scopeId,
-                target.resource.memoryGb,
-              );
-            return resources.use(target.resource, action, "exclusive");
+            requireCap(target.sandbox, "restartComputer", scopeId);
+            return resources.restartMachine(target.resource);
           },
         }
       : {}),

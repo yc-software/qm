@@ -215,8 +215,8 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     return img.imageArn;
   }
 
-  async function launchBody(scope: string | undefined): Promise<{ id: string; endpoint: string }> {
-    const chosen = scope === undefined ? undefined : await opts.imageFor?.(scope);
+  async function launchBody(scope?: string, sandboxId?: string): Promise<{ id: string; endpoint: string }> {
+    const chosen = scope === undefined ? undefined : await opts.imageFor?.(scope, sandboxId);
     const run = await api.runMicrovm({
       imageIdentifier: await imageArn(chosen ?? opts.imageIdentifier),
       ...(opts.imageVersion && !chosen ? { imageVersion: opts.imageVersion } : {}),
@@ -260,16 +260,18 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
 
   const rotationHeld = (stored: StoredMicrovm) => Date.now() < (stored.rotationHoldUntilMs ?? 0);
 
-  async function ensureBody(scope: string): Promise<{ id: string; endpoint: string; coldStart: boolean }> {
+  async function ensureBody(
+    scope: string,
+    sandboxId?: string,
+  ): Promise<{ id: string; endpoint: string; coldStart: boolean }> {
     return withScopeLock(scope, async () => {
       const stored = await store.get(scope);
       if (stored) {
         const desc = await api.tryGetMicrovm(stored.microvmId);
         const alive = desc && desc.state !== "TERMINATED" && desc.state !== "TERMINATING";
         const stale = Date.now() - stored.createdAtMs > rotateAfterMs;
-        if (alive && stored.provisioning)
-          throw new Error(`AWS sandbox ${stored.microvmId} has incomplete provisioning; retire it before retrying`);
-        if (alive) {
+        if (alive && stored.provisioning) await api.terminate(stored.microvmId);
+        else if (alive) {
           endpointById.set(stored.microvmId, stored.endpoint);
           await ensureRunning(stored.microvmId, desc);
           const keep = async () => {
@@ -288,7 +290,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
           await api.terminate(stored.microvmId).catch(swallowAs("aws-sandbox: terminate on rotation", undefined));
         }
       }
-      const body = await launchBody(scope);
+      const body = await launchBody(scope, sandboxId);
       scopeByMicrovm.set(body.id, scope);
       let hydrated: boolean;
       try {
@@ -326,7 +328,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
           return { id: existing.microvmId, endpoint: existing.endpoint, coldStart: false };
         }
       }
-      const body = await launchBody(undefined);
+      const body = await launchBody();
       scratchByKey.set(key, { microvmId: body.id, endpoint: body.endpoint });
       scratchKeyById.set(body.id, key);
       return { id: body.id, endpoint: body.endpoint, coldStart: true };
@@ -338,10 +340,11 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     writablePersistence: "snapshot_to_workspace",
     processSessions: true,
     parksOnTeardown: true,
+    changesImageOnRestart: true,
     suspendsAfterIdleMs: maxIdleDurationSeconds * 1000,
     egressEnforcement: opts.egressProxyUrl ? "domain" : "none",
     spec: {
-      os: "Amazon Linux 2023, glibc",
+      os: "Linux; the default image is Amazon Linux 2023, glibc",
       runtimes: ["Node 24", "Python 3 (venv on PATH)"],
       get tools() {
         return visibleTools([
@@ -433,7 +436,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
 
     async provision(scope: string, provOpts?: ProvisionOptions): Promise<SandboxHandle> {
       const scratch = provOpts?.scratch;
-      const body = scratch ? await ensureScratch(scratch.key) : await ensureBody(scope);
+      const body = scratch ? await ensureScratch(scratch.key) : await ensureBody(scope, provOpts?.sandboxId);
       const id = body.id;
       endpointById.set(id, body.endpoint);
       const coldStart = body.coldStart;
@@ -543,6 +546,34 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
           await api.suspend(handle.id).catch(swallowAs("aws-sandbox: suspend on teardown", undefined));
         });
       }
+    },
+
+    async restartComputer(scope): Promise<void> {
+      await withScopeLock(scope, async () => {
+        const stored = await store.get(scope);
+        if (stored) {
+          const id = stored.microvmId;
+          const desc = await api.tryGetMicrovm(id);
+          if (desc && desc.state !== "TERMINATED" && desc.state !== "TERMINATING") {
+            if (!stored.provisioning)
+              try {
+                endpointById.set(id, stored.endpoint);
+                await ensureRunning(id, desc);
+                await snapshotHome(scope, id);
+              } catch (e) {
+                reportError("sandbox_snapshot", "restart_snapshot_failed", errMessage(e), scope);
+                throw new Error(
+                  `aws restart: saving the home failed, so the computer was not replaced; retry, or create another computer`,
+                  { cause: e },
+                );
+              }
+            await api.terminate(id);
+          }
+          await store.delete(scope);
+          client.evict(id);
+          endpointById.delete(id);
+        }
+      });
     },
 
     async reapDeepIdle(idleMs): Promise<{ reaped: number }> {

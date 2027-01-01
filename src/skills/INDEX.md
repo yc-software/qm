@@ -45,7 +45,7 @@ A skill is a named instruction document (a `SKILL.md` body plus optional text fi
 - Advisory locks: `skill-name:<scope>:<name>` (`src/skills/skill-store.ts#skill-name:`) and `skills:materialization`. Leader lease: `skills:sync:tick`.
 - On the computer: `.agent-skills/<turnSessionKey>/<hash of skill id and version>/<name>/…` and, for a pack skill, `…/.packs/<packId>/…` beside it (`src/skills/materialize.ts#SKILLS_ROOT`).
 - On the host that runs the fetcher: temporary clones under the OS temp dir (`qm-skill-src-`, `qm-skill-ref-`), removed after each fetch.
-- In memory: the turn's set of trees already written (`src/skills/turn-skills.ts#laidTrees`, cleared by `forgetLaidTrees` when the turn's computer is invalidated); the catalog list built from `opts.catalog.skills()`, rebuilt when that array's identity changes.
+- In memory: the turn's set of trees already written (`src/skills/turn-skills.ts#laidTrees`, cleared by `forgetLaidTrees` when the turn's computer is invalidated, and keyed by the computer's `restarts` count so a restarted one gets them again); the catalog list built from `opts.catalog.skills()`, rebuilt when that array's identity changes.
 - Settings: `SKILL_SIGNING_SECRET`, `SKILL_SYNC_POLL_MS`, `SEED_SKILLS` (default true), `SKILLS_SEED_DIR` (default `./skills-seed`), `PLUGIN_SKILLS_DIRS` (`src/config.ts#SKILLS_SEED_DIR`).
 
 ## Already here, don't rebuild

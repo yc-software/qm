@@ -961,7 +961,8 @@ export function buildApp(
     return { owner, policy };
   };
   const sandboxCommon = {
-    imageFor: (scope: string): Promise<string | undefined> => sandboxResources.imageFor(scope),
+    imageFor: (scope: string, sandboxId?: string): Promise<string | undefined> =>
+      sandboxResources.imageFor(scope, sandboxId),
     advisoryLock,
     blobTransfer,
     extraTools: deploymentLayer.advertisedTools,
@@ -1579,14 +1580,17 @@ export function buildApp(
       return answer === undefined ? undefined : { answer, model: route.modelId };
     },
   };
+  const backendsThat = (can: (profile: Sandbox["profile"]) => boolean | undefined): string[] =>
+    Object.entries(sandboxBackends)
+      .filter(([, backend]) => backend && can(backend.profile))
+      .map(([name]) => name);
   const baseAgent =
     overrides.agent ??
     createAgent({
       ...agentConfigOptions(config),
-      memorySizedBackends: Object.entries(sandboxBackends)
-        .filter(([, backend]) => backend?.profile.sizesMemory)
-        .map(([name]) => name),
+      memorySizedBackends: backendsThat((profile) => profile.sizesMemory),
       sandboxImages: [...new Set(sandboxResources.profiles().flatMap((profile) => profile.images ?? []))],
+      imageRestartBackends: backendsThat((profile) => profile.changesImageOnRestart),
       routes: modelRoutes,
       signals: runSignals,
     });
