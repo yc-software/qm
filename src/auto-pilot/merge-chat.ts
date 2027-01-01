@@ -66,11 +66,13 @@ export async function requestChat(
   for (let beforeSeq = reply.seq, full = true; full;) {
     let page = await sessions.getItems(session.id, { beforeSeq, limit: CHAT_PAGE * 10, messagesOnly: "chat" });
     full = page.length === CHAT_PAGE * 10;
-    if (full) page = page.slice(Math.max(0, page.findIndex(isUserItem)));
+    if (full) page = page.slice(page.findIndex(isUserItem));
     if (!page.length) break;
+    if (full && !isUserItem(page[0]!)) return { why: "one turn before this request is too long to read" };
+    const endSeq = beforeSeq;
     beforeSeq = page[0]!.seq;
     unnamed.unshift(...page.filter((item) => spoke(item) && !typedBy(item)));
-    page.push(...(await postResults(sessions, session.id, page, reply.seq)));
+    page.push(...(await postResults(sessions, session.id, page, endSeq)));
     const shown = saidBy(visibleMessages(page.sort((a, b) => a.seq - b.seq)), typedBy(reply));
     everyone.unshift(...shown);
     tokens += countTokensUntilOverBudget(shown.map(({ text }) => text).join("\n\n"), room - tokens);
