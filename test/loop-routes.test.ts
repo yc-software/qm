@@ -105,6 +105,7 @@ async function call(
       loopAdministration: async ({ actorId: actor }: { actorId: string }, loops: { owner: string }[]) =>
         loops.map((loop) => loop.owner === actor || managesScope),
       samePerson: async (a: string, b: string) => a === b,
+      isRegisteredBot: async (id: string) => id === "release-bot",
       ...(personas ? { personas: { list: async () => ({ status: "ok", value: personas }) } } : {}),
     },
     deps: {
@@ -116,7 +117,6 @@ async function call(
       approvals,
       admin: {
         adminStatusOf: async () => ({ isAdmin }),
-        users: { resolve: async () => new Map([[actor, { kind: actor === "release-bot" ? "app" : "person" }]]) },
       },
     },
   } as unknown as ApiCtx;
@@ -518,6 +518,9 @@ test("a Slack bot's turn raises approval cards at its loop's ship gates", async 
   assert.equal((await deps.store.get(id))?.quarantineClearedBy, "alice");
   assert.equal(await admin("POST", "/grants", { shipAction: "open_pr" }), 200);
   assert.equal(await admin("POST", "/outputs/o1/decide", { decision: "ship" }), 404);
+  const { get } = deps.store;
+  deps.store.get = async (key) => ({ ...(await get(key))!, owner: "josh" });
+  for (const path of ["/grants", "/outputs/o1/decide", "/autopilot"]) assert.equal(await admin("POST", path, {}), 403);
 });
 
 test("decisions and grants raise approval cards", async () => {

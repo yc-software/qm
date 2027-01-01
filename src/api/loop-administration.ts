@@ -1,6 +1,7 @@
 import type { App, AppDeps } from "./app-types.ts";
 import { personOrOwningBot, type CapabilityClaims } from "../auth/capability-token.ts";
 import type { ScopeId } from "../types.ts";
+import { carriesPersonAuthority } from "./artifact-share.ts";
 import { samePersonInDirectory } from "../directory/person.ts";
 import {
   createMembershipControlsScope,
@@ -48,4 +49,13 @@ export async function loopAdministration(
     samePerson: (a: string, b: string) => samePersonInDirectory(snapshot.directory, a, b),
   };
   return Promise.all(loops.map((loop) => canAdministerLoop(policy, loop, actor, scopeManagers)));
+}
+
+export async function mayStartLoop(
+  app: Pick<App, "samePerson" | "isRegisteredBot">,
+  loop: Pick<TriggerBase, "owner">,
+  actor: Pick<CapabilityClaims, "actorId" | "botActor" | "personAuthority">,
+): Promise<boolean> {
+  if (!(await app.samePerson(loop.owner, actor.actorId))) return false;
+  return carriesPersonAuthority(actor) || (actor.botActor === true && app.isRegisteredBot(actor.actorId));
 }

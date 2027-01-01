@@ -148,6 +148,7 @@ export function createMessagingMethods(
   | "loopAdministration"
   | "cronAdministration"
   | "samePerson"
+  | "isRegisteredBot"
   | "personMatcher"
   | "cronAdminUrl"
   | "channelName"
@@ -596,6 +597,9 @@ export function createMessagingMethods(
     directoryMembersFor,
     loopAdministration: (actor, loops, scopeManagers) => loopAdministration(deps, actor, loops, scopeManagers),
     cronAdministration: (tenant, actor, crons) => cronAdministration(deps, tenant, actor, crons),
+    isRegisteredBot(actorId) {
+      return h.isRegisteredBot(actorId);
+    },
     samePerson(a, b) {
       return samePersonInDirectory(deps.directory, a, b);
     },

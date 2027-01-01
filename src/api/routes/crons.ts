@@ -13,7 +13,13 @@ import { sendJson } from "../http.ts";
 import { requireLoopOwner } from "./loop-access.ts";
 import { isObj } from "./shared.ts";
 import { notifyOwnerOfCronEdit } from "../../triggers/edit-notice.ts";
-import { administersCron, administersCronFires, cronTaskRewrite, retiresCron } from "../cron-administration.ts";
+import {
+  administersCron,
+  administersCronFires,
+  cronTaskRewrite,
+  retiresCron,
+  startsCron,
+} from "../cron-administration.ts";
 import { CRON_PATCH_NOTHING_TO_CHANGE } from "../control-service.ts";
 import { tenantOf, withActor, withInternalAudience, type ApiCtx, type Route } from "./route.ts";
 
@@ -88,6 +94,11 @@ async function gateSourceCron(
   if (principalId && (await mayAct(app, cron, { actorId: principalId }))) return cron;
   sendJson(res, 404, { error: "not_found" });
   return null;
+}
+
+async function maySchedule(ctx: ApiCtx, cron: Cron): Promise<boolean> {
+  const owns = () => ctx.app.samePerson(cron.owner, ctx.url.searchParams.get("principalId") ?? "");
+  return !cron.loopId || requireLoopOwner(ctx, owns);
 }
 
 async function gateSourceCronRead(ctx: ApiCtx, id: string): Promise<Cron | null> {
@@ -325,8 +336,7 @@ async function runCronNow(ctx: ApiCtx): Promise<void> {
   }
   const cron = await gateSourceCron(ctx, id, administersCronFires);
   if (!cron) return;
-  const owns = () => ctx.app.samePerson(cron.owner, ctx.url.searchParams.get("principalId") ?? "");
-  if (cron.loopId && !(await requireLoopOwner(ctx, owns))) return;
+  if (!(await maySchedule(ctx, cron))) return;
   if (cron.archived || !cron.enabled)
     return sendJson(res, 400, {
       error: "bad_request",
@@ -452,6 +462,7 @@ async function patchCronAsPerson(ctx: ApiCtx, cron: Cron, body: unknown): Promis
   const { res, app, url } = ctx;
   if (!isPersonCronPatch(body))
     return sendJson(res, 400, { error: "bad_request", message: PERSON_CRON_PATCH_BAD_REQUEST });
+  if (startsCron(body) && !(await maySchedule(ctx, cron))) return;
   const schedule = body.schedule !== undefined ? userScheduleFromBody(body.schedule)! : undefined;
   const editor = url.searchParams.get("principalId")!;
   const rewrite = body.task !== undefined ? await cronTaskRewrite(app, cron, { actorId: editor }) : {};

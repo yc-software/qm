@@ -539,11 +539,17 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     assert.equal(created.status, 200);
     const { loop } = (await created.json()) as { loop: { id: string; cronId: string } };
     const path = `/v1/loops/${loop.id}`;
-    for (const extra of [{}, { personAuthority: true }]) {
-      const run = await post(`/v1/crons/${loop.cronId}/run`, {}, await capHeader(capFor("U1", undefined, extra)));
-      assert.equal(run.status, 400);
-      assert.ok((await run.text()).includes(`${path}/fire`));
+    const cron = `/v1/crons/${loop.cronId}`;
+    const unauthored = await capHeader(capFor("U1"));
+    for (const headers of [unauthored, admin]) {
+      const starts = [{ schedule: { firstFireAt: Date.now() + 60_000 } }, { enabled: true }, { archived: false }];
+      for (const body of starts) assert.equal((await patch(cron, body, headers)).status, 403);
+      for (const step of ["run", "enable"]) assert.equal((await post(`${cron}/${step}`, {}, headers)).status, 403);
     }
+    assert.equal((await patch(cron, { schedule: { everyMs: 7_200_000 } }, owner)).status, 200);
+    assert.equal((await post(`${cron}/disable`, {}, admin)).status, 200);
+    assert.match(await (await post(`${cron}/run`, {}, owner)).text(), /is paused/);
+    assert.equal((await post(`${cron}/enable`, {}, owner)).status, 200);
     assert.equal((await patch(path, { playbook: "Revise" }, admin)).status, 403);
     assert.equal((await get(path, admin)).status, 403);
     assert.equal((await patch(path, { state: "paused" }, admin)).status, 200);

@@ -94,14 +94,14 @@ export async function loadOwnedLoop(ctx: ApiCtx) {
 export async function loadLoopForSignOff(ctx: ApiCtx) {
   const loaded = await loadAdministrable(ctx);
   if (!loaded) return null;
-  const owns = async () => loaded.loop.botActor === true || loaded.owns();
+  const owns = async () => (await loaded.owns()) || ctx.app.isRegisteredBot(loaded.loop.owner);
   return (await requireLoopOwner(ctx, owns)) ? loaded : null;
 }
 
 async function verifiedBot(ctx: ApiCtx): Promise<boolean> {
   if (!ctx.capability?.botActor) return false;
   const { actorId } = ctx.capability;
-  return !isSystemActor(actorId) && (await ctx.deps.admin.users?.resolve([actorId]))?.get(actorId)?.kind === "app";
+  return !isSystemActor(actorId) && ctx.app.isRegisteredBot(actorId);
 }
 
 export interface LoopSignOff {

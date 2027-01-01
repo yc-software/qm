@@ -88,6 +88,7 @@ async function call(
     membershipControlsScope: async () => false,
     managesScope: async (id: string) => over.managers?.includes(id) ?? false,
     samePerson: async (a: string, b: string) => a === b,
+    isRegisteredBot: async (id: string) => id === over.appOwner,
     getCron: async (id: string) => w.crons.get(id) ?? null,
     createCron: async (input: Record<string, unknown>) => {
       const cron = { id: `cron-${++cronSeq}`, enabled: true, ...input } as unknown as Cron;
@@ -117,7 +118,6 @@ async function call(
     deps: {
       featureFlags: { enabled: over.flagEnabled ?? (async () => true) },
       loops: w.loops,
-      admin: { users: { resolve: async () => new Map(over.appOwner ? [[over.appOwner, { kind: "app" }]] : []) } },
       sessions: {
         getByThread: async (threadRef: string) =>
           over.sessionForThread && threadRef === "thread-9" ? { id: over.sessionForThread } : null,
