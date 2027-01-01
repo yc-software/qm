@@ -2,31 +2,44 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createInboxFixture } from "./inbox-composer-fixture.ts";
 
+async function mountMenu(props: Record<string, unknown> = {}) {
+  const fixture = await createInboxFixture();
+  const { dom, vite, host } = fixture;
+  const { menuSelect } = await vite.ssrLoadModule("/src/ui.ts");
+  const { render } = await vite.ssrLoadModule("lit");
+  const selected: Array<string | null> = [];
+  const base = {
+    value: "private",
+    ariaLabel: "Sharing",
+    onSelect: (value: string | null) => selected.push(value),
+    options: [
+      { value: "private", label: "Private" },
+      { value: "team", label: "Team" },
+      { value: "public", label: "Public", disabledHint: "External sharing is disabled" },
+    ],
+    ...props,
+  };
+  const rerender = (extra: Record<string, unknown> = {}) => render(menuSelect({ ...base, ...extra }), host);
+  rerender();
+  return {
+    ...fixture,
+    selected,
+    rerender,
+    trigger: host.querySelector<HTMLButtonElement>(".menu-button")!,
+    menu: host.querySelector<HTMLElement>(".menu-popover")!,
+    options: [...host.querySelectorAll<HTMLButtonElement>(".menu-option")],
+    key: (target: HTMLElement, value: string) =>
+      target.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true })),
+  };
+}
+
 test("shared menu selection supports keyboard navigation and preserves disabled choices", async () => {
-  const { dom, vite, host, close } = await createInboxFixture();
+  const { selected, rerender, trigger, menu, options, key, close } = await mountMenu({
+    ariaDescription: "Choose who can access this app",
+    keyboardNavigation: true,
+  });
   try {
-    const { menuSelect } = await vite.ssrLoadModule("/src/ui.ts");
-    const { render } = await vite.ssrLoadModule("lit");
-    const selected: Array<string | null> = [];
-    const props = {
-      value: "private",
-      ariaLabel: "Sharing",
-      ariaDescription: "Choose who can access this app",
-      keyboardNavigation: true,
-      onSelect: (value: string | null) => selected.push(value),
-      options: [
-        { value: "private", label: "Private" },
-        { value: "team", label: "Team" },
-        { value: "public", label: "Public", disabledHint: "External sharing is disabled" },
-      ],
-    };
-    render(menuSelect(props), host);
-    const trigger = host.querySelector<HTMLButtonElement>(".menu-button")!;
-    const menu = host.querySelector<HTMLElement>(".menu-popover")!;
-    const options = [...host.querySelectorAll<HTMLButtonElement>(".menu-option")];
-    const key = (target: HTMLElement, value: string) =>
-      target.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true }));
-    assert.equal(trigger.getAttribute("aria-description"), props.ariaDescription);
+    assert.equal(trigger.getAttribute("aria-description"), "Choose who can access this app");
     key(trigger, "ArrowDown");
     assert.equal(menu.hidden, false);
     assert.equal(document.activeElement, options[0]);
@@ -56,7 +69,7 @@ test("shared menu selection supports keyboard navigation and preserves disabled 
     assert.equal(document.activeElement, options[0]);
     key(options[0]!, "Tab");
     assert.equal(menu.hidden, true);
-    render(menuSelect({ ...props, disabled: true }), host);
+    rerender({ disabled: true });
     assert.equal(trigger.disabled, true);
     assert.ok(options.every((option) => option.disabled));
     trigger.click();
@@ -70,32 +83,11 @@ test("shared menu selection supports keyboard navigation and preserves disabled 
 });
 
 test("shared menu selection preserves default keyboard and focus behavior without opting in", async () => {
-  const { dom, vite, host, close } = await createInboxFixture();
+  const { dom, host, selected, trigger, menu, options, key, close } = await mountMenu();
   try {
-    const { menuSelect } = await vite.ssrLoadModule("/src/ui.ts");
-    const { render } = await vite.ssrLoadModule("lit");
-    const selected: Array<string | null> = [];
-    render(
-      menuSelect({
-        value: "private",
-        ariaLabel: "Sharing",
-        onSelect: (value: string | null) => selected.push(value),
-        options: [
-          { value: "private", label: "Private" },
-          { value: "team", label: "Team" },
-          { value: "public", label: "Public", disabledHint: "External sharing is disabled" },
-        ],
-      }),
-      host,
-    );
-    const trigger = host.querySelector<HTMLButtonElement>(".menu-button")!;
-    const menu = host.querySelector<HTMLElement>(".menu-popover")!;
-    const options = [...host.querySelectorAll<HTMLButtonElement>(".menu-option")];
     const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
     const bubbledKeys: string[] = [];
     host.addEventListener("keydown", (event) => bubbledKeys.push(event.key));
-    const key = (target: HTMLElement, value: string) =>
-      target.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true }));
     trigger.focus();
     for (const value of keys) {
       assert.equal(key(trigger, value), true);

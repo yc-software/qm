@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-
-const requireFromMiniLit = createRequire(fileURLToPath(import.meta.resolve("@mariozechner/mini-lit")));
-const { marked } = requireFromMiniLit("marked") as typeof import("marked");
+import { marked } from "marked";
 
 test("approximation tildes in prose do not become strikethrough", () => {
   const out = marked.parse("pulled all ~380 file mutations. That gets a partial `server.js` (~1,900 of 3,042 lines)", {

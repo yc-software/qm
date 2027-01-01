@@ -27,7 +27,7 @@ function decodedBasename(path: string): string | null {
   }
 }
 
-export function rewriteSandboxFileLinks(html: string): string {
+function rewriteSandboxFileLinks(html: string): string {
   return html.replace(SANDBOX_LINK, (match, quote: string, path: string) => {
     const name = decodedBasename(path);
     if (!name) return match;

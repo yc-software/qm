@@ -1,22 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { marked } from "marked";
 import katex from "katex";
 import { JSDOM } from "jsdom";
-import createDOMPurify from "dompurify";
-import {
-  MARKDOWN_SANITIZE_CONFIG,
-  rewriteSandboxFileLinks,
-  SHARED_MARKDOWN_SANITIZE_CONFIG,
-} from "../src/markdown-sanitize.ts";
 
-const DOMPurify = createDOMPurify(new JSDOM("").window as unknown as Window & typeof globalThis);
+const dom = new JSDOM("<!doctype html><body></body>", { url: "https://qm.example.com/" });
+for (const key of ["window", "document", "Element", "Node", "location"] as const) {
+  Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true });
+}
+const { marked, Marked } = await import("marked");
+const { default: DOMPurify } = await import("dompurify");
+const { installMarkdownSanitizer, MARKDOWN_SANITIZE_CONFIG, SHARED_MARKDOWN_SANITIZE_CONFIG } =
+  await import("../src/markdown-sanitize.ts");
+installMarkdownSanitizer();
+
 const sanitize = (html: string): string => DOMPurify.sanitize(html, MARKDOWN_SANITIZE_CONFIG) as string;
-
-const renderer = new marked.Renderer();
-const originalLink = renderer.link.bind(renderer);
-renderer.link = (token) => originalLink(token).replace("<a ", '<a target="_blank" rel="noopener noreferrer" ');
-const render = (md: string): string => sanitize(rewriteSandboxFileLinks(marked.parse(md, { async: false, renderer })));
+const render = (md: string): string => marked.parse(md, { async: false });
 
 test("strips every script-bearing vector marked would otherwise pass through", () => {
   const vectors: Array<[string, string]> = [
@@ -30,7 +28,7 @@ test("strips every script-bearing vector marked would otherwise pass through", (
     ["a with onclick", '<a href="#" onclick="alert(1)">x</a>'],
   ];
   for (const [name, md] of vectors) {
-    const out = render(md);
+    const out = sanitize(new Marked().parse(md, { async: false }));
     assert.ok(
       !/<script|<iframe|onerror=|onload=|onclick=|javascript:|data:text\/html/i.test(out),
       `${name} leaked: ${out}`,
@@ -38,10 +36,8 @@ test("strips every script-bearing vector marked would otherwise pass through", (
   }
 });
 
-test("preserves ordinary links (target=_blank), code fences, and inline PNG images", () => {
-  const link = render("[docs](https://example.com/a)");
-  assert.match(link, /href="https:\/\/example\.com\/a"/);
-  assert.match(link, /target="_blank"/);
+test("preserves ordinary links, code fences, and inline PNG images", () => {
+  assert.match(render("[docs](https://example.com/a)"), /href="https:\/\/example\.com\/a"/);
   assert.match(render("```js\nconst x = 1;\n```"), /<(pre|code)/);
   assert.match(render("![i](data:image/png;base64,iVBORw0KGgo=)"), /data:image\/png/);
 });
@@ -56,7 +52,10 @@ test("preserves KaTeX math output (visible render + MathML annotation)", () => {
 test("shared Markdown preserves formatting without media or private file links", () => {
   const source =
     '**Packing list**\n\n- Water\n- Snacks\n\n```js\nconst safe = true;\n```\n![remote](https://example.test/track)\n[private](sandbox:/home/sprite/workspace/secret.txt)\n<img src="/api/files/secret/content"><svg><a xlink:href="/api/sessions/private">hidden link</a></svg>';
-  const result = DOMPurify.sanitize(marked.parse(source, { async: false }), SHARED_MARKDOWN_SANITIZE_CONFIG) as string;
+  const result = DOMPurify.sanitize(
+    new Marked().parse(source, { async: false }),
+    SHARED_MARKDOWN_SANITIZE_CONFIG,
+  ) as string;
   assert.ok(result.includes("<strong>Packing list</strong>"));
   assert.ok(result.includes("<li>Water</li>"));
   assert.ok(result.includes("const safe = true;"));
