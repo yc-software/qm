@@ -742,7 +742,7 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
   if (!access) return;
   const { deps, res } = ctx;
   if (!ctx.signingKeys)
-    return sendJson(res, 403, { error: "link_unavailable", message: "Sign in as yourself to connect Slack." });
+    return sendJson(res, 403, { error: "link_unavailable", message: "Slack linking isn't set up on this deployment." });
   const ticket = (ctx.body as { ticket?: unknown } | null)?.ticket;
   const proof =
     typeof ticket === "string"

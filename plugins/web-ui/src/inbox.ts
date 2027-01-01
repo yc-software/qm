@@ -2128,9 +2128,12 @@ async function loadDeepLink(id: string): Promise<void> {
       `/api/inbox?itemId=${encodeURIComponent(id)}`,
     );
     upsertItem({ ...toInboxItem(result.item), outputs: result.outputs, detailLoaded: true });
-  } catch {
+  } catch (error) {
     if (fullSurface?.selectedId === id) fullSurface.selectedId = null;
-    if (impersonating()) return;
+    if (impersonating()) {
+      notify(errMessage(error, "Could not load item"));
+      return;
+    }
     fullViewId = "sent";
     await openSentEmailById(id, drawAll);
   } finally {

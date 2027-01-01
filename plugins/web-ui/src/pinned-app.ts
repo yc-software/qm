@@ -116,7 +116,8 @@ async function load(reset: boolean): Promise<void> {
     if (current !== generation) return;
     const missing = cause instanceof ApiError && cause.status === 404;
     if (missing && !page.seed) page.noAccess = true;
-    else if (missing && pin) page.error = `${page.title} hasn’t been opened yet.`;
+    else if (missing && impersonating() && pin?.state === "seed_pending")
+      page.error = `${page.title} hasn’t been opened yet.`;
     else page.error = errMessage(cause, `Couldn't open ${page.title}.`);
   } finally {
     if (current === generation) {
