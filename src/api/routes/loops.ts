@@ -26,6 +26,7 @@ import {
   readableItems,
   requireLoopAuthority,
   requireSignOff,
+  type SignOffStep,
 } from "./loop-access.ts";
 import { isObj, resolveCapabilityDestination } from "./shared.ts";
 import { withActor, withInternalAudience, type ApiCtx, type Route } from "./route.ts";
@@ -173,7 +174,6 @@ async function createLoop(ctx: ApiCtx): Promise<void> {
   const deps = ctx.deps.loops;
   const acting = actingPrincipal(ctx);
   if (!acting) return;
-  if (!(await authorizeDefinition(ctx, "Create a loop"))) return;
   const b = isObj(ctx.body) ? ctx.body : {};
   if (typeof b.name !== "string" || !b.name.trim())
     return sendJson(ctx.res, 400, { error: "bad_request", message: "name required" });
@@ -184,11 +184,6 @@ async function createLoop(ctx: ApiCtx): Promise<void> {
   const { value: fields, invalid } = loopFieldsFromBody(ctx, b, false);
   if (!fields) return sendJson(ctx.res, 400, { error: "bad_request", message: invalid });
   const { shipActions, caps, governor, destination } = fields;
-  if (
-    shipActions.some((policy) => policy.gate === "auto") &&
-    !(await requireSignOff(ctx, "Create a loop that ships without holding for review"))
-  )
-    return;
   let schedule;
   if (b.schedule !== undefined) {
     const defaultTimezone =
@@ -204,7 +199,13 @@ async function createLoop(ctx: ApiCtx): Promise<void> {
       return sendJson(ctx.res, 400, { error: "bad_request", message: errMessage(e) });
     }
   }
-  if (destination && !(await requireSignOff(ctx, "Create a loop that posts to a chosen destination", true))) return;
+  const steps: SignOffStep[] = [
+    ...(shipActions.some((policy) => policy.gate === "auto")
+      ? [{ summary: "Create a loop that ships without holding for review", personMay: false }]
+      : []),
+    ...(destination ? [{ summary: "Create a loop that posts to a chosen destination", personMay: true }] : []),
+  ];
+  if (!(await authorizeDefinition(ctx, "Create a loop", steps))) return;
   const home =
     typeof b.persona === "string"
       ? await personaOwner(ctx.app, acting.capability ?? acting, b.persona, false, "loop")
@@ -316,7 +317,6 @@ async function patchLoop(ctx: ApiCtx): Promise<void> {
   const stopping = Object.keys(b).length === 1 && (b.state === "paused" || b.state === "archived");
   const loaded = stopping ? await loadAdministrable(ctx) : await loadOwnedLoop(ctx);
   if (!loaded) return;
-  if (!stopping && !(await authorizeDefinition(ctx, "Change a loop definition"))) return;
   const { deps, loop, acting } = loaded;
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;
   const { value: fields, invalid } = loopFieldsFromBody(ctx, b, true);
@@ -325,6 +325,7 @@ async function patchLoop(ctx: ApiCtx): Promise<void> {
   if (triage === null) return sendJson(ctx.res, 400, { error: "bad_request", message: TRIAGE_ERROR });
   const { shipActions, caps, governor, destination } = fields;
   const patch: LoopPatch = {};
+  const steps: SignOffStep[] = [];
   if (typeof b.playbook === "string" && b.playbook.trim()) {
     patch.playbookEdit = {
       playbook: b.playbook,
@@ -346,7 +347,7 @@ async function patchLoop(ctx: ApiCtx): Promise<void> {
     } else if (requiresReactivation(loop.state) && patch.state !== loop.state) {
       if (patch.state !== "enabled")
         return sendJson(ctx.res, 409, { error: "conflict", message: `Loop is ${loop.state}.` });
-      if (!(await requireSignOff(ctx, `Re-enable loop "${loop.name}"`))) return;
+      steps.push({ summary: `Re-enable loop "${loop.name}"`, personMay: false });
       if (loop.state === "quarantined" || loop.health === "quarantined") {
         patch.quarantineClearedBy = acting.actorId;
         patch.quarantineClearedAt = Date.now();
@@ -369,11 +370,8 @@ async function patchLoop(ctx: ApiCtx): Promise<void> {
   });
   if (governor !== undefined) patch.governor = governor;
   const existingGates = new Map(loop.shipActions.map((policy) => [policy.action, policy.gate]));
-  if (
-    shipActions.some((policy) => policy.gate === "auto" && existingGates.get(policy.action) !== "auto") &&
-    !(await requireSignOff(ctx, `Let loop "${loop.name}" ship without holding for review`))
-  )
-    return;
+  if (shipActions.some((policy) => policy.gate === "auto" && existingGates.get(policy.action) !== "auto"))
+    steps.push({ summary: `Let loop "${loop.name}" ship without holding for review`, personMay: false });
   if (b.shipActions !== undefined) patch.shipActions = shipActions;
   if (caps !== undefined) patch.caps = caps;
   if (triage !== undefined) {
@@ -383,13 +381,14 @@ async function patchLoop(ctx: ApiCtx): Promise<void> {
         error: "forbidden",
         message: "loop triage is not enabled for this loop's owner",
       });
-    if (!(await requireSignOff(ctx, `Change triage for loop "${loop.name}"`, true))) return;
+    steps.push({ summary: `Change triage for loop "${loop.name}"`, personMay: true });
     patch.triage = triage;
   }
   if (destination !== undefined) {
-    if (!(await requireSignOff(ctx, `Change where loop "${loop.name}" posts`, true))) return;
+    steps.push({ summary: `Change where loop "${loop.name}" posts`, personMay: true });
     patch.destination = destination;
   }
+  if (!stopping && !(await authorizeDefinition(ctx, `Change the definition of loop "${loop.name}"`, steps))) return;
   const scheduled = async (state = patch.state): Promise<boolean> => {
     try {
       if (loop.cronId) await deps.crons.setEnabled(loop.cronId, state === "enabled");

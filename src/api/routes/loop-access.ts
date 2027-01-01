@@ -28,19 +28,12 @@ export function actingPrincipal(ctx: ApiCtx): ActingPrincipal | null {
   return null;
 }
 
-const signedOff = new WeakSet<ApiCtx["req"]>();
-
 export async function requireSignOff(ctx: ApiCtx, summary: string, personMay = false): Promise<boolean> {
   if (ctx.actor?.imp) {
     refuseImpersonated(ctx.res);
     return false;
   }
-  if (ctx.capability) {
-    if ((personMay && carriesPersonAuthority(ctx.capability)) || signedOff.has(ctx.req)) return true;
-    if (!(await actionApproved(ctx, { summary }))) return false;
-    signedOff.add(ctx.req);
-    return true;
-  }
+  if (ctx.capability) return (personMay && carriesPersonAuthority(ctx.capability)) || actionApproved(ctx, { summary });
   if (ctx.actor?.p) return true;
   sendJson(ctx.res, 403, {
     error: "approval_unavailable",
@@ -104,16 +97,29 @@ async function verifiedBot(ctx: ApiCtx): Promise<boolean> {
   return !isSystemActor(actorId) && (await ctx.deps.admin.users?.resolve([actorId]))?.get(actorId)?.kind === "app";
 }
 
-export async function authorizeDefinition(ctx: ApiCtx, summary: string): Promise<boolean> {
+export interface SignOffStep {
+  summary: string;
+  personMay: boolean;
+}
+
+export async function authorizeDefinition(
+  ctx: ApiCtx,
+  summary: string,
+  steps: readonly SignOffStep[] = [],
+): Promise<boolean> {
   if (ctx.actor?.imp) {
     refuseImpersonated(ctx.res);
     return false;
   }
-  if (!ctx.capability) return true;
-  if (!ctx.capability.botActor) return requireSignOff(ctx, summary, true);
-  if (await verifiedBot(ctx)) return true;
-  refuseWithoutPerson(ctx.res);
-  return false;
+  const bot = ctx.capability?.botActor === true;
+  if (bot && !(await verifiedBot(ctx))) {
+    refuseWithoutPerson(ctx.res);
+    return false;
+  }
+  const person = !!ctx.capability && carriesPersonAuthority(ctx.capability);
+  const definition = ctx.capability && !bot ? [{ summary, personMay: true }] : [];
+  const needed = [...definition, ...steps].filter((step) => !(person && step.personMay));
+  return !needed.length || requireSignOff(ctx, needed.map((step) => step.summary).join("; "));
 }
 
 export async function loadLoopForWork(ctx: ApiCtx, operation: "stage" | "action") {

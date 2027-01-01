@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { approvalCardId } from "../src/core/approval-id.ts";
 import { loopRoutes, type LoopServiceDeps } from "../src/api/routes/loops.ts";
 import { decideShip } from "../src/loops/ship-gate.ts";
 import { findRoute } from "../src/api/routes/route.ts";
@@ -839,6 +840,15 @@ test("re-enabling an archived loop raises an approval card and applies once appr
   assert.equal((await call(deps, "PATCH", `/v1/loops/${loop.id}`, { state: "paused" })).status, 409);
   cardRaised(await call(deps, "PATCH", `/v1/loops/${loop.id}`, { state: "enabled" }, "josh", "capability", unsigned));
   assert.equal((await deps.store.get(loop.id))?.state, "archived");
+  const edit = { state: "enabled", shipActions: [{ action: "open_pr", gate: "auto" }], playbook: "steered" };
+  const card = await call(deps, "PATCH", `/v1/loops/${loop.id}`, edit, "josh", "capability", {
+    ...unsigned,
+    noAuthority: true,
+  });
+  const shown = (card.body as { card: string }).card;
+  const summary = (await approvals.all()).find((a) => approvalCardId(a.approvalKey!) === shown)?.summary;
+  for (const step of ["Change the definition", "Re-enable", "ship without holding"])
+    assert.ok(summary?.includes(step), `the one card names every step: ${summary}`);
   const revived = await call(deps, "PATCH", `/v1/loops/${loop.id}`, { state: "enabled" });
   assert.equal(revived.status, 200);
   assert.equal((revived.body as { loop: Loop }).loop.state, "enabled");
