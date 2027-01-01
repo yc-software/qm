@@ -263,12 +263,13 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
         ]);
     },
 
-    async rehome(tenant, runId, leaseToken, request): Promise<void> {
-      await pg.forTenant(tenant).q(
+    async rehome(tenant, runId, leaseToken, request): Promise<boolean> {
+      const rows = await pg.forTenant(tenant).q(
         `UPDATE runs SET request = (request::jsonb || $4::jsonb)::text
-         WHERE tenant_id = $1 AND id = $2 AND lease_token = $3 AND status = 'running'`,
+         WHERE tenant_id = $1 AND id = $2 AND lease_token = $3 AND status = 'running' RETURNING id`,
         [tenant.id, runId, leaseToken, pgTextSafe(JSON.stringify(request))],
       );
+      return rows.length > 0;
     },
 
     async rehomeInFlight(tenant, requests): Promise<void> {

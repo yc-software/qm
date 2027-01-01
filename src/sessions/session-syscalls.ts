@@ -705,6 +705,7 @@ export async function stopSessionRuns(
         senderId: sender,
         actor: run.request.actor,
         ...(run.request.botActor ? { botActor: true } : {}),
+        ...(run.request.delegatingRunId ? { senderRunId: run.request.delegatingRunId } : {}),
         text: run.request.text,
         createdAt: run.createdAt,
       });
@@ -1357,6 +1358,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                   senderId: binding.session.id,
                   actor: caller.actor,
                   ...(caller.botActor ? { botActor: true } : {}),
+                  ...(binding.request.runId ? { senderRunId: binding.request.runId } : {}),
                   createdAt: Date.now(),
                 });
                 const reason = notWoken ? { notWoken } : {};

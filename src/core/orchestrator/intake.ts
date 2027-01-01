@@ -129,6 +129,7 @@ export interface SteerTurn {
   classifyAs: ClassifyAs;
   recordScreenRequest: (rec: TurnLlmRequestRecord) => Promise<void>;
   takeIn: (message: IncomingMessage, registration: ArtifactRegistration) => Promise<ReturnType<typeof intakeOf>>;
+  takeInMessages: (senderRunIds: readonly (string | undefined)[]) => Promise<void>;
   fileRegistration: ArtifactRegistration;
   ingestDocuments: (
     metas: readonly AttachmentMeta[],
@@ -154,6 +155,7 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
     classifyAs,
     recordScreenRequest,
     takeIn,
+    takeInMessages,
     fileRegistration,
     ingestDocuments,
     initialDocuments,
@@ -225,6 +227,9 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
         };
       if (screen === "unscreened") said = `${unscreenedNotice("mid-turn message")}\n${said}`;
     }
+    const typedByOwner =
+      request?.origin?.kind === "human" && !speaker.fromSession && !request.botActor && samePerson(author, actor.id);
+    if (!typedByOwner) await takeInMessages([speaker.fromSession ? request?.delegatingRunId : undefined]);
     if (request && introducesUser(speaker.origin, request)) await recordUser(deps.users, author, request.botActor);
     const refreshedInbox =
       input.surface === "web" &&

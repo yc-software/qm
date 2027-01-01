@@ -179,6 +179,7 @@ export async function resolveLiveApproval(
     clickerId: string;
     runActorId: string;
     audit: ApprovalAudit;
+    takeInMessages: ApprovalDecisionTurn["takeInMessages"];
     recordDecision: (
       requestId: string,
       record: PendingApprovalRecord,
@@ -205,6 +206,7 @@ export async function resolveLiveApproval(
     });
     return { kind: "ignored" };
   }
+  await ctx.takeInMessages([record.request?.continuesRunId]);
   const call = decision.approved ? approvedToolCall(decision.requestId, record) : undefined;
   if (!(await ctx.recordDecision(decision.requestId, record, decision.approved, call))) {
     ctx.audit({
@@ -409,6 +411,7 @@ export interface ApprovalDecisionTurn {
   turnEvents: string[];
   earlier: EarlierApprovals | null;
   declineWakes: boolean;
+  takeInMessages: (senderRunIds: readonly (string | undefined)[]) => Promise<void>;
   setReleasedToolOutput: (output: PendingApprovalRecord["screenedOutput"]) => void;
 }
 
@@ -528,6 +531,10 @@ export async function applyTurnApprovals(
   const undecided = asked.filter(
     (requestId) =>
       !earlier?.decided.has(requestId) && !allowed.has(requestId) && !(declined && earlier?.declined.has(requestId)),
+  );
+  const cards = undecided.length ? await deps.approvals.getMany(undecided) : [];
+  await turn.takeInMessages(
+    cards.flatMap((card) => (approvalRefusal(card, session.id, actor.id) ? [] : [card.request?.continuesRunId])),
   );
   const settled: string[] = [];
   let refusal: TurnResult | undefined;

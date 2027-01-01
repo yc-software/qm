@@ -546,7 +546,17 @@ test("a cron keeps full autonomy mode only while its instructions come from a fu
   const { built, control } = setup();
   await joinC9(built, "U1");
   const channel = claims("U1", scopeId("channel", "C9"));
-  const autonomous = { ...claims("U1"), fullAutonomy: true as const };
+  const { run } = await built.runs.enqueue({
+    sessionId: "web:U1:t",
+    request: {
+      surface: "web",
+      origin: { kind: "human" },
+      actor: { id: "U1", type: "internal" },
+      text: "schedule it",
+      conversation: { kind: "dm", threadRef: "web:U1:t", audience: [] },
+    },
+  });
+  const autonomous = { ...claims("U1"), fullAutonomy: true as const, runId: run.id };
   const daily = { schedule: { everyMs: 3_600_000 }, scope: "personal" as const };
   const elsewhere = await control.createCron({ ...daily, action: "x" }, channel);
   assert.ok(elsewhere.ok);
@@ -566,7 +576,7 @@ test("a cron keeps full autonomy mode only while its instructions come from a fu
     null,
     "a browser edit clears it",
   );
-  const admin = claims("admin-alice", undefined, { personAuthority: true, fullAutonomy: true });
+  const admin = claims("admin-alice", undefined, { personAuthority: true, fullAutonomy: true, runId: run.id });
   assert.ok((await control.patchCron(cron.id, { title: "daily" }, admin)).ok);
   assert.equal((await built.app.getCron(cron.id))?.fullAutonomy, undefined);
   await control.patchCron(cron.id, { action: "updated" }, autonomous);
@@ -579,12 +589,12 @@ test("a cron keeps full autonomy mode only while its instructions come from a fu
   assert.equal((await built.app.getCron(cron.id))?.fullAutonomy, undefined);
   const { copy } = await built.app.shareCron(cron.id, "U2", "U1");
   assert.equal(copy.fullAutonomy, undefined);
-  await control.patchCron(copy.id, { action: "summary" }, { ...claims("U2"), fullAutonomy: true });
+  await control.patchCron(copy.id, { action: "summary" }, { ...claims("U2"), fullAutonomy: true, runId: run.id });
   assert.equal((await built.app.getCron(copy.id))?.fullAutonomy, undefined);
   await control.patchCron(
     copy.id,
     { action: "summary", title: "owner title" },
-    { ...claims("U2"), fullAutonomy: true },
+    { ...claims("U2"), fullAutonomy: true, runId: run.id },
   );
   assert.equal((await built.app.getCron(copy.id))?.fullAutonomy, true);
   await control.patchCron(cron.id, { action: "from U1" }, claims("U1"));

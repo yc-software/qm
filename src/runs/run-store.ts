@@ -117,7 +117,10 @@ export interface SessionWatch {
 }
 
 type RehomedRequest = Partial<
-  Pick<OrchestratorInput, "conversation" | "sessionParticipantIds" | "scopeVersion" | "modelAccount">
+  Pick<
+    OrchestratorInput,
+    "conversation" | "sessionParticipantIds" | "scopeVersion" | "modelAccount" | "requireApprovals"
+  >
 >;
 
 export interface ApprovalDecisionsInFlight {
@@ -161,7 +164,7 @@ export interface RunStore {
 
   noteTurnUserSeq(runId: string, seq: number): Promise<boolean>;
   markBotLimited(tenant: Tenant, runId: string): Promise<void>;
-  rehome(tenant: Tenant, runId: string, leaseToken: string, request: RehomedRequest): Promise<void>;
+  rehome(tenant: Tenant, runId: string, leaseToken: string, request: RehomedRequest): Promise<boolean>;
   rehomeInFlight(tenant: Tenant, requests: ReadonlyMap<string, RehomedRequest>): Promise<void>;
 
   activeForThreads(threadRefs: readonly string[]): Promise<Map<string, Run>>;
@@ -176,7 +179,7 @@ export interface RunStore {
   onTerminal(listener: (run: Run) => void): void;
 
   get(runId: string): Promise<Run | null>;
-  lineage(tenant: Tenant, runId: string): Promise<LineageRun[]>;
+  lineage(tenant: Tenant, runIds: readonly string[]): Promise<LineageRun[]>;
 
   requestSources(
     tenant: Tenant,

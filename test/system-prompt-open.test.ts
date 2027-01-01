@@ -295,6 +295,7 @@ test("a steer delivered by notification is screened in the context of the turn i
         surface: "web",
         actor: { externalId: actor.id },
         conversation: { kind: "dm", threadRef: thread },
+        origin: { kind: "human" },
         text: "summarize again",
         conversationHeader: "UPDATED_INBOX_SNAPSHOT",
       },

@@ -531,7 +531,7 @@ export async function deliverSubagentMail(deps: SubagentMailDeps, run: Run, quie
   const mail = {
     id: kind === "in_progress" ? `subagent-progress-${run.id}` : resultId,
     text,
-    ...(kind === "in_progress" ? {} : { resultOf: run.id }),
+    ...(kind === "in_progress" ? { senderRunId: run.id } : { resultOf: run.id }),
   };
   const wakes =
     !quiet &&

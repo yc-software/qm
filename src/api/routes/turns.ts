@@ -117,6 +117,8 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
     linkedWebContinuation: _linkedWebContinuation,
     spawned: _spawned,
     continuesRunId: _continuesRunId,
+    sessionSenderId: _sessionSenderId,
+    delegatingRunId: _delegatingRunId,
     cronScript: _cronScript,
     infrequentCron: _infrequentCron,
     redeliveryKey: _redeliveryKey,

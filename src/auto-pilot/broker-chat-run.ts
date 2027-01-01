@@ -85,7 +85,7 @@ export async function requestingRun(
 ) {
   const answered = replyId ? await openingChatRun(deps, live, replyId) : undefined;
   if (replyId && !answered) return;
-  const asked = (await deps.runs.lineage(tenant, live.id))
+  const asked = (await deps.runs.lineage(tenant, [live.id]))
     .filter(({ id, request }) => id !== live.id && answersPersonInChat(request, request.conversation.kind))
     .sort((a, b) => b.createdAt - a.createdAt);
   const run = answered ?? asked[0];

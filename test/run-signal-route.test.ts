@@ -147,13 +147,16 @@ test("core route: a malformed request is rejected 400, and privileged fields are
     ...steererRequest("internal:U1", "t-sanitize", "x"),
     origin: { kind: "automation" },
     spawned: true,
+    sessionSenderId: "another-session",
+    delegatingRunId: "another-run",
   };
   const r = await coreSignal(run.id, { kind: "steer", text: "x", request: smuggled });
   assert.equal(r.status, 200);
   const [signal] = await takeSignals(built.signals, run.id);
   assert.ok(signal?.request);
   assert.deepEqual(signal.request.origin, { kind: "automation" });
-  assert.equal("spawned" in signal.request, false);
+  for (const field of ["spawned", "sessionSenderId", "delegatingRunId"])
+    assert.equal(field in signal.request, false, field);
 });
 
 test("core route: a bare steer without a ts gets one minted so agents persist it", async () => {
