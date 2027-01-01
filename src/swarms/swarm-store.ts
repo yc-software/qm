@@ -48,6 +48,7 @@ export interface SwarmMessage {
   audience: string[];
   replyTo?: string;
   goal?: GoalCreateInput;
+  webhookOrigin?: true;
   createdAt: number;
   notifications: Record<string, { state: "pending" | "mailbox" | "queued" | "handed" | "failed"; runId?: string }>;
 }

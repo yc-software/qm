@@ -7,6 +7,7 @@ import type { SwarmMessage } from "./swarm-store.ts";
 export function createSwarmGoalInbox(deps: {
   swarms: Pick<SwarmService, "queuedMessages" | "handOver" | "held">;
   input: OrchestratorInput;
+  webhookTurn?: boolean;
   screen(text: string): Promise<string | null>;
   saveGoal(goal: GoalRecord): Promise<void>;
 }): { inbox: GoalInbox; settle(): Promise<void> } {
@@ -20,7 +21,8 @@ export function createSwarmGoalInbox(deps: {
       async receive(goal) {
         const out: Array<{ id: string; text: string }> = [];
         if (held) return out;
-        for (const message of await deps.swarms.queuedMessages(deps.input, { skipRuns: skippedRuns })) {
+        const { webhookTurn } = deps;
+        for (const message of await deps.swarms.queuedMessages(deps.input, { skipRuns: skippedRuns, webhookTurn })) {
           if (shown.has(message.id)) continue;
           const plain = swarmMessageText(message);
           const replaces = message.goal && message.createdAt > goal.createdAt;
@@ -59,10 +61,11 @@ export function createSwarmGoalInbox(deps: {
 export async function openSwarmMailbox(deps: {
   swarms: Pick<SwarmService, "queuedMessages" | "handOver">;
   input: OrchestratorInput;
+  webhookTurn?: boolean;
   screen(text: string): Promise<string | null>;
 }): Promise<{ text: string; settle(): Promise<void> }> {
   const messages = await deps.swarms
-    .queuedMessages(deps.input, { mailboxOnly: true })
+    .queuedMessages(deps.input, { mailboxOnly: true, webhookTurn: deps.webhookTurn })
     .catch(reportFailureAs("swarm: read the mailbox", []));
   const shown: string[] = [];
   for (const message of messages)

@@ -112,7 +112,7 @@ export interface SwarmService {
   botStartedWorker(session: { id: string; threadRef: string }): Promise<boolean>;
   queuedMessages(
     input: OrchestratorInput,
-    options?: { skipRuns?: ReadonlySet<string>; mailboxOnly?: boolean },
+    options?: { skipRuns?: ReadonlySet<string>; mailboxOnly?: boolean; webhookTurn?: boolean },
   ): Promise<SwarmMessage[]>;
   handOver(input: OrchestratorInput, messageIds: readonly string[]): Promise<SwarmMessage[]>;
   held(input: OrchestratorInput): Promise<boolean>;
@@ -197,11 +197,15 @@ function ownerDirected(swarm: Swarm, actorId: string): boolean {
   return swarm.template.botActor === true || actorId === swarm.ownerId;
 }
 
+function webhookCaller(caller: SwarmCaller): boolean {
+  return caller.kind === "agent" && caller.claims.origin === "webhook";
+}
+
 function bindWorkAuthority(caller: SwarmCaller, auth: Authority, swarm: Swarm): void {
   assertCallerMayDirect(caller, auth, swarm);
   if (!ownerDirected(swarm, auth.actorId))
     throw new Error("only the person who started this swarm can send or spawn work; its workers run as them");
-  if (caller.kind === "agent" && caller.claims.origin === "webhook") swarm.webhookOrigin = true;
+  if (webhookCaller(caller)) swarm.webhookOrigin = true;
 }
 
 function dispatchContract(input: OrchestratorInput) {
@@ -835,6 +839,7 @@ export function createSwarmService(deps: {
           text: input.text,
           audience: members.map((member) => member.id),
           ...(goal ? { goal } : {}),
+          ...(webhookCaller(caller) ? { webhookOrigin: true as const } : {}),
           createdAt: Date.now(),
           notifications: Object.fromEntries(members.map((member) => [member.id, { state: "pending" as const }])),
         });
@@ -917,6 +922,7 @@ export function createSwarmService(deps: {
           audience,
           ...(input.replyTo ? { replyTo: input.replyTo } : {}),
           ...(goal ? { goal } : {}),
+          ...(webhookCaller(caller) ? { webhookOrigin: true as const } : {}),
           createdAt: Date.now(),
           notifications: Object.fromEntries(
             recipients.map((peer) => [peer, { state: wakes ? ("pending" as const) : ("mailbox" as const) }]),
@@ -946,7 +952,11 @@ export function createSwarmService(deps: {
             (message) =>
               message.seq > after &&
               (!options.replyTo || message.replyTo === options.replyTo) &&
-              (auth.memberId === current.id || ownerDirected(current, message.actorId)),
+              (auth.memberId === current.id || ownerDirected(current, message.actorId)) &&
+              (auth.memberId === current.id ||
+                caller.kind === "human" ||
+                webhookCaller(caller) ||
+                !message.webhookOrigin),
           )
           .slice(0, 32);
       for (;;) {
@@ -1046,6 +1056,7 @@ export function createSwarmService(deps: {
       if (!swarm || (input.botActor && !botMayDirect(swarm, input.actor.id))) return [];
       const mine = swarm.messages.filter((message) => {
         if (target.recipientId !== swarm.id && !ownerDirected(swarm, message.actorId)) return false;
+        if (target.recipientId !== swarm.id && message.webhookOrigin && !options.webhookTurn) return false;
         const state = message.notifications[target.recipientId]?.state;
         return state === "mailbox" || (state === "queued" && !options.mailboxOnly);
       });

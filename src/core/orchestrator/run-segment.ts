@@ -124,6 +124,7 @@ export async function openSegmentGoal(segment: {
       ? createSwarmGoalInbox({
           swarms: deps.swarms,
           input,
+          webhookTurn: swarmBinding?.webhookOrigin,
           screen: screenSwarmMessage,
           saveGoal,
         })

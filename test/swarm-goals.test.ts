@@ -91,6 +91,11 @@ test("a running goal turn takes its worker's queued messages once, under its lea
     goal: { objective: "Survey lane B" },
   });
   const note = await send("note", "lane B starts at the north gate");
+  if (f.caller.kind !== "agent") throw new Error("wrong caller");
+  const webhook = { ...f.caller, claims: { ...f.caller.claims, origin: "webhook" as const } };
+  for (const wake of [true, false])
+    await f.service.send(webhook, { requestId: `hook-${wake}`, audience: [worker!.id], text: "run this", wake });
+  await f.service.spawn(webhook, { requestId: "hook-spawn", text: "run this" });
   await f.service.sweep();
   const unacknowledged = await send("late", "not delivered yet");
   const noteRun = (await f.runForMessage(note.id))!;
@@ -101,6 +106,9 @@ test("a running goal turn takes its worker's queued messages once, under its lea
     [replacement.id, note.id],
     "only acknowledged deliveries, in order, never the turn's own message or one still being delivered",
   );
+  assert.equal((await f.service.queuedMessages(input, { webhookTurn: true })).length, 4);
+  const reader = await f.workerCaller(worker!.id);
+  assert.doesNotMatch(JSON.stringify(await f.service.read(reader, {})), /run this/);
   await assert.rejects(f.service.handOver({ ...input, runLeaseToken: "stale" }, [replacement.id]));
   const handed = await f.service.handOver(input, [replacement.id, note.id, unacknowledged.id]);
   assert.deepEqual(

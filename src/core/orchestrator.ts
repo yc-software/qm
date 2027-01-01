@@ -2528,7 +2528,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         };
         const mailbox =
           deps.swarms && input.runId && !partial && !input.approval
-            ? await openSwarmMailbox({ swarms: deps.swarms, input, screen: screenSwarmMessage })
+            ? await openSwarmMailbox({ swarms: deps.swarms, input, webhookTurn, screen: screenSwarmMessage })
             : undefined;
         const mcpTools = await turnMcpTools;
         const freshBody = appEdit
