@@ -374,6 +374,12 @@ test("pausing a loop pauses its child cron; re-enabling resumes it", async () =>
   assert.equal((await deps.crons!.get(loop.cronId))?.enabled, false);
   await call(deps, "PATCH", `/v1/loops/${loop.id}`, { state: "enabled" });
   assert.equal((await deps.crons!.get(loop.cronId))?.enabled, true);
+  const setEnabled = async () => Promise.reject(new Error("schedule down"));
+  const broken = { ...deps, crons: { ...deps.crons, setEnabled } } as LoopServiceDeps;
+  for (const state of ["paused", "enabled"]) {
+    assert.equal((await call(broken, "PATCH", `/v1/loops/${loop.id}`, { state })).status, 502);
+    assert.equal((await deps.store.get(loop.id))?.state, "paused", "a stop holds and a failed enable is undone");
+  }
 });
 
 test("a stop applies during a fire but cannot overwrite a quarantine it raced", async () => {

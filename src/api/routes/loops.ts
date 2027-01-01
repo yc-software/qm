@@ -406,14 +406,15 @@ async function patchLoop(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, { loop: updated ?? (await deps.store.get(loop.id)) });
 }
 
-async function syncLoopSchedule(deps: LoopServiceDeps, loop: Loop, state: LoopState): Promise<void> {
+export async function syncLoopSchedule(deps: LoopServiceDeps, loop: Loop, state: LoopState): Promise<void> {
   if (!loop.cronId) return;
   try {
     await deps.crons.setEnabled(loop.cronId, state === "enabled");
   } catch (e) {
-    await deps.store
-      .update(loop.id, { restore: loop }, (current) => current.state === state)
-      .catch((restoreErr: unknown) => reportFailure("loops: restore state after schedule failure", restoreErr));
+    if (state === "enabled")
+      await deps.store
+        .update(loop.id, { restore: loop }, (current) => current.state === "enabled")
+        .catch((restoreErr: unknown) => reportFailure("loops: restore state after schedule failure", restoreErr));
     throw e;
   }
 }

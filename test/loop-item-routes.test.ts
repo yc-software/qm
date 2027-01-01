@@ -633,6 +633,8 @@ test("sync-cron is created once, refreshes stale task text, and disables on requ
     await w.loops.store.setState(loopId, state);
     const blocked = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: { loopId } });
     assert.equal(blocked.status, 409);
+    const rest = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: {} });
+    assert.deepEqual([rest.status, (rest.body as { loops: unknown[] }).loops.length], [200, 1]);
     assert.equal(w.crons.get(syncCron.id)!.enabled, false);
   }
   const tooFast = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: { everyMs: 30_000 } });

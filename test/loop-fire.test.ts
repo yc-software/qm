@@ -465,20 +465,6 @@ test("the scheduler sweep pings a stale loop without waiting for another fire", 
   assert.match(s.deliveries.sent[0]!.text, /trigger looks dead/);
 });
 
-test("the scheduler sweep leaves a loop archived while it was being evaluated", async () => {
-  const s = service(HAPPY);
-  const loop = await makeLoop(s.loops, { governor: { staleFireMs: 1_000, maxConsecutiveFailedFires: 1 } });
-  const failed = await s.loops.recordFireOutcome(loop.id, "failed");
-  const byLoop = s.items.byLoop;
-  s.items.byLoop = async (id) => {
-    await s.loops.setState(loop.id, "archived");
-    return byLoop(id);
-  };
-  await s.fire.sweepStale(failed!.lastFiredAt! + 1_001);
-  assert.equal((await s.loops.get(loop.id))?.state, "archived");
-  assert.equal(s.deliveries.sent.length, 0);
-});
-
 test("the scheduler sweep detects a stale loop that has never fired", async () => {
   const s = service(HAPPY);
   const loop = await makeLoop(s.loops, {

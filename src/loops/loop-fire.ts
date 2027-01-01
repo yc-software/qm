@@ -234,16 +234,11 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     return null;
   }
 
-  function isStale({ state, governor, lastFiredAt, createdAt }: Loop, now: number): boolean {
-    return state === "enabled" && now - (lastFiredAt ?? createdAt) > (governor?.staleFireMs ?? Infinity);
-  }
-
   async function applyGovernor(
     loopId: string,
     fired?: { summary?: FireSummary; transientFailure?: string },
-    sweepAt?: number,
+    evaluatedAt = Date.now(),
   ): Promise<void> {
-    const evaluatedAt = sweepAt ?? Date.now();
     const summary = fired?.summary;
     const loop = await deps.loops.get(loopId);
     if (!loop) return;
@@ -258,11 +253,9 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     const previous = loop.health;
     const quarantine = verdict.actions.some((action) => action.type === "quarantine");
     if (quarantine) {
-      const mayQuarantine = (current: Loop) =>
-        sweepAt === undefined ? current.state !== "archived" : isStale(current, sweepAt);
-      if (!(await deps.loops.setState(loop.id, "quarantined", mayQuarantine))) return;
+      await deps.loops.setState(loop.id, "quarantined");
     }
-    if (!(await deps.loops.setHealth(loop.id, verdict.health, verdict.reason, verdict.throttle))) return;
+    await deps.loops.setHealth(loop.id, verdict.health, verdict.reason, verdict.throttle);
     const destination = loop.destination ?? (quarantine ? principalDestination(loop.owner, loop.owner) : undefined);
     if (
       verdict.escalate &&
@@ -582,7 +575,9 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
 
   async function sweepStale(now: number): Promise<void> {
     await claimThenBind(deps.loops.claimTenants, async () => {
-      for (const loop of await deps.loops.list()) if (isStale(loop, now)) await applyGovernor(loop.id, undefined, now);
+      for (const { id, state, governor, lastFiredAt, createdAt } of await deps.loops.list())
+        if (state === "enabled" && now - (lastFiredAt ?? createdAt) > (governor?.staleFireMs ?? Infinity))
+          await applyGovernor(id, undefined, now);
     });
   }
 

@@ -1,12 +1,12 @@
 import { z } from "zod";
 import type { Cron } from "../../triggers/types.ts";
-import type { Loop, LoopItem, LoopSourcePayload } from "../../loops/types.ts";
+import type { Loop, LoopItem, LoopSourcePayload, LoopState } from "../../loops/types.ts";
 import { isAccountType } from "../../connectors/oauth.ts";
 import { canonicalJson } from "../../../cli/src/canonical-json.ts";
 import { errMessage } from "../../util/errors.ts";
 import { MAX_INBOUND_FILES } from "../../core/attachments.ts";
 import { publicFetch } from "../../util/network.ts";
-import { sendJson } from "../http.ts";
+import { refuseImpersonated, sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
 import { withActor, withInternalAudience, type ApiCtx, type Route } from "./route.ts";
 import {
@@ -480,6 +480,7 @@ async function getInboxLoop(ctx: ApiCtx): Promise<void> {
 export async function ensureSentChat(ctx: ApiCtx): Promise<void> {
   const owner = ctx.actor?.p;
   if (!owner) return sendJson(ctx.res, 403, { error: "forbidden" });
+  if (ctx.actor?.imp) return refuseImpersonated(ctx.res);
   const deps = ctx.deps.loops;
   const body = isObj(ctx.body) ? ctx.body : {};
   const threadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
@@ -550,13 +551,13 @@ async function ensureInboxSyncCron(ctx: ApiCtx): Promise<void> {
   const targets = defaults.filter((loop) => !requested || loop.id === requested);
   if (!targets.length) return sendJson(ctx.res, 404, { error: "not_found" });
   const results: Array<{ loop: Loop | null; syncCron: ReturnType<typeof cronSummary> }> = [];
+  const stopped: LoopState[] = [];
   for (const loop of targets) {
     const sync = async () => {
       const current = await deps.store.get(loop.id);
       if (!current) return sendJson(ctx.res, 404, { error: "not_found" });
       if (!(await requireLoopOwner(ctx, () => ctx.app.samePerson(current.owner, owner)))) return;
-      if (enable && requiresReactivation(current.state))
-        return sendJson(ctx.res, 409, { error: "conflict", message: `Loop is ${current.state}.` });
+      if (enable && requiresReactivation(current.state)) return stopped.push(current.state);
       const task = inboxSyncCronAction(inboxSource(current) ?? "gmail");
       let cron = current.cronId ? await ctx.app.getCron(current.cronId) : null;
       if (!cron && enable) {
@@ -576,7 +577,8 @@ async function ensureInboxSyncCron(ctx: ApiCtx): Promise<void> {
         if (enable && cron.action !== task)
           await ctx.app.updateCron(cron.id, { action: task, title: `${current.name} sync` }, acting);
         await ctx.app.setCronEnabled(cron.id, enable);
-        if (enable) await deps.store.setState(loop.id, "enabled", ({ state }) => state === "paused");
+        if (enable && current.state === "paused")
+          await deps.store.setState(loop.id, "enabled", ({ state }) => state === "paused");
       }
       results.push({
         loop: await deps.store.get(loop.id),
@@ -586,6 +588,7 @@ async function ensureInboxSyncCron(ctx: ApiCtx): Promise<void> {
     };
     if (!(await deps.lock.withLock(`loop-lifecycle:${loop.id}`, sync))) return;
   }
+  if (!results.length) return sendJson(ctx.res, 409, { error: "conflict", message: `Loop is ${stopped[0]}.` });
   sendJson(ctx.res, 200, { ...results[0], loops: results });
 }
 
