@@ -414,16 +414,15 @@ test("redelivering a committed fire key is silent and does not record another fa
 test("a concurrent duplicate intake is silent and does not record a failed fire", async () => {
   const s = service(HAPPY);
   const loop = await makeLoop(s.loops);
-  let release!: () => void;
-  let owner!: Promise<boolean>;
-  await new Promise<void>((claimed) => {
-    owner = s.idempotency.once("concurrent:intake", () => {
-      claimed();
-      return new Promise<void>((resolve) => (release = resolve));
-    });
+  const claimed = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  const owner = s.idempotency.once("concurrent:intake", () => {
+    claimed.resolve();
+    return released.promise;
   });
+  await claimed.promise;
   const duplicate = await s.fire.fire(loop.id, "concurrent");
-  release();
+  released.resolve();
   await owner;
   assert.deepEqual(duplicate, { status: "silent", note: "duplicate fire key", inFlight: true });
   assert.equal((await s.loops.get(loop.id))?.consecutiveFailedFires, undefined);

@@ -126,7 +126,7 @@ test("each tool entry nudges the run stream once it is durable", async () => {
     for (const type of ["ToolCall", "ToolResult"]) {
       const at = log.indexOf(type);
       assert.ok(at >= 0, `${type} was appended`);
-      assert.equal(log[at + 1], "refresh", `${type} is followed by a refresh before anything else is appended`);
+      assert.equal(log[at + 1], "refresh", `${type} gets its own refresh`);
     }
   } finally {
     await built.runtime.stop();
