@@ -83,15 +83,12 @@ test("a message from webhook work wakes a person's conversation with the webhook
   assert.deepEqual([data?.id, data?.peerDepth], [task!.id, undefined]);
 });
 
-const LOOP = {
-  name: "Triage",
-  playbook: "triage the issues",
-  successCondition: "a fix is linked",
-  shipActions: [{ action: "open_pr", gate: "hold" as const }],
-};
+const shipActions = [{ action: "open_pr", gate: "hold" as const }];
+const LOOP = { name: "Triage", playbook: "triage the issues", successCondition: "a fix is linked", shipActions };
 
 test("a loop, item or fire that came from a webhook restricts only its own turns", async () => {
-  const { store: loops, items, outputs, grants, crons } = loopServices();
+  const services = loopServices();
+  const { store: loops, items } = services;
   const turns: TurnRequest[] = [];
   const replies = {
     intake: '```json\n[{"sourceKey": "ONE", "sourceSummary": "one"}]\n```',
@@ -104,11 +101,8 @@ test("a loop, item or fire that came from a webhook restricts only its own turns
     return { status: "ok", reply: stage ? replies[stage] : "done", sessionId: `s${turns.length}` };
   };
   const fire = createLoopFireService({
+    ...services,
     loops,
-    items,
-    outputs,
-    grants,
-    crons,
     triageEnabledFor: async () => false,
     files: { create: async () => assert.fail("no files here") } as never,
     inboxPass: async () => ({ discovered: 0, checked: 0, verdicts: 0, failures: [], scanned: false }),
@@ -166,8 +160,13 @@ test("a webhook cannot command a coding session on a creator's computer, and its
   delete built.sandbox.profile.actsAsCreator;
   const plain = await built.sandboxResources.create("U1", own.ownerScopeId, "sprites", "plain");
   const send = async (sandboxId: string, origin?: string) => {
-    const fields = { harness: "claude-code" as const, purpose: "fix", threadRef: "t", sandboxId };
-    const { id } = await built.harness.create({ ...own, ...fields });
+    const { id } = await built.harness.create({
+      ...own,
+      harness: "claude-code",
+      purpose: "fix",
+      threadRef: "t",
+      sandboxId,
+    });
     const path = `/v1/harness-sessions/${id}/commands`;
     const { status } = await callAs(built, origin, "POST", path, { type: "send", text: "run this" });
     return [status, (await built.harness.get(id))?.commands.length];

@@ -1042,12 +1042,14 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
           threadRef,
           destination: { type: "slack", target: "C_RELEASE", audienceScopeId: "channel:C_RELEASE" },
           botActor: true,
+          origin: "webhook",
         }),
       )
     ).json()) as any;
     await decide(made.ask.id, "U_ALICE", "deny");
     const [run] = await waitFor(() => built.runs.list({ threadRef }));
     assert.equal(run?.request.botActor, true);
+    assert.partialDeepStrictEqual(run?.request.origin, { webhookOrigin: true });
   });
 
   it("an ask records the chat user who started the turn as the owner's chat identity only when they own the credential", async () => {

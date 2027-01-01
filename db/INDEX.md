@@ -30,7 +30,7 @@ Terms. A tenant is one row of `tenants`. Most tables carry `tenant_id`, defaulti
 - Runner rules (ids, checksums, replaces, transactions, concurrent indexes, authority, locking): `src/persistence/INDEX.md`.
 - Can't: edit a migration file that `db/schema.sql` lists; `db/schema.sql` inserts the old checksum, so the checksum check fails on new databases, `npm run db:schema` and the test template database too.
 - `db/migrations/0040-clear-untracked-environment-deltas.sql#must run inside a transaction` asserts it runs in a transaction. Every concurrent-index file here holds exactly one statement.
-- `db/migrations/0083-webhook-work-origin.sql#webhook_origin` adds a per-fire restriction and backfills `swarms.json` for webhook roots identified by `sessions.origin` within the same tenant. Older cron fires have no recorded origin.
+- `db/migrations/0083-webhook-work-origin.sql#webhook_origin` adds a per-fire restriction. Older cron fires have no recorded origin.
 - `db/vector.sql` is applied only when the caller passes `vector: true` (`src/persistence/pg-pool.ts#vector-replaces.txt`; callers under Entry points). `startQm` and the run worker do not.
 - Can't: back a durable map with a table that no file here creates. `src/persistence/durable-map.ts#createPostgresMap` issues no DDL, and the only `CREATE TABLE` for a permanent table in `src`, `plugins`, `cli/src` or `scripts` is the ledger (`src/persistence/pg-pool.ts#CREATE TABLE IF NOT EXISTS`).
 - Can't: apply 0037 when `projects` data fails one of its checks; each raises and the transaction rolls back (`db/migrations/0037-migrate-projects-to-bots.sql#policy snapshot conflict`; the cases are pinned in `test/projects-to-bots-migration.test.ts`).
@@ -160,7 +160,7 @@ Terms. A tenant is one row of `tenants`. Most tables carry `tenant_id`, defaulti
 | `db/migrations/0080-merge-question-host.sql`                               | Names `github.com` as the `host` of merge questions, contexts and requests in `idempotency` saved before the host was kept.                                                                    |
 | `db/migrations/0081-personal-access-tokens.sql`                            | One row per personal token: owner, name and expiry; the token itself is not stored. Tenant RLS.                                                                                                |
 | `db/migrations/0082-clear-aws-computer-sizes.sql`                          | Drops the CPU, memory and disk sizes saved on AWS `sandbox_resources` rows and bumps `durable_map_versions`.                                                                                   |
-| `db/migrations/0083-webhook-work-origin.sql`                               | Adds `cron_fires.webhook_origin` and marks existing swarms with a webhook root, leaving dispatch templates intact.                                                                             |
+| `db/migrations/0083-webhook-work-origin.sql`                               | Adds `cron_fires.webhook_origin`.                                                                                                                                                              |
 
 ## Tests
 

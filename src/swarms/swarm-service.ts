@@ -443,9 +443,7 @@ export function createSwarmService(deps: {
       ownerId: auth.actorId,
       participants: await sessions.participantsOf(session.id),
       template,
-      ...(session.origin === "webhook" || (source.origin.kind === "automation" && source.origin.webhookOrigin)
-        ? { webhookOrigin: true }
-        : {}),
+      ...(source.origin.kind === "automation" && source.origin.webhookOrigin ? { webhookOrigin: true } : {}),
       settings,
       backend: provider.name,
       createdAt,
@@ -1151,11 +1149,12 @@ export function createSwarmService(deps: {
       if (!member || member.state !== "ready" || member.sessionId !== session.id || session.scopeId !== swarm.scopeId)
         throw new NonRetryableTurnError("invalid swarm membership");
       if (controlState(swarm, member.id) === "stopped") throw new NonRetryableTurnError("swarm worker stopped");
+      const webhookOrigin = swarm.webhookOrigin || (await sessions.inheritedOrigin({ id: swarm.id })) === "webhook";
       const binding = {
         sandboxId: member.sandboxId,
         rootSessionId: swarm.id,
         member,
-        ...(swarm.webhookOrigin ? { webhookOrigin: true as const } : {}),
+        ...(webhookOrigin ? { webhookOrigin: true as const } : {}),
       };
       if (!input.swarm) {
         if (

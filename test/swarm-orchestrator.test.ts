@@ -118,7 +118,7 @@ for (const kind of ["command", "security-screen"] as const) {
   });
 }
 
-test("a worker respects the computer policy of its webhook root", async () => {
+test("a worker respects the computer policy of its webhook root, even when the swarm is not marked", async () => {
   const built = buildApp(testConfig());
   try {
     const member = { actsAsMember: true, internalAudience: true, webhook: false };
@@ -138,14 +138,13 @@ test("a worker respects the computer policy of its webhook root", async () => {
     await built.app.swarms!.spawn(caller, { requestId: "one", text: "Check" });
     await built.app.swarms!.sweep();
     const worker = (await built.runs.list()).find((run) => run.request.swarm)!;
-    let checked = false;
+    let refusal = "";
     exerciseTurn = async ({ tools }) => {
-      await assert.rejects(tools.execute("true", { sandboxId: box.id }), /acts as the person who created it/);
-      checked = true;
+      refusal = String(await tools.execute("true", { sandboxId: box.id }).catch((error: unknown) => error));
     };
     built.runtime.start();
     assert.equal((await built.runs.waitFor(worker.id, 15_000)).result?.status, "ok");
-    assert.ok(checked);
+    assert.match(refusal, /acts as the person who created it/);
   } finally {
     exerciseTurn = undefined;
     await built.runtime.stop();

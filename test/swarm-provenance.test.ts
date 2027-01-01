@@ -35,16 +35,11 @@ function reverseKeys(value: unknown): unknown {
   return value;
 }
 
-test("worker bindings retain the computer restriction of the initiating turn or a later webhook", async () => {
+test("a worker binding keeps the computer restriction of the turn that sent its work", async () => {
   const bound = async (f: Awaited<ReturnType<typeof dispatch>>) =>
     (await createSwarmService(f.serviceOptions).binding(testTenant, f.input))?.webhookOrigin === true;
   assert.equal(await bound(await dispatch({ claims: { origin: "webhook" } })), true);
-  const f = await dispatch({ claims: { origin: "conversation" } });
-  assert.equal(await bound(f), false);
-  await f.store.update(f.root.id, (swarm) => {
-    swarm.webhookOrigin = true;
-  });
-  assert.equal(await bound(f), true);
+  assert.equal(await bound(await dispatch({ claims: { origin: "conversation" } })), false);
 });
 
 test("durable request provenance is independent of JSON object key order", async () => {

@@ -18,7 +18,7 @@ A swarm is one root session plus worker sessions spawned from it. Every session 
 
 ## Can and can't
 
-- A webhook root or directing turn marks the swarm (`src/swarms/swarm-service.ts#session.origin === "webhook"`, `src/swarms/swarm-service.ts#bindWorkAuthority`). Binding checks `src/swarms/swarm-store.ts#webhookOrigin` on every worker turn. The mark is outside the dispatch template so queued work can bind without changing its request.
+- Webhook work that starts or directs a swarm marks it (`src/swarms/swarm-service.ts#bindWorkAuthority`). Binding checks `src/swarms/swarm-store.ts#webhookOrigin` and the root session's own origin on every worker turn (`src/swarms/swarm-service.ts#sessions.inheritedOrigin`), so a webhook root restricts its workers even when an older build created the swarm. The mark is outside the dispatch template so queued work can bind without changing its request.
 
 - Who may call (`src/swarms/swarm-service.ts#async function authority`): the actor must be a participant of the session and `deps.authorize` must pass. In the built app that closure requires the actor and every audience member of the caller's run to classify as internal and the capability scope to be authorized (`src/wiring.ts#createSwarmService({`). An agent caller also needs a capability bound to a running run of that session with the same attempt and an unexpired lease (`src/swarms/swarm-service.ts#session-bound capability required`, `src/swarms/swarm-fence.ts#assertSwarmRun`).
 - A person can only `inspect` and `control` over HTTP: the route rejects every other POST from a person and gives `read` only to agents (`src/api/routes/swarms.ts#only swarm controls are available here`).

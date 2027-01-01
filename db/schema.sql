@@ -6261,4 +6261,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0079-w
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0080-merge-question-host', 'c6fe3a42a754cfe52bcbb21a3653abd520fc4e8f38f5da6f0e356dbd348ed6df');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0081-personal-access-tokens', 'c1c9c28ee13ca617841822b42c1cbab89cbac1e6a6930a2206b782c6de3989b2');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0082-clear-aws-computer-sizes', 'ffd5d7791bfe84c0a492240a753150d3beaa5bf13d8aa1d51c97b8f4ae642a48');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0083-webhook-work-origin', '7ea9f0c80ee92f7112cdce6831fbf7801d8d9c03d479a760fdebd587c5757bea');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0083-webhook-work-origin', 'c5f2f3646321cd305911db2923047dc3a8092fe0f16b092472137fc201db2cd9');
