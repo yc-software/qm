@@ -1246,6 +1246,14 @@ async function getSkillDetail(ctx: ApiCtx): Promise<void> {
   });
 }
 
+async function skillOutsideTurnAudience(ctx: ApiCtx, principalId: string): Promise<boolean> {
+  if (!ctx.capability) return false;
+  const { inOwnPrivate, roomScope } = selfReadAudience(ctx.capability, principalId);
+  if (inOwnPrivate) return false;
+  const skill = await ctx.app.getSkill(ctx.params.id!);
+  return skill !== null && skill.scopeId !== roomScope;
+}
+
 async function restoreSkill(ctx: ApiCtx): Promise<void> {
   const b = (ctx.body ?? {}) as { principalId?: unknown };
   const principalId =
@@ -1254,6 +1262,7 @@ async function restoreSkill(ctx: ApiCtx): Promise<void> {
     return sendJson(ctx.res, 401, { error: "capability_required" });
   }
   if (!principalId) return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId required" });
+  if (await skillOutsideTurnAudience(ctx, principalId)) return sendJson(ctx.res, 404, { error: "not_found" });
   const restored = await ctx.app.restoreOwnedSkill(ctx.params.id!, principalId, skillEditor(ctx.capability));
   if (restored === "authority_required")
     return sendJson(ctx.res, 403, { error: "forbidden", message: SHARED_SKILL_REFUSAL });
@@ -1271,6 +1280,9 @@ async function updateSkill(ctx: ApiCtx): Promise<void> {
   const b = (body ?? {}) as { description?: unknown; body?: unknown };
   const principalId = capability?.actorId ?? bodyPrincipal(ctx);
   if (!principalId) return;
+  if (await skillOutsideTurnAudience(ctx, principalId)) {
+    return sendJson(res, 404, { error: "not_found", message: "no such skill, or it isn't yours to edit" });
+  }
   if (b.description !== undefined && typeof b.description !== "string") {
     return sendJson(res, 400, { error: "bad_request", message: "description must be a string" });
   }
@@ -1307,6 +1319,9 @@ async function deleteSkill(ctx: ApiCtx): Promise<void> {
   const id = ctx.params.id!;
   const principalId = capability?.actorId ?? bodyPrincipal(ctx);
   if (!principalId) return;
+  if (await skillOutsideTurnAudience(ctx, principalId)) {
+    return sendJson(res, 404, { error: "not_found", message: "no such skill" });
+  }
   const outcome = await app.deleteOwnedSkill({ principalId, id, ...skillEditor(capability) });
   if (outcome === "missing") return sendJson(res, 404, { error: "not_found", message: "no such skill" });
   if (outcome === "authority_required")
