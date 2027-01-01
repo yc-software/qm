@@ -876,9 +876,16 @@ test("a card raised before a quarantine cannot clear it", async () => {
   await deps.store.setState(loop.id, "quarantined");
   assert.equal((await call(deps, "PATCH", path, edit, "josh", "capability", { card })).status, 403);
   assert.equal((await deps.store.get(loop.id))?.state, "quarantined");
-  const fresh = await issued(await call(deps, "PATCH", path, edit, "josh", "capability", unsigned));
-  assert.match(fresh.summary!, /Re-enable/);
-  assert.equal((await call(deps, "PATCH", path, edit, "josh", "capability", { card: fresh })).status, 200);
+  const first = await issued(await call(deps, "PATCH", path, edit, "josh", "capability", unsigned));
+  assert.match(first.summary!, /Re-enable/);
+  assert.equal((await call(deps, "PATCH", path, edit, "josh", "capability", { card: first })).status, 200);
+  await deps.store.setState(loop.id, "quarantined");
+  assert.equal((await call(deps, "PATCH", path, edit, "josh", "capability", { card: first })).status, 403);
+  await call(deps, "PATCH", path, edit);
+  await deps.store.setState(loop.id, "archived");
+  const archived = await issued(await call(deps, "PATCH", path, edit, "josh", "capability", unsigned));
+  await deps.store.setState(loop.id, "quarantined");
+  assert.equal((await call(deps, "PATCH", path, edit, "josh", "capability", { card: archived })).status, 403);
 });
 
 test("a bound loop's config and manual fires need only its owner", async () => {

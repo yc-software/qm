@@ -347,7 +347,9 @@ async function patchLoop(ctx: ApiCtx): Promise<void> {
     } else if (requiresReactivation(loop.state) && patch.state !== loop.state) {
       if (patch.state !== "enabled")
         return sendJson(ctx.res, 409, { error: "conflict", message: `Loop is ${loop.state}.` });
-      steps.push({ summary: `Re-enable loop "${loop.name}"`, personMay: false });
+      const { state, health, quarantineClearedAt } = loop;
+      const from = { state, health, quarantineClearedAt };
+      steps.push({ summary: `Re-enable loop "${loop.name}"`, personMay: false, from });
       if (loop.state === "quarantined" || loop.health === "quarantined") {
         patch.quarantineClearedBy = acting.actorId;
         patch.quarantineClearedAt = Date.now();
