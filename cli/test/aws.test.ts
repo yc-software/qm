@@ -160,6 +160,29 @@ function writeCandidate(path: string, overrides: Record<string, unknown> = {}): 
   );
 }
 
+const SECRET_ARN = "arn:aws:secretsmanager:us-west-2:123456789012:secret:test-AbCdEf";
+
+function envOf(container: Record<string, unknown>): Record<string, string> {
+  return Object.fromEntries(
+    (container.environment as Array<{ name: string; value: string }>).map(({ name, value }) => [name, value]),
+  );
+}
+
+function seedCurrentDeployment(
+  statePath: string,
+  cfg: QmConfig,
+  secretNames: string[] = [],
+  counts?: Record<string, number>,
+): string {
+  const state = JSON.parse(readFileSync(statePath, "utf8"));
+  const taskArn = state.services["acme-core"].taskDefinition;
+  const arns = Object.fromEntries(secretNames.map((name) => [name, SECRET_ARN]));
+  state.definitions[taskArn] = renderTaskDefinition(cfg, "core", CANDIDATE_IMAGE, arns);
+  state.dynamo = manifestItems([{ id: "current", imageLabel: "release", tasks: { core: taskArn }, counts }], "current");
+  writeFileSync(statePath, JSON.stringify(state));
+  return taskArn;
+}
+
 function restoreEnvAfter(t: TestContext, ...names: string[]): void {
   const saved = names.map((name) => [name, process.env[name]] as const);
   t.after(() => {
@@ -772,9 +795,7 @@ test("AWS fixes every workload listen port to its ECS port mapping", () => {
   };
   const image = CANDIDATE_IMAGE;
   const container = renderTaskDefinition(configured, "core", image).containerDefinitions[0]!;
-  const environment = Object.fromEntries(
-    (container.environment as Array<{ name: string; value: string }>).map(({ name, value }) => [name, value]),
-  );
+  const environment = envOf(container);
   assert.equal(environment.PORT, "8080");
   assert.equal(environment.PUBLIC_PORT, "8000");
   assert.deepEqual(container.portMappings, [
@@ -2137,17 +2158,12 @@ test("AWS renders third-party plugins as private ECS workloads with scoped secre
   assert.equal(task.taskRoleArn, "arn:aws:iam::123456789012:role/acme-qm-linear-task");
   assert.equal(container.name, "linear");
   assert.equal(container.stopTimeout, undefined);
-  assert.deepEqual(
-    Object.fromEntries(
-      (container.environment as Array<{ name: string; value: string }>).map(({ name, value }) => [name, value]),
-    ),
-    {
-      CORE_API_URL: "http://core.acme.internal:8080",
-      CORE_ORG_ID: "acme",
-      LINEAR_REGION: "us",
-      PORT: "8080",
-    },
-  );
+  assert.deepEqual(envOf(container), {
+    CORE_API_URL: "http://core.acme.internal:8080",
+    CORE_ORG_ID: "acme",
+    LINEAR_REGION: "us",
+    PORT: "8080",
+  });
   assert.deepEqual(container.secrets, [
     { name: "CORE_SIGNING_SECRET", valueFrom: "arn:core-signing" },
     { name: "LINEAR_TOKEN", valueFrom: "arn:linear-token" },
@@ -2177,9 +2193,7 @@ test("AWS coreless workloads receive no core endpoint or source-auth secret", ()
     CORE_SIGNING_SECRET: "arn:core-signing",
   });
   const container = task.containerDefinitions[0]!;
-  const environment = Object.fromEntries(
-    (container.environment as Array<{ name: string; value: string }>).map(({ name, value }) => [name, value]),
-  );
+  const environment = envOf(container);
   assert.equal(environment.CORE_API_URL, undefined);
   assert.equal(environment.CORE_ORG_ID, "acme");
   assert.deepEqual(container.secrets, []);
@@ -2189,13 +2203,7 @@ test("AWS fixes third-party plugin PORT to its ECS port mapping", () => {
   const pluginConfig = twoServiceConfig({ env: { PORT: "9000" } });
   const image = `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-linear@sha256:${"c".repeat(64)}`;
   const task = renderTaskDefinition(pluginConfig, "linear", image, { CORE_SIGNING_SECRET: "arn:core-signing" });
-  const environment = Object.fromEntries(
-    (task.containerDefinitions[0]!.environment as Array<{ name: string; value: string }>).map(({ name, value }) => [
-      name,
-      value,
-    ]),
-  );
-  assert.equal(environment.PORT, "8080");
+  assert.equal(envOf(task.containerDefinitions[0]!).PORT, "8080");
 });
 
 test("AWS routes optional plugin secrets only when the secret exists", () => {
@@ -2304,13 +2312,8 @@ test("AWS secret rotation rejects architecture changes before uploading or resta
   const secretsConfig: QmConfig = { ...structuredClone(oneServiceConfig()), env: {} };
   writeOperatorSecrets(dir, secretsConfig);
   const fake = statefulAws(t, dir, secretsConfig);
-  const state = JSON.parse(readFileSync(fake.state, "utf8"));
-  const taskArn = state.services["acme-core"].taskDefinition;
-  const image = CANDIDATE_IMAGE;
-  state.definitions[taskArn] = renderTaskDefinition(secretsConfig, "core", image);
-  state.definitions[taskArn].runtimePlatform.cpuArchitecture = "ARM64";
-  state.dynamo = manifestItems([{ id: "current", imageLabel: "release", tasks: { core: taskArn } }], "current");
-  writeFileSync(fake.state, JSON.stringify(state));
+  secretsConfig.aws!.services.core!.architecture = "arm64";
+  seedCurrentDeployment(fake.state, secretsConfig);
   for (const architecture of [undefined, "amd64"] as const) {
     secretsConfig.aws!.services.core!.architecture = architecture;
     await assert.rejects(
@@ -2327,7 +2330,7 @@ test("AWS secret rotation rejects architecture changes before uploading or resta
   const rotated = JSON.parse(readFileSync(fake.state, "utf8"));
   const task = rotated.definitions[rotated.services["acme-core"].taskDefinition];
   assert.equal(task.runtimePlatform.cpuArchitecture, "ARM64");
-  assert.equal(task.containerDefinitions[0].image, image);
+  assert.equal(task.containerDefinitions[0].image, CANDIDATE_IMAGE);
 });
 
 test("AWS secret rotation holds the deploy lease across the complete write set", async (t) => {
@@ -2335,18 +2338,11 @@ test("AWS secret rotation holds the deploy lease across the complete write set",
   const secretsConfig: QmConfig = { ...oneServiceConfig(), env: {} };
   const operator = writeOperatorSecrets(dir, secretsConfig);
   const fake = statefulAws(t, dir, secretsConfig);
-  const state = JSON.parse(readFileSync(fake.state, "utf8"));
-  const taskArn = state.services["acme-core"].taskDefinition;
-  const image = CANDIDATE_IMAGE;
-  const arns = Object.fromEntries(
-    computedSecrets(secretsConfig).map((secret) => [
-      secret.name,
-      "arn:aws:secretsmanager:us-west-2:123456789012:secret:test-AbCdEf",
-    ]),
+  seedCurrentDeployment(
+    fake.state,
+    secretsConfig,
+    computedSecrets(secretsConfig).map((secret) => secret.name),
   );
-  state.definitions[taskArn] = renderTaskDefinition(secretsConfig, "core", image, arns);
-  state.dynamo = manifestItems([{ id: "current", imageLabel: "release", tasks: { core: taskArn } }], "current");
-  writeFileSync(fake.state, JSON.stringify(state));
   await awsSecretsPush(secretsConfig, dir);
   const calls = readFileSync(fake.log, "utf8");
   const acquire = calls.indexOf("dynamodb put-item");
@@ -2366,18 +2362,11 @@ test("AWS secret rotation refuses foreign exact-name services before uploading o
   const secretsConfig: QmConfig = { ...oneServiceConfig(), env: {} };
   writeOperatorSecrets(dir, secretsConfig);
   const fake = statefulAws(t, dir, secretsConfig, {}, { foreignServiceTags: true });
-  const state = JSON.parse(readFileSync(fake.state, "utf8"));
-  const taskArn = state.services["acme-core"].taskDefinition;
-  const image = CANDIDATE_IMAGE;
-  const arns = Object.fromEntries(
-    computedSecrets(secretsConfig).map((secret) => [
-      secret.name,
-      "arn:aws:secretsmanager:us-west-2:123456789012:secret:test-AbCdEf",
-    ]),
+  seedCurrentDeployment(
+    fake.state,
+    secretsConfig,
+    computedSecrets(secretsConfig).map((secret) => secret.name),
   );
-  state.definitions[taskArn] = renderTaskDefinition(secretsConfig, "core", image, arns);
-  state.dynamo = manifestItems([{ id: "current", imageLabel: "release", tasks: { core: taskArn } }], "current");
-  writeFileSync(fake.state, JSON.stringify(state));
   await assert.rejects(() => awsSecretsPush(secretsConfig, dir), /ownership tags do not match deployment acme/);
   assert.doesNotMatch(readFileSync(fake.log, "utf8"), /secretsmanager put-secret-value|ecs update-service/);
 });
@@ -2387,18 +2376,12 @@ test("AWS secret upload registers and records a task revision for a newly suppli
   const secretsConfig = oneServiceConfig();
   const required = writeOperatorSecrets(dir, secretsConfig, ["ACME_API_KEY=optional-value"]);
   const fake = statefulAws(t, dir, secretsConfig);
-  const state = JSON.parse(readFileSync(fake.state, "utf8"));
-  const oldTask = state.services["acme-core"].taskDefinition;
-  const image = CANDIDATE_IMAGE;
-  const arns = Object.fromEntries(
-    required.map((secret) => [secret.name, "arn:aws:secretsmanager:us-west-2:123456789012:secret:test-AbCdEf"]),
+  const oldTask = seedCurrentDeployment(
+    fake.state,
+    secretsConfig,
+    required.map((secret) => secret.name),
+    { core: 0 },
   );
-  state.definitions[oldTask] = renderTaskDefinition(secretsConfig, "core", image, arns);
-  state.dynamo = manifestItems(
-    [{ id: "current", imageLabel: "release", tasks: { core: oldTask }, counts: { core: 0 } }],
-    "current",
-  );
-  writeFileSync(fake.state, JSON.stringify(state));
   await awsSecretsPush(secretsConfig, dir);
   const calls = readFileSync(fake.log, "utf8");
   assert.match(calls, /ecs register-task-definition/);
@@ -2425,11 +2408,7 @@ test("AWS optional-secret activation restores prior tasks when a later service r
     core: state.services["acme-core"].taskDefinition,
     linear: state.services["acme-linear"].taskDefinition,
   };
-  const arns = Object.fromEntries(
-    required
-      .map((secret) => secret.name)
-      .map((name) => [name, "arn:aws:secretsmanager:us-west-2:123456789012:secret:test-AbCdEf"]),
-  );
+  const arns = Object.fromEntries(required.map((secret) => [secret.name, SECRET_ARN]));
   for (const workload of ["core", "linear"] as const) {
     const repository = secretsConfig.aws!.services[workload]!.ecrRepository;
     const image = `123456789012.dkr.ecr.us-west-2.amazonaws.com/${repository}@sha256:${"a".repeat(64)}`;
@@ -2833,15 +2812,6 @@ test("AWS candidate consumption rejects unknown or mismatched source image archi
   const dir = tempDir(t);
   const candidatePath = join(dir, "candidate.json");
   const single = structuredClone(oneServiceConfig());
-  const candidate = {
-    contract: 1,
-    accountId: "123456789012",
-    region: "us-west-2",
-    label: "candidate-architecture",
-    images: { core: CANDIDATE_IMAGE },
-    imageProvenance: { core: { kind: "source-build", source: "checkout" } },
-    architectures: { core: "amd64" },
-  };
   const fake = statefulAws(t, dir, single);
   for (const architectures of [
     undefined,
@@ -2853,7 +2823,7 @@ test("AWS candidate consumption rejects unknown or mismatched source image archi
     { core: "invalid" },
     { core: "amd64", unknown: "amd64" },
   ]) {
-    writeFileSync(candidatePath, JSON.stringify({ ...candidate, architectures }));
+    writeCandidate(candidatePath, { architectures });
     await assert.rejects(
       () => awsUp(single, dir, { yes: true, candidate: candidatePath }),
       /architecture|invalid contract/,
@@ -2862,7 +2832,7 @@ test("AWS candidate consumption rejects unknown or mismatched source image archi
     assert.equal(readFileSync(fake.log, "utf8"), "");
   }
   single.aws!.services.core!.architecture = "arm64";
-  writeFileSync(candidatePath, JSON.stringify({ ...candidate, architectures: { core: "arm64" } }));
+  writeCandidate(candidatePath, { architectures: { core: "arm64" } });
   await awsMigrateCandidate(single, dir, candidatePath);
   const state = JSON.parse(readFileSync(fake.state, "utf8"));
   const registered = Object.values(state.definitions) as Array<{
@@ -2870,12 +2840,9 @@ test("AWS candidate consumption rejects unknown or mismatched source image archi
     containerDefinitions: Array<{ image: string }>;
   }>;
   assert.equal(registered.at(-1)?.runtimePlatform?.cpuArchitecture, "ARM64");
-  assert.equal(registered.at(-1)?.containerDefinitions[0]?.image, candidate.images.core);
+  assert.equal(registered.at(-1)?.containerDefinitions[0]?.image, CANDIDATE_IMAGE);
   delete single.aws!.services.core!.architecture;
-  writeFileSync(
-    candidatePath,
-    JSON.stringify({ ...candidate, imageProvenance: { core: { kind: "configured", source: manifestRef("core") } } }),
-  );
+  writeCandidate(candidatePath, { imageProvenance: { core: { kind: "configured", source: manifestRef("core") } } });
   await awsMigrateCandidate(single, dir, candidatePath);
   const configured = JSON.parse(readFileSync(fake.state, "utf8"));
   const configuredTasks = Object.values(configured.definitions) as Array<{
