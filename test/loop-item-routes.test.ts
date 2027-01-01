@@ -398,6 +398,10 @@ test("send posts through the source adapter, records the outcome, and refuses a 
   });
   assert.equal(follow.status, 200);
   const action = `${path}/action`;
+  const urgent = { kind: "prioritize", args: { priority: "urgent" } };
+  const ranked = { method: "POST", path: action, body: urgent, capability: bot };
+  assert.equal((await call(w, ranked)).status, 403);
+  assert.equal((await call(w, { ...ranked, appOwner: bot.actorId })).status, 200);
   const botSend = await call(w, {
     method: "POST",
     path: action,

@@ -459,7 +459,7 @@ async function previewLoopTriage(ctx: ApiCtx): Promise<void> {
 }
 
 async function fireLoopNow(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadLoopForWork(ctx, "stage");
+  const loaded = await loadLoopForWork(ctx);
   if (!loaded) return;
   const { deps, loop } = loaded;
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;

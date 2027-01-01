@@ -118,7 +118,7 @@ async function listItems(ctx: ApiCtx): Promise<void> {
 }
 
 async function ingestItems(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadLoopForWork(ctx, "stage");
+  const loaded = await loadLoopForWork(ctx);
   if (!loaded) return;
   const { deps, loop } = loaded;
   if (!ctx.capability) {
@@ -262,7 +262,7 @@ function proposalFrom(item: LoopItem, raw: unknown): LoopSourcePayload | null {
 }
 
 async function actOnItem(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadItem(ctx, (request) => loadLoopForWork(request, "action"));
+  const loaded = await loadItem(ctx, loadLoopForWork);
   if (!loaded) return;
   const { deps, loop } = loaded;
   let item = loaded.item;
@@ -351,6 +351,11 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
 
   const adapter = adapterForItem(item);
   if (adapter?.actions.includes(kind)) {
+    if (ctx.capability?.botActor)
+      return sendJson(ctx.res, 403, {
+        error: "forbidden",
+        message: `a Slack bot's turn cannot ${kind} as the loop's owner`,
+      });
     const tokens = ctx.deps.keychain;
     if (!tokens) return sendJson(ctx.res, 404, { error: "not_found", message: "connectors are not wired" });
     const decisionToken = await deps.items.acquireDecision(item.id);
@@ -414,7 +419,7 @@ const followUpOptionsSchema = z.object({
 });
 
 async function followUpOnItem(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadItem(ctx, (request) => loadLoopForWork(request, "stage"));
+  const loaded = await loadItem(ctx, loadLoopForWork);
   if (!loaded) return;
   const { deps, loop, item } = loaded;
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;
