@@ -34,7 +34,7 @@ import {
   toggleSessionMenu,
 } from "./sessions";
 import { switchView } from "./shell";
-import { personasState } from "./shell-state";
+import { appState, personasState } from "./shell-state";
 import { tip } from "./tooltip";
 
 const AVATAR_SIZE = 32;
@@ -201,15 +201,19 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
     html`
       <div class="bot-inbox-top">
         <h2>Bots</h2>
-        <button
-          class="icon-btn"
-          type="button"
-          aria-label="New bot"
-          ${tip("New bot")}
-          @click=${() => switchView("personas")}
-        >
-          ${icon(Plus, 16)}
-        </button>
+        ${
+          appState.me?.impersonatedBy
+            ? nothing
+            : html`<button
+                class="icon-btn"
+                type="button"
+                aria-label="New bot"
+                ${tip("New bot")}
+                @click=${() => switchView("personas")}
+              >
+                ${icon(Plus, 16)}
+              </button>`
+        }
       </div>
       <div class="bot-contacts">${rows(contacts.filter(current))}</div>
       ${

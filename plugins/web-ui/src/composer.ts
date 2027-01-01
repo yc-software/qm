@@ -1111,55 +1111,60 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
                     >${q.text || (q.hasAttachments ? "(files)" : "")}</span
                   >
                   ${
-                    isLinkedRootConversation(ctx.chat.state.forkSession)
+                    appState.me?.impersonatedBy
                       ? nothing
-                      : html`<button
-                          type="button"
-                          class="queued-steer"
-                          ?disabled=${!steerable}
-                          ${tip(steerTip())}
-                          @click=${() => void steerQueued(agent, q)}
-                        >
-                          ${icon(CornerDownRight, 13)}<span>Steer</span>
-                        </button>`
+                      : html`${
+                            isLinkedRootConversation(ctx.chat.state.forkSession)
+                              ? nothing
+                              : html`<button
+                                  type="button"
+                                  class="queued-steer"
+                                  ?disabled=${!steerable}
+                                  ${tip(steerTip())}
+                                  @click=${() => void steerQueued(agent, q)}
+                                >
+                                  ${icon(CornerDownRight, 13)}<span>Steer</span>
+                                </button>`
+                          }
+                          <button
+                            type="button"
+                            class="queued-steer"
+                            aria-label="Edit queued message"
+                            @click=${() => {
+                              const edit = (queuedEdit = {
+                                runId: q.runId,
+                                threadRef: ctx.chat.state.threadRef!,
+                                original: q.text,
+                                text: q.text,
+                                saving: false,
+                              });
+                              ctx.chat.drawActiveChat(agent);
+                              requestAnimationFrame(() => {
+                                if (
+                                  queuedEdit !== edit ||
+                                  ctx.chat.state.threadRef !== edit.threadRef ||
+                                  ctx.chat.state.agent !== agent
+                                )
+                                  return;
+                                const input =
+                                  ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".queued-edit-input");
+                                input?.focus();
+                                input?.setSelectionRange(input.value.length, input.value.length);
+                              });
+                            }}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            class="chip-x"
+                            aria-label="Remove queued message"
+                            ${tip("Remove")}
+                            @click=${() => void removeQueued(agent, q)}
+                          >
+                            ${icon(X, 13)}
+                          </button>`
                   }
-                  <button
-                    type="button"
-                    class="queued-steer"
-                    aria-label="Edit queued message"
-                    @click=${() => {
-                      const edit = (queuedEdit = {
-                        runId: q.runId,
-                        threadRef: ctx.chat.state.threadRef!,
-                        original: q.text,
-                        text: q.text,
-                        saving: false,
-                      });
-                      ctx.chat.drawActiveChat(agent);
-                      requestAnimationFrame(() => {
-                        if (
-                          queuedEdit !== edit ||
-                          ctx.chat.state.threadRef !== edit.threadRef ||
-                          ctx.chat.state.agent !== agent
-                        )
-                          return;
-                        const input = ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".queued-edit-input");
-                        input?.focus();
-                        input?.setSelectionRange(input.value.length, input.value.length);
-                      });
-                    }}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    class="chip-x"
-                    aria-label="Remove queued message"
-                    ${tip("Remove")}
-                    @click=${() => void removeQueued(agent, q)}
-                  >
-                    ${icon(X, 13)}
-                  </button>
                 </div>
               `,
         )}

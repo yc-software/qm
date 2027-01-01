@@ -1743,6 +1743,7 @@ export function createChatSurface(
 
   function drawActiveChat(agent = chatState.agent, opts: { forceScroll?: boolean } = {}): void {
     const roSession = readOnly.session();
+    const supportView = Boolean(appState.me?.impersonatedBy) && roSession?.canContinue === true;
     if (
       ctx.composerOnly ||
       !agent ||
@@ -1766,13 +1767,11 @@ export function createChatSurface(
     const currentMessages = visibleMessages(agent);
     if (roSession) {
       readOnly.confirmSlackMessages(currentMessages);
-    } else {
-      if (preserveConnectionScroll) {
-        connectionReturnMessageCount ??= currentMessages.length;
-        if (connectionReturnMessageCount !== currentMessages.length) preserveConnectionScroll = false;
-      }
-      sideChats.sync();
+    } else if (preserveConnectionScroll) {
+      connectionReturnMessageCount ??= currentMessages.length;
+      if (connectionReturnMessageCount !== currentMessages.length) preserveConnectionScroll = false;
     }
+    if (!roSession || supportView) sideChats.sync();
     const transcript = [
       ...(chatState.inheritedExpanded ? chatState.inheritedMessages : []),
       ...currentMessages,
@@ -1799,7 +1798,7 @@ export function createChatSurface(
         const at = workRows.drawn.get(i) ?? i;
         const row = messages[at]!;
         const live = (workRows.tails.get(row) ?? row) === liveRow;
-        return html`${settledChatMessage(row, at - inheritedOffset, live)}${roSession ? nothing : sideChats.markers(messageEntrySeqs(m), i - inheritedOffset + chatState.inheritedMessages.length)}`;
+        return html`${settledChatMessage(row, at - inheritedOffset, live)}${roSession && !supportView ? nothing : sideChats.markers(messageEntrySeqs(m), i - inheritedOffset + chatState.inheritedMessages.length)}`;
       });
     }
     const tier = ctx.density();
@@ -1875,7 +1874,7 @@ export function createChatSurface(
           { shown: 3, named: true },
           openInSurface(slackUrl, chatSurface?.label),
         );
-      content = html`
+      const shell = html`
         <div class="custom-chat-shell">
           ${header}
           ${
@@ -1885,11 +1884,18 @@ export function createChatSurface(
                   This conversation is read-only here.${chatSurface ? ` Reply in ${chatSurface.label}.` : ""}
                 </div>`
           }
-          ${swarmUi.strip(roSession.id)} ${backgroundActivityStrip()}
+          ${supportView ? subagentStrip() : nothing} ${swarmUi.strip(roSession.id)} ${backgroundActivityStrip()}
           ${approvals.length ? ctx.composer.composerApprovalPanel(approvals) : nothing}
-          <section class="chat-scroll readonly-scroll" tabindex="0" aria-label="Conversation">
+          <section
+            class="chat-scroll readonly-scroll"
+            tabindex="0"
+            aria-label="Conversation"
+            @mouseup=${supportView ? sideChats.select : nothing}
+            @mousemove=${supportView ? sideChats.hover : nothing}
+            @mouseleave=${supportView ? sideChats.leave : nothing}
+          >
             ${pinnedStrip()}
-            <div class="message-stack">
+            <div class="message-stack ${supportView && sideChats.hasChats() ? "with-side-chats" : ""}">
               ${inheritedHeader()} ${earlierNotice(start)} ${messageContent}
               ${
                 !messages.length && !agent.state.isStreaming
@@ -1901,10 +1907,14 @@ export function createChatSurface(
             </div>
           </section>
           <div class="chat-bottom-dock">
-            ${goalStrip(agent, { readOnly: true })} ${slackReply ?? nothing} ${scrollBottomButton()}
+            ${goalStrip(agent, { readOnly: true })} ${supportView ? ctx.composer.queuedStrip(agent) : nothing}
+            ${slackReply ?? nothing} ${scrollBottomButton()}
           </div>
         </div>
       `;
+      content = supportView
+        ? html`<div class="side-chat-layout" @keydown=${sideChats.onKeydown}>${shell} ${sideChats.view()}</div>`
+        : shell;
     } else if (ctx.inbox) {
       content = assistantSidebar({
         context: ctx.inbox.context(),
@@ -3066,7 +3076,7 @@ export function createChatSurface(
   }
 
   function subagentStopTpl(rootId: string, row: SubagentRow): TemplateResult | typeof nothing {
-    if (row.state !== "working") return nothing;
+    if (row.state !== "working" || appState.me?.impersonatedBy) return nothing;
     const { state: stop, error } = subagentUi.stops.get(row.session.id) ?? {};
     return html`<button
       type="button"
@@ -3133,7 +3143,7 @@ export function createChatSurface(
         <span class="subagent-row-meta">${row.state === "working" ? elapsed : `${row.state} · ${elapsed}`}</span>
       </button>
       ${
-        row.state === "failed"
+        row.state === "failed" && !appState.me?.impersonatedBy
           ? html`<button type="button" class="subagent-row-action" @click=${() => acknowledgeSubagent(row)}>
               Dismiss
             </button>`
@@ -3658,11 +3668,12 @@ export function createChatSurface(
     const session = sessionsState.list.find((row) => row.id === sessionId);
     const inner = html`<span dir="auto">${session?.title || title}</span>`;
     if (!sessionId) return html`<span class="subagent-chip">${inner}</span>`;
+    const movable = session && !appState.me?.impersonatedBy;
     return html`<button
       class="subagent-chip"
       type="button"
-      title="Open subagent · Drag to the sidebar to make a top-level session"
-      draggable=${session ? "true" : "false"}
+      title=${movable ? "Open subagent · Drag to the sidebar to make a top-level session" : "Open subagent"}
+      draggable=${movable ? "true" : "false"}
       @dragstart=${(e: DragEvent) => {
         if (session) onSessionDragStart(e, session);
         else e.preventDefault();

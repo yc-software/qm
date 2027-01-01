@@ -334,7 +334,7 @@ function insteadOfApp(): TemplateResult | null {
   if (!app)
     return html`<div class="inbox-notice pinned-app-notice" role="alert">
       <span>${page.error}</span>
-      <button class="btn" type="button" @click=${() => void load(false)}>Retry</button>
+      ${page.seed && appState.me?.impersonatedBy ? nothing : html`<button class="btn" type="button" @click=${() => void load(false)}>Retry</button>`}
     </div>`;
   if (app.status === "archived")
     return owns(app)

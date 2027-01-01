@@ -206,17 +206,21 @@ function drawPersonasPage(): void {
   render(
     listPageTpl({
       title: "Bots",
-      action: {
-        label: "New bot",
-        onClick: () =>
-          showNewPersonaForm(paneHost(), {
-            onBack: backToList,
-            onCreated: (created, flash = "") => {
-              setPersonaList([...personasState.list.filter((p) => p.id !== created.id), created]);
-              void openPersona(created.id, flash, { push: true });
+      ...(appState.me?.impersonatedBy
+        ? {}
+        : {
+            action: {
+              label: "New bot",
+              onClick: () =>
+                showNewPersonaForm(paneHost(), {
+                  onBack: backToList,
+                  onCreated: (created, flash = "") => {
+                    setPersonaList([...personasState.list.filter((p) => p.id !== created.id), created]);
+                    void openPersona(created.id, flash, { push: true });
+                  },
+                }),
             },
           }),
-      },
       search: {
         value: query,
         placeholder: "Search bots",

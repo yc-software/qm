@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { item } from "./item-fixture.ts";
 import { harness, runtimeConfig, SESSION, settle } from "./deep-link-boot-fixture.ts";
 
 for (const path of [`/s/${SESSION.id}`, "/settings/connections"])
@@ -11,12 +12,24 @@ for (const path of [`/s/${SESSION.id}`, "/settings/connections"])
       listSessions: [
         { ...SESSION, unread: true },
         { ...SESSION, id: "other", threadRef: "web:tester:other", title: "Other chat" },
+        { ...SESSION, id: "kid", threadRef: "kid", title: "Kid", parentSessionId: SESSION.id, working: true },
+        {
+          ...SESSION,
+          id: "side",
+          threadRef: "web:tester:side",
+          title: "Side",
+          forkedFrom: { sessionId: SESSION.id },
+          sideChat: { entrySeq: 0, quote: "durable", occurrence: 0 },
+        },
       ],
+      items: [item("UserMessage", { seq: 0, createdAt: 1, text: "Use a durable queue" })],
       approvals: () => [{ requestId: "a-1", command: "git push", reason: "ask", subagent: "Kid", blocksInput: false }],
       api: (asked, init) => {
         if ((init?.method ?? "GET") !== "GET") writes.push(asked);
         if (asked === "/me") return Response.json(me);
         if (asked.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
+        if (asked.startsWith("/api/runs/active"))
+          return Response.json({ runId: null, queued: [{ runId: "q-1", text: "Then deploy" }] });
         if (asked.endsWith("/members")) return Response.json({ chat: { members: [], canAdd: true, canRemove: true } });
         return undefined;
       },
@@ -38,6 +51,18 @@ for (const path of [`/s/${SESSION.id}`, "/settings/connections"])
         await settle(() => document.querySelector(".ac-approve") !== null);
         assert.equal(document.querySelector<HTMLButtonElement>(".ac-approve")?.disabled, true);
         assert.equal(h.visibleConversation().composer.keyboardApproval(), null);
+        await settle(() => document.querySelector(".queued-chip, .side-chat-marker") !== null);
+        assert.match(document.querySelector(".subagent-row")?.textContent ?? "", /Kid/);
+        assert.match(document.querySelector(".queued-chip")?.textContent ?? "", /Then deploy/);
+        assert.equal(document.querySelector(".subagent-row-action, .queued-chip button"), null);
+        document.querySelector<HTMLButtonElement>(".side-chat-marker")!.click();
+        await settle(() => document.querySelector(".side-chat-panel .readonly-chat") !== null);
+        assert.ok(document.querySelector(".side-chat-panel .readonly-chat"));
+        assert.equal(
+          document.querySelector<HTMLButtonElement>('.side-chat-panel [aria-label="Open as session"]')?.disabled,
+          true,
+        );
+        assert.deepEqual(writes, []);
         const hover = new window.MouseEvent("pointermove", { bubbles: true });
         Object.defineProperty(hover, "pointerType", { value: "mouse" });
         document.querySelector('.session-row a[href$="/other"]')?.dispatchEvent(hover);

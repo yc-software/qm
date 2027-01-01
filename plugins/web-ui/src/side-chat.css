@@ -133,6 +133,9 @@
 .side-chat-panel:not(.maximized) .work:not(.work-prestep) > .work-head :is(.sheen-label, .tool-icon, .work-elapsed) {
   animation: none;
 }
+.side-chat-panel .readonly-banner {
+  display: none;
+}
 .side-chat-panel .scroll-bottom-btn {
   box-shadow: none;
 }
@@ -718,5 +721,5 @@
 .chat-scroll:has(> .message-stack.with-side-chats) ~ .chat-bottom-dock > .scroll-bottom-btn {
   right: auto;
   left: max(16px, calc((100% - var(--content-w)) / 2));
-  left: anchor(left);
+  left: anchor(left, max(16px, calc((100% - var(--content-w)) / 2)));
 }

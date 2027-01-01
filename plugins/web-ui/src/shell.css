@@ -3151,7 +3151,7 @@ qm-markdown .tok-in {
   position: absolute;
   position-anchor: --qm-composer;
   right: max(16px, calc((100% - var(--content-w)) / 2));
-  right: anchor(right);
+  right: anchor(right, max(16px, calc((100% - var(--content-w)) / 2)));
   bottom: calc(100% + 8px);
   display: grid;
   place-items: center;
@@ -3504,6 +3504,12 @@ qm-markdown .tok-in {
 .readonly-chat .bg-activity {
   width: min(var(--content-w), calc(100% - 32px));
   margin: 8px auto;
+}
+.readonly-chat .queued-strip {
+  margin-bottom: 12px;
+}
+.readonly-chat .queued-chip:last-child {
+  padding-bottom: 6px;
 }
 .bg-activity-strip,
 .subagent-row-head,
@@ -12886,7 +12892,8 @@ button:disabled .qm-switch {
   background: var(--cta-hover);
 }
 .ac-approve:disabled,
-.ac-dismiss:disabled {
+.ac-dismiss:disabled,
+.ac-drop:disabled {
   opacity: 0.5;
   cursor: default;
 }
