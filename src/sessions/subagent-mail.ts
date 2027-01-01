@@ -239,8 +239,11 @@ async function parentTurn(
     displayText,
     envelopeWrapped: true,
   };
-  if (request.origin.kind === "automation" && (fromWebhook(source.origin) || fromWebhook(child.spawnMeta?.origin)))
-    request.origin = { ...request.origin, webhookOrigin: true };
+  if (fromWebhook(source.origin) || fromWebhook(child.spawnMeta?.origin))
+    request.origin = {
+      ...(request.origin.kind === "automation" ? request.origin : { kind: "automation" as const, screenData: text }),
+      webhookOrigin: true,
+    };
   for (const key of [
     "runId",
     "attempt",

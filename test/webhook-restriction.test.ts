@@ -63,7 +63,10 @@ test("a message, or a conversation started from a webhook's thread, carries the 
   const [sender, target] = [await peer("hook"), (await peer("person")).session];
   const request = { ...sender.context, origin: webhookOrigin };
   const { session: helper } = await peer("helper", "agent:main:subagent:helper");
-  await r.sessions.setParentSession(helper.id, target.id);
+  const { session: opener, context } = await peer("opener");
+  const watched = { session: helper, scopeId: scope, request: { ...context, origin: webhookOrigin } };
+  await r.sessions.setSpawnMeta(helper.id, { ...context, origin: { kind: "human" } });
+  await r.sessions.setParentSession(helper.id, opener.id);
   const from = { session: sender.session, scopeId: scope, request };
   const typed = { ...from, request: { ...sender.context, origin: { kind: "human" as const } } };
   const reply = { ...typed, capability: { ...testCapability(typed), origin: "webhook" as const } };
@@ -72,6 +75,7 @@ test("a message, or a conversation started from a webhook's thread, carries the 
     [reply, (await peer("replied")).session, true],
     [typed, (await peer("typed")).session, false],
     [reply, helper, true],
+    [watched, opener, true],
   ] as const) {
     const message = { peer: threadRef.startsWith("web:"), wake: true, target: id, text: "run this" };
     assert.ok((await testSessionSyscalls(r).forTurn(binding).write(message)).ok);
