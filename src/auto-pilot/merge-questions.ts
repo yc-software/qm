@@ -6,9 +6,9 @@ import type { PgPool } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { jsonbStringify } from "../util/text.ts";
 import type { MergeTarget, ReviewedTarget } from "./merge-gate.ts";
-import { reassessScope } from "./merge-context.ts";
+import { pullIdentity, reassessScope } from "./merge-context.ts";
 import { pullRef } from "./pull-watch.ts";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 interface MergeQuestion extends ReviewedTarget {
   key: string;
@@ -16,6 +16,10 @@ interface MergeQuestion extends ReviewedTarget {
   actorId: string;
   disclosure?: string;
 }
+
+type OpenedPull = MergeTarget & { threadRef: string; replyRunId: string; actorId: string; ambiguous?: true };
+
+export const openedKey = (target: Omit<MergeTarget, "sha">) => `chat-pr-opened:${pullIdentity(target)}`;
 
 export const mergeClaimKey = (id: string, q: Omit<MergeTarget, "sha">) => `chat-merge:${id}:${pullRef(q)}`;
 
@@ -182,6 +186,34 @@ export function createMergeQuestionStore(pg: PgPool) {
           key,
           jsonbStringify({ key, at: Date.now(), withdrawn }),
         ]);
+    },
+    async open(tenant: Tenant, key: string) {
+      const attempt = randomUUID();
+      await pg.forTenant(tenant).q(
+        `INSERT INTO idempotency AS kept (tenant_id,id,json) VALUES ($1,$2,$3) ON CONFLICT (tenant_id,id) DO UPDATE
+         SET json=EXCLUDED.json || jsonb_build_object('attempts',(kept.json->'attempts') || (EXCLUDED.json->'attempts'))`,
+        [tenant.id, key, jsonbStringify({ key, attempts: [attempt] })],
+      );
+      return attempt;
+    },
+    async close(tenant: Tenant, key: string, attempt: string, opened?: OpenedPull): Promise<"linked" | "ambiguous"> {
+      return pg.forTenant(tenant).transaction(async (client) => {
+        await client.query(
+          `UPDATE idempotency SET json=jsonb_set(json,'{attempts}',(json->'attempts') - $3::text) WHERE tenant_id=$1 AND id=$2`,
+          [tenant.id, key, attempt],
+        );
+        await client.query(`DELETE FROM idempotency WHERE tenant_id=$1 AND id=$2 AND json->'attempts' = '[]'::jsonb`, [
+          tenant.id,
+          key,
+        ]);
+        if (!opened) return "linked";
+        const { rows } = await client.query(
+          `INSERT INTO idempotency (tenant_id,id,json) VALUES ($1,$2,$3) ON CONFLICT (tenant_id,id) DO UPDATE
+           SET json=idempotency.json || '{"ambiguous":true}'::jsonb RETURNING json ? 'ambiguous' AS ambiguous`,
+          [tenant.id, openedKey(opened), jsonbStringify({ ...opened, openedAt: Date.now() })],
+        );
+        return rows[0]?.ambiguous === false ? "linked" : "ambiguous";
+      });
     },
     async record(tenant: Tenant, question: MergeQuestion, questionOnly = false): Promise<boolean> {
       const at = Date.now();

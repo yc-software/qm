@@ -125,7 +125,7 @@ export interface ApprovalDecisionsInFlight {
   replies: Array<{ threadRef: string; actor: string; at: number }>;
 }
 
-export type LineageRun = Pick<Run, "id" | "sessionId" | "request">;
+export type LineageRun = Pick<Run, "id" | "sessionId" | "createdAt" | "request">;
 
 export interface RunStore {
   readonly maxClaims?: number;

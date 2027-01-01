@@ -18,6 +18,7 @@ import { liveBrokerRun, watchChatRun } from "./broker-chat-run.ts";
 import { fullAutonomyCall } from "./full-autonomy.ts";
 import { gitlabProject, restMergeRequest } from "./gitlab-merge.ts";
 import { reviewedHead, type MergeTarget } from "./merge-gate.ts";
+import type { OpenedRecord } from "./opened-pull.ts";
 import { GITHUB, GITLAB } from "../credentials/git-remotes.ts";
 
 class WatchError extends Error {}
@@ -121,9 +122,9 @@ async function watchScope(
   return { scope, watchCreatedAt } as const;
 }
 
-type Project = Omit<MergeTarget, "sha" | "number">;
+export type Project = Omit<MergeTarget, "sha" | "number">;
 
-function createdIn(url: URL): Project | undefined {
+export function createdIn(url: URL): Project | undefined {
   const gitlab = gitlabProject(url);
   if (gitlab) return gitlab.rest.length ? undefined : gitlab.project;
   const [, , owner, repo] = url.pathname.split("/");
@@ -156,12 +157,29 @@ function restPull(project: Project, pr: any) {
   };
 }
 
+export function readAnswer(result: BrokerResult): unknown {
+  const { status, body, truncated } = result.json as { status?: number; body?: string; truncated?: boolean };
+  if (truncated || typeof body !== "string") throw new WatchError("Incomplete PR response");
+  try {
+    return JSON.parse(body);
+  } catch {
+    throw new WatchError(`Invalid JSON in PR response (${status}, ${body.length} characters)`);
+  }
+}
+
+export function createdPull(project: Project, answer: unknown) {
+  const pr = project.host === GITLAB.host ? restMergeRequest(project, answer) : restPull(project, answer);
+  if (!pr) throw new WatchError("Incomplete PR identity");
+  return { target: { ...project, number: pr.number, sha: pr.sha }, pr };
+}
+
 export async function watchCreatedPull(
   tenant: Tenant,
   deps: WatchDeps,
   claims: CapabilityClaims,
   request: BrokerRequest,
   result: BrokerResult,
+  recorded: OpenedRecord | undefined,
   policyFor: (repo: string) => Promise<ApprovalPolicy>,
   disconnect?: AbortSignal,
 ) {
@@ -179,25 +197,16 @@ export async function watchCreatedPull(
     typeof request.url !== "string"
   )
     return;
-  const { status, body, truncated } = result.json as { status?: number; body?: string; truncated?: boolean };
-  if (status !== 201) return;
   const url = new URL(request.url);
   const project = createdIn(url);
   if (!project) return;
   const live = await liveBrokerRun(deps.runs, claims).catch(failed("broker lease"));
   if (!live) throw new WatchError("No live broker run");
   if (live.request.approval) return;
-  if (truncated || typeof body !== "string") throw new WatchError("Incomplete PR response");
-  let answer: unknown;
-  try {
-    answer = JSON.parse(body);
-  } catch {
-    throw new WatchError(`Invalid JSON in PR response (${status}, ${body.length} characters)`);
-  }
-  const pr = project.host === GITLAB.host ? restMergeRequest(project, answer) : restPull(project, answer);
-  if (!pr) throw new WatchError("Incomplete PR identity");
-  const { number, sha } = pr;
-  const target = { ...project, number, sha };
+  if (recorded === "ambiguous") throw new WatchError("More than one request may have asked for this PR");
+  if (recorded === "unrecorded") throw new WatchError("Opened PR not recorded");
+  const { target, pr } = createdPull(project, readAnswer(result));
+  const { sha } = target;
   const watchKey = pullWatchKey(target);
   if (!validWatchKey(watchKey)) throw new WatchError("Incomplete PR eligibility");
   if (!pr.open || pr.draft || !pr.sameProject) return;
