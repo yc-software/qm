@@ -3508,7 +3508,8 @@ qm-markdown .tok-in {
 .readonly-chat .queued-strip {
   margin-bottom: 12px;
 }
-.readonly-chat .queued-chip:last-child {
+.readonly-chat .queued-chip:last-child,
+.readonly-chat .chat-bottom-dock > .bg-activity {
   padding-bottom: 6px;
 }
 .bg-activity-strip,
@@ -4293,6 +4294,14 @@ summary.stopped-head:focus-visible {
 }
 .readonly-chat .chat-scroll {
   flex: 1;
+}
+.readonly-chat :is(.pane-card, .pane-strip) {
+  flex: 1;
+}
+.readonly-chat :is(.pane-card, .pane-strip) ~ .chat-scroll {
+  flex: none;
+  height: 0;
+  padding-block: 0;
 }
 .readonly-chat .custom-chat-shell > .composer-approval-panel {
   flex: 0 1 auto;

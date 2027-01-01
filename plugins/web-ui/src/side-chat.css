@@ -133,9 +133,6 @@
 .side-chat-panel:not(.maximized) .work:not(.work-prestep) > .work-head :is(.sheen-label, .tool-icon, .work-elapsed) {
   animation: none;
 }
-.side-chat-panel .readonly-banner {
-  display: none;
-}
 .side-chat-panel .scroll-bottom-btn {
   box-shadow: none;
 }

@@ -429,7 +429,7 @@ export function createChatSurface(
         inbox: Boolean(ctx.inbox),
         sideChat: isSideChatSurface(),
         slackMirror: isReadOnlySlackView(),
-        readOnly: readOnly.active(),
+        readOnly: readOnly.active() && !inSupportView(),
       }),
     );
     chatState.assistantSpeakerLabel = chatState.labelSpeakers ? brandName() : "";
@@ -1741,9 +1741,13 @@ export function createChatSurface(
 
   ctx.onDensityChange(() => drawActiveChat());
 
+  function inSupportView(): boolean {
+    return Boolean(appState.me?.impersonatedBy) && readOnly.session()?.canContinue === true;
+  }
+
   function drawActiveChat(agent = chatState.agent, opts: { forceScroll?: boolean } = {}): void {
     const roSession = readOnly.session();
-    const supportView = Boolean(appState.me?.impersonatedBy) && roSession?.canContinue === true;
+    const supportView = inSupportView();
     if (
       ctx.composerOnly ||
       !agent ||
@@ -1874,18 +1878,20 @@ export function createChatSurface(
           { shown: 3, named: true },
           openInSurface(slackUrl, chatSurface?.label),
         );
+      const glance = supportView ? glanceTier : null;
+      const activity = html`${swarmUi.strip(roSession.id)} ${backgroundActivityStrip()}`;
       const shell = html`
         <div class="custom-chat-shell">
           ${header}
           ${
-            slackReply
+            slackReply || glance === "strip" || isSideChatSurface()
               ? nothing
               : html`<div class="readonly-banner">
                   This conversation is read-only here.${chatSurface ? ` Reply in ${chatSurface.label}.` : ""}
                 </div>`
           }
-          ${supportView ? subagentStrip() : nothing} ${swarmUi.strip(roSession.id)} ${backgroundActivityStrip()}
-          ${approvals.length ? ctx.composer.composerApprovalPanel(approvals) : nothing}
+          ${glance ? paneGlance(agent, messages, glance) : nothing} ${supportView ? nothing : activity}
+          ${approvals.length && glance !== "strip" ? ctx.composer.composerApprovalPanel(approvals) : nothing}
           <section
             class="chat-scroll readonly-scroll"
             tabindex="0"
@@ -1895,19 +1901,23 @@ export function createChatSurface(
             @mouseleave=${supportView ? sideChats.leave : nothing}
           >
             ${pinnedStrip()}
-            <div class="message-stack ${supportView && sideChats.hasChats() ? "with-side-chats" : ""}">
+            <div
+              class="message-stack ${supportView && sideChats.hasChats() ? "with-side-chats" : ""} ${chatState.groupLayout ? "group-chat" : ""}"
+            >
               ${inheritedHeader()} ${earlierNotice(start)} ${messageContent}
               ${
                 !messages.length && !agent.state.isStreaming
                   ? html`<div class="empty compact">No readable messages in this conversation.</div>`
                   : nothing
               }
-              ${liveWorkStatus(agent)} ${slackBranchFooter(roSession, agent)}
+              ${supportView ? waitingSteerRows(agent) : nothing} ${glance ? nothing : liveWorkStatus(agent)}
+              ${slackBranchFooter(roSession, agent)}
               ${ctx.composer.state.error ? html`<div class="composer-error inline">${ctx.composer.state.error}</div>` : nothing}
             </div>
           </section>
           <div class="chat-bottom-dock">
-            ${goalStrip(agent, { readOnly: true })} ${supportView ? ctx.composer.queuedStrip(agent) : nothing}
+            ${goalStrip(agent, { readOnly: true })}
+            ${supportView ? html`${ctx.composer.queuedStrip(agent)} ${subagentStrip()} ${activity}` : nothing}
             ${slackReply ?? nothing} ${scrollBottomButton()}
           </div>
         </div>

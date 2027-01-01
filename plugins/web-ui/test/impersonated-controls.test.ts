@@ -22,7 +22,14 @@ for (const path of [`/s/${SESSION.id}`, "/settings/connections"])
           sideChat: { entrySeq: 0, quote: "durable", occurrence: 0 },
         },
       ],
-      items: [item("UserMessage", { seq: 0, createdAt: 1, text: "Use a durable queue" })],
+      items: [
+        item("UserMessage", {
+          seq: 0,
+          createdAt: 1,
+          text: "Use a durable queue",
+          body: { name: "Ada", speakerId: "ada@example.com" },
+        }),
+      ],
       approvals: () => [{ requestId: "a-1", command: "git push", reason: "ask", subagent: "Kid", blocksInput: false }],
       api: (asked, init) => {
         if ((init?.method ?? "GET") !== "GET") writes.push(asked);
@@ -52,7 +59,8 @@ for (const path of [`/s/${SESSION.id}`, "/settings/connections"])
         assert.equal(document.querySelector<HTMLButtonElement>(".ac-approve")?.disabled, true);
         assert.equal(h.visibleConversation().composer.keyboardApproval(), null);
         await settle(() => document.querySelector(".queued-chip, .side-chat-marker") !== null);
-        assert.match(document.querySelector(".subagent-row")?.textContent ?? "", /Kid/);
+        assert.match(document.querySelector(".chat-bottom-dock .subagent-row")?.textContent ?? "", /Kid/);
+        assert.ok(document.querySelector(".message-stack.group-chat"));
         assert.match(document.querySelector(".queued-chip")?.textContent ?? "", /Then deploy/);
         assert.equal(document.querySelector(".subagent-row-action, .queued-chip button"), null);
         document.querySelector<HTMLButtonElement>(".side-chat-marker")!.click();
