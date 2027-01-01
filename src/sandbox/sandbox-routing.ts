@@ -96,13 +96,7 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
     return sandbox;
   };
 
-  const forHandle = (handle: SandboxHandle): Sandbox => {
-    requireTenantSeparation(handle.backend ?? defaultBackend);
-    if (!handle.backend) return fallback;
-    const sandbox = backends[handle.backend];
-    if (!sandbox) throw new Error(`sandbox backend unavailable: ${handle.backend}`);
-    return sandbox;
-  };
+  const forHandle = (handle: SandboxHandle): Sandbox => backendFor(handle.backend ?? defaultBackend);
 
   const useHandle = async <T>(
     handle: SandboxHandle,
@@ -175,6 +169,11 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
     return s as Sandbox & Required<Pick<Sandbox, K>>;
   };
   const some = (pred: (s: Sandbox) => boolean): boolean => constructed(backends).some(pred);
+  const on = <K extends keyof Sandbox, T>(
+    handle: SandboxHandle,
+    cap: K,
+    action: (s: Sandbox & Required<Pick<Sandbox, K>>) => Promise<T>,
+  ): Promise<T> => useHandle(handle, () => action(requireCap(forHandle(handle), cap, handle.scopeId)));
 
   const router: Sandbox = {
     profile: fallback.profile,
@@ -243,27 +242,13 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
       }
       return { ...result, stdout, load: sample };
     },
-    readFile(handle, relPath) {
-      return useHandle(handle, () => forHandle(handle).readFile(handle, relPath));
-    },
-    writeFile(handle, relPath, data) {
-      const write = () => forHandle(handle).writeFile(handle, relPath, data);
-      return useHandle(handle, write);
-    },
-    writeFileBytes(handle, relPath, data) {
-      const write = () => forHandle(handle).writeFileBytes(handle, relPath, data);
-      return useHandle(handle, write);
-    },
-    readFileBytes(handle, relPath) {
-      return useHandle(handle, () => forHandle(handle).readFileBytes(handle, relPath));
-    },
-    listDir(handle, relDir) {
-      return useHandle(handle, () => forHandle(handle).listDir(handle, relDir));
-    },
-    removeDir(handle, relDir) {
-      const remove = () => forHandle(handle).removeDir(handle, relDir);
-      return useHandle(handle, remove);
-    },
+    readFile: (handle, relPath) => on(handle, "readFile", (s) => s.readFile(handle, relPath)),
+    writeFile: (handle, relPath, data) => on(handle, "writeFile", (s) => s.writeFile(handle, relPath, data)),
+    writeFileBytes: (handle, relPath, data) =>
+      on(handle, "writeFileBytes", (s) => s.writeFileBytes(handle, relPath, data)),
+    readFileBytes: (handle, relPath) => on(handle, "readFileBytes", (s) => s.readFileBytes(handle, relPath)),
+    listDir: (handle, relDir) => on(handle, "listDir", (s) => s.listDir(handle, relDir)),
+    removeDir: (handle, relDir) => on(handle, "removeDir", (s) => s.removeDir(handle, relDir)),
     teardown(handle, tdOpts?: TeardownOptions): Promise<void> {
       const resourceId = handle.resourceId;
       if (!resourceId) return useHandle(handle, () => forHandle(handle).teardown(handle, tdOpts));
@@ -310,40 +295,19 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
               },
               "shared",
             ),
-          startProcess: (handle: SandboxHandle, command: string, o?) => {
-            const start = () =>
-              requireCap(forHandle(handle), "startProcess", handle.scopeId).startProcess(
-                handle,
-                command,
-                tagged(handle, o),
-              );
-            return useHandle(handle, start);
-          },
+          startProcess: (handle: SandboxHandle, command: string, o?) =>
+            on(handle, "startProcess", (s) => s.startProcess(handle, command, tagged(handle, o))),
           readProcess: (handle: SandboxHandle, id: string, o?) =>
-            useHandle(handle, () =>
-              requireCap(forHandle(handle), "readProcess", handle.scopeId).readProcess(handle, id, o),
-            ),
+            on(handle, "readProcess", (s) => s.readProcess(handle, id, o)),
           writeStdin: (handle: SandboxHandle, id: string, data: string) =>
-            useHandle(handle, () =>
-              requireCap(forHandle(handle), "writeStdin", handle.scopeId).writeStdin(handle, id, data),
-            ),
+            on(handle, "writeStdin", (s) => s.writeStdin(handle, id, data)),
           signalProcess: (handle: SandboxHandle, id: string, sig: string) =>
-            useHandle(handle, () =>
-              requireCap(forHandle(handle), "signalProcess", handle.scopeId).signalProcess(handle, id, sig),
-            ),
-          listProcesses: (handle: SandboxHandle) =>
-            useHandle(handle, () =>
-              requireCap(forHandle(handle), "listProcesses", handle.scopeId).listProcesses(handle),
-            ),
+            on(handle, "signalProcess", (s) => s.signalProcess(handle, id, sig)),
+          listProcesses: (handle: SandboxHandle) => on(handle, "listProcesses", (s) => s.listProcesses(handle)),
         }
       : {}),
     ...(some((s) => typeof s.exportFiles === "function")
-      ? {
-          exportFiles: (handle: SandboxHandle, o?) =>
-            useHandle(handle, () =>
-              requireCap(forHandle(handle), "exportFiles", handle.scopeId).exportFiles(handle, o),
-            ),
-        }
+      ? { exportFiles: (handle: SandboxHandle, o?) => on(handle, "exportFiles", (s) => s.exportFiles(handle, o)) }
       : {}),
     ...(some((s) => typeof s.peekProcesses === "function")
       ? {
@@ -375,17 +339,11 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
     ...(some(supportsBlobStaging)
       ? {
           stageIn: (handle: SandboxHandle, dest: string, blobId: string, opts?: StageOptions) =>
-            useHandle(handle, () =>
-              requireCap(forHandle(handle), "stageIn", handle.scopeId).stageIn(handle, dest, blobId, opts),
-            ),
+            on(handle, "stageIn", (s) => s.stageIn(handle, dest, blobId, opts)),
           stageOut: (handle: SandboxHandle, src: string, opts?: StageOptions) =>
-            useHandle(handle, () =>
-              requireCap(forHandle(handle), "stageOut", handle.scopeId).stageOut(handle, src, opts),
-            ),
+            on(handle, "stageOut", (s) => s.stageOut(handle, src, opts)),
           importFiles: (handle: SandboxHandle, entries) =>
-            useHandle(handle, () =>
-              requireCap(forHandle(handle), "importFiles", handle.scopeId).importFiles(handle, entries),
-            ),
+            on(handle, "importFiles", (s) => s.importFiles(handle, entries)),
         }
       : {}),
 
