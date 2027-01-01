@@ -457,6 +457,7 @@ export type TurnOrigin =
       kind: "automation";
       requireCronApprovals?: true;
       mixedAmbientBatch?: true;
+      webhookOrigin?: true;
       requiredGrantId?: string;
       watch?: WatchBinding;
       screenData?: string;

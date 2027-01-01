@@ -2,6 +2,7 @@ import { tenantSandboxChoice } from "./tenant-sandbox-shape.ts";
 import { perTenant } from "../tenants/cache.ts";
 import { withSpeakerMembership } from "../resolution/scope-membership.ts";
 import { personOrOwningBot } from "../auth/capability-token.ts";
+import { webhookMark } from "../core/turn-origin.ts";
 import { samePerson } from "../directory/person.ts";
 import { randomUUID } from "node:crypto";
 import type { DurableMap } from "../persistence/durable-map.ts";
@@ -160,7 +161,7 @@ const JOB_ONLY_REFUSAL =
   "this computer belongs to a background job that uses private credentials; only that job's own controls can reach it";
 
 export const ACTS_AS_CREATOR_REFUSAL =
-  "this kind of computer acts as the person who created it: its creator makes it in a turn they send themselves, and then any of the organization's own members can use it, but only from the conversation it was made in (a direct conversation's stays with its owner), never from a webhook-started turn, and it is never a default, background-job or swarm computer";
+  "this kind of computer acts as the person who created it: its creator makes it in a turn they send themselves, and then any of the organization's own members can use it, but only from the conversation it was made in (a direct conversation's stays with its owner), never by webhook work, including a cron, loop or swarm that a webhook or connection watch created or changed (if it only touched one loop item, other items can still use it; if it created or changed the cron or loop, delete that and make it again yourself; start a swarm in another thread of the same channel or direct conversation), and it is never a default, background-job or swarm computer";
 
 const OUTSIDE_AUDIENCE_REFUSAL =
   "this computer is only for conversations whose members are all the organization's own people; this conversation includes someone from outside, so use another computer";
@@ -204,13 +205,14 @@ export function capabilityComputerRefusal(
     botActor?: boolean;
     internalAudience?: boolean;
     origin?: string;
+    webhookOrigin?: true;
   },
 ): string | undefined {
   if (record.actsAsCreator && record.ownerScopeId !== capability.scopeId) return ACTS_AS_CREATOR_REFUSAL;
   return memberTurnRefusal(record, capability.actorId, {
     actsAsMember: capability.actAsActor === true && capability.botActor !== true,
     internalAudience: capability.internalAudience === true,
-    webhook: capability.origin === "webhook",
+    webhook: webhookMark(capability).webhookOrigin === true,
   });
 }
 

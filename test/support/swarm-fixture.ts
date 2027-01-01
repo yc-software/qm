@@ -25,7 +25,7 @@ export async function swarmFixture(
     runtime?: Pick<OrchestratorInput, "model" | "thinkingLevel" | "fastMode" | "botActor">;
     request?: Pick<OrchestratorInput, "memoryNotebookOnly" | "scopeVersion">;
     spawnMeta?: Pick<SpawnMeta, "memoryNotebookOnly">;
-    claims?: Pick<CapabilityClaims, "memory" | "scopeVersion" | "botActor">;
+    claims?: Pick<CapabilityClaims, "memory" | "scopeVersion" | "botActor" | "origin">;
     channel?: string;
   } = {},
 ) {
@@ -206,4 +206,8 @@ export async function swarmFixture(
     claimTurn,
     template,
   };
+}
+
+export function webhookCaller(caller: SwarmCaller): SwarmCaller {
+  return caller.kind === "agent" ? { ...caller, claims: { ...caller.claims, origin: "webhook" } } : caller;
 }

@@ -2,6 +2,7 @@ import { HeldTurnError, NonRetryableTurnError } from "../core/turn-error.ts";
 import { assertSwarmRun, type SwarmRunFence } from "./swarm-fence.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
+import { webhookMark } from "../core/turn-origin.ts";
 import type { OrchestratorInput } from "../core/orchestrator.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { botLimited, type Run, type RunStore } from "../runs/run-store.ts";
@@ -108,11 +109,11 @@ export interface SwarmService {
   binding(
     tenant: Tenant,
     input: OrchestratorInput,
-  ): Promise<{ sandboxId?: string; rootSessionId: string; member: SwarmMember } | null>;
+  ): Promise<{ sandboxId?: string; rootSessionId: string; member: SwarmMember; webhookOrigin?: true } | null>;
   botStartedWorker(session: { id: string; threadRef: string }): Promise<boolean>;
   queuedMessages(
     input: OrchestratorInput,
-    options?: { skipRuns?: ReadonlySet<string>; mailboxOnly?: boolean },
+    options?: { skipRuns?: ReadonlySet<string>; mailboxOnly?: boolean; webhookTurn?: boolean },
   ): Promise<SwarmMessage[]>;
   handOver(input: OrchestratorInput, messageIds: readonly string[]): Promise<SwarmMessage[]>;
   held(input: OrchestratorInput): Promise<boolean>;
@@ -197,9 +198,15 @@ function ownerDirected(swarm: Swarm, actorId: string): boolean {
   return swarm.template.botActor === true || actorId === swarm.ownerId;
 }
 
-function assertOwnerDirects(auth: Authority, swarm: Swarm): void {
+function callerMark(caller: SwarmCaller): { webhookOrigin?: true } {
+  return caller.kind === "agent" ? webhookMark(caller.claims) : {};
+}
+
+function bindWorkAuthority(caller: SwarmCaller, auth: Authority, swarm: Swarm): void {
+  assertCallerMayDirect(caller, auth, swarm);
   if (!ownerDirected(swarm, auth.actorId))
     throw new Error("only the person who started this swarm can send or spawn work; its workers run as them");
+  Object.assign(swarm, callerMark(caller));
 }
 
 function dispatchContract(input: OrchestratorInput) {
@@ -788,8 +795,7 @@ export function createSwarmService(deps: {
           swarm.settings = next;
           if (next.lifetimeMs !== undefined) swarm.expiresAt = swarm.createdAt + next.lifetimeMs;
         }
-        assertCallerMayDirect(caller, auth, swarm);
-        assertOwnerDirects(auth, swarm);
+        bindWorkAuthority(caller, auth, swarm);
         if (swarm.template.botActor && !(caller.kind === "agent" && caller.claims.botActor))
           throw new Error("a person's turn cannot add workers to a swarm a Slack bot started");
         assertSwarmOpen(swarm);
@@ -833,6 +839,7 @@ export function createSwarmService(deps: {
           text: input.text,
           audience: members.map((member) => member.id),
           ...(goal ? { goal } : {}),
+          ...callerMark(caller),
           createdAt: Date.now(),
           notifications: Object.fromEntries(members.map((member) => [member.id, { state: "pending" as const }])),
         });
@@ -887,8 +894,7 @@ export function createSwarmService(deps: {
           if (previous.signature !== fingerprint) throw new Error("requestId reused with different content");
           return;
         }
-        assertCallerMayDirect(caller, auth, swarm);
-        assertOwnerDirects(auth, swarm);
+        bindWorkAuthority(caller, auth, swarm);
         assertSwarmOpen(swarm);
         if (swarm.messages.length >= (swarm.settings.messages ?? Infinity))
           throw new Error("swarm message budget exhausted");
@@ -916,6 +922,7 @@ export function createSwarmService(deps: {
           audience,
           ...(input.replyTo ? { replyTo: input.replyTo } : {}),
           ...(goal ? { goal } : {}),
+          ...callerMark(caller),
           createdAt: Date.now(),
           notifications: Object.fromEntries(
             recipients.map((peer) => [peer, { state: wakes ? ("pending" as const) : ("mailbox" as const) }]),
@@ -945,7 +952,11 @@ export function createSwarmService(deps: {
             (message) =>
               message.seq > after &&
               (!options.replyTo || message.replyTo === options.replyTo) &&
-              (auth.memberId === current.id || ownerDirected(current, message.actorId)),
+              (auth.memberId === current.id || ownerDirected(current, message.actorId)) &&
+              (auth.memberId === current.id ||
+                caller.kind === "human" ||
+                callerMark(caller).webhookOrigin ||
+                !message.webhookOrigin),
           )
           .slice(0, 32);
       for (;;) {
@@ -996,8 +1007,10 @@ export function createSwarmService(deps: {
         assertCallerMayDirect(caller, auth, current);
         const member = current.members.find((peer) => peer.id === target.id)!;
         if (member.control === "stopped") throw new Error("stopped workers cannot be resumed");
-        if (input.state === "active") delete member.control;
-        else member.control = input.state;
+        if (input.state === "active") {
+          delete member.control;
+          Object.assign(current, callerMark(caller));
+        } else member.control = input.state;
         withdrawing.length = 0;
         if (input.state !== "paused") return;
         for (const message of current.messages)
@@ -1045,6 +1058,7 @@ export function createSwarmService(deps: {
       if (!swarm || (input.botActor && !botMayDirect(swarm, input.actor.id))) return [];
       const mine = swarm.messages.filter((message) => {
         if (target.recipientId !== swarm.id && !ownerDirected(swarm, message.actorId)) return false;
+        if (target.recipientId !== swarm.id && message.webhookOrigin && !options.webhookTurn) return false;
         const state = message.notifications[target.recipientId]?.state;
         return state === "mailbox" || (state === "queued" && !options.mailboxOnly);
       });
@@ -1148,6 +1162,12 @@ export function createSwarmService(deps: {
       if (!member || member.state !== "ready" || member.sessionId !== session.id || session.scopeId !== swarm.scopeId)
         throw new NonRetryableTurnError("invalid swarm membership");
       if (controlState(swarm, member.id) === "stopped") throw new NonRetryableTurnError("swarm worker stopped");
+      const binding = {
+        sandboxId: member.sandboxId,
+        rootSessionId: swarm.id,
+        member,
+        ...(swarm.webhookOrigin ? { webhookOrigin: true as const } : {}),
+      };
       if (!input.swarm) {
         if (
           !(await sessions.participantsOf(session.id)).includes(input.actor.id) ||
@@ -1160,7 +1180,7 @@ export function createSwarmService(deps: {
           }))
         )
           throw new NonRetryableTurnError("swarm session access denied");
-        return { sandboxId: member.sandboxId, rootSessionId: swarm.id, member };
+        return binding;
       }
       assertSwarmOpen(swarm);
       if (controlState(swarm, member.id) === "paused")
@@ -1211,7 +1231,7 @@ export function createSwarmService(deps: {
           if (notifications[member.id]?.state === "queued")
             notifications[member.id] = { state: "pending", runId: input.runId };
         });
-      return { sandboxId: member.sandboxId, rootSessionId: swarm.id, member };
+      return binding;
     },
   };
   return service;

@@ -212,6 +212,7 @@ export function createWatchers(deps: {
           fastMode: runtime?.fastMode,
           origin: {
             kind: "automation",
+            webhookOrigin: true,
             destination,
             screenData: payload,
             ...("grantId" in source && { requiredGrantId: source.grantId }),

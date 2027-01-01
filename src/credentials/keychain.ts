@@ -154,6 +154,7 @@ export interface KeychainAsk {
   purpose: string;
   requestedMode?: GrantMode;
   botActor?: boolean;
+  webhookOrigin?: true;
   status: AskStatus;
   createdAt: number;
   expiresAt: number;
@@ -375,6 +376,7 @@ interface CreateAskInput {
   purpose: string;
   requestedMode?: GrantMode;
   botActor?: boolean;
+  webhookOrigin?: true;
   expiresAt?: number;
 }
 
@@ -1514,6 +1516,7 @@ export function createKeychain(deps: {
       for (const rec of (await deps.asks.all()).reverse().sort((a, b) => b.createdAt - a.createdAt)) {
         const a = await freshAsk(rec, t);
         if (askTask(a) !== task) continue;
+        if (a.status === "pending" && a.webhookOrigin !== input.webhookOrigin) continue;
         if (a.status === "pending") return { ask: a, existing: true };
         if (a.status === "approved" || input.ownerSpoke) break;
         throw new KeychainError(
@@ -1537,6 +1540,7 @@ export function createKeychain(deps: {
         purpose,
         ...(input.requestedMode ? { requestedMode: input.requestedMode } : {}),
         ...(input.botActor ? { botActor: true } : {}),
+        ...(input.webhookOrigin ? { webhookOrigin: true } : {}),
         status: "pending",
         createdAt: t,
         expiresAt: input.expiresAt ?? t + ASK_TTL_MS,

@@ -1,5 +1,13 @@
 import { isAgentReply, type Item, proseText } from "./items.ts";
-import { answersPersonInChat, isPersonAuthored, isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
+import {
+  answersPersonInChat,
+  asWebhookWork,
+  fromWebhook,
+  isPersonAuthored,
+  isSessionTurn,
+  sessionTurnOrigin,
+  webhookMark,
+} from "../core/turn-origin.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import type { ScopePinResult } from "../api/app-types.ts";
 import type { SessionMailbox, SessionMessage } from "./session-mailbox.ts";
@@ -249,6 +257,7 @@ export function sessionContextOf(input: OrchestratorInput): SpawnMeta {
           kind: "automation",
           ...(input.origin.requireCronApprovals ? { requireCronApprovals: true } : {}),
           ...(input.origin.destination ? { destination: input.origin.destination } : {}),
+          ...(input.origin.webhookOrigin ? { webhookOrigin: true } : {}),
         }
       : sessionTurnOrigin(input.origin, "");
   return {
@@ -743,7 +752,8 @@ async function steerRunningTurn(
     !live ||
     (request.readOnly && !live.request.readOnly) ||
     (request.memoryNotebookOnly && !live.request.memoryNotebookOnly) ||
-    Boolean(request.botActor) !== Boolean(live.request.botActor)
+    Boolean(request.botActor) !== Boolean(live.request.botActor) ||
+    fromWebhook(request.origin) !== fromWebhook(live.request.origin)
   )
     return undefined;
   const steered = await deps.steerRun(live, {
@@ -793,6 +803,10 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
   return {
     rejectMessage: (sessionId, messageId) => deps.mailbox.acknowledge(sessionId, [messageId]),
     forTurn(binding) {
+      const carriedOrigin: TurnOrigin | undefined =
+        webhookMark(binding.capability).webhookOrigin && !fromWebhook(binding.request.origin)
+          ? asWebhookWork(binding.request.origin)
+          : binding.request.origin;
       const callerTitle = binding.session.title?.trim() || "Untitled";
 
       const missingTarget = (ref: string) => `no session matches "${ref}" — use a sessionId from open, read, or list.`;
@@ -1008,7 +1022,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           );
         const request: OrchestratorInput = {
           ...binding.request,
-          origin: binding.request.origin ?? { kind: "automation" },
+          origin: carriedOrigin ?? { kind: "automation" },
           text: "",
         };
         return { request: deps.prepareRequest ? await deps.prepareRequest(request) : request, current };
@@ -1028,6 +1042,8 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             binding.request.cancel?.throwIfAborted();
             const startedBy = binding.request.delegatingRunId;
             const messages = (await deps.mailbox.pending(binding.session.id)).flatMap((message) => {
+              if (message.webhookOrigin && !fromWebhook(carriedOrigin))
+                return message.wake ? [] : [{ ...message, peerDepth: undefined }];
               if (message.fromPerson === undefined || message.senderRunId === startedBy) return [message];
               return message.wake ? [] : [{ ...message, fromPerson: undefined }];
             });
@@ -1372,7 +1388,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                   deps,
                   binding.session,
                   target,
-                  { ...binding.request, peerDepth: messageDepth },
+                  { ...binding.request, origin: caller.origin, peerDepth: messageDepth },
                   mail,
                 ).catch((error: unknown) => ({ failed: errMessage(error) }));
                 if (typeof woken === "object") return leaveMail(woken.failed);
@@ -1381,7 +1397,8 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               }
               if (!target.parentSessionId || (target.id === binding.session.parentSessionId && !input.interrupt)) {
                 if (caller.readOnly) return leaveMail("a read-only subagent cannot start a turn in its parent");
-                const woken = await wakeOwnParent(deps, binding.session.id, target, binding.request, mail).catch(
+                const source = { ...binding.request, origin: caller.origin };
+                const woken = await wakeOwnParent(deps, binding.session.id, target, source, mail).catch(
                   (error: unknown) => ({ failed: errMessage(error) }),
                 );
                 if (typeof woken === "object") return leaveMail(woken.failed);
@@ -1660,7 +1677,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           const out = await conversations
             .start(binding.request.actor.id, {
               scopeId: binding.scopeId,
-              origin: binding.request.origin,
+              origin: carriedOrigin,
               sessionSenderId: binding.session.id,
               ...(binding.request.runId ? { delegatingRunId: binding.request.runId } : {}),
               ...(input.fork ? { forkOf: binding.session.id } : {}),

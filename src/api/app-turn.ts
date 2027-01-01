@@ -40,6 +40,7 @@ import type { OrchestratorInput } from "../core/orchestrator.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import { rosterChanged } from "../core/orchestrator/admit.ts";
 import {
+  fromWebhook,
   desktopClientForTurn,
   isOwnWork,
   isPersonAuthored,
@@ -373,6 +374,7 @@ export function createTurnMethods(
         const liveRoot = liveLinked && (liveLinked === true ? live.id : liveLinked.sourceRunId);
         if (linked && (linked === true || linked.sourceRunId !== liveRoot)) return null;
         const liveOrigin = live.request.origin;
+        if (fromWebhook(record.request?.origin) !== fromWebhook(liveOrigin)) return null;
         if (
           !samePerson(live.request.actor.id, actorId) ||
           isSessionTurn(live.request) ||
@@ -407,7 +409,14 @@ export function createTurnMethods(
           : [];
         const runnable = new Set(shown.filter((a) => a.executesOnApprove).map((a) => a.requestId));
         runnable.delete(decision.requestId);
-        const also = [...new Set(asked)].filter((requestId) => runnable.has(requestId));
+        const cards = session
+          ? await deps.approvals?.selectEntries({ where: { field: "sessionId", anyOfFold: [session.id] } })
+          : undefined;
+        const hooked = new Set(cards?.filter(([, card]) => fromWebhook(card.request?.origin)).map(([id]) => id));
+        const mine = hooked.has(decision.requestId);
+        const also = [...new Set(asked)].filter(
+          (id) => runnable.has(id) && (!decision.approved || hooked.has(id) === mine),
+        );
         req = { ...req, approval: also.length ? { ...decision, also } : decision };
       }
       const approvedRequest = req.approval ? (await deps.approvals?.get(req.approval.requestId))?.request : undefined;

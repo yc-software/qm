@@ -90,6 +90,8 @@ import {
 import {
   answersPersonInChat,
   desktopClientForTurn,
+  asWebhookWork,
+  fromWebhook,
   introducesUser,
   isOwnWork,
   isPersonAuthored,
@@ -369,8 +371,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   const originOf = async (session: Session | null) => {
     if (!session) return undefined;
     if (!session.parentSessionId && session.origin) return session.origin;
-    return deps.sessions.inheritedOrigin(session).catch(swallowAs("orchestrator: session origin", undefined));
+    return deps.sessions.inheritedOrigin(session);
   };
+  const modelRequestOrigin = (session: Session | null) =>
+    originOf(session).catch(swallowAs("orchestrator: session origin", undefined));
 
   async function approvalSummary(
     tenant: Tenant,
@@ -423,7 +427,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         sessionId,
         actorId: actor.id,
         scopeId: scopeLabel,
-        origin: sessionId ? await originOf(session) : sessionOrigin(conversation.threadRef),
+        origin: sessionId ? await modelRequestOrigin(session) : sessionOrigin(conversation.threadRef),
       });
       const payloads = securityScreenPayloads({
         surface: "external",
@@ -506,7 +510,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         sessionId,
         actorId: principalId,
         scopeId: session.scopeId,
-        origin: await originOf(session),
+        origin: await modelRequestOrigin(session),
       });
       const items = (await transcripts.forViewer(sessionId, principalId)).items;
       if (items.length === 0) return null;
@@ -529,7 +533,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         sessionId,
         actorId: principalId,
         scopeId: session.scopeId,
-        origin: await originOf(session),
+        origin: await modelRequestOrigin(session),
       });
       return { suggestion: await nextPrompts.suggest(tenant, session, principalId) };
     },
@@ -600,6 +604,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const storedSession =
         delegatedSession ??
         (webSession === undefined ? await deps.sessions.getByThread(conversation.threadRef) : webSession);
+      const webhookCarried =
+        swarmBinding?.webhookOrigin === true ||
+        fromWebhook(input.origin) ||
+        fromWebhook(delegatedOrigin) ||
+        (automatedTurn && fromWebhook(storedSession?.spawnMeta?.origin));
+      if (webhookCarried && automatedTurn) input = { ...input, origin: asWebhookWork(input.origin) };
       const botRequest = input.botActor;
       if (doesBotWork(delegatedSession, input) || (await forkOfBotWork(tenant, storedSession, deps)))
         input = { ...input, botActor: true };
@@ -1418,8 +1428,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : threadSession;
       screenSession.id = session.id;
       const origin = await originOf(session);
+      const webhookTurn = origin === "webhook" || webhookCarried;
       const fullAutonomy =
         autoPilot === "full" &&
+        !webhookTurn &&
         (await fullAutonomyTurn(
           {
             personAuthority: personAuthorityTurn,
@@ -1675,6 +1687,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         delivery,
         defaultDestination,
         origin,
+        webhookTurn,
         browserModel,
         sessionAuth,
         connectorEnv,
@@ -1768,7 +1781,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         egressTokenForTurn,
         egressTokenForPolicy,
         openResourceAccess: !external && (personAuthorityTurn || openOwnerKeychain),
-        webhookTurn: origin === "webhook",
+        webhookTurn,
         internalAudience,
         visibleSkillsForTurn,
         reviewGate,
@@ -1985,6 +1998,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           scopeId,
           memoryScopeId,
           defaultDestination,
+          webhookTurn,
           provision,
           provisionJobSandbox,
           finishProcess,
@@ -2514,7 +2528,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         };
         const mailbox =
           deps.swarms && input.runId && !partial && !input.approval
-            ? await openSwarmMailbox({ swarms: deps.swarms, input, screen: screenSwarmMessage })
+            ? await openSwarmMailbox({ swarms: deps.swarms, input, webhookTurn, screen: screenSwarmMessage })
             : undefined;
         const mcpTools = await turnMcpTools;
         const freshBody = appEdit
@@ -2987,6 +3001,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             input,
             swarmBinding,
             writer,
+            webhookTurn,
             swarmGoalTurn,
             screenSwarmMessage,
           });

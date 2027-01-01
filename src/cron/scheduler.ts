@@ -1,5 +1,5 @@
 import { inGuestNamespace } from "../resolution/guest-audience.ts";
-import { cronTriggerAuthority } from "./authority.ts";
+import { cronTriggerAuthority, type TriggerAuthority } from "./authority.ts";
 import { runtimeForFire, type RuntimeCheck } from "./runtime.ts";
 import { WorkAdmissionClosed, type AdmittedWork } from "../util/admitted-work.ts";
 import { randomUUID } from "node:crypto";
@@ -37,7 +37,7 @@ const REPAIR_INTERVAL_MS = 60_000;
 
 type FireResult = { authzFailed: boolean; inFlight?: boolean; advanced?: boolean };
 
-export type ScriptTrialCron = Pick<Cron, "owner" | "ownerScopeId" | "botActor">;
+export type ScriptTrialCron = TriggerAuthority;
 
 type RunNowResult =
   | { started: true; fireKey: string; settled: Promise<void> }

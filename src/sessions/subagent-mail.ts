@@ -1,10 +1,10 @@
-import { sessionTurnOrigin } from "../core/turn-origin.ts";
+import { asWebhookWork, fromWebhook, sessionTurnOrigin } from "../core/turn-origin.ts";
 import { principalDestination } from "../reach/reach.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import { candidateDestinationsFor } from "../core/orchestrator/turn-helpers.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { OrchestratorInput } from "../core/orchestrator/types.ts";
-import type { Principal, Session, SpawnMeta, StopScope } from "../types.ts";
+import type { Principal, Session, SpawnMeta, StopScope, TurnOrigin } from "../types.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import type { RunSignalStore } from "../runs/run-signal-store.ts";
 import type { SessionStore } from "./session-store.ts";
@@ -99,6 +99,7 @@ type ParentMailDeps = Pick<SubagentMailDeps, "mailbox" | "runs" | "maxAttempts" 
 
 interface ParentSource {
   actor: Principal;
+  origin?: TurnOrigin;
   botActor?: boolean;
   runId?: string;
   delegatingRunId?: string;
@@ -238,6 +239,8 @@ async function parentTurn(
     displayText,
     envelopeWrapped: true,
   };
+  if (fromWebhook(source.origin) || fromWebhook(child.spawnMeta?.origin))
+    request.origin = { ...asWebhookWork(request.origin), screenData: text };
   for (const key of [
     "runId",
     "attempt",
@@ -340,6 +343,7 @@ async function mailParent(
     senderId: child.id,
     actor: turn.prepared.actor,
     ...(turn.prepared.botActor ? { botActor: true } : {}),
+    ...(fromWebhook(turn.prepared.origin) ? { webhookOrigin: true } : {}),
     createdAt: Date.now(),
   });
   if (!wake) return "settled";
@@ -433,6 +437,9 @@ async function wakeParentForMail(
             const source = {
               actor: message.actor,
               ...(message.botActor ? { botActor: true } : {}),
+              ...(message.webhookOrigin
+                ? { origin: { kind: "automation" as const, webhookOrigin: true as const } }
+                : {}),
               ...(message.senderRunId ? { runId: message.senderRunId } : {}),
               ...(message.delegatingRunId ? { delegatingRunId: message.delegatingRunId } : {}),
               ...(peer ? { peerDepth: message.peerDepth ?? 1 } : {}),
@@ -574,7 +581,7 @@ async function deliverReport(deps: SubagentMailDeps, run: Run, quiet: boolean): 
     deps,
     session,
     main,
-    { actor: run.request.actor, peerDepth },
+    { actor: run.request.actor, origin: run.request.origin, peerDepth },
     wake.text,
     wake.displayText,
   );

@@ -180,6 +180,7 @@ test("a private watch batches new posts per owner and rechecks channel membershi
   const [run] = await fires();
   assert.equal(run?.request.actor.id, owner);
   assert.equal(run.request.conversation.kind, "dm");
+  assert.partialDeepStrictEqual(run.request.origin, { kind: "automation", webhookOrigin: true });
   assert.equal(run.request.model, runtime.modelId);
   assert.equal(run.request.thinkingLevel, runtime.effortLevel);
   assert.equal(run.request.fastMode, false);

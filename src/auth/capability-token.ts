@@ -153,6 +153,7 @@ export interface CapabilityClaims {
   runId?: string;
   sessionId?: string;
   origin?: SessionOrigin;
+  webhookOrigin?: true;
   runAttempt?: number;
   runLeaseToken?: string;
   deployment?: string;

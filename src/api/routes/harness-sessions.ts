@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { HARNESS_BRIDGE_AUD, mintCapabilityToken, SANDBOX_MODEL_AUD } from "../../auth/capability-token.ts";
+import { webhookMark } from "../../core/turn-origin.ts";
 import { samePerson } from "../../directory/person.ts";
 import {
   HARNESS_COMMAND_TYPES,
@@ -98,6 +99,7 @@ async function create(ctx: ApiCtx) {
     createdBy: capability.actorId,
     ownerScopeId: capability.scopeId,
     ...(capability.botActor ? { botActor: true } : {}),
+    ...webhookMark(capability),
     ...(capability.destination ? { destination: capability.destination } : {}),
     threadRef: capability.threadRef,
     ...(capability.runId ? { continuesRunId: capability.runId } : {}),
@@ -166,9 +168,17 @@ async function command(ctx: ApiCtx) {
   if (!session) return;
   const parsed = commandBody.safeParse(ctx.body);
   if (!parsed.success) return sendJson(ctx.res, 400, { error: "bad_request", message: parsed.error.message });
+  const { webhookOrigin } = webhookMark(ctx.capability);
+  if (webhookOrigin) {
+    const [computer] = session.sandboxId ? await ctx.deps.sandboxResources.getMany([session.sandboxId]) : [];
+    const refusal = computer
+      ? capabilityComputerRefusal(computer, ctx.capability!)
+      : "this session's computer is not on record, so webhook work cannot command it; start a new session";
+    if (refusal) return sendJson(ctx.res, 403, { error: "forbidden", message: refusal });
+  }
   const sent = { ...parsed.data, by: "qm", onBehalfOf: ctx.capability!.actorId };
   const continuesRunId = samePerson(session.owner, ctx.capability!.actorId) ? ctx.capability!.runId : undefined;
-  const added = await ctx.deps.harness.command(session.id, sent, continuesRunId);
+  const added = await ctx.deps.harness.command(session.id, sent, continuesRunId, webhookOrigin);
   if (!added) return sendJson(ctx.res, 409, { error: "session_ended" });
   return sendJson(ctx.res, 201, { command: added });
 }

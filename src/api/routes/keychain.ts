@@ -20,6 +20,7 @@ import { sendJson } from "../http.ts";
 import { normalizeInboundExpiresAt } from "../expiry.ts";
 import type { ApiCtx, Route } from "./route.ts";
 import { botWorkInPersonsName, type CapabilityClaims } from "../../auth/capability-token.ts";
+import { webhookMark } from "../../core/turn-origin.ts";
 import {
   audit,
   BOT_WORK_PERSON_CREDENTIAL,
@@ -444,6 +445,7 @@ const createAsk = keychainRoute(async (ctx, kc, capability) => {
     purpose: b.purpose,
     ...(b.requestedMode !== undefined ? { requestedMode: b.requestedMode as GrantMode } : {}),
     ...(capability.botActor ? { botActor: true } : {}),
+    ...webhookMark(capability),
     ...(expiresAt.value !== undefined ? { expiresAt: expiresAt.value } : {}),
   });
   const notice = renderAskNotice({

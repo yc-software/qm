@@ -136,7 +136,7 @@ async function agent(opts?: {
 
 test("new output wakes the agent as a first-class live turn in the arming conversation", async () => {
   const h = await agent();
-  const m = await h.arm();
+  const m = await h.arm({ webhookOrigin: true });
   h.append("p-1", "compiling...\n");
   await h.poller.tick();
 
@@ -147,6 +147,7 @@ test("new output wakes the agent as a first-class live turn in the arming conver
   assert.match(h.calls[0]?.text ?? "", /compiling\.\.\./);
   assert.match(h.calls[0]?.text ?? "", /watching background job p-1/);
   assert.equal(automationOrigin(h.calls[0])?.screenData, "compiling...\n");
+  assert.equal(automationOrigin(h.calls[0])?.webhookOrigin, true);
   assert.doesNotMatch(automationOrigin(h.calls[0])?.screenData ?? "", /Act on this|watching background job/);
   assert.equal(h.calls[0]?.surfaceTools, true);
   assert.equal(h.calls[0]?.addressed, true);

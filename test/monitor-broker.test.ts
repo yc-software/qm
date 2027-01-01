@@ -98,6 +98,8 @@ test("a bot's watch of a job a person already watches in the thread arms its own
   ]);
   assert.equal(armed(await botBroker.watch("p-1")).monitorId, bot.monitorId);
   assert.equal(armed(await broker.watch("p-1")).monitorId, person.monitorId);
+  const hooked = armed(await brokerFor(store, registry, { webhookOrigin: true }).watch("p-1"));
+  assert.deepEqual([hooked.reattached, (await store.get(hooked.monitorId))?.webhookOrigin], [false, true]);
 });
 
 test("a second person's watch of a job someone already watches in the thread arms their own watch and leaves the first alone", async () => {
