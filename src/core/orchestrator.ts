@@ -3001,6 +3001,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             input,
             swarmBinding,
             writer,
+            webhookTurn,
             swarmGoalTurn,
             screenSwarmMessage,
           });

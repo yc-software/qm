@@ -104,10 +104,11 @@ export async function openSegmentGoal(segment: {
   input: OrchestratorInput;
   swarmBinding: Awaited<ReturnType<NonNullable<OrchestratorDeps["swarms"]>["binding"]>> | undefined;
   writer: SessionWriter;
+  webhookTurn: boolean;
   swarmGoalTurn: boolean;
   screenSwarmMessage: (text: string) => Promise<string | null>;
 }) {
-  const { deps, session, input, swarmBinding, writer, swarmGoalTurn, screenSwarmMessage } = segment;
+  const { deps, session, input, swarmBinding, writer, webhookTurn, swarmGoalTurn, screenSwarmMessage } = segment;
   const storedGoal = (await deps.sessions.goals([session.id])).get(session.id);
   let sessionGoal = openGoal(storedGoal);
   const installGoal = input.swarmGoal && swarmBinding ? assignedGoal(storedGoal, input.swarmGoal) : null;
@@ -124,7 +125,7 @@ export async function openSegmentGoal(segment: {
       ? createSwarmGoalInbox({
           swarms: deps.swarms,
           input,
-          webhookTurn: swarmBinding?.webhookOrigin,
+          webhookTurn,
           screen: screenSwarmMessage,
           saveGoal,
         })

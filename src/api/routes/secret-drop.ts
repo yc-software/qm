@@ -10,6 +10,7 @@ import {
   SECRET_DROP_AUD,
   type CapabilityClaims,
 } from "../../auth/capability-token.ts";
+import { webhookMark } from "../../core/turn-origin.ts";
 import { envCredentialId, isPersonalCredentialEnvKey, type GrantMode } from "../../credentials/keychain.ts";
 import { SECRET_DROP_TTL_MS, type SecretDropField, type SecretDropRecord } from "../../credentials/secret-drop.ts";
 import {
@@ -470,7 +471,7 @@ async function mintDrop(ctx: ApiCtx): Promise<void> {
           ...(wantsGrant && capability.scopeVersion ? { scopeVersion: capability.scopeVersion } : {}),
           ...(dest.ok && dest.destination ? { destination: dest.destination } : {}),
           ...(capability.threadRef ? { threadRef: capability.threadRef } : {}),
-          ...(capability.origin === "webhook" ? { webhookOrigin: true } : {}),
+          ...webhookMark(capability),
           ...(capability.runId ? { continuesRunId: capability.runId } : {}),
         }),
     requiresToken: true,

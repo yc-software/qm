@@ -6,6 +6,7 @@ import * as mockAgent from "./support/mock-agent.ts";
 import { installFakeModal } from "./support/fake-modal.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { createPgPool, migrateDatabase } from "../src/persistence/pg-pool.ts";
 import { runResultDelivery } from "../src/delivery/run-result-delivery.ts";
 import type { AgentTurnInput } from "../src/agent/agent.ts";
 import { createServer } from "../src/api/server.ts";
@@ -118,20 +119,30 @@ for (const kind of ["command", "security-screen"] as const) {
   });
 }
 
-test("a worker respects the computer policy of its webhook root, even when the swarm is not marked", async () => {
-  const built = buildApp(testConfig());
+test("migration 0083 marks a swarm an earlier build made under a webhook, so its worker is restricted", async () => {
+  const databaseUrl = testDatabaseUrl();
+  const built = buildApp(testConfig({ databaseUrl }));
+  const pg = createPgPool(databaseUrl);
   try {
     const member = { actsAsMember: true, internalAudience: true, webhook: false };
     const asked = [undefined, undefined, undefined, undefined, true, member] as const;
     built.sandbox.profile.actsAsCreator = true;
     const box = await built.sandboxResources.create("U1", personalScope("U1"), "sprites", "box", ...asked);
     delete built.sandbox.profile.actsAsCreator;
-    const conversation = { kind: "dm" as const, threadRef: "webhook:root" };
-    const request = { surface: "webhook", actor: { externalId: "U1" }, conversation, text: "Coordinate work" };
-    const root = await built.app.turn({ ...request, origin: { kind: "automation" } });
-    const [run] = await built.runs.list({ threadRef: "webhook:root" });
-    const caller = { kind: "human" as const, actorId: "U1", sessionId: root.sessionId!, runId: run!.id };
+    const conversation = { kind: "dm" as const, threadRef: "web:U1:child" };
+    const request = { surface: "web", actor: { externalId: "U1" }, conversation, text: "Coordinate work" };
+    const root = (await built.app.turn({ ...request, origin: { kind: "human" } })).sessionId!;
+    const [run] = await built.runs.list({ threadRef: conversation.threadRef });
+    const caller = { kind: "human" as const, actorId: "U1", sessionId: root, runId: run!.id };
     await built.app.swarms!.spawn(caller, { requestId: "one", text: "Check" });
+    const session = (threadRef: string) => built.sessions.getOrCreateByThread(threadRef, "dm", personalScope("U1"));
+    await built.sessions.setParentSession(root, (await session("webhook:w1:d1")).id);
+    const own = (await session("web:U1:own")).id;
+    await pg.q("INSERT INTO swarms(id, json) VALUES ($1, '{}')", [own]);
+    await pg.q("DELETE FROM qm_schema_migrations WHERE id = 'migrations/0083-webhook-work-origin'");
+    await pg.q("ALTER TABLE cron_fires DROP COLUMN webhook_origin");
+    await migrateDatabase(databaseUrl);
+    assert.deepEqual(await pg.q("SELECT id FROM swarms WHERE json->'webhookOrigin' = 'true'"), [{ id: root }]);
     await built.app.swarms!.sweep();
     const worker = (await built.runs.list()).find((run) => run.request.swarm)!;
     let refusal = "";
@@ -144,6 +155,7 @@ test("a worker respects the computer policy of its webhook root, even when the s
   } finally {
     exerciseTurn = undefined;
     await built.runtime.stop();
+    await pg.close();
   }
 });
 

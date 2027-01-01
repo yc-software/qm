@@ -2,6 +2,7 @@ import { HeldTurnError, NonRetryableTurnError } from "../core/turn-error.ts";
 import { assertSwarmRun, type SwarmRunFence } from "./swarm-fence.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
+import { webhookMark } from "../core/turn-origin.ts";
 import type { OrchestratorInput } from "../core/orchestrator.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { botLimited, type Run, type RunStore } from "../runs/run-store.ts";
@@ -197,15 +198,15 @@ function ownerDirected(swarm: Swarm, actorId: string): boolean {
   return swarm.template.botActor === true || actorId === swarm.ownerId;
 }
 
-function webhookCaller(caller: SwarmCaller): boolean {
-  return caller.kind === "agent" && caller.claims.origin === "webhook";
+function callerMark(caller: SwarmCaller): { webhookOrigin?: true } {
+  return caller.kind === "agent" ? webhookMark(caller.claims) : {};
 }
 
 function bindWorkAuthority(caller: SwarmCaller, auth: Authority, swarm: Swarm): void {
   assertCallerMayDirect(caller, auth, swarm);
   if (!ownerDirected(swarm, auth.actorId))
     throw new Error("only the person who started this swarm can send or spawn work; its workers run as them");
-  if (webhookCaller(caller)) swarm.webhookOrigin = true;
+  Object.assign(swarm, callerMark(caller));
 }
 
 function dispatchContract(input: OrchestratorInput) {
@@ -447,7 +448,6 @@ export function createSwarmService(deps: {
       ownerId: auth.actorId,
       participants: await sessions.participantsOf(session.id),
       template,
-      ...(source.origin.kind === "automation" && source.origin.webhookOrigin ? { webhookOrigin: true } : {}),
       settings,
       backend: provider.name,
       createdAt,
@@ -839,7 +839,7 @@ export function createSwarmService(deps: {
           text: input.text,
           audience: members.map((member) => member.id),
           ...(goal ? { goal } : {}),
-          ...(webhookCaller(caller) ? { webhookOrigin: true as const } : {}),
+          ...callerMark(caller),
           createdAt: Date.now(),
           notifications: Object.fromEntries(members.map((member) => [member.id, { state: "pending" as const }])),
         });
@@ -922,7 +922,7 @@ export function createSwarmService(deps: {
           audience,
           ...(input.replyTo ? { replyTo: input.replyTo } : {}),
           ...(goal ? { goal } : {}),
-          ...(webhookCaller(caller) ? { webhookOrigin: true as const } : {}),
+          ...callerMark(caller),
           createdAt: Date.now(),
           notifications: Object.fromEntries(
             recipients.map((peer) => [peer, { state: wakes ? ("pending" as const) : ("mailbox" as const) }]),
@@ -955,7 +955,7 @@ export function createSwarmService(deps: {
               (auth.memberId === current.id || ownerDirected(current, message.actorId)) &&
               (auth.memberId === current.id ||
                 caller.kind === "human" ||
-                webhookCaller(caller) ||
+                callerMark(caller).webhookOrigin ||
                 !message.webhookOrigin),
           )
           .slice(0, 32);
@@ -1160,12 +1160,11 @@ export function createSwarmService(deps: {
       if (!member || member.state !== "ready" || member.sessionId !== session.id || session.scopeId !== swarm.scopeId)
         throw new NonRetryableTurnError("invalid swarm membership");
       if (controlState(swarm, member.id) === "stopped") throw new NonRetryableTurnError("swarm worker stopped");
-      const webhookOrigin = swarm.webhookOrigin || (await sessions.inheritedOrigin({ id: swarm.id })) === "webhook";
       const binding = {
         sandboxId: member.sandboxId,
         rootSessionId: swarm.id,
         member,
-        ...(webhookOrigin ? { webhookOrigin: true as const } : {}),
+        ...(swarm.webhookOrigin ? { webhookOrigin: true as const } : {}),
       };
       if (!input.swarm) {
         if (

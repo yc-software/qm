@@ -1,26 +1,27 @@
 import "./support/auto-fake-sprites.ts";
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
 import { test } from "node:test";
 import { findRoute, type ApiCtx } from "../src/api/routes/route.ts";
 import { harnessSessionRoutes } from "../src/api/routes/harness-sessions.ts";
 import { loopItemRoutes } from "../src/api/routes/loop-items.ts";
 import { loopRoutes } from "../src/api/routes/loops.ts";
+import { startSession } from "../src/api/start-session.ts";
+import { verifyCapabilityToken } from "../src/auth/capability-token.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import { createScheduler } from "../src/cron/scheduler.ts";
 import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
-import { createLoopIngress } from "../src/loops/ingress.ts";
 import { createLoopFireService } from "../src/loops/loop-fire.ts";
 import { personalScope, type TurnRequest, type TurnResult } from "../src/types.ts";
 import { buildApp } from "./support/build-app.ts";
+import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { fakeFire, loopServices } from "./support/loop-services.ts";
 import { fakeRes } from "./support/route-response.ts";
 import { actor, conversation, recordContext, rig, scope, testSessionSyscalls } from "./support/session-syscalls.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
-import { testConfig } from "./support/test-config.ts";
-import { testAdvisoryLock, testMap } from "./support/test-database.ts";
+import { TEST_CAPABILITY_SECRET, testConfig } from "./support/test-config.ts";
+import { testMap } from "./support/test-database.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
 const own = { owner: "U1", createdBy: "U1", ownerScopeId: personalScope("U1") };
@@ -182,24 +183,26 @@ test("a webhook cannot command a coding session on a creator's computer, and res
   assert.deepEqual(await send(plain.id, "webhook"), [201, 1, true]);
 });
 
-test("a signed event delivered to a loop restricts the item and its turns", async () => {
-  const { store: loops, ...services } = loopServices();
-  const fired: unknown[] = [];
-  const ingress = createLoopIngress({
-    ...services,
-    loops,
-    enabledFor: async () => true,
-    sources: testMap(),
-    deliveries: testMap(),
-    lock: testAdvisoryLock(),
-    tenants: { gmailTenants: async () => [] },
-    fire: recordingFire(fired),
-  });
-  const { loop } = await loops.create({ ...own, ...LOOP });
-  const source = await ingress.create(loop, { kind: "webhook" });
-  const rawBody = JSON.stringify({ title: "New ticket" });
-  const signature = createHmac("sha256", source.secret!).update(rawBody).digest("hex");
-  assert.equal((await ingress.receive(source.id, { headers: { "x-signature": signature }, rawBody })).status, 202);
-  await ingress.process(source.id);
-  assert.deepEqual([fired, (await services.items.byLoop(loop.id)).map((item) => item.webhookOrigin)], [[true], [true]]);
+test("signed hooks, connection watches and replies under them count as webhook work; other turns do not", async () => {
+  const signing = { signingSecret: "webhook-census-signing-key", apiBaseUrl: "http://core.test" };
+  const built = buildApp(testConfig(signing));
+  await selectDefaultSandbox(built, "U1", own.ownerScopeId);
+  let token = "";
+  const provision = built.sandbox.provision.bind(built.sandbox);
+  built.sandbox.provision = (owner, opts) => provision(owner, ((token = opts?.env?.AGENT_API_TOKEN ?? token), opts));
+  const check = async (threadRef: string, kind: "automation" | "human", origin: string) => {
+    const at = { surface: "web", conversation: { kind: "dm" as const, threadRef }, text: "!run true" };
+    const { sessionId } = await built.app.turn({ ...at, actor: { externalId: "U1" }, origin: { kind } });
+    assert.equal((await verifyCapabilityToken(token, TEST_CAPABILITY_SECRET))?.origin, origin, threadRef);
+    return sessionId!;
+  };
+  await check("webhook:w1:delivery", "automation", "webhook");
+  const watch = await check("webhook:watch-w2:batch", "automation", "webhook");
+  await check("cron:c1:fire", "automation", "cron");
+  await built.sessions.setParentSession(await check("web:U1:chat", "human", "conversation"), watch);
+  await check("web:U1:chat", "human", "webhook");
+  const input = { scopeId: own.ownerScopeId, text: "look into it", origin: webhookOrigin };
+  const started = await startSession(built.app, built.sessions, "U1", input);
+  const [run] = await built.runs.inFlightForThread("session" in started ? started.session.threadRef : "");
+  assert.ok(run && restricted(run.request), "a conversation that webhook work starts");
 });

@@ -8,6 +8,7 @@ import type { AdvisoryLock } from "../../persistence/advisory-lock.ts";
 import type { Loop, LoopState, LoopTriageConfig } from "../../loops/types.ts";
 import { scopeId, type ScopeId } from "../../types.ts";
 import { asOrgAdmin, type CapabilityClaims } from "../../auth/capability-token.ts";
+import { webhookMark } from "../../core/turn-origin.ts";
 import type { LoopStore, CreateLoopInput, LoopPatch } from "../../loops/loop-store.ts";
 import { DECISION_LEASE_MS, type LoopItemLedger } from "../../loops/item-ledger.ts";
 import type { LoopOutputStore } from "../../loops/output-store.ts";
@@ -102,8 +103,6 @@ export async function loadAdministrable(
   }
   return { deps, loop, acting };
 }
-
-export const fromWebhookCall = (ctx: ApiCtx): boolean => ctx.capability?.origin === "webhook";
 
 export async function requireLoopAuthority(ctx: ApiCtx, deps: LoopServiceDeps, loop: Loop): Promise<boolean> {
   try {
@@ -274,7 +273,7 @@ async function createLoop(ctx: ApiCtx): Promise<void> {
     createdBy: acting.actorId,
     ownerScopeId,
     ...(ctx.capability?.botActor ? { botActor: true } : {}),
-    ...(fromWebhookCall(ctx) ? { webhookOrigin: true } : {}),
+    ...webhookMark(ctx.capability),
     name: b.name,
     ...(b.icon !== undefined ? { icon: b.icon as string | null } : {}),
     playbook: b.playbook,
@@ -437,8 +436,8 @@ async function patchLoop(ctx: ApiCtx): Promise<void> {
     if (!(await requireSignOff(ctx, `Change where loop "${loop.name}" posts`, true))) return;
     patch.destination = destination;
   }
-  if (fromWebhookCall(ctx) && (patch.state === "enabled" || Object.keys(patch).some((key) => key !== "state")))
-    patch.webhookOrigin = true;
+  if (patch.state === "enabled" || Object.keys(patch).some((key) => key !== "state"))
+    Object.assign(patch, webhookMark(ctx.capability));
   const updated = Object.keys(patch).length > 0 ? await deps.store.update(loop.id, patch) : loop;
   if (!updated) return sendJson(ctx.res, 404, { error: "not_found", message: "no such loop" });
   if (patch.state !== undefined) {
@@ -500,7 +499,7 @@ async function fireLoopNow(ctx: ApiCtx): Promise<void> {
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;
   const fireKey = `loop:${loop.id}:manual:${Date.now()}`;
   void deps.fire
-    .fire(loop.id, fireKey, undefined, fromWebhookCall(ctx) ? { webhookOrigin: true } : undefined)
+    .fire(loop.id, fireKey, undefined, webhookMark(ctx.capability))
     .then((result) => {
       if (result.status === "failed")
         console.error("%s", `[loops] manual fire of ${loop.id} failed: ${result.note ?? ""}`);
@@ -534,13 +533,7 @@ async function decideOutput(ctx: ApiCtx): Promise<void> {
   };
   if (b.decision === "ship") {
     try {
-      const shipped = await deps.fire.shipOutput(
-        loop.id,
-        outputId,
-        acting.actorId,
-        note,
-        fromWebhookCall(ctx) ? { webhookOrigin: true } : undefined,
-      );
+      const shipped = await deps.fire.shipOutput(loop.id, outputId, acting.actorId, note, webhookMark(ctx.capability));
       if (!shipped) return decisionMissing();
       const item = await deps.items.get(shipped.itemId);
       if (item && consolidates(loop))
@@ -553,7 +546,7 @@ async function decideOutput(ctx: ApiCtx): Promise<void> {
   if (b.decision === "return") {
     if (!note)
       return sendJson(ctx.res, 400, { error: "bad_request", message: "a return needs a note for the next attempt" });
-    const output = fromWebhookCall(ctx) ? await deps.outputs.get(outputId) : null;
+    const output = webhookMark(ctx.capability).webhookOrigin ? await deps.outputs.get(outputId) : null;
     if (output?.loopId === loop.id) await deps.items.markWebhookOrigin(output.itemId);
     const returned = await deps.fire.returnOutput(loop.id, outputId, acting.actorId, note);
     if (!returned) return decisionMissing();

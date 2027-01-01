@@ -410,7 +410,7 @@ export function createHarnessSessions(deps: {
       id: string,
       command: Omit<HarnessCommand, "seq" | "at">,
       continuesRunId?: string,
-      webhookOrigin?: boolean,
+      webhookOrigin?: true,
     ): Promise<HarnessCommand | null> {
       let added: HarnessCommand | null = null;
       await store.update(id, (s) => {

@@ -92,13 +92,12 @@ describe("agent conversations self-API", async () => {
     assert.equal(await unread(slackId), false);
   });
 
-  it("new sessions start clean with only the seed text and keep a webhook's restriction", async () => {
-    const origin = { kind: "automation" as const, webhookOrigin: true as const };
+  it("new sessions start clean with only the seed text", async () => {
     const out = await startSession(built.app, built.sessions, "U1", {
       scopeId: scopeId("personal", "U1"),
       text: "investigate the flaky test",
       title: "Flaky test hunt",
-      origin: { ...origin, fire: true, destination: { type: "slack", target: "C1:171.001" } },
+      origin: { kind: "automation", fire: true, destination: { type: "slack", target: "C1:171.001" } },
     });
     assert.ok("session" in out);
     assert.notEqual(out.session.id, mineId);
@@ -106,7 +105,7 @@ describe("agent conversations self-API", async () => {
     const [run] = await built.runs.inFlightForThread(out.session.threadRef);
     assert.equal(run?.request.text, "investigate the flaky test");
     assert.equal(run?.request.surface, "web");
-    assert.deepEqual(run?.request.origin, { ...origin, screenData: "investigate the flaky test" });
+    assert.deepEqual(run?.request.origin, { kind: "automation", screenData: "investigate the flaky test" });
     const entries = await built.sessions.getItems(out.session.id);
     assert.ok(!entries.some((e) => e.text?.includes("plan the launch")));
     const listed = await built.app.listSessions(asU1);

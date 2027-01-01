@@ -310,8 +310,8 @@ export function createMessagingMethods(
       await deps.crons.delete(id);
       if (before) auditCron("cron_delete", before, by);
     },
-    setCronEnabled(id, enabled, webhookOrigin) {
-      return deps.crons.setEnabled(id, enabled, webhookOrigin);
+    setCronEnabled(id, enabled) {
+      return deps.crons.setEnabled(id, enabled);
     },
     async setCronFireNote(id, note, by) {
       const before = await deps.crons.get(id);

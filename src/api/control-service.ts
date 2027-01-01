@@ -24,6 +24,7 @@ import {
   type ActingClaims,
   type CapabilityClaims,
 } from "../auth/capability-token.ts";
+import { webhookMark } from "../core/turn-origin.ts";
 import {
   cronFireReadsNotes,
   describeRunNowRefusal,
@@ -447,8 +448,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const audience = cronTrialAudience(cron, capability);
       if (audience === "wrong_room") return "change this script in the cron's own room";
       if (audience === "wrong_persona") return "change this script in your DM or an internal room using this persona";
-      const authority = capability.origin === "webhook" ? { ...cron, webhookOrigin: true as const } : cron;
-      const run = await scheduler.trialScript(authority, script);
+      const run = await scheduler.trialScript({ ...cron, ...webhookMark(capability) }, script);
       if (run.status === "silent" && run.scriptVerdict) return undefined;
       return scriptTrialRefusal(run.reason ?? run.status, audience === "show" ? run.reply : undefined);
     };
@@ -661,7 +661,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         ...(destination ? { destination } : {}),
         ...(script ? { script } : {}),
         ...(capability.fullAutonomy ? { fullAutonomy: true as const } : {}),
-        ...(capability.origin === "webhook" ? { webhookOrigin: true } : {}),
+        ...webhookMark(capability),
       };
       const sessionRef = conversationSessionRef(capability, ownerScopeId);
       if (sessionRef && req.session !== false) input.sessionRef = sessionRef;
@@ -760,7 +760,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       } else if (before.script && (req.script === null || req.text !== undefined)) patch.script = null;
       if (changesInstructions) Object.assign(patch, await cronTaskRewrite(app, before, capability));
       if (!cronPatchChanges(before, patch)) return { ok: true, cron: before };
-      if (capability.origin === "webhook") patch.webhookOrigin = true;
+      Object.assign(patch, webhookMark(capability));
       try {
         const cron = await app.updateCron(id, patch, capability, trialIn(before, capability));
         if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
@@ -823,7 +823,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           message: `cron ${id}'s fires don't read shift-change notes (it is loop-backed, one-shot, or runs a raw !run/!scratch task) — publish durable handoff state to this conversation's Files with the upload helper listed in GET /v1/apis and verify success. Keep the published file ID in the consuming workflow for GET /v1/files/:id/content; these fires cannot recover it from a note. If publication is unavailable, report it and retain needed local state on a scoped computer.`,
         };
       }
-      if (capability.origin === "webhook" && !cron.webhookOrigin) {
+      if (webhookMark(capability).webhookOrigin && !cron.webhookOrigin) {
         return {
           ok: false,
           code: "forbidden",
@@ -857,7 +857,9 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const auth = await authorizedCron(id, capability, false, enabled ? administersCron : retiresCron);
       if (!auth.ok) return auth;
       if (auth.cron.enabled === enabled) return { ok: true, cron: auth.cron };
-      await app.setCronEnabled(id, enabled, capability.origin === "webhook" ? true : undefined);
+      const mark = webhookMark(capability);
+      if (enabled && mark.webhookOrigin) await app.updateCron(id, { enabled, archived: false, ...mark }, capability);
+      else await app.setCronEnabled(id, enabled);
       await notifyEdit(auth.cron, capability, [`enabled=${enabled}`]);
       const after = await app.getCron(id);
       return { ok: true, cron: after ?? auth.cron };
@@ -879,7 +881,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           code: "bad_request",
           message: `cron ${id} is ${cron.archived ? "archived" : "paused"} — enable it before firing it on demand`,
         };
-      const result = await scheduler.runNow(id, capability.origin === "webhook" ? { webhookOrigin: true } : undefined);
+      const result = await scheduler.runNow(id, webhookMark(capability));
       if (!result.started) {
         const refusal = describeRunNowRefusal(id, result)!;
         return { ok: false, code: refusal.error, message: refusal.message };

@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Cron } from "../../triggers/types.ts";
 import type { Loop, LoopItem, LoopSourcePayload } from "../../loops/types.ts";
 import { isAccountType } from "../../connectors/oauth.ts";
+import { webhookMark } from "../../core/turn-origin.ts";
 import { canonicalJson } from "../../../cli/src/canonical-json.ts";
 import { errMessage } from "../../util/errors.ts";
 import { MAX_INBOUND_FILES } from "../../core/attachments.ts";
@@ -17,7 +18,6 @@ import {
   forInboxLoopsPeople,
   inboxPreviewEnabled,
   underLoopLifecycleLock,
-  fromWebhookCall,
   type LoopServiceDeps,
 } from "./loops.ts";
 import { parseScopeId } from "../../types.ts";
@@ -152,7 +152,7 @@ async function ingestItems(ctx: ApiCtx): Promise<void> {
     entries.push({
       ...parsed,
       ...(sessionId && parsed.proposal ? { proposal: { ...parsed.proposal, sessionId } } : {}),
-      ...(fromWebhookCall(ctx) ? { webhookOrigin: true } : {}),
+      ...webhookMark(ctx.capability),
     });
   }
   sendJson(ctx.res, 200, await deps.items.ingest(entries));
@@ -190,7 +190,7 @@ async function ownerInstructs(ctx: ApiCtx, loop: Loop, actorId: string): Promise
 }
 
 async function carriedItem(ctx: ApiCtx, deps: LoopServiceDeps, item: LoopItem): Promise<LoopItem> {
-  return fromWebhookCall(ctx) ? ((await deps.items.markWebhookOrigin(item.id)) ?? item) : item;
+  return webhookMark(ctx.capability).webhookOrigin ? ((await deps.items.markWebhookOrigin(item.id)) ?? item) : item;
 }
 
 const IMAGE_MAX_BYTES = 8_000_000;
