@@ -115,9 +115,7 @@ async function call(
       runs,
       sessions: signOff.sessions,
       approvals,
-      admin: {
-        adminStatusOf: async () => ({ isAdmin }),
-      },
+      admin: { adminStatusOf: async () => ({ isAdmin }) },
     },
   } as unknown as ApiCtx;
   if (card) return replay(ctx, card);
@@ -518,9 +516,14 @@ test("a Slack bot's turn raises approval cards at its loop's ship gates", async 
   assert.equal((await deps.store.get(id))?.quarantineClearedBy, "alice");
   assert.equal(await admin("POST", "/grants", { shipAction: "open_pr" }), 200);
   assert.equal(await admin("POST", "/outputs/o1/decide", { decision: "ship" }), 404);
+  const agent = (method: string, path: string, body?: unknown) =>
+    call(deps, method, `/v1/loops/${id}${path}`, body, "alice", "capability", { isAdmin: true, signed: false });
+  assert.equal((await agent("GET", "")).status, 200);
+  cardRaised(await agent("POST", "/outputs/o1/decide", { decision: "ship" }));
   const { get } = deps.store;
   deps.store.get = async (key) => ({ ...(await get(key))!, owner: "josh" });
   for (const path of ["/grants", "/outputs/o1/decide", "/autopilot"]) assert.equal(await admin("POST", path, {}), 403);
+  assert.equal((await agent("GET", "")).status, 403, "a person's loop stays in their own conversation");
 });
 
 test("decisions and grants raise approval cards", async () => {

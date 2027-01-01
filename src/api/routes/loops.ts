@@ -290,7 +290,7 @@ async function getLoop(ctx: ApiCtx): Promise<void> {
   const loaded = await loadAdministrable(ctx);
   if (!loaded) return;
   const { deps, loop } = loaded;
-  if (!readableItems(ctx, loop)) return;
+  if (!(await readableItems(ctx, loop))) return;
   const [items, outputs, grants, vitals, triage] = await Promise.all([
     deps.items.byLoop(loop.id),
     deps.outputs.byLoop(loop.id),
@@ -483,7 +483,7 @@ export function underLoopLifecycleLock(handler: (ctx: ApiCtx) => Promise<void>):
 
 async function decideOutput(ctx: ApiCtx): Promise<void> {
   const loaded = await loadLoopForSignOff(ctx);
-  if (!loaded || !readableItems(ctx, loaded.loop)) return;
+  if (!loaded || !(await readableItems(ctx, loaded.loop))) return;
   const { deps, loop, acting } = loaded;
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;
   if (!(await requireSignOff(ctx, `Decide a held output of loop "${loop.name}"`))) return;

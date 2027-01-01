@@ -68,10 +68,14 @@ export async function loadAdministrable(
   return { deps, loop, acting, owns };
 }
 
-export function readableItems(ctx: ApiCtx, loop: Loop): boolean {
+export async function readableItems(ctx: ApiCtx, loop: Loop): Promise<boolean> {
   if (!ctx.capability || parseScopeId(loop.ownerScopeId).kind !== "personal") return true;
   const { actorId, scopeId, audienceScopeId } = ctx.capability;
-  if (loop.ownerScopeId === scopeId && ownPrivateConversation(actorId, scopeId, audienceScopeId)) return true;
+  if (
+    ownPrivateConversation(actorId, scopeId, audienceScopeId) &&
+    (loop.ownerScopeId === scopeId || (await ctx.app.isRegisteredBot(loop.owner)))
+  )
+    return true;
   sendJson(ctx.res, 403, {
     error: "forbidden",
     message: "A personal loop's details and items require its owner's private conversation.",

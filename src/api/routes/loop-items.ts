@@ -102,7 +102,7 @@ async function listItems(ctx: ApiCtx): Promise<void> {
   const loaded = await loadAdministrable(ctx);
   if (!loaded) return;
   const { deps, loop } = loaded;
-  if (!readableItems(ctx, loop)) return;
+  if (!(await readableItems(ctx, loop))) return;
   const wanted = ctx.url.searchParams.get("state");
   if (wanted !== null && !isLedgerState(wanted)) {
     return sendJson(ctx.res, 400, { error: "bad_request", message: "unknown state filter" });
@@ -124,7 +124,7 @@ async function ingestItems(ctx: ApiCtx): Promise<void> {
   if (!ctx.capability) {
     return sendJson(ctx.res, 403, { error: "forbidden", message: "ledger items are ingested by the agent" });
   }
-  if (!readableItems(ctx, loop)) return;
+  if (!(await readableItems(ctx, loop))) return;
   const body = isObj(ctx.body) ? ctx.body : {};
   if (!Array.isArray(body.items) || body.items.length === 0) {
     return sendJson(ctx.res, 400, { error: "bad_request", message: "items (non-empty array) required" });
@@ -157,7 +157,7 @@ async function loadItem(
 } | null> {
   const loaded = await loadLoop(ctx);
   if (!loaded) return null;
-  if (!readableItems(ctx, loaded.loop)) return null;
+  if (!(await readableItems(ctx, loaded.loop))) return null;
   const item = await loaded.deps.items.get(ctx.params.itemId ?? "");
   if (!item || item.loopId !== loaded.loop.id) {
     sendJson(ctx.res, 404, { error: "not_found", message: "no such ledger item" });
@@ -581,6 +581,11 @@ async function ensureInboxSyncCron(ctx: ApiCtx): Promise<void> {
         await ctx.app.setCronEnabled(cron.id, enable);
         if (enable && current.state === "paused")
           await deps.store.setState(loop.id, "enabled", ({ state }) => state === "paused");
+        const settled = enable ? await deps.store.get(loop.id) : null;
+        if (settled && settled.state !== "enabled") {
+          await ctx.app.setCronEnabled(cron.id, false);
+          return stopped.push(settled.state);
+        }
       }
       results.push({
         loop: await deps.store.get(loop.id),
