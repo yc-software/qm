@@ -40,8 +40,18 @@ export function cachedTranscript(id: string): CachedTranscript | undefined {
   return cache.get(id);
 }
 
+function latestTurns(page: TranscriptPage, turns: number): TranscriptPage {
+  const start = page.items.findLastIndex((item) => isUserMessage(item) && --turns === 0);
+  if (start <= 0) return page;
+  return { ...page, items: page.items.slice(start), earlierItems: (page.earlierItems ?? 0) + start };
+}
+
 export function storeTranscript(id: string, page: TranscriptPage): void {
-  cache.set(id, page);
+  cache.set(id, latestTurns(page, CURRENT_AND_PREVIOUS_TURNS));
+}
+
+export function replaceCachedWindow(id: string, previous: TranscriptPage, page: TranscriptPage): void {
+  if (cache.peek(id) === previous) cache.set(id, page);
 }
 
 export function dropTranscript(id: string): void {
@@ -59,17 +69,9 @@ function keepFilledWindow(cached: CachedTranscript, fresh: TranscriptPage): Tran
   const anchor = pageAnchor(fresh);
   const overlap = (fresh.earlierItems ?? 0) - (cached.earlierItems ?? 0);
   if (cached.hasEarlier || anchor === null || overlap <= 0 || cached.items[overlap]?.seq !== anchor) return fresh;
-  const keep = cached.items.filter(isUserMessage).length - fresh.items.filter(isUserMessage).length;
-  if (keep <= 0) return fresh;
-  const prefix = cached.items.slice(0, overlap);
-  const first = prefix.filter(isUserMessage).at(-keep);
-  if (!first) return fresh;
-  const start = prefix.indexOf(first);
-  return withEarlierItems(
-    fresh,
-    { items: prefix.slice(start), earlierItems: (cached.earlierItems ?? 0) + start },
-    anchor,
-  );
+  const turns = cached.items.filter(isUserMessage).length;
+  if (turns <= CURRENT_AND_PREVIOUS_TURNS) return fresh;
+  return latestTurns(withEarlierItems(fresh, cached, anchor), turns);
 }
 
 export async function reconcileCachedTranscript(id: string, cached: CachedTranscript): Promise<TranscriptPage | null> {
@@ -82,7 +84,7 @@ export async function reconcileCachedTranscript(id: string, cached: CachedTransc
   }
   if (!transcriptChanged(cached, fresh)) return null;
   const page = keepFilledWindow(cached, fresh);
-  if (cache.peek(id) === cached) storeTranscript(id, page);
+  replaceCachedWindow(id, cached, page);
   return page;
 }
 

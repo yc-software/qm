@@ -140,7 +140,9 @@ test("the latest rows paint before older cached history without losing the full 
   shell.appState.me.permissions = ["bot-first"];
   const history = page(0, 1, 2, 3, 4, 5);
   transcripts.set("long", history.items);
-  cache.storeTranscript("long", history);
+  const tail = page(2, 3, 4, 5);
+  cache.storeTranscript("long", tail);
+  cache.replaceCachedWindow("long", tail, history);
   await sessions.openSession(session("long"));
   const stack = () => document.querySelector(".message-stack")!.textContent!;
   assert.match(stack(), /message 5/);
@@ -165,6 +167,21 @@ test("a switch loads the current and previous turns, then pages back on demand",
   await settle();
   assert.ok(requests.includes("/api/sessions/a?tailTurns=25&beforeSeq=4"));
   assert.match(mounted(), /message 0.*message 3.*message 4.*message 6/);
+});
+
+test("a message link opens its target without making later switches replay that history", async () => {
+  const { openSessionAtMessage } = await env.vite.ssrLoadModule("/src/open-message.ts");
+  transcripts.set("a", page(0, 1, 2, 3, 4, 5, 6, 7).items);
+  transcripts.set("other", [entry(0, "other chat")]);
+  await openSessionAtMessage("a", 0, async () => session("a"));
+  assert.match(mounted(), /message 0.*message 7/);
+  await sessions.openSession(session("other"));
+  await sessions.openSession(session("a"));
+  assert.doesNotMatch(mounted(), /message 3/);
+  assert.match(mounted(), /message 4.*message 7/);
+  document.querySelector<HTMLButtonElement>(".earlier-messages-btn")!.click();
+  await settle();
+  assert.match(mounted(), /message 0.*message 7/);
 });
 
 test("a short cached view fills from the refreshed tail without losing the newest reply", async () => {

@@ -255,9 +255,9 @@ import { projectIconUrl } from "./project-icon";
 import { base64ToBytes } from "./paste-text";
 import {
   type CachedTranscript,
-  cachedTranscript,
   latestSeq,
   pageAnchor,
+  replaceCachedWindow,
   storeTranscript,
   withEarlierItems,
   withNewerItems,
@@ -1679,7 +1679,7 @@ export function createChatSurface(
       if (loaded?.sessionId === sessionId) {
         const combined = withEarlierItems(loaded.page, page, anchor);
         chatState.loadedPage = { sessionId, page: combined };
-        if (filling && cachedTranscript(sessionId) === loaded.page) storeTranscript(sessionId, combined);
+        if (filling) replaceCachedWindow(sessionId, loaded.page, combined);
       }
       chatState.transcriptAnchorSeq = rawRemaining > 0 ? (page.items?.[0]?.seq ?? null) : null;
       chatState.earlierCount = currentEarlierCount(chatState.forkSession ?? {}, rawRemaining);
