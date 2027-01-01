@@ -11,6 +11,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { shq } from "../util/shell.ts";
+import { endUnfinishedSessionsSh } from "./exec-process-session.ts";
 import { errMessage, errText, swallow, swallowAs } from "../util/errors.ts";
 import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 import { forEachConcurrent, withTimeout } from "../util/async.ts";
@@ -342,7 +343,8 @@ ${script}
           left(),
           "hydrate URL delivery",
         );
-        const bytes = Number(await run(archive(extractHomeArchive(homeDir, baseMs, left())), left()));
+        const restore = `${extractHomeArchive(homeDir, baseMs, left())}\n${endUnfinishedSessionsSh(homeDir)}`;
+        const bytes = Number(await run(archive(restore), left()));
         if (bytes !== stored.size)
           throw new Error(`${label} hydrate: received ${bytes} bytes, expected ${stored.size}`);
         return true;

@@ -5,5 +5,5 @@ export const runLineage = (start: string) => `work AS (
            LEFT JOIN run_signals s ON s.tenant_id=w.tenant_id AND s.run_id=w.id AND s.kind='steer' AND s.replay_outcome IS NULL
              AND (s.payload->'request'->>'spawned')::boolean
            JOIN runs r ON r.tenant_id=w.tenant_id AND r.id IN
-             (w.req->>'delegatingRunId', s.payload->'request'->>'delegatingRunId')
+             (w.req->>'delegatingRunId', w.req->>'continuesRunId', s.payload->'request'->>'delegatingRunId')
          )`;

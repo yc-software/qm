@@ -105,6 +105,7 @@ export interface AgentToolsOptions {
   controlTools?: boolean;
   memorySizedBackends?: string[];
   sandboxImages?: string[];
+  imageRestartBackends?: string[];
   readOnly?: boolean;
   ephemeral?: boolean;
   botActor?: boolean;

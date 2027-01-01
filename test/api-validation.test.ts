@@ -45,6 +45,10 @@ test("malformed request bodies are 400", async () => {
       action: "check status",
     };
     assert.equal((await post(s.base, "/v1/crons", JSON.stringify(watch))).status, 400);
+    const { watchKey: _key, watchSubmitSha: _sha, ...task } = watch;
+    const linked = { ...task, continuesRunId: "someone-elses-run" };
+    assert.equal((await post(s.base, "/v1/crons", JSON.stringify(linked))).status, 400);
+    assert.equal((await post(s.base, "/v1/crons", JSON.stringify(task))).status, 200);
   } finally {
     await s.close();
   }

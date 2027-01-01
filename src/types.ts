@@ -494,6 +494,7 @@ export interface TurnRequestFields {
   sessionSenderId?: string;
   reportTo?: string;
   delegatingRunId?: string;
+  continuesRunId?: string;
   privateSessionMessage?: true;
   sessionMessageDepth?: number;
   scopeVersion?: string;
