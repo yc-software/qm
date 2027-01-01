@@ -545,9 +545,8 @@ async function decideOutput(ctx: ApiCtx): Promise<void> {
   if (b.decision === "return") {
     if (!note)
       return sendJson(ctx.res, 400, { error: "bad_request", message: "a return needs a note for the next attempt" });
-    const output = webhookMark(ctx.capability).webhookOrigin ? await deps.outputs.get(outputId) : null;
-    if (output?.loopId === loop.id) await deps.items.markWebhookOrigin(output.itemId);
-    const returned = await deps.fire.returnOutput(loop.id, outputId, acting.actorId, note);
+    const mark = webhookMark(ctx.capability);
+    const returned = await deps.fire.returnOutput(loop.id, outputId, acting.actorId, note, mark);
     if (!returned) return decisionMissing();
     return sendJson(ctx.res, 200, { output: returned });
   }

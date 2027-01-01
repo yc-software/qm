@@ -132,7 +132,13 @@ export interface LoopFireService {
     options?: { webhookOrigin?: true },
   ): Promise<LoopOutput | null>;
   previewTriage(loop: Loop, triage: Loop["triage"]): Promise<TriagePreview[]>;
-  returnOutput(loopId: string, outputId: string, actorId: string, note: string): Promise<LoopOutput | null>;
+  returnOutput(
+    loopId: string,
+    outputId: string,
+    actorId: string,
+    note: string,
+    options?: { webhookOrigin?: true },
+  ): Promise<LoopOutput | null>;
   sweepStale(now: number): Promise<void>;
 }
 
@@ -574,6 +580,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     outputId: string,
     actorId: string,
     note: string,
+    options: { webhookOrigin?: true } = {},
   ): Promise<LoopOutput | null> {
     const output = await deps.outputs.get(outputId);
     if (!output || output.loopId !== loopId || (output.state !== "ready" && output.state !== "unconfirmed"))
@@ -582,6 +589,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     if (!decisionToken) return null;
     try {
       if ((await deps.outputs.byItem(output.itemId)).some((candidate) => candidate.state === "shipping")) return null;
+      if (options.webhookOrigin) await deps.items.markWebhookOrigin(output.itemId);
       const returned = await deps.outputs.returnToLoop(outputId, { actorId, note });
       if (returned) {
         await deps.outputs.supersedeActiveSiblings(returned.itemId, returned.id);

@@ -141,6 +141,10 @@ test("a loop, item or fire that came from a webhook restricts only its own turns
   const { item } = await items.enqueue({ loopId: loop.id, sourceKey: "typed" });
   await fire.fire(loop.id, "member", undefined, { enumerate: false });
   assert.deepEqual(took(), [false, false]);
+  const [held] = await services.outputs.byItem([item.id]);
+  await fire.returnOutput(loop.id, held!.id, "U1", "link it", { webhookOrigin: true });
+  await fire.fire(loop.id, "returned", undefined, { enumerate: false });
+  assert.deepEqual(took(), [true, true]);
   await fire.followUp(loop, (await items.markWebhookOrigin(item.id))!, "shorter", "U1");
   assert.deepEqual(took(), [true]);
   await loops.update(loop.id, { triage: { consolidate: { enabled: true } } });

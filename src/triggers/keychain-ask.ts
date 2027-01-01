@@ -190,13 +190,10 @@ export async function fireDropResolution(
   const outcome = !recipient
     ? UNREACHABLE
     : await runTrigger(deps, {
-        owner: drop.ownerId,
-        ownerScopeId: drop.audienceScopeId,
+        ...cronTriggerAuthority({ ...drop, owner: drop.ownerId, ownerScopeId: drop.audienceScopeId }),
         input: dropResolutionInput(drop, recipient.subagent),
         fireKey: `drop:${drop.id}`,
         surface: "secret-drop",
-        ...(drop.botActor ? { botActor: true } : {}),
-        ...(drop.webhookOrigin ? { webhookOrigin: true } : {}),
         ...(drop.destination ? { destination: drop.destination } : {}),
         ...(recipient.threadRef ? { threadRef: recipient.threadRef } : {}),
         ...(drop.continuesRunId ? { continuesRunId: drop.continuesRunId } : {}),

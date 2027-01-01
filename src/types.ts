@@ -608,6 +608,7 @@ export interface PendingApproval extends ApprovalDisclosure {
   blocksInput?: boolean;
   kind?: "approval" | "input";
   executesOnApprove?: boolean;
+  webhookOrigin?: true;
   call?: ApprovedToolCallSpec & { complete?: true };
   grantCovers?: string;
   grantCaution?: string;
