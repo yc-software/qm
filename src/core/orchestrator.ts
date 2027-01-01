@@ -3017,6 +3017,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 clickerId: deps.identity.resolve(request.actor).id,
                 runActorId: actor.id,
                 audit,
+                takeInMessages: autonomy.takeIn,
                 recordDecision: (requestId, record, approved, call) =>
                   recordApprovalDecision(
                     requestId,

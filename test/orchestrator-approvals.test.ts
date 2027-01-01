@@ -1127,11 +1127,22 @@ test("a running turn needs approval once it takes in a message from work that co
     mockHeldTurns.release(name);
     await holding;
     const later = { origin, text: '!declared {"to":"a"}', continuesRunId: live.runId! };
-    for (const extra of [{ surface: "monitor" }, returned])
-      assert.equal(
-        (await turn(session.threadRef, { ...later, ...extra })).status,
-        qualifies ? "ok" : "pending_approval",
-      );
+    let card: string | undefined;
+    for (const extra of [{ surface: "monitor" }, returned]) {
+      const { status, pendingApprovals } = await turn(session.threadRef, { ...later, ...extra });
+      assert.equal(status, qualifies ? "ok" : "pending_approval");
+      card = pendingApprovals?.[0]?.requestId;
+    }
+    if (!card) continue;
+    const next = turn(session.threadRef, { text: `!hold next ${name}` });
+    await settle(async () => mockHeldTurns.get(`next ${name}`) !== undefined);
+    const joined = mockHeldTurns.get(`next ${name}`)!;
+    const decision = { ...base(session.threadRef), approval: { requestId: card, approved: true } };
+    assert.equal((await joined.resolveSteeredApproval!(decision)).kind, "run");
+    await joined.refreshApprovals!();
+    assert.equal(joined.toolApprovalGate!("example_send", "tool-call:1"), false, "a turn that took in its card");
+    mockHeldTurns.release(`next ${name}`);
+    await next;
   }
 });
 

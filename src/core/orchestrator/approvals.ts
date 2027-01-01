@@ -179,6 +179,7 @@ export async function resolveLiveApproval(
     clickerId: string;
     runActorId: string;
     audit: ApprovalAudit;
+    takeInMessages: (senderRunIds: readonly (string | undefined)[]) => Promise<void>;
     recordDecision: (
       requestId: string,
       record: PendingApprovalRecord,
@@ -205,6 +206,7 @@ export async function resolveLiveApproval(
     });
     return { kind: "ignored" };
   }
+  await ctx.takeInMessages([record.request?.continuesRunId]);
   const call = decision.approved ? approvedToolCall(decision.requestId, record) : undefined;
   if (!(await ctx.recordDecision(decision.requestId, record, decision.approved, call))) {
     ctx.audit({
