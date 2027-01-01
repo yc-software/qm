@@ -23,6 +23,19 @@ async function captureReady(outputs: ReturnType<typeof createLoopOutputStore>, i
   return (await outputs.get(output.id))!;
 }
 
+async function declaring(action = "open_pr") {
+  const { loop } = await createLoopStore(testMap()).create({
+    owner: "U1",
+    createdBy: "U1",
+    ownerScopeId: scopeId("personal", "U1"),
+    name: "Triage",
+    playbook: "fix the issue",
+    successCondition: "the issue is fixed",
+    shipActions: [{ action, gate: "hold" }],
+  });
+  return loop;
+}
+
 test("a captured output stays staged until its attempt succeeds", async () => {
   const outputs = createLoopOutputStore(testMap());
   const output = await outputs.capture(captured);
@@ -110,15 +123,7 @@ test("stale held work expires instead of sitting on the dock forever", async () 
 });
 
 test("vitals assembled from the stores drive the governor to quarantine on an undeclared action", async () => {
-  const { loop } = await createLoopStore(testMap()).create({
-    owner: "U1",
-    createdBy: "U1",
-    ownerScopeId: scopeId("personal", "U1"),
-    name: "Sentry triage",
-    playbook: "fix the issue",
-    successCondition: "a PR is linked",
-    shipActions: [{ action: "open_pr", gate: "hold" }],
-  });
+  const loop = await declaring();
   const items = createLoopItemLedger(testMap());
   const outputs = createLoopOutputStore(testMap());
   const { item } = await items.enqueue({ loopId: loop.id, sourceKey: "SENTRY-1" });
@@ -138,15 +143,7 @@ test("vitals assembled from the stores drive the governor to quarantine on an un
 });
 
 test("undeclared ship actions affect vitals only while their outputs are active", async () => {
-  const { loop } = await createLoopStore(testMap()).create({
-    owner: "U1",
-    createdBy: "U1",
-    ownerScopeId: scopeId("personal", "U1"),
-    name: "Sentry triage",
-    playbook: "fix the issue",
-    successCondition: "a PR is linked",
-    shipActions: [{ action: "open_pr", gate: "hold" }],
-  });
+  const loop = await declaring();
   const items = createLoopItemLedger(testMap());
   const outputs = createLoopOutputStore(testMap());
   const shipped = await captureReady(outputs, { ...captured, loopId: loop.id, shipAction: "send_email" });
@@ -158,15 +155,7 @@ test("undeclared ship actions affect vitals only while their outputs are active"
 });
 
 test("vitals count the return rate only from outputs a person actually decided", async () => {
-  const { loop } = await createLoopStore(testMap()).create({
-    owner: "U1",
-    createdBy: "U1",
-    ownerScopeId: scopeId("personal", "U1"),
-    name: "Front replies",
-    playbook: "answer the ticket",
-    successCondition: "the reply answers the question",
-    shipActions: [{ action: "front_reply", gate: "hold" }],
-  });
+  const loop = await declaring("front_reply");
   const items = createLoopItemLedger(testMap());
   const outputs = createLoopOutputStore(testMap());
   for (const ref of ["a", "b", "c"]) {
@@ -189,15 +178,7 @@ test("vitals count the return rate only from outputs a person actually decided",
 });
 
 test("unconfirmed undeclared outputs remain open and trigger quarantine", async () => {
-  const { loop } = await createLoopStore(testMap()).create({
-    owner: "U1",
-    createdBy: "U1",
-    ownerScopeId: scopeId("personal", "U1"),
-    name: "Sentry triage",
-    playbook: "fix the issue",
-    successCondition: "a PR is linked",
-    shipActions: [{ action: "open_pr", gate: "hold" }],
-  });
+  const loop = await declaring();
   const items = createLoopItemLedger(testMap());
   const outputs = createLoopOutputStore(testMap());
   const output = await captureReady(outputs, { ...captured, loopId: loop.id, shipAction: "send_email" });
