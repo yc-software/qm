@@ -257,7 +257,7 @@ import {
   type CachedTranscript,
   latestSeq,
   pageAnchor,
-  replaceCachedWindow,
+  storeOpeningWindow,
   storeTranscript,
   withEarlierItems,
   withNewerItems,
@@ -1214,7 +1214,7 @@ export function createChatSurface(
       await syncPendingApprovals(agent, messages);
       if (!isCurrent()) return;
       commitTranscriptPage(agent, page, messages);
-      if (anchor === null) storeTranscript(sessionId, page);
+      if (anchor === null) storeOpeningWindow(sessionId, page);
     } catch (error) {
       reportHandledError("web:transcript_refresh", error);
     }
@@ -1679,7 +1679,7 @@ export function createChatSurface(
       if (loaded?.sessionId === sessionId) {
         const combined = withEarlierItems(loaded.page, page, anchor);
         chatState.loadedPage = { sessionId, page: combined };
-        if (filling) replaceCachedWindow(sessionId, loaded.page, combined);
+        if (filling) storeTranscript(sessionId, combined, loaded.page);
       }
       chatState.transcriptAnchorSeq = rawRemaining > 0 ? (page.items?.[0]?.seq ?? null) : null;
       chatState.earlierCount = currentEarlierCount(chatState.forkSession ?? {}, rawRemaining);

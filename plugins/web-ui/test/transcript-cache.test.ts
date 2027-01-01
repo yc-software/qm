@@ -140,9 +140,7 @@ test("the latest rows paint before older cached history without losing the full 
   shell.appState.me.permissions = ["bot-first"];
   const history = page(0, 1, 2, 3, 4, 5);
   transcripts.set("long", history.items);
-  const tail = page(2, 3, 4, 5);
-  cache.storeTranscript("long", tail);
-  cache.replaceCachedWindow("long", tail, history);
+  cache.storeTranscript("long", history);
   await sessions.openSession(session("long"));
   const stack = () => document.querySelector(".message-stack")!.textContent!;
   assert.match(stack(), /message 5/);

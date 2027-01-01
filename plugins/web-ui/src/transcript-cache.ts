@@ -40,18 +40,18 @@ export function cachedTranscript(id: string): CachedTranscript | undefined {
   return cache.get(id);
 }
 
+export function storeTranscript(id: string, page: TranscriptPage, previous?: TranscriptPage): void {
+  if (!previous || cache.peek(id) === previous) cache.set(id, page);
+}
+
 function latestTurns(page: TranscriptPage, turns: number): TranscriptPage {
   const start = page.items.findLastIndex((item) => isUserMessage(item) && --turns === 0);
   if (start <= 0) return page;
   return { ...page, items: page.items.slice(start), earlierItems: (page.earlierItems ?? 0) + start };
 }
 
-export function storeTranscript(id: string, page: TranscriptPage): void {
-  cache.set(id, latestTurns(page, CURRENT_AND_PREVIOUS_TURNS));
-}
-
-export function replaceCachedWindow(id: string, previous: TranscriptPage, page: TranscriptPage): void {
-  if (cache.peek(id) === previous) cache.set(id, page);
+export function storeOpeningWindow(id: string, page: TranscriptPage): void {
+  storeTranscript(id, latestTurns(page, CURRENT_AND_PREVIOUS_TURNS));
 }
 
 export function dropTranscript(id: string): void {
@@ -84,7 +84,7 @@ export async function reconcileCachedTranscript(id: string, cached: CachedTransc
   }
   if (!transcriptChanged(cached, fresh)) return null;
   const page = keepFilledWindow(cached, fresh);
-  replaceCachedWindow(id, cached, page);
+  storeTranscript(id, page, cached);
   return page;
 }
 

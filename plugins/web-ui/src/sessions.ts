@@ -64,7 +64,7 @@ import {
   clearTranscriptCache,
   dropTranscript,
   reconcileCachedTranscript,
-  storeTranscript,
+  storeOpeningWindow,
 } from "./transcript-cache";
 import { reportHandledError } from "./browser-errors";
 import {
@@ -2531,7 +2531,7 @@ export async function openSessionInto(
     return false;
   }
 
-  storeTranscript(s.id, transcriptRes);
+  storeOpeningWindow(s.id, transcriptRes);
   mountTranscript(conv, s, transcriptRes, approvals);
   renderList();
   reportPainted();
