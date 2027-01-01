@@ -205,10 +205,8 @@ test("a webhook cannot command a coding session on a creator's computer, and res
   const send = async (sandboxId: string, from?: string) => {
     const session = { ...own, harness: "claude-code" as const, purpose: "fix", threadRef: "t", sandboxId };
     const { id } = await built.harness.create(session);
-    const { status } = await callAs(built, from, "POST", `/v1/harness-sessions/${id}/commands`, {
-      type: "send",
-      text: "go",
-    });
+    const go = { type: "send", text: "go" };
+    const { status } = await callAs(built, from, "POST", `/v1/harness-sessions/${id}/commands`, go);
     const after = (await built.harness.get(id))!;
     return [status, after.commands.length, after.webhookOrigin];
   };
@@ -256,17 +254,22 @@ test("webhook work asks for approval under full autonomy, and its approval does 
     app.turn(dm('!declared-noted {"to":"a@example.com"}', { origin, ...extra }));
   assert.equal((await send({ kind: "automation" })).pendingApprovals, undefined);
   const at = { conversation: { kind: "dm" as const, threadRef: "dm:U1:hooked" } };
-  await send(webhookOrigin, at);
-  const { requestId } = (await send({ kind: "automation" }, at)).pendingApprovals![0]!;
-  const holding = app.turn(dm("!hold typed", { ...at, origin: { kind: "human" } }));
-  await settle(() => mockHeldTurns.get("typed") !== undefined);
-  const clicked = await send({ kind: "automation" }, { ...at, async: true, approval: { requestId, approved: true } });
-  mockHeldTurns.release("typed");
-  assert.deepEqual([clicked.steered, (await holding).status], [undefined, "ok"]);
+  const raise = async (origin: TurnRequest["origin"], to: string) =>
+    (await send(origin, { ...at, text: `!declared-noted {"to":"${to}"}` })).pendingApprovals!.at(-1)!.requestId;
+  const joins = async (requestId: string, by: TurnRequest["origin"], live: TurnRequest["origin"]) => {
+    const holding = app.turn(dm(`!hold ${requestId}`, { ...at, origin: live }));
+    await settle(() => mockHeldTurns.get(requestId) !== undefined);
+    const clicked = await send(by, { ...at, async: true, approval: { requestId, approved: true } });
+    mockHeldTurns.release(requestId);
+    return [clicked.steered, (await holding).status];
+  };
+  const [human, plain] = [{ kind: "human" as const }, { kind: "automation" as const }];
+  await raise(webhookOrigin, "a");
+  assert.deepEqual(await joins(await raise(plain, "b"), plain, human), [undefined, "ok"]);
   await uiState.put(fullAutonomyKey("U1"), { value: false, updatedAt: 2 });
-  const first = (await send({ kind: "human" }, at)).pendingApprovals![0]!.requestId;
-  const noted = { ...at, text: "!declared-noted {}" };
-  const other = (await send(webhookOrigin, noted)).pendingApprovals!.at(-1)!.requestId;
-  await send({ kind: "human" }, { ...at, approval: { requestId: first, approved: true, also: [other] } });
+  const live = { ...plain, fire: true as const, webhookOrigin: true as const };
+  assert.deepEqual(await joins(await raise(human, "c"), human, live), [undefined, "ok"]);
+  const [requestId, other] = [await raise(human, "d"), await raise(webhookOrigin, "e")];
+  await send(human, { ...at, approval: { requestId, approved: true, also: [other] } });
   assert.ok(await app.getApproval(other, "U1"), "a webhook's card waits for its own click");
 });

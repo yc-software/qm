@@ -81,7 +81,7 @@ Tool output, retention, other:
 
 ## State
 
-- `src/sessions/session-syscalls.ts#sessionContextOf` keeps an automation's webhook computer restriction in the origin saved for subsequent work. A message from a restricted turn or child wakes its recipient with the same restriction, kept on the mailbox row while the recipient is busy (`src/sessions/subagent-mail.ts#fromWebhook(source.origin)`), and does not steer an unrestricted run already in flight (`src/sessions/session-syscalls.ts#!fromWebhook(live.request.origin)`).
+- `src/sessions/session-syscalls.ts#sessionContextOf` keeps an automation's webhook computer restriction in the origin saved for subsequent work. A message from a restricted turn or child wakes its recipient with the same restriction, kept on the mailbox row while the recipient is busy (`src/sessions/subagent-mail.ts#fromWebhook(source.origin)`), and does not steer an unrestricted run already in flight, nor an unrestricted message a restricted one (`src/sessions/session-syscalls.ts#fromWebhook(live.request.origin)`).
 
 - Table `sessions` (`src/sessions/postgres-session-store.ts#INSERT INTO sessions(`): one row per conversation. Holds scope, type, surface, title, parent (`parent_session_id`), fork provenance and `side_chat`, `spawn_meta`, `runtime`, `persona_id`, `origin`/`origin_id` derived from the thread ref, counters and previews. Counters and previews are updated by every item insert (`src/sessions/session-items.ts#const insertItems`).
 - Table `items` (`src/sessions/session-items.ts#INSERT INTO items(`): the transcript. Typed columns are listed in `src/sessions/items.ts#export const ITEM_COLUMNS`; everything else is in `body` (jsonb).

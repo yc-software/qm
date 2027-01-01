@@ -753,7 +753,7 @@ async function steerRunningTurn(
     (request.readOnly && !live.request.readOnly) ||
     (request.memoryNotebookOnly && !live.request.memoryNotebookOnly) ||
     Boolean(request.botActor) !== Boolean(live.request.botActor) ||
-    (fromWebhook(request.origin) && !fromWebhook(live.request.origin))
+    fromWebhook(request.origin) !== fromWebhook(live.request.origin)
   )
     return undefined;
   const steered = await deps.steerRun(live, {
