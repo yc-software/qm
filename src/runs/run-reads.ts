@@ -1,6 +1,7 @@
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { TurnRequest } from "../types.ts";
 import type { ApprovalDecisionsInFlight, Run, RunStore } from "./run-store.ts";
+import { runLineage } from "./run-lineage.ts";
 import { rowToRun, turnOrder } from "./run-rows.ts";
 
 export function createRunReads(
@@ -8,6 +9,7 @@ export function createRunReads(
 ): Pick<
   RunStore,
   | "getByDedupKey"
+  | "lineage"
   | "requestSources"
   | "activeForThreads"
   | "approvalDecisionsInFlight"
@@ -23,6 +25,7 @@ export function createRunReads(
   const reads: Pick<
     RunStore,
     | "getByDedupKey"
+    | "lineage"
     | "requestSources"
     | "activeForThreads"
     | "approvalDecisionsInFlight"
@@ -38,6 +41,22 @@ export function createRunReads(
       const sql = `SELECT * FROM runs WHERE idempotency_key = $1`;
       const { rows } = client ? await client.query(sql, [dedupKey]) : await q(sql, [dedupKey]);
       return rows[0] ? rowToRun(rows[0]) : null;
+    },
+
+    async lineage(tenant, runId) {
+      const rows = await pg.forTenant(tenant).q(
+        `WITH RECURSIVE ${runLineage("runs r WHERE r.tenant_id = $1 AND r.id = $2")}
+         SELECT r.id, r.session_id, r.created_at,
+                (w.req || '{"text":""}') - '{attachments,priorTurns,overheard}'::text[] #- '{origin,screenData}' AS request
+         FROM work w JOIN runs r ON r.tenant_id = w.tenant_id AND r.id = w.id`,
+        [tenant.id, runId],
+      );
+      return rows.map((row) => ({
+        id: row.id as string,
+        sessionId: row.session_id as string,
+        createdAt: Number(row.created_at),
+        request: row.request as Run["request"],
+      }));
     },
 
     async requestSources(tenant, runIds) {
