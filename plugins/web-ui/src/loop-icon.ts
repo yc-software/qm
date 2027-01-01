@@ -1,4 +1,5 @@
 import { html, type TemplateResult } from "lit";
+import type { IconNode } from "lucide";
 import {
   Repeat,
   Mail,
@@ -19,23 +20,25 @@ import {
 import { slackMark } from "./slack-mark";
 import { icon } from "./icons";
 
+const lucide = (glyph: IconNode) => (size: number) => icon(glyph, size);
+
 export const LOOP_ICONS = [
-  { id: "repeat", label: "Loop", glyph: Repeat },
-  { id: "mail", label: "Email", glyph: Mail },
-  { id: "slack", label: "Slack", glyph: MessageSquare },
-  { id: "zap", label: "Lightning", glyph: Zap },
-  { id: "code", label: "Code", glyph: Code },
-  { id: "bug", label: "Bug", glyph: Bug },
-  { id: "shield", label: "Shield", glyph: Shield },
-  { id: "calendar", label: "Calendar", glyph: Calendar },
-  { id: "message", label: "Message", glyph: MessageSquare },
-  { id: "chart", label: "Chart", glyph: ChartNoAxesCombined },
-  { id: "check", label: "Check", glyph: CheckCircle2 },
-  { id: "book", label: "Book", glyph: BookOpen },
-  { id: "rocket", label: "Rocket", glyph: Rocket },
-  { id: "globe", label: "Globe", glyph: Globe },
-  { id: "heart", label: "Heart", glyph: Heart },
-  { id: "wrench", label: "Wrench", glyph: Wrench },
+  { id: "repeat", label: "Loop", draw: lucide(Repeat) },
+  { id: "mail", label: "Email", draw: lucide(Mail) },
+  { id: "slack", label: "Slack", draw: slackMark },
+  { id: "zap", label: "Lightning", draw: lucide(Zap) },
+  { id: "code", label: "Code", draw: lucide(Code) },
+  { id: "bug", label: "Bug", draw: lucide(Bug) },
+  { id: "shield", label: "Shield", draw: lucide(Shield) },
+  { id: "calendar", label: "Calendar", draw: lucide(Calendar) },
+  { id: "message", label: "Message", draw: lucide(MessageSquare) },
+  { id: "chart", label: "Chart", draw: lucide(ChartNoAxesCombined) },
+  { id: "check", label: "Check", draw: lucide(CheckCircle2) },
+  { id: "book", label: "Book", draw: lucide(BookOpen) },
+  { id: "rocket", label: "Rocket", draw: lucide(Rocket) },
+  { id: "globe", label: "Globe", draw: lucide(Globe) },
+  { id: "heart", label: "Heart", draw: lucide(Heart) },
+  { id: "wrench", label: "Wrench", draw: lucide(Wrench) },
 ];
 
 export function loopIcon(loop: { icon?: string; source?: string; sources?: string[] }, size = 16): TemplateResult {
@@ -49,9 +52,7 @@ export function loopIcon(loop: { icon?: string; source?: string; sources?: strin
   const choice =
     LOOP_ICONS.find((entry) => entry.id === (loop.icon ?? fallback)) ??
     LOOP_ICONS.find((entry) => entry.id === fallback)!;
-  return html`<span class="loop-icon" aria-hidden="true"
-    >${choice.id === "slack" ? slackMark(size) : icon(choice.glyph, size)}</span
-  >`;
+  return html`<span class="loop-icon" aria-hidden="true">${choice.draw(size)}</span>`;
 }
 
 export async function readLoopIcon(file: File): Promise<string> {
@@ -72,9 +73,7 @@ export async function readLoopIcon(file: File): Promise<string> {
     const width = image.naturalWidth * scale;
     const height = image.naturalHeight * scale;
     context.drawImage(image, (96 - width) / 2, (96 - height) / 2, width, height);
-    const value = canvas.toDataURL("image/png");
-    if (value.length > 65_536) throw new Error("This image is too complex. Choose a simpler image.");
-    return value;
+    return canvas.toDataURL("image/png");
   } finally {
     URL.revokeObjectURL(url);
   }
