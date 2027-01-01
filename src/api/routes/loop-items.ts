@@ -7,7 +7,7 @@ import { errMessage } from "../../util/errors.ts";
 import { MAX_INBOUND_FILES } from "../../core/attachments.ts";
 import { publicFetch } from "../../util/network.ts";
 import { ownPrivateConversation } from "../../directory/person.ts";
-import { sendJson } from "../http.ts";
+import { refuseImpersonated, sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
 import { withActor, type ApiCtx, type Route } from "./route.ts";
 import {
@@ -217,6 +217,9 @@ async function serveItemImage(ctx: ApiCtx): Promise<void> {
   if (!url) return sendJson(ctx.res, 404, { error: "not_found", message: "no such image on this item" });
   let authHeader: Record<string, string> = {};
   if (slackFileUrl(url)) {
+    if (ctx.actor?.imp) return refuseImpersonated(ctx.res);
+    if (!(await ctx.app.samePerson(loop.owner, loaded.actorId)))
+      return sendJson(ctx.res, 403, { error: "forbidden", message: "Only the loop owner can open its Slack images." });
     const tokens = ctx.deps.keychain;
     const token = tokens
       ? ((await tokens.connectorAccessToken("slack.com", loop.owner, "personal")) ??
