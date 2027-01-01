@@ -1852,6 +1852,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           turnEvents,
           earlier: earlierApprovals,
           declineWakes,
+          takeInMessages: autonomy.takeIn,
           setReleasedToolOutput: (output) => {
             releasedToolOutput = output;
           },

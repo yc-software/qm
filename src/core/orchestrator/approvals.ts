@@ -179,7 +179,7 @@ export async function resolveLiveApproval(
     clickerId: string;
     runActorId: string;
     audit: ApprovalAudit;
-    takeInMessages: (senderRunIds: readonly (string | undefined)[]) => Promise<void>;
+    takeInMessages: ApprovalDecisionTurn["takeInMessages"];
     recordDecision: (
       requestId: string,
       record: PendingApprovalRecord,
@@ -411,6 +411,7 @@ export interface ApprovalDecisionTurn {
   turnEvents: string[];
   earlier: EarlierApprovals | null;
   declineWakes: boolean;
+  takeInMessages: (senderRunIds: readonly (string | undefined)[]) => Promise<void>;
   setReleasedToolOutput: (output: PendingApprovalRecord["screenedOutput"]) => void;
 }
 
@@ -587,6 +588,7 @@ async function decideApproval(
       reason: "only the person who requested this command can approve or decline it",
     };
   }
+  if (turn.input.approval) await turn.takeInMessages([p.request?.continuesRunId]);
   if (!approval.approved) {
     const messagePrefix = screenReleaseKey("session_message_");
     if (p.approvalKey?.startsWith(messagePrefix))

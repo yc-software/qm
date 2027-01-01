@@ -1126,18 +1126,29 @@ test("a running turn needs approval once it takes in a message from work that co
     assert.equal(await app.schedulesFullAutonomy(claims), qualifies, "crons it writes");
     mockHeldTurns.release(name);
     await holding;
-    const later = { origin, text: '!declared {"to":"a"}', continuesRunId: live.runId! };
-    let card: string | undefined;
+    const later = { origin, continuesRunId: live.runId! };
+    const cards: string[] = [];
     for (const extra of [{ surface: "monitor" }, returned]) {
-      const { status, pendingApprovals } = await turn(session.threadRef, { ...later, ...extra });
+      const { status, pendingApprovals } = await turn(session.threadRef, {
+        ...later,
+        ...extra,
+        text: `!declared {"to":"${cards.length}"}`,
+      });
       assert.equal(status, qualifies ? "ok" : "pending_approval");
-      card = pendingApprovals?.[0]?.requestId;
+      if (pendingApprovals) cards.push(pendingApprovals[0]!.requestId);
     }
-    if (!card) continue;
+    if (!cards.length) continue;
+    const typed = { text: '!declared {"to":"own"}' };
+    await uiState.put(fullAutonomyKey("U1"), { value: false, updatedAt: 1 });
+    const requestId = (await turn(session.threadRef, typed)).pendingApprovals![0]!.requestId;
+    await uiState.put(fullAutonomyKey("U1"), { value: true, updatedAt: 1 });
+    await turn(session.threadRef, { ...typed, approval: { requestId, approved: true, also: [cards[0]!] } });
+    const [grouped] = await runs.list({ threadRef: session.threadRef, limit: 1 });
+    assert.equal(grouped!.request.requireApprovals, true, "a group of cards that includes one of its own");
     const next = turn(session.threadRef, { text: `!hold next ${name}` });
     await settle(async () => mockHeldTurns.get(`next ${name}`) !== undefined);
     const joined = mockHeldTurns.get(`next ${name}`)!;
-    const decision = { ...base(session.threadRef), approval: { requestId: card, approved: true } };
+    const decision = { ...base(session.threadRef), approval: { requestId: cards[1]!, approved: true } };
     assert.equal((await joined.resolveSteeredApproval!(decision)).kind, "run");
     await joined.refreshApprovals!();
     assert.equal(joined.toolApprovalGate!("example_send", "tool-call:1"), false, "a turn that took in its card");
