@@ -186,7 +186,6 @@ for (const impersonatedBy of ["admin", undefined])
         api: (asked) => {
           if (asked === "/me")
             return Response.json({ user: "tester", personalScope: "personal:tester", org: "test", impersonatedBy });
-          if (asked.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
           if (asked === "/api/personas") return Response.json({ personas: [persona] });
           if (asked === "/api/personas/p-1/slack") return Response.json({ status, appId: "A1", teamName: "Acme" });
           if (asked === "/api/personas/p-1") return Response.json({ persona });
