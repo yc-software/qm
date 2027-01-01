@@ -158,6 +158,7 @@ export interface FileArtifactStore {
     data: ByteSource,
     maxBytes: number,
     editedBy: string,
+    impersonatedBy?: string,
     beforeCommit?: () => Promise<R | null>,
   ): Promise<ReplaceContentResult<R>>;
 

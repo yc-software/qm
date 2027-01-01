@@ -891,7 +891,7 @@ export function createSessionMethods(
       return toFileItem(artifact);
     },
 
-    async editFileForViewer(tenant, id, principalId, ifMatch, verifySession) {
+    async editFileForViewer(tenant, id, principalId, ifMatch, impersonatedBy, verifySession) {
       const parsed = parseIfMatch(ifMatch);
       const admit = async (recheckIdentity = false) => {
         if (recheckIdentity) {
@@ -926,6 +926,7 @@ export function createSessionMethods(
           data,
           MAX_ATTACHMENT_BYTES,
           principalId,
+          impersonatedBy,
           async () => {
             const rechecked = await admit(true);
             if (typeof rechecked === "string") return rechecked;

@@ -581,6 +581,7 @@ export interface App {
     id: string,
     principalId: string,
     ifMatch: string | undefined,
+    impersonatedBy?: string,
     verifySession?: () => Promise<boolean>,
   ): Promise<
     | FileEditRefusal
