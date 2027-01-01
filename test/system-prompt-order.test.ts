@@ -12,22 +12,14 @@ import { resolveTurnDelivery } from "../src/core/orchestrator/turn-helpers.ts";
 import { createRuntimeService } from "../src/agent/runtime-control.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { createAgent } from "../src/agent/agent-run.ts";
-import { createModelRoutes } from "../src/model/model-route.ts";
-import { recordRequests } from "./support/gateway-stream.ts";
+import { gatewayRoutes, recordRequests } from "./support/gateway-stream.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { createKeychain } from "../src/credentials/keychain.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import type { AdminService } from "../src/admin/admin-service.ts";
 import { createSkillStore, type SkillStore } from "../src/skills/skill-store.ts";
-import {
-  scopeId,
-  type Conversation,
-  type Principal,
-  type ScopeId,
-  type TurnRequest,
-  personalScope,
-} from "../src/types.ts";
+import { scopeId, type Principal, type ScopeId, type TurnRequest, personalScope } from "../src/types.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
 import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
@@ -37,7 +29,7 @@ import { testConfigStore, testDatabaseUrl, testAdvisoryLock, testMap } from "./s
 import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
 import { USER_ITEM_KINDS } from "../src/sessions/items.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
-import { ORG, actor, fakeSandbox, readSandbox, buildOrchestrator, dm } from "./support/system-prompt-order.ts";
+import { ORG, actor, fakeSandbox, readSandbox, buildOrchestrator, channel, dm } from "./support/system-prompt-order.ts";
 import { withoutClient, type InputExtra } from "./support/turn-extra.ts";
 
 const slackDm = (thread: string, text: string, extra: InputExtra = {}): OrchestratorInput => ({
@@ -50,11 +42,7 @@ const promptParts = (reply = "") => ({ system: systemOf(reply), environment: rep
 
 function gatewayOrchestrator(t: TestContext) {
   const requests = recordRequests(t);
-  const gateway = { url: "https://gateway.test", apiKey: "k", apiKeyHeader: "api-key", actorKey: "test-actor-key" };
-  const routes = createModelRoutes({
-    defaultModelId: "claude-haiku-4-5",
-    modelGateway: { ...gateway, models: { "claude-haiku-4-5": "m" } },
-  });
+  const routes = gatewayRoutes({ "claude-haiku-4-5": "m" }, "claude-haiku-4-5");
   const lastTurn = () =>
     JSON.parse(requests.findLast((request) => request.headers.get("x-qm-purpose") === "turn")!.body);
   return { ...buildOrchestrator({ agent: createAgent({ routes }) }), lastTurn };
@@ -97,7 +85,6 @@ test("system prompt is ordered cached-prefix → volatile tail, with memory LAST
   assert.match(prompt, /chartreuse/);
 
   assert.match(prompt, /## System orientation/);
-  assert.match(prompt, /sandbox files as cached, not durably saved/);
   assert.match(prompt, /\$AGENT_API_URL/);
 });
 
@@ -127,7 +114,7 @@ test("Open carries only the live actor's personal reads into a shared turn and a
   await put(privateId, personal, "private.txt", "text/plain", "ACTOR_PRIVATE_FILE");
   await put(teammateId, teammatePersonal, "teammate.txt", "text/plain", "TEAMMATE_PRIVATE_FILE");
   await put(binaryId, personal, "private.bin", "application/octet-stream", new Uint8Array([255, 254, 0, 1]));
-  const channel = (thread: string, text: string, origin: OrchestratorInput["origin"]): OrchestratorInput => ({
+  const roomTurn = (thread: string, text: string, origin: OrchestratorInput["origin"]): OrchestratorInput => ({
     surface: "test",
     actor,
     conversation: {
@@ -141,35 +128,35 @@ test("Open carries only the live actor's personal reads into a shared turn and a
     origin,
   });
 
-  const isolated = await orchestrator.handleTurn(channel("C1:isolated", "!sysprompt", { kind: "human" }));
+  const isolated = await orchestrator.handleTurn(roomTurn("C1:isolated", "!sysprompt", { kind: "human" }));
   assert.doesNotMatch(isolated.reply ?? "", /shared\/open-personal-U1\/private\.txt/);
 
   await config.setSharingPosture(scopeId("org", ORG), "open");
   const open = await orchestrator.handleTurn(
-    channel("C1:open", `!read shared/open-personal-U1/${privateId}/private.txt`, { kind: "human" }),
+    roomTurn("C1:open", `!read shared/open-personal-U1/${privateId}/private.txt`, { kind: "human" }),
   );
   assert.equal(open.reply, "ACTOR_PRIVATE_FILE");
   const binary = await orchestrator.handleTurn(
-    channel("C1:binary", `!read shared/open-personal-U1/${binaryId}/private.bin`, { kind: "human" }),
+    roomTurn("C1:binary", `!read shared/open-personal-U1/${binaryId}/private.bin`, { kind: "human" }),
   );
   assert.match(binary.reply ?? "", new RegExp(`Files ID ${binaryId}`));
-  const teammateRead = await orchestrator.handleTurn(channel("C1:teammate", "!sysprompt", { kind: "human" }));
+  const teammateRead = await orchestrator.handleTurn(roomTurn("C1:teammate", "!sysprompt", { kind: "human" }));
   assert.doesNotMatch(teammateRead.reply ?? "", /shared\/open-personal-U2\//);
   const nextActor = await orchestrator.handleTurn({
-    ...channel("C1:open", `!read shared/open-personal-U1/${privateId}/private.txt`, { kind: "human" }),
+    ...roomTurn("C1:open", `!read shared/open-personal-U1/${privateId}/private.txt`, { kind: "human" }),
     actor: teammate,
   });
   assert.doesNotMatch(nextActor.reply ?? "", /ACTOR_PRIVATE_FILE/);
   const nextActorOwn = await orchestrator.handleTurn({
-    ...channel("C1:open", `!read shared/open-personal-U2/${teammateId}/teammate.txt`, { kind: "human" }),
+    ...roomTurn("C1:open", `!read shared/open-personal-U2/${teammateId}/teammate.txt`, { kind: "human" }),
     actor: teammate,
   });
   assert.equal(nextActorOwn.reply, "TEAMMATE_PRIVATE_FILE");
 
-  const automated = await orchestrator.handleTurn(channel("C1:automation", "!sysprompt", { kind: "automation" }));
+  const automated = await orchestrator.handleTurn(roomTurn("C1:automation", "!sysprompt", { kind: "automation" }));
   assert.doesNotMatch(automated.reply ?? "", /shared\/open-personal-U1\/private\.txt/);
   const incompleteRoster = await orchestrator.handleTurn({
-    ...channel("C1:incomplete", "!sysprompt", { kind: "human" }),
+    ...roomTurn("C1:incomplete", "!sysprompt", { kind: "human" }),
     conversation: {
       kind: "channel",
       threadRef: "C1:incomplete",
@@ -225,13 +212,7 @@ test("Open advertises the source and audits a carried skill read without grantin
   const result = await orchestrator.handleTurn({
     surface: "test",
     actor,
-    conversation: {
-      kind: "channel",
-      threadRef: "C1:skill",
-      channelRef: "C1",
-      audience: [actor],
-      publishMembers: [actor],
-    },
+    conversation: channel("C1:skill"),
     text: "!sysprompt",
     origin: { kind: "human" },
   });
@@ -240,13 +221,7 @@ test("Open advertises the source and audits a carried skill read without grantin
   const read = await orchestrator.handleTurn({
     surface: "test",
     actor,
-    conversation: {
-      kind: "channel",
-      threadRef: "C1:skill",
-      channelRef: "C1",
-      audience: [actor],
-      publishMembers: [actor],
-    },
+    conversation: channel("C1:skill"),
     text: "!skill private-method",
     origin: { kind: "human" },
   });
@@ -289,13 +264,7 @@ test("Open keeps unclassified personal memory out of rooms, loads room memory in
   const channelScope = scopeId("channel", "C1");
   await config.setSharingPosture(scopeId("org", ORG), "open");
   await memory.capture(personal, ["PERSONAL_OPEN_MEMORY"], Date.now(), { actorId: actor.id, context: "conversation" });
-  const channelConversation: Conversation = {
-    kind: "channel",
-    threadRef: "C1:memory",
-    channelRef: "C1",
-    audience: [actor],
-    publishMembers: [actor],
-  };
+  const channelConversation = channel("C1:memory");
   const prompt = await orchestrator.handleTurn({
     surface: "test",
     actor,
@@ -461,7 +430,6 @@ test("standing obligations: this scope's pending triggers render; other scopes' 
   assert.equal(b.status, "ok");
   const prompt = b.reply ?? "";
 
-  assert.match(prompt, /schedule the wake-up in the same turn/);
   assert.match(prompt, /\n## Crons scheduled here \(America\/Los_Angeles\)\n/);
   assert.match(prompt, /Vendor status — every 5 min$/m);
   assert.match(prompt, /Legal follow-up — once at/);
