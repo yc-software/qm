@@ -60,20 +60,23 @@ export async function requestChat(
   const found = await recordedMessage(sessions, run);
   if (found.why !== undefined) return { why: found.why };
   const { session, reply } = found;
-  const items: Item[] = [];
+  const everyone: ReturnType<typeof saidBy> = [];
+  const unnamed: Item[] = [];
   let tokens = 0;
-  for (let beforeSeq = reply.seq, page: Item[]; ; beforeSeq = page[0]!.seq) {
-    page = await sessions.getItems(session.id, { beforeSeq, limit: CHAT_PAGE * 10, messagesOnly: "chat" });
-    const read = [...page, ...(await postResults(sessions, session.id, page, reply.seq))].sort((a, b) => a.seq - b.seq);
-    items.unshift(...read);
-    const shown = visibleMessages(read).map(({ text }) => text);
-    tokens += countTokensUntilOverBudget(shown.join("\n\n"), room - tokens);
+  for (let beforeSeq = reply.seq, full = true; full;) {
+    let page = await sessions.getItems(session.id, { beforeSeq, limit: CHAT_PAGE * 10, messagesOnly: "chat" });
+    full = page.length === CHAT_PAGE * 10;
+    if (full) page = page.slice(Math.max(0, page.findIndex(isUserItem)));
+    if (!page.length) break;
+    beforeSeq = page[0]!.seq;
+    unnamed.unshift(...page.filter((item) => spoke(item) && !typedBy(item)));
+    page.push(...(await postResults(sessions, session.id, page, reply.seq)));
+    const shown = saidBy(visibleMessages(page.sort((a, b) => a.seq - b.seq)), typedBy(reply));
+    everyone.unshift(...shown);
+    tokens += countTokensUntilOverBudget(shown.map(({ text }) => text).join("\n\n"), room - tokens);
     if (tokens > room)
       return { why: `the conversation before this request is longer than the ${room} tokens the judge reads` };
-    if (page.length < CHAT_PAGE * 10) break;
   }
-  const unnamed = items.filter((item) => spoke(item) && !typedBy(item));
-  const everyone = saidBy(visibleMessages(items.sort((a, b) => a.seq - b.seq)), typedBy(reply));
   const text = quote(everyone.filter(({ from }) => from !== "someone else"));
   return { sessionId: session.id, reply, everyone, text, unnamed };
 }
