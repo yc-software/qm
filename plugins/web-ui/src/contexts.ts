@@ -70,10 +70,7 @@ interface ScopeResourcesView {
   manageable: boolean;
 }
 
-export const contextsState = {
-  list: [] as CoreContext[],
-  loaded: false,
-  loadedAt: 0,
+const emptySelection = () => ({
   selected: null as string | null,
   resources: null as ScopeResourcesView | null,
   resourcesScope: null as string | null,
@@ -83,6 +80,13 @@ export const contextsState = {
   pinsScope: null as string | null,
   canPin: false,
   pinsBusyId: null as string | null,
+});
+
+export const contextsState = {
+  list: [] as CoreContext[],
+  loaded: false,
+  loadedAt: 0,
+  ...emptySelection(),
 };
 
 let contextsLoading = false;
@@ -105,18 +109,7 @@ async function fetchContexts(): Promise<CoreContext[]> {
 }
 
 export function resetContextsState(): void {
-  contextsState.list = [];
-  contextsState.loaded = false;
-  contextsState.loadedAt = 0;
-  contextsState.selected = null;
-  contextsState.resources = null;
-  contextsState.resourcesScope = null;
-  contextsState.resourcesLoading = false;
-  contextsState.resourcesNotice = "";
-  contextsState.pins = [];
-  contextsState.pinsScope = null;
-  contextsState.canPin = false;
-  contextsState.pinsBusyId = null;
+  Object.assign(contextsState, { list: [], loaded: false, loadedAt: 0 }, emptySelection());
   contextsNotice = "";
   contextsFetchSeq++;
   contextsQuery = "";
@@ -698,9 +691,7 @@ async function loadScopeResources(scopeId: string): Promise<void> {
   contextsState.resourcesLoading = true;
   contextsState.resourcesNotice = "";
   drawContexts();
-  const seq = appState.viewRenderSeq;
-  const stale = () =>
-    seq !== appState.viewRenderSeq || appState.currentView !== "contexts" || contextsState.selected !== scopeId;
+  const stale = staleFor(scopeId);
   try {
     const r = await api<ScopeResourcesView>(`/api/scope-resources?scope=${encodeURIComponent(scopeId)}`);
     if (stale()) return;
@@ -723,13 +714,17 @@ async function loadScopeResources(scopeId: string): Promise<void> {
   }
 }
 
+function staleFor(scopeId: string): () => boolean {
+  const seq = appState.viewRenderSeq;
+  return () =>
+    seq !== appState.viewRenderSeq || appState.currentView !== "contexts" || contextsState.selected !== scopeId;
+}
+
 async function loadScopePins(scopeId: string): Promise<void> {
   contextsState.pins = [];
   contextsState.pinsScope = scopeId;
   contextsState.canPin = false;
-  const seq = appState.viewRenderSeq;
-  const stale = () =>
-    seq !== appState.viewRenderSeq || appState.currentView !== "contexts" || contextsState.selected !== scopeId;
+  const stale = staleFor(scopeId);
   try {
     const view = await fetchScopePins(scopeId);
     if (stale()) return;
@@ -791,15 +786,7 @@ function contextSessionRow(s: CoreSession, scopeId: string, pinned: boolean): Te
 }
 
 function selectContext(scopeId: string | null): void {
-  contextsState.selected = scopeId;
-  contextsState.resources = null;
-  contextsState.resourcesScope = null;
-  contextsState.resourcesNotice = "";
-  contextsState.resourcesLoading = false;
-  contextsState.pins = [];
-  contextsState.pinsScope = null;
-  contextsState.canPin = false;
-  contextsState.pinsBusyId = null;
+  Object.assign(contextsState, emptySelection(), { selected: scopeId });
   contextsNotice = "";
   resetAmbientPolicy();
   resetContextModel();
