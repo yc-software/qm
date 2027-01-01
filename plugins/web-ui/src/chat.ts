@@ -1727,7 +1727,7 @@ export function createChatSurface(
   }
 
   function paneNowLine(agent: Agent): string | null {
-    if (activePendingApprovals().length) return "Needs your approval";
+    if (activePendingApprovals().length || readOnly.approvals().length) return "Needs your approval";
     if (agent.state.isStreaming || chatState.resolvingApprovals.size > 0) {
       const work = chatState.liveWork ?? { status: "thinking", activity: [] };
       if (runSlot.stopGeneration === runSlot.generation) return "Stopping…";
@@ -1912,6 +1912,7 @@ export function createChatSurface(
               }
               ${supportView ? waitingSteerRows(agent) : nothing} ${glance ? nothing : liveWorkStatus(agent)}
               ${slackBranchFooter(roSession, agent)}
+              ${supportView && showStateError(messages, agent.state.errorMessage) ? html`<div class="composer-error inline">${agent.state.errorMessage}</div>` : nothing}
               ${ctx.composer.state.error ? html`<div class="composer-error inline">${ctx.composer.state.error}</div>` : nothing}
             </div>
           </section>

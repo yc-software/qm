@@ -82,6 +82,26 @@ for (const path of [`/s/${SESSION.id}`, "/settings/connections"])
     }
   });
 
+test("a strip pane says an impersonated chat needs approval", async () => {
+  const me = { user: "tester", personalScope: "personal:tester", org: "test", impersonatedBy: "admin" };
+  const h = await harness({
+    path: `/s/${SESSION.id}`,
+    listSessions: [SESSION],
+    approvals: () => [{ requestId: "a-1", command: "git push", reason: "ask", blocksInput: false }],
+    api: (asked) => (asked === "/me" ? Response.json(me) : undefined),
+  });
+  window.HTMLElement.prototype.getBoundingClientRect = () => ({ width: 1000, height: 80 }) as DOMRect;
+  try {
+    h.releaseSessions();
+    await h.boot();
+    const summary = () => document.querySelector(".pane-strip-text")?.textContent?.trim();
+    await settle(() => summary() === "Needs your approval");
+    assert.equal(summary(), "Needs your approval");
+  } finally {
+    await h.close();
+  }
+});
+
 test("a failed mark-read is not retried until the chat has new activity", async () => {
   const row = { ...SESSION, unread: true, lastActivityAt: 1 };
   let writes = 0;

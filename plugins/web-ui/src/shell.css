@@ -3501,15 +3501,15 @@ qm-markdown .tok-in {
   padding: 0;
   font-size: 12px;
 }
-.readonly-chat .bg-activity {
+.readonly-chat .custom-chat-shell > .bg-activity {
   width: min(var(--content-w), calc(100% - 32px));
   margin: 8px auto;
 }
-.readonly-chat .queued-strip {
+.readonly-chat .chat-bottom-dock > :is(.queued-strip, .bg-activity):not(:has(~ .bg-activity)) {
   margin-bottom: 12px;
 }
-.readonly-chat .queued-chip:last-child,
-.readonly-chat .chat-bottom-dock > .bg-activity {
+.readonly-chat .chat-bottom-dock > .bg-activity:not(:has(~ .bg-activity)),
+.readonly-chat .queued-strip:not(:has(~ .bg-activity)) > .queued-chip:last-child {
   padding-bottom: 6px;
 }
 .bg-activity-strip,
