@@ -71,6 +71,8 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
     if (posted) {
       const at = { sessionId: session.id, turnId: randomUUID() };
       await built.sessions.append(at, { kind: "ToolCall", callId: "post", body: { action: "post", text: posted } });
+      const unsent = { kind: "ToolCall" as const, body: { action: "post", text: "Unsent" } };
+      for (let i = 0; i < 501; i++) await built.sessions.append(at, { ...unsent, callId: `unsent-${i}` });
       await built.sessions.append(at, { kind: "ToolResult", callId: "post", body: { ok: true } });
     }
     const start = async (said: string, continued: object = {}, replyId?: string) => {
@@ -196,6 +198,10 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
   );
   const post = await kickoff(ASKED, 0, actor.id, "long ".repeat(2_000));
   assert.match(await post.merge(), /longer than the 1000 tokens/, "what QM posted counts too");
+  room = 100_000;
+  const long = await kickoff(ASKED, 1, actor.id, "Plan: show me first");
+  assert.notEqual(await long.merge(), "merged", "a post pages before its result is still read");
+  assert.equal(await (await kickoff(ASKED, 1, actor.id, "Started")).merge(), "merged", "a long turn is no bar");
   room = undefined;
   assert.match(await (await kickoff(ASKED)).merge(), /does not report how much/, "no limit is assumed");
   room = 100_000;

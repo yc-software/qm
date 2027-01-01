@@ -40,7 +40,7 @@ const saidBy = (messages: ReturnType<typeof visibleMessages>, person: string | n
     return { ...m, from, at: m.createdAt };
   });
 
-async function recordedMessage(
+export async function recordedMessage(
   sessions: Pick<SessionStore, "getByThread" | "getItems">,
   { sessionId, id, turnUserSeq }: Pick<Run, "sessionId" | "id" | "turnUserSeq">,
 ) {
@@ -53,27 +53,28 @@ async function recordedMessage(
 }
 
 export async function requestChat(
-  sessions: Pick<SessionStore, "getByThread" | "getItems">,
-  run: Parameters<typeof recordedMessage>[1],
+  sessions: Pick<SessionStore, "getItems">,
+  { session, reply }: { session: { id: string }; reply: Item },
   room: number,
 ) {
-  const found = await recordedMessage(sessions, run);
-  if (found.why !== undefined) return { why: found.why };
-  const { session, reply } = found;
   const everyone: ReturnType<typeof saidBy> = [];
   const unnamed: Item[] = [];
   let tokens = 0;
-  for (let beforeSeq = reply.seq, full = true; full;) {
-    let page = await sessions.getItems(session.id, { beforeSeq, limit: CHAT_PAGE * 10, messagesOnly: "chat" });
-    full = page.length === CHAT_PAGE * 10;
-    if (full) page = page.slice(page.findIndex(isUserItem));
-    if (!page.length) break;
-    if (full && !isUserItem(page[0]!)) return { why: "one turn before this request is too long to read" };
-    const endSeq = beforeSeq;
-    beforeSeq = page[0]!.seq;
-    unnamed.unshift(...page.filter((item) => spoke(item) && !typedBy(item)));
-    page.push(...(await postResults(sessions, session.id, page, endSeq)));
-    const shown = saidBy(visibleMessages(page.sort((a, b) => a.seq - b.seq)), typedBy(reply));
+  let endSeq = reply.seq;
+  let unfinished: Item[] = [];
+  for (let beforeSeq = reply.seq, more = true; more;) {
+    const page = await sessions.getItems(session.id, { beforeSeq, limit: CHAT_PAGE * 10, messagesOnly: "chat" });
+    more = page.length === CHAT_PAGE * 10;
+    beforeSeq = page[0]?.seq ?? beforeSeq;
+    const read = [...page, ...unfinished];
+    const from = more ? read.findIndex(isUserItem) : 0;
+    unfinished = from < 0 ? read : read.slice(0, from);
+    const turns = from < 0 ? [] : read.slice(from);
+    if (!turns.length) continue;
+    unnamed.unshift(...turns.filter((item) => spoke(item) && !typedBy(item)));
+    const results = await postResults(sessions, session.id, turns, endSeq);
+    endSeq = turns[0]!.seq;
+    const shown = saidBy(visibleMessages([...turns, ...results].sort((a, b) => a.seq - b.seq)), typedBy(reply));
     everyone.unshift(...shown);
     tokens += countTokensUntilOverBudget(shown.map(({ text }) => text).join("\n\n"), room - tokens);
     if (tokens > room)

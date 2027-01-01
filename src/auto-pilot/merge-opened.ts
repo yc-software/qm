@@ -3,7 +3,7 @@ import { DEFAULT_RETENTION_MS } from "../idempotency/idempotency-store.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { followUps, requestChat, unverifiedSender, type ChatSignals } from "./merge-chat.ts";
+import { followUps, recordedMessage, requestChat, unverifiedSender, type ChatSignals } from "./merge-chat.ts";
 import { personalRequest } from "./merge-context.ts";
 import type { ReviewedTarget } from "./merge-gate.ts";
 import { chatJudge } from "./merge-judge.ts";
@@ -41,9 +41,11 @@ export async function upFrontRequest(
   if (spent) return no(spent.withdrawn ?? "the request that opened this PR already approved a merge", spent.withdrawn);
   const room = await deps.ask.room?.();
   if (room === undefined) return no("the model that reads the request does not report how much it can read");
-  const found = await requestChat(deps.sessions, replied, room);
+  const message = await recordedMessage(deps.sessions, replied);
+  if (message.why !== undefined) return no(message.why);
+  if (!personalRequest(replied, message.reply)) return no("the request that opened this PR is not a plain message");
+  const found = await requestChat(deps.sessions, message, room);
   if (found.why !== undefined) return no(found.why);
-  if (!personalRequest(replied, found.reply)) return no("the request that opened this PR is not a plain message");
   if (await unverifiedSender(tenant, deps.signals, found.unnamed))
     return no("a message before this request has no verified sender");
   const chat = { ...found, askedAt: replied.createdAt };
