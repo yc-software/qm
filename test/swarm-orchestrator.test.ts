@@ -121,11 +121,10 @@ for (const kind of ["command", "security-screen"] as const) {
 test("a worker respects the computer policy of its webhook root", async () => {
   const built = buildApp(testConfig());
   try {
-    const home = personalScope("U1");
     const member = { actsAsMember: true, internalAudience: true, webhook: false };
     const asked = [undefined, undefined, undefined, undefined, true, member] as const;
     built.sandbox.profile.actsAsCreator = true;
-    const box = await built.sandboxResources.create("U1", home, "sprites", "box", ...asked);
+    const box = await built.sandboxResources.create("U1", personalScope("U1"), "sprites", "box", ...asked);
     delete built.sandbox.profile.actsAsCreator;
     const root = await built.app.turn({
       surface: "webhook",

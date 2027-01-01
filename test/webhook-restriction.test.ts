@@ -134,8 +134,7 @@ async function callAs(deps: object, origin: string | undefined, method: string, 
   const { res, out } = fakeRes();
   const capability = { actorId: "U1", scopeId: own.ownerScopeId, internalAudience: true, actAsActor: true, origin };
   const ctx = { req: { headers: {} }, res, method, pathname: path, url: new URL(`http://x${path}`), body };
-  const { app } = deps as ReturnType<typeof buildApp>;
-  const call = { ...ctx, params: found.params, capability, app, deps, tenant: testTenant };
+  const call = { ...ctx, ...deps, params: found.params, capability, deps, tenant: testTenant };
   await found.route.handle(call as unknown as ApiCtx);
   return { status: out.status, id: (out.body as { loop?: { id: string } }).loop?.id ?? "" };
 }
@@ -147,8 +146,8 @@ test("a webhook's loops, edits and fires carry its restriction; pausing does not
   const create = { ...LOOP, schedule: { everyMs: 3_600_000 } };
   const mine = (await callAs(deps, undefined, "POST", "/v1/loops", create)).id;
   const made = await built.loops.store.get((await callAs(deps, "webhook", "POST", "/v1/loops", create)).id);
-  assert.notEqual(made?.id, mine);
-  assert.deepEqual([made?.webhookOrigin, (await built.crons.get(made!.cronId!))?.webhookOrigin], [true, true]);
+  const cron = await built.crons.get(made!.cronId!);
+  assert.deepEqual([made?.id !== mine, made?.webhookOrigin, cron?.webhookOrigin], [true, true, true]);
   await callAs(deps, "webhook", "POST", `/v1/loops/${mine}/fire`);
   await callAs(deps, undefined, "POST", `/v1/loops/${mine}/fire`);
   assert.deepEqual(fired, [true, undefined]);
@@ -161,16 +160,16 @@ test("a webhook's loops, edits and fires carry its restriction; pausing does not
 test("a webhook cannot command a coding session on a creator's computer, and its own computers still work", async () => {
   const built = buildApp(testConfig());
   const member = { actsAsMember: true, internalAudience: true, webhook: false };
-  built.sandbox.profile.actsAsCreator = true;
   const asked = [undefined, undefined, undefined, undefined, true, member] as const;
+  built.sandbox.profile.actsAsCreator = true;
   const mine = await built.sandboxResources.create("U1", own.ownerScopeId, "sprites", "mine", ...asked);
   delete built.sandbox.profile.actsAsCreator;
   const plain = await built.sandboxResources.create("U1", own.ownerScopeId, "sprites", "plain");
   const send = async (sandboxId: string, origin?: string) => {
     const fields = { harness: "claude-code" as const, purpose: "fix", threadRef: "t", sandboxId };
     const { id } = await built.harness.create({ ...own, ...fields });
-    const body = { type: "send", text: "run this" };
-    const { status } = await callAs(built, origin, "POST", `/v1/harness-sessions/${id}/commands`, body);
+    const path = `/v1/harness-sessions/${id}/commands`;
+    const { status } = await callAs(built, origin, "POST", path, { type: "send", text: "run this" });
     return [status, (await built.harness.get(id))?.commands.length];
   };
   assert.deepEqual(await send(mine.id, "webhook"), [403, 0]);
