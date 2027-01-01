@@ -166,41 +166,6 @@ test("a bundle-applying provider receives each version's git bundle and marks th
   assert.equal((await deployStore.get(d.id))!.appliedVersion, 2);
 });
 
-test("applied version is marked only after endpoint metadata is persisted", async () => {
-  const baseStore = createDeployStore(testDeployBackings());
-  const deployStore: DeployStore = {
-    ...baseStore,
-    setEndpoint: async () => {
-      throw new Error("endpoint write failed");
-    },
-  };
-  const deploy = createDeployService({
-    ...singleProcessDeps(),
-    deployStore,
-    acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
-    auditLog: { record() {}, events: async () => [], tail: async () => [] },
-    deployDir: mkdtempSync(join(tmpdir(), "deploy-applied-order-")),
-    provider: {
-      profile: { managedScaleToZero: false },
-      apply: async () => ({ host: "127.0.0.1", port: 9200 }),
-      destroy: async () => {},
-    },
-  });
-
-  await assert.rejects(
-    () =>
-      deploy.deploy({
-        ownerScopeId: owner,
-        createdBy: "U1",
-        entrypoint: "node s.js",
-        files: [{ path: "s.js", data: "x" }],
-      }),
-    /endpoint write failed/,
-  );
-  const [d] = await baseStore.list();
-  assert.equal(d!.appliedVersion, undefined);
-});
-
 test("a failed redeploy does not move the hosted git current ref", async () => {
   const deployStore = createDeployStore(testDeployBackings());
   let applies = 0;

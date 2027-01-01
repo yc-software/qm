@@ -166,6 +166,22 @@ export function currentVersionOf(d: PublishedApp | null): AppVersion | undefined
   return d?.versions.find((v) => v.version === d.currentVersion);
 }
 
+type AppPatch = Partial<
+  Pick<
+    PublishedApp,
+    | "status"
+    | "endpoint"
+    | "displayName"
+    | "icon"
+    | "alwaysOn"
+    | "embedAncestors"
+    | "seedHash"
+    | "connectors"
+    | "public"
+    | "defaultAudience"
+  >
+>;
+
 interface VersionInput {
   entrypoint: string;
   snapshotDir: string;
@@ -188,7 +204,6 @@ export interface DeployStore {
     } & VersionInput,
   ): Promise<PublishedApp>;
   findSeeded(createdBy: string, seed: string): Promise<PublishedApp | null>;
-  setSeedHash(id: string, seedHash: string): Promise<void>;
   addVersion(id: string, input: VersionInput): Promise<AppVersion>;
   addVersionFromCommit(id: string, commit: string): Promise<AppVersion | null>;
   get(id: string): Promise<PublishedApp | null>;
@@ -198,20 +213,12 @@ export interface DeployStore {
   claimTenants(): Promise<ClaimedRow[]>;
   setCurrentVersion(id: string, version: number): Promise<void>;
   setVersionImage(id: string, version: number, image: string): Promise<void>;
-  setStatus(id: string, status: AppStatus): Promise<void>;
-  setEndpoint(id: string, endpoint: DeployEndpoint | null): Promise<void>;
+  patch(id: string, fields: AppPatch): Promise<void>;
   setName(id: string, name: string): Promise<void>;
   setOwnerScope(id: string, ownerScopeId: ScopeId): Promise<void>;
-  setDisplayName(id: string, displayName: string | undefined): Promise<void>;
-  setIcon(id: string, icon: Icon | undefined): Promise<void>;
-  setAlwaysOn(id: string, alwaysOn: boolean): Promise<void>;
-  setEmbedAncestors(id: string, embedAncestors: string[]): Promise<void>;
   setThumbnail(id: string, html: string, at: number): Promise<void>;
   thumbnailOf(id: string): Promise<string | null>;
-  setConnectors(id: string, connectors: string[] | undefined): Promise<void>;
-  setPublic(id: string, isPublic: boolean): Promise<void>;
-  setDefaultAudience(id: string, snapshot: DefaultAudienceSnapshot): Promise<void>;
-  setAppliedVersion(id: string, version: number, placedCommit?: string): Promise<void>;
+  markRunning(id: string, version: number, endpoint: DeployEndpoint, placedCommit?: string): Promise<void>;
   touch(id: string, at: number): Promise<void>;
   versionOf(id: string, version: number): Promise<AppVersion | null>;
   treeOf(id: string, version: number): Promise<DeployGitTreeFile[] | null>;
@@ -246,7 +253,7 @@ interface DeployAccess {
   readOne(id: string): Promise<number | null>;
   readAll(): Promise<Map<string, number>>;
   write(id: string, at: number): Promise<boolean>;
-  findByName?(name: string): Promise<PublishedApp | null>;
+  findByName(name: string): Promise<PublishedApp | null>;
 }
 
 function createPgDeployAccess(pg: PgPool): DeployAccess {
@@ -308,6 +315,24 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     }
   }
 
+  function versionRecord(
+    version: number,
+    input: Omit<VersionInput, "files">,
+    commit: string | undefined,
+    parentCommit: string | undefined,
+  ): AppVersion {
+    return {
+      version,
+      createdAt: Date.now(),
+      entrypoint: input.entrypoint,
+      snapshotDir: input.snapshotDir,
+      ...(input.homeDir ? { homeDir: input.homeDir } : {}),
+      ...(input.env ? { env: input.env } : {}),
+      ...(commit ? { commit } : {}),
+      ...(parentCommit ? { parentCommit } : {}),
+    };
+  }
+
   async function makeVersion(
     appId: string,
     version: number,
@@ -323,16 +348,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
           message: `deploy v${version}`,
         })
       : undefined;
-    return {
-      version,
-      createdAt: Date.now(),
-      entrypoint: input.entrypoint,
-      snapshotDir: input.snapshotDir,
-      ...(input.homeDir ? { homeDir: input.homeDir } : {}),
-      ...(input.env ? { env: input.env } : {}),
-      ...(commit ? { commit } : {}),
-      ...(parentCommit ? { parentCommit } : {}),
-    };
+    return versionRecord(version, input, commit, parentCommit);
   }
 
   async function updateVersionRef(appId: string, version: AppVersion): Promise<void> {
@@ -389,16 +405,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
         const current = currentVersionOf(d);
         if (current?.commit === commit) return d;
         const version = d.versions.length + 1;
-        v = {
-          version,
-          createdAt: Date.now(),
-          entrypoint: current?.entrypoint ?? "",
-          snapshotDir: current?.snapshotDir ?? "/unused",
-          ...(current?.homeDir ? { homeDir: current.homeDir } : {}),
-          ...(current?.env ? { env: current.env } : {}),
-          commit,
-          ...(current?.commit ? { parentCommit: current.commit } : {}),
-        };
+        v = versionRecord(version, { entrypoint: "", snapshotDir: "/unused", ...current }, commit, current?.commit);
         d.versions.push(v);
         d.currentVersion = version;
         return d;
@@ -413,9 +420,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
       return d ? withAccess(d, await access.readOne(id)) : null;
     },
     async getByName(name) {
-      const d = access.findByName
-        ? await access.findByName(name)
-        : ((await backingMap.all()).find((x) => x.name === name) ?? null);
+      const d = await access.findByName(name);
       return d ? withAccess(d, await access.readOne(d.id)) : null;
     },
     async findSeeded(createdBy, seed) {
@@ -456,11 +461,8 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
         return d;
       });
     },
-    async setStatus(id, status) {
-      await backingMap.merge(id, { status });
-    },
-    async setEndpoint(id, endpoint) {
-      await backingMap.merge(id, { endpoint });
+    async patch(id, fields) {
+      await backingMap.merge(id, fields);
     },
     async setName(id, name) {
       await writeNamed(name, () => backingMap.merge(id, { name }));
@@ -472,18 +474,6 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
         return next;
       });
     },
-    async setDisplayName(id, displayName) {
-      await backingMap.merge(id, { displayName: displayName || undefined });
-    },
-    async setIcon(id, icon) {
-      await backingMap.merge(id, { icon });
-    },
-    async setAlwaysOn(id, alwaysOn) {
-      await backingMap.merge(id, { alwaysOn } as Partial<PublishedApp>);
-    },
-    async setEmbedAncestors(id, embedAncestors) {
-      await backingMap.merge(id, { embedAncestors } as Partial<PublishedApp>);
-    },
     async setThumbnail(id, html, at) {
       await backing.thumbnails.put(id, { html });
       await backingMap.merge(id, { thumbnailAt: at });
@@ -491,26 +481,13 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     async thumbnailOf(id) {
       return (await backing.thumbnails.get(id))?.html ?? null;
     },
-    async setSeedHash(id, seedHash) {
-      await backingMap.merge(id, { seedHash });
-    },
-    async setConnectors(id, connectors) {
-      await backingMap.merge(id, { connectors });
-    },
-    async setPublic(id, isPublic) {
-      await backingMap.merge(id, { public: isPublic ? true : undefined });
-    },
-    async setDefaultAudience(id, snapshot) {
-      await backingMap.merge(id, { defaultAudience: snapshot });
-    },
-    async setAppliedVersion(id, version, placedCommit) {
+    async markRunning(id, version, endpoint, placedCommit) {
       let commit: string | undefined;
       const d = await backingMap.update(id, (d) => {
         const v = d.versions.find((x) => x.version === version);
         if (!v) throw new Error(`no such version ${version}`);
         commit = v.commit;
-        d.appliedVersion = version;
-        return d;
+        return { ...d, endpoint, status: "running", appliedVersion: version };
       });
       if (d) await updateAppliedRef(id, placedCommit ?? commit);
     },

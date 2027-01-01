@@ -43,7 +43,7 @@ async function fixture(): Promise<{
     ],
     name: "git-remote",
   });
-  await writerStore.setAppliedVersion(publishedApp.id, 1);
+  await writerStore.markRunning(publishedApp.id, 1, { host: "127.0.0.1", port: 1 });
   const readerStore = createDeployStore({
     ...backing,
     git: { repoRoot: mkdtempSync(join(tmpdir(), "deploy-git-remote-reader-")), archiveStore },

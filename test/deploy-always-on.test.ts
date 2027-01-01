@@ -190,7 +190,7 @@ test("reaper re-checks alwaysOn under the deploy lock (no stale-snapshot destroy
   const realList = deployStore.list.bind(deployStore);
   deployStore.list = async () => {
     const listed = await realList();
-    await deployStore.setAlwaysOn(d.id, true);
+    await deployStore.patch(d.id, { alwaysOn: true });
     return listed.map((row) => ({ ...row, alwaysOn: undefined }));
   };
   const stopped = await deploy.reapIdleApps(1, Date.now() + 1_000_000);
@@ -220,7 +220,7 @@ test("maintainApps skips an app whose flag was turned off after it was claimed",
   const realList = deployStore.list.bind(deployStore);
   deployStore.list = async () => {
     const listed = await realList();
-    await deployStore.setAlwaysOn(d.id, false);
+    await deployStore.patch(d.id, { alwaysOn: false });
     return listed;
   };
   const appliesBefore = ctx.applies;

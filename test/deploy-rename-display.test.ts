@@ -68,10 +68,12 @@ test("HTTP: changing the slug or display name returns the writer's app detail", 
       name: "my-app",
     });
     await s.deployStore.addVersion(d.id, version);
-    await s.deployStore.setEndpoint(d.id, {
-      host: "internal",
-      port: 20000,
-      proxyHeaders: { authorization: "fixture" },
+    await s.deployStore.patch(d.id, {
+      endpoint: {
+        host: "internal",
+        port: 20000,
+        proxyHeaders: { authorization: "fixture" },
+      },
     });
     await s.deploy.shareApp(d.id, scopeId("personal", "U2"), "write", { createdBy: "U1" });
     const check = async (response: Response, slug: string) => {

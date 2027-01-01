@@ -37,7 +37,6 @@ interface LiveEditDeps {
   publishDelayMs?: number;
   withDeployLock<T>(id: string, fn: () => Promise<T>): Promise<T>;
   applyVersion(id: string, version: AppVersion): Promise<DeployEndpoint>;
-  markVersionRunning(id: string, version: number, endpoint: DeployEndpoint): Promise<void>;
   withAppEnv(d: PublishedApp, version: AppVersion): Promise<AppVersion>;
 }
 
@@ -218,7 +217,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
     if (edited.status === "rejected") throw edited.reason;
     if (!edited.value) {
       const endpoint = await deps.applyVersion(before.id, { ...target, commit: saved.commit });
-      await store.setEndpoint(before.id, endpoint);
+      await store.patch(before.id, { endpoint });
     }
     return {
       changed: changed.length + deletedPaths.length,
@@ -243,7 +242,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
         const endpoint =
           draft.hot || !d.endpoint ? await deps.applyVersion(id, { ...current, commit: draft.commit }) : d.endpoint;
         const v = (await store.addVersionFromCommit(id, draft.commit)) ?? current;
-        await deps.markVersionRunning(id, v.version, endpoint);
+        await store.markRunning(id, v.version, endpoint);
         await store.deleteDraft(id);
         deps.recordAudit({
           at: Date.now(),

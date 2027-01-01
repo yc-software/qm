@@ -53,7 +53,7 @@ test("a transient docker failure does not report the app missing", async () => {
     entrypoint: "node server.js",
     snapshotDir: "/snap/running",
   });
-  await store.setEndpoint(publishedApp.id, { host: "127.0.0.1", port: 9200 });
+  await store.patch(publishedApp.id, { endpoint: { host: "127.0.0.1", port: 9200 } });
   const running = (await store.get(publishedApp.id))!;
   const provider = createDockerDeployProvider({ dockerExec });
 
@@ -72,7 +72,7 @@ test("an app is missing unless docker lists a container with exactly its name", 
     entrypoint: "node server.js",
     snapshotDir: "/snap/gone",
   });
-  await store.setEndpoint(publishedApp.id, { host: "127.0.0.1", port: 9200 });
+  await store.patch(publishedApp.id, { endpoint: { host: "127.0.0.1", port: 9200 } });
   const running = (await store.get(publishedApp.id))!;
   const provider = createDockerDeployProvider({ dockerExec });
 

@@ -167,7 +167,7 @@ test("concurrent field writes and new versions from two instances all land", { s
   for (let i = 0; i < 25; i++) {
     const status = i % 2 ? "running" : "stopped";
     const host = `h${i}.example.test`;
-    await Promise.all([a.setStatus(d.id, status), b.setEndpoint(d.id, { host, port: 443 })]);
+    await Promise.all([a.patch(d.id, { status }), b.patch(d.id, { endpoint: { host, port: 443 } })]);
     const blob = (await raw("SELECT json FROM deployments WHERE id = $1", [d.id]))[0]!.json as PublishedApp;
     assert.equal(blob.status, status, `status survives a concurrent endpoint write (round ${i})`);
     assert.equal(blob.endpoint?.host, host, `endpoint survives a concurrent status write (round ${i})`);
@@ -176,13 +176,13 @@ test("concurrent field writes and new versions from two instances all land", { s
     const status = i % 2 ? "running" : "stopped";
     await Promise.all([
       a.addVersion(d.id, { entrypoint: "node s.js", snapshotDir: "/snap" }),
-      b.setStatus(d.id, status),
+      b.patch(d.id, { status }),
     ]);
     const blob = (await raw("SELECT json FROM deployments WHERE id = $1", [d.id]))[0]!.json as PublishedApp;
     assert.equal(blob.status, status, `status survives a concurrent new version (round ${i})`);
     assert.equal(blob.versions.length, i + 2, `new version survives a concurrent status write (round ${i})`);
   }
-  await a.setStatus("missing-id", "stopped");
+  await a.patch("missing-id", { status: "stopped" });
   assert.equal((await raw("SELECT count(*) c FROM deployments WHERE id = 'missing-id'"))[0]!.c, "0");
 });
 
@@ -195,15 +195,15 @@ test("version setters from two instances keep each other's writes on Postgres", 
 
   for (let i = 0; i < 10; i++) {
     const status = i % 2 ? "running" : "stopped";
-    await Promise.all([a.setCurrentVersion(d.id, (i % 2) + 1), b.setStatus(d.id, status)]);
+    await Promise.all([a.setCurrentVersion(d.id, (i % 2) + 1), b.patch(d.id, { status })]);
     assert.equal((await blob()).status, status, `status survives a concurrent current-version write (round ${i})`);
     assert.equal((await blob()).currentVersion, (i % 2) + 1);
   }
 
-  await Promise.all([a.setAppliedVersion(d.id, 2), b.setEndpoint(d.id, { host: "x.example.test", port: 443 })]);
+  await Promise.all([a.markRunning(d.id, 2, { host: "127.0.0.1", port: 1 }), b.patch(d.id, { alwaysOn: true })]);
   assert.equal((await blob()).appliedVersion, 2);
-  assert.equal((await blob()).endpoint?.host, "x.example.test");
-  await assert.rejects(a.setAppliedVersion(d.id, 99), /no such version 99/);
+  assert.equal((await blob()).alwaysOn, true);
+  await assert.rejects(a.markRunning(d.id, 99, { host: "127.0.0.1", port: 1 }), /no such version 99/);
   assert.equal((await blob()).appliedVersion, 2);
 
   const results = await Promise.allSettled([
@@ -223,7 +223,11 @@ test("0039 clears non-personal public rows, bumps map version once, and is idemp
     store.create({ ...createInput("org-pub"), ownerScopeId: scopeId("org", "acme") }),
     store.create({ ...createInput("bot-pub"), ownerScopeId: scopeId("persona", "P1") }),
   ]);
-  await Promise.all([store.setPublic(keep.id, true), store.setPublic(org.id, true), store.setPublic(bot.id, true)]);
+  await Promise.all([
+    store.patch(keep.id, { public: true }),
+    store.patch(org.id, { public: true }),
+    store.patch(bot.id, { public: true }),
+  ]);
   const admin = ownerUrl(URL!).toString();
   const c = new (await import("pg")).default.Client({ connectionString: admin });
   await c.connect();
@@ -265,7 +269,7 @@ test("0039 clears non-personal public rows, bumps map version once, and is idemp
     );
     await rerun();
     assert.equal(await ver(), v1);
-    await store.setPublic(org.id, true);
+    await store.patch(org.id, { public: true });
     assert.equal(isPublicApp(await store.get(org.id)), false);
     await store.setOwnerScope(org.id, scopeId("personal", "U9"));
     assert.equal((await store.get(org.id))?.public, undefined);
