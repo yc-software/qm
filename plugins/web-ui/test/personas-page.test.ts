@@ -63,7 +63,6 @@ let personaPins: Record<
 > = {};
 let patchGate: Promise<unknown> = Promise.resolve();
 let personaVersion = 3;
-let slackStatus: Record<string, unknown> = {};
 
 const json = (body: unknown, status = 200) => Promise.resolve(Response.json(body, { status }));
 
@@ -158,7 +157,6 @@ const { vite, dom, close } = await browserEnv({
         ? json({ error: "invalid", message: "a persona must keep at least one owner" }, 400)
         : json({ access: [] });
     }
-    if (path.startsWith("/api/personas/") && path.endsWith("/slack")) return json(slackStatus);
     if (path.startsWith("/api/personas/")) {
       const patch = method === "PATCH" ? calls.at(-1)!.body : null;
       if (patch) await patchGate;
@@ -431,24 +429,6 @@ async function openPersonaPage(name: string) {
   await manageBot(mounted.main, name);
   return mounted;
 }
-
-test("impersonating shows a bot's Slack status without the controls that change it", async () => {
-  const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
-  const me = appState.me;
-  for (const impersonatedBy of ["admin", undefined])
-    for (const [status, text] of [
-      ["connected", /Connected to Acme · App A1/],
-      ["pending_install", /App created \(A1\)/],
-      ["unconnected", impersonatedBy ? /Not connected\./ : /Give this bot its own Slack bot user/],
-    ] as const) {
-      appState.me = { ...me, impersonatedBy };
-      slackStatus = { status, appId: "A1", teamName: "Acme" };
-      const { main } = await openPersonaPage("Ada");
-      const section = main.querySelector(".persona-slack-section")!;
-      assert.match(section.textContent ?? "", text);
-      assert.equal(section.querySelector("button") === null, Boolean(impersonatedBy), status);
-    }
-});
 
 test("a reader can add bots but cannot edit other access", async () => {
   const { main } = await openPersonaPage("Cy");

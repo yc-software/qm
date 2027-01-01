@@ -164,3 +164,43 @@ for (const impersonatedBy of ["admin", undefined])
       await h.close();
     }
   });
+
+for (const impersonatedBy of ["admin", undefined])
+  for (const [status, shown] of [
+    ["connected", /Connected to Acme · App A1/],
+    ["pending_install", /App created \(A1\)/],
+    ["unconnected", impersonatedBy ? /Not connected\./ : /Give this bot its own Slack bot user/],
+  ] as const)
+    test(`a bot's ${status} Slack app is ${impersonatedBy ? "view-only while impersonating" : "managed by its owner"}`, async () => {
+      const persona = {
+        id: "p-1",
+        name: "Ada",
+        description: "",
+        instructions: "",
+        role: "owner",
+        access: [],
+        credentials: [],
+      };
+      const h = await harness({
+        path: "/bots/p-1/manage",
+        api: (asked) => {
+          if (asked === "/me")
+            return Response.json({ user: "tester", personalScope: "personal:tester", org: "test", impersonatedBy });
+          if (asked.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
+          if (asked === "/api/personas") return Response.json({ personas: [persona] });
+          if (asked === "/api/personas/p-1/slack") return Response.json({ status, appId: "A1", teamName: "Acme" });
+          if (asked === "/api/personas/p-1") return Response.json({ persona });
+          return undefined;
+        },
+      });
+      try {
+        h.releaseSessions();
+        await h.boot();
+        const section = () => document.querySelector(".persona-slack-section");
+        await settle(() => shown.test(section()?.textContent ?? ""));
+        assert.match(section()?.textContent ?? "", shown);
+        assert.equal(section()!.querySelector("button") === null, Boolean(impersonatedBy));
+      } finally {
+        await h.close();
+      }
+    });

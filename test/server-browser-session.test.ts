@@ -8,12 +8,13 @@ import { createServer } from "../src/api/server.ts";
 import { API_ALIASES } from "../src/api/browser-session.ts";
 import { apiRoutes } from "../src/api/routes/index.ts";
 import { sendJson } from "../src/api/http.ts";
-import type { ApiCtx, Route } from "../src/api/routes/route.ts";
+import { findRoute, type ApiCtx, type Route } from "../src/api/routes/route.ts";
 import { seal } from "../plugins/chassis/src/sealed.ts";
 import { deriveKey } from "../plugins/portal/src/session.ts";
 import { signedHeaders, withSourceAuthNonce } from "../plugins/chassis/src/core-client.ts";
 import { mintPortalIdentity, PORTAL_IDENTITY_HEADER, type PortalIdentity } from "../src/auth/portal-identity.ts";
 import { testCore } from "./support/build-app.ts";
+import { personaRoutes } from "../src/api/routes/personas.ts";
 
 const SIGNING = "browser-session-signing-secret-0123456789";
 const PORTAL_IDENTITY = "browser-session-identity-secret-0123456789";
@@ -249,6 +250,24 @@ test("impersonation refuses browser writes and connected reads before dispatch",
       );
     }
   });
+});
+
+test("an impersonated read of a persona's Slack status leaves out the link that finishes its install", async () => {
+  const pending = { status: "pending_install", appId: "A1", oauthAuthorizeUrl: "https://slack.example/install" };
+  const { route } = findRoute(personaRoutes, "GET", "/v1/personas/p-1/slack")!;
+  assert.equal(route.browser, true);
+  for (const imp of [undefined, "admin-alice"]) {
+    let sent = "";
+    await route.handle({
+      app: { personas: { detail: async () => ({ status: "ok", value: { id: "p-1", name: "Ada", role: "owner" } }) } },
+      deps: { slackInstallation: { appStatus: async () => pending } },
+      params: { id: "p-1" },
+      url: new URL("http://core.test/v1/personas/p-1/slack?principalId=carol"),
+      actor: { p: "carol", imp, exp: 0 },
+      res: { writeHead() {}, setHeader() {}, getHeader() {}, end: (text: string) => void (sent = text) },
+    } as unknown as ApiCtx);
+    assert.deepEqual(JSON.parse(sent), imp ? { status: "pending_install", appId: "A1" } : pending);
+  }
 });
 
 test("impersonation is ignored on requests from another origin", async () => {
