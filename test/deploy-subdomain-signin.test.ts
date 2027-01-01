@@ -9,7 +9,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHmac } from "node:crypto";
+import { seal } from "../plugins/chassis/src/sealed.ts";
+import { deriveKey } from "../plugins/portal/src/session.ts";
 import { request as httpRequest, createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createApp } from "../src/api/app.ts";
@@ -44,21 +45,12 @@ function mintPortalSession(
   appOnly?: true,
   tenant?: string,
 ): string {
-  const key = createHmac("sha256", secret).update("portal.session.v1").digest();
   const now = Math.floor(Date.now() / 1000);
-  const body = Buffer.from(
-    JSON.stringify({
-      k: "session",
-      sub,
-      org: orgId(),
-      iat: now,
-      exp: now + expInSeconds,
-      ...(appOnly ? { appOnly } : {}),
-      ...(tenant ? { t: tenant } : {}),
-    }),
-  ).toString("base64url");
-  const sig = createHmac("sha256", key).update(body).digest("base64url");
-  return `${body}.${sig}`;
+  const claims = { k: "session", sub, org: orgId(), iat: now, exp: now + expInSeconds };
+  return seal(
+    { ...claims, ...(appOnly ? { appOnly } : {}), ...(tenant ? { t: tenant } : {}) },
+    deriveKey(secret, "portal.session.v1"),
+  );
 }
 
 test("portalSession: verifies, and rejects tampering, expiry, wrong kind, wrong secret", () => {
@@ -82,7 +74,7 @@ test("portalSession: verifies, and rejects tampering, expiry, wrong kind, wrong 
   );
   assert.deepEqual(portalSession(undefined, SESSION_SECRET), null);
   assert.deepEqual(portalSession("portal_session=", SESSION_SECRET), null);
-  const key = createHmac("sha256", SESSION_SECRET).update("portal.session.v1").digest();
+  const key = deriveKey(SESSION_SECRET, "portal.session.v1");
   const nowSec = Math.floor(Date.now() / 1000);
   const okBase = { k: "session", sub: "alice@example.com", org: orgId(), iat: nowSec, exp: nowSec + 60 };
   for (const bad of [
@@ -91,11 +83,7 @@ test("portalSession: verifies, and rejects tampering, expiry, wrong kind, wrong 
     { ...okBase, iat: 1 },
     { ...okBase, t: "bad" },
   ]) {
-    const b = Buffer.from(JSON.stringify(bad)).toString("base64url");
-    assert.equal(
-      portalSession(`portal_session=${b}.${createHmac("sha256", key).update(b).digest("base64url")}`, SESSION_SECRET),
-      null,
-    );
+    assert.equal(portalSession(`portal_session=${seal(bad, key)}`, SESSION_SECRET), null);
   }
   const tid = "00000000-0000-4000-8000-00000000000a";
   assert.deepEqual(
