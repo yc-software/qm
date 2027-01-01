@@ -306,6 +306,7 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
     if (!data) return sendJson(ctx.res, 400, { error: "bad_request", message: "proposal is not valid for this item" });
     if (expectedAt !== undefined && item.proposal && item.proposal.at !== expectedAt) return draftChanged();
     if (sameProposalData(item, data)) return sendJson(ctx.res, 200, await itemDetail(ctx, deps, loop, item));
+    await carriedItem(ctx, deps, item);
     const next = await deps.items.setProposal(
       item.id,
       { data, by: proposalAuthor },
@@ -343,6 +344,7 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
   }
 
   if (kind === "reopen") {
+    await carriedItem(ctx, deps, item);
     const next = await deps.items.reopen(item.id);
     if (!next) return sendJson(ctx.res, 409, { error: "conflict", message: "this item is not dismissed" });
     return sendJson(ctx.res, 200, await itemDetail(ctx, deps, loop, next));
@@ -361,6 +363,7 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
     const data = proposalFrom(item, args.proposal);
     if (!data) return sendJson(ctx.res, 400, { error: "bad_request", message: "proposal is not valid for this item" });
     if (!sameProposalData(item, data)) {
+      await carriedItem(ctx, deps, item);
       const revised = await deps.items.setProposal(
         item.id,
         { data, by: proposalAuthor },

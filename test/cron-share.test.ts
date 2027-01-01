@@ -171,7 +171,7 @@ test("updateLinked handles concurrent copy or source deletion without throwing o
   await crons.setEnabled(copyB.id, true);
 
   deleteBeforeMutate = copyA.id;
-  const rows = await crons.updateLinked(source.id, { action: "v2" }, { action: "v2" });
+  const rows = await crons.updateLinked(source.id, { action: "v2", webhookOrigin: true }, { action: "v2" });
   assert.deepEqual(
     rows.map((c) => c.id),
     [source.id, copyB.id],
@@ -179,6 +179,7 @@ test("updateLinked handles concurrent copy or source deletion without throwing o
   assert.equal(await crons.get(copyA.id), null);
   assert.equal((await crons.get(copyB.id))?.enabled, false);
   assert.equal((await crons.get(copyB.id))?.action, "v2");
+  assert.equal((await crons.get(copyB.id))?.webhookOrigin, true);
 
   await crons.setEnabled(copyB.id, true);
   deleteBeforeMutate = source.id;

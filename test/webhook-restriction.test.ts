@@ -4,6 +4,7 @@ import { createHmac } from "node:crypto";
 import { test } from "node:test";
 import { findRoute, type ApiCtx } from "../src/api/routes/route.ts";
 import { harnessSessionRoutes } from "../src/api/routes/harness-sessions.ts";
+import { loopItemRoutes } from "../src/api/routes/loop-items.ts";
 import { loopRoutes } from "../src/api/routes/loops.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import { createScheduler } from "../src/cron/scheduler.ts";
@@ -124,16 +125,17 @@ test("a loop, item or fire that came from a webhook restricts only its own turns
 });
 
 async function callAs(deps: object, origin: string | undefined, method: string, path: string, body?: unknown) {
-  const found = findRoute([...loopRoutes, ...harnessSessionRoutes], method, path)!;
+  const found = findRoute([...loopRoutes, ...loopItemRoutes, ...harnessSessionRoutes], method, path)!;
   const { res, out } = fakeRes();
-  const capability = { actorId: "U1", scopeId: own.ownerScopeId, internalAudience: true, actAsActor: true, origin };
+  const { owner: actorId, ownerScopeId: scopeId } = own;
+  const capability = { actorId, scopeId, audienceScopeId: scopeId, internalAudience: true, actAsActor: true, origin };
   const ctx = { req: { headers: {} }, res, method, pathname: path, url: new URL(`http://x${path}`), body };
   const call = { ...ctx, ...deps, params: found.params, capability, deps, tenant: testTenant };
   await found.route.handle(call as unknown as ApiCtx);
   return { status: out.status, id: (out.body as { loop?: { id: string } }).loop?.id ?? "" };
 }
 
-test("a webhook's loops, edits and fires carry its restriction; pausing does not", async () => {
+test("a webhook's loops, items, edits and fires carry its restriction; pausing and dismissing do not", async () => {
   const built = buildApp(testConfig());
   const fired: unknown[] = [];
   const deps = { ...built, loops: { ...built.loops, fire: recordingFire(fired) } };
@@ -145,6 +147,13 @@ test("a webhook's loops, edits and fires carry its restriction; pausing does not
   await callAs(deps, "webhook", "POST", `/v1/loops/${mine}/fire`);
   await callAs(deps, undefined, "POST", `/v1/loops/${mine}/fire`);
   assert.deepEqual(fired, [true, undefined]);
+  for (const kind of ["reopen", "edit"]) {
+    const { item } = await built.loops.items.enqueue({ loopId: mine, sourceKey: kind });
+    for (const act of ["dismiss", kind]) {
+      await callAs(deps, "webhook", "POST", `/v1/loops/${mine}/items/${item.id}/action`, { kind: act });
+      assert.equal((await built.loops.items.get(item.id))?.webhookOrigin, act === kind || undefined);
+    }
+  }
   await callAs(deps, "webhook", "PATCH", `/v1/loops/${mine}`, { state: "paused" });
   assert.equal((await built.loops.store.get(mine))?.webhookOrigin, undefined);
   await callAs(deps, "webhook", "PATCH", `/v1/loops/${mine}`, { playbook: "do this instead" });
@@ -174,12 +183,11 @@ test("a webhook cannot command a coding session on a creator's computer, and res
 });
 
 test("a signed event delivered to a loop restricts the item and its turns", async () => {
-  const { store: loops, items, outputs } = loopServices();
+  const { store: loops, ...services } = loopServices();
   const fired: unknown[] = [];
   const ingress = createLoopIngress({
+    ...services,
     loops,
-    items,
-    outputs,
     enabledFor: async () => true,
     sources: testMap(),
     deliveries: testMap(),
@@ -193,5 +201,5 @@ test("a signed event delivered to a loop restricts the item and its turns", asyn
   const signature = createHmac("sha256", source.secret!).update(rawBody).digest("hex");
   assert.equal((await ingress.receive(source.id, { headers: { "x-signature": signature }, rawBody })).status, 202);
   await ingress.process(source.id);
-  assert.deepEqual([fired, (await items.byLoop(loop.id)).map((item) => item.webhookOrigin)], [[true], [true]]);
+  assert.deepEqual([fired, (await services.items.byLoop(loop.id)).map((item) => item.webhookOrigin)], [[true], [true]]);
 });
