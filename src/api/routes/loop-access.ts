@@ -1,4 +1,4 @@
-import { canAdministerLoop } from "../loop-administration.ts";
+import { canAdministerLoop, mayStartLoop } from "../loop-administration.ts";
 import { boundLoopCron } from "../../loops/authority.ts";
 import { actionApproved } from "../action-approval.ts";
 import { carriesPersonAuthority } from "../artifact-share.ts";
@@ -143,7 +143,9 @@ export async function authorizeDefinition(
 export async function loadLoopForWork(ctx: ApiCtx, operation: "stage" | "action") {
   const loaded = await loadOwnedLoop(ctx);
   if (!loaded) return null;
-  if (operation === "stage" && (await verifiedBot(ctx))) return loaded;
+  const { loop, acting } = loaded;
+  if (operation === "stage" && acting.capability && (await mayStartLoop(ctx.app, loop, acting.capability)))
+    return loaded;
   return requirePersonAuthority(ctx) ? loaded : null;
 }
 

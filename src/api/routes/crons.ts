@@ -273,11 +273,12 @@ async function listCrons(ctx: ApiCtx): Promise<void> {
   if (!viewer) return sendJson(res, 400, { error: "bad_request", message: "viewer required" });
   const { owned, visible } = await app.listCronsForViewer(viewer);
   const admits = await app.cronAdministration(tenantOf(ctx), { actorId: viewer }, [...owned, ...visible]);
-  const permission = (i: number) => {
-    if (admits[i]) return "manage";
-    return i < owned.length ? "retire" : "read";
+  const permission = (cron: Cron, i: number) => {
+    const owns = i < owned.length;
+    if (admits[i] && (owns || !cron.loopId)) return "manage";
+    return owns || admits[i] ? "retire" : "read";
   };
-  const decorate = (cron: Cron, i: number) => ({ ...cron, permission: permission(i) });
+  const decorate = (cron: Cron, i: number) => ({ ...cron, permission: permission(cron, i) });
   return sendJson(res, 200, {
     crons: owned.map((cron, i) => decorate(cron, i)),
     visible: visible.map((cron, i) => decorate(cron, owned.length + i)),
