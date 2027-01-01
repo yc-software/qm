@@ -167,6 +167,7 @@ test("a webhook cannot command a coding session on a creator's computer, and its
     return [status, (await built.harness.get(id))?.commands.length];
   };
   assert.deepEqual(await send(mine.id, "webhook"), [403, 0]);
+  assert.deepEqual(await send("not-on-record", "webhook"), [403, 0]);
   assert.deepEqual(await send(mine.id), [201, 1]);
   assert.deepEqual(await send(plain.id, "webhook"), [201, 1]);
 });

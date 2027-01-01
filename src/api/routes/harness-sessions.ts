@@ -158,9 +158,11 @@ async function command(ctx: ApiCtx) {
   if (!session) return;
   const parsed = commandBody.safeParse(ctx.body);
   if (!parsed.success) return sendJson(ctx.res, 400, { error: "bad_request", message: parsed.error.message });
-  if (ctx.capability!.origin === "webhook" && session.sandboxId) {
-    const [computer] = await ctx.deps.sandboxResources.getMany([session.sandboxId]);
-    const refusal = computer && capabilityComputerRefusal(computer, ctx.capability!);
+  if (ctx.capability!.origin === "webhook") {
+    const [computer] = session.sandboxId ? await ctx.deps.sandboxResources.getMany([session.sandboxId]) : [];
+    const refusal = computer
+      ? capabilityComputerRefusal(computer, ctx.capability!)
+      : "this session's computer is not on record, so a webhook-started turn cannot command it";
     if (refusal) return sendJson(ctx.res, 403, { error: "forbidden", message: refusal });
   }
   const added = await ctx.deps.harness.command(session.id, {
