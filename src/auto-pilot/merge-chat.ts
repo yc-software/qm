@@ -3,7 +3,7 @@ import { answersPersonInChat, isSessionTurn, runStarter, typedText } from "../co
 import { samePerson } from "../directory/person.ts";
 import type { ChatInput, RunSignalStore, UnansweredBoundary } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
-import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
+import { isAgentReply, isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
 import { visibleMessages } from "../sessions/session-share.ts";
 import { PARENT_INTERRUPT } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
@@ -60,24 +60,43 @@ export async function requestChat(
   const everyone: ReturnType<typeof saidBy> = [];
   const unnamed: Item[] = [];
   let tokens = 0;
+  let carried: Item[][] = [];
+  let carriedTokens = 0;
   let endSeq = reply.seq;
-  let unfinished: Item[] = [];
+  const count = (items: Item[]) =>
+    countTokensUntilOverBudget(
+      visibleMessages(items)
+        .map(({ text }) => text)
+        .join("\n\n"),
+      room - tokens - carriedTokens,
+    );
   for (let beforeSeq = reply.seq, more = true; more;) {
     const page = await sessions.getItems(session.id, { beforeSeq, limit: CHAT_PAGE * 10, messagesOnly: "chat" });
-    more = page.length === CHAT_PAGE * 10;
-    beforeSeq = page[0]?.seq ?? beforeSeq;
-    const read = [...page, ...unfinished];
-    const from = more ? read.findIndex(isUserItem) : 0;
-    unfinished = from < 0 ? read : read.slice(0, from);
-    const turns = from < 0 ? [] : read.slice(from);
-    if (!turns.length) continue;
-    unnamed.unshift(...turns.filter((item) => spoke(item) && !typedBy(item)));
-    const results = await postResults(sessions, session.id, turns, endSeq);
-    endSeq = turns[0]!.seq;
-    const shown = saidBy(visibleMessages([...turns, ...results].sort((a, b) => a.seq - b.seq)), typedBy(reply));
-    everyone.unshift(...shown);
-    tokens += countTokensUntilOverBudget(shown.map(({ text }) => text).join("\n\n"), room - tokens);
-    if (tokens > room)
+    if (!page.length) more = false;
+    else {
+      more = page.length === CHAT_PAGE * 10;
+      beforeSeq = page[0]!.seq;
+    }
+    const results = (await postResults(sessions, session.id, page, endSeq)).filter(
+      ({ isError, body }) => isError !== true && body.ok !== false,
+    );
+    const sent = new Set(results.map(({ callId }) => callId));
+    const read = [...page.filter(({ kind, callId }) => kind !== "ToolCall" || sent.has(callId)), ...results];
+    const start = page.find((item, i) => isUserItem(item) || (i > 0 && isAgentReply(page[i - 1]!)))?.seq;
+    const from = more ? (start ?? Infinity) : 0;
+    const rest = read.filter(({ seq }) => seq < from).sort((a, b) => a.seq - b.seq);
+    if (from !== Infinity) {
+      const turns = [...read.filter(({ seq }) => seq >= from), ...carried.flat()].sort((a, b) => a.seq - b.seq);
+      unnamed.unshift(...turns.filter((item) => spoke(item) && !typedBy(item)));
+      everyone.unshift(...saidBy(visibleMessages(turns), typedBy(reply)));
+      carried = [];
+      carriedTokens = 0;
+      tokens += count(turns);
+      endSeq = from;
+    }
+    carried.push(rest);
+    carriedTokens += count(rest.filter((item) => !isAgentReply(item)));
+    if (tokens + carriedTokens > room)
       return { why: `the conversation before this request is longer than the ${room} tokens the judge reads` };
   }
   const text = quote(everyone.filter(({ from }) => from !== "someone else"));
