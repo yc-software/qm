@@ -72,23 +72,16 @@
   (iokit-registry-entry-class "RootDomainUserClient")
 )
 
-(allow mach-lookup
-  (global-name "com.apple.system.opendirectoryd.libinfo")
-)
-
 (allow ipc-posix-sem)
 
-(allow mach-lookup
-  (global-name "com.apple.PowerManagement.control")
-)
-
 (allow file-read*)
-(allow mach-lookup
-  (global-name "com.apple.sysmond")
-  (global-name "com.apple.metadata.mds")
-  (global-name "com.apple.metadata.mds.legacy"))
 (allow ipc-posix-shm-read* (ipc-posix-name-prefix "apple.cfprefs."))
 (allow mach-lookup
+  (global-name "com.apple.system.opendirectoryd.libinfo")
+  (global-name "com.apple.PowerManagement.control")
+  (global-name "com.apple.sysmond")
+  (global-name "com.apple.metadata.mds")
+  (global-name "com.apple.metadata.mds.legacy")
   (global-name "com.apple.cfprefsd.daemon")
   (global-name "com.apple.cfprefsd.agent")
   (local-name "com.apple.cfprefsd.agent"))

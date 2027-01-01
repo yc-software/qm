@@ -3,7 +3,7 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const RESULT_TEXT_LIMIT = 100_000;
+const RESULT_EDGE_CHARS = 25_000;
 const PROFILE = readFileSync(path.join(import.meta.dirname, "shell.sb"), "utf8");
 const running = new Set();
 
@@ -16,24 +16,23 @@ function kill(child) {
 }
 
 function capture(stream) {
-  const half = RESULT_TEXT_LIMIT / 4;
   let head = "";
   let tail = "";
   let total = 0;
   stream.setEncoding("utf8");
   stream.on("data", (chunk) => {
     total += chunk.length;
-    if (head.length < half) {
-      const room = half - head.length;
+    if (head.length < RESULT_EDGE_CHARS) {
+      const room = RESULT_EDGE_CHARS - head.length;
       head += chunk.slice(0, room);
       chunk = chunk.slice(room);
     }
-    tail = (tail + chunk).slice(-half);
+    tail = (tail + chunk).slice(-RESULT_EDGE_CHARS);
   });
   return () => {
     const dropped = total - head.length - tail.length;
     return dropped > 0
-      ? `${head}\n[${dropped} characters omitted: computer.run keeps the first and last ${half}]\n${tail}`
+      ? `${head}\n[${dropped} characters omitted: computer.run keeps the first and last ${RESULT_EDGE_CHARS}]\n${tail}`
       : head + tail;
   };
 }
