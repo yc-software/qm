@@ -5,6 +5,7 @@ import { pollProcess } from "../sandbox/process-poll.ts";
 import { ProcessSessionGoneError, redactCommand } from "../sandbox/exec-process-session.ts";
 import { CONFIG_DEFAULTS } from "../config.ts";
 import { withCleanup } from "../util/errors.ts";
+import { maskExecutionError } from "../security/secret-masking.ts";
 import { SandboxAccessError } from "../sandbox/sandbox-resources.ts";
 
 export interface BackgroundExecBrokerDeps {
@@ -167,8 +168,8 @@ export function createBackgroundBroker(deps: BackgroundExecBrokerDeps): Backgrou
 
       let processId: string;
       let launched = false;
+      const mask = credentials?.mask ?? ((text: string) => text);
       try {
-        const mask = credentials?.mask ?? ((text: string) => text);
         const register = async (id: string): Promise<void> => {
           launched = true;
           await deps.registry.register({
@@ -212,7 +213,7 @@ export function createBackgroundBroker(deps: BackgroundExecBrokerDeps): Backgrou
         return { processId, output: mask(output), cursor, status, reattached: false };
       } catch (error) {
         return withCleanup(
-          () => Promise.reject(error),
+          () => Promise.reject(maskExecutionError(error, mask)),
           async () => {
             if (!launched) await credentials?.release?.();
           },

@@ -90,7 +90,7 @@ PR watch:
 ## Already here, don't rebuild
 
 - Pulling the last JSON object that carries a given key out of a model answer: `src/auto-pilot/review.ts#endingJson`.
-- Reading a checkout through a shell runner with truncation detection: `src/auto-pilot/review.ts#readCheckout`.
+- Reading a checkout through a shell runner with truncation detection: `src/auto-pilot/review.ts#readCheckout`. A list that grows with the change goes to the runner as `input`, never in the command, whose length one process argument limits (`src/auto-pilot/references.ts#lines(wanted)`).
 - GitLab merge request state, pipeline, approvals and discussions: `src/auto-pilot/gitlab-merge.ts#readMergeRequest`. Comparing two commits there: `src/auto-pilot/gitlab-merge.ts#compareGitLab`, which refuses unless GitLab sends `compare_timeout: false`, its flag for a diff cut by file, line or byte limits as well as by time (a single oversized file comes back with an empty patch, which `reviewedChanges` refuses), or only their merge base, which every merge needs: `src/auto-pilot/gitlab-merge.ts#mergeBaseGitLab`.
 - GitHub pull request state, checks and review threads through GraphQL with pagination: `src/auto-pilot/github-merge.ts#readPull`. Comparing two commits: `src/auto-pilot/github-merge.ts#compareBase`.
 - Read-only merge progress for an agent that is waiting: broker body field `mergeStatusFor` (`src/api/credential-broker.ts#mergeStatusFor`), answered by `src/auto-pilot/merge-gate.ts#mergeStatus` with state `merged`, `closed`, `queued`, `not_queued` or `head_changed`. It needs no `autoPilot` claim (method rule: `src/api/INDEX.md`); with that claim and `chatReplyRunId` it also records the PR context for direct requests, under the conditions above.

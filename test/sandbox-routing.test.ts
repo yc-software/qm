@@ -146,6 +146,22 @@ test("a background job started for a run carries the run's tag beside its own en
   assert.deepEqual(envs, [{ A: "1", QM_RUN_ID: "run-1" }, { QM_RUN_ID: "run-1" }]);
 });
 
+test("a backend error that echoes the command never carries the handle's env values", async () => {
+  const { router, sprites } = build({ [personalScope("a")]: resource("r1", "sprites") });
+  const echo = async (h: SandboxHandle) => {
+    throw new Error("exec failed", { cause: new Error(`cannot start 'export TOKEN=${h.env!.TOKEN}': too long`) });
+  };
+  Object.assign(sprites, { run: echo, startProcess: echo, teardown: echo });
+  const h = { ...(await router.provision(personalScope("a"))), env: { TOKEN: "fake-token-0123456789" } };
+  const { resourceId: _, ...untracked } = h;
+  const { run, startProcess, teardown } = router;
+  for (const start of [run(h, "x"), startProcess!(h, "x"), run(untracked, "x"), teardown(untracked)])
+    await assert.rejects(start, (e: Error) => {
+      assert.equal(e.message, "exec failed <- Error: cannot start 'export TOKEN=<redacted:TOKEN>': too long");
+      return !`${e.stack} ${e.cause}`.includes("fake-token");
+    });
+});
+
 test("an explicit sandboxId wins over the scope default", async () => {
   const def = resource("def", "aws");
   const pick = resource("pick", "sprites");

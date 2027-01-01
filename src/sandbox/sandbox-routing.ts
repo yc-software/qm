@@ -4,6 +4,7 @@ import { RUN_TAG_ENV, takeLoadSample, withLoadProbe, type LoadSample } from "./l
 import { traceElapsed } from "../../plugins/chassis/src/error-reporting.ts";
 import { bootTenant, tenancyBooted } from "../tenants/boot.ts";
 import { boundTenant } from "../tenants/context.ts";
+import { createSecretValueMasker, maskExecutionError } from "../security/secret-masking.ts";
 import type { ScopeId } from "../types.ts";
 import { swallow, swallowAs } from "../util/errors.ts";
 import {
@@ -103,10 +104,19 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
     return sandbox;
   };
 
-  const useHandle = <T>(handle: SandboxHandle, action: () => Promise<T>, lock?: "shared" | "exclusive"): Promise<T> =>
-    handle.resourceId
-      ? resources.use({ id: handle.resourceId, backend: handle.backend ?? defaultBackend }, action, lock)
-      : action();
+  const useHandle = async <T>(
+    handle: SandboxHandle,
+    action: () => Promise<T>,
+    lock?: "shared" | "exclusive",
+  ): Promise<T> => {
+    try {
+      return await (handle.resourceId
+        ? resources.use({ id: handle.resourceId, backend: handle.backend ?? defaultBackend }, action, lock)
+        : action());
+    } catch (error) {
+      throw maskExecutionError(error, createSecretValueMasker(handle.env));
+    }
+  };
 
   const resourceFor = (scopeId: string, sandboxId: string | undefined) =>
     sandboxId !== undefined ? resources.get(sandboxId) : resources.resolve(scopeId);
@@ -209,7 +219,7 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
 
     async run(handle, command, execOpts?: ExecOptions): Promise<ExecResult> {
       const resourceId = handle.resourceId;
-      if (!resourceId) return forHandle(handle).run(handle, command, execOpts);
+      if (!resourceId) return useHandle(handle, () => forHandle(handle).run(handle, command, execOpts));
       const result = await useHandle(handle, () =>
         forHandle(handle).run(handle, withLoadProbe(command, handle.runId), execOpts),
       );
@@ -251,7 +261,7 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
     },
     teardown(handle, tdOpts?: TeardownOptions): Promise<void> {
       const resourceId = handle.resourceId;
-      if (!resourceId) return forHandle(handle).teardown(handle, tdOpts);
+      if (!resourceId) return useHandle(handle, () => forHandle(handle).teardown(handle, tdOpts));
       if (tdOpts?.destroy) {
         pressureEpisodes.delete(resourceId);
         loadWrites.delete(resourceId);

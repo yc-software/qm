@@ -128,6 +128,7 @@ export async function runE2bScript(session: E2bSession, script: string, timeoutS
   });
   return { stdout: r.stdout, stderr: r.stderr, code: r.exitCode, timedOut: r.exitCode === 124 };
 }
+const RUN_SCRIPT = 'eval "unset QM_SCRIPT; $QM_SCRIPT"';
 const ALL_TRAFFIC = "0.0.0.0/0";
 
 const HOSTNAME_MATCHED_PORTS: Record<string, string> = { "http:": "80", "https:": "443" };
@@ -226,7 +227,7 @@ export function createSdkE2bClient(opts: SdkE2bClientOptions): E2bClient {
         await cover(timeoutMs);
         let handle: Awaited<ReturnType<SdkSandbox["commands"]["run"]>>;
         try {
-          handle = await sbx.commands.run(command, { background: true, timeoutMs });
+          handle = await sbx.commands.run(RUN_SCRIPT, { background: true, timeoutMs, envs: { QM_SCRIPT: command } });
         } catch (err) {
           if (isSandboxGone(lib, err)) throw new E2bCommandLostError(sbx.sandboxId, errText(err));
           throw err;
