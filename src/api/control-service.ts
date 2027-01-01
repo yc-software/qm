@@ -146,7 +146,8 @@ const unsigned: SignOff = async () => false;
 const LOOP_OWNER_ONLY = {
   ok: false,
   code: "forbidden",
-  message: "Only the loop owner, with their own authority, can run or schedule its loop.",
+  message:
+    "Only the loop owner can run or schedule its loop. They can ask for it themselves, in a message of their own.",
 } as const;
 
 export interface CronPatchRequest {
