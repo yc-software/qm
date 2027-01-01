@@ -1,6 +1,6 @@
 import { inTenant } from "../tenants/claim.ts";
 import type { ModelAccount } from "../resolution/config-store.ts";
-import { isSystemActor, personaSlackAccount } from "../types.ts";
+import { type PendingApproval, isSystemActor, personaSlackAccount } from "../types.ts";
 import { AUTOMATION_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 import { surfaceClient } from "../../plugins/chassis/src/client-surface.ts";
 import { externalSlackRequestAllowed } from "../resolution/external-slack.ts";
@@ -407,16 +407,11 @@ export function createTurnMethods(
         const shown = session
           ? await pendingApprovalForSession(session.id, { blockingOnly: false, viewer: actor.id })
           : [];
-        const runnable = new Set(shown.filter((a) => a.executesOnApprove).map((a) => a.requestId));
+        const decided = shown.find((a) => a.requestId === decision.requestId);
+        const joins = (a: PendingApproval) => !decision.approved || a.webhookOrigin === decided?.webhookOrigin;
+        const runnable = new Set(shown.filter((a) => a.executesOnApprove && joins(a)).map((a) => a.requestId));
         runnable.delete(decision.requestId);
-        const cards = session
-          ? await deps.approvals?.selectEntries({ where: { field: "sessionId", anyOfFold: [session.id] } })
-          : undefined;
-        const hooked = new Set(cards?.filter(([, card]) => fromWebhook(card.request?.origin)).map(([id]) => id));
-        const mine = hooked.has(decision.requestId);
-        const also = [...new Set(asked)].filter(
-          (id) => runnable.has(id) && (!decision.approved || hooked.has(id) === mine),
-        );
+        const also = [...new Set(asked)].filter((requestId) => runnable.has(requestId));
         req = { ...req, approval: also.length ? { ...decision, also } : decision };
       }
       const approvedRequest = req.approval ? (await deps.approvals?.get(req.approval.requestId))?.request : undefined;
