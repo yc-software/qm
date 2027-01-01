@@ -395,37 +395,29 @@ test("setDestination(undefined) removes the destination field", async () => {
   assert.equal("destination" in ((await store.get(cron.id)) ?? {}), false);
 });
 
-test("create dedups a byte-identical retry: same input inserts once and returns the same id", async () => {
-  const store = newStore();
-  const input = {
-    ...base,
-    schedule: { everyMs: 60_000, firstFireAt: 1_000_000 },
-    message: "ping",
-    destination: { type: "slack", target: "C1" },
-  };
-  const a = await store.create(input);
-  const b = await store.create(input);
-  assert.equal(b.id, a.id, "the retry returns the first record, not a new one");
-  assert.equal((await store.list()).length, 1, "only one cron was inserted");
-});
-
-test("create dedups a retry that omits firstFireAt (the reported {everyMs} blind-retry case)", async (t) => {
+test("create dedups a retry: identical input, an {everyMs} retry later on and reordered schedule fields insert once", async (t) => {
   let now = 1_000_000;
   t.mock.method(Date, "now", () => now);
-  const store = newStore();
-  const a = await store.create({ ...base, schedule: { everyMs: 60_000 } });
-  now += 2_600;
-  const b = await store.create({ ...base, schedule: { everyMs: 60_000 } });
-  assert.equal(b.id, a.id, "a {everyMs} retry dedups despite the firstFireAt being filled per-call");
-  assert.equal((await store.list()).length, 1);
-});
-
-test("create dedups across schedule-field ordering (semantically identical requests collide)", async () => {
-  const store = newStore();
-  const a = await store.create({ ...base, schedule: { everyMs: 60_000, firstFireAt: 1_000_000 } });
-  const b = await store.create({ ...base, schedule: { firstFireAt: 1_000_000, everyMs: 60_000 } });
-  assert.equal(b.id, a.id);
-  assert.equal((await store.list()).length, 1);
+  const input = { ...base, message: "ping", destination: { type: "slack", target: "C1" } };
+  const retries: Array<[Cron["schedule"], Cron["schedule"]]> = [
+    [
+      { everyMs: 60_000, firstFireAt: 1_000_000 },
+      { everyMs: 60_000, firstFireAt: 1_000_000 },
+    ],
+    [{ everyMs: 60_000 }, { everyMs: 60_000 }],
+    [
+      { everyMs: 60_000, firstFireAt: 1_000_000 },
+      { firstFireAt: 1_000_000, everyMs: 60_000 },
+    ],
+  ];
+  for (const [first, retry] of retries) {
+    const store = newStore();
+    const a = await store.create({ ...input, schedule: first });
+    now += 2_600;
+    const b = await store.create({ ...input, schedule: retry });
+    assert.equal(b.id, a.id, JSON.stringify(retry));
+    assert.equal((await store.list()).length, 1, JSON.stringify(retry));
+  }
 });
 
 test("create does NOT dedup when any keyed field differs (distinct requests stay distinct)", async () => {
