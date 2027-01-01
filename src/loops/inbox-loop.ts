@@ -41,11 +41,18 @@ export function inboxPlaybook(source: string, voiceProfile?: string): string {
   ].join("\n");
 }
 
+export async function defaultInboxLoops(store: LoopStore, owner: string): Promise<Loop[]> {
+  const mine = (await store.list()).filter((loop) => loop.ownerScopeId === scopeId("personal", owner));
+  return Object.keys(INBOX_SOURCE_NAMES).flatMap(
+    (source) => mine.find((loop) => loop.surface === `inbox:${source}`) ?? [],
+  );
+}
+
 export async function ensureDefaultInboxLoops(store: LoopStore, owner: string): Promise<Loop[]> {
   const loops: Loop[] = [];
-  const mine = (await store.list()).filter((loop) => loop.ownerScopeId === scopeId("personal", owner));
+  const found = await defaultInboxLoops(store, owner);
   for (const [source, { loopName: name }] of Object.entries(INBOX_SOURCE_NAMES)) {
-    const existing = mine.find((loop) => loop.surface === `inbox:${source}`);
+    const existing = found.find((loop) => loop.surface === `inbox:${source}`);
     if (existing) {
       loops.push(existing);
       continue;

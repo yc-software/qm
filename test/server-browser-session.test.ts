@@ -225,13 +225,12 @@ test("apps-only sign-ins are refused", async () => {
   });
 });
 
-test("impersonation refuses browser writes and inbox setup or connected reads before dispatch", async () => {
+test("impersonation refuses browser writes and connected reads before dispatch", async () => {
   await withServer(async (base) => {
     const cookie = `${sessionCookie({ sub: "admin-alice" })}; ${impersonationCookie("admin-alice", "carol")}`;
     const writes = [...API_ALIASES.keys()].filter((key) => !key.startsWith("GET "));
     for (const alias of [
       ...writes,
-      "GET /api/inbox",
       "GET /api/inbox/sent",
       "GET /api/inbox/sent/example",
       "GET /api/loops/example/items/example/image",

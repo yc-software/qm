@@ -90,3 +90,77 @@ for (const path of [`/s/${SESSION.id}`, "/settings/connections"])
       await h.close();
     }
   });
+
+for (const impersonatedBy of ["admin", undefined])
+  test(`the inbox ${impersonatedBy ? "is view-only while impersonating" : "keeps its controls for its owner"}`, async () => {
+    const entry = {
+      id: "i-1",
+      loopId: "email",
+      dedupeKey: "t-1",
+      state: "held",
+      source: "gmail",
+      sourcePayload: {
+        title: "Launch plan",
+        from: "Ada",
+        snippet: "Can you review?",
+        images: ["https://x.test/a.png"],
+      },
+      proposal: { data: { body: "Will do." }, by: "agent", at: 1 },
+      thread: [],
+      updatedAt: 1,
+    };
+    const loop = { id: "email", name: "Email", source: "gmail", sources: ["gmail"], count: 1, syncCron: null };
+    const writes: string[] = [];
+    const h = await harness({
+      path: "/inbox",
+      api: (asked, init) => {
+        if ((init?.method ?? "GET") !== "GET") writes.push(asked);
+        if (asked === "/me")
+          return Response.json({
+            user: "tester",
+            personalScope: "personal:tester",
+            org: "test",
+            permissions: ["inbox"],
+            impersonatedBy,
+          });
+        if (asked.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
+        if (asked.startsWith("/api/inbox?itemId=")) return Response.json({ item: entry, outputs: [] });
+        if (asked.startsWith("/api/inbox?"))
+          return Response.json({
+            filter: new URL(asked, "http://localhost").searchParams.get("filter") ?? "human",
+            selected: [loop],
+            available: [{ ...loop, selected: true }],
+            items: asked.includes("view=") ? [] : [entry],
+            total: 1,
+            nextCursor: null,
+          });
+        if (asked.startsWith("/api/loops/email/items/i-1")) return Response.json({ item: entry, outputs: [] });
+        return undefined;
+      },
+    });
+    const offered = (selector: string): number =>
+      [...document.querySelectorAll<HTMLButtonElement>(selector)].filter((control) => !control.disabled).length;
+    try {
+      h.releaseSessions();
+      await h.boot();
+      await settle(() => document.querySelector(".inbox-item-row") !== null);
+      assert.match(document.querySelector(".inbox-item-row")?.textContent ?? "", /Can you review\?/);
+      const expected = impersonatedBy ? 0 : 1;
+      for (const control of [".inbox-item-dismiss", ".inbox-add-loop", ".inbox-setup-action"])
+        assert.equal(offered(control), expected, control);
+      const filter = () => document.querySelector(".inbox-email-filter-control .menu-button")?.textContent ?? "";
+      document.querySelector<HTMLButtonElement>(".inbox-email-filter-control .menu-option")!.click();
+      await settle(() => filter().includes("Everything"));
+      assert.equal(filter().includes("Everything"), Boolean(impersonatedBy));
+      document.querySelector<HTMLButtonElement>(".inbox-item-row")!.click();
+      await settle(() => document.querySelector(".inbox-draft-body") !== null);
+      assert.equal(document.querySelector<HTMLTextAreaElement>(".inbox-draft-body")?.value, "Will do.");
+      assert.equal(offered(".inbox-draft-body"), expected);
+      assert.equal(offered(".inbox-suggest-chip.primary"), expected);
+      assert.equal(document.querySelectorAll(".inbox-image").length, expected);
+      if (impersonatedBy) assert.deepEqual(writes, []);
+      assert.ok(!h.requests.some((asked) => asked.startsWith("/api/inbox/sent")));
+    } finally {
+      await h.close();
+    }
+  });

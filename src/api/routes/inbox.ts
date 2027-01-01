@@ -1,6 +1,6 @@
 import type { Loop } from "../../loops/types.ts";
 import type { LoopItemSummary } from "../../loops/item-ledger.ts";
-import { ensureDefaultInboxLoops, inboxSource } from "../../loops/inbox-loop.ts";
+import { defaultInboxLoops, ensureDefaultInboxLoops, inboxSource } from "../../loops/inbox-loop.ts";
 import {
   compareKeys,
   consolidates,
@@ -70,12 +70,11 @@ export async function inboxView(ctx: ApiCtx): Promise<InboxView | null> {
   const acting = actingPrincipal(ctx);
   if (!acting) return null;
   if (!(await inboxPreviewEnabled(ctx.deps, acting.actorId))) return reply(403, { error: "feature_disabled" });
-  const defaults = await ensureDefaultInboxLoops(deps.store, acting.actorId);
+  const viewOnly = Boolean(ctx.actor?.imp);
+  const defaults = await (viewOnly ? defaultInboxLoops : ensureDefaultInboxLoops)(deps.store, acting.actorId);
   const id = uiStateId(acting.actorId, "inbox-loops");
-  const pref = await preferences.putIfAbsent(id, {
-    value: defaults.map((loop) => loop.id),
-    updatedAt: Date.now(),
-  });
+  const initial = { value: defaults.map((loop) => loop.id), updatedAt: Date.now() };
+  const pref = viewOnly ? ((await preferences.get(id)) ?? initial) : await preferences.putIfAbsent(id, initial);
   const loops = (await deps.store.list()).filter((loop) => loop.state !== "archived");
   const permissions = await ctx.app.loopAdministration(acting.capability ?? acting, loops);
   const available = loops.filter((_loop, i) => permissions[i]);
@@ -206,7 +205,7 @@ async function inbox(ctx: ApiCtx): Promise<void> {
 export const inboxRoutes: ReadonlyArray<Route<ApiCtx>> = withActor(
   "query.principalId",
   forInboxLoopsPeople([
-    { method: "GET", path: "/v1/inbox", browser: "self", auth: "source", handle: inbox },
+    { method: "GET", path: "/v1/inbox", auth: "source", handle: inbox },
     { method: "POST", path: "/v1/inbox/selection", auth: "source", handle: inbox },
   ]),
 );
