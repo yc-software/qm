@@ -106,7 +106,8 @@ test("a running goal turn takes its worker's queued messages once, under its lea
     "only acknowledged deliveries, in order, never the turn's own message or one still being delivered",
   );
   assert.equal((await f.service.queuedMessages(input, { webhookTurn: true })).length, 4);
-  assert.doesNotMatch(JSON.stringify(await f.service.read(await f.workerCaller(worker!.id), {})), /run this/);
+  const shown = (await f.service.read(await f.workerCaller(worker!.id), {})).map((message) => message.text);
+  assert.deepEqual([shown.includes(note.text), shown.includes("run this")], [true, false]);
   await assert.rejects(f.service.handOver({ ...input, runLeaseToken: "stale" }, [replacement.id]));
   const handed = await f.service.handOver(input, [replacement.id, note.id, unacknowledged.id]);
   assert.deepEqual(

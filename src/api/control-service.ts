@@ -24,7 +24,7 @@ import {
   type ActingClaims,
   type CapabilityClaims,
 } from "../auth/capability-token.ts";
-import { webhookMark } from "../core/turn-origin.ts";
+import { webhookEditMark, webhookMark } from "../core/turn-origin.ts";
 import {
   cronFireReadsNotes,
   describeRunNowRefusal,
@@ -760,7 +760,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       } else if (before.script && (req.script === null || req.text !== undefined)) patch.script = null;
       if (changesInstructions) Object.assign(patch, await cronTaskRewrite(app, before, capability));
       if (!cronPatchChanges(before, patch)) return { ok: true, cron: before };
-      Object.assign(patch, webhookMark(capability));
+      Object.assign(patch, webhookEditMark(capability, patch));
       try {
         const cron = await app.updateCron(id, patch, capability, trialIn(before, capability));
         if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
@@ -857,8 +857,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const auth = await authorizedCron(id, capability, false, enabled ? administersCron : retiresCron);
       if (!auth.ok) return auth;
       if (auth.cron.enabled === enabled) return { ok: true, cron: auth.cron };
-      const mark = webhookMark(capability);
-      if (enabled && mark.webhookOrigin) await app.updateCron(id, { enabled, archived: false, ...mark }, capability);
+      const mark = webhookEditMark(capability, { enabled });
+      if (mark.webhookOrigin) await app.updateCron(id, { enabled, archived: false, ...mark }, capability);
       else await app.setCronEnabled(id, enabled);
       await notifyEdit(auth.cron, capability, [`enabled=${enabled}`]);
       const after = await app.getCron(id);

@@ -124,6 +124,7 @@ export function createWebhookReceiver(deps: WebhookReceiverDeps): WebhookReceive
           securityScreenData: event.securityScreenData,
           fireKey,
           surface: "webhook",
+          webhookOrigin: true,
           sourceId: wh.id,
           redrivesHandOff: true,
           ...ownerPersona(wh.ownerScopeId),

@@ -202,6 +202,11 @@ function callerMark(caller: SwarmCaller): { webhookOrigin?: true } {
   return caller.kind === "agent" ? webhookMark(caller.claims) : {};
 }
 
+function mayReceive(swarm: Swarm, recipientId: string, message: SwarmMessage, webhookWork: boolean): boolean {
+  if (recipientId === swarm.id) return true;
+  return ownerDirected(swarm, message.actorId) && (webhookWork || !message.webhookOrigin);
+}
+
 function bindWorkAuthority(caller: SwarmCaller, auth: Authority, swarm: Swarm): void {
   assertCallerMayDirect(caller, auth, swarm);
   if (!ownerDirected(swarm, auth.actorId))
@@ -946,17 +951,14 @@ export function createSwarmService(deps: {
       )
         throw new Error("invalid read bounds");
       const deadline = Date.now() + waitMs;
+      const seesWebhookWork = caller.kind === "human" || callerMark(caller).webhookOrigin === true;
       const pick = (current: Swarm) =>
         current.messages
           .filter(
             (message) =>
               message.seq > after &&
               (!options.replyTo || message.replyTo === options.replyTo) &&
-              (auth.memberId === current.id || ownerDirected(current, message.actorId)) &&
-              (auth.memberId === current.id ||
-                caller.kind === "human" ||
-                callerMark(caller).webhookOrigin ||
-                !message.webhookOrigin),
+              mayReceive(current, auth.memberId, message, seesWebhookWork),
           )
           .slice(0, 32);
       for (;;) {
@@ -1057,8 +1059,7 @@ export function createSwarmService(deps: {
       const swarm = await store.get(target.swarmId);
       if (!swarm || (input.botActor && !botMayDirect(swarm, input.actor.id))) return [];
       const mine = swarm.messages.filter((message) => {
-        if (target.recipientId !== swarm.id && !ownerDirected(swarm, message.actorId)) return false;
-        if (target.recipientId !== swarm.id && message.webhookOrigin && !options.webhookTurn) return false;
+        if (!mayReceive(swarm, target.recipientId, message, options.webhookTurn === true)) return false;
         const state = message.notifications[target.recipientId]?.state;
         return state === "mailbox" || (state === "queued" && !options.mailboxOnly);
       });

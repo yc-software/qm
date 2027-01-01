@@ -530,7 +530,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
         kind: "automation",
         fire: true,
         ...(spec.requireCronApprovals ? { requireCronApprovals: true } : {}),
-        ...(spec.webhookOrigin || spec.surface === "webhook" ? { webhookOrigin: true } : {}),
+        ...(spec.webhookOrigin ? { webhookOrigin: true } : {}),
         ...(spec.securityScreenData !== undefined ? { screenData: spec.securityScreenData } : {}),
         ...(spec.destination && deliverable ? { destination: spec.destination } : {}),
       },

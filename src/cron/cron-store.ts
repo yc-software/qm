@@ -224,9 +224,7 @@ function cronFields(patch: CronPatch): Partial<Cron> {
   if (patch.forkedAt !== undefined) fields.forkedAt = patch.forkedAt;
   if (patch.sharedFrom === null) fields.sharedFrom = undefined;
   if (patch.fullAutonomy !== undefined) fields.fullAutonomy = patch.fullAutonomy ?? undefined;
-  const onlyDisables =
-    fields.enabled === false && Object.keys(fields).every((key) => key === "enabled" || key === "archived");
-  if (patch.webhookOrigin && !onlyDisables) fields.webhookOrigin = true;
+  if (patch.webhookOrigin) fields.webhookOrigin = true;
   return fields;
 }
 

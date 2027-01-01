@@ -31,6 +31,14 @@ export function webhookMark(caller: { origin?: string; webhookOrigin?: true } | 
   return caller?.webhookOrigin || caller?.origin === "webhook" ? { webhookOrigin: true } : {};
 }
 
+export function webhookEditMark(
+  caller: Parameters<typeof webhookMark>[0],
+  { enabled, archived, state, ...content }: { enabled?: boolean; archived?: boolean; state?: string },
+): ReturnType<typeof webhookMark> {
+  const stops = enabled === false || archived === true || (state !== undefined && state !== "enabled");
+  return stops && Object.keys(content).length === 0 ? {} : webhookMark(caller);
+}
+
 function sentViaToken(origin: TurnOrigin): boolean {
   return origin.kind === "human" && origin.viaToken === true;
 }
