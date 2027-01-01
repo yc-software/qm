@@ -2955,7 +2955,7 @@ export function createChatSurface(
       }
       <span class="bg-row-meta">started ${relTime(j.startedAt)} · ${status}</span>
     `;
-    if (impersonating()) return html`<div class="bg-row watch"><div class="bg-row-head static">${head}</div></div>`;
+    if (impersonating()) return html`<div class="bg-row"><div class="bg-row-head static">${head}</div></div>`;
     return html`
       <div class="bg-row ${open ? "open" : ""}">
         <button

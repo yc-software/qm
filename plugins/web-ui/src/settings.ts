@@ -572,7 +572,12 @@ function generalPane(): TemplateResult {
 }
 
 function connectionsPane(): TemplateResult {
-  if (impersonating()) return html`<p class="readonly-banner">Connections are unavailable while impersonating.</p>`;
+  if (impersonating())
+    return html`<div class="settings-card">
+      <div class="settings-row">
+        <div class="settings-row-note">Connections are unavailable while impersonating.</div>
+      </div>
+    </div>`;
   return html`
     <div class="settings-general">
       <div class="settings-connections">
