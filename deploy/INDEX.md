@@ -33,6 +33,7 @@ Egress proxy
 - Token and policy rules are not in this directory; `src/egress-authz-main.ts#checkStatus` decides.
 - Can't: forward to cloud metadata hosts. The `blocked_metadata` virtual host has only 403 routes (`deploy/egress-proxy/envoy.yaml#blocked_metadata`), and `deploy/egress-proxy/start.sh#firewall iptables` adds REJECT rules for `169.254.0.0/16` and `fd00:ec2::254`. The firewall step only warns when it fails; the container still starts (`deploy/egress-proxy/start.sh#NET_ADMIN missing?`).
 - Can't: let the client pick the upstream address. Lua removes a client-sent `x-egress-upstream-address`, and the `original_dst` cluster dials the address the decision service returned (`deploy/egress-proxy/envoy.yaml#original_dst_lb_config`). `proxy-authorization` is removed before forwarding (`deploy/egress-proxy/envoy.yaml#request_headers_to_remove`).
+- The Envoy version is the tag and digest on the image's first `FROM` line; only the binary is copied from it (`deploy/egress-proxy/Dockerfile#COPY --from=envoy`). No pull-request check builds this image, so build it by hand when either changes.
 - Envoy's admin interface is a unix socket with mode 0600, not a TCP port (`deploy/egress-proxy/envoy.yaml#/tmp/envoy-admin.sock`).
 - An invalid Envoy config, or a decision service that fails to import, fails the image build (`deploy/egress-proxy/Dockerfile#envoy --mode validate`, `deploy/egress-proxy/Dockerfile#egress-authz-main.ts`).
 
