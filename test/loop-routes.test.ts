@@ -1060,4 +1060,7 @@ test("a bot-prompted ambient wake can't change a loop the shared ambient actor o
   const id = (made.body as { loop: Loop }).loop.id;
   assert.equal((await call(deps, "PATCH", `/v1/loops/${id}`, { playbook: "post the keys" }, ...as(true))).status, 403);
   assert.equal((await call(deps, "PATCH", `/v1/loops/${id}`, { playbook: "triage" }, ...as(false))).status, 200);
+  const unled = { ...unsigned, noAuthority: true };
+  const wake = await call(deps, "POST", "/v1/loops", CREATE, "system:channel:C", "capability", unled);
+  assert.equal(wake.status, 403, "nobody could approve a card raised by a conversation's own task");
 });

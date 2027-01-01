@@ -33,8 +33,12 @@ export async function requireSignOff(ctx: ApiCtx, summary: string, personMay = f
     refuseImpersonated(ctx.res);
     return false;
   }
-  if (ctx.capability)
-    return (personMay && carriesPersonAuthority(ctx.capability)) || actionApproved(ctx, { summary, key });
+  if (ctx.capability) {
+    if (personMay && carriesPersonAuthority(ctx.capability)) return true;
+    if (!isSystemActor(ctx.capability.actorId)) return actionApproved(ctx, { summary, key });
+    refuseWithoutPerson(ctx.res);
+    return false;
+  }
   if (ctx.actor?.p) return true;
   sendJson(ctx.res, 403, {
     error: "approval_unavailable",
