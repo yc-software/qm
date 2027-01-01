@@ -44,7 +44,7 @@ import { fireAndForgetMark } from "./fire-and-forget";
 import { icon } from "./icons";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
 import type { DensityTier } from "./density";
-import { appState } from "./shell-state";
+import { appState, impersonating } from "./shell-state";
 import { renderSidebarTop, switchView, syncDocumentTitle, syncUrlFromState } from "./shell";
 import {
   createConversation,
@@ -1099,7 +1099,7 @@ function sessionActionItems(sessionId: string, panelId: string): SessionAction[]
       },
     });
   }
-  if (appState.me?.impersonatedBy) return items;
+  if (impersonating()) return items;
   items.push(
     {
       label: "Share conversation",

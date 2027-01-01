@@ -72,7 +72,7 @@ import { modelSupportsFastMode } from "./pi-models";
 import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
 import { isLinkedRootConversation } from "./session-list.ts";
 import { bumpSessionActivity, dropPendingSession, refreshSessions, renderList } from "./sessions";
-import { appState, freshThreadRef, personasState } from "./shell-state";
+import { appState, freshThreadRef, impersonating, personasState } from "./shell-state";
 import {
   base64ToBytes,
   base64ToText,
@@ -701,12 +701,17 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function allowsFileAttachments(): boolean {
-    return !isLinkedRootConversation(ctx.chat.state.forkSession);
+    return !impersonating() && !isLinkedRootConversation(ctx.chat.state.forkSession);
   }
 
   function composerForm(agent: Agent, header: TemplateResult | typeof nothing = nothing): TemplateResult {
-    if (appState.me?.impersonatedBy)
-      return html`<div class="readonly-banner">You can’t send messages while impersonating.</div>`;
+    if (impersonating()) {
+      const approvals = ctx.chat.activePendingApprovals();
+      return html`<div class="composer-wrap">
+        ${header} ${approvals.length ? composerApprovalPanel(approvals) : nothing}
+        <div class="composer-note inline" role="status">You can’t send messages while impersonating.</div>
+      </div>`;
+    }
     const slack = options.slack;
     const activeRuntimeConfig = getRuntimeConfig(scopeKey());
     const selectedModel = currentModelOption();
@@ -1111,7 +1116,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
                     >${q.text || (q.hasAttachments ? "(files)" : "")}</span
                   >
                   ${
-                    appState.me?.impersonatedBy
+                    impersonating()
                       ? nothing
                       : html`${
                             isLinkedRootConversation(ctx.chat.state.forkSession)
@@ -1238,7 +1243,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function composerApprovalPanel(approvals: PendingApproval[], docked = false): TemplateResult {
     const resolving = ctx.chat.state.resolvingApprovals;
-    const busy = resolving.size > 0 || Boolean(appState.me?.impersonatedBy);
+    const busy = resolving.size > 0 || impersonating();
     const decide = (decision: ApprovalAnswer): void => {
       if (resolving.has(decision.requestId)) return;
       widened.delete(cardKey(approvals));
@@ -1579,6 +1584,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function readyToSend(): boolean {
+    if (impersonating()) return false;
     if (options.slack) return !composerState.processingFiles && !submitting;
     if (!currentModelOption()) return false;
     return (
@@ -2481,7 +2487,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   function keyboardApproval(): (() => void) | null {
     const docked = dockedApprovals();
     if (
-      appState.me?.impersonatedBy ||
       !ctx.visible() ||
       !docked.length ||
       composerState.draft.trim() ||

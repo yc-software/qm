@@ -34,7 +34,7 @@ import {
   toggleSessionMenu,
 } from "./sessions";
 import { switchView } from "./shell";
-import { appState, personasState } from "./shell-state";
+import { impersonating, personasState } from "./shell-state";
 import { tip } from "./tooltip";
 
 const AVATAR_SIZE = 32;
@@ -202,7 +202,7 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
       <div class="bot-inbox-top">
         <h2>Bots</h2>
         ${
-          appState.me?.impersonatedBy
+          impersonating()
             ? nothing
             : html`<button
                 class="icon-btn"

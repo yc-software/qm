@@ -19,6 +19,7 @@ import { Download, LogOut, Monitor, Moon, Sun, type IconNode } from "lucide";
 import { icon } from "./icons";
 import { switchTrack } from "./switch";
 import { appState, can, signOut } from "./shell";
+import { impersonating } from "./shell-state";
 import { hashTarget, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { brandName, fieldSelect } from "./ui";
 import { reportHandledError } from "./browser-errors";
@@ -571,8 +572,7 @@ function generalPane(): TemplateResult {
 }
 
 function connectionsPane(): TemplateResult {
-  if (appState.me?.impersonatedBy)
-    return html`<p class="readonly-banner">Connections are unavailable while impersonating.</p>`;
+  if (impersonating()) return html`<p class="readonly-banner">Connections are unavailable while impersonating.</p>`;
   return html`
     <div class="settings-general">
       <div class="settings-connections">

@@ -14,6 +14,7 @@ import { errMessage } from "../../chassis/src/errors";
 import { transcriptModel } from "./model-options";
 import { repliesAsViewer } from "./session-list";
 import { appState } from "./shell";
+import { impersonating } from "./shell-state";
 
 export type ReadOnlySessionDeps = {
   slackOutbox: SlackOutbox;
@@ -64,7 +65,7 @@ export function createReadOnlySession(deps: ReadOnlySessionDeps): ReadOnlySessio
     pendingApprovals = [];
     const priorReply = sameSession ? container.querySelector<SlackReply>("qm-slack-reply") : null;
     replyEl =
-      repliesAsViewer(s) && !appState.me?.impersonatedBy
+      repliesAsViewer(s) && !impersonating()
         ? (priorReply ?? (document.createElement("qm-slack-reply") as SlackReply))
         : null;
     if (replyEl) {

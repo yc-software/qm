@@ -85,6 +85,7 @@ import {
   splitPinned,
   upsertSessions,
   withPendingSession,
+  isLinkedRootConversation,
   withoutUnsentPending,
   type RecentItem,
   type ChatBrowseStatus,
@@ -119,6 +120,7 @@ import {
   syncDocumentTitle,
   syncUrlFromState,
 } from "./shell";
+import { impersonating } from "./shell-state";
 import { newChatDraftKey, saveDraft } from "./drafts";
 import { beginNavigation, endNavigation } from "./url-history";
 import { allConversations, isLiveConversation, mainConversation } from "./conversations";
@@ -171,7 +173,6 @@ type SessionPatch = {
   unread?: boolean;
 };
 let keptUnreadId: string | null = null;
-const readFailedAt = new Map<string, number>();
 const sessionPatchTails = new Map<string, Promise<void>>();
 const sessionPatchVersions = new Map<string, number>();
 let sessionPatchGeneration = 0;
@@ -338,7 +339,6 @@ export function resetSessionsState(): void {
   sessionPatchEpoch++;
   sessionPatchTails.clear();
   sessionPatchVersions.clear();
-  readFailedAt.clear();
   for (const t of treeRefreshes.values()) if (t.timer) clearTimeout(t.timer);
   treeRefreshes.clear();
   unseenThreadRows.clear();
@@ -1160,7 +1160,7 @@ function chatPageRow(s: CoreSession, sharedBy?: string): TemplateResult {
         </span>
       </a>
       ${
-        s.id && !appState.me?.impersonatedBy
+        s.id && !impersonating()
           ? html`<span
               class="chat-row-actions ${sharedBy ? "chat-row-actions-unavailable" : ""}"
               ?inert=${Boolean(sharedBy)}
@@ -1312,7 +1312,7 @@ export function sessionPeek(s: CoreSession): PeekSubject {
 
 export function sessionRow(s: CoreSession, projectChild = false, source = true): TemplateResult {
   const saved = Boolean(s.id);
-  const editable = saved && !appState.me?.impersonatedBy;
+  const editable = saved && !impersonating();
   const selectable = editable && !botRailLayout();
   const draggable = selectable || (saved && !s.parentSessionId);
   if (saved && sessionsState.renamingId === s.id) return renameRow(s);
@@ -1473,7 +1473,7 @@ function liftForDragSnapshot(target: EventTarget | null): void {
 }
 
 export function onSessionDragStart(e: DragEvent, s: CoreSession): void {
-  if (!s.id || (s.parentSessionId && appState.me?.impersonatedBy)) {
+  if (!s.id) {
     e.preventDefault();
     return;
   }
@@ -1934,12 +1934,10 @@ export function showsUnread(s: CoreSession): boolean {
 }
 
 function markOpenSessionsRead(): void {
-  if (appState.me?.impersonatedBy) return;
+  if (impersonating()) return;
   const open = new Set(openConversationIds());
-  for (const id of readFailedAt.keys()) if (!open.has(id)) readFailedAt.delete(id);
   for (const s of sessionsState.list) {
-    if (!s.unread || !open.has(s.id) || s.id === keptUnreadId || readFailedAt.get(s.id) === activityOf(s)) continue;
-    void persistSessionPatch(s.id, { unread: false }, () => readFailedAt.set(s.id, activityOf(s)));
+    if (s.unread && open.has(s.id) && s.id !== keptUnreadId) void persistSessionPatch(s.id, { unread: false });
   }
 }
 
@@ -2002,7 +2000,7 @@ async function refreshSessionTitle(s: CoreSession): Promise<void> {
   }
 }
 
-async function persistSessionPatch(id: string, patch: SessionPatch, failed?: () => void): Promise<void> {
+async function persistSessionPatch(id: string, patch: SessionPatch): Promise<void> {
   const generation = sessionPatchGeneration;
   sessionsState.list = sessionsState.list.map((s) => (s.id === id ? { ...s, ...patch } : s));
   renderList();
@@ -2012,7 +2010,6 @@ async function persistSessionPatch(id: string, patch: SessionPatch, failed?: () 
     renderList();
   } catch (e) {
     swallow("web-ui: save session change", e);
-    failed?.();
     if (sessionPatchGeneration === generation) await refreshSessions({ silent: true, patchEpoch: sessionPatchEpoch });
   }
 }
@@ -2565,7 +2562,7 @@ function mountTranscript(
   page: TranscriptPage,
   approvals: Promise<{ approvals: PendingApproval[] } | null> | null,
 ): void {
-  if (s.canContinue === true && !appState.me?.impersonatedBy) {
+  if (s.canContinue === true && !(isLinkedRootConversation(s) && impersonating())) {
     const split = inheritedTranscript(s, page.items);
     conv.mountContinuable(
       s.threadRef,

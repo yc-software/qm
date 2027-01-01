@@ -3151,7 +3151,7 @@ qm-markdown .tok-in {
   position: absolute;
   position-anchor: --qm-composer;
   right: max(16px, calc((100% - var(--content-w)) / 2));
-  right: anchor(right, max(16px, calc((100% - var(--content-w)) / 2)));
+  right: anchor(right);
   bottom: calc(100% + 8px);
   display: grid;
   place-items: center;
@@ -3501,16 +3501,9 @@ qm-markdown .tok-in {
   padding: 0;
   font-size: 12px;
 }
-.readonly-chat .custom-chat-shell > .bg-activity {
+.readonly-chat .bg-activity {
   width: min(var(--content-w), calc(100% - 32px));
   margin: 8px auto;
-}
-.readonly-chat .chat-bottom-dock > :is(.queued-strip, .bg-activity):not(:has(~ .bg-activity)) {
-  margin-bottom: 12px;
-}
-.readonly-chat .chat-bottom-dock > .bg-activity:not(:has(~ .bg-activity)),
-.readonly-chat .queued-strip:not(:has(~ .bg-activity)) > .queued-chip:last-child {
-  padding-bottom: 6px;
 }
 .bg-activity-strip,
 .subagent-row-head,
@@ -4294,14 +4287,6 @@ summary.stopped-head:focus-visible {
 }
 .readonly-chat .chat-scroll {
   flex: 1;
-}
-.readonly-chat :is(.pane-card, .pane-strip) {
-  flex: 1;
-}
-.readonly-chat :is(.pane-card, .pane-strip) ~ .chat-scroll {
-  flex: none;
-  height: 0;
-  padding-block: 0;
 }
 .readonly-chat .custom-chat-shell > .composer-approval-panel {
   flex: 0 1 auto;

@@ -8,7 +8,7 @@ import type { CoreSession } from "./core-bridge";
 import { personaName } from "./personas";
 import { repliesAsViewer } from "./session-list";
 import { endSessionDrag, queueSessionWrite, renderList, sessionsState } from "./sessions";
-import { appState } from "./shell-state";
+import { appState, impersonating } from "./shell-state";
 import { canvasToast, drawCanvas, splitState } from "./split";
 
 export const SESSION_DRAG_TYPE = "application/x-webui-session";
@@ -17,10 +17,9 @@ const OVER_CLASS = "session-drop-over";
 let dragged: readonly CoreSession[] = [];
 
 function movable(e: DragEvent, arrives: (session: CoreSession) => boolean): CoreSession[] {
-  if (!e.dataTransfer?.types.includes(SESSION_DRAG_TYPE)) return [];
+  if (impersonating() || !e.dataTransfer?.types.includes(SESSION_DRAG_TYPE)) return [];
   const current = dragged.map((s) => sessionsState.list.find((row) => row.id === s.id) ?? s);
   const user = appState.me?.user;
-  if (appState.me?.impersonatedBy) return [];
   return current.filter(
     (s) =>
       Boolean(s.id) &&

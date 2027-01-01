@@ -4,7 +4,7 @@ import { type CoreSession, type SessionStateEvent, sleep } from "./core-bridge.t
 import { api, ApiError, withBase } from "./core-fetch.ts";
 import { isLinkedRootConversation } from "./session-list.ts";
 import type { ConvCtx, Conversation } from "./conv-types.ts";
-import { appState } from "./shell-state.ts";
+import { appState, impersonating } from "./shell-state.ts";
 import { icon } from "./icons.ts";
 import { reportHandledError } from "./browser-errors.ts";
 import { errMessage, swallow } from "../../chassis/src/errors.ts";
@@ -109,7 +109,7 @@ function take(sessionId: string, rev: number): UiCanvasApi | undefined {
 }
 
 function disabled(): boolean {
-  return !appState.me || Boolean(appState.me.impersonatedBy);
+  return !appState.me || impersonating();
 }
 
 function load(sessionId: string, owner?: Owner): void {

@@ -7,7 +7,7 @@ import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
-import { appState, personasState } from "./shell-state";
+import { appState, impersonating, personasState } from "./shell-state";
 import { watchBots } from "./bot-watch";
 import { openPersonaChat } from "./bot-chat";
 import { openSession, renderList, sessionsState, sessionTitle, startChatWithDraft } from "./sessions";
@@ -206,21 +206,19 @@ function drawPersonasPage(): void {
   render(
     listPageTpl({
       title: "Bots",
-      ...(appState.me?.impersonatedBy
-        ? {}
+      action: impersonating()
+        ? undefined
         : {
-            action: {
-              label: "New bot",
-              onClick: () =>
-                showNewPersonaForm(paneHost(), {
-                  onBack: backToList,
-                  onCreated: (created, flash = "") => {
-                    setPersonaList([...personasState.list.filter((p) => p.id !== created.id), created]);
-                    void openPersona(created.id, flash, { push: true });
-                  },
-                }),
-            },
-          }),
+            label: "New bot",
+            onClick: () =>
+              showNewPersonaForm(paneHost(), {
+                onBack: backToList,
+                onCreated: (created, flash = "") => {
+                  setPersonaList([...personasState.list.filter((p) => p.id !== created.id), created]);
+                  void openPersona(created.id, flash, { push: true });
+                },
+              }),
+          },
       search: {
         value: query,
         placeholder: "Search bots",

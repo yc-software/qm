@@ -2,7 +2,7 @@ import { html, nothing, type TemplateResult } from "lit";
 import { reportHandledError } from "./browser-errors";
 import { api } from "./core-fetch";
 import { inDesktopApp } from "./desktop-computer";
-import { appState, can } from "./shell-state";
+import { can, impersonating } from "./shell-state";
 import { brandName } from "./ui";
 
 export interface ReplyNotice {
@@ -20,7 +20,7 @@ let isOpen: (sessionId: string) => boolean = () => false;
 const listeners = new Set<() => void>();
 
 const offered = (): boolean => inDesktopApp() && can("notifications");
-const canNotify = (): boolean => offered() && !appState.me?.impersonatedBy;
+const canNotify = (): boolean => offered() && !impersonating();
 
 export function onNotificationStateChange(listener: () => void): void {
   listeners.add(listener);
@@ -33,7 +33,7 @@ function changed(): void {
 let lastActiveReport = 0;
 
 function reportActive(): void {
-  if (!can("push") || appState.me?.impersonatedBy) return;
+  if (!can("push") || impersonating()) return;
   if (document.visibilityState !== "visible" || !document.hasFocus()) return;
   const now = Date.now();
   if (now - lastActiveReport < ACTIVE_REPORT_MS) return;

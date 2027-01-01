@@ -44,9 +44,13 @@ for (const path of [`/s/${SESSION.id}`, "/settings/connections"])
     try {
       h.releaseSessions();
       await h.boot();
-      await settle(() => document.querySelector(".readonly-banner") !== null);
-      assert.ok(document.querySelector(".readonly-banner"));
-      assert.equal(document.querySelector(".composer-wrap, .send-btn, qm-slack-account, qm-onboarding-welcome"), null);
+      const notice = () => document.body.textContent?.includes("while impersonating.");
+      await settle(() => notice() === true);
+      assert.ok(notice());
+      assert.equal(
+        document.querySelector("textarea, .send-btn, .msg-fork, qm-slack-account, qm-onboarding-welcome"),
+        null,
+      );
       assert.ok(!h.requests.some((asked) => asked.startsWith("/api/composio")));
       assert.deepEqual(writes, []);
       assert.equal(document.querySelector(".session-archive-btn, .split-tab-archive"), null);
@@ -64,8 +68,9 @@ for (const path of [`/s/${SESSION.id}`, "/settings/connections"])
         assert.match(document.querySelector(".queued-chip")?.textContent ?? "", /Then deploy/);
         assert.equal(document.querySelector(".subagent-row-action, .queued-chip button"), null);
         document.querySelector<HTMLButtonElement>(".side-chat-marker")!.click();
-        await settle(() => document.querySelector(".side-chat-panel .readonly-chat") !== null);
-        assert.ok(document.querySelector(".side-chat-panel .readonly-chat"));
+        await settle(() => document.querySelector(".side-chat-panel .composer-wrap") !== null);
+        assert.ok(document.querySelector(".side-chat-panel .composer-wrap"));
+        assert.equal(document.querySelector(".side-chat-panel textarea"), null);
         assert.equal(
           document.querySelector<HTMLButtonElement>('.side-chat-panel [aria-label="Open as session"]')?.disabled,
           true,
@@ -81,50 +86,3 @@ for (const path of [`/s/${SESSION.id}`, "/settings/connections"])
       await h.close();
     }
   });
-
-test("a strip pane says an impersonated chat needs approval", async () => {
-  const me = { user: "tester", personalScope: "personal:tester", org: "test", impersonatedBy: "admin" };
-  const h = await harness({
-    path: `/s/${SESSION.id}`,
-    listSessions: [SESSION],
-    approvals: () => [{ requestId: "a-1", command: "git push", reason: "ask", blocksInput: false }],
-    api: (asked) => (asked === "/me" ? Response.json(me) : undefined),
-  });
-  window.HTMLElement.prototype.getBoundingClientRect = () => ({ width: 1000, height: 80 }) as DOMRect;
-  try {
-    h.releaseSessions();
-    await h.boot();
-    const summary = () => document.querySelector(".pane-strip-text")?.textContent?.trim();
-    await settle(() => summary() === "Needs your approval");
-    assert.equal(summary(), "Needs your approval");
-  } finally {
-    await h.close();
-  }
-});
-
-test("a failed mark-read is not retried until the chat has new activity", async () => {
-  const row = { ...SESSION, unread: true, lastActivityAt: 1 };
-  let writes = 0;
-  const h = await harness({
-    path: `/s/${SESSION.id}`,
-    listSessions: [row],
-    api: (asked, init) => {
-      if (init?.method !== "POST" || asked !== `/api/sessions/${SESSION.id}`) return undefined;
-      writes++;
-      if (writes > 5) return Response.json({ session: { ...row, unread: false } });
-      return Response.json({ error: "down" }, { status: 500 });
-    },
-  });
-  try {
-    h.releaseSessions();
-    await h.boot();
-    await settle(() => writes > 5);
-    assert.equal(writes, 1);
-    row.lastActivityAt = 2;
-    await h.refreshSessions();
-    await settle(() => writes > 5);
-    assert.equal(writes, 2);
-  } finally {
-    await h.close();
-  }
-});
