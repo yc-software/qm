@@ -97,8 +97,11 @@ test("a share link whose transcript fetch flakes still opens from the session li
 });
 
 test("a session list that wins the race keeps its own decorated rows", async () => {
-  const listed = { ...SESSION, working: true };
-  const h = await harness({ path: "/s/sess-deep", holdTranscript: true, listSessions: [other, listed] });
+  const listed = { ...SESSION, working: true, unread: true };
+  let marks = 0;
+  const api = (path: string) =>
+    path === `/api/sessions/${SESSION.id}` && ++marks === 1 ? new Response(null, { status: 500 }) : undefined;
+  const h = await harness({ path: "/s/sess-deep", holdTranscript: true, listSessions: [other, listed], api });
   try {
     const booted = h.boot();
     h.releaseSessions();
@@ -116,6 +119,8 @@ test("a session list that wins the race keeps its own decorated rows", async () 
       "…nor strip the decorations only the list route computes",
     );
     assert.equal(h.visibleConversation().state.sessionId, SESSION.id);
+    await settle(() => marks > 1);
+    assert.equal(marks, 1);
   } finally {
     await h.close();
   }

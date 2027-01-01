@@ -85,6 +85,14 @@ interface RestMergeRequest {
   references: { full: string };
 }
 
+export function openedProject(source: Project, answer: unknown): Project {
+  const mr = answer as Partial<RestMergeRequest> | undefined;
+  const path = mr?.references?.full?.split("!")[0]?.split("/") ?? [];
+  const repo = path.pop();
+  if (!repo || !path.length || mr?.source_project_id === mr?.target_project_id) return source;
+  return { owner: path.join("/"), repo };
+}
+
 export function restMergeRequest(project: Project, answer: unknown) {
   const mr = answer as Partial<RestMergeRequest> | undefined;
   if (
