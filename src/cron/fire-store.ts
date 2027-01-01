@@ -32,7 +32,7 @@ export const FIRE_RETENTION_KEEP_PER_CRON = 100;
 
 interface FireColumn {
   name: string;
-  value(cronId: string, entry: CronFireLogEntry): string | number | null;
+  value(cronId: string, entry: CronFireLogEntry): string | number | boolean | null;
 }
 
 const FIRE_COLUMN_DEFS: readonly FireColumn[] = [
@@ -42,6 +42,7 @@ const FIRE_COLUMN_DEFS: readonly FireColumn[] = [
   { name: "session_id", value: (_cronId, e) => e.sessionId ?? null },
   { name: "fired_at", value: (_cronId, e) => e.firedAt },
   { name: "scheduled_at", value: (_cronId, e) => e.scheduledAt ?? null },
+  { name: "webhook_origin", value: (_cronId, e) => e.webhookOrigin === true },
   { name: "ended_at", value: (_cronId, e) => e.endedAt ?? null },
   { name: "status", value: (_cronId, e) => e.status ?? null },
   { name: "note", value: (_cronId, e) => (e.note !== undefined ? pgTextSafe(e.note) : null) },
@@ -49,7 +50,8 @@ const FIRE_COLUMN_DEFS: readonly FireColumn[] = [
 ];
 
 const FIRE_COLUMNS = FIRE_COLUMN_DEFS.map((c) => c.name).join(", ");
-const VALUE_COLUMN_DEFS = FIRE_COLUMN_DEFS.filter((c) => c.name !== "cron_id" && c.name !== "fire_key");
+const INSERT_ONLY = new Set(["cron_id", "fire_key", "webhook_origin"]);
+const VALUE_COLUMN_DEFS = FIRE_COLUMN_DEFS.filter((c) => !INSERT_ONLY.has(c.name));
 const UPSERT_SET = VALUE_COLUMN_DEFS.map((c) => `${c.name} = EXCLUDED.${c.name}`).join(", ");
 
 const UPSERT_FIRE = `INSERT INTO cron_fires (${FIRE_COLUMNS})
@@ -73,6 +75,7 @@ function rowToEntry(r: Record<string, unknown>): CronFireLogEntry {
     firedAt: Number(r.fired_at),
     ...(r.session_id != null ? { sessionId: r.session_id as string } : {}),
     ...(r.scheduled_at != null ? { scheduledAt: Number(r.scheduled_at) } : {}),
+    ...(r.webhook_origin === true ? { webhookOrigin: true } : {}),
     ...(r.ended_at != null ? { endedAt: Number(r.ended_at) } : {}),
     ...(r.status != null ? { status: r.status as CronFireLogEntry["status"] } : {}),
     ...(r.note != null ? { note: r.note as string } : {}),

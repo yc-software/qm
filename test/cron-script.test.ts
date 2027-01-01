@@ -52,6 +52,9 @@ test("script trials and scheduled work retain the caller's computer restrictions
   assert.ok(own.ok);
   refused(await control.patchCron(own.cron.id, { script: { ...script, command: "echo check" } }, webhook));
   const latest = async () => (await built.crons.listFires(own.cron.id)).runs.at(-1);
+  const manual = await built.scheduler.runNow(own.cron.id, { webhookOrigin: true });
+  if (manual.started) await manual.settled;
+  refused(await latest());
   await runNowSettled(built.scheduler, own.cron.id);
   assert.equal((await latest())?.status, "silent");
   assert.ok((await control.patchCron(own.cron.id, { action: "check again" }, webhook)).ok);

@@ -146,7 +146,11 @@ export async function runLoopFire(
 
   try {
     for (const candidate of await effects.enumerate(loop)) {
-      const { created } = await stores.items.enqueue({ loopId: loop.id, ...candidate });
+      const { created } = await stores.items.enqueue({
+        loopId: loop.id,
+        ...candidate,
+        ...(loop.webhookOrigin ? { webhookOrigin: true } : {}),
+      });
       if (created) summary.enqueued += 1;
     }
   } catch (error) {
