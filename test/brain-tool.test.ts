@@ -219,14 +219,14 @@ async function brainApp(t: { after(fn: () => Promise<void>): void }, config = te
     });
     assert.equal(res.status, 200, await res.text());
   };
-  const bind = async (id: string, label: string, binding: Row = {}) => {
+  const bind = async (id: string, label: string, binding: Row = {}, timeoutMs = 30_000) => {
     await admin("PUT", `/v1/admin/memory-registry/brains/${id}`, {
       preset: "gbrain-v1",
       url: `https://brain.${id}.example/mcp`,
       clientId: "qm",
       clientSecret: "brain-secret",
       label,
-      timeoutMs: 1_000,
+      timeoutMs,
     });
     await admin("PUT", `/v1/admin/memory-registry/bindings/${id}`, {
       brain: id,
@@ -838,7 +838,8 @@ test("a lookup checks the person, the live binding and the brain's read-only too
 });
 
 test("a lookup outlasts recall's timeout, and a refusal or failure answers with what to do next and the brain's own words", async (t) => {
-  const { acme, turn } = await brainApp(t);
+  const { acme, bind, turn } = await brainApp(t);
+  await bind("acme", "Acme brain", {}, 1_000);
   const refusal = (code: string) => ({
     isError: true,
     content: [{ type: "text" as const, text: JSON.stringify({ code, message: `refused with ${code}` }) }],
@@ -910,7 +911,7 @@ test("a brain card needs its switch and the binding's recall, and a revoked bind
 
 test("a Slack mention reaches volunteer_context as the member's name in recall's 2,000 characters, and a brain that is late or answers malformed leaves the other brain's cards", async (t) => {
   const { acme, beta, bind, built, turn } = await brainApp(t);
-  await bind("beta", "Beta brain");
+  await bind("beta", "Beta brain", {}, 1_000);
   await storeMembers(built.directory, U2);
   acme.pages.push(PAGE);
   beta.pages.push(PAGE);
@@ -920,6 +921,7 @@ test("a Slack mention reaches volunteer_context as the member's name in recall's
   const { window } = asks(acme, "volunteer_context")[0]!.args;
   assert.deepEqual([String(window).length, String(window).startsWith("Lunch with @Priya Raman? x")], [2_000, true]);
   beta.failures.delete("volunteer_context");
+  await bind("beta", "Beta brain");
   acme.failures.set("volunteer_context", gbrainAnswer({ pages: [{ slug: PAGE.slug }] }));
   assert.deepEqual(cards(await turn([], MENTION)), [WIDGET.replace("acme", "beta")]);
 });

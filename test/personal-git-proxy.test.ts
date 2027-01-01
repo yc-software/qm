@@ -11,6 +11,7 @@ import { Readable, PassThrough } from "node:stream";
 import { finished } from "node:stream/promises";
 import { buildApp, signedConfig } from "./support/orchestrator-app.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
+import { settle } from "./support/settle.ts";
 import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { testCore } from "./support/build-app.ts";
 import { testMap, testPgPool } from "./support/test-database.ts";
@@ -1599,7 +1600,7 @@ test("a personal GitHub handle reaches github.com through the git proxy for its 
   ]);
 });
 
-test("an armed turn reaches GitHub only through the broker, which calls the API with the person's own token", async () => {
+test("an armed turn reaches GitHub only through the broker, which calls the API with the person's own token", async (t) => {
   const { built, github, execute } = await setup();
   await built.featureFlags.setEnabled("auto_pilot", scopeId("personal", "U1"), true, "U1");
   const hosts = Buffer.from(`github.com:\n  oauth_token: gho_${"x".repeat(36)}\n`).toString("base64");
@@ -1701,6 +1702,7 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   const loginClaims = (await verifyCapabilityToken(loginEnv.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;
   assert.deepEqual(loginClaims.credentials, [ghLogin]);
   const fetched: string[] = [];
+  const refreshes = t.mock.method(built.keychain!, "refreshFiles").mock;
   let oauth: object = {};
   let oauthStatus = 0;
   const denied: string[] = [];
@@ -1711,6 +1713,7 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
     brokerFetch: async (url: string, init: { method: string; headers: Record<string, string> }) => {
       fetched.push(`${init.method} ${url} ${init.headers.Authorization}`);
       const renewing = url.endsWith("/oauth/token");
+      if (renewing) await settle(() => refreshes.callCount() % 2 === 0);
       if (renewing && !oauthStatus)
         throw new TypeError("fetch failed", { cause: new Error("socket hang up old-refresh") });
       return { status: renewing ? oauthStatus : 200, text: async () => JSON.stringify(renewing ? oauth : {}) };
