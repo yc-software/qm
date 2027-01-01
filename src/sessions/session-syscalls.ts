@@ -1013,6 +1013,8 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             binding.request.cancel?.throwIfAborted();
             const startedBy = binding.request.delegatingRunId;
             const messages = (await deps.mailbox.pending(binding.session.id)).flatMap((message) => {
+              if (message.webhookOrigin && !fromWebhook(binding.request.origin))
+                return message.wake ? [] : [{ ...message, peerDepth: undefined }];
               if (message.fromPerson === undefined || message.senderRunId === startedBy) return [message];
               return message.wake ? [] : [{ ...message, fromPerson: undefined }];
             });

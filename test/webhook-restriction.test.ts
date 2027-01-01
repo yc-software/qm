@@ -5,6 +5,7 @@ import { findRoute, type ApiCtx } from "../src/api/routes/route.ts";
 import { loopRoutes } from "../src/api/routes/loops.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import { CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability-token.ts";
+import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
 import { createScheduler } from "../src/cron/scheduler.ts";
@@ -92,6 +93,14 @@ test("a message from webhook work wakes a person's conversation with the webhook
   const [wake] = await r.runs.inFlightForThread(target.threadRef);
   assert.ok(wake && restricted(wake.request));
   assert.equal((await r.mailbox.pending(target.id))[0]?.webhookOrigin, true);
+  const read = (origin: OrchestratorInput["origin"]) =>
+    testSessionSyscalls(r).forTurn({ session: target, scopeId: scope, request: { ...request, origin } }).receive!(0);
+  assert.deepEqual(await read({ kind: "human" }), []);
+  const [task] = await read(webhookOrigin);
+  assert.equal(task?.peerDepth, 1);
+  await r.mailbox.settle(target.id, task!.id);
+  const [data] = await read({ kind: "human" });
+  assert.deepEqual([data?.id, data?.peerDepth], [task!.id, undefined]);
 });
 
 const LOOP = {
