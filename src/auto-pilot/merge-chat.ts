@@ -5,7 +5,7 @@ import type { ChatInput, RunSignalStore, UnansweredBoundary } from "../runs/run-
 import type { Run } from "../runs/run-store.ts";
 import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
 import { visibleMessages } from "../sessions/session-share.ts";
-import { PARENT_INTERRUPT, USER_STOP, USER_STOP_ALL } from "../sessions/session-syscalls.ts";
+import { PARENT_INTERRUPT } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 
@@ -222,6 +222,8 @@ export async function followUps(
     (a, b) => Number(a.queued) - Number(b.queued) || a.id - b.id,
   );
   const replies: (Reply & { queue: bigint | null })[] = [];
+  const stop = received.find(({ kind }) => kind === "stop");
+  if (stop) return { why: `the work was stopped ${stop.reason}`, stopped: true };
   let index = 0;
   let lastRecordedAt = 0;
   const active = new Map(
@@ -240,7 +242,6 @@ export async function followUps(
         input.reason === PARENT_INTERRUPT
       )
         continue;
-      if (input.reason === USER_STOP || input.reason === USER_STOP_ALL) return { why: input.reason, stopped: true };
       return { why: "the run was stopped" };
     }
     if (kind === "unknown") return { why: "unverified steering receipt" };

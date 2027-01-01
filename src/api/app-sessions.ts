@@ -1487,16 +1487,17 @@ export function createSessionMethods(
       return { cleared: result === "cleared" };
     },
 
-    async cancelSessionGoal(sessionId, principalId) {
+    async cancelSessionGoal(tenant, sessionId, principalId) {
       const session = await sessionForViewer(sessionId, principalId);
       if (!session || !(await mayWriteSession(principalId, session))) return null;
       const currentGoal = async () => openGoal((await deps.sessions.goals([session.id])).get(session.id));
       const before = await currentGoal();
       if (!before) return { cancelled: false as const, reason: "no_open_goal" as const };
-      if (before.status === "active")
-        for (const run of await deps.runs.inFlightForThread(session.threadRef))
-          if (run.status === "running")
-            await deps.signals?.send(run.id, { kind: "abort", reason: "because its goal was cancelled" });
+      const inFlight = before.status === "active" ? await deps.runs.inFlightForThread(session.threadRef) : [];
+      const running = inFlight.filter(({ status }) => status === "running");
+      const reason = "because its goal was cancelled";
+      const aborts = running.map(({ id }) => ({ runId: id, signal: { reason } }));
+      await deps.signals?.abort(tenant, aborts, { in: session.threadRef, reason });
       if (!(await waitForNoRunningRun(deps.runs, session.threadRef, GOAL_CANCEL_WAIT_MS)))
         return { cancelled: false as const, reason: "busy" as const };
       const goal = await currentGoal();

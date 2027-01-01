@@ -541,7 +541,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   const deferred = await childControl.createCron(testTenant, extraCheck, childClaims);
   assert.ok(!deferred.ok && !deferred.message.includes(monitored.id) && deferred.message.includes(uncertain.id));
   await built.signals.send(opened.run.id, { kind: "abort", reason: USER_STOP });
-  assert.equal(await send({ number: 77 }, delegated), undefined);
+  assert.equal(await send({ number: 77 }, delegated), true);
   answer = "offline";
   const warnings = t.mock.method(console, "warn", () => {});
   assert.equal(await send({ number: 47 }), true);
@@ -593,7 +593,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   steer = true;
   await send({ number: 46 }, resumed);
   assert.equal(calls, before + 1);
-  await built.signals.send(run.id, { kind: "abort", reason: USER_STOP });
+  await built.signals.abort(testTenant, [{ runId: run.id, signal: {} }], { in: threadRef, reason: USER_STOP });
   assert.equal(await send({ number: 51 }, resumed), undefined);
   await built.sessions.setParentSession(child.id, null);
   assert.equal(await send({ number: 52 }, resumed), true);
@@ -1262,6 +1262,9 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.equal((await run()).status, 403);
   controlSignals.pop();
   controlSignals.push({ kind: "abort", runId: "wake", reason: USER_STOP, scope: "session" });
+  assert.equal((await run()).status, 403);
+  controlSignals.pop();
+  controlSignals.push({ kind: "stop", reason: USER_STOP });
   assert.equal((await run()).status, 403);
   controlSignals.pop();
   controlSignals.push({ kind: "abort" });

@@ -516,6 +516,7 @@ export interface App {
   detachSession(sessionId: string, principalId: string): Promise<{ detached: true } | null>;
   clearMainChat(tenant: Tenant, sessionId: string, principalId: string): Promise<{ cleared: boolean } | null>;
   cancelSessionGoal(
+    tenant: Tenant,
     sessionId: string,
     principalId: string,
   ): Promise<{ cancelled: true } | { cancelled: false; reason: "no_open_goal" | "busy" } | null>;
