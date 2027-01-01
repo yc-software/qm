@@ -20,6 +20,7 @@ function movable(e: DragEvent, arrives: (session: CoreSession) => boolean): Core
   if (!e.dataTransfer?.types.includes(SESSION_DRAG_TYPE)) return [];
   const current = dragged.map((s) => sessionsState.list.find((row) => row.id === s.id) ?? s);
   const user = appState.me?.user;
+  if (appState.me?.impersonatedBy) return [];
   return current.filter(
     (s) =>
       Boolean(s.id) &&

@@ -192,7 +192,8 @@ export function chatRoom(scopeId: string | null, sessionId: string | null): Chat
     asked.add(sessionId);
     void loadChatMembers(sessionId);
   }
-  return rosters.get(sessionId) ?? null;
+  const room = rosters.get(sessionId) ?? null;
+  return room && me.impersonatedBy ? { ...room, canAdd: false, canRemove: false } : room;
 }
 
 export function membersButtonTpl(scopeId: string | null, chat: Chat): TemplateResult | typeof nothing {
@@ -367,7 +368,7 @@ function openMembersDialog(scopeId: string | null, chat: Chat): void {
     const shared =
       room.members.length > 1 ? "Everyone here can read and reply in this chat." : "Only you can see this chat.";
     const removable = (m: ChatMember) =>
-      !m.owner && (room.canRemove || m.principalId === me) && room.note === undefined;
+      !appState.me?.impersonatedBy && !m.owner && (room.canRemove || m.principalId === me) && room.note === undefined;
     const showing = listOpen && candidates(room).length > 0;
     render(
       html`

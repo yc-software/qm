@@ -171,6 +171,7 @@ type SessionPatch = {
   unread?: boolean;
 };
 let keptUnreadId: string | null = null;
+const readFailedAt = new Map<string, number>();
 const sessionPatchTails = new Map<string, Promise<void>>();
 const sessionPatchVersions = new Map<string, number>();
 let sessionPatchGeneration = 0;
@@ -337,6 +338,7 @@ export function resetSessionsState(): void {
   sessionPatchEpoch++;
   sessionPatchTails.clear();
   sessionPatchVersions.clear();
+  readFailedAt.clear();
   for (const t of treeRefreshes.values()) if (t.timer) clearTimeout(t.timer);
   treeRefreshes.clear();
   unseenThreadRows.clear();
@@ -1311,7 +1313,7 @@ export function sessionPeek(s: CoreSession): PeekSubject {
 export function sessionRow(s: CoreSession, projectChild = false, source = true): TemplateResult {
   const saved = Boolean(s.id);
   const editable = saved && !appState.me?.impersonatedBy;
-  const selectable = saved && !botRailLayout();
+  const selectable = editable && !botRailLayout();
   const draggable = selectable || (saved && !s.parentSessionId);
   if (saved && sessionsState.renamingId === s.id) return renameRow(s);
   const active = isActiveRow(s);
@@ -1932,8 +1934,10 @@ export function showsUnread(s: CoreSession): boolean {
 function markOpenSessionsRead(): void {
   if (appState.me?.impersonatedBy) return;
   const open = new Set(openConversationIds());
+  for (const id of readFailedAt.keys()) if (!open.has(id)) readFailedAt.delete(id);
   for (const s of sessionsState.list) {
-    if (s.unread && open.has(s.id) && s.id !== keptUnreadId) void persistSessionPatch(s.id, { unread: false });
+    if (!s.unread || !open.has(s.id) || s.id === keptUnreadId || readFailedAt.get(s.id) === activityOf(s)) continue;
+    void persistSessionPatch(s.id, { unread: false }, () => readFailedAt.set(s.id, activityOf(s)));
   }
 }
 
@@ -1996,7 +2000,7 @@ async function refreshSessionTitle(s: CoreSession): Promise<void> {
   }
 }
 
-async function persistSessionPatch(id: string, patch: SessionPatch): Promise<void> {
+async function persistSessionPatch(id: string, patch: SessionPatch, failed?: () => void): Promise<void> {
   const generation = sessionPatchGeneration;
   sessionsState.list = sessionsState.list.map((s) => (s.id === id ? { ...s, ...patch } : s));
   renderList();
@@ -2006,6 +2010,7 @@ async function persistSessionPatch(id: string, patch: SessionPatch): Promise<voi
     renderList();
   } catch (e) {
     swallow("web-ui: save session change", e);
+    failed?.();
     if (sessionPatchGeneration === generation) await refreshSessions({ silent: true, patchEpoch: sessionPatchEpoch });
   }
 }
