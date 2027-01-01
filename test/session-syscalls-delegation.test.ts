@@ -1112,14 +1112,16 @@ test("stopping a session tree tells its root who stopped it and its descendants 
       },
       runs: {
         inFlightForThreads: async (threadRefs: readonly string[]) =>
-          threadRefs.map((threadRef) => ({ id: `run-${threadRef}`, sessionId: threadRef, status: "running" })) as Run[],
+          threadRefs.map((threadRef) => ({
+            id: `run-${threadRef}`,
+            tenantId: testTenant.id,
+            sessionId: threadRef,
+            status: "running",
+          })) as Run[],
         withdraw: async () => true,
       },
       signals: {
-        send: async (runId: string, signal: unknown) => {
-          sent.push({ runId, signal });
-          return String(sent.length);
-        },
+        abort: async (_tenant, targets) => void sent.push(...targets),
       },
     },
     root,
@@ -1128,10 +1130,7 @@ test("stopping a session tree tells its root who stopped it and its descendants 
   assert.equal(stopped, true);
   assert.deepEqual(
     sent.map((s) => s.signal),
-    [
-      { kind: "abort", reason: "by the parent agent" },
-      { kind: "abort", reason: ANCESTOR_STOP, scope: "ancestor" },
-    ],
+    [{ reason: "by the parent agent" }, { reason: ANCESTOR_STOP, scope: "ancestor" }],
   );
 });
 

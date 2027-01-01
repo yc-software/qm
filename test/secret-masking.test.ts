@@ -7,6 +7,7 @@ import {
   executionSecretEnv,
 } from "../src/security/secret-masking.ts";
 import { forceThroughProxyEnv } from "../src/sandbox/sandbox-env.ts";
+import { shq } from "../src/util/shell.ts";
 
 const SECRET = "ghp_secretvalue12345";
 
@@ -50,6 +51,13 @@ test("partially overlapping credentials are masked through the end of the last m
   assert.equal(mask("[abcdefghijkl]"), "[<redacted:FIRST>]");
   const repetitive = createSecretValueMasker({ TOKEN: "a".repeat(4096) });
   assert.equal(repetitive("a".repeat(1_000_000)), "<redacted:TOKEN>");
+});
+
+test("a secret with a single quote stays masked however many times a shell command quotes it", () => {
+  const env = { TOKEN: "first-half'second-half" };
+  const once = `export TOKEN=${shq(env.TOKEN)}`;
+  for (const command of [once, `sh -c ${shq(once)}`])
+    assert.doesNotMatch(createSecretValueMasker(env)(command), /half/);
 });
 
 test("plumbing keys and short values are not masked", () => {

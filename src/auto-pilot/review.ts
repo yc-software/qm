@@ -178,10 +178,10 @@ export function repoFacts(lines: readonly string[], repo: string): string[] {
   return [...out];
 }
 
-export type Run = (command: string) => Promise<{ stdout: string; stderr: string; code: number }>;
+export type Run = (command: string, input?: string) => Promise<{ stdout: string; stderr: string; code: number }>;
 
-async function ok(run: Run, command: string): Promise<string> {
-  const r = await run(command);
+async function ok(run: Run, command: string, input?: string): Promise<string> {
+  const r = await run(command, input);
   if (r.code !== 0) throw new Error(`${command} failed: ${r.stderr.trim() || `exit ${r.code}`}`);
   return r.stdout;
 }
@@ -202,7 +202,7 @@ const ascii = (text: string) => {
   return n;
 };
 
-export async function readWhole(run: Run, commands: string[]): Promise<string> {
+export async function readWhole(run: Run, commands: string[], input?: string): Promise<string> {
   const marker = `--qm-whole-${randomBytes(8).toString("hex")}--`;
   const output = await ok(
     run,
@@ -214,6 +214,7 @@ export async function readWhole(run: Run, commands: string[]): Promise<string> {
       `} >"$d/out" || exit`,
       `cat "$d/out" && printf '\\n%s end %s\\n' ${shq(marker)} "$(LC_ALL=C tr -cd '\\000-\\177' <"$d/out" | wc -c)"`,
     ].join("\n"),
+    input,
   );
   const end = output.lastIndexOf(`\n${marker} end `);
   const read = output.slice(0, Math.max(end, 0));

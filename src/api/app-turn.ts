@@ -1,3 +1,4 @@
+import { inTenant } from "../tenants/claim.ts";
 import type { ModelAccount } from "../resolution/config-store.ts";
 import { isSystemActor, personaSlackAccount } from "../types.ts";
 import { AUTOMATION_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
@@ -258,22 +259,26 @@ export function createTurnMethods(
     const stopDeps = { sessions: deps.sessions, runs: deps.runs, signals: deps.signals };
     const scope = tree ? undefined : "session";
     const reason = tree ? USER_STOP_ALL : USER_STOP;
+    const pressedIn = botRunsOnly ? undefined : threadRef;
     const stop = async () => {
       const session = await deps.sessions.getByThread(threadRef);
       if (session && tree) {
-        const stopped = await stopSessionTree(stopDeps, session, reason, botRunsOnly);
+        const stopped = await stopSessionTree(stopDeps, session, reason, botRunsOnly, pressedIn);
         await deps.settleTreeWakes?.(session, botRunsOnly);
         return stopped;
       }
-      if (session) return (await stopSessionRuns(stopDeps, session, { reason, scope, botRunsOnly })).length > 0;
+      if (session)
+        return (await stopSessionRuns(stopDeps, session, { reason, scope, botRunsOnly, pressedIn })).length > 0;
       if (!run || run.status === "done" || run.status === "failed" || (botRunsOnly && !run.request.botActor))
         return false;
-      await stopDeps.signals.send(run.id, {
-        kind: "abort",
+      const signal = {
         reason,
-        ...(scope ? { scope } : {}),
-        ...(botRunsOnly ? { botRunsOnly: true } : {}),
-      });
+        ...(scope ? { scope: "session" as const } : {}),
+        ...(botRunsOnly ? { botRunsOnly: true as const } : {}),
+      };
+      await inTenant(run.tenantId, (tenant) =>
+        stopDeps.signals.abort(tenant, [{ runId: run.id, signal }], pressedIn ? { in: pressedIn, reason } : undefined),
+      );
       if (run.status === "pending") await deps.runs.withdraw(run.id);
       return true;
     };

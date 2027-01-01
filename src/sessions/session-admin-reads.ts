@@ -2,6 +2,7 @@ import type { PgPool } from "../persistence/pg-pool.ts";
 import { conversationSource } from "../../plugins/chassis/src/client-surface.ts";
 import type { ScopeId, Session } from "../types.ts";
 import type {
+  ComputerToolCall,
   ScopeActivity,
   SessionOrigin,
   SessionOriginFilter,
@@ -9,7 +10,7 @@ import type {
   SessionStore,
   SessionSummary,
 } from "./session-store.ts";
-import { TENANT } from "./items.ts";
+import { msOf, TENANT, tsOf } from "./items.ts";
 
 export function distinctKeys(table: "participants" | "sessions"): string {
   const key = table === "participants" ? "principal_id" : "scope_id";
@@ -31,7 +32,10 @@ const originFilterClause = (alias: string, origin: SessionOriginFilter): string 
 
 export function createSessionAdminReads(
   q: PgPool["q"],
-): Pick<SessionStore, "countSessions" | "scopeSessionSummaries" | "scopeConversationCount" | "scopeActivity"> {
+): Pick<
+  SessionStore,
+  "countSessions" | "scopeSessionSummaries" | "scopeConversationCount" | "scopeActivity" | "toolCallsOnComputer"
+> {
   return {
     async countSessions(): Promise<number> {
       const rows = await q(`SELECT sessions AS n FROM session_counts WHERE tenant_id = ${TENANT}`);
@@ -92,6 +96,37 @@ export function createSessionAdminReads(
         [scope],
       );
       return Number(rows[0]?.n ?? 0);
+    },
+
+    async toolCallsOnComputer(scope, sandboxId, since): Promise<ComputerToolCall[]> {
+      const rows = await q(
+        `SELECT c.session_id, s.title, ${msOf("c.created_at")} AS at, c.tool,
+                c.body->>'command' AS command, c.body->>'action' AS action, c.body->>'path' AS path,
+                c.body->>'purpose' AS purpose, r.body->'code' AS code, r.body->'timedOut' AS timed_out,
+                r.text AS result, COALESCE(r.is_error, false) AS is_error
+         FROM sessions s
+         JOIN items c ON c.tenant_id = s.tenant_id AND c.session_id = s.id AND c.kind = 'ToolCall'
+           AND c.created_at >= ${tsOf("$3")} AND c.body->>'sandbox_id' = $2
+         LEFT JOIN items r ON r.tenant_id = c.tenant_id AND r.session_id = c.session_id AND r.kind = 'ToolResult'
+           AND md5(r.call_id) = md5(c.call_id) AND r.call_id = c.call_id
+         WHERE s.tenant_id = ${TENANT} AND s.scope_id = $1 AND ${lastActivityExpr("s")} >= $3
+         ORDER BY c.created_at, c.session_id, c.seq`,
+        [scope, sandboxId, since],
+      );
+      return rows.map((row) => ({
+        sessionId: row.session_id as string,
+        title: (row.title as string | null) ?? null,
+        at: Number(row.at),
+        tool: row.tool as string,
+        command: (row.command as string | null) ?? null,
+        action: (row.action as string | null) ?? null,
+        path: (row.path as string | null) ?? null,
+        purpose: (row.purpose as string | null) ?? null,
+        code: typeof row.code === "number" ? row.code : null,
+        timedOut: row.timed_out === true,
+        result: (row.result as string | null) ?? null,
+        isError: row.is_error === true,
+      }));
     },
 
     async scopeActivity(): Promise<ScopeActivity[]> {

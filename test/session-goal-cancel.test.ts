@@ -11,6 +11,7 @@ import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import type { Principal } from "../src/types.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import { testConfig } from "./support/test-config.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { settle } from "./support/settle.ts";
 import { personalScope } from "../src/types.ts";
 
@@ -50,10 +51,14 @@ for (const status of ["active", "paused"] as const) {
     const built = freshApp();
     const session = await sessionWithGoal(built, `web:U1:${status}`, status);
 
-    assert.equal(await built.app.cancelSessionGoal(session.id, "U2"), null, "a non-participant cannot cancel");
+    assert.equal(
+      await built.app.cancelSessionGoal(testTenant, session.id, "U2"),
+      null,
+      "a non-participant cannot cancel",
+    );
     await built.sessions.addParticipant(session.id, "U2");
     assert.equal(
-      await built.app.cancelSessionGoal(session.id, "U2"),
+      await built.app.cancelSessionGoal(testTenant, session.id, "U2"),
       null,
       "a participant who cannot write to the owner's personal scope cannot cancel",
     );
@@ -64,7 +69,7 @@ for (const status of ["active", "paused"] as const) {
       "the chat's goal bar reads the open goal from the session",
     );
 
-    assert.deepEqual(await built.app.cancelSessionGoal(session.id, "U1"), { cancelled: true });
+    assert.deepEqual(await built.app.cancelSessionGoal(testTenant, session.id, "U1"), { cancelled: true });
 
     const entries = await built.sessions.getItems(session.id);
     const last = entries.at(-1)!;
@@ -87,7 +92,7 @@ for (const status of ["active", "paused"] as const) {
     );
     assert.ok(!(await built.app.listSessions(asU1)).find((s) => s.id === session.id)?.goal);
     assert.equal((await built.app.getSessionForViewer(session.id, asU1))?.goal, undefined, "the goal bar closes");
-    assert.deepEqual(await built.app.cancelSessionGoal(session.id, "U1"), {
+    assert.deepEqual(await built.app.cancelSessionGoal(testTenant, session.id, "U1"), {
       cancelled: false,
       reason: "no_open_goal",
     });
@@ -104,7 +109,7 @@ for (const status of ["active", "paused"] as const) {
     assert.equal(run?.sessionId, ref);
     const writer = { sessionId: session.id };
 
-    const cancelling = built.app.cancelSessionGoal(session.id, "U1");
+    const cancelling = built.app.cancelSessionGoal(testTenant, session.id, "U1");
     await new Promise((r) => setTimeout(r, 200));
     await settle(async () => status !== "active" || (await built.signals.pending(run!.id)).length > 0);
     assert.deepEqual(
@@ -139,7 +144,7 @@ test("cancelling with no open goal touches nothing", async () => {
   await built.sessions.addParticipant(session.id, "U1");
   await built.runs.enqueue({ sessionId: ref, request: runRequest() });
   const run = (await built.runs.claim("w1", 60_000))[0] ?? null;
-  assert.deepEqual(await built.app.cancelSessionGoal(session.id, "U1"), {
+  assert.deepEqual(await built.app.cancelSessionGoal(testTenant, session.id, "U1"), {
     cancelled: false,
     reason: "no_open_goal",
   });
@@ -151,7 +156,7 @@ test("a run holding a stale active copy cannot write a cancelled goal back to ac
   const session = await sessionWithGoal(built, "web:U1:stale", "active");
   const stale = await sessionGoal(built, session.id);
   assert.ok(stale);
-  assert.ok(await built.app.cancelSessionGoal(session.id, "U1"));
+  assert.ok(await built.app.cancelSessionGoal(testTenant, session.id, "U1"));
 
   await built.sessions.setGoal({ sessionId: session.id }, { ...stale, tokensUsed: 99, updatedAt: Date.now() });
   assert.equal((await sessionGoal(built, session.id))?.status, "cancelled");
@@ -188,6 +193,6 @@ test("the owner resumes a paused goal from the goal bar; a running reply or a cl
   assert.deepEqual(await built.app.resumeSessionGoal(session.id, "U1"), { resumed: false, reason: "busy" });
   await built.runs.complete(run.id, run.leaseToken ?? "", { status: "ok", reply: "done" });
 
-  assert.deepEqual(await built.app.cancelSessionGoal(session.id, "U1"), { cancelled: true });
+  assert.deepEqual(await built.app.cancelSessionGoal(testTenant, session.id, "U1"), { cancelled: true });
   assert.deepEqual(await built.app.resumeSessionGoal(session.id, "U1"), { resumed: false, reason: "no_open_goal" });
 });

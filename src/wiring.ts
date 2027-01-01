@@ -2903,7 +2903,6 @@ export function buildApp(
       ? undefined
       : createSessionArchives({
           files,
-          deliveries,
           expiries: archiveExpiries,
           retentionDays: config.sessionArchiveRetentionDays,
           webUrl: config.publicWebUrl ?? config.publicUrl,
@@ -2911,6 +2910,7 @@ export function buildApp(
           computers: sandboxResources,
           backends: sandboxBackends,
           liveHarnessSessions: (scopeId) => harness.list(scopeId),
+          toolCallsOnComputer: (scopeId, sandboxId, since) => sessions.toolCallsOnComputer(scopeId, sandboxId, since),
           collectorSource: () => readFile(join(config.skillsSeedDir, "harness/scripts/collect-logs.mjs"), "utf8"),
         });
   const sessionArchiveSweeper = createSweeper(

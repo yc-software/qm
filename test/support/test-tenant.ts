@@ -43,14 +43,15 @@ async function createAppRole(databaseUrl: string): Promise<void> {
 
 export async function seedTestTenant(databaseUrl: string, { vector = false } = {}): Promise<void> {
   await createAppRole(databaseUrl);
-  const pool = new pg.Pool({ connectionString: ownerUrl(databaseUrl).toString(), max: 1 });
+  const client = new pg.Client({ connectionString: ownerUrl(databaseUrl).toString() });
+  await client.connect();
   try {
     await migrateDatabase(ownerUrl(databaseUrl).toString(), { vector });
-    await pool.query("DELETE FROM tenants WHERE id <> $1", [TEST_TENANT]);
-    await pool.query("INSERT INTO tenants(id) VALUES ($1) ON CONFLICT (id) DO NOTHING", [TEST_TENANT]);
-    await grantAppRole(async (text, params) => (await pool.query(text, params)).rows, APP_ROLE, "public");
+    await client.query("DELETE FROM tenants WHERE id <> $1", [TEST_TENANT]);
+    await client.query("INSERT INTO tenants(id) VALUES ($1) ON CONFLICT (id) DO NOTHING", [TEST_TENANT]);
+    await grantAppRole(async (text, params) => (await client.query(text, params)).rows, APP_ROLE, "public");
   } finally {
-    await pool.end();
+    await client.end();
   }
 }
 

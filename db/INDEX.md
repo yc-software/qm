@@ -158,6 +158,7 @@ Terms. A tenant is one row of `tenants`. Most tables carry `tenant_id`, defaulti
 | `db/migrations/0079-watch-receipts-health-index.sql`                       | Concurrent partial index `watch_receipts_watch_run` on `watch_receipts (tenant_id, watch_id, run_key) WHERE run_key IS NOT NULL`.                                                              |
 | `db/migrations/0080-merge-question-host.sql`                               | Names `github.com` as the `host` of merge questions, contexts and requests in `idempotency` saved before the host was kept.                                                                    |
 | `db/migrations/0081-personal-access-tokens.sql`                            | One row per personal token: owner, name and expiry; the token itself is not stored. Tenant RLS.                                                                                                |
+| `db/migrations/0082-clear-aws-computer-sizes.sql`                          | Drops the CPU, memory and disk sizes saved on AWS `sandbox_resources` rows and bumps `durable_map_versions`.                                                                                   |
 
 ## Tests
 
@@ -165,7 +166,7 @@ Terms. A tenant is one row of `tenants`. Most tables carry `tenant_id`, defaulti
 - A change under `db/` selects every CI suite; the full rule list is in `scripts/INDEX.md` (Can and can't).
 - Tests that pin the migration runner: `src/persistence/INDEX.md` (Tests).
 - Tests that re-run a file through the runner after deleting its ledger row: `test/postgres-hold-bot-loop-ships-migration.test.ts` (0001), `test/trigger-bots.test.ts` (0009), `test/deploy-store-pg.test.ts` (0039), `test/postgres-store.test.ts` (0049).
-- Tests that execute the file text themselves: `test/scope-pins.test.ts` (0028), `test/projects-to-bots-migration.test.ts` (0037 and both `0036-upgrade-project-*` files), `test/web-run-ownership.test.ts` (0038), `test/postgres-items-contract.test.ts` (0040), `test/tenant-handle-migration.test.ts` (0041, twice, on a bare database), `test/fold-soul-history-migration.test.ts` (0064), `test/postgres-migrations.test.ts` (0073).
+- Tests that execute the file text themselves: `test/scope-pins.test.ts` (0028), `test/projects-to-bots-migration.test.ts` (0037 and both `0036-upgrade-project-*` files), `test/web-run-ownership.test.ts` (0038), `test/postgres-items-contract.test.ts` (0040), `test/tenant-handle-migration.test.ts` (0041, twice, on a bare database), `test/fold-soul-history-migration.test.ts` (0064), `test/postgres-migrations.test.ts` (0073, 0082).
 - `test/projects-to-bots-migration.test.ts` pins what 0037 moves where, what stays byte-identical and when it refuses; its pgvector cases run only when the extension is available.
 - `test/scope-pins.test.ts` and `test/web-run-ownership.test.ts` read the migration by a path relative to the working directory, so they need the repo root as working directory.
 - No test names any of the other 62 migration files.
