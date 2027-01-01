@@ -333,17 +333,17 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     throw new DeployAccessError("external_sharing_disabled", EXTERNAL_APP_SHARING_OFF);
   }
   const recordAudit = (e: AuditEvent): void => recordAuditInBinding(deps.auditLog, e);
+  const appAudit = (
+    principalId: string,
+    action: string,
+    resource: string,
+    scopeLabel: ScopeId,
+    extra?: Pick<AuditEvent, "detail" | "status">,
+  ): void => recordAudit({ at: Date.now(), principalId, action, resource, scopeLabel, ...extra });
   async function withdrawLoan(d: PublishedApp, actor: string | undefined, detail: string): Promise<void> {
     if (!d.connectors) return;
     await deps.deployStore.setConnectors(d.id, undefined);
-    recordAudit({
-      at: Date.now(),
-      principalId: actor ?? "unknown",
-      action: "deploy_connectors",
-      resource: appRef(d.id),
-      scopeLabel: d.ownerScopeId,
-      detail,
-    });
+    appAudit(actor ?? "unknown", "deploy_connectors", appRef(d.id), d.ownerScopeId, { detail });
   }
   async function withdrawLoanUnlessPublisher(d: PublishedApp, actor: string | undefined): Promise<void> {
     if (!samePerson(actor, d.createdBy))
@@ -417,12 +417,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     await deps.deployStore.deleteDraft(before.id);
     const endpoint = await applyVersion(before.id, v);
     await markVersionRunning(before.id, v.version, endpoint);
-    recordAudit({
-      at: Date.now(),
-      ...audit,
-      resource: `${before.id}@v${v.version}`,
-      scopeLabel: before.ownerScopeId,
-    });
+    appAudit(audit.principalId, audit.action, `${before.id}@v${v.version}`, before.ownerScopeId);
     return v;
   };
 
@@ -605,13 +600,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     });
     const endpoint = await applyVersion(id, v, input.alwaysOn);
     await markVersionRunning(id, v.version, endpoint);
-    recordAudit({
-      at: Date.now(),
-      principalId: before.createdBy,
-      action: "deploy_version",
-      resource: `${id}@v${v.version}`,
-      scopeLabel: before.ownerScopeId,
-    });
+    appAudit(before.createdBy, "deploy_version", `${id}@v${v.version}`, before.ownerScopeId);
     return (await deps.deployStore.get(id))!;
   }
 
@@ -629,13 +618,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     await deps.deployStore.setCurrentVersion(id, version);
     const endpoint = await applyVersion(id, target, alwaysOn);
     await markVersionRunning(id, version, endpoint);
-    recordAudit({
-      at: Date.now(),
-      principalId: d.createdBy,
-      action: "deploy_rollback",
-      resource: `${id}@v${version}`,
-      scopeLabel: d.ownerScopeId,
-    });
+    appAudit(d.createdBy, "deploy_rollback", `${id}@v${version}`, d.ownerScopeId);
   }
 
   async function renameLocked(d: PublishedApp, name: string, actor = d.createdBy) {
@@ -643,26 +626,14 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     const clash = await deps.deployStore.getByName(name);
     if (clash && clash.id !== d.id) throw new Error(`app name taken: ${name}`);
     await deps.deployStore.setName(d.id, name);
-    recordAudit({
-      at: Date.now(),
-      principalId: actor,
-      action: "deploy_rename",
-      resource: d.id,
-      scopeLabel: d.ownerScopeId,
-    });
+    appAudit(actor, "deploy_rename", d.id, d.ownerScopeId);
     return (await deps.deployStore.get(d.id))!;
   }
 
   async function alwaysOnLocked(d: PublishedApp, alwaysOn: boolean) {
     if (d.status === "running" && Boolean(d.alwaysOn) !== alwaysOn) await deps.provider.setAlwaysOn?.(d, alwaysOn);
     await deps.deployStore.setAlwaysOn(d.id, alwaysOn);
-    recordAudit({
-      at: Date.now(),
-      principalId: d.createdBy,
-      action: "deploy_always_on",
-      resource: d.id,
-      scopeLabel: d.ownerScopeId,
-    });
+    appAudit(d.createdBy, "deploy_always_on", d.id, d.ownerScopeId);
     return (await deps.deployStore.get(d.id))!;
   }
 
@@ -675,24 +646,12 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       const ancestors = parseEmbedAncestors(embedAncestors);
       if (!ancestors) throw new Error(`embedAncestors must be an ${EMBED_ANCESTORS_HINT}`);
       await deps.deployStore.setEmbedAncestors(d.id, ancestors);
-      recordAudit({
-        at: Date.now(),
-        principalId: d.createdBy,
-        action: "deploy_embed_ancestors",
-        resource: d.id,
-        scopeLabel: d.ownerScopeId,
-      });
+      appAudit(d.createdBy, "deploy_embed_ancestors", d.id, d.ownerScopeId);
     }
     if (thumbnail !== undefined) {
       validateThumbnail(thumbnail);
       await deps.deployStore.setThumbnail(d.id, thumbnail, Date.now());
-      recordAudit({
-        at: Date.now(),
-        principalId: actor,
-        action: "deploy_thumbnail",
-        resource: d.id,
-        scopeLabel: d.ownerScopeId,
-      });
+      appAudit(actor, "deploy_thumbnail", d.id, d.ownerScopeId);
     }
     return (await deps.deployStore.get(d.id))!;
   }
@@ -741,13 +700,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         });
       const endpoint = await applyVersion(d.id, d.versions[0]!);
       await markVersionRunning(d.id, d.versions[0]!.version, endpoint);
-      recordAudit({
-        at: Date.now(),
-        principalId: input.createdBy,
-        action: "deploy",
-        resource: d.id,
-        scopeLabel: input.ownerScopeId,
-      });
+      appAudit(input.createdBy, "deploy", d.id, input.ownerScopeId);
       return (await deps.deployStore.get(d.id))!;
     });
   }
@@ -805,13 +758,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
             .catch((cleanupError) => swallow("deploy restore endpoint cleanup", cleanupError));
           throw error;
         }
-        recordAudit({
-          at: Date.now(),
-          principalId: actorId ?? d.createdBy,
-          action: "deploy_restore",
-          resource: `${id}@v${version.version}`,
-          scopeLabel: d.ownerScopeId,
-        });
+        appAudit(actorId ?? d.createdBy, "deploy_restore", `${id}@v${version.version}`, d.ownerScopeId);
         return (await deps.deployStore.get(id))!;
       });
     },
@@ -824,13 +771,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         const d = await deps.deployStore.get(id);
         if (!d) throw new Error(`unknown app: ${id}`);
         await deps.deployStore.setDisplayName(id, displayName || undefined);
-        recordAudit({
-          at: Date.now(),
-          principalId: d.createdBy,
-          action: "deploy_display_name",
-          resource: id,
-          scopeLabel: d.ownerScopeId,
-        });
+        appAudit(d.createdBy, "deploy_display_name", id, d.ownerScopeId);
         return (await deps.deployStore.get(id))!;
       });
     },
@@ -839,13 +780,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       await deps.deployStore.setIcon(id, icon ?? undefined);
       const d = await deps.deployStore.get(id);
       if (!d) throw new Error(`unknown app: ${id}`);
-      recordAudit({
-        at: Date.now(),
-        principalId: actorId ?? d.createdBy,
-        action: "deploy_icon",
-        resource: id,
-        scopeLabel: d.ownerScopeId,
-      });
+      appAudit(actorId ?? d.createdBy, "deploy_icon", id, d.ownerScopeId);
       return d;
     },
 
@@ -875,12 +810,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         const lend = `Lend app ${d.name ?? d.id} your connected apps: ${hosts.join(", ")}`;
         if (hosts.length && !(await actor.signOff(lend))) return d;
         await deps.deployStore.setConnectors(d.id, hosts.length ? hosts : undefined);
-        recordAudit({
-          at: Date.now(),
-          principalId: actor.createdBy,
-          action: "deploy_connectors",
-          resource: appRef(d.id),
-          scopeLabel: d.ownerScopeId,
+        appAudit(actor.createdBy, "deploy_connectors", appRef(d.id), d.ownerScopeId, {
           detail: hosts.join(",") || "(none)",
         });
         return (await deps.deployStore.get(d.id))!;
@@ -903,13 +833,12 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         if (blocker) throw blocker;
         if (isPublic && !(await actor.signOff(`Make app ${d.name ?? d.id} public`))) return d;
         await deps.deployStore.setPublic(d.id, isPublic);
-        recordAudit({
-          at: Date.now(),
-          principalId: actor.createdBy,
-          action: isPublic ? "deploy_public_enable" : "deploy_public_disable",
-          resource: appRef(d.id),
-          scopeLabel: d.ownerScopeId,
-        });
+        appAudit(
+          actor.createdBy,
+          isPublic ? "deploy_public_enable" : "deploy_public_disable",
+          appRef(d.id),
+          d.ownerScopeId,
+        );
         return (await deps.deployStore.get(d.id))!;
       });
     },
@@ -984,14 +913,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           await publishCommit(before, pushed, { principalId: before.createdBy, action: "deploy_git_push" });
         } catch (e) {
           reportFailure("deploy: register pushed version", e, `deployment=${id}`);
-          recordAudit({
-            at: Date.now(),
-            principalId: "system",
-            action: "deploy_git_push_failed",
-            resource: id,
-            scopeLabel: ownerScopeId,
-            status: "error",
-          });
+          appAudit("system", "deploy_git_push_failed", id, ownerScopeId, { status: "error" });
         }
         return result;
       });
