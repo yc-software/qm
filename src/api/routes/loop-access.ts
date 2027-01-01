@@ -54,10 +54,9 @@ export async function loadAdministrable(
     sendJson(ctx.res, 404, { error: "not_found", message: "no such loop" });
     return null;
   }
-  let owned: Promise<boolean> | undefined;
-  const owns = () => (owned ??= ctx.app.samePerson(loop.owner, acting.actorId));
+  const owns = () => ctx.app.samePerson(loop.owner, acting.actorId);
   if (
-    !(await canAdministerLoop({ ...ctx.app, samePerson: owns }, loop, acting.capability ?? acting)) &&
+    !(await canAdministerLoop(ctx.app, loop, acting.capability ?? acting)) &&
     !(await asOrgAdmin(ctx.app, acting.capability ?? { actorId: acting.actorId }))
   ) {
     sendJson(ctx.res, 403, { error: "forbidden", message: "you may not administer this loop" });
