@@ -15,7 +15,7 @@ import type { Directory } from "../src/slack/directory.ts";
 import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { testAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-database.ts";
-import { personalScope } from "../src/types.ts";
+import { personalScope, type Destination } from "../src/types.ts";
 
 async function fixture() {
   let now = Date.now();
@@ -49,7 +49,7 @@ async function fixture() {
     listContexts: async () => [{ scopeId: ask.requesterScopeId, name: "the Reports conversation" }],
   } as unknown as Pick<App, "belongsToScope" | "listContexts">;
   const identity = createIdentityService(testMap(), { externalMembers: testMap() });
-  const enqueued: Array<{ destination: { target: string; keychainAskId?: string }; idempotencyKey?: string }> = [];
+  const enqueued: Array<{ destination: Destination; idempotencyKey?: string }> = [];
   const approvals = createKeychainApprovals({
     deliveries: {
       enqueue: async (d: any) => {
@@ -386,7 +386,7 @@ test("a sub-agent request shows in both sessions, and deciding anywhere syncs th
     },
   };
   const core = { keychainApprovals: f.approvals } as unknown as SlackCoreClient;
-  await deliverKeychainCard(core, client, { ...sync!, destination: sync!.destination }, "D1", "9.9", undefined);
+  await deliverKeychainCard(core, client, sync!, "D1", "9.9", undefined);
   assert.deepEqual(calls, [{ method: "update", ts: "5.5" }], "the original card is updated in place, not reposted");
 });
 
@@ -399,12 +399,85 @@ test("the card is posted without a preview of the conversation it links", async 
     chat: { postMessage: async (args: Record<string, unknown>) => (posts.push(args), { ts: "5.5" }) },
   };
   const core = { keychainApprovals: f.approvals } as unknown as SlackCoreClient;
-  const notice = { idempotencyKey: `ask:${f.ask.id}:notice`, destination: { keychainAskId: f.ask.id } };
-  await deliverKeychainCard(core, client, notice, "D1", undefined, undefined);
+  const destination = { type: "principal", target: "alice@example.com", keychainAskId: f.ask.id } as const;
+  await deliverKeychainCard(
+    core,
+    client,
+    { idempotencyKey: `ask:${f.ask.id}:notice`, destination },
+    "D1",
+    undefined,
+    undefined,
+  );
   assert.deepEqual(
     posts.map((post) => post.unfurl_links),
     [false],
   );
+});
+
+test("in a shared conversation only the owner sees the card; elsewhere it reaches their DM with the request quoted", async () => {
+  const f = await fixture();
+  const thread = await f.sessions.getOrCreateByThread("ch:C1:1.2", "channel", "channel:C1");
+  await f.sessions.addParticipant(thread.id, "alice@example.com");
+  const destination = { type: "slack", target: "C1:1.2", audienceScopeId: "channel:C1" } as const;
+  const { ask } = await f.keychain.createAsk({
+    credentialId: f.ask.credentialId,
+    requesterId: "bob@example.com",
+    requesterScopeId: "channel:C1",
+    requesterThreadRef: thread.threadRef,
+    requesterMessageTs: "1.3",
+    requesterDestination: destination,
+    purpose: "Read the report",
+  });
+  const sent: Array<Record<string, any>> = [];
+  const said = { ts: "1.3", text: "pull the report\nwith alice's aws" };
+  let inChannel = true;
+  const posted = (a: { channel: string }) => sent.filter((m) => m.method === "post" && m.channel === a.channel);
+  const client = {
+    users: { lookupByEmail: async ({ email }: { email: string }) => ({ user: { id: email[0]!.toUpperCase() } }) },
+    conversations: {
+      open: async () => ({ channel: { id: "DA" } }),
+      history: async (a: { channel: string }) => ({ messages: posted(a) }),
+      replies: async (a: { channel: string }) => ({ messages: [said, ...posted(a)] }),
+    },
+    chat: {
+      getPermalink: async () => ({ permalink: "https://slack.example/p13" }),
+      postMessage: async (a: any) => {
+        const ts = `9.${sent.length}`;
+        sent.push({ method: "post", ...a, ts });
+        return { ts };
+      },
+      postEphemeral: async (a: any) => {
+        if (!inChannel)
+          throw Object.assign(new Error("user_not_in_channel"), { data: { error: "user_not_in_channel" } });
+        sent.push({ method: "ephemeral", ...a });
+      },
+      update: async (a: any) => sent.push({ method: "update", ...a }),
+    },
+  };
+  const core = { keychainApprovals: f.approvals } as unknown as SlackCoreClient;
+  const notice = { idempotencyKey: `ask:${ask.id}:notice`, destination: { ...destination, keychainAskId: ask.id } };
+  await deliverKeychainCard(core, client, notice, "C1", "1.2", undefined);
+  const [line, card] = sent;
+  assert.equal(line!.text, "⏳ Waiting on <@A> to allow their *aws credential* here.");
+  assert.ok(!JSON.stringify(line!.blocks).includes("actions"), "everyone else sees no buttons");
+  assert.deepEqual([card!.method, card!.user, card!.channel, card!.thread_ts], ["ephemeral", "A", "C1", "1.2"]);
+  assert.ok(JSON.stringify(card!.blocks).includes("keychain_allow_once"));
+
+  sent.length = 0;
+  inChannel = false;
+  await deliverKeychainCard(core, client, notice, "C1", "1.2", undefined);
+  const dm = sent.find((m) => m.channel === "DA")!;
+  assert.equal(dm.blocks[0].text.text, "<@B> asked:\n> pull the report\n> with alice's aws");
+  assert.ok(JSON.stringify(dm.blocks).includes("<https://slack.example/p13|in "));
+
+  await f.approvals.decide(ask.id, { externalId: "alice@example.com" }, "once");
+  const sync = f.enqueued.find((d) => d.idempotencyKey === `ask:${ask.id}:resolved`);
+  await deliverKeychainCard(core, client, sync!, "C1", "1.2", undefined);
+  const settled = sent.filter((m) => m.method === "update").map((m) => [m.channel, m.text.split(" ·")[0]]);
+  assert.deepEqual(settled, [
+    ["C1", "✅ Allowed"],
+    ["DA", "✅ Allowed"],
+  ]);
 });
 
 test("a delivered interaction without source message metadata still decides and reports back", async () => {
@@ -452,9 +525,17 @@ test("a delivered interaction without source message metadata still decides and 
   assert.match(dms[0]!.text, /Couldn't complete this approval/);
   assert.equal((await f.keychain.getAsk(f.ask.id))?.status, "pending");
 
-  await handler({ ...args, body: { user: { id: "UOWNER" } } });
+  const responses: unknown[] = [];
+  await handler({
+    ...args,
+    body: { user: { id: "UOWNER" }, channel: { id: "C1" }, container: { is_ephemeral: true } },
+    respond: async (r: unknown) => responses.push(r),
+  });
   assert.equal((await f.keychain.getAsk(f.ask.id))?.status, "approved");
+  assert.deepEqual(responses, [{ delete_original: true }], "the owner's private card is cleared");
   assert.equal(updates.length, 0);
+  dms.splice(1);
+  await handler({ ...args, body: { user: { id: "UOWNER" } } });
   assert.equal(dms.length, 2);
   assert.equal(dms[1]!.channel, "UOWNER");
   assert.match(dms[1]!.text, /Always allowed/);
