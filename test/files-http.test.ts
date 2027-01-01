@@ -343,7 +343,7 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
     data: AsyncIterable<Uint8Array> = chunks(Buffer.from("# new")),
     roleDuringUpload = botRoles[who],
   ) => {
-    const save = await app.editFileForViewer(tenant, file!.id, who, etag, "U9");
+    const save = await app.editFileForViewer(tenant, file!.id, who, etag);
     const role = botRoles[who];
     Object.assign(botRoles, { [who]: roleDuringUpload });
     const result = typeof save === "string" ? save : await save(data);
@@ -358,7 +358,7 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
     [
       await edit("U2"),
       await edit("U3"),
-      await app.editFileForViewer(tenant, file!.id, "U1", undefined, "U9"),
+      await app.editFileForViewer(tenant, file!.id, "U1", undefined),
       await edit("U1", ""),
       await edit("U1", "bare"),
       await edit("U1", `W/${opened.etag}`),
@@ -394,9 +394,8 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
       event.action,
       event.principalId,
       event.scopeLabel,
-      event.impersonatedBy,
     ]),
-    [["file.edit", "U1", bot, "U9"]],
+    [["file.edit", "U1", bot]],
   );
   const moved = await edit(
     "U1",

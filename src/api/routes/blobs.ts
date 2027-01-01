@@ -243,7 +243,6 @@ function editFile(ctx: ApiCtx): Promise<void> {
         params.id!,
         ctx.actor!.p,
         headerValue(req, "if-match"),
-        ctx.actor!.imp,
         verifySession,
       );
       return typeof save === "string" ? refuse(save) : save;

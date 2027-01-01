@@ -249,7 +249,7 @@ export function createPostgresFileArtifactStore(
       );
     },
 
-    async replaceContent(tenant, held, precondition, data, maxBytes, editedBy, impersonatedBy, beforeCommit) {
+    async replaceContent(tenant, held, precondition, data, maxBytes, editedBy, beforeCommit) {
       const blobKey = editBlobKey(tenant.id);
       const dbTenant = forTenant(tenant);
       const expedite = () =>
@@ -328,11 +328,10 @@ export function createPostgresFileArtifactStore(
               AND EXISTS (SELECT 1 FROM intent)
            RETURNING *
          ), audited AS (
-           INSERT INTO audit_log(tenant_id, at, principal_id, action, resource, scope_label, impersonated_by)
+           INSERT INTO audit_log(tenant_id, at, principal_id, action, resource, scope_label)
            SELECT tenant_id, updated_at, $9, 'file.edit', path,
                   CASE WHEN starts_with(owner_scope_id, 'persona:') THEN owner_scope_id
-                       ELSE COALESCE(created_in_scope, owner_scope_id) END,
-                  $10
+                       ELSE COALESCE(created_in_scope, owner_scope_id) END
              FROM edited
          ), cleared AS (
            DELETE FROM file_edit_blobs
@@ -349,18 +348,7 @@ export function createPostgresFileArtifactStore(
          SELECT EXISTS (SELECT 1 FROM intent) AS had_intent, e.*
            FROM (SELECT 1) one
            LEFT JOIN edited e ON TRUE`,
-          [
-            tenant.id,
-            held.id,
-            blobKey,
-            sha256,
-            sizeBytes,
-            held.ownerScopeId,
-            matchAny,
-            matchKeys,
-            editedBy,
-            impersonatedBy ?? null,
-          ],
+          [tenant.id, held.id, blobKey, sha256, sizeBytes, held.ownerScopeId, matchAny, matchKeys, editedBy],
         );
       } catch (err) {
         await expediteStagedOnly();
