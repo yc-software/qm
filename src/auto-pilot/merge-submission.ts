@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Run } from "../runs/run-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { followUps, holdViews, type ChatSignals } from "./merge-chat.ts";
+import { followUps, holdViews, transcript, type ChatSignals } from "./merge-chat.ts";
 import type { ChangesAt, ReviewedTarget } from "./merge-gate.ts";
 import { describeMerge, type Chat, type chatJudge, type Recorded } from "./merge-judge.ts";
 import type { MergeQuestionStore, OpenedPull } from "./merge-questions.ts";
@@ -83,8 +83,10 @@ export async function settleApproval(
   const change = async ({ evidence }: FollowUps) => {
     if (from && from.sha === target.sha && from.from === target.from) return;
     if (!deps.changesAt) return refuse("cannot compare the reviewed revisions");
-    const [asked, ...later] = evidence.filter((said) => said.from === "person").map(({ text }) => text);
-    const work = from ? `${chat.text}\n${asked}` : JSON.stringify({ before: chat.text, request: asked, later });
+    const request = evidence[0]!.text;
+    const work = from
+      ? `${chat.text}\n${request}`
+      : JSON.stringify({ before: transcript(chat.everyone), request, later: transcript(evidence.slice(1)) });
     const { changesAt } = deps;
     const compare = () => compareRevisions(changesAt, from, target, deps.ask, work, deadline);
     if (from) {

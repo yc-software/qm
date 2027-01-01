@@ -15,7 +15,7 @@ const speaker = (own: boolean) => (own ? "person" : "someone else");
 const LABEL = { QM: "QM", person: "Person", "someone else": "Someone else" };
 type Said = { from: keyof typeof LABEL; text: string; at: number };
 const quote = (said: Said[]) => said.map(({ from, text }) => `${LABEL[from]}: ${text}`).join("\n\n");
-const transcript = (messages: Said[]) => JSON.stringify(messages.map(({ from, text }) => [from, text]));
+export const transcript = (messages: Said[]) => messages.map(({ from, text }) => [from, text]);
 const storedText = ({ text, body }: Item, { envelopeWrapped }: { envelopeWrapped?: boolean }) =>
   typedText({ envelopeWrapped, text, displayText: typeof body.display === "string" ? body.display : "" });
 const mixed = ({ origin }: Pick<ChatInput, "origin">) => origin?.kind === "automation" && !!origin.mixedAmbientBatch;
@@ -80,7 +80,7 @@ export async function requestChat(
       return { why: `the conversation before this request is longer than the ${room} tokens the judge reads` };
   }
   const everyone = saidBy(messages, typedBy(reply));
-  const text = transcript(everyone);
+  const text = JSON.stringify(transcript(everyone));
   return { sessionId: session.id, reply, everyone, text, unnamed };
 }
 
@@ -196,7 +196,7 @@ export async function holdViews(
     .map(({ text, createdAt }) => ({ from: "QM" as const, text, at: createdAt }));
   return views.map(({ chat, said }) => {
     const seen = [...posts.filter(({ at }) => at <= said.at(-1)!.at), ...said.slice(1)];
-    return { chat, pending: transcript(seen.sort((a, b) => a.at - b.at)) };
+    return { chat, pending: JSON.stringify(transcript(seen.sort((a, b) => a.at - b.at))) };
   });
 }
 
