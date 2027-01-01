@@ -54,7 +54,7 @@ for (const connected of [true, false])
     }
   });
 
-test("impersonating draws a notice instead of refused controls in a chat", async () => {
+test("impersonating leaves refused controls out of a chat", async () => {
   const path = `/s/${SESSION.id}`;
   const me = { user: "tester", personalScope: "personal:tester", org: "test", impersonatedBy: "admin" };
   const writes: string[] = [];
@@ -95,9 +95,9 @@ test("impersonating draws a notice instead of refused controls in a chat", async
   try {
     h.releaseSessions();
     await h.boot();
-    const notice = () => document.body.textContent?.includes("while impersonating.");
-    await settle(() => notice() === true);
-    assert.ok(notice());
+    await settle(() => document.querySelector(".composer-approval-panel") !== null);
+    assert.ok(document.querySelector(".composer-approval-panel"));
+    assert.doesNotMatch(document.body.textContent ?? "", /while impersonating/);
     assert.equal(
       document.querySelector("textarea, .send-btn, .msg-fork, qm-slack-account, qm-onboarding-welcome"),
       null,

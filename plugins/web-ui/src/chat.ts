@@ -1876,14 +1876,10 @@ export function createChatSurface(
         <div class="custom-chat-shell">
           ${header}
           ${
-            slackReply
+            slackReply || impersonating()
               ? nothing
               : html`<div class="readonly-banner">
-                  ${
-                    impersonating()
-                      ? "You can’t send messages while impersonating."
-                      : `This conversation is read-only here.${chatSurface ? ` Reply in ${chatSurface.label}.` : ""}`
-                  }
+                  This conversation is read-only here.${chatSurface ? ` Reply in ${chatSurface.label}.` : ""}
                 </div>`
           }
           ${swarmUi.strip(roSession.id)} ${backgroundActivityStrip()}

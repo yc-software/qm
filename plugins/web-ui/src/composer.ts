@@ -707,10 +707,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   function composerForm(agent: Agent, header: TemplateResult | typeof nothing = nothing): TemplateResult {
     if (impersonating()) {
       const approvals = ctx.chat.activePendingApprovals();
+      if (header === nothing && !approvals.length && !composerState.error) return html``;
       return html`<div class="composer-wrap">
         ${header} ${approvals.length ? composerApprovalPanel(approvals) : nothing}
         ${composerState.error ? html`<div class="composer-error inline">${composerState.error}</div>` : nothing}
-        <div class="composer-note inline" role="status">You can’t send messages while impersonating.</div>
       </div>`;
     }
     const slack = options.slack;
