@@ -1879,7 +1879,11 @@ export function createChatSurface(
             slackReply
               ? nothing
               : html`<div class="readonly-banner">
-                  This conversation is read-only here.${chatSurface ? ` Reply in ${chatSurface.label}.` : ""}
+                  ${
+                    impersonating()
+                      ? "You can’t send messages while impersonating."
+                      : `This conversation is read-only here.${chatSurface ? ` Reply in ${chatSurface.label}.` : ""}`
+                  }
                 </div>`
           }
           ${swarmUi.strip(roSession.id)} ${backgroundActivityStrip()}
@@ -1908,7 +1912,7 @@ export function createChatSurface(
         ${showStateError(messages, agent.state.errorMessage) ? html`<div class="composer-error inline">${agent.state.errorMessage}</div>` : nothing}`,
         status: liveWorkStatus(agent),
         busy: agent.state.isStreaming,
-        showPrompts: !messages.length,
+        showPrompts: !messages.length && !impersonating(),
         toolbar: html`${goalStrip(agent)} ${ctx.composer.queuedStrip(agent)} ${subagentStrip()}
         ${swarmUi.strip(chatState.sessionId)} ${backgroundActivityStrip()}`,
         composer: ctx.composer.composerForm(agent),
