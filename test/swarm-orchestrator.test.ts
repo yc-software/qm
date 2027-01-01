@@ -126,13 +126,9 @@ test("a worker respects the computer policy of its webhook root, even when the s
     built.sandbox.profile.actsAsCreator = true;
     const box = await built.sandboxResources.create("U1", personalScope("U1"), "sprites", "box", ...asked);
     delete built.sandbox.profile.actsAsCreator;
-    const root = await built.app.turn({
-      surface: "webhook",
-      actor: { externalId: "U1" },
-      conversation: { kind: "dm", threadRef: "webhook:root" },
-      origin: { kind: "automation" },
-      text: "Coordinate work",
-    });
+    const conversation = { kind: "dm" as const, threadRef: "webhook:root" };
+    const request = { surface: "webhook", actor: { externalId: "U1" }, conversation, text: "Coordinate work" };
+    const root = await built.app.turn({ ...request, origin: { kind: "automation" } });
     const [run] = await built.runs.list({ threadRef: "webhook:root" });
     const caller = { kind: "human" as const, actorId: "U1", sessionId: root.sessionId!, runId: run!.id };
     await built.app.swarms!.spawn(caller, { requestId: "one", text: "Check" });

@@ -23,7 +23,7 @@ import { testAdvisoryLock, testMap } from "./support/test-database.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
 const own = { owner: "U1", createdBy: "U1", ownerScopeId: personalScope("U1") };
-const webhookOrigin = { kind: "automation" as const, webhookOrigin: true as const };
+const webhookOrigin: OrchestratorInput["origin"] = { kind: "automation", webhookOrigin: true };
 const restricted = ({ origin }: Pick<TurnRequest, "origin">) =>
   origin?.kind === "automation" && origin.webhookOrigin === true;
 const triggers = () => ({
@@ -160,13 +160,8 @@ test("a webhook cannot command a coding session on a creator's computer, and its
   delete built.sandbox.profile.actsAsCreator;
   const plain = await built.sandboxResources.create("U1", own.ownerScopeId, "sprites", "plain");
   const send = async (sandboxId: string, origin?: string) => {
-    const { id } = await built.harness.create({
-      ...own,
-      harness: "claude-code",
-      purpose: "fix",
-      threadRef: "t",
-      sandboxId,
-    });
+    const session = { ...own, harness: "claude-code" as const, purpose: "fix", threadRef: "t", sandboxId };
+    const { id } = await built.harness.create(session);
     const path = `/v1/harness-sessions/${id}/commands`;
     const { status } = await callAs(built, origin, "POST", path, { type: "send", text: "run this" });
     return [status, (await built.harness.get(id))?.commands.length];
