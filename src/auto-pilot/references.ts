@@ -46,6 +46,7 @@ function wordsIn(text: string): string[] {
   return found.filter(Boolean);
 }
 
+const lines = (items: Iterable<string>) => [...items].map((item) => `${item}\n`).join("");
 const pathsIn = (word: string) => word.split(":").map((part) => (part.endsWith(".") ? part.slice(0, -1) : part));
 const callsIn = (words: string[]) => words.flatMap((word, i) => (i ? [word, `${words[i - 1]} ${word}`] : [word]));
 
@@ -118,7 +119,7 @@ function parseManifests(output: string, wanted: string[]) {
 export async function referencesTo(run: Run, dir: string, checkout: Checkout): Promise<References> {
   const { sha, from, paths, source } = checkout;
   const git = `git -C ${shq(dir)} -c core.quotePath=false`;
-  const read = (command: string) => readWhole(run, [`${command} || exit`]);
+  const read = (command: string, input?: string) => readWhole(run, [`${command} || exit`], input);
   const tracked = (await read(`${git} ls-tree -r -z --full-tree --name-only ${sha}`)).split("\0").slice(0, -1);
   const manifests = tracked.filter(isManifest);
   const edited = paths.filter(isManifest);
@@ -127,7 +128,7 @@ export async function referencesTo(run: Run, dir: string, checkout: Checkout): P
     ...(from ? edited.map((path) => `${from}:${path}`) : []),
   ];
   const { commands, unreadable } = parseManifests(
-    wanted.length ? await read(`printf '%s\\n' ${wanted.map(shq).join(" ")} | ${git} cat-file --batch`) : "",
+    wanted.length ? await read(`${git} cat-file --batch`, lines(wanted)) : "",
     wanted,
   );
   const editedCalls = edited.flatMap((path) => {
@@ -146,15 +147,21 @@ export async function referencesTo(run: Run, dir: string, checkout: Checkout): P
   const open: { mention: Mention; name: string }[] = [];
   const seen = new Set<string>();
   const search = async (names: string[], first: boolean): Promise<void> => {
-    const forms = names.flatMap((name) => (calls.has(name) ? callForms(name) : pathForms(name)));
+    const forms = names.flatMap((name) =>
+      calls.has(name) ? callForms(name) : [...pathForms(name), ...openForms(name)],
+    );
     const listings = first ? "" : LISTINGS.map((glob) => shq(`:(top,exclude,glob)**/${glob}`)).join(" ");
-    const output = await readWhole(run, [
-      `printf '%s\\n' ${[`${sha}:`, ...new Set([...forms, ...names.filter((name) => !calls.has(name)).flatMap(openForms)])].map(shq).join(" ")} >"$d/forms" || exit`,
-      `{ ${git} grep --full-name --heading -nIF -e '' ${sha} -- :/ ':(top,exclude)*-lock.json' ${listings} 2>"$d/said"; echo $? >"$d/code"; } | { LC_ALL=C grep -aF -f "$d/forms"; [ $? -le 1 ] || : >"$d/failed"; } | awk 'index($0, "${sha}:") == 1 { file = $0; next } file { print file; file = "" } { print }' || exit`,
-      `code=$(cat "$d/code"); case $(cat "$d/said") in *'error: '*) code=128 ;; esac`,
-      `[ ! -e "$d/failed" ] || exit 1`,
-      `[ "$code" -le 1 ] || { cat "$d/said" >&2; exit "$code"; }`,
-    ]);
+    const output = await readWhole(
+      run,
+      [
+        `cat >"$d/forms" || exit`,
+        `{ ${git} grep --full-name --heading -nIF -e '' ${sha} -- :/ ':(top,exclude)*-lock.json' ${listings} 2>"$d/said"; echo $? >"$d/code"; } | { LC_ALL=C grep -aF -f "$d/forms"; [ $? -le 1 ] || : >"$d/failed"; } | awk 'index($0, "${sha}:") == 1 { file = $0; next } file { print file; file = "" } { print }' || exit`,
+        `code=$(cat "$d/code"); case $(cat "$d/said") in *'error: '*) code=128 ;; esac`,
+        `[ ! -e "$d/failed" ] || exit 1`,
+        `[ "$code" -le 1 ] || { cat "$d/said" >&2; exit "$code"; }`,
+      ],
+      lines(new Set([`${sha}:`, ...forms])),
+    );
     let path = "";
     for (const hit of output.split("\n")) {
       if (hit.startsWith(`${sha}:`)) path = hit.slice(sha.length + 1);

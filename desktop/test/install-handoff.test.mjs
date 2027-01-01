@@ -149,7 +149,7 @@ test("an expired install token for a named company asks to continue and signs in
     app.emit(
       "open-url",
       { preventDefault() {} },
-      `qm-desktop://auth/callback?code=c&state=${browser.searchParams.get("state")}`,
+      `qm-desktop://auth/callback?code=c&state=${browser.searchParams.get("state")}&iss=${browser.origin}`,
     );
     while (windows.at(-1).url !== "https://qm.example/") await tick();
     assert.equal(requests.at(-1).url, "https://qm.example/auth/desktop/redeem");
