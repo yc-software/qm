@@ -1,4 +1,4 @@
-import { fromWebhook, sessionTurnOrigin } from "../core/turn-origin.ts";
+import { asWebhookWork, fromWebhook, sessionTurnOrigin } from "../core/turn-origin.ts";
 import { principalDestination } from "../reach/reach.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import { candidateDestinationsFor } from "../core/orchestrator/turn-helpers.ts";
@@ -240,10 +240,7 @@ async function parentTurn(
     envelopeWrapped: true,
   };
   if (fromWebhook(source.origin) || fromWebhook(child.spawnMeta?.origin))
-    request.origin = {
-      ...(request.origin.kind === "automation" ? request.origin : { kind: "automation" as const, screenData: text }),
-      webhookOrigin: true,
-    };
+    request.origin = { ...asWebhookWork(request.origin), screenData: text };
   for (const key of [
     "runId",
     "attempt",

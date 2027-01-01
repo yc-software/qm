@@ -1,6 +1,7 @@
 import { isAgentReply, type Item, proseText } from "./items.ts";
 import {
   answersPersonInChat,
+  asWebhookWork,
   fromWebhook,
   isPersonAuthored,
   isSessionTurn,
@@ -804,7 +805,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
     forTurn(binding) {
       const carriedOrigin: TurnOrigin | undefined =
         webhookMark(binding.capability).webhookOrigin && !fromWebhook(binding.request.origin)
-          ? { kind: "automation", webhookOrigin: true }
+          ? asWebhookWork(binding.request.origin)
           : binding.request.origin;
       const callerTitle = binding.session.title?.trim() || "Untitled";
 

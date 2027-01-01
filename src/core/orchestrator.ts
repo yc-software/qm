@@ -90,6 +90,7 @@ import {
 import {
   answersPersonInChat,
   desktopClientForTurn,
+  asWebhookWork,
   fromWebhook,
   introducesUser,
   isOwnWork,
@@ -608,8 +609,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         fromWebhook(input.origin) ||
         fromWebhook(delegatedOrigin) ||
         (automatedTurn && fromWebhook(storedSession?.spawnMeta?.origin));
-      if (webhookCarried && input.origin.kind === "automation")
-        input = { ...input, origin: { ...input.origin, webhookOrigin: true } };
+      if (webhookCarried && automatedTurn) input = { ...input, origin: asWebhookWork(input.origin) };
       const botRequest = input.botActor;
       if (doesBotWork(delegatedSession, input) || (await forkOfBotWork(tenant, storedSession, deps)))
         input = { ...input, botActor: true };

@@ -91,8 +91,11 @@ test("a message, or a conversation started from a webhook's thread, carries the 
   const origins: unknown[] = [];
   const start = async (_actor: string, input: object) => ({ session: target, sent: origins.push(input) });
   const api = testSessionSyscalls({ ...r, conversations: { start } as never });
-  for (const binding of [reply, typed]) await api.forTurn(binding).start!({ text: "go", fork: false });
-  assert.partialDeepStrictEqual(origins, [{ origin: webhookOrigin }, { origin: { kind: "human" } }]);
+  const origin = { kind: "automation" as const, requiredGrantId: "g1" };
+  const watch = { ...reply, request: { ...sender.context, origin } };
+  for (const binding of [reply, typed, watch]) await api.forTurn(binding).start!({ text: "go", fork: false });
+  const sent = [webhookOrigin, { kind: "human" }, { ...origin, webhookOrigin: true }].map((origin) => ({ origin }));
+  assert.partialDeepStrictEqual(origins, sent);
 });
 
 const shipActions = [{ action: "open_pr", gate: "hold" as const }];
