@@ -15,6 +15,7 @@ import {
   sentMailTpl,
 } from "./sent-mail";
 import { html, nothing, render, type TemplateResult } from "lit";
+import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
 import { ref } from "lit/directives/ref.js";
 import {
@@ -1173,9 +1174,14 @@ function itemImagesTpl(item: InboxItem, urls: string[] | undefined, ctxIndex: nu
   return html`<div class="inbox-images">
     ${urls.map((_u, j) => {
       const src = `${base}?ctx=${ctxIndex}&i=${j}`;
-      return html`<a href=${src} target="_blank" rel="noreferrer noopener"
-        ><img class="inbox-image" src=${src} loading="lazy" alt="attached image"
-      /></a>`;
+      const unavailable = (event: Event): void =>
+        (event.currentTarget as HTMLElement).parentElement!.replaceWith("Image unavailable");
+      return keyed(
+        src,
+        html`<a href=${src} target="_blank" rel="noreferrer noopener"
+          ><img class="inbox-image" src=${src} loading="lazy" alt="attached image" @error=${unavailable}
+        /></a>`,
+      );
     })}
   </div>`;
 }

@@ -58,6 +58,10 @@ test("conversation details include the waiting message after prior context with 
             "/api/loops/loop-1/items/item-1/image?ctx=0&i=0",
           );
         assert.equal(item.context, context);
+        latest.querySelector("img")!.dispatchEvent(new host.ownerDocument.defaultView!.Event("error"));
+        assert.equal(latest.querySelector(".inbox-images")?.textContent?.trim(), "Image unavailable");
+        render(contextTpl({ ...item, id: "item-3" }), host);
+        assert.equal(host.querySelectorAll("img").length, context?.length ? 2 : 1);
       }
       const cut = toInboxItem({
         id: "item-2",
