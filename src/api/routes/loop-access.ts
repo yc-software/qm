@@ -91,6 +91,13 @@ export async function loadOwnedLoop(ctx: ApiCtx) {
   return loaded && (await requireLoopOwner(ctx, loaded.owns)) ? loaded : null;
 }
 
+export async function loadLoopForSignOff(ctx: ApiCtx) {
+  const loaded = await loadAdministrable(ctx);
+  if (!loaded) return null;
+  const owns = async () => loaded.loop.botActor === true || loaded.owns();
+  return (await requireLoopOwner(ctx, owns)) ? loaded : null;
+}
+
 async function verifiedBot(ctx: ApiCtx): Promise<boolean> {
   if (!ctx.capability?.botActor) return false;
   const { actorId } = ctx.capability;

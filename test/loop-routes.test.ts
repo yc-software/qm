@@ -60,7 +60,7 @@ async function call(
   path: string,
   body?: unknown,
   actor = "josh",
-  mode: "capability" | "source" = "capability",
+  mode: "capability" | "source" | "browser" = "capability",
   {
     signed = true,
     isAdmin = false,
@@ -84,6 +84,7 @@ async function call(
     url,
     body,
     tenant,
+    actor: mode === "browser" ? { p: actor } : null,
     params: found.params,
     capability:
       mode === "capability"
@@ -108,6 +109,7 @@ async function call(
     },
     deps: {
       ...testCore(),
+      featureFlags: { enabled: async (flag: string) => flag === "inbox_loops" },
       loops: deps,
       runs,
       sessions: signOff.sessions,
@@ -507,6 +509,15 @@ test("a Slack bot's turn raises approval cards at its loop's ship gates", async 
   const decision = await bot("POST", `/v1/loops/${id}/outputs/o1/decide`, { decision: "ship" });
   for (const out of [autoGate, grant, autopilot, decision]) cardRaised(out);
   assert.deepEqual(await deps.grants.byLoop(id), []);
+  const admin = async (method: string, path: string, body: unknown) =>
+    (await call(deps, method, `/v1/loops/${id}${path}`, body, "alice", "browser", { isAdmin: true })).status;
+  await deps.store.setState(id, "quarantined");
+  assert.equal(await admin("PATCH", "", { state: "enabled", playbook: "Mine." }), 403);
+  assert.equal(await admin("POST", "/fire", {}), 403);
+  assert.equal(await admin("PATCH", "", { state: "enabled" }), 200);
+  assert.equal((await deps.store.get(id))?.quarantineClearedBy, "alice");
+  assert.equal(await admin("POST", "/grants", { shipAction: "open_pr" }), 200);
+  assert.equal(await admin("POST", "/outputs/o1/decide", { decision: "ship" }), 404);
 });
 
 test("decisions and grants raise approval cards", async () => {

@@ -21,6 +21,7 @@ import {
   actingPrincipal,
   authorizeDefinition,
   loadAdministrable,
+  loadLoopForSignOff,
   loadOwnedLoop,
   loadLoopForWork,
   readableItems,
@@ -322,8 +323,10 @@ export function requiresReactivation(state: LoopState): boolean {
 
 async function patchLoop(ctx: ApiCtx): Promise<void> {
   const b = isObj(ctx.body) ? ctx.body : {};
-  const stopping = Object.keys(b).length === 1 && (b.state === "paused" || b.state === "archived");
-  const loaded = stopping ? await loadAdministrable(ctx) : await loadOwnedLoop(ctx);
+  const only = Object.keys(b).length === 1 ? b.state : undefined;
+  const stopping = only === "paused" || only === "archived";
+  const startingLoad = only === "enabled" ? loadLoopForSignOff : loadOwnedLoop;
+  const loaded = await (stopping ? loadAdministrable : startingLoad)(ctx);
   if (!loaded) return;
   const { deps, loop, acting } = loaded;
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;
@@ -479,7 +482,7 @@ export function underLoopLifecycleLock(handler: (ctx: ApiCtx) => Promise<void>):
 }
 
 async function decideOutput(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadOwnedLoop(ctx);
+  const loaded = await loadLoopForSignOff(ctx);
   if (!loaded || !readableItems(ctx, loaded.loop)) return;
   const { deps, loop, acting } = loaded;
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;
@@ -517,7 +520,7 @@ async function decideOutput(ctx: ApiCtx): Promise<void> {
 }
 
 async function graduateShipAction(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadOwnedLoop(ctx);
+  const loaded = await loadLoopForSignOff(ctx);
   if (!loaded) return;
   const { deps, loop, acting } = loaded;
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;
@@ -544,7 +547,7 @@ async function graduateShipAction(ctx: ApiCtx): Promise<void> {
 }
 
 async function setAutopilot(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadOwnedLoop(ctx);
+  const loaded = await loadLoopForSignOff(ctx);
   if (!loaded) return;
   const { deps, loop, acting } = loaded;
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;
