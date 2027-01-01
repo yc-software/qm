@@ -39,7 +39,6 @@ export interface PrincipalLinkService extends PrincipalLinkResolver {
 type NewLink = Omit<UserLink, "userId">;
 
 const MAX_ID_LENGTH = 255;
-const MAX_EVIDENCE_LENGTH = 500;
 const REFRESH_TTL_MS = 10_000;
 
 function validId(value: unknown): value is string {
@@ -120,7 +119,7 @@ export function createPrincipalLinkService(store: UserLinkStore, lock: AdvisoryL
     if (isSystemActor(aliasKey) || isSystemActor(canonicalKey))
       throw new PrincipalLinkError(400, "a system actor is QM itself, not a person, so it cannot be linked to one");
     const evidence = typeof input.evidence === "string" ? input.evidence.trim() : "";
-    if (!evidence || evidence.length > MAX_EVIDENCE_LENGTH)
+    if (!evidence)
       throw new PrincipalLinkError(400, `evidence must say how the two identities were verified as one person`);
     if (aliasKey === canonicalKey) throw new PrincipalLinkError(400, "a principal cannot be linked to itself");
     const existing = gone.has(aliasKey) ? undefined : links().byAlias.get(aliasKey);
