@@ -117,7 +117,7 @@ export async function fireAskResolution(
             ...(ask.botActor ? { botActor: true } : {}),
           },
         ),
-        ...(ask.webhookOrigin || cron?.webhookOrigin ? { webhookOrigin: true } : {}),
+        ...(ask.webhookOrigin ? { webhookOrigin: true } : {}),
         input: resolutionInput(ask, grant, recipient.subagent),
         fireKey: `ask:${ask.id}:${ask.status}`,
         surface: "keychain-ask",

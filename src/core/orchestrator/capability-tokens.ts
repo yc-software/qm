@@ -100,7 +100,7 @@ export async function mintTurnCapabilities(turn: CapabilityTurn) {
     ...(input.botActor ? { botActor: true } : {}),
     ...(actAsActor ? { actAsActor: true } : {}),
     ...(turn.fullAutonomy ? { fullAutonomy: true as const } : {}),
-    ...(turn.webhookTurn && turn.origin !== "webhook" ? { webhookOrigin: true as const } : {}),
+    ...(turn.webhookTurn ? { webhookOrigin: true as const } : {}),
   };
   const tenant = ambientTenant();
   const { actorIsOrgAdmin, actorAdminRole, orgMemoryWritable, controlClaims, scopeAttestation } =

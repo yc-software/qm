@@ -167,7 +167,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     }
     return runTrigger(deps.trigger, {
       ...cronTriggerAuthority(cron ?? loop),
-      ...(loop.webhookOrigin || cron?.webhookOrigin ? { webhookOrigin: true } : {}),
+      ...(loop.webhookOrigin ? { webhookOrigin: true } : {}),
       ...(typeof input === "string" ? { input } : input),
       fireKey,
       threadRef,

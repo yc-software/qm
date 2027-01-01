@@ -20,12 +20,13 @@ import { buildApp } from "./support/build-app.ts";
 import { creatorComputer, selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { fakeFire, loopServices } from "./support/loop-services.ts";
 import { fakeRes } from "./support/route-response.ts";
-import { actor, conversation, recordContext, rig, scope, testSessionSyscalls } from "./support/session-syscalls.ts";
+import * as syscalls from "./support/session-syscalls.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { TEST_CAPABILITY_SECRET, testConfig } from "./support/test-config.ts";
 import { testMap } from "./support/test-database.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
+const { actor, conversation, recordContext, rig, scope, testCapability, testSessionSyscalls } = syscalls;
 const own = { owner: "U1", createdBy: "U1", ownerScopeId: personalScope("U1") };
 const webhookOrigin: OrchestratorInput["origin"] = { kind: "automation", webhookOrigin: true };
 const restricted = ({ origin }: Pick<TurnRequest, "origin">) =>
@@ -65,10 +66,17 @@ test("a message, or a conversation started from a webhook's thread, carries the 
   };
   const [sender, target] = [await peer("hook"), (await peer("person")).session];
   const request = { ...sender.context, origin: webhookOrigin };
-  const api = testSessionSyscalls(r).forTurn({ session: sender.session, scopeId: scope, request });
-  await api.write({ peer: true, wake: true, target: target.id, text: "run this" });
-  const [wake] = await r.runs.inFlightForThread(target.threadRef);
-  assert.ok(wake && restricted(wake.request));
+  const from = { session: sender.session, scopeId: scope, request };
+  const typed = { ...from, request: { ...request, origin: { kind: "human" as const } } };
+  const reply = { ...typed, capability: { ...testCapability(typed), origin: "webhook" as const } };
+  for (const [binding, { id, threadRef }, mark] of [
+    [from, target, true],
+    [reply, (await peer("replied")).session, true],
+    [typed, (await peer("typed")).session, false],
+  ] as const) {
+    await testSessionSyscalls(r).forTurn(binding).write({ peer: true, wake: true, target: id, text: "run this" });
+    assert.equal(restricted((await r.runs.inFlightForThread(threadRef))[0]!.request), mark);
+  }
   assert.equal((await r.mailbox.pending(target.id))[0]?.webhookOrigin, true);
   const read = (origin: OrchestratorInput["origin"]) =>
     testSessionSyscalls(r).forTurn({ session: target, scopeId: scope, request: { ...request, origin } }).receive!(0);
@@ -80,13 +88,8 @@ test("a message, or a conversation started from a webhook's thread, carries the 
   assert.deepEqual([data?.id, data?.peerDepth], [task!.id, undefined]);
   const origins: unknown[] = [];
   const start = async (_actor: string, input: object) => ({ session: target, sent: origins.push(input) });
-  const typed = { session: target, scopeId: scope, request: { ...request, origin: { kind: "human" as const } } };
-  const reply = { ...typed, capability: { actorId: "U1", scopeId: scope, exp: 0, origin: "webhook" as const } };
-  for (const binding of [reply, typed])
-    await testSessionSyscalls({ ...r, conversations: { start } as never }).forTurn(binding).start!({
-      text: "go",
-      fork: false,
-    });
+  const api = testSessionSyscalls({ ...r, conversations: { start } as never });
+  for (const binding of [reply, typed]) await api.forTurn(binding).start!({ text: "go", fork: false });
   assert.partialDeepStrictEqual(origins, [{ origin: webhookOrigin }, { origin: { kind: "human" } }]);
 });
 
@@ -212,17 +215,20 @@ test("signed hooks, connection watches and replies under them count as webhook w
     assert.deepEqual([claims.origin, claims.webhookOrigin], [expected, mark], threadRef);
     return claims;
   };
-  await check("webhook:w1:delivery", { kind: "automation" }, "webhook");
-  const watch = await check("webhook:watch-w2:batch", { kind: "automation" }, "webhook");
+  await check("webhook:w1:delivery", { kind: "automation" }, "webhook", true);
+  const watch = await check("webhook:watch-w2:batch", { kind: "automation" }, "webhook", true);
   await check("cron:c1:fire", { kind: "automation" }, "cron");
   const chat = await check("web:U1:chat", { kind: "human" }, "conversation");
   await built.sessions.setParentSession(chat.sessionId!, watch.sessionId!);
-  await check("web:U1:chat", { kind: "human" }, "webhook");
+  await check("web:U1:chat", { kind: "human" }, "webhook", true);
   const woken = await check("web:U1:woken", webhookOrigin, "conversation", true);
   const watchCi = { watchKey: "ci", schedule: { firstFireAt: Date.now() + 600_000 }, action: "check the build" };
   const made = await createControlService(built.app, built.scheduler).createCron(testTenant, watchCi, woken);
   assert.ok(made.ok, "webhook work in a person's chat can still watch its pull request there");
   assert.deepEqual([made.cron.sessionRef, made.cron.webhookOrigin], ["web:U1:woken", true]);
+  const typed = { ...woken, webhookOrigin: undefined };
+  const again = createControlService(built.app, built.scheduler).createCron(testTenant, watchCi, typed);
+  assert.match(JSON.stringify(await again.catch(String)), /changed by webhook work/);
   const input = { scopeId: own.ownerScopeId, text: "look into it", origin: webhookOrigin };
   const started = await startSession(built.app, built.sessions, "U1", input);
   const [run] = await built.runs.inFlightForThread("session" in started ? started.session.threadRef : "");

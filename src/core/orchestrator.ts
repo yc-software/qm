@@ -94,7 +94,6 @@ import {
   introducesUser,
   isOwnWork,
   isPersonAuthored,
-  webhookMark,
   isSessionTurn,
   mayDriveDesktop,
   personSpokeTurn,
@@ -2068,7 +2067,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         });
         const runtimeClaims: CapabilityClaims = controlClaims ?? {
           ...scopeAttestation,
-          ...webhookMark({ origin }),
           sessionId: session.id,
           ...(defaultDestination ? { destination: defaultDestination } : {}),
           exp: Date.now() + CAPABILITY_TTL_MS,

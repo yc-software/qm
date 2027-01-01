@@ -202,7 +202,7 @@ function renderCronFireInput(
     ...(refusedDelivery
       ? [
           `The previous fire's output was refused by this cron's destination and not delivered: ${refusedDelivery}`,
-          `Nobody receives this cron's output while that lasts. Unless the task is worth running for its side effects alone, pause it now (cron tool, action="disable", id="${cron.id}") or retarget it, and say why in your note.`,
+          `Nobody receives this cron's output while that lasts. Unless the task is worth running for its side effects alone, pause it now (cron tool, action="disable", id="${cron.id}") or retarget it${leavesNote ? ", and say why in your note" : ""}.`,
         ]
       : []),
     ...(mentionRoster
