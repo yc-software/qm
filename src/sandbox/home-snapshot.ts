@@ -46,10 +46,12 @@ export const HOME_SNAPSHOT_PRUNE = [
   ...displacedPruneGlobs(),
   "*/.cache",
   "./.npm/_cacache",
+  "./.npm/_npx",
   "./.pnpm-store",
   "./.cargo/registry",
   "./go/pkg/mod",
-  "*/node_modules",
+  "./node_modules",
+  "./[!.]*/node_modules",
   "*/.venv",
   "*/__pycache__",
 ];

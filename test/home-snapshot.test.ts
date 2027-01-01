@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   createHomeSnapshotOps,
+  HOME_SNAPSHOT_PRUNE,
   snapshotDue,
   type HomeSnapshotSessionIo,
   type HomeSnapshotStore,
@@ -56,7 +57,7 @@ function ops(b: Box, store: HomeSnapshotStore, extra: Partial<Parameters<typeof 
     label: "test",
     homeDir: b.home,
     homeTarPath: join(b.home, ".qm-home.tar"),
-    prunePaths: ["*/node_modules", "./.creds"],
+    prunePaths: [...HOME_SNAPSHOT_PRUNE, "./.creds"],
     store,
     io,
     partBytes: 5 * 1024 ** 2,
@@ -69,8 +70,8 @@ test("only signed requests and receipts cross core; the fresh home has the files
   const name = "-quoted ' name\n" + "x".repeat(120);
   const big = Buffer.alloc(5 * 1024 ** 2 + 123, 73);
   writeFileSync(join(a.home, name), big, { mode: 0o751 });
-  mkdirSync(join(a.home, "node_modules"));
-  writeFileSync(join(a.home, "node_modules/dep"), "ignored");
+  for (const dir of [".", "app", ".local/lib", ".npm/_npx/1"])
+    mkdirSync(join(a.home, dir, "node_modules/dep"), { recursive: true });
   writeFileSync(join(a.home, ".creds"), "ignored");
   mkdirSync(join(a.home, "empty"));
   symlinkSync(name, join(a.home, "link"));
@@ -94,7 +95,9 @@ test("only signed requests and receipts cross core; the fresh home has the files
   assert.equal(await ops(b, store).hydrateHome("scope", b), true);
   assert.deepEqual(readFileSync(join(b.home, name)), big);
   assert.equal(statSync(join(b.home, name)).mode, statSync(join(a.home, name)).mode);
-  assert.deepEqual(readdirSync(b.home).sort(), [name, "dangling", "empty", "link"].sort());
+  assert.deepEqual(readdirSync(b.home).sort(), [name, ".local", ".npm", "app", "dangling", "empty", "link"].sort());
+  assert.ok(existsSync(join(b.home, ".local/lib/node_modules/dep")));
+  assert.deepEqual([readdirSync(join(b.home, "app")), readdirSync(join(b.home, ".npm"))], [[], []]);
   assert.equal(readlinkSync(join(b.home, "link")), name);
   assert.equal(readlinkSync(join(b.home, "dangling")), "missing");
   assert.ok(statSync(join(b.home, "empty")).isDirectory());
