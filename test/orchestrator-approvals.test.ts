@@ -1035,13 +1035,13 @@ test("full autonomy mode runs approval-gated work in the person's own conversati
     schedule: { everyMs: 60_000 },
     fullAutonomy: true,
   });
-  for (const restricted of [true, false]) {
+  for (const restricted of [{ requireCronApprovals: true }, { webhookOrigin: true }, undefined] as const) {
     const result = await app.turn({
       surface: "cron",
       actor: internalActor,
       text: send,
-      conversation: { kind: "dm", threadRef: `cron:${cron.id}:fire:${restricted}` },
-      origin: { kind: "automation", fire: true, ...(restricted ? { requireCronApprovals: true } : {}) },
+      conversation: { kind: "dm", threadRef: `cron:${cron.id}:fire:${randomUUID()}` },
+      origin: { kind: "automation", fire: true, ...restricted },
     });
     assert.equal(result.status, restricted ? "pending_approval" : "ok");
   }
