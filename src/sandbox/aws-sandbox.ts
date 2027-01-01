@@ -145,7 +145,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
   const scopeByMicrovm = new TenantKeyedMap<string>();
   const scratchByKey = new TenantKeyedMap<BodyRef>();
   const scratchKeyById = new TenantKeyedMap<string>();
-  const activeByMicrovm = new Map<string, number>();
+  const activeScratch = new Map<string, number>();
 
   function reportError(category: string, code: string, message: string, scopeLabel?: string): void {
     onError?.({ category, code, message, ...(scopeLabel ? { scopeLabel } : {}) });
@@ -272,7 +272,8 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
         if (alive) {
           endpointById.set(stored.microvmId, stored.endpoint);
           await ensureRunning(stored.microvmId, desc);
-          const keep = () => {
+          const keep = async () => {
+            await store.merge(scope, { lastActivityMs: Date.now() });
             scopeByMicrovm.set(stored.microvmId, scope);
             return { id: stored.microvmId, endpoint: stored.endpoint, coldStart: false };
           };
@@ -415,7 +416,6 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
         client.evict(id);
         endpointById.delete(id);
         scopeByMicrovm.delete(id);
-        activeByMicrovm.delete(id);
       }
     });
   }
@@ -448,7 +448,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
         ...(Object.keys(env).length ? { env } : {}),
       };
 
-      activeByMicrovm.set(id, (activeByMicrovm.get(id) ?? 0) + 1);
+      if (scratch) activeScratch.set(id, (activeScratch.get(id) ?? 0) + 1);
       try {
         await installLayerTools(
           {
@@ -460,7 +460,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
 
         return handle;
       } catch (error) {
-        await cleanupFailedProvision(sandbox, handle, error);
+        if (scratch) await cleanupFailedProvision(sandbox, handle, error);
         throw error;
       }
     },
@@ -490,14 +490,13 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     exportFiles: execExport.exportFiles,
 
     async teardown(handle, tdOpts?: TeardownOptions): Promise<void> {
-      const remaining = (activeByMicrovm.get(handle.id) ?? 1) - 1;
-      if (remaining > 0) {
-        activeByMicrovm.set(handle.id, remaining);
-        return;
-      }
-      activeByMicrovm.delete(handle.id);
-
       if (handle.scratch) {
+        const remaining = (activeScratch.get(handle.id) ?? 1) - 1;
+        if (remaining > 0) {
+          activeScratch.set(handle.id, remaining);
+          return;
+        }
+        activeScratch.delete(handle.id);
         const key = scratchKeyById.get(handle.id);
         if (key !== undefined && scratchByKey.get(key)?.microvmId === handle.id) scratchByKey.delete(key);
         scratchKeyById.delete(handle.id);
@@ -508,7 +507,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
         return;
       }
 
-      if (tdOpts?.keepWarm) return;
+      if (tdOpts?.keepWarm && (!handle.runId || tdOpts.homeUnchanged)) return;
 
       const scope = scopeByMicrovm.get(handle.id) ?? (await scopeOf(handle.id));
       if (tdOpts?.destroy) {
@@ -534,11 +533,13 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
               stored,
               (patch) => store.merge(scope, patch),
               async () => {
+                await ensureRunning(handle.id);
                 await snapshotHome(scope, handle.id);
-                await store.merge(scope, { lastSnapshotMs: Date.now(), homeDirty: false });
+                await store.merge(scope, { lastSnapshotMs: Date.now(), homeDirty: !!tdOpts?.keepWarm });
               },
               (message) => reportError("sandbox_snapshot", "teardown_snapshot_failed", message, scope),
             );
+          if (tdOpts?.keepWarm) return;
           await api.suspend(handle.id).catch(swallowAs("aws-sandbox: suspend on teardown", undefined));
         });
       }
@@ -549,10 +550,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
       const cutoff = Date.now() - idleMs;
       let reaped = 0;
       const idle = (rec: StoredMicrovm): boolean =>
-        !(rec.orgId && rec.orgId !== configOrgId()) &&
-        !!rec.lastActivityMs &&
-        rec.lastActivityMs <= cutoff &&
-        !activeByMicrovm.has(rec.microvmId);
+        !(rec.orgId && rec.orgId !== configOrgId()) && !!rec.lastActivityMs && rec.lastActivityMs <= cutoff;
       await claimThenBind(store.claimTenants, async () => {
         for (const [scope, listed] of await store.entries())
           if (idle(listed))

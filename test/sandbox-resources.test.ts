@@ -990,6 +990,19 @@ test("a parking teardown keeps the computer warm when another run holds it by th
   await resources.release(record.id, "late-run", async () => false);
   await router.teardown(handle);
   assert.deepEqual(teardowns, [{ keepWarm: true }, {}]);
+  parking.provision = () => Promise.reject(new Error("not prepared"));
+  await assert.rejects(router.provision("personal:alice", { sandboxId: record.id, runId: "bad" }), /not prepared/);
+  await router.teardown(handle);
+  assert.deepEqual(teardowns.at(-1), {});
+
+  const [entered, opened] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  parking.provision = async () => (entered.resolve(), await opened.promise, handle);
+  const opening = router.provision("personal:alice", { sandboxId: record.id, runId: "opening-run" });
+  await entered.promise;
+  const parked = router.teardown(handle);
+  opened.resolve();
+  await Promise.all([opening, parked]);
+  assert.deepEqual(teardowns.at(-1), { keepWarm: true });
 });
 
 test("concurrent routed commands hold no Postgres session connection while they run", { timeout: 10000 }, async () => {
