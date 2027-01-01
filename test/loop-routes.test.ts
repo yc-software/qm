@@ -9,6 +9,7 @@ import { scopeId, type PendingApprovalRecord, type TurnRequest } from "../src/ty
 import { createLoopFireService } from "../src/loops/loop-fire.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import type { Loop, ShipGrant } from "../src/loops/types.ts";
+import type { ApiAction } from "../src/api/action-approval.ts";
 import { testAdvisoryLock, testMap } from "./support/test-database.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 import { approvedRequest, signOffs } from "./support/signed-off-action.ts";
@@ -50,6 +51,7 @@ interface CallOptions {
   botActor?: boolean;
   noAuthority?: boolean;
   personas?: Array<{ id: string; name: string }>;
+  card?: PendingApprovalRecord;
 }
 
 async function call(
@@ -66,6 +68,7 @@ async function call(
     botActor = false,
     noAuthority = false,
     personas,
+    card,
   }: CallOptions = {},
 ): Promise<{ status: number; body: unknown }> {
   const found = findRoute(loopRoutes as ReadonlyArray<Route<ApiCtx>>, method, path);
@@ -74,15 +77,8 @@ async function call(
   const url = new URL(`http://x${path}`);
   if (mode === "source") url.searchParams.set("principalId", actor);
   const run = runOf(actor);
-  const approved =
-    mode === "capability" && signed
-      ? signOff.approve(
-          { actorId: actor, sessionId: run.sessionId, runId: run.runId },
-          { method, path: `${url.pathname}${url.search}`, ...(body === undefined ? {} : { body }) },
-        )
-      : undefined;
   const ctx = {
-    req: approvedRequest(approved),
+    req: approvedRequest(undefined),
     res,
     method,
     url,
@@ -122,8 +118,26 @@ async function call(
       },
     },
   } as unknown as ApiCtx;
+  if (card) return replay(ctx, card);
   await found.route.handle(ctx);
+  return signed && out.status === 202 ? replay(ctx, await issued(out)) : out;
+}
+
+async function replay(ctx: ApiCtx, card: PendingApprovalRecord) {
+  const { actorId, sessionId, runId } = ctx.capability as { actorId: string; sessionId: string; runId: string };
+  const id = signOff.approve({ actorId, sessionId, runId }, card.call!.input as unknown as ApiAction);
+  const { res, out } = fakeRes();
+  await findRoute(loopRoutes as ReadonlyArray<Route<ApiCtx>>, ctx.method, ctx.url.pathname)!.route.handle({
+    ...ctx,
+    req: approvedRequest(id),
+    res,
+  });
   return out;
+}
+
+async function issued(out: { body: unknown }) {
+  const { card } = out.body as { card: string };
+  return (await approvals.all()).find((record) => approvalCardId(record.approvalKey!) === card)!;
 }
 
 const unsigned = { signed: false } as const;
@@ -845,13 +859,26 @@ test("re-enabling an archived loop raises an approval card and applies once appr
     ...unsigned,
     noAuthority: true,
   });
-  const shown = (card.body as { card: string }).card;
-  const summary = (await approvals.all()).find((a) => approvalCardId(a.approvalKey!) === shown)?.summary;
+  const { summary } = await issued(card);
   for (const step of ["Change the definition", "Re-enable", "ship without holding"])
     assert.ok(summary?.includes(step), `the one card names every step: ${summary}`);
   const revived = await call(deps, "PATCH", `/v1/loops/${loop.id}`, { state: "enabled" });
   assert.equal(revived.status, 200);
   assert.equal((revived.body as { loop: Loop }).loop.state, "enabled");
+});
+
+test("a card raised before a quarantine cannot clear it", async () => {
+  const deps = loopServices();
+  const { loop } = (await call(deps, "POST", "/v1/loops", CREATE)).body as { loop: Loop };
+  const path = `/v1/loops/${loop.id}`;
+  const edit = { state: "enabled", shipActions: [{ action: "open_pr", gate: "auto" }] };
+  const card = await issued(await call(deps, "PATCH", path, edit, "josh", "capability", unsigned));
+  await deps.store.setState(loop.id, "quarantined");
+  assert.equal((await call(deps, "PATCH", path, edit, "josh", "capability", { card })).status, 403);
+  assert.equal((await deps.store.get(loop.id))?.state, "quarantined");
+  const fresh = await issued(await call(deps, "PATCH", path, edit, "josh", "capability", unsigned));
+  assert.match(fresh.summary!, /Re-enable/);
+  assert.equal((await call(deps, "PATCH", path, edit, "josh", "capability", { card: fresh })).status, 200);
 });
 
 test("a bound loop's config and manual fires need only its owner", async () => {

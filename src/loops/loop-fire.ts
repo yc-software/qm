@@ -252,9 +252,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     const verdict = evaluateGovernor(loop, vitals, evaluatedAt);
     const previous = loop.health;
     const quarantine = verdict.actions.some((action) => action.type === "quarantine");
-    if (quarantine) {
-      await deps.loops.setState(loop.id, "quarantined");
-    }
+    if (quarantine && !(await deps.loops.setState(loop.id, "quarantined", ({ state }) => state !== "archived"))) return;
     await deps.loops.setHealth(loop.id, verdict.health, verdict.reason, verdict.throttle);
     const destination = loop.destination ?? (quarantine ? principalDestination(loop.owner, loop.owner) : undefined);
     if (

@@ -161,7 +161,7 @@ Sources and sending
 - A turn outcome other than `ok` or `silent` with no `userNote` reports the generic failure clause (`plugins/chassis/src/failure-copy.ts#userFacingFailureClause`).
 - Re-enabling a quarantined loop does not reset `consecutiveFailedFires`; only an `ok` fire outcome does (`src/loops/loop-store.ts#nextFailedFires`). A transient failure or a `sweepStale` evaluation before the next clean fire quarantines it again (`src/loops/loop-fire.ts#applyGovernor`).
 - The governor also quarantines when an output still `staged`, `ready`, `shipping` or `unconfirmed` names an action the loop no longer declares, so removing a ship action with such outputs open quarantines the loop at the next evaluation (`src/loops/governor.ts#collectVitals`).
-- `Loop.enabled` mirrors `state === "enabled"` and is written with it (`src/loops/loop-store.ts#stateFields`). `update` with `restore` replaces the whole row.
+- `Loop.enabled` mirrors `state === "enabled"` and is written with it (`src/loops/loop-store.ts#stateFields`).
 - A newer source message without a draft resets the item to `queued` with no proposal, an empty `outputIds` and zero attempts; a human-edited draft is first copied into the item's thread (`src/loops/item-ledger.ts#mergeIngest`).
 - `skip` lists `in_progress` as an allowed status but passes no claim token, so it does not apply to a claimed item; the same holds for `markShipped`, `returnToWork` and `park` called without the token (`src/loops/item-ledger.ts#transition`).
 - `capture` records `supersedesOutputIds` links but leaves earlier outputs' state alone; state changes come from `supersedeAttempt` and `supersedeActiveSiblings` (`src/loops/output-store.ts#supersedesOutputIds`).

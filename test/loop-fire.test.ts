@@ -965,6 +965,22 @@ test("inbox fires do not quarantine on a rate-limited pass", async () => {
   assert.equal((await s.loops.get(loop.id))?.health, "healthy");
 });
 
+test("a loop archived during its failing fire stays archived", async () => {
+  const { pass } = recordingPass(async () => {
+    await s.loops.setState(loop.id, "archived");
+    throw new Error("the Slack token store is unreachable");
+  });
+  const s = service(() => "never", { inboxPass: pass });
+  const loop = await makeLoop(s.loops, {
+    surface: "inbox:slack",
+    sources: ["slack"],
+    governor: { maxConsecutiveFailedFires: 1 },
+  });
+  await s.fire.fire(loop.id, "f1");
+  assert.equal((await s.loops.get(loop.id))?.state, "archived");
+  assert.equal(s.deliveries.sent.length, 0);
+});
+
 test("persistent inbox failures still quarantine and alert the owner when no destination is set", async () => {
   const { pass } = recordingPass(() => {
     throw new Error("the Slack token store is unreachable");

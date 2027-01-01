@@ -26,7 +26,7 @@ import {
   readableItems,
   requireLoopAuthority,
   requireSignOff,
-  type SignOffStep,
+  type LoopSignOff,
 } from "./loop-access.ts";
 import { isObj, resolveCapabilityDestination } from "./shared.ts";
 import { withActor, withInternalAudience, type ApiCtx, type Route } from "./route.ts";
@@ -199,7 +199,7 @@ async function createLoop(ctx: ApiCtx): Promise<void> {
       return sendJson(ctx.res, 400, { error: "bad_request", message: errMessage(e) });
     }
   }
-  const steps: SignOffStep[] = [
+  const steps: LoopSignOff[] = [
     ...(shipActions.some((policy) => policy.gate === "auto")
       ? [{ summary: "Create a loop that ships without holding for review", personMay: false }]
       : []),
@@ -325,7 +325,7 @@ async function patchLoop(ctx: ApiCtx): Promise<void> {
   if (triage === null) return sendJson(ctx.res, 400, { error: "bad_request", message: TRIAGE_ERROR });
   const { shipActions, caps, governor, destination } = fields;
   const patch: LoopPatch = {};
-  const steps: SignOffStep[] = [];
+  const steps: LoopSignOff[] = [];
   if (typeof b.playbook === "string" && b.playbook.trim()) {
     patch.playbookEdit = {
       playbook: b.playbook,

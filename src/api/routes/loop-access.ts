@@ -33,7 +33,8 @@ export async function requireSignOff(ctx: ApiCtx, summary: string, personMay = f
     refuseImpersonated(ctx.res);
     return false;
   }
-  if (ctx.capability) return (personMay && carriesPersonAuthority(ctx.capability)) || actionApproved(ctx, { summary });
+  if (ctx.capability)
+    return (personMay && carriesPersonAuthority(ctx.capability)) || actionApproved(ctx, { summary, key: summary });
   if (ctx.actor?.p) return true;
   sendJson(ctx.res, 403, {
     error: "approval_unavailable",
@@ -71,7 +72,7 @@ export function readableItems(ctx: ApiCtx, loop: Loop): boolean {
   if (loop.ownerScopeId === scopeId && ownPrivateConversation(actorId, scopeId, audienceScopeId)) return true;
   sendJson(ctx.res, 403, {
     error: "forbidden",
-    message: "Personal loop items require the owner's private conversation.",
+    message: "A personal loop's details and items require its owner's private conversation.",
   });
   return false;
 }
@@ -97,7 +98,7 @@ async function verifiedBot(ctx: ApiCtx): Promise<boolean> {
   return !isSystemActor(actorId) && (await ctx.deps.admin.users?.resolve([actorId]))?.get(actorId)?.kind === "app";
 }
 
-export interface SignOffStep {
+export interface LoopSignOff {
   summary: string;
   personMay: boolean;
 }
@@ -105,7 +106,7 @@ export interface SignOffStep {
 export async function authorizeDefinition(
   ctx: ApiCtx,
   summary: string,
-  steps: readonly SignOffStep[] = [],
+  steps: readonly LoopSignOff[] = [],
 ): Promise<boolean> {
   if (ctx.actor?.imp) {
     refuseImpersonated(ctx.res);

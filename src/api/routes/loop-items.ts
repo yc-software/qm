@@ -154,7 +154,6 @@ async function loadItem(
   loop: Loop;
   item: LoopItem;
   actorId: string;
-  owns: () => Promise<boolean>;
 } | null> {
   const loaded = await loadLoop(ctx);
   if (!loaded) return null;
@@ -169,7 +168,6 @@ async function loadItem(
     loop: loaded.loop,
     item,
     actorId: loaded.acting.actorId,
-    owns: loaded.owns,
   };
 }
 
@@ -206,7 +204,6 @@ async function serveItemImage(ctx: ApiCtx): Promise<void> {
   if (!url) return sendJson(ctx.res, 404, { error: "not_found", message: "no such image on this item" });
   let authHeader: Record<string, string> = {};
   if (slackFileUrl(url)) {
-    if (!(await requireLoopOwner(ctx, loaded.owns))) return;
     const tokens = ctx.deps.keychain;
     const token = tokens
       ? ((await tokens.connectorAccessToken("slack.com", loop.owner, "personal")) ??
