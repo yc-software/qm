@@ -3,6 +3,7 @@ import { Users, ChevronRight } from "lucide";
 import { api } from "./core-fetch.ts";
 import { icon } from "./icons.ts";
 import { reportHandledError } from "./browser-errors.ts";
+import { appState } from "./shell-state.ts";
 
 interface SwarmPeer {
   id: string;
@@ -113,7 +114,8 @@ export function createSwarmStrip(redraw: () => void) {
     void control("bulk", targets, state);
   };
   const row = (peer: SwarmPeer, status: Status, view: SwarmView): TemplateResult => {
-    const controllable = peer.depth > 0 && status !== "stopped" && peer.id !== view.self.id;
+    const controllable =
+      !appState.me?.impersonatedBy && peer.depth > 0 && status !== "stopped" && peer.id !== view.self.id;
     const busy = ui.busy !== "";
     const name = peer.depth === 0 ? "Root session" : `Worker ${peer.id.slice(0, 8)}`;
     const label = peer.sessionUrl ? html`<a href=${peer.sessionUrl}>${name}</a>` : name;
@@ -189,7 +191,7 @@ export function createSwarmStrip(redraw: () => void) {
         .filter((key) => key === "active" || counts[key])
         .map((key) => `${counts[key]} ${key}`)
         .join(" · ");
-      const canBulk = view.self.depth === 0;
+      const canBulk = !appState.me?.impersonatedBy && view.self.depth === 0;
       return html`<section class="bg-activity swarm-activity ${ui.open ? "expanded" : ""}">
         <button
           type="button"

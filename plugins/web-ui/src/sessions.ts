@@ -1158,7 +1158,7 @@ function chatPageRow(s: CoreSession, sharedBy?: string): TemplateResult {
         </span>
       </a>
       ${
-        s.id
+        s.id && !appState.me?.impersonatedBy
           ? html`<span
               class="chat-row-actions ${sharedBy ? "chat-row-actions-unavailable" : ""}"
               ?inert=${Boolean(sharedBy)}
@@ -1310,6 +1310,7 @@ export function sessionPeek(s: CoreSession): PeekSubject {
 
 export function sessionRow(s: CoreSession, projectChild = false, source = true): TemplateResult {
   const saved = Boolean(s.id);
+  const editable = saved && !appState.me?.impersonatedBy;
   const selectable = saved && !botRailLayout();
   const draggable = selectable || (saved && !s.parentSessionId);
   if (saved && sessionsState.renamingId === s.id) return renameRow(s);
@@ -1396,12 +1397,12 @@ export function sessionRow(s: CoreSession, projectChild = false, source = true):
           redrawSelection();
         }}
         @dblclick=${(e: Event) => {
-          if (!saved) return;
+          if (!editable) return;
           e.preventDefault();
           startRename(s);
         }}
         @contextmenu=${(e: MouseEvent) => {
-          if (!saved) return;
+          if (!editable) return;
           e.preventDefault();
           e.stopPropagation();
           sessionsState.openMenuId = s.id;
@@ -1413,7 +1414,7 @@ export function sessionRow(s: CoreSession, projectChild = false, source = true):
         ${backgroundChip(s, ind)}${context ? html`<span class="row-context" ${tip(context)}>${context}</span>` : nothing}${liveTimer(ind.working, s.workingSince ?? activityOf(s))}
       </a>
       ${
-        saved
+        editable
           ? html`<div class="session-menu">
               <button
                 class="session-menu-btn session-share-btn"
@@ -1929,6 +1930,7 @@ export function showsUnread(s: CoreSession): boolean {
 }
 
 function markOpenSessionsRead(): void {
+  if (appState.me?.impersonatedBy) return;
   const open = new Set(openConversationIds());
   for (const s of sessionsState.list) {
     if (s.unread && open.has(s.id) && s.id !== keptUnreadId) void persistSessionPatch(s.id, { unread: false });

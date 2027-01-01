@@ -1099,6 +1099,7 @@ function sessionActionItems(sessionId: string, panelId: string): SessionAction[]
       },
     });
   }
+  if (appState.me?.impersonatedBy) return items;
   items.push(
     {
       label: "Share conversation",

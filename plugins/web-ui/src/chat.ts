@@ -1806,6 +1806,7 @@ export function createChatSurface(
     const glanceTier = tier === "card" || tier === "strip" ? tier : null;
     const emptyChat = !messages.length && (showWelcome || !chatState.forkSession);
     const showSuggestions =
+      !appState.me?.impersonatedBy &&
       !ctx.inbox &&
       emptyChat &&
       !chatState.ephemeral &&
@@ -1851,12 +1852,13 @@ export function createChatSurface(
       const slackReply = readOnly.slackReply();
       const slackUrl = sessionSlackUrl(roSession);
       let header: TemplateResult | typeof nothing = nothing;
-      if (roSession.surface !== "slack")
-        header = chatHeader(groupDmTitle(roSession), chatSurface ? chatSurface.label : "Read-only", messages, {
-          shown: 5,
-          named: false,
-        });
-      else if (ctx.pane && slackUrl) {
+      if (roSession.surface !== "slack") {
+        if (!ctx.pane || !appState.me?.impersonatedBy)
+          header = chatHeader(groupDmTitle(roSession), chatSurface ? chatSurface.label : "Read-only", messages, {
+            shown: 5,
+            named: false,
+          });
+      } else if (ctx.pane && slackUrl) {
         const people = conversationParticipants(messages);
         setPaneHeaderExtra(
           roSession.id,
@@ -1911,7 +1913,7 @@ export function createChatSurface(
         ${showStateError(messages, agent.state.errorMessage) ? html`<div class="composer-error inline">${agent.state.errorMessage}</div>` : nothing}`,
         status: liveWorkStatus(agent),
         busy: agent.state.isStreaming,
-        showPrompts: !messages.length,
+        showPrompts: !messages.length && !appState.me?.impersonatedBy,
         toolbar: html`${goalStrip(agent)} ${ctx.composer.queuedStrip(agent)} ${subagentStrip()}
         ${swarmUi.strip(chatState.sessionId)} ${backgroundActivityStrip()}`,
         composer: ctx.composer.composerForm(agent),
