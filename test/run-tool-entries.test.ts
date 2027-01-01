@@ -121,13 +121,16 @@ test("each tool entry nudges the run stream once it is durable", async () => {
       if (event.kind === "refresh") log.push("refresh");
     });
     built.runtime.start();
+    await settle(() => {
+      for (const type of ["ToolCall", "ToolResult"]) {
+        const at = log.indexOf(type);
+        assert.ok(at >= 0, `${type} was appended`);
+        assert.equal(log[at + 1], "refresh", `${type} gets its own refresh`);
+      }
+      return true;
+    });
     await settled(built, turn.runId!);
     unsubscribe();
-    for (const type of ["ToolCall", "ToolResult"]) {
-      const at = log.indexOf(type);
-      assert.ok(at >= 0, `${type} was appended`);
-      assert.equal(log[at + 1], "refresh", `${type} gets its own refresh`);
-    }
   } finally {
     await built.runtime.stop();
   }
