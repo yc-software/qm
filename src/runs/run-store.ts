@@ -125,6 +125,25 @@ export interface ApprovalDecisionsInFlight {
   replies: Array<{ threadRef: string; actor: string; at: number }>;
 }
 
+export const LINKED_REQUEST_FIELDS = [
+  "actor",
+  "origin",
+  "surface",
+  "conversation",
+  "sessionSenderId",
+  "delegatingRunId",
+  "botActor",
+  "approval",
+  "proactiveOpener",
+  "envelopeWrapped",
+  "displayText",
+  "typedOn",
+] as const satisfies readonly (keyof OrchestratorInput)[];
+
+export type LinkedRun = Pick<Run, "id" | "sessionId" | "createdAt"> & {
+  request: Pick<OrchestratorInput, (typeof LINKED_REQUEST_FIELDS)[number]>;
+};
+
 export interface RunStore {
   readonly maxClaims?: number;
 
@@ -174,6 +193,7 @@ export interface RunStore {
   onTerminal(listener: (run: Run) => void): void;
 
   get(runId: string): Promise<Run | null>;
+  lineage(tenant: Tenant, runId: string): Promise<LinkedRun[]>;
 
   requestSources(
     tenant: Tenant,

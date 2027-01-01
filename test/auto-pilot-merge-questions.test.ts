@@ -93,7 +93,14 @@ test("a submission claim checks the transcript, queue, lease and question in the
   const recorded = await questions.matches(testTenant, q, run.createdAt);
   assert.ok(recorded && typeof recorded !== "string");
   const claim = (snapshot: typeof before, lease = live) =>
-    questions.claim(testTenant, recorded, lease, run, snapshot, last, {}, 1, missed.boundary);
+    questions.claim(
+      testTenant,
+      recorded,
+      lease,
+      run,
+      { inputs: snapshot, lastUserItem: last, completed: {}, boundary: missed.boundary },
+      1,
+    );
   const typed = { envelopeWrapped: true, typedOn: { desktopApp: false as const } };
   await signals.send(run.id, { kind: "steer", ts: "repeat", request: { ...run.request, ...typed } as never });
   assert.partialDeepStrictEqual((await read()).at(-1), { displayText: "yes", ...typed });
