@@ -876,8 +876,10 @@ test("a card raised before a quarantine cannot clear it", async () => {
   await deps.store.setState(loop.id, "quarantined");
   assert.equal((await call(deps, "PATCH", path, edit, "josh", "capability", { card })).status, 403);
   assert.equal((await deps.store.get(loop.id))?.state, "quarantined");
-  const first = await issued(await call(deps, "PATCH", path, edit, "josh", "capability", unsigned));
+  const unled = { ...unsigned, noAuthority: true };
+  const first = await issued(await call(deps, "PATCH", path, edit, "josh", "capability", unled));
   assert.match(first.summary!, /Re-enable/);
+  await deps.store.update(loop.id, { name: "Renamed" });
   assert.equal((await call(deps, "PATCH", path, edit, "josh", "capability", { card: first })).status, 200);
   await deps.store.setState(loop.id, "quarantined");
   assert.equal((await call(deps, "PATCH", path, edit, "josh", "capability", { card: first })).status, 403);

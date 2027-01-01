@@ -201,9 +201,17 @@ async function createLoop(ctx: ApiCtx): Promise<void> {
   }
   const steps: LoopSignOff[] = [
     ...(shipActions.some((policy) => policy.gate === "auto")
-      ? [{ summary: "Create a loop that ships without holding for review", personMay: false }]
+      ? [
+          {
+            step: "auto-ship" as const,
+            summary: "Create a loop that ships without holding for review",
+            personMay: false,
+          },
+        ]
       : []),
-    ...(destination ? [{ summary: "Create a loop that posts to a chosen destination", personMay: true }] : []),
+    ...(destination
+      ? [{ step: "destination" as const, summary: "Create a loop that posts to a chosen destination", personMay: true }]
+      : []),
   ];
   if (!(await authorizeDefinition(ctx, "Create a loop", steps))) return;
   const home =
@@ -349,7 +357,7 @@ async function patchLoop(ctx: ApiCtx): Promise<void> {
         return sendJson(ctx.res, 409, { error: "conflict", message: `Loop is ${loop.state}.` });
       const { state, health, quarantineClearedAt } = loop;
       const from = { state, health, quarantineClearedAt };
-      steps.push({ summary: `Re-enable loop "${loop.name}"`, personMay: false, from });
+      steps.push({ step: "enable", summary: `Re-enable loop "${loop.name}"`, personMay: false, from });
       if (loop.state === "quarantined" || loop.health === "quarantined") {
         patch.quarantineClearedBy = acting.actorId;
         patch.quarantineClearedAt = Date.now();
@@ -373,7 +381,11 @@ async function patchLoop(ctx: ApiCtx): Promise<void> {
   if (governor !== undefined) patch.governor = governor;
   const existingGates = new Map(loop.shipActions.map((policy) => [policy.action, policy.gate]));
   if (shipActions.some((policy) => policy.gate === "auto" && existingGates.get(policy.action) !== "auto"))
-    steps.push({ summary: `Let loop "${loop.name}" ship without holding for review`, personMay: false });
+    steps.push({
+      step: "auto-ship",
+      summary: `Let loop "${loop.name}" ship without holding for review`,
+      personMay: false,
+    });
   if (b.shipActions !== undefined) patch.shipActions = shipActions;
   if (caps !== undefined) patch.caps = caps;
   if (triage !== undefined) {
@@ -383,11 +395,11 @@ async function patchLoop(ctx: ApiCtx): Promise<void> {
         error: "forbidden",
         message: "loop triage is not enabled for this loop's owner",
       });
-    steps.push({ summary: `Change triage for loop "${loop.name}"`, personMay: true });
+    steps.push({ step: "triage", summary: `Change triage for loop "${loop.name}"`, personMay: true });
     patch.triage = triage;
   }
   if (destination !== undefined) {
-    steps.push({ summary: `Change where loop "${loop.name}" posts`, personMay: true });
+    steps.push({ step: "destination", summary: `Change where loop "${loop.name}" posts`, personMay: true });
     patch.destination = destination;
   }
   if (!stopping && !(await authorizeDefinition(ctx, `Change the definition of loop "${loop.name}"`, steps))) return;

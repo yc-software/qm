@@ -28,7 +28,7 @@ export function actingPrincipal(ctx: ApiCtx): ActingPrincipal | null {
   return null;
 }
 
-export async function requireSignOff(ctx: ApiCtx, summary: string, personMay = false, key = summary): Promise<boolean> {
+export async function requireSignOff(ctx: ApiCtx, summary: string, personMay = false, key?: string): Promise<boolean> {
   if (ctx.actor?.imp) {
     refuseImpersonated(ctx.res);
     return false;
@@ -98,6 +98,7 @@ async function verifiedBot(ctx: ApiCtx): Promise<boolean> {
 }
 
 export interface LoopSignOff {
+  step: "define" | "enable" | "auto-ship" | "triage" | "destination";
   summary: string;
   personMay: boolean;
   from?: Pick<Loop, "state" | "health" | "quarantineClearedAt">;
@@ -117,11 +118,19 @@ export async function authorizeDefinition(
     refuseWithoutPerson(ctx.res);
     return false;
   }
-  const person = !!ctx.capability && carriesPersonAuthority(ctx.capability);
-  const definition = ctx.capability && !bot ? [{ summary, personMay: true }] : [];
-  const needed = [...definition, ...steps].filter((step) => !(person && step.personMay));
-  const named = needed.map((step) => step.summary).join("; ");
-  return !needed.length || requireSignOff(ctx, named, false, JSON.stringify(needed));
+  const named: LoopSignOff[] = [
+    ...(ctx.capability && !bot ? [{ step: "define" as const, summary, personMay: true }] : []),
+    ...steps,
+  ];
+  return (
+    !named.length ||
+    requireSignOff(
+      ctx,
+      named.map((step) => step.summary).join("; "),
+      named.every((step) => step.personMay),
+      JSON.stringify(named.map(({ step, from }) => [step, from])),
+    )
+  );
 }
 
 export async function loadLoopForWork(ctx: ApiCtx, operation: "stage" | "action") {
