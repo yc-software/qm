@@ -33,7 +33,6 @@ async function world() {
     successCondition: "Reviewed",
   });
   const fires: string[] = [];
-  const marks: unknown[] = [];
   const deps = {
     enabledFor: async () => true,
     sources,
@@ -48,18 +47,17 @@ async function world() {
         loopId: string,
         _fireKey: string,
         _cronId: string | undefined,
-        options?: { enumerate?: boolean; webhookOrigin?: true },
+        options?: { enumerate?: boolean },
       ) => {
-        assert.equal(options?.enumerate, false);
+        assert.deepEqual(options, { enumerate: false }, "only the items carry a webhook's mark");
         fires.push(loopId);
-        marks.push(options?.webhookOrigin);
         for (const item of await items.queued(loopId))
           await items.recordAction(item.id, { kind: "reviewed", outcome: "dismissed" });
         return { status: "ok" as const };
       },
     },
   };
-  return { ...deps, loop, fires, marks, deps, ingress: createLoopIngress(deps) };
+  return { ...deps, loop, fires, deps, ingress: createLoopIngress(deps) };
 }
 
 function request(kind: "slack" | "webhook", secret: string, payload: unknown) {
@@ -90,7 +88,7 @@ test("signed webhooks persist before ack, survive restart, deduplicate, and bypa
   assert.equal(w.fires.length, 1);
   const [item] = await w.items.byLoop(w.loop.id);
   assert.deepEqual(item?.sourcePayload?.event, { title: "New ticket", text: "Review this" });
-  assert.deepEqual([w.marks, item?.webhookOrigin], [[true], true], "the item and its turns are webhook work");
+  assert.equal(item?.webhookOrigin, true);
   assert.ok((await w.deliveries.all())[0]?.completedAt);
   await restarted.receive(source.id, req);
   await restarted.process(source.id);
@@ -172,7 +170,7 @@ test("Slack validates signatures, challenge, workspace, channels, bot exclusion 
   });
   assert.equal(items[0]?.sourcePayload?.context, undefined);
   assert.equal(items[0]?.sourcePayload?.snippet, event.event.text);
-  assert.deepEqual([w.marks, items[0]?.webhookOrigin], [[undefined], undefined], "a Slack source is not webhook work");
+  assert.equal(items[0]?.webhookOrigin, undefined, "a Slack source is not webhook work");
 });
 
 test("concurrent workers only fire a durable event once", async () => {
