@@ -142,24 +142,14 @@ export async function startSlackPlugin(
       .catch(reportFailureAs("slack: outsider access read", "blocked" as const));
   }
 
-  const EXTERNAL_PARTICIPANTS_CACHE_MS = 30_000;
-  let externalParticipantsCache: { on: boolean; fetchedAt: number } | undefined;
+  let externalParticipants = false;
+  const refreshExternalParticipants = createTtlRefresh(30_000, async () => {
+    externalParticipants = await core.externalSlackParticipants();
+  });
   async function externalParticipantsEnabled(): Promise<boolean> {
     if (cfg.externalAccess) return true;
-    if (
-      externalParticipantsCache &&
-      Date.now() - externalParticipantsCache.fetchedAt < EXTERNAL_PARTICIPANTS_CACHE_MS
-    ) {
-      return externalParticipantsCache.on;
-    }
-    try {
-      const on = await core.externalSlackParticipants();
-      externalParticipantsCache = { on, fetchedAt: Date.now() };
-      return on;
-    } catch (err) {
-      swallow("slack: surface-config read", err);
-      return externalParticipantsCache?.on ?? false;
-    }
+    await refreshExternalParticipants().catch(swallowAs("slack: surface-config read", undefined));
+    return externalParticipants;
   }
 
   const stagingAccount = cfg.installationId ? `${ACCOUNT_LABEL}:${cfg.installationId}` : ACCOUNT_LABEL;

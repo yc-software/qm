@@ -98,7 +98,7 @@ History, context and search
 
 ## State
 
-- Table `slack_session_status` (`db/schema.sql#slack_session_status`, map at `src/wiring.ts#slack_session_status`): one row per account, channel and thread with a status card in progress (`src/slack/session-status.ts#SlackSessionStatusState`). Written under the lease `slack:session-status:<id>`; the row is deleted when work stops.
+- Table `slack_session_status` (`db/schema.sql#slack_session_status`, map at `src/wiring.ts#slack_session_status`): one row per account, channel and thread with a status card in progress (`src/slack/session-status.ts#SlackSessionStatusState`). Written under the lease `slack:session-status:<id>`; the row is deleted when work stops. `reconcile` reads only its account's rows (`src/slack/session-status.ts#async reconcile`).
 - Table `slack_task_acknowledgements` (`db/schema.sql#slack_task_acknowledgements`, `src/wiring.ts#slack_task_acknowledgements`): one row per run id (`src/slack/task-ack.ts#TaskAckState`), lease `slack:task-ack:<runId>`. `task-ack.ts` never deletes a row and `reconcile` reads every row on each sweep; nothing else touches the map.
 - Table `slack_staged_envelopes` (`db/schema.sql#slack_staged_envelopes`, `src/wiring.ts#slack_staged_envelopes`), through `core.stagedEnvelopes`: `StagedEnvelope` rows written at the ack cap; deleted on acceptance, on a successful replay, or after 24 h.
 - pg-boss queues `slack-delivery` and `slack-delivery-sweep` (`src/slack/delivery-jobs.ts#const QUEUE`). The delivery rows live in the delivery store; the worker claims the oldest pending row of a destination type and target for 15 s (`src/slack/delivery-jobs.ts#SLACK_DELIVERY_CLAIM_MS`, `src/delivery/postgres-delivery-store.ts#async claimHead`).

@@ -238,8 +238,8 @@ function appendGithubTimingSummary(rows: DeployTiming[]): void {
   ];
   try {
     appendFileSync(path, `${lines.join("\n")}\n`);
-  } catch {
-    void 0;
+  } catch (error) {
+    warn(`could not write the deploy timing summary: ${errMessage(error)}`);
   }
 }
 
@@ -463,6 +463,15 @@ function flyProviderSecrets(config: QmConfig, workload: string): string[] {
   const core = config.env.core ?? {};
   if (core.SNAPSHOT_STORE !== "s3" && core.TRANSFER_STORE !== "s3") return [];
   return ["AWS_ACCESS_KEY_ID", "AWS_ENDPOINT_URL_S3", "AWS_SECRET_ACCESS_KEY"];
+}
+
+function requiredFlySecrets(config: QmConfig, workload: string, corePluginNames: readonly string[]): string[] {
+  return [
+    ...secretsForService(config, workload, corePluginNames)
+      .filter((secret) => secret.required)
+      .flatMap((secret) => runtimeSecretNames(workload, secret, corePluginNames)),
+    ...flyProviderSecrets(config, workload),
+  ];
 }
 
 function ensureObjectStorage(ctx: FlyCtx): void {
@@ -776,13 +785,13 @@ function resolveServices(config: QmConfig, only?: ServiceName[]): ServiceName[] 
 }
 
 function sourceRootFor(configDir: string, explicit?: string): string | undefined {
+  const isSourceRoot = (root: string): boolean =>
+    existsSync(join(root, "package.json")) &&
+    existsSync(join(root, "src", "index.ts")) &&
+    existsSync(join(root, "deploy", "core", "Dockerfile"));
   if (explicit) {
     const root = resolve(explicit);
-    return existsSync(join(root, "package.json")) &&
-      existsSync(join(root, "src", "index.ts")) &&
-      existsSync(join(root, "deploy", "core", "Dockerfile"))
-      ? root
-      : undefined;
+    return isSourceRoot(root) ? root : undefined;
   }
   const candidates: string[] = [];
   for (const cwd of new Set([configDir, process.cwd()])) {
@@ -793,12 +802,7 @@ function sourceRootFor(configDir: string, explicit?: string): string | undefined
     }
   }
   candidates.push(fileURLToPath(new URL("../../../", import.meta.url)));
-  return candidates.find(
-    (root) =>
-      existsSync(join(root, "package.json")) &&
-      existsSync(join(root, "src", "index.ts")) &&
-      existsSync(join(root, "deploy", "core", "Dockerfile")),
-  );
+  return candidates.find(isSourceRoot);
 }
 
 function buildCtx(config: QmConfig, configDir: string, opts: Pick<FlyUpOpts, "buildFrom" | "buildFromPath">): FlyCtx {
@@ -1143,22 +1147,16 @@ export async function flyUp(config: QmConfig, configDir: string, opts: FlyUpOpts
     };
 
     let missingAny = false;
+    const corePluginNames = plugins.filter((plugin) => plugin.coreAccess !== false).map((plugin) => plugin.name);
     for (const s of services) {
       const app = `${ctx.appPrefix}-${s}`;
-      const required = [
-        ...secretsForService(config, s)
-          .filter((secret) => secret.required)
-          .flatMap((secret) => runtimeSecretNames(s, secret)),
-        ...flyProviderSecrets(config, s),
-      ];
-      if (gateSecrets(app, app, writeDerived(ctx, s), required, s)) missingAny = true;
+      if (gateSecrets(app, app, writeDerived(ctx, s), requiredFlySecrets(config, s, corePluginNames), s)) {
+        missingAny = true;
+      }
     }
-    const corePluginNames = plugins.filter((plugin) => plugin.coreAccess !== false).map((plugin) => plugin.name);
     for (const p of plugins) {
       const app = pluginApp(ctx, p.name);
-      const required = secretsForService(config, p.name, corePluginNames)
-        .filter((secret) => secret.required)
-        .flatMap((secret) => runtimeSecretNames(p.name, secret, corePluginNames));
+      const required = requiredFlySecrets(config, p.name, corePluginNames);
       if (gateSecrets(app, `${app} (plugin: ${p.kind})`, writePluginDerived(ctx, p), required, p.name)) {
         missingAny = true;
       }
@@ -1416,17 +1414,12 @@ export async function flyDoctor(config: QmConfig, configDir: string, envFile?: s
         if (existing.has(name)) failures.push(`${app}: unexpected ${name} on a coreless plugin`);
       }
     }
-    const declared = secretsForService(config, workload, corePluginNames);
-    const required = new Set([
-      ...declared
-        .filter((secret) => secret.required)
-        .flatMap((secret) => runtimeSecretNames(workload, secret, corePluginNames)),
-      ...flyProviderSecrets(config, workload),
-    ]);
-    const missing = [...required].filter((name) => !existing.has(name));
+    const missing = [...new Set(requiredFlySecrets(config, workload, corePluginNames))].filter(
+      (name) => !existing.has(name),
+    );
     if (missing.length) failures.push(`${app}: missing ${missing.join(", ")}`);
     else step(`${app} required secrets: ok`);
-    for (const secret of declared.filter((item) => !item.required)) {
+    for (const secret of secretsForService(config, workload, corePluginNames).filter((item) => !item.required)) {
       for (const name of runtimeSecretNames(workload, secret, corePluginNames)) {
         if (existing.has(name)) step(`${app} optional secret ${name}: configured`);
         else warn(`${app} optional secret ${name}: not configured`);

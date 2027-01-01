@@ -4,7 +4,9 @@ import { once } from "node:events";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { seal } from "../plugins/chassis/src/sealed.ts";
+import { deriveKey } from "../plugins/portal/src/session.ts";
 import { request as httpRequest, createServer as createHttpServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
@@ -35,12 +37,11 @@ const auditLog = {
 };
 
 function mintPortalSession(sub: string): string {
-  const key = createHmac("sha256", SESSION_SECRET).update("portal.session.v1").digest();
   const now = Math.floor(Date.now() / 1000);
-  const body = Buffer.from(JSON.stringify({ k: "session", sub, org: orgId(), iat: now, exp: now + 3600 })).toString(
-    "base64url",
+  return seal(
+    { k: "session", sub, org: orgId(), iat: now, exp: now + 3600 },
+    deriveKey(SESSION_SECRET, "portal.session.v1"),
   );
-  return `${body}.${createHmac("sha256", key).update(body).digest("base64url")}`;
 }
 
 function frame(text: string, masked: boolean): Buffer {

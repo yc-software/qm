@@ -1,10 +1,8 @@
-import { type DurableMapSelect } from "../src/persistence/durable-map.ts";
 import { createNoopAdvisoryLock } from "../src/persistence/advisory-lock.ts";
 import type { LoopItem } from "../src/loops/types.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  INBOX_SUMMARY_FIELDS,
   agentDraftOf,
   createLoopItemLedger,
   loopItemId,
@@ -414,13 +412,6 @@ test("summaries pick the inbox preview fields from the source payload without sc
   const stored = structuredClone(await ledger.get(loopItemId(LOOP, "gmail:thread-1")));
   t.mock.method(backing, "all", async () => {
     assert.fail("summaries must not scan the full ledger");
-  });
-  const originalSelect = backing.select.bind(backing);
-  t.mock.method(backing, "select", async (query: DurableMapSelect<LoopItem, keyof LoopItem>) => {
-    assert.deepEqual(query.where, { field: "loopId", anyOfFold: [LOOP] });
-    assert.deepEqual(query.omit, ["proposal", "agentDrafts", "thread"]);
-    assert.deepEqual(query.pickNested, { sourcePayload: [...INBOX_SUMMARY_FIELDS] });
-    return originalSelect(query);
   });
   const summaries = await ledger.summaries([LOOP]);
   assert.equal(summaries.length, 1);

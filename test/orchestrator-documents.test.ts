@@ -2,16 +2,8 @@ import { readFile } from "node:fs/promises";
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { buildApp } from "./support/build-app.ts";
-import { testConfig } from "./support/test-config.ts";
+import { freshApp } from "./support/orchestrator-app.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
-
-function freshApp() {
-  return buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "document-turn-")) }));
-}
 
 test("an earlier turn's document is not re-sent on later turns and stays saved in its conversation", async () => {
   const built = freshApp();

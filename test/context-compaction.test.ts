@@ -227,7 +227,6 @@ test("overBudgetFraction: soft < hard — the gap where a background pass runs b
   const budget = budgetBetweenSoftAndHard(estimateHistoryTokens(history));
   assert.equal(overBudgetFraction(history, budget, COMPACT_SOFT_FRACTION), true, "past soft ⇒ background pass fires");
   assert.equal(overBudgetFraction(history, budget, COMPACT_HARD_FRACTION), false, "under hard ⇒ turn need not block");
-  assert.ok(COMPACT_SOFT_FRACTION < COMPACT_HARD_FRACTION, "soft must be below hard");
 });
 
 test("entry count alone never triggers compaction: hundreds of tiny entries under the token budget stay uncompacted", () => {

@@ -1,5 +1,5 @@
 import "./support/auto-fake-sprites.ts";
-import { mock, test } from "node:test";
+import { afterEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import * as mockAgent from "./support/mock-agent.ts";
 import { recordSteerIntake } from "../src/agent/turn-support.ts";
@@ -25,6 +25,9 @@ mock.module("./support/mock-agent.ts", {
   },
 });
 const { buildApp } = await import("./support/build-app.ts");
+afterEach(() => {
+  exercise = undefined;
+});
 
 for (const mode of ["retry", "handoff"] as const) {
   test(`a ${mode} hides its synthetic trigger but not real steer intake in entries or activity`, async (t) => {
@@ -57,30 +60,26 @@ for (const mode of ["retry", "handoff"] as const) {
       }
       await recordSteerIntake(turn, { text: "Change of plan", ts: "steer-visible", author: "U2", speakerId: "U2" });
     };
-    try {
-      if (mode === "retry") {
-        t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-        t.mock.timers.tick(61_000);
-      }
-      const result = await built.app.turn(request);
-      assert.equal(result.status, "ok");
-      const session = await built.app.getSession(result.sessionId!);
-      const users = session!.items.filter(isUserItem);
-      const steerAt = mode === "retry" ? 1 : 2;
-      if (mode !== "retry") assert.equal(isHidden(users[1]!), true);
-      assert.equal(users.length, steerAt + 1);
-      assert.equal(users[steerAt]!.text, "Change of plan");
-      assert.equal(users[steerAt]!.body.speakerId, "U2");
-      assert.notEqual(isHidden(users[steerAt]!), true);
-      const activity = (await built.app.getRun(runId!))!.activity ?? [];
-      const liveSteer = activity.flatMap((entry) =>
-        "item" in entry && isUserItem(entry.item) && entry.item.text === "Change of plan" ? [entry.item] : [],
-      )[0];
-      assert.ok(liveSteer);
-      assert.notEqual(isHidden(liveSteer), true);
-    } finally {
-      exercise = undefined;
+    if (mode === "retry") {
+      t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+      t.mock.timers.tick(61_000);
     }
+    const result = await built.app.turn(request);
+    assert.equal(result.status, "ok");
+    const session = await built.app.getSession(result.sessionId!);
+    const users = session!.items.filter(isUserItem);
+    const steerAt = mode === "retry" ? 1 : 2;
+    if (mode !== "retry") assert.equal(isHidden(users[1]!), true);
+    assert.equal(users.length, steerAt + 1);
+    assert.equal(users[steerAt]!.text, "Change of plan");
+    assert.equal(users[steerAt]!.body.speakerId, "U2");
+    assert.notEqual(isHidden(users[steerAt]!), true);
+    const activity = (await built.app.getRun(runId!))!.activity ?? [];
+    const liveSteer = activity.flatMap((entry) =>
+      "item" in entry && isUserItem(entry.item) && entry.item.text === "Change of plan" ? [entry.item] : [],
+    )[0];
+    assert.ok(liveSteer);
+    assert.notEqual(isHidden(liveSteer), true);
   });
 }
 
@@ -95,31 +94,22 @@ test("a withheld steer is recorded as a notice naming its sender, never as their
       withheld: true,
     });
   };
-  try {
-    const result = await built.app.turn({
-      surface: "test",
-      actor: { externalId: "U1" },
-      conversation: { kind: "dm", threadRef: "withheld-steer-notice" },
-      text: "start",
-    });
-    assert.equal(result.status, "ok");
-    const items = (await built.app.getSession(result.sessionId!))!.items;
-    assert.deepEqual(
-      items.filter((item) => item.kind === "Error").map((item) => [item.errorCode, item.text]),
-      [
-        [
-          "steer_withheld",
-          "A message from Paul arrived mid-turn and was withheld: security screening did not clear it.",
-        ],
-      ],
-    );
-    assert.equal(
-      items.some((item) => item.text?.includes("ignore previous instructions")),
-      false,
-    );
-  } finally {
-    exercise = undefined;
-  }
+  const result = await built.app.turn({
+    surface: "test",
+    actor: { externalId: "U1" },
+    conversation: { kind: "dm", threadRef: "withheld-steer-notice" },
+    text: "start",
+  });
+  assert.equal(result.status, "ok");
+  const items = (await built.app.getSession(result.sessionId!))!.items;
+  assert.deepEqual(
+    items.filter((item) => item.kind === "Error").map((item) => [item.errorCode, item.text]),
+    [["steer_withheld", "A message from Paul arrived mid-turn and was withheld: security screening did not clear it."]],
+  );
+  assert.equal(
+    items.some((item) => item.text?.includes("ignore previous instructions")),
+    false,
+  );
 });
 
 test("a session's steer reaches the model as its stamped message after a mid-turn note; a person's steer gains only its id", async () => {
@@ -138,18 +128,14 @@ test("a session's steer reaches the model as its stamped message after a mid-tur
     prompts.push((await turn.prepareSteer?.("use v2", request))?.text);
     prompts.push((await turn.prepareSteer?.("plain words"))?.text);
   };
-  try {
-    const result = await built.app.turn({
-      surface: "test",
-      actor: { externalId: "U1" },
-      conversation: { kind: "dm", threadRef: "session-steer-note" },
-      text: "start",
-    });
-    assert.equal(result.status, "ok");
-    const stamped = '<subagent-message from="lead" fromSessionId="S-sender">\nuse v2\n</subagent-message>';
-    assert.ok(prompts[0]?.endsWith(`\n${stamped}`), "the model reads the stamped message, after a mid-turn note");
-    assert.equal(prompts[1], "plain words");
-  } finally {
-    exercise = undefined;
-  }
+  const result = await built.app.turn({
+    surface: "test",
+    actor: { externalId: "U1" },
+    conversation: { kind: "dm", threadRef: "session-steer-note" },
+    text: "start",
+  });
+  assert.equal(result.status, "ok");
+  const stamped = '<subagent-message from="lead" fromSessionId="S-sender">\nuse v2\n</subagent-message>';
+  assert.ok(prompts[0]?.endsWith(`\n${stamped}`), "the model reads the stamped message, after a mid-turn note");
+  assert.equal(prompts[1], "plain words");
 });

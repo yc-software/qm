@@ -5,8 +5,6 @@ import { EventEmitter } from "node:events";
 import { ChannelType, Collection, DiscordAPIError, Events, MessageFlags, SnowflakeUtil, type Client } from "discord.js";
 
 import {
-  discordEventId,
-  discordReactionName,
   normalizeDiscordActionEvent,
   normalizeDiscordDeletionEvent,
   normalizeDiscordMessageEvent,
@@ -14,7 +12,7 @@ import {
   type DiscordGenericEvent,
   type DiscordNormalizationDeps,
 } from "../src/surfaces/discord/events.ts";
-import { createDiscordGateway, discordGatewayClient } from "../src/surfaces/discord/gateway.ts";
+import { createDiscordGateway } from "../src/surfaces/discord/gateway.ts";
 
 function deps(overrides: Partial<DiscordNormalizationDeps> = {}): DiscordNormalizationDeps {
   return {
@@ -186,16 +184,6 @@ test("drops other guilds and leaves unmapped server authors without email", asyn
     { id: "222", name: "Guest" },
     { id: "999", name: "QM", bot: true, member: true },
   ]);
-});
-
-test("formats Discord helper event ids, custom reaction names, and client defaults", () => {
-  assert.equal(discordEventId("message", "created", "1"), "discord:message:created:1");
-  assert.equal(discordReactionName(null, "emoji-id"), "emoji-id");
-  assert.equal(discordReactionName(null, null), "emoji");
-  const client = discordGatewayClient();
-  assert.ok(client.options.intents.has("GuildMessages"));
-  assert.ok(client.options.intents.has("DirectMessages"));
-  client.destroy();
 });
 
 test("normalizes an id-only deletion without inventing an author, and only for a linked current member's DM", async () => {

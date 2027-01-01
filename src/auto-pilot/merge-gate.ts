@@ -1,5 +1,5 @@
 import { GITHUB, GITLAB, gitRemoteAt, repositoryName, type GitHost } from "../credentials/git-remotes.ts";
-import { swallow } from "../util/errors.ts";
+import { errMessage, swallow } from "../util/errors.ts";
 import { json, pullNumber, segments } from "./broker-request.ts";
 import { gitlabHold, isGitLab } from "./gitlab-hold.ts";
 import {
@@ -323,7 +323,7 @@ export async function autoPilotMergeCheck(
         return "Auto-pilot approval policy changed or is missing. Review the current head again before merging.";
     } catch (error) {
       swallow("auto-pilot approval policy refresh", error);
-      return "Auto-pilot could not verify current approval policy. Check policy access and review again before merging.";
+      return `Auto-pilot could not verify current approval policy (${errMessage(error)}). Check policy access and review again before merging.`;
     }
   }
   return {
