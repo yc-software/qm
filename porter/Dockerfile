@@ -14,10 +14,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=node-runtime /usr/local/ /usr/local/
 
 ARG TARGETARCH
-ARG GH_VERSION=2.93.0
+ARG GH_VERSION=2.108.0
 RUN case "$TARGETARCH" in \
-      amd64) GH_SHA=02d1290eba130e0b896f3709ffff22e1c75a51475ddb70476a85abc6b5807af0 ;; \
-      arm64) GH_SHA=c55feb33684abba57e9909737340d5b39282257c0363e1edde6785ac4a413be7 ;; \
+      amd64) GH_SHA=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e ;; \
+      arm64) GH_SHA=46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02 ;; \
       *) exit 1 ;; \
     esac \
   && curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${TARGETARCH}.tar.gz" -o /tmp/gh.tgz \
@@ -28,10 +28,10 @@ RUN case "$TARGETARCH" in \
   && gh --version \
   && rm -rf /root/.local/state/gh
 
-ARG AWSCLI_VERSION=2.34.54
+ARG AWSCLI_VERSION=2.39.7
 RUN case "$TARGETARCH" in \
-      amd64) AWS_ARCH=x86_64; AWS_SHA=de278754dec97e0f6e9b4e8167d4bd1a27004c3e56e9c2da10002597f76ca35a ;; \
-      arm64) AWS_ARCH=aarch64; AWS_SHA=f381be152a868ccfdd0cb7cb235916b1dd8024e388bdeef0c385fb33af131a60 ;; \
+      amd64) AWS_ARCH=x86_64; AWS_SHA=707a900fde102f486d92e79f979493c747f475b9e2b94f2a42687d5d95129fb7 ;; \
+      arm64) AWS_ARCH=aarch64; AWS_SHA=d64bf764ce41165ba16fa48372d46ecef50583a4621226e89e6269af8031e1c0 ;; \
       *) exit 1 ;; \
     esac \
   && curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${AWS_ARCH}-${AWSCLI_VERSION}.zip" -o /tmp/awscliv2.zip \
