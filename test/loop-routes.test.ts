@@ -376,19 +376,21 @@ test("pausing a loop pauses its child cron; re-enabling resumes it", async () =>
   assert.equal((await deps.crons!.get(loop.cronId))?.enabled, true);
 });
 
-test("state patches cannot overlap lifecycle work, including from a capability", async () => {
+test("a stop applies during a fire but cannot overwrite a quarantine it raced", async () => {
   const deps = { ...loopServices(), lock: testAdvisoryLock() };
   const created = await call(deps, "POST", "/v1/loops", CREATE);
   const { id } = (created.body as { loop: Loop }).loop;
-  const path = `/v1/loops/${id}`;
-  await deps.lock.withLock(`loop-lifecycle:${id}`, async () => {
-    for (const mode of ["capability", "source"] as const) {
-      assert.equal((await call(deps, "PATCH", path, { state: "paused" }, "josh", mode)).status, 409);
-    }
-    assert.equal((await deps.store.get(id))?.state, "enabled");
-    await deps.store.setState(id, "quarantined");
-  });
-  cardRaised(await call(deps, "PATCH", path, { state: "enabled" }, "josh", "capability", unsigned));
+  const pause = (services: LoopServiceDeps) =>
+    call(services, "PATCH", `/v1/loops/${id}`, { state: "paused" }, "ada", "source", { isAdmin: true });
+  await deps.lock.withLock(`loop-lifecycle:${id}`, async () => assert.equal((await pause(deps)).status, 200));
+  await call(deps, "PATCH", `/v1/loops/${id}`, { state: "enabled" });
+  const get = async (loopId: string) => {
+    const read = await deps.store.get(loopId);
+    await deps.store.setState(loopId, "quarantined");
+    return read;
+  };
+  assert.equal((await pause({ ...deps, store: { ...deps.store, get } })).status, 409);
+  assert.equal((await deps.store.get(id))?.state, "quarantined");
 });
 
 test("clearing quarantine raises an approval card and the approved clearance is audited", async () => {
@@ -407,6 +409,10 @@ test("clearing quarantine raises an approval card and the approved clearance is 
   const loop = (cleared.body as { loop: Loop }).loop;
   assert.equal(loop.quarantineClearedBy, "josh");
   assert.equal(typeof loop.quarantineClearedAt, "number");
+
+  await call(deps, "PATCH", `/v1/loops/${id}`, { state: "archived" });
+  const reopened = await call(deps, "PATCH", `/v1/loops/${id}`, { state: "enabled" });
+  assert.equal((reopened.body as { loop: Loop }).loop.quarantineClearedAt, loop.quarantineClearedAt);
 
   await call(deps, "PATCH", `/v1/loops/${id}`, { state: "paused" });
   const resumed = await call(deps, "PATCH", `/v1/loops/${id}`, { state: "enabled" }, "josh", "capability", unsigned);

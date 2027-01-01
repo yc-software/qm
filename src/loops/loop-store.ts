@@ -64,13 +64,15 @@ interface PlaybookEdit {
   note?: string;
 }
 
+type LoopCondition = (current: Loop) => boolean;
+
 export interface LoopStore {
   create(input: CreateLoopInput): Promise<{ loop: Loop; created: boolean }>;
   get(id: string): Promise<Loop | null>;
   list(): Promise<Loop[]>;
   claimTenants(): Promise<ClaimedRow[]>;
-  update(id: string, patch: LoopPatch): Promise<Loop | null>;
-  setState(id: string, state: LoopState, when?: (current: Loop) => boolean): Promise<Loop | null>;
+  update(id: string, patch: LoopPatch, when?: LoopCondition): Promise<Loop | null>;
+  setState(id: string, state: LoopState, when?: LoopCondition): Promise<Loop | null>;
   setHealth(id: string, health: LoopHealth, reason?: string, throttle?: boolean): Promise<Loop | null>;
   recordFireOutcome(id: string, outcome: FireOutcome): Promise<Loop | null>;
   recordScan(id: string, startedAt: number): Promise<Loop | null>;
@@ -144,6 +146,8 @@ function mergeTriage(current: LoopTriageConfig | undefined, patch: LoopTriageCon
 export function createLoopStore(backing: DurableMap<Loop>): LoopStore {
   const atomicUpdate = backing.update.bind(backing);
   const merge = (id: string, fields: Partial<Loop>) => atomicUpdate(id, (loop) => ({ ...loop, ...fields }));
+  const updateWhen = async (id: string, when: LoopCondition = () => true, change: (loop: Loop) => Loop) =>
+    (await backing.mutateMany([{ id, apply: (loop) => (loop && when(loop) ? change(loop) : null) }]))[0] ?? null;
 
   return {
     async create(input) {
@@ -193,8 +197,8 @@ export function createLoopStore(backing: DurableMap<Loop>): LoopStore {
     get: (id) => backing.get(id),
     list: () => backing.all(),
     claimTenants: () => backing.claimTenants(),
-    async update(id, patch) {
-      return atomicUpdate(id, (loop) => {
+    async update(id, patch, when) {
+      return updateWhen(id, when, (loop) => {
         if (patch.restore !== undefined) return patch.restore;
         const fields: Partial<Loop> = {};
         let policyChanged = false;
@@ -215,6 +219,7 @@ export function createLoopStore(backing: DurableMap<Loop>): LoopStore {
         if (patch.cronId !== undefined) fields.cronId = patch.cronId;
         if (patch.state !== undefined) Object.assign(fields, stateFields(patch.state));
         if (patch.health !== undefined) fields.health = patch.health;
+        if (patch.health === "healthy") fields.healthReason = undefined;
         if (patch.quarantineClearedBy !== undefined) fields.quarantineClearedBy = patch.quarantineClearedBy;
         if (patch.quarantineClearedAt !== undefined) fields.quarantineClearedAt = patch.quarantineClearedAt;
         if (patch.playbookEdit !== undefined && patch.playbookEdit.playbook !== loop.playbook) {
@@ -236,14 +241,13 @@ export function createLoopStore(backing: DurableMap<Loop>): LoopStore {
         return { ...loop, ...fields };
       });
     },
-    async setState(id, state, when) {
-      const [updated] = await backing.mutateMany([
-        { id, apply: (loop) => (loop && (!when || when(loop)) ? { ...loop, ...stateFields(state) } : null) },
-      ]);
-      return updated ?? null;
-    },
+    setState: (id, state, when) => updateWhen(id, when, (loop) => ({ ...loop, ...stateFields(state) })),
     setHealth: (id, health, reason, throttle) =>
-      merge(id, { health, healthReason: reason, throttle: throttle || undefined }),
+      updateWhen(
+        id,
+        (loop) => loop.state !== "archived",
+        (loop) => ({ ...loop, health, healthReason: reason, throttle: throttle || undefined }),
+      ),
     async recordFireOutcome(id, outcome) {
       return atomicUpdate(id, (loop) => ({
         ...loop,

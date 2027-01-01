@@ -154,6 +154,7 @@ async function loadItem(
   loop: Loop;
   item: LoopItem;
   actorId: string;
+  owns: () => Promise<boolean>;
 } | null> {
   const loaded = await loadLoop(ctx);
   if (!loaded) return null;
@@ -168,6 +169,7 @@ async function loadItem(
     loop: loaded.loop,
     item,
     actorId: loaded.acting.actorId,
+    owns: loaded.owns,
   };
 }
 
@@ -204,7 +206,7 @@ async function serveItemImage(ctx: ApiCtx): Promise<void> {
   if (!url) return sendJson(ctx.res, 404, { error: "not_found", message: "no such image on this item" });
   let authHeader: Record<string, string> = {};
   if (slackFileUrl(url)) {
-    if (!(await requireLoopOwner(ctx, loop, loaded.actorId))) return;
+    if (!(await requireLoopOwner(ctx, loaded.owns))) return;
     const tokens = ctx.deps.keychain;
     const token = tokens
       ? ((await tokens.connectorAccessToken("slack.com", loop.owner, "personal")) ??
@@ -552,7 +554,7 @@ async function ensureInboxSyncCron(ctx: ApiCtx): Promise<void> {
     const sync = async () => {
       const current = await deps.store.get(loop.id);
       if (!current) return sendJson(ctx.res, 404, { error: "not_found" });
-      if (!(await requireLoopOwner(ctx, current, owner))) return;
+      if (!(await requireLoopOwner(ctx, () => ctx.app.samePerson(current.owner, owner)))) return;
       if (enable && requiresReactivation(current.state))
         return sendJson(ctx.res, 409, { error: "conflict", message: `Loop is ${current.state}.` });
       const task = inboxSyncCronAction(inboxSource(current) ?? "gmail");
@@ -574,7 +576,7 @@ async function ensureInboxSyncCron(ctx: ApiCtx): Promise<void> {
         if (enable && cron.action !== task)
           await ctx.app.updateCron(cron.id, { action: task, title: `${current.name} sync` }, acting);
         await ctx.app.setCronEnabled(cron.id, enable);
-        if (enable && current.state === "paused") await deps.store.setState(loop.id, "enabled");
+        if (enable) await deps.store.setState(loop.id, "enabled", ({ state }) => state === "paused");
       }
       results.push({
         loop: await deps.store.get(loop.id),

@@ -23,7 +23,7 @@ import { ProviderTurnError, TransientTurnFailure } from "../src/core/turn-error.
 import { singleProcessDeps } from "./support/single-process.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import type { DirectoryStore } from "../src/directory/directory-store.ts";
-import { testAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-database.ts";
+import { testDatabaseUrl, testMap } from "./support/test-database.ts";
 import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
 
 const automationOrigin = (request?: { origin?: TurnOrigin }) =>
@@ -54,7 +54,6 @@ type Responder = (req: TurnRequest) => string | Promise<string>;
 function service(
   respond: Responder,
   overrides?: {
-    lock?: ReturnType<typeof testAdvisoryLock>;
     admittedWork?: ReturnType<typeof createAdmittedWork>;
     turnResult?: TurnResult;
     dynamicResult?: () => TurnResult | undefined;
@@ -76,7 +75,6 @@ function service(
   const turns: TurnRequest[] = [];
   const idempotency = createIdempotencyStore(testMap());
   const fire = createLoopFireService({
-    lock: overrides?.lock,
     admittedWork: overrides?.admittedWork,
     crons,
     triageEnabledFor: overrides?.triageEnabledFor ?? (async () => true),
@@ -467,18 +465,18 @@ test("the scheduler sweep pings a stale loop without waiting for another fire", 
   assert.match(s.deliveries.sent[0]!.text, /trigger looks dead/);
 });
 
-test("the scheduler defers quarantine of a busy stale loop until the next tick", async () => {
-  const lock = testAdvisoryLock();
-  const s = service(HAPPY, { lock });
+test("the scheduler sweep leaves a loop archived while it was being evaluated", async () => {
+  const s = service(HAPPY);
   const loop = await makeLoop(s.loops, { governor: { staleFireMs: 1_000, maxConsecutiveFailedFires: 1 } });
   const failed = await s.loops.recordFireOutcome(loop.id, "failed");
-  const now = failed!.lastFiredAt! + 1_001;
-  await lock.withLock(`loop-lifecycle:${loop.id}`, async () => {
-    await s.fire.sweepStale(now);
-    assert.equal((await s.loops.get(loop.id))?.state, "enabled");
-  });
-  await s.fire.sweepStale(now + 1);
-  assert.equal((await s.loops.get(loop.id))?.state, "quarantined");
+  const byLoop = s.items.byLoop;
+  s.items.byLoop = async (id) => {
+    await s.loops.setState(loop.id, "archived");
+    return byLoop(id);
+  };
+  await s.fire.sweepStale(failed!.lastFiredAt! + 1_001);
+  assert.equal((await s.loops.get(loop.id))?.state, "archived");
+  assert.equal(s.deliveries.sent.length, 0);
 });
 
 test("the scheduler sweep detects a stale loop that has never fired", async () => {

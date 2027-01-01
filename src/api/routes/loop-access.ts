@@ -43,7 +43,7 @@ export async function requireSignOff(ctx: ApiCtx, summary: string, personMay = f
 
 export async function loadAdministrable(
   ctx: ApiCtx,
-): Promise<{ deps: LoopServiceDeps; loop: Loop; acting: ActingPrincipal } | null> {
+): Promise<{ deps: LoopServiceDeps; loop: Loop; acting: ActingPrincipal; owns: () => Promise<boolean> } | null> {
   const deps = ctx.deps.loops;
   const acting = actingPrincipal(ctx);
   if (!acting) return null;
@@ -52,14 +52,16 @@ export async function loadAdministrable(
     sendJson(ctx.res, 404, { error: "not_found", message: "no such loop" });
     return null;
   }
+  let owned: Promise<boolean> | undefined;
+  const owns = () => (owned ??= ctx.app.samePerson(loop.owner, acting.actorId));
   if (
-    !(await canAdministerLoop(ctx.app, loop, acting.capability ?? acting)) &&
+    !(await canAdministerLoop({ ...ctx.app, samePerson: owns }, loop, acting.capability ?? acting)) &&
     !(await asOrgAdmin(ctx.app, acting.capability ?? { actorId: acting.actorId }))
   ) {
     sendJson(ctx.res, 403, { error: "forbidden", message: "you may not administer this loop" });
     return null;
   }
-  return { deps, loop, acting };
+  return { deps, loop, acting, owns };
 }
 
 export function readableItems(ctx: ApiCtx, loop: Loop): boolean {
@@ -73,19 +75,19 @@ export function readableItems(ctx: ApiCtx, loop: Loop): boolean {
   return false;
 }
 
-export async function requireLoopOwner(ctx: ApiCtx, loop: Loop, actorId: string): Promise<boolean> {
+export async function requireLoopOwner(ctx: ApiCtx, owns: () => Promise<boolean>): Promise<boolean> {
   if (ctx.actor?.imp) {
     refuseImpersonated(ctx.res);
     return false;
   }
-  if (await ctx.app.samePerson(loop.owner, actorId)) return true;
+  if (await owns()) return true;
   sendJson(ctx.res, 403, { error: "forbidden", message: "Only the loop owner can direct its work." });
   return false;
 }
 
 export async function loadOwnedLoop(ctx: ApiCtx) {
   const loaded = await loadAdministrable(ctx);
-  return loaded && (await requireLoopOwner(ctx, loaded.loop, loaded.acting.actorId)) ? loaded : null;
+  return loaded && (await requireLoopOwner(ctx, loaded.owns)) ? loaded : null;
 }
 
 async function verifiedBot(ctx: ApiCtx): Promise<boolean> {

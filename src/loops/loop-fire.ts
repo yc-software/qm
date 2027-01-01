@@ -234,10 +234,8 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     return null;
   }
 
-  function isStale(loop: Loop, now: number): boolean {
-    return (
-      loop.state === "enabled" && now - (loop.lastFiredAt ?? loop.createdAt) > (loop.governor?.staleFireMs ?? Infinity)
-    );
+  function isStale({ state, governor, lastFiredAt, createdAt }: Loop, now: number): boolean {
+    return state === "enabled" && now - (lastFiredAt ?? createdAt) > (governor?.staleFireMs ?? Infinity);
   }
 
   async function applyGovernor(
@@ -248,7 +246,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     const evaluatedAt = sweepAt ?? Date.now();
     const summary = fired?.summary;
     const loop = await deps.loops.get(loopId);
-    if (!loop || (sweepAt !== undefined && !isStale(loop, sweepAt))) return;
+    if (!loop) return;
     const vitals = await collectVitals(loop, { items: deps.items, outputs: deps.outputs }, evaluatedAt);
     if (fired?.transientFailure !== undefined) vitals.transientFailure = excerpt(fired.transientFailure);
     if (summary?.undeclaredShipActions.length) {
@@ -260,19 +258,11 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     const previous = loop.health;
     const quarantine = verdict.actions.some((action) => action.type === "quarantine");
     if (quarantine) {
-      const quarantineLoop = () =>
-        deps.loops.setState(
-          loop.id,
-          "quarantined",
-          (current) => sweepAt === undefined || (isStale(current, sweepAt) && current.lastFiredAt === loop.lastFiredAt),
-        );
-      const changed =
-        sweepAt !== undefined && deps.lock
-          ? await deps.lock.tryWithLock(`loop-lifecycle:${loop.id}`, quarantineLoop)
-          : await quarantineLoop();
-      if (!changed) return;
+      const mayQuarantine = (current: Loop) =>
+        sweepAt === undefined ? current.state !== "archived" : isStale(current, sweepAt);
+      if (!(await deps.loops.setState(loop.id, "quarantined", mayQuarantine))) return;
     }
-    await deps.loops.setHealth(loop.id, verdict.health, verdict.reason, verdict.throttle);
+    if (!(await deps.loops.setHealth(loop.id, verdict.health, verdict.reason, verdict.throttle))) return;
     const destination = loop.destination ?? (quarantine ? principalDestination(loop.owner, loop.owner) : undefined);
     if (
       verdict.escalate &&

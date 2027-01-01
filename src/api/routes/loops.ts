@@ -312,14 +312,6 @@ export function requiresReactivation(state: LoopState): boolean {
 }
 
 async function patchLoop(ctx: ApiCtx): Promise<void> {
-  if (!isObj(ctx.body) || ctx.body.state === undefined) return applyLoopPatch(ctx);
-  const result = await ctx.deps.loops.lock.tryWithLock(`loop-lifecycle:${ctx.params.id ?? ""}`, () =>
-    applyLoopPatch(ctx),
-  );
-  if (result === null) return sendJson(ctx.res, 409, { error: "conflict", message: "Loop is busy. Try again." });
-}
-
-async function applyLoopPatch(ctx: ApiCtx): Promise<void> {
   const b = isObj(ctx.body) ? ctx.body : {};
   const stopping = Object.keys(b).length === 1 && (b.state === "paused" || b.state === "archived");
   const loaded = stopping ? await loadAdministrable(ctx) : await loadOwnedLoop(ctx);
@@ -358,6 +350,7 @@ async function applyLoopPatch(ctx: ApiCtx): Promise<void> {
       if (loop.state === "quarantined" || loop.health === "quarantined") {
         patch.quarantineClearedBy = acting.actorId;
         patch.quarantineClearedAt = Date.now();
+        patch.health = "healthy";
       }
     }
   } else if (b.state !== undefined) {
@@ -397,8 +390,12 @@ async function applyLoopPatch(ctx: ApiCtx): Promise<void> {
     if (!(await requireSignOff(ctx, `Change where loop "${loop.name}" posts`, true))) return;
     patch.destination = destination;
   }
-  const updated = Object.keys(patch).length > 0 ? await deps.store.update(loop.id, patch) : loop;
-  if (!updated) return sendJson(ctx.res, 404, { error: "not_found", message: "no such loop" });
+  const unchanged = (current: Loop) => patch.state === undefined || current.state === loop.state;
+  const updated = Object.keys(patch).length > 0 ? await deps.store.update(loop.id, patch, unchanged) : loop;
+  if (!updated)
+    return (await deps.store.get(loop.id))
+      ? sendJson(ctx.res, 409, { error: "conflict", message: "Loop state changed. Try again." })
+      : sendJson(ctx.res, 404, { error: "not_found", message: "no such loop" });
   if (patch.state !== undefined) {
     try {
       await syncLoopSchedule(deps, loop, patch.state);
@@ -409,13 +406,13 @@ async function applyLoopPatch(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, { loop: updated ?? (await deps.store.get(loop.id)) });
 }
 
-export async function syncLoopSchedule(deps: LoopServiceDeps, loop: Loop, state: LoopState): Promise<void> {
+async function syncLoopSchedule(deps: LoopServiceDeps, loop: Loop, state: LoopState): Promise<void> {
   if (!loop.cronId) return;
   try {
     await deps.crons.setEnabled(loop.cronId, state === "enabled");
   } catch (e) {
     await deps.store
-      .update(loop.id, { restore: loop })
+      .update(loop.id, { restore: loop }, (current) => current.state === state)
       .catch((restoreErr: unknown) => reportFailure("loops: restore state after schedule failure", restoreErr));
     throw e;
   }
