@@ -695,6 +695,7 @@ test("always-on uses the accepted configuration after an interrupted update, and
   fake.calls.length = 0;
   await assert.rejects(deploy.setAlwaysOn!(d, false), /Cannot replace sealed/);
   await assert.rejects(deploy.apply(d, version(snapshot({}))), /Cannot replace sealed/);
+  await assert.rejects(deploy.destroy(d), /Cannot replace sealed/);
   assert.deepEqual(fake.calls, []);
 });
 

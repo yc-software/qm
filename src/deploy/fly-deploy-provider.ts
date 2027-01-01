@@ -667,6 +667,7 @@ export function createFlyDeployProvider(opts: FlyDeployProviderOptions): DeployP
 
     async destroy(d: PublishedApp): Promise<void> {
       ensureConfigured();
+      if (opts.dataVolumeSizeGb) await opts.configStore!.requireWritable(d.id);
       const appName = appNameFor(d);
       if (!(await api.assertOwnedApp(appName, opts.org))) return;
       if (opts.dataVolumeSizeGb || (await api.hasVolumes(appName))) {
