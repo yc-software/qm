@@ -123,6 +123,11 @@ test("loop grants and decisions refuse an impersonating admin and a token with n
       (await browser("fay", "POST", `/api/inbox/${path}`, { loopId, threadId: "t1" }, impersonating)).status,
       403,
     );
+  const synced = await browser("fay", "POST", "/api/inbox/sync-cron", { loopId });
+  const run = `/api/crons/${((await synced.json()) as { syncCron: { id: string } }).syncCron.id}/run`;
+  assert.equal((await browser("fay", "POST", run, {}, impersonating)).status, 403);
+  assert.equal((await browser("admin-alice", "POST", run, {})).status, 403);
+  assert.equal((await browser("fay", "POST", run, {})).status, 200);
   for (const [path, body] of [
     ["grants", { shipAction: "send" }],
     ["outputs/o1/decide", { decision: "ship" }],

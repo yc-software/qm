@@ -857,6 +857,12 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const auth = await authorizedCronRun(id, capability);
       if (!auth.ok) return auth;
       const { cron } = auth;
+      if (cron.loopId)
+        return {
+          ok: false,
+          code: "bad_request",
+          message: `cron ${id} schedules a loop — fire it with POST /v1/loops/${cron.loopId}/fire`,
+        };
       if (!scheduler)
         return {
           ok: false,

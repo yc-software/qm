@@ -10,6 +10,7 @@ import { DEFAULT_CRON_TIMEZONE, userScheduleFromBody } from "../../cron/schedule
 import type { CapabilityClaims } from "../../auth/capability-token.ts";
 import { errMessage } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
+import { requireLoopOwner } from "./loop-access.ts";
 import { isObj } from "./shared.ts";
 import { notifyOwnerOfCronEdit } from "../../triggers/edit-notice.ts";
 import { administersCron, administersCronFires, cronTaskRewrite, retiresCron } from "../cron-administration.ts";
@@ -324,6 +325,8 @@ async function runCronNow(ctx: ApiCtx): Promise<void> {
   }
   const cron = await gateSourceCron(ctx, id, administersCronFires);
   if (!cron) return;
+  const owns = () => ctx.app.samePerson(cron.owner, ctx.url.searchParams.get("principalId") ?? "");
+  if (cron.loopId && !(await requireLoopOwner(ctx, owns))) return;
   if (cron.archived || !cron.enabled)
     return sendJson(res, 400, {
       error: "bad_request",

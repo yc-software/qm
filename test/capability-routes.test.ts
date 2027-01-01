@@ -533,10 +533,17 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
   it("lets an administrator pause a loop without directing its work", async () => {
     const owner = await capHeader(capFor("U1", undefined, { personAuthority: true }));
     const admin = await capHeader(capFor("admin-alice", undefined, { personAuthority: true }));
-    const definition = { name: "Review", playbook: "Read", successCondition: "Reviewed" };
+    const schedule = { everyMs: 3_600_000 };
+    const definition = { name: "Review", playbook: "Read", successCondition: "Reviewed", schedule };
     const created = await post("/v1/loops", definition, owner);
     assert.equal(created.status, 200);
-    const path = `/v1/loops/${((await created.json()) as { loop: { id: string } }).loop.id}`;
+    const { loop } = (await created.json()) as { loop: { id: string; cronId: string } };
+    const path = `/v1/loops/${loop.id}`;
+    for (const extra of [{}, { personAuthority: true }]) {
+      const run = await post(`/v1/crons/${loop.cronId}/run`, {}, await capHeader(capFor("U1", undefined, extra)));
+      assert.equal(run.status, 400);
+      assert.ok((await run.text()).includes(`${path}/fire`));
+    }
     assert.equal((await patch(path, { playbook: "Revise" }, admin)).status, 403);
     assert.equal((await get(path, admin)).status, 403);
     assert.equal((await patch(path, { state: "paused" }, admin)).status, 200);
