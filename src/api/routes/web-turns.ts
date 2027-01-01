@@ -135,6 +135,26 @@ async function meetingIn(ctx: ApiCtx, threadRef: string): Promise<Meeting | null
   return meeting?.threadRef === threadRef ? meeting : null;
 }
 
+async function conversationHeaderOf(ctx: ApiCtx, user: string, threadRef: string): Promise<string | undefined> {
+  const appSlug = appEditSlug(threadRef, user);
+  if (appSlug) {
+    const liveEdit = await ctx.app.appLiveEdit(appSlug);
+    const failure = liveEdit?.draft?.failure;
+    const failedPublish =
+      failure && (await ctx.app.canManageApp(appSlug, { actorId: user }))
+        ? failure.trimEnd().split("\n").slice(-FAILURE_HEADER_LINES).join("\n")
+        : undefined;
+    return appEditNote(appSlug, liveEdit !== null, failedPublish);
+  }
+  const meeting = await meetingIn(ctx, threadRef);
+  if (meeting) {
+    const resource = meetingResource(meeting);
+    const shared = resource && (await ctx.app.grantees(tenantOf(ctx), resource.ownerScopeId, resource.ref)).length > 0;
+    return meetingHeader(Boolean(shared));
+  }
+  return threadRef === `web:${user}:inbox` ? inboxContext(ctx) : undefined;
+}
+
 export async function webTurnBase(
   ctx: ApiCtx,
   user: string,
@@ -143,17 +163,7 @@ export async function webTurnBase(
   text: string,
 ): Promise<TurnRequest> {
   const displayName = ctx.actor?.n;
-  const appSlug = appEditSlug(threadRef, user);
-  const inbox = threadRef === `web:${user}:inbox` ? await inboxContext(ctx) : undefined;
-  const meeting = await meetingIn(ctx, threadRef);
-  const resource = meeting && meetingResource(meeting);
-  const shared = resource && (await ctx.app.grantees(tenantOf(ctx), resource.ownerScopeId, resource.ref)).length > 0;
-  const liveEdit = appSlug ? await ctx.app.appLiveEdit(appSlug) : null;
-  const failure = liveEdit?.draft?.failure;
-  const failedPublish =
-    appSlug && failure && (await ctx.app.canManageApp(appSlug, { actorId: user }))
-      ? failure.trimEnd().split("\n").slice(-FAILURE_HEADER_LINES).join("\n")
-      : undefined;
+  const conversationHeader = await conversationHeaderOf(ctx, user, threadRef);
   return {
     surface: "web",
     clientSurface: clientSurfaceOf(ctx.req.headers),
@@ -161,9 +171,7 @@ export async function webTurnBase(
     conversation,
     origin: ctx.actor?.imp ? { kind: "direct" } : { kind: "human", ...(ctx.actor?.token ? { viaToken: true } : {}) },
     deliveryTarget: threadRef,
-    ...(inbox ? { conversationHeader: inbox } : {}),
-    ...(meeting ? { conversationHeader: meetingHeader(Boolean(shared)) } : {}),
-    ...(appSlug ? { conversationHeader: appEditNote(appSlug, liveEdit !== null, failedPublish) } : {}),
+    ...(conversationHeader ? { conversationHeader } : {}),
     text,
   };
 }
@@ -314,21 +322,19 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
   const ephemeral = p.ephemeral === true;
   if (ephemeral && (!privateConversation || ctx.actor?.imp))
     return sendJson(ctx.res, 403, { error: "forbidden", message: "ephemeral chats are only available in your own DM" });
-  if (ephemeral) {
-    const existing = await ctx.deps.sessions.getByThread(threadRef);
-    if (existing && !existing.ephemeral) return sendJson(ctx.res, 409, { error: "not_ephemeral" });
-  }
-  const idempotencyKey = namespacedSendKey(user, p.idempotencyKey);
   const fireAndForget = p.fireAndForget === true;
+  const existing = ephemeral || fireAndForget ? await ctx.deps.sessions.getByThread(threadRef) : null;
+  if (ephemeral && existing && !existing.ephemeral) return sendJson(ctx.res, 409, { error: "not_ephemeral" });
+  const idempotencyKey = namespacedSendKey(user, p.idempotencyKey);
   if (
     fireAndForget &&
     (!privateConversation ||
       ephemeral ||
       !freshWebThread(threadRef, user) ||
       ctx.actor?.imp ||
-      (await ctx.deps.sessions
-        .getByThread(threadRef)
-        .then((s) => s?.ephemeral || s?.sideChat || (s && isSharedChat(s)))))
+      existing?.ephemeral ||
+      existing?.sideChat ||
+      (existing && isSharedChat(existing)))
   )
     return sendJson(ctx.res, 403, { error: "forbidden", message: "fire and forget is not available for this chat" });
   const desktopClientId =

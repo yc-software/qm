@@ -107,7 +107,7 @@ async function streamRun(ctx: ApiCtx): Promise<void> {
       cleanup();
     }
   };
-  const refresh = async (hydrated?: typeof initial): Promise<void> => {
+  const refresh = async (): Promise<void> => {
     if (closed) return;
     if (refreshing) {
       refreshAgain = true;
@@ -117,8 +117,7 @@ async function streamRun(ctx: ApiCtx): Promise<void> {
     try {
       do {
         refreshAgain = false;
-        const run = hydrated ?? (await app.getRun(runId, actor?.p));
-        hydrated = undefined;
+        const run = await app.getRun(runId, actor?.p);
         if (closed) return;
         if (!run) {
           res.destroy();
@@ -198,8 +197,7 @@ async function streamRun(ctx: ApiCtx): Promise<void> {
     "x-accel-buffering": "no",
   });
   send({ type: "RUN_STARTED", threadId: runId, runId });
-  await refresh(initial);
-  if (!closed) await refresh();
+  await refresh();
 }
 
 export const runEventRoutes: ReadonlyArray<Route<ApiCtx>> = [

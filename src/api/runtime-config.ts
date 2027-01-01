@@ -307,22 +307,15 @@ export async function requestedRuntimeError(
   purpose?: TurnRuntimePurpose,
   authorizeChoice?: (choice: RuntimeChoice) => Promise<string | null>,
 ): Promise<string | null> {
-  const { effective } = await runtimeConfigBody(ctx, scope, authorizeChoice, purpose, requested).catch(
-    (error: unknown) => {
-      if (!(error instanceof NonRetryableTurnError)) throw error;
-      return runtimeConfigBody(ctx, scope, authorizeChoice, purpose);
-    },
-  );
-  return availableRuntimeError(
-    ctx,
-    scope,
-    {
-      ...requested,
-      modelId: requested.modelId ?? effective.modelId,
-    },
-    purpose,
-    authorizeChoice,
-  );
+  const modelId =
+    requested.modelId ??
+    (
+      await runtimeConfigBody(ctx, scope, authorizeChoice, purpose, requested).catch((error: unknown) => {
+        if (!(error instanceof NonRetryableTurnError)) throw error;
+        return runtimeConfigBody(ctx, scope, authorizeChoice, purpose);
+      })
+    ).effective.modelId;
+  return availableRuntimeError(ctx, scope, { ...requested, modelId }, purpose, authorizeChoice);
 }
 
 export function validateWebTurnModelOptions(
