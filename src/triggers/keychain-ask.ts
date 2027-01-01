@@ -124,6 +124,7 @@ export async function fireAskResolution(
         ...(cron?.runtime ? { runtime: cron.runtime } : {}),
         ...(destination ? { destination } : {}),
         ...(recipient.threadRef ? { threadRef: recipient.threadRef } : {}),
+        ...(ask.continuesRunId ? { continuesRunId: ask.continuesRunId } : {}),
       });
   if (outcome.inFlight) throw new Error("the credential decision wake is already running for this request");
   if (outcome.ran && (outcome.status === "ok" || outcome.status === "pending_approval")) return outcome;
@@ -152,6 +153,7 @@ export interface DropResolution {
   audienceScopeId: ScopeId;
   destination?: Destination;
   threadRef?: string;
+  continuesRunId?: string;
   grantId?: string;
   credentialHandle?: string;
   granted: boolean;
@@ -197,6 +199,7 @@ export async function fireDropResolution(
         ...(drop.webhookOrigin ? { webhookOrigin: true } : {}),
         ...(drop.destination ? { destination: drop.destination } : {}),
         ...(recipient.threadRef ? { threadRef: recipient.threadRef } : {}),
+        ...(drop.continuesRunId ? { continuesRunId: drop.continuesRunId } : {}),
       }).catch((error: unknown): TriggerOutcome => {
         if (!isTransientFailure(error)) throw error;
         swallow("secret-drop: decision wake cut off", error);

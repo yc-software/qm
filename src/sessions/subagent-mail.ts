@@ -253,6 +253,7 @@ async function parentTurn(
     "privateSessionMessage",
     "sessionMessageDepth",
     "delegatingRunId",
+    "continuesRunId",
     "swarm",
     "approval",
     "proactiveOpener",

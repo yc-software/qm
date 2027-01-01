@@ -41,7 +41,7 @@ import { JOB_COMPUTER_SCOPE_PREFIX } from "./home-snapshot.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import type { LoadSample } from "./load-probe.ts";
 import type { SwarmService } from "../swarms/swarm-service.ts";
-import { errMessage, errText, swallow } from "../util/errors.ts";
+import { errMessage, errText, swallow, swallowAs } from "../util/errors.ts";
 
 export interface SandboxResource {
   id: string;
@@ -61,6 +61,7 @@ export interface SandboxResource {
   jobOnly?: boolean;
   memoryGb?: number;
   image?: string;
+  restarts?: number;
   swarmId?: string;
   personUsed?: true;
   actsAsCreator?: true;
@@ -121,8 +122,9 @@ export interface SandboxResources {
   retireJobComputer(id: string, seenState: SandboxResource["state"]): Promise<void>;
   access(actorId: string, id: string): Promise<SandboxResource>;
   status(actorId: string, id: string): Promise<ComputerStatus>;
-  restart(actorId: string, id: string, memoryGb?: number): Promise<void>;
-  imageFor(backingScopeId: string): Promise<string | undefined>;
+  restart(actorId: string, id: string, memoryGb?: number, image?: string | null): Promise<void>;
+  restartMachine(record: SandboxResource): Promise<void>;
+  imageFor(backingScopeId: string, sandboxId?: string): Promise<string | undefined>;
   ownerOf(backingScopeId: string): Promise<ScopeId>;
   creatorOf(backingScopeId: string): Promise<string | undefined>;
   createdBy(backingScopeId: string): Promise<string | undefined>;
@@ -398,15 +400,20 @@ export function createSandboxResources(opts: {
     if (memoryGb === undefined) return;
     if (!backend.profile.sizesMemory) throw new Error(`${backend.profile.backend} computers take no memory size`);
   };
-  const imageRef = ({ backend, image }: Pick<SandboxResource, "backend" | "image">): string | undefined => {
+  const imageRef = (
+    { backend, image }: Pick<SandboxResource, "backend" | "image">,
+    remedy = "",
+  ): string | undefined => {
     if (image === undefined) return undefined;
     if (!Object.hasOwn(images, image))
-      throw new Error(`unknown image ${image}; configured images: ${Object.keys(images).join(", ") || "none"}`);
+      throw new Error(
+        `unknown image ${image}; configured images: ${Object.keys(images).join(", ") || "none"}${remedy}`,
+      );
     const ref = refOn(image, backend);
     if (ref) return ref;
     const elsewhere = Object.keys(opts.backends).filter((name) => offered(name).includes(image));
     const where = elsewhere.length ? `; it is available on ${elsewhere.join(", ")}` : "";
-    throw new Error(`image ${image} is not set up for ${backend}${where}`);
+    throw new Error(`image ${image} is not set up for ${backend}${where}${remedy}`);
   };
   const recentlyUsed = async (record: SandboxResource): Promise<boolean> => {
     const idleMs = opts.backends[record.backend]?.profile.liveLimit?.idleMs;
@@ -436,11 +443,37 @@ export function createSandboxResources(opts: {
     const record = prefix ? await opts.records.get(backingScopeId.slice(prefix.length)) : null;
     return record?.backingScopeId === backingScopeId ? record : undefined;
   };
+  const restartMachine = async (record: SandboxResource, memoryGb?: number, image?: string | null): Promise<void> => {
+    const backend = opts.backends[record.backend]!;
+    const nextImage = image === undefined ? record.image : (image ?? undefined);
+    if (backend.profile.changesImageOnRestart)
+      imageRef({ backend: record.backend, image: nextImage }, "; restart with image null for the default");
+    const countRestart = (patch: Partial<SandboxResource> = {}): Promise<unknown> =>
+      opts.records.update(record.id, (current) => ({ ...current, ...patch, restarts: (current.restarts ?? 0) + 1 }));
+    await use(
+      record,
+      async () => {
+        await countRestart();
+        try {
+          await backend.restartComputer!(record.backingScopeId, memoryGb ?? record.memoryGb);
+        } catch (error) {
+          await countRestart().catch(swallowAs("sandbox-resources: count failed restart", undefined));
+          throw error;
+        }
+        await countRestart({
+          ...(memoryGb !== undefined ? { memoryGb } : {}),
+          ...(image !== undefined ? { image: nextImage, spec: backend.profile.spec } : {}),
+        });
+      },
+      "exclusive",
+    );
+  };
   return {
     profiles,
-    async imageFor(backingScopeId) {
-      const record = await backedBy(backingScopeId);
-      return record && imageRef(record);
+    restartMachine,
+    async imageFor(backingScopeId, sandboxId) {
+      const record = sandboxId ? await opts.records.get(sandboxId) : await backedBy(backingScopeId);
+      return record ? imageRef(record) : undefined;
     },
     async ownerOf(backingScopeId) {
       const { kind, ref } = parseScopeId(backingScopeId);
@@ -541,21 +574,18 @@ export function createSandboxResources(opts: {
       if (!backend?.computerStatus) throw new Error(`sandbox status unavailable: ${record.backend}`);
       return use(record, () => backend.computerStatus!(record.backingScopeId));
     },
-    async restart(actorId, id, memoryGb) {
+    async restart(actorId, id, memoryGb, image) {
       await initialize();
       const record = await agentRecord(actorId, id);
       if (record.state === "retired") throw new Error("sandbox has been retired");
       const backend = provider(record.backend);
       if (!backend?.restartComputer) throw new Error(`sandbox restart unavailable: ${record.backend}`);
       checkMemory(backend, memoryGb);
-      await use(
-        record,
-        async () => {
-          await backend.restartComputer!(record.backingScopeId, memoryGb ?? record.memoryGb);
-          if (memoryGb !== undefined) await opts.records.update(id, (current) => ({ ...current, memoryGb }));
-        },
-        "exclusive",
-      );
+      if (image !== undefined && !backend.profile.changesImageOnRestart)
+        throw new Error(
+          `a restart cannot change the image on ${record.backend}; create another computer to use a different one`,
+        );
+      await restartMachine(record, memoryGb, image);
     },
     async resolve(scopeId) {
       await initialize();
@@ -577,7 +607,7 @@ export function createSandboxResources(opts: {
         );
         if (record.state === "retired")
           availableActions = (record.cleanupPending || record.error) && backend?.destroyScope ? ["retire"] : [];
-        sandboxes.push({ ...record, holders: undefined, origin: undefined, availableActions });
+        sandboxes.push({ ...record, holders: undefined, origin: undefined, restarts: undefined, availableActions });
       }
       return {
         sandboxes,

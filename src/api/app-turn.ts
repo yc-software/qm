@@ -501,11 +501,15 @@ export function createTurnMethods(
         ...(req.spawned && req.sessionSenderId ? { sessionSenderId: req.sessionSenderId } : {}),
         ...(req.spawned && req.reportTo ? { reportTo: req.reportTo } : {}),
         ...(req.spawned && req.delegatingRunId ? { delegatingRunId: req.delegatingRunId } : {}),
+        ...(req.continuesRunId && origin.kind === "automation" ? { continuesRunId: req.continuesRunId } : {}),
         ...(sameApprovedMessage && approvedRequest?.sessionSenderId
           ? { sessionSenderId: approvedRequest.sessionSenderId }
           : {}),
         ...(sameApprovedMessage && approvedRequest?.delegatingRunId
           ? { delegatingRunId: approvedRequest.delegatingRunId }
+          : {}),
+        ...(sameApprovedMessage && approvedRequest?.continuesRunId
+          ? { continuesRunId: approvedRequest.continuesRunId }
           : {}),
         ...(req.deliveryTarget ? { deliveryTarget: req.deliveryTarget } : {}),
         ...(req.idempotencyKey ? { idempotencyKey: req.idempotencyKey } : {}),

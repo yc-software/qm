@@ -147,6 +147,7 @@ export interface KeychainAsk {
   requesterScopeId: ScopeId;
   requesterDestination?: Destination;
   requesterThreadRef?: string;
+  continuesRunId?: string;
   requesterSeq?: number;
   requesterMessageTs?: string;
   ownerSurfaceUser?: Pick<SurfaceUser, "surface" | "account" | "id">;
@@ -367,6 +368,7 @@ interface CreateAskInput {
   requesterScopeId: ScopeId;
   requesterDestination?: Destination;
   requesterThreadRef?: string;
+  continuesRunId?: string;
   requesterSeq?: number;
   requesterMessageTs?: string;
   ownerSurfaceUser?: Pick<SurfaceUser, "surface" | "account" | "id">;
@@ -1530,6 +1532,7 @@ export function createKeychain(deps: {
         requesterScopeId: input.requesterScopeId,
         ...(input.requesterDestination ? { requesterDestination: input.requesterDestination } : {}),
         ...(input.requesterThreadRef ? { requesterThreadRef: input.requesterThreadRef } : {}),
+        ...(input.continuesRunId ? { continuesRunId: input.continuesRunId } : {}),
         ...(input.requesterSeq !== undefined ? { requesterSeq: input.requesterSeq } : {}),
         ...(input.requesterMessageTs ? { requesterMessageTs: input.requesterMessageTs } : {}),
         ...(input.ownerSurfaceUser ? { ownerSurfaceUser: input.ownerSurfaceUser } : {}),

@@ -397,6 +397,9 @@ test("a named image is stored on the computer, resolved for its provider, and re
   assert.equal(computer.image, "toolchain");
   assert.equal(await resources.imageFor(computer.backingScopeId), "registry/toolchain:1");
   assert.equal(await resources.imageFor("sandbox-unknown"), undefined);
+  const imported = { ...computer, id: "legacy-1", backingScopeId: "personal:bob", legacy: true };
+  await options.records.put(imported.id, imported);
+  assert.equal(await resources.imageFor(imported.backingScopeId, imported.id), "registry/toolchain:1");
   assert.deepEqual(
     (await resources.list("alice", "personal:alice")).providers.map((p) => [p.name, p.images]),
     [
@@ -410,6 +413,77 @@ test("a named image is stored on the computer, resolved for its provider, and re
   );
   await assert.rejects(create("local", "gpu"), /^Error: image gpu is not set up for local$/);
   await assert.rejects(create("local", "nope"), /^Error: unknown image nope; configured images: toolchain, gpu$/);
+});
+
+test("restart moves a computer between images once its machine stopped, and refuses what it cannot boot", async () => {
+  let failure: Error | undefined;
+  let restarts = 0;
+  const { options, backend, records } = fixture((sandbox) => {
+    sandbox.restartComputer = async () => {
+      restarts++;
+      if (failure) throw failure;
+    };
+  });
+  const sprites = { ...backend, profile: { ...backend.profile } };
+  backend.profile.changesImageOnRestart = true;
+  const images = { large: { local: "registry/large:1" }, gpu: { e2b: "gpu" } };
+  const locked: string[] = [];
+  const lock: typeof options.lock = {
+    ...options.lock,
+    withLock: (key, action, ...rest) => (locked.push(key), options.lock.withLock(key, action, ...rest)),
+  };
+  const resources = createSandboxResources({ ...options, lock, images, backends: { local: backend, sprites } });
+  const { id } = await resources.create("alice", "personal:alice", "local");
+  const other = await resources.create("alice", "personal:alice", "sprites");
+  const restart = (image?: string | null, target = id) => resources.restart("alice", target, undefined, image);
+  const isOn = async (image?: string) => assert.equal((await records.get(id))?.image, image);
+  await assert.rejects(restart("nope"), /unknown image nope/);
+  await assert.rejects(restart("gpu"), /not set up for local; restart with image null/);
+  await assert.rejects(restart(null, other.id), /cannot change the image on sprites/);
+  assert.equal(restarts, 0);
+  locked.length = 0;
+  failure = new Error("home not saved");
+  await assert.rejects(restart("large"), failure);
+  assert.deepEqual(locked, [`sandbox-resource:${id}`]);
+  await isOn();
+  failure = undefined;
+  await restart("large");
+  await restart();
+  await isOn("large");
+  await restart(null);
+  await isOn();
+});
+
+test("a restart may change the image: a missing one is refused before anything stops; elsewhere the backend decides", async () => {
+  let stopped = 0;
+  const { backend, records, resources, router } = fixture((sandbox) => {
+    sandbox.restartComputer = async () => void stopped++;
+  });
+  const { id } = (await resources.resolve("personal:alice"))!;
+  await records.update(id, (current) => ({ ...current, image: "large" }));
+  await router.restartComputer!("personal:alice");
+  backend.profile.changesImageOnRestart = true;
+  await assert.rejects(async () => router.restartComputer!("personal:alice"), /unknown image large/);
+  assert.equal(stopped, 1);
+});
+
+test("every run reopens a computer once it was restarted, even by a restart that failed", async () => {
+  const { backend, provisioned, resources, router } = fixture();
+  const { id } = await resources.create("alice", "personal:alice", "local");
+  await resources.setDefault("alice", "personal:alice", id);
+  const runs = [turnSandboxes(router, resources), turnSandboxes(router, resources)];
+  const opened = async () => {
+    provisioned.length = 0;
+    await Promise.all(runs.flatMap((run) => [run.provision(), run.provision(), run.provisionResource(id)]));
+    return provisioned.length;
+  };
+  assert.deepEqual([await opened(), await opened()], [4, 0]);
+  backend.restartComputer = async () => {
+    await runs[0]!.provision();
+    throw new Error("stuck");
+  };
+  await assert.rejects(resources.restart("alice", id), /stuck/);
+  assert.deepEqual([await opened(), await opened()], [4, 0]);
 });
 
 test("a memory size is refused on a backend that takes none", async () => {

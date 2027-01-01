@@ -10,6 +10,7 @@ export interface TriggerBase {
   botActor?: boolean;
   webhookOrigin?: true;
   destination?: Destination;
+  continuesRunId?: string;
   enabled: boolean;
   createdAt: number;
   lastFiredAt?: number;

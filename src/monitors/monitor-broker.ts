@@ -106,6 +106,7 @@ export interface MonitorBrokerDeps {
   botActor?: boolean;
   webhookOrigin?: true;
   threadRef: string;
+  runId?: string | undefined;
   destination?: Destination;
   returnsToParent?: boolean;
   graceMs?: number;
@@ -150,6 +151,7 @@ export function createMonitorBroker(deps: MonitorBrokerDeps): MonitorBroker {
       );
       if (existing) {
         await deps.store.update(existing.id, {
+          ...(deps.runId ? { continuesRunId: deps.runId } : {}),
           ...(opts?.instructions !== undefined ? { instructions: opts.instructions } : {}),
           ...(opts?.pattern !== undefined ? { pattern: opts.pattern } : {}),
           ...(opts?.sinceCursor !== undefined ? { cursor: opts.sinceCursor } : {}),
@@ -167,6 +169,7 @@ export function createMonitorBroker(deps: MonitorBrokerDeps): MonitorBroker {
         command: rec.command,
         ...(rec.purpose ? { purpose: rec.purpose } : {}),
         threadRef: deps.threadRef,
+        continuesRunId: deps.runId,
         ...(opts?.instructions !== undefined ? { instructions: opts.instructions } : {}),
         ...(opts?.pattern !== undefined ? { pattern: opts.pattern } : {}),
         ...(opts?.sinceCursor !== undefined ? { cursor: opts.sinceCursor } : {}),

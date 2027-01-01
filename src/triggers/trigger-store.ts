@@ -12,6 +12,7 @@ export interface CreateTriggerInput {
   destination?: Destination;
   botActor?: boolean;
   webhookOrigin?: true;
+  continuesRunId?: string | undefined;
 }
 
 export function contentPart(value: unknown): string {
@@ -47,6 +48,7 @@ export function buildTriggerBase(input: CreateTriggerInput, id: string, createdA
     ...(input.destination ? { destination: input.destination } : {}),
     ...(input.botActor ? { botActor: true } : {}),
     ...(input.webhookOrigin ? { webhookOrigin: true } : {}),
+    ...(input.continuesRunId ? { continuesRunId: input.continuesRunId } : {}),
   };
 }
 

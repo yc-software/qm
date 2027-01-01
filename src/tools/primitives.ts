@@ -260,7 +260,7 @@ export interface ToolContext extends SurfaceToolDeps {
     },
   ): Promise<unknown>;
   computerStatus(sandboxId?: string): Promise<ComputerStatus>;
-  restartComputer(sandboxId?: string, memoryGb?: number): Promise<void>;
+  restartComputer(sandboxId?: string, memoryGb?: number, image?: string | null): Promise<void>;
   read(path: string, signal?: AbortSignal, sandboxId?: string): Promise<ReadResult>;
   listSkills(
     query?: string,
@@ -957,17 +957,18 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       }
       return probe(await deps.sandbox.computerStatus(writableScopeId, fallback), deps.provision);
     },
-    async restartComputer(requested?: string, memoryGb?: number): Promise<void> {
+    async restartComputer(requested?: string, memoryGb?: number, image?: string | null): Promise<void> {
       const named = requested ?? deps.boundSandboxId;
       const fallback = named === undefined ? (await deps.defaultComputer?.())?.id : undefined;
-      const sandboxId = named ?? (memoryGb === undefined ? undefined : fallback);
+      const changed = memoryGb !== undefined || image !== undefined;
+      const sandboxId = named ?? (changed ? fallback : undefined);
       if (sandboxId !== undefined) {
         const resources = deps.sandboxResources;
         if (!resources) throw new Error("sandbox inventory unavailable");
         await accessSandbox(sandboxId);
-        return resources.restart(deps.createdBy, sandboxId, memoryGb);
+        return resources.restart(deps.createdBy, sandboxId, memoryGb, image);
       }
-      if (memoryGb !== undefined) throw new Error("a memory size needs a computer from sandbox list");
+      if (changed) throw new Error("a memory size or image needs a computer from sandbox list");
       if (!deps.sandbox.restartComputer) {
         throw new CapabilityUnsupportedError(deps.sandbox.profile.backend, "restarting the computer");
       }

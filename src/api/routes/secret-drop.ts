@@ -471,6 +471,7 @@ async function mintDrop(ctx: ApiCtx): Promise<void> {
           ...(dest.ok && dest.destination ? { destination: dest.destination } : {}),
           ...(capability.threadRef ? { threadRef: capability.threadRef } : {}),
           ...(capability.origin === "webhook" ? { webhookOrigin: true } : {}),
+          ...(capability.runId ? { continuesRunId: capability.runId } : {}),
         }),
     requiresToken: true,
   });
@@ -641,6 +642,7 @@ async function redeemDrop(ctx: ApiCtx): Promise<void> {
         audienceScopeId: drop.audienceScopeId!,
         ...(drop.destination ? { destination: drop.destination } : {}),
         ...(drop.threadRef ? { threadRef: drop.threadRef } : {}),
+        ...(drop.continuesRunId ? { continuesRunId: drop.continuesRunId } : {}),
         ...(grantId ? { grantId } : {}),
         ...(meta.credentialHandle ? { credentialHandle: meta.credentialHandle } : {}),
         granted: !!grantId,
