@@ -50,7 +50,7 @@ import {
   regenerateTitle,
   sharedContextLabel,
   slackThreadUrl,
-  TAIL_TURNS,
+  OPENING_TURNS,
   type TranscriptPage,
   updateSession,
   type PendingApproval,
@@ -1778,7 +1778,7 @@ export async function clearMainChatById(sessionId: string): Promise<void> {
   try {
     await clearMainChat(s.id);
     dropTranscript(s.id);
-    const page = await fetchTranscript(s.id, { tailTurns: TAIL_TURNS });
+    const page = await fetchTranscript(s.id, { tailTurns: OPENING_TURNS });
     await Promise.all(shown().map((open) => openSessionInto(open, s, Promise.resolve(page))));
     await refreshSessions({ silent: true });
   } catch (error) {
@@ -2475,9 +2475,9 @@ export async function openSessionInto(
       tracked,
       items: cached.items?.length ?? 0,
     });
-    void reconcileCachedTranscript(conv, s, cached, approvals, conv.transcriptAnchor()).catch((error: unknown) =>
-      reportHandledError("web:transcript_reconcile", error),
-    );
+    void conv
+      .applyTranscript(s, reconcileCachedTranscript(s.id, cached), approvals)
+      .catch((error: unknown) => reportHandledError("web:transcript_reconcile", error));
     return true;
   }
 
@@ -2490,7 +2490,7 @@ export async function openSessionInto(
   const isCurrent = conv.mountLoadingPane();
 
   const fetchPage = (): Promise<TranscriptPage | null> =>
-    fetchTranscript(s.id, { tailTurns: TAIL_TURNS }).catch(swallowAs("web-ui: load session transcript", null));
+    fetchTranscript(s.id, { tailTurns: OPENING_TURNS }).catch(swallowAs("web-ui: load session transcript", null));
   const continuable = s.canContinue === true;
   const approvals = continuable ? (approvalsPrefetch ?? fetchSessionApprovals(s.id)) : null;
   let prefetched = false;
@@ -2575,22 +2575,15 @@ function mountTranscript(
   }
 }
 
-async function reconcileCachedTranscript(
-  conv: Conversation,
-  s: CoreSession,
-  cached: TranscriptPage,
-  approvals: Promise<{ approvals: PendingApproval[] } | null> | null,
-  mountedAnchor: number | null,
-): Promise<void> {
+async function reconcileCachedTranscript(id: string, cached: TranscriptPage): Promise<TranscriptPage | null> {
   let page: TranscriptPage;
   try {
-    page = await fetchTranscript(s.id, { tailTurns: TAIL_TURNS });
+    page = await fetchTranscript(id, { tailTurns: OPENING_TURNS });
   } catch (error) {
-    dropTranscript(s.id);
+    dropTranscript(id);
     throw error;
   }
-  if (!transcriptChanged(cached, page)) return;
-  storeTranscript(s.id, page);
-  if (isLiveConversation(conv) && conv.state.sessionId === s.id)
-    await conv.applyTranscript(s, page, approvals, mountedAnchor);
+  if (!transcriptChanged(cached, page)) return null;
+  storeTranscript(id, page);
+  return page;
 }

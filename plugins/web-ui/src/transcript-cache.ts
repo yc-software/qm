@@ -1,7 +1,7 @@
 import { LRUCache } from "lru-cache";
 import { swallow } from "../../chassis/src/errors";
 import { api } from "./core-fetch";
-import { fetchTranscript, TAIL_TURNS, type TranscriptPage } from "./core-bridge";
+import { fetchTranscript, OPENING_TURNS, type TranscriptPage } from "./core-bridge";
 
 export type CachedTranscript = TranscriptPage & { hasEarlier?: boolean };
 
@@ -61,7 +61,7 @@ export function refreshCachedTranscript(id: string): void {
     setTimeout(() => {
       pendingRefreshes.delete(id);
       if (!cache.has(id)) return;
-      fetchTranscript(id, { tailTurns: TAIL_TURNS }).then(
+      fetchTranscript(id, { tailTurns: OPENING_TURNS }).then(
         (page) => {
           if (cache.has(id)) cache.set(id, page);
         },

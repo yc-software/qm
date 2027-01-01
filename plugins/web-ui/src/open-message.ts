@@ -1,6 +1,7 @@
 import { swallowAs } from "../../chassis/src/errors";
 import {
   fetchTranscript,
+  OPENING_TURNS,
   TAIL_TURNS,
   type CoreSession,
   type PendingApproval,
@@ -28,6 +29,19 @@ export async function showLinkedSession(
     });
 }
 
+export function fetchLinkedTranscript(
+  sessionId: string,
+  seq: number | null,
+  tailPage?: Promise<TranscriptPage | null>,
+): Promise<TranscriptPage> {
+  return loadMessageTranscript(
+    async (window) =>
+      (window.beforeSeq === undefined && tailPage && (await tailPage)) || fetchTranscript(sessionId, window),
+    seq,
+    seq === null ? OPENING_TURNS : TAIL_TURNS,
+  );
+}
+
 export async function openSessionAtMessage(
   sessionId: string,
   seq: number | null,
@@ -47,11 +61,9 @@ export async function openSessionAtMessage(
       return true;
     }
   }
-  const transcript = loadMessageTranscript(
-    async (window) => (window.beforeSeq === undefined && (await tailPage)) || fetchTranscript(sessionId, window),
-    seq,
-    TAIL_TURNS,
-  ).catch(swallowAs("web-ui: open session at message", null));
+  const transcript = fetchLinkedTranscript(sessionId, seq, tailPage).catch(
+    swallowAs("web-ui: open session at message", null),
+  );
   const linked =
     sessionsState.list.find((s) => s.id === sessionId) ??
     (await findSession?.()) ??

@@ -389,10 +389,14 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
     button.click();
   }
 
+  function fillButton(): HTMLButtonElement | null {
+    if (!scroller || !scroller.clientHeight || scroller.scrollHeight > scroller.clientHeight) return null;
+    return earlierButton();
+  }
+
   function fillViewport(): void {
-    const button = earlierButton();
-    if (!button || !scroller || scroller.clientHeight === 0) return;
-    if (scroller.scrollHeight - scroller.clientHeight > NEAR_TOP) return;
+    const button = fillButton();
+    if (!button || !scroller) return;
     const size = (stack ?? scroller).getElementsByTagName("*").length;
     if (size === filledAtSize) return;
     filledAtSize = size;
@@ -599,5 +603,18 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
     return true;
   }
 
-  return { open, start, reveal, sync, refresh, follow, cancelFollow, hold, beforeRender, afterRender, dispose };
+  return {
+    open,
+    start,
+    reveal,
+    sync,
+    refresh,
+    fillButton,
+    follow,
+    cancelFollow,
+    hold,
+    beforeRender,
+    afterRender,
+    dispose,
+  };
 }

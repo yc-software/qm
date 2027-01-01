@@ -118,6 +118,7 @@ import {
   resolveApproval,
   unresolvedApprovals,
   type RunPoll,
+  OPENING_TURNS,
   TAIL_TURNS,
   type ApprovalAnswer,
   type ApprovalSubmission,
@@ -254,6 +255,7 @@ import { projectIconUrl } from "./project-icon";
 import { base64ToBytes } from "./paste-text";
 import {
   type CachedTranscript,
+  cachedTranscript,
   latestSeq,
   pageAnchor,
   storeTranscript,
@@ -513,7 +515,7 @@ export function createChatSurface(
   async function openListedSession(sourceId: string | undefined): Promise<void> {
     if (!sourceId) return;
     const listed = sessionsState.list.find((session) => session.id === sourceId);
-    const page = await transcriptFetcher(sourceId, { tailTurns: TAIL_TURNS });
+    const page = await transcriptFetcher(sourceId, { tailTurns: OPENING_TURNS });
     const source = listed ?? page.session;
     if (!source) throw new Error("missing session");
     await sessionOpener(source, Promise.resolve(page));
@@ -645,6 +647,7 @@ export function createChatSurface(
   }
 
   function detachActiveChat(): void {
+    transcriptRefresh = Promise.resolve();
     if (chatState.host) render(nothing, chatState.host);
     if (!chatState.agent) return;
     detachedAgents.add(chatState.agent);
@@ -1154,22 +1157,15 @@ export function createChatSurface(
       original.at(-1) === last;
   }
 
-  function transcriptAnchor(): number | null {
-    return chatState.transcriptAnchorSeq;
-  }
-
   function applyTranscript(
     s: CoreSession,
-    page: TranscriptPage,
+    fresh: Promise<TranscriptPage | null>,
     approvals: Promise<{ approvals: PendingApproval[] } | null> | null,
-    mountedAnchor: number | null,
   ): Promise<void> {
-    if (chatState.sessionId !== s.id || chatState.loadingEarlier || transcriptAnchor() !== mountedAnchor)
-      return Promise.resolve();
     const agent = chatState.agent;
-    if (!agent || agent.state.isStreaming) return Promise.resolve();
-    const isCurrent = transcriptGuard(s.id, agent);
-    const refresh = (async () => {
+    const isCurrent = agent && transcriptGuard(s.id, agent);
+    const refresh = fresh.then(async (page) => {
+      if (!page || !agent || !isCurrent?.() || chatState.loadingEarlier) return;
       const messages = pageMessages(page);
       if (approvals) {
         await syncPendingApprovals(agent, messages, approvals, isCurrent);
@@ -1177,7 +1173,7 @@ export function createChatSurface(
       }
       commitTranscriptPage(agent, page, messages);
       drawActiveChat(agent);
-    })();
+    });
     transcriptRefresh = refresh;
     return refresh;
   }
@@ -1656,14 +1652,18 @@ export function createChatSurface(
 
   async function loadEarlierMessages(): Promise<void> {
     const agent = chatState.agent;
+    const filling = !!transcriptViewport.fillButton();
+    await transcriptRefreshesSettled();
+    if (agent !== chatState.agent || (filling && !transcriptViewport.fillButton())) return;
     const sessionId = chatState.sessionId;
     const anchor = chatState.transcriptAnchorSeq;
     if (!agent || !sessionId || anchor === null || chatState.loadingEarlier) return;
     chatState.loadingEarlier = true;
-    transcriptViewport.cancelFollow();
+    if (!filling) transcriptViewport.cancelFollow();
     drawActiveChat(agent);
     try {
-      const page = await fetchTranscript(sessionId, { beforeSeq: anchor, tailTurns: TAIL_TURNS });
+      const tailTurns = filling ? OPENING_TURNS : TAIL_TURNS;
+      const page = await fetchTranscript(sessionId, { beforeSeq: anchor, tailTurns });
       if (agent !== chatState.agent || sessionId !== chatState.sessionId || anchor !== chatState.transcriptAnchorSeq)
         return;
       const split = inheritedTranscript(chatState.forkSession ?? {}, page.items);
@@ -1676,8 +1676,11 @@ export function createChatSurface(
       agent.state.messages = [...earlierMessages, ...agent.state.messages];
       const rawRemaining = page.earlierItems ?? 0;
       const loaded = chatState.loadedPage;
-      if (loaded?.sessionId === sessionId)
-        chatState.loadedPage = { sessionId, page: withEarlierItems(loaded.page, page, anchor) };
+      if (loaded?.sessionId === sessionId) {
+        const combined = withEarlierItems(loaded.page, page, anchor);
+        chatState.loadedPage = { sessionId, page: combined };
+        if (filling && cachedTranscript(sessionId) === loaded.page) storeTranscript(sessionId, combined);
+      }
       chatState.transcriptAnchorSeq = rawRemaining > 0 ? (page.items?.[0]?.seq ?? null) : null;
       chatState.earlierCount = currentEarlierCount(chatState.forkSession ?? {}, rawRemaining);
       chatState.loadingEarlier = false;
@@ -4135,7 +4138,6 @@ export function createChatSurface(
     onDelivery,
     applyTranscript,
     mountReadOnlyPage,
-    transcriptAnchor,
     resumeIfIdle,
     catchUp,
     redraw: () => drawActiveChat(),

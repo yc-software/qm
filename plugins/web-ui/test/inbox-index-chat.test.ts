@@ -58,7 +58,7 @@ test("inbox sidebar restores its conversation and releases it on native navigati
     assert.ok(conversation);
     assert.equal(conversation.state.sessionId, session.id);
     assert.equal(conversation.state.earlierCount, 4);
-    assert.ok(requests.some((path) => path.includes("tailTurns=25")));
+    assert.ok(requests.includes("/api/sessions/inbox-session?tailTurns=2"));
     assert.equal(appState.currentView, "inbox");
     const suggestion = [...sidebar.querySelectorAll("button")].find((button) =>
       button.textContent?.includes("Summarize my inbox"),

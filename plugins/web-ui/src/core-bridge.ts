@@ -412,6 +412,7 @@ export function forkCutSeq(
   return nextUser !== undefined ? nextUser - 1 : (items.at(-1)?.seq ?? (saved ? base : undefined));
 }
 
+export const OPENING_TURNS = 2;
 export const TAIL_TURNS = 25;
 
 export interface SessionPin {
