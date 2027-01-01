@@ -378,7 +378,7 @@ test("pausing a loop pauses its child cron; re-enabling resumes it", async () =>
   const broken = { ...deps, crons: { ...deps.crons, setEnabled } } as LoopServiceDeps;
   for (const state of ["paused", "enabled"]) {
     assert.equal((await call(broken, "PATCH", `/v1/loops/${loop.id}`, { state })).status, 502);
-    assert.equal((await deps.store.get(loop.id))?.state, "paused", "a stop holds and a failed enable is undone");
+    assert.equal((await deps.store.get(loop.id))?.state, "paused", "a stop holds and an enable does not apply");
   }
 });
 
@@ -613,15 +613,11 @@ test("an agent can disable autopilot and revoke every active grant", async () =>
   const loop = (created.body as { loop: Loop }).loop;
   await call(deps, "POST", `/v1/loops/${loop.id}/autopilot`, { enabled: true });
 
-  const disabled = await call(
-    deps,
-    "POST",
-    `/v1/loops/${loop.id}/autopilot`,
-    { enabled: false },
-    "josh",
-    "capability",
-    { ...unsigned, noAuthority: true },
-  );
+  const disable = (options: CallOptions) =>
+    call(deps, "POST", `/v1/loops/${loop.id}/autopilot`, { enabled: false }, "josh", "capability", options);
+  cardRaised(await disable({ ...unsigned, noAuthority: true }));
+  assert.ok((await deps.grants.byLoop(loop.id)).every((grant) => grant.revokedAt === undefined));
+  const disabled = await disable(unsigned);
   assert.equal(disabled.status, 200);
   const body = disabled.body as { loop: Loop; grants: ShipGrant[] };
   assert.ok(body.loop.shipActions.every((policy) => policy.gate === "hold"));

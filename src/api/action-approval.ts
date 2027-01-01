@@ -33,6 +33,8 @@ function sameAction(a: unknown, b: ApiAction): boolean {
   return canonicalJson(a ?? null) === canonicalJson(b);
 }
 
+const approvedActions = new WeakMap<ApiCtx["req"], ApiAction>();
+
 export async function actionApproved(
   ctx: ApiCtx,
   card: {
@@ -72,8 +74,12 @@ export async function actionApproved(
       sendJson(res, 403, { error: "approval_incomplete", reason: incompleteInput });
       return false;
     }
+    if (sameAction(approvedActions.get(ctx.req), action)) return true;
     const items = await deps.sessions.getItems(claims.sessionId, { turnId: claims.runId });
-    if (sameAction(approvedCallRunning(items, presented, claims.actorId)?.input, action)) return true;
+    if (sameAction(approvedCallRunning(items, presented, claims.actorId)?.input, action)) {
+      approvedActions.set(ctx.req, action);
+      return true;
+    }
     sendJson(res, 403, { error: "approval_mismatch", message: "That approval does not cover this exact request." });
     return false;
   }

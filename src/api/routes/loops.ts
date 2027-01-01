@@ -15,7 +15,7 @@ import { settleGroup } from "../../loops/triage.ts";
 import type { CronStore } from "../../cron/cron-store.ts";
 import { DEFAULT_CRON_TIMEZONE, userScheduleFromBody, validateUserSchedule } from "../../cron/schedule.ts";
 import type { ScopedConfigStore } from "../../resolution/config-store.ts";
-import { errMessage, reportFailure, swallow } from "../../util/errors.ts";
+import { errMessage, swallow } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
 import {
   actingPrincipal,
@@ -390,33 +390,26 @@ async function patchLoop(ctx: ApiCtx): Promise<void> {
     if (!(await requireSignOff(ctx, `Change where loop "${loop.name}" posts`, true))) return;
     patch.destination = destination;
   }
+  const scheduled = async (state = patch.state): Promise<boolean> => {
+    try {
+      if (loop.cronId) await deps.crons.setEnabled(loop.cronId, state === "enabled");
+      return true;
+    } catch (e) {
+      sendJson(ctx.res, 502, { error: "loop_schedule_failed", message: errMessage(e) });
+      return false;
+    }
+  };
+  if (patch.state === "enabled" && !(await scheduled())) return;
   const unchanged = (current: Loop) => patch.state === undefined || current.state === loop.state;
   const updated = Object.keys(patch).length > 0 ? await deps.store.update(loop.id, patch, unchanged) : loop;
-  if (!updated)
-    return (await deps.store.get(loop.id))
-      ? sendJson(ctx.res, 409, { error: "conflict", message: "Loop state changed. Try again." })
-      : sendJson(ctx.res, 404, { error: "not_found", message: "no such loop" });
-  if (patch.state !== undefined) {
-    try {
-      await syncLoopSchedule(deps, loop, patch.state);
-    } catch (e) {
-      return sendJson(ctx.res, 502, { error: "loop_schedule_failed", message: errMessage(e) });
-    }
+  if (!updated) {
+    const current = await deps.store.get(loop.id);
+    if (!current) return sendJson(ctx.res, 404, { error: "not_found", message: "no such loop" });
+    if (patch.state === "enabled" && !(await scheduled(current.state))) return;
+    return sendJson(ctx.res, 409, { error: "conflict", message: "Loop state changed. Try again." });
   }
+  if (patch.state !== undefined && patch.state !== "enabled" && !(await scheduled())) return;
   return sendJson(ctx.res, 200, { loop: updated ?? (await deps.store.get(loop.id)) });
-}
-
-export async function syncLoopSchedule(deps: LoopServiceDeps, loop: Loop, state: LoopState): Promise<void> {
-  if (!loop.cronId) return;
-  try {
-    await deps.crons.setEnabled(loop.cronId, state === "enabled");
-  } catch (e) {
-    if (state === "enabled")
-      await deps.store
-        .update(loop.id, { restore: loop }, (current) => current.state === "enabled")
-        .catch((restoreErr: unknown) => reportFailure("loops: restore state after schedule failure", restoreErr));
-    throw e;
-  }
 }
 
 async function deleteLoop(ctx: ApiCtx): Promise<void> {
@@ -578,6 +571,7 @@ async function setAutopilot(ctx: ApiCtx): Promise<void> {
         })) ?? loop);
     return sendJson(ctx.res, 200, { loop: updated, grants: await deps.grants.byLoop(loop.id) });
   }
+  if (!(await requireSignOff(ctx, `Turn off autopilot for loop "${loop.name}"`, true))) return;
   const updated = loop.shipActions.every((policy) => policy.gate === "hold")
     ? loop
     : ((await deps.store.update(loop.id, {

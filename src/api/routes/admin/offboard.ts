@@ -10,7 +10,6 @@ import { sendJson } from "../../http.ts";
 import { audit, authorizeAdmin, isObj, orgScope, type AuthorizedAdmin } from "../shared.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
 import { resolveAdminUser } from "./users.ts";
-import { syncLoopSchedule } from "../loops.ts";
 
 interface Change {
   kind: string;
@@ -150,7 +149,7 @@ async function plan(
     if (l.state === "enabled" && (await owns(l.owner, l.ownerScopeId)))
       step("loop", l.id, l.name, "pause", async () => {
         const paused = await loops!.store.setState(l.id, "paused", (current) => current.state === "enabled");
-        if (paused) await syncLoopSchedule(loops!, paused, "paused");
+        if (paused?.cronId) await loops!.crons.setEnabled(paused.cronId, false);
       });
   for (const w of await app.listWebhooks())
     if (w.enabled && (await owns(w.owner, w.ownerScopeId)))

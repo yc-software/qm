@@ -5,6 +5,7 @@ import { carriesPersonAuthority } from "../artifact-share.ts";
 import { ownPrivateConversation } from "../../directory/person.ts";
 import { asOrgAdmin, type CapabilityClaims } from "../../auth/capability-token.ts";
 import { refuseImpersonated, refuseWithoutPerson, sendJson } from "../http.ts";
+import { requirePersonAuthority } from "./shared.ts";
 import type { ApiCtx } from "./route.ts";
 import type { LoopServiceDeps } from "./loops.ts";
 import type { Loop } from "../../loops/types.ts";
@@ -111,12 +112,8 @@ export async function authorizeDefinition(ctx: ApiCtx, summary: string): Promise
 export async function loadLoopForWork(ctx: ApiCtx, operation: "stage" | "action") {
   const loaded = await loadOwnedLoop(ctx);
   if (!loaded) return null;
-  if (ctx.capability && !carriesPersonAuthority(ctx.capability)) {
-    if (operation === "stage" && (await verifiedBot(ctx))) return loaded;
-    refuseWithoutPerson(ctx.res);
-    return null;
-  }
-  return loaded;
+  if (operation === "stage" && (await verifiedBot(ctx))) return loaded;
+  return requirePersonAuthority(ctx) ? loaded : null;
 }
 
 export async function requireLoopAuthority(ctx: ApiCtx, deps: LoopServiceDeps, loop: Loop): Promise<boolean> {

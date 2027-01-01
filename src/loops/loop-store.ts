@@ -52,7 +52,6 @@ export interface LoopPatch {
   cronId?: string;
   state?: LoopState;
   playbookEdit?: PlaybookEdit;
-  restore?: Loop;
   health?: LoopHealth;
   quarantineClearedBy?: string;
   quarantineClearedAt?: number;
@@ -199,7 +198,6 @@ export function createLoopStore(backing: DurableMap<Loop>): LoopStore {
     claimTenants: () => backing.claimTenants(),
     async update(id, patch, when) {
       return updateWhen(id, when, (loop) => {
-        if (patch.restore !== undefined) return patch.restore;
         const fields: Partial<Loop> = {};
         let policyChanged = false;
         if (patch.icon !== undefined) fields.icon = normalizeIcon(patch.icon);

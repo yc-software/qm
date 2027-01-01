@@ -378,7 +378,11 @@ test("send posts through the source adapter, records the outcome, and refuses a 
   assert.equal(again.status, 409);
   assert.equal(w.sent.length, 1, "a resend never reaches the source");
   const bot = { ...CAP, botActor: true };
-  await w.loops.store.update(loop.id, { restore: { ...loop, botActor: true } });
+  const { get } = w.loops.store;
+  w.loops.store.get = async (id) => {
+    const found = await get(id);
+    return found && { ...found, botActor: true };
+  };
   const ingest = { items: [{ ...ITEM, slack: { ...ITEM.slack, ts: "1.3" } }] };
   const request = { method: "POST", path: `/v1/loops/${loop.id}/items`, body: ingest, capability: bot };
   assert.equal((await call(w, request)).status, 403);
