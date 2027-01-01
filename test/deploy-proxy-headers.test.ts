@@ -1,7 +1,13 @@
 import { test } from "node:test";
 import { TEST_TENANT } from "./support/test-tenant.ts";
 import assert from "node:assert/strict";
-import { createServer as createHttpServer, request as httpRequest, type Server as HttpServer } from "node:http";
+import {
+  createServer as createHttpServer,
+  request as httpRequest,
+  type IncomingMessage,
+  type RequestOptions,
+  type Server as HttpServer,
+} from "node:http";
 import {
   constants as http2Constants,
   createServer as createHttp2Server,
@@ -25,20 +31,17 @@ function appWith(endpoint: Record<string, unknown>): App {
   } as unknown as App;
 }
 
-async function withProxy(
+type Target = { base: string; port: number };
+
+async function withServers(
   upstream: HttpServer | Http2Server,
-  endpoint: Record<string, unknown>,
-  run: (target: { base: string; port: number }) => Promise<void>,
-  deps: Partial<Parameters<typeof createInsecureTestServer>[1]> = {},
+  serve: (upstreamPort: number) => HttpServer,
+  run: (target: Target) => Promise<void>,
 ): Promise<void> {
   const sockets = new Set<Socket>();
   upstream.on("connection", (socket: Socket) => sockets.add(socket));
   upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-  const server = createInsecureTestServer(appWith(Object.assign(endpoint, { host: "127.0.0.1", port: upstreamPort })), {
-    ...testCore(),
-    ...deps,
-  });
+  const server = serve((upstream.address() as AddressInfo).port);
   server.listen(0);
   const port = (server.address() as AddressInfo).port;
   try {
@@ -48,6 +51,35 @@ async function withProxy(
     sockets.forEach((socket) => socket.destroy());
     await new Promise<void>((r) => upstream.close(() => r()));
   }
+}
+
+function withProxy(
+  upstream: HttpServer | Http2Server,
+  endpoint: Record<string, unknown>,
+  run: (target: Target) => Promise<void>,
+  deps: Partial<Parameters<typeof createInsecureTestServer>[1]> = {},
+): Promise<void> {
+  return withServers(
+    upstream,
+    (port) =>
+      createInsecureTestServer(appWith(Object.assign(endpoint, { host: "127.0.0.1", port })), {
+        ...testCore(),
+        ...deps,
+      }),
+    run,
+  );
+}
+
+function rawRequest(port: number, options: RequestOptions, body: string[] = []): Promise<IncomingMessage> {
+  return new Promise((resolve, reject) => {
+    const rq = httpRequest({ host: "localhost", port, path: "/d/some-id/", ...options }, (rs) => {
+      rs.resume();
+      rs.on("end", () => resolve(rs));
+    });
+    rq.on("error", reject);
+    for (const chunk of body) rq.write(chunk);
+    rq.end();
+  });
 }
 
 test("/d/ proxy attaches the endpoint's proxyHeaders — the internal path authenticates to a token-gated app", async () => {
@@ -300,36 +332,33 @@ test("admin app proxy bypasses app ACL after admin auth and audits the visit", a
     upstreamUrl = req.url ?? "";
     res.end("admin-upstream-ok");
   });
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-
   const auditEvents: Array<{ principalId: string; action: string; resource: string; scopeLabel: string }> = [];
   let bypassAcl: boolean | undefined;
-  const app = {
-    tenantFor: async () => TEST_TENANT,
-    getApp: async (id: string) => (id === "d1" ? { id: "d1", ownerScopeId: personalScope("U1") } : null),
-    reachApp: async (_id: string, _principal: string, opts?: { bypassAcl?: boolean }) => {
-      bypassAcl = opts?.bypassAcl;
-      return opts?.bypassAcl
-        ? { status: "ok", endpoint: { host: "127.0.0.1", port: upstreamPort } }
-        : { status: "denied" };
-    },
-  } as unknown as App;
   const SECRET = "admin-deploy-proxy-secret".repeat(3);
-  const server = createServer(app, {
-    ...testCore(),
-    replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
-    admin: createAdminService(testAdminGrantStore(), { users: testUsers() }),
-    signingSecret: SECRET,
-    auditLog: {
-      record: (_t, e) => auditEvents.push(e),
-      events: async () => auditEvents as any,
-      tail: async () => auditEvents as any,
-    },
-  });
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  try {
+  const serve = (upstreamPort: number) => {
+    const app = {
+      tenantFor: async () => TEST_TENANT,
+      getApp: async (id: string) => (id === "d1" ? { id: "d1", ownerScopeId: personalScope("U1") } : null),
+      reachApp: async (_id: string, _principal: string, opts?: { bypassAcl?: boolean }) => {
+        bypassAcl = opts?.bypassAcl;
+        return opts?.bypassAcl
+          ? { status: "ok", endpoint: { host: "127.0.0.1", port: upstreamPort } }
+          : { status: "denied" };
+      },
+    } as unknown as App;
+    return createServer(app, {
+      ...testCore(),
+      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+      admin: createAdminService(testAdminGrantStore(), { users: testUsers() }),
+      signingSecret: SECRET,
+      auditLog: {
+        record: (_t, e) => auditEvents.push(e),
+        events: async () => auditEvents as any,
+        tail: async () => auditEvents as any,
+      },
+    });
+  };
+  await withServers(upstream, serve, async ({ base }) => {
     const path = "/v1/admin/apps/d1/proxy/hello?x=1";
     const actor = "admin-alice@default-org";
     const ts = Math.floor(Date.now() / 1000);
@@ -353,10 +382,7 @@ test("admin app proxy bypasses app ACL after admin auth and audits the visit", a
           e.scopeLabel === personalScope("U1"),
       ),
     );
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-    await new Promise<void>((r) => upstream.close(() => r()));
-  }
+  });
 });
 
 test("/d/ proxy forwards the client's content-type and body with an explicit content-length — never chunked (the MicroVM ingress rejects chunked uploads)", async () => {
@@ -404,26 +430,12 @@ test("/d/ proxy buffers a chunked client body into an explicit content-length up
     });
   });
   await withProxy(upstream, {}, async ({ port }) => {
-    const status = await new Promise<number>((resolve, reject) => {
-      const rq = httpRequest(
-        {
-          host: "localhost",
-          port,
-          path: "/d/some-id/api/query",
-          method: "POST",
-          headers: { "content-type": "application/json" },
-        },
-        (rs) => {
-          rs.resume();
-          resolve(rs.statusCode ?? 0);
-        },
-      );
-      rq.on("error", reject);
-      rq.write('{"a":');
-      rq.write("1}");
-      rq.end();
-    });
-    assert.equal(status, 200);
+    const rs = await rawRequest(
+      port,
+      { path: "/d/some-id/api/query", method: "POST", headers: { "content-type": "application/json" } },
+      ['{"a":', "1}"],
+    );
+    assert.equal(rs.statusCode, 200);
     assert.equal(seen.body, '{"a":1}');
     assert.equal(seen.cl, "7");
     assert.equal(seen.te, undefined);
@@ -464,24 +476,10 @@ test("/d/ proxy strips headers the client names in its own Connection header (dy
     res.end("ok");
   });
   await withProxy(upstream, {}, async ({ port }) => {
-    const status = await new Promise<number>((resolve, reject) => {
-      const rq = httpRequest(
-        {
-          host: "localhost",
-          port,
-          path: "/d/some-id/",
-          method: "GET",
-          headers: { connection: "x-hop-secret", "x-hop-secret": "leak", "x-keep": "kept" },
-        },
-        (rs) => {
-          rs.resume();
-          resolve(rs.statusCode ?? 0);
-        },
-      );
-      rq.on("error", reject);
-      rq.end();
+    const rs = await rawRequest(port, {
+      headers: { connection: "x-hop-secret", "x-hop-secret": "leak", "x-keep": "kept" },
     });
-    assert.equal(status, 200);
+    assert.equal(rs.statusCode, 200);
     assert.equal(seenHop, undefined);
     assert.equal(seenKeep, "kept");
   });
@@ -498,14 +496,7 @@ test("/d/ proxy strips fixed and Connection-named hop-by-hop response headers", 
     res.end("ok");
   });
   await withProxy(upstream, {}, async ({ port }) => {
-    const headers = await new Promise<Record<string, string | string[] | undefined>>((resolve, reject) => {
-      const rq = httpRequest({ host: "localhost", port, path: "/d/some-id/" }, (rs) => {
-        rs.resume();
-        rs.on("end", () => resolve(rs.headers));
-      });
-      rq.on("error", reject);
-      rq.end();
-    });
+    const { headers } = await rawRequest(port, {});
     assert.equal(headers["x-private"], undefined);
     assert.equal(headers["proxy-authenticate"], undefined);
     assert.equal(headers["x-keep"], "kept");
