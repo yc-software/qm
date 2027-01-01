@@ -28,12 +28,19 @@ export function actingPrincipal(ctx: ApiCtx): ActingPrincipal | null {
   return null;
 }
 
+const signedOff = new WeakSet<ApiCtx["req"]>();
+
 export async function requireSignOff(ctx: ApiCtx, summary: string, personMay = false): Promise<boolean> {
   if (ctx.actor?.imp) {
     refuseImpersonated(ctx.res);
     return false;
   }
-  if (ctx.capability) return (personMay && carriesPersonAuthority(ctx.capability)) || actionApproved(ctx, { summary });
+  if (ctx.capability) {
+    if ((personMay && carriesPersonAuthority(ctx.capability)) || signedOff.has(ctx.req)) return true;
+    if (!(await actionApproved(ctx, { summary }))) return false;
+    signedOff.add(ctx.req);
+    return true;
+  }
   if (ctx.actor?.p) return true;
   sendJson(ctx.res, 403, {
     error: "approval_unavailable",
