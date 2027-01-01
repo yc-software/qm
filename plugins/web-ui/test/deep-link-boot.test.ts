@@ -98,14 +98,10 @@ test("a share link whose transcript fetch flakes still opens from the session li
 
 test("a session list that wins the race keeps its own decorated rows", async () => {
   const listed = { ...SESSION, working: true, unread: true };
-  const mark = `/api/sessions/${SESSION.id}`;
-  const marks = (): number => h.requests.filter((path) => path === mark).length;
-  const h: Awaited<ReturnType<typeof harness>> = await harness({
-    path: "/s/sess-deep",
-    holdTranscript: true,
-    listSessions: [other, listed],
-    api: (path) => (path === mark && marks() === 1 ? new Response(null, { status: 500 }) : undefined),
-  });
+  let marks = 0;
+  const api = (path: string) =>
+    path === `/api/sessions/${SESSION.id}` && ++marks === 1 ? new Response(null, { status: 500 }) : undefined;
+  const h = await harness({ path: "/s/sess-deep", holdTranscript: true, listSessions: [other, listed], api });
   try {
     const booted = h.boot();
     h.releaseSessions();
@@ -123,8 +119,8 @@ test("a session list that wins the race keeps its own decorated rows", async () 
       "…nor strip the decorations only the list route computes",
     );
     assert.equal(h.visibleConversation().state.sessionId, SESSION.id);
-    await settle(() => marks() > 1);
-    assert.equal(marks(), 1);
+    await settle(() => marks > 1);
+    assert.equal(marks, 1);
   } finally {
     await h.close();
   }
