@@ -202,6 +202,62 @@ test("peeking at a computer's processes wakes it without replacing it, and a dea
   assert.deepEqual(gone, [`microVM ${h.id} TERMINATED`]);
 });
 
+test("a suspended body's unsaved home is saved until no job runs on it", async () => {
+  const fake = installFakeMicrovm();
+  const store = testMap<StoredMicrovm>();
+  const errors: string[] = [];
+  const sb = makeSandbox(fake, { store, onError: (e: { code: string }) => errors.push(e.code) });
+  const scope = scopeId("personal", "job-output");
+  const handle = { ...(await sb.provision(scope)), runId: "run" };
+  const { processId } = await sb.startProcess!(handle, "sleep 60");
+  await sb.teardown(handle, { keepWarm: true });
+  const saves = async (idleMs: number) => {
+    const before = (await store.get(scope))!.lastSnapshotMs;
+    await sleep(2);
+    await sb.reapDeepIdle!(idleMs);
+    return (await store.get(scope))!.lastSnapshotMs !== before;
+  };
+  assert.equal(await saves(60_000), false, "a running body is left alone");
+  await fake.api.suspend(handle.id);
+  assert.equal(await saves(60_000), true);
+  await sb.writeFile(handle, "job.txt", "finished later");
+  await sb.signalProcess!(handle, processId, "TERM");
+  while ((await sb.listProcesses!(handle)).some((p) => p.status.state === "running")) await sleep(20);
+  await fake.api.suspend(handle.id);
+  assert.equal(await saves(0), true, "the job was still running at the last save");
+  await fake.api.suspend(handle.id);
+  assert.equal(await saves(0), false, "nothing changed since the job ended");
+  fake.killBody(handle.id);
+  assert.equal(await sb.readFile(await sb.provision(scope), "job.txt"), "finished later");
+  await store.merge(scope, { homeDirty: true });
+  fake.killBody((await store.get(scope))!.microvmId);
+  await sb.reapDeepIdle!(0);
+  assert.deepEqual(errors, ["home_lost"]);
+  assert.equal(await store.get(scope), null);
+});
+
+test("one home's failure leaves the others saved, and a job does not survive its body", async () => {
+  const fake = installFakeMicrovm();
+  const store = testMap<StoredMicrovm>();
+  const errors: string[] = [];
+  const sb = makeSandbox(fake, { store, onError: (e: { code: string }) => errors.push(e.code) });
+  const [failing, saved] = [scopeId("personal", "failing"), scopeId("personal", "saved")];
+  for (const scope of [failing, saved]) {
+    const handle = await sb.provision(scope);
+    await sb.startProcess!(handle, "sleep 60");
+    await fake.api.suspend(handle.id);
+  }
+  const look = fake.api.tryGetMicrovm;
+  const { microvmId } = (await store.get(failing))!;
+  fake.api.tryGetMicrovm = async (id) => (id === microvmId ? Promise.reject(new Error("throttled")) : look(id));
+  await sb.reapDeepIdle!(0);
+  assert.deepEqual(errors, ["deep_idle_reap_failed"]);
+  assert.equal(fake.s3store.size, 1);
+  fake.killBody((await store.get(saved))!.microvmId);
+  const [job] = await sb.listProcesses!(await sb.provision(saved));
+  assert.deepEqual(job?.status, { state: "exited", code: 137 });
+});
+
 test("reapDeepIdle terminates a parked body but keeps its durable S3 state", async () => {
   const fake = installFakeMicrovm();
   const store = testMap<StoredMicrovm>();
