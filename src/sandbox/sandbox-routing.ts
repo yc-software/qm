@@ -192,8 +192,19 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
       }
       if (!resource) throw new NoDefaultSandboxError();
       const sized = resource.memoryGb ? { ...provOpts, memoryGb: resource.memoryGb } : provOpts;
-      const handle = await resources.use(resource, () => provision(resource.backingScopeId, sized));
-      return { ...handle, backend: resource.backend, scopeId: resource.ownerScopeId, resourceId: resource.id };
+      const runId = provOpts?.runId;
+      const open = async (): Promise<SandboxHandle> => {
+        const handle = await provision(resource.backingScopeId, sized);
+        if (runId) await resources.hold(resource.id, runId);
+        return {
+          ...handle,
+          ...(runId ? { runId } : {}),
+          backend: resource.backend,
+          scopeId: resource.ownerScopeId,
+          resourceId: resource.id,
+        };
+      };
+      return resources.use(resource, open, sandbox.profile.parksOnTeardown ? "shared" : undefined);
     },
 
     async run(handle, command, execOpts?: ExecOptions): Promise<ExecResult> {
