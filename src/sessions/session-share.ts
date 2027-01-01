@@ -48,6 +48,9 @@ export function sharedMessages(items: Item[], deliveredAttachments?: ReadonlyMap
   );
 }
 
+export const postFailed = ({ isError, body }: Pick<Item, "isError" | "body">) => isError === true || body.ok === false;
+export const closesPosts = (item: Item) => isUserItem(item) || isAgentReply(item);
+
 export function visibleMessages(
   items: Item[],
   deliveredAttachments: ReadonlyMap<number, string[]> = new Map(),
@@ -89,7 +92,7 @@ export function visibleMessages(
       const post = posts.get(callId);
       if (!post || post.turnId !== item.turnId || post.seq >= item.seq) continue;
       posts.delete(callId);
-      if (item.isError === true || body.ok === false) continue;
+      if (postFailed(item)) continue;
       posted = true;
       if (!post.turnId || hidden || isHidden(post)) continue;
       const text = typeof post.body.text === "string" ? post.body.text : "";

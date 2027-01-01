@@ -4,7 +4,7 @@ import { samePerson } from "../directory/person.ts";
 import type { ChatInput, RunSignalStore, UnansweredBoundary } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
 import { isAgentReply, isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
-import { visibleMessages } from "../sessions/session-share.ts";
+import { closesPosts, postFailed, visibleMessages } from "../sessions/session-share.ts";
 import { PARENT_INTERRUPT } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -77,12 +77,10 @@ export async function requestChat(
       more = page.length === CHAT_PAGE * 10;
       beforeSeq = page[0]!.seq;
     }
-    const results = (await postResults(sessions, session.id, page, endSeq)).filter(
-      ({ isError, body }) => isError !== true && body.ok !== false,
-    );
+    const results = (await postResults(sessions, session.id, page, endSeq)).filter((item) => !postFailed(item));
     const sent = new Set(results.map(({ callId }) => callId));
     const read = [...page.filter(({ kind, callId }) => kind !== "ToolCall" || sent.has(callId)), ...results];
-    const start = page.find((item, i) => isUserItem(item) || (i > 0 && isAgentReply(page[i - 1]!)))?.seq;
+    const start = page.find((item, i) => isUserItem(item) || (i > 0 && closesPosts(page[i - 1]!)))?.seq;
     const from = more ? (start ?? Infinity) : 0;
     const rest = read.filter(({ seq }) => seq < from).sort((a, b) => a.seq - b.seq);
     if (from !== Infinity) {
