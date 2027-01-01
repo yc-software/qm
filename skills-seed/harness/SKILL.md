@@ -64,4 +64,4 @@ An engineer with a shell on the computer can join the live session: `node ~/.qm-
 ## Recovery
 
 - The bridge keeps retrying core with backoff and replays every unacknowledged event when core comes back, so a core restart needs nothing from you.
-- If the bridge crashes it restarts: it resumes the Claude Code session by its ID and replays its log. A crash mid-turn wakes you with an error; the turn and its pending requests are gone, so tell Claude Code to continue. If the computer restarted, run `node ~/.qm-harness/bin/bridge.mjs start --dir ~/.qm-harness/<id>` again.
+- If the bridge crashes it restarts: it resumes the Claude Code session by its ID and replays its log. A crash mid-turn wakes you with an error; the turn and its pending requests are gone, so tell Claude Code to continue. If the computer restarted or was replaced, run `cd ~/.qm-harness/bin && npm install --no-audit --no-fund --loglevel=error && node bridge.mjs start --dir ~/.qm-harness/<id>`.

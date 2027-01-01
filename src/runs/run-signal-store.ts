@@ -56,7 +56,7 @@ export type ChatInput = Pick<
 > & {
   id: number;
   queued: boolean;
-  kind: "steer" | "abort" | "unknown" | "pending" | "running" | "done" | "earlier" | "unrecorded";
+  kind: "steer" | "abort" | "stop" | "unknown" | "pending" | "running" | "done" | "earlier" | "unrecorded";
   runId: string;
   ts: string | null;
   createdAt: number;
@@ -82,6 +82,11 @@ export interface UnansweredBoundary {
 
 export interface RunSignalStore {
   send(runId: string, signal: RunSignal): Promise<string | undefined>;
+  abort(
+    tenant: Tenant,
+    targets: { runId: string; signal: Omit<RunSignal, "kind"> }[],
+    pressed?: { in: string; reason?: string | undefined },
+  ): Promise<void>;
   runForDedupeKey(dedupeKey: string): Promise<string | undefined>;
   pending(runId: string): Promise<Array<{ id: string; signal: RunSignal }>>;
   acknowledge(runId: string, id: string, replayOutcome?: SignalReplayOutcome): Promise<void>;

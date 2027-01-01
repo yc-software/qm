@@ -384,6 +384,7 @@ test("a subagent idle between its own runs is not working while its own subagent
     request: resolvedDm("work", leafThread),
     maxAttempts: 3,
   });
+  assert.ok(await waitFor(() => statesFor(got, rootThread).length >= 2), "both descendant runs reach the root");
   assert.deepEqual(statesFor(got, midThread), ["working"], "a descendant's run does not mark the subagent working");
   const leasedMid = await built.runs.claimById(midRun.id, "w1", 30_000);
   await built.runs.complete(midRun.id, leasedMid!.leaseToken!, { status: "ok", reply: "delegated" });

@@ -52,6 +52,7 @@ import {
 } from "../runs/run-signal-store.ts";
 import type { SessionStore } from "./session-store.ts";
 import type { SwarmService } from "../swarms/swarm-service.ts";
+import { inTenant } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
 import { isPeerMessage, wakeOwnParent, wakePeer } from "./subagent-mail.ts";
@@ -446,7 +447,7 @@ export interface SessionSyscallDeps {
     SubagentActivityDeps["sessions"];
   runs: Pick<RunStore, "enqueue" | "inFlightForThread" | "getByDedupKey" | "get" | "withdraw"> &
     SubagentActivityDeps["runs"];
-  signals: Pick<RunSignalStore, "send" | "pending">;
+  signals: Pick<RunSignalStore, "send" | "abort" | "pending">;
   steerRun(run: Run, signal: RunSignal): Promise<SteerResult>;
   resolveDedupedSteer?: (dedupeKey: string, threadRef: string) => Promise<SteerResult | { mismatch: true } | undefined>;
   maxAttempts: number;
@@ -660,38 +661,60 @@ export async function runStopped(
 const unstarted = (run: Run): boolean => run.status === "pending" && run.attempts === 0 && run.turnUserSeq === null;
 const interruptible = (run: Run): boolean => !unstarted(run) || Boolean(run.request.sessionSenderId);
 
+async function abortRuns(
+  deps: { runs: Pick<RunStore, "withdraw">; signals: Pick<RunSignalStore, "abort"> },
+  targets: { run: Run; stop: StopRequest }[],
+  pressedIn?: string,
+): Promise<{ id: string; withdrawn: boolean }[]> {
+  const aborts = targets.map(({ run, stop: { reason, scope, botRunsOnly } }) => ({
+    runId: run.id,
+    signal: {
+      ...(reason ? { reason } : {}),
+      ...(scope ? { scope } : {}),
+      ...(botRunsOnly ? { botRunsOnly: true as const } : {}),
+    },
+  }));
+  const [first] = targets;
+  if (!first) return [];
+  await inTenant(first.run.tenantId, (tenant) =>
+    deps.signals.abort(tenant, aborts, pressedIn ? { in: pressedIn, reason: first.stop.reason } : undefined),
+  );
+  const stopped: { id: string; withdrawn: boolean }[] = [];
+  for (const { run, stop } of targets) {
+    const unstartedOnly = sparesDescendants(stop.scope);
+    const withdrawn = run.status === "pending" && (await deps.runs.withdraw(run.id, { unstartedOnly }));
+    stopped.push({ id: run.id, withdrawn });
+  }
+  return stopped;
+}
+
 export async function stopSessionRuns(
-  deps: { runs: Pick<RunStore, "inFlightForThread" | "withdraw">; signals: Pick<RunSignalStore, "send"> },
-  session: Session,
-  stop: StopRequest,
+  deps: { runs: Pick<RunStore, "inFlightForThread" | "withdraw">; signals: Pick<RunSignalStore, "abort"> },
+  session: Pick<Session, "id" | "threadRef">,
+  stop: StopRequest & { pressedIn?: string | undefined },
   interrupt?: { by: string; mailbox: Pick<SessionMailbox, "send"> },
 ): Promise<{ id: string; withdrawn: boolean }[]> {
-  const stopped: { id: string; withdrawn: boolean }[] = [];
+  const targets: { run: Run; stop: StopRequest }[] = [];
+  const foreign = new Set<string>();
   for (const run of await deps.runs.inFlightForThread(session.threadRef)) {
     if ((interrupt && !interruptible(run)) || (stop.botRunsOnly && !run.request.botActor)) continue;
     const sender = interrupt && unstarted(run) ? run.request.sessionSenderId : undefined;
-    const foreign = interrupt && sender && sender !== interrupt.by ? { mailbox: interrupt.mailbox, sender } : undefined;
-    if (foreign)
-      await foreign.mailbox.send({
+    if (interrupt && sender && sender !== interrupt.by) {
+      foreign.add(run.id);
+      await interrupt.mailbox.send({
         id: `interrupted-${run.id}`,
         recipientId: session.id,
-        senderId: foreign.sender,
+        senderId: sender,
         actor: run.request.actor,
         ...(run.request.botActor ? { botActor: true } : {}),
         text: run.request.text,
         createdAt: run.createdAt,
       });
-    await deps.signals.send(run.id, {
-      kind: "abort",
-      ...(stop.reason ? { reason: stop.reason } : {}),
-      ...(stop.scope ? { scope: stop.scope } : {}),
-      ...(stop.botRunsOnly ? { botRunsOnly: true } : {}),
-    });
-    const withdrawn =
-      run.status === "pending" && (await deps.runs.withdraw(run.id, { unstartedOnly: sparesDescendants(stop.scope) }));
-    stopped.push({ id: run.id, withdrawn: withdrawn && !foreign });
+    }
+    targets.push({ run, stop });
   }
-  return stopped;
+  const stopped = await abortRuns(deps, targets, stop.pressedIn);
+  return stopped.map(({ id, withdrawn }) => ({ id, withdrawn: withdrawn && !foreign.has(id) }));
 }
 
 async function acceptedFollowup(
@@ -745,23 +768,23 @@ export async function stopSessionTree(
   deps: {
     sessions: Pick<SessionStore, "descendantsOf" | "getMany">;
     runs: Pick<RunStore, "inFlightForThreads" | "withdraw">;
-    signals: Pick<RunSignalStore, "send">;
+    signals: Pick<RunSignalStore, "abort">;
   },
   root: Session,
   reason?: string,
   botRunsOnly?: boolean,
+  pressedIn?: string,
 ): Promise<boolean> {
   const tree = (await treeSessions(deps.sessions, root)).filter((session) => session.scopeId === root.scopeId);
   const live = await deps.runs.inFlightForThreads(tree.map((session) => session.threadRef));
-  const inFlightForThread = async (threadRef: string) => live.filter((run) => run.sessionId === threadRef);
-  const treeDeps = { signals: deps.signals, runs: { withdraw: deps.runs.withdraw, inFlightForThread } };
-  let stopped = false;
-  for (const session of tree) {
-    const stop: StopRequest =
-      session.id === root.id ? { reason, botRunsOnly } : { reason: ANCESTOR_STOP, scope: "ancestor", botRunsOnly };
-    if ((await stopSessionRuns(treeDeps, session, stop)).length) stopped = true;
-  }
-  return stopped;
+  const targets = live
+    .filter((run) => !botRunsOnly || run.request.botActor)
+    .map((run) => {
+      const stop: StopRequest =
+        run.sessionId === root.threadRef ? { reason } : { reason: ANCESTOR_STOP, scope: "ancestor" };
+      return { run, stop: { ...stop, ...(botRunsOnly ? { botRunsOnly } : {}) } };
+    });
+  return (await abortRuns(deps, targets, pressedIn)).length > 0;
 }
 
 export async function sessionTreeRuns(

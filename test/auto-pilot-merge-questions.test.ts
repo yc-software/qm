@@ -1,3 +1,4 @@
+import type { Run } from "../src/runs/run-store.ts";
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -126,6 +127,38 @@ test("a submission claim checks the transcript, queue, lease and question in the
     (await unread(Date.now() + 1)).inputs.map(({ kind }) => kind),
     ["abort", "unrecorded"],
   );
+  const stopsOf = async (asked: Run) =>
+    (await signals.chatSignals(testTenant, [asked.id], [asked.sessionId], {})).filter(({ kind }) => kind === "stop");
+  const queue = async (extra: object = {}, inThread: string = randomUUID()) =>
+    (await runs.enqueue({ sessionId: inThread, request: { ...request, ...extra } })).run;
+  const press = (id: string, tree = false) => built.app.signalRun(testTenant, id, { kind: "abort", tree }, undefined);
+  const steer = (into: Run, link: object) =>
+    signals.send(into.id, { kind: "steer", request: { ...into.request, ...link } as never });
+  const asked = await queue();
+  const helper = await queue({ delegatingRunId: asked.id });
+  await press((await queue()).id);
+  assert.deepEqual(await stopsOf(asked), [], "stopping unrelated work is not a Stop for this request");
+  await press((await queue({ delegatingRunId: helper.id })).id);
+  assert.equal((await stopsOf(asked)).length, 1, "a Stop reaches the request through each run it came from");
+  const messaged = await queue();
+  const claimsLink = await queue();
+  await steer(claimsLink, { delegatingRunId: messaged.id });
+  await press(claimsLink.id);
+  assert.deepEqual(await stopsOf(messaged), [], "a message that only claims the link is ignored");
+  const busy = await queue();
+  await steer(busy, { delegatingRunId: messaged.id, spawned: true });
+  await press(busy.id);
+  assert.equal((await stopsOf(messaged)).length, 1, "a Stop reaches the conversation that messaged the busy run");
+  const quiet = await queue({}, threadRef);
+  const working = await runs.claimById(quiet.id, "worker", 60000);
+  const waiting = await queue({}, threadRef);
+  await press(quiet.id, true);
+  assert.equal(await runs.get(waiting.id), null, "a Stop on the earlier turn removes a waiting yes");
+  const yes = await queue({}, threadRef);
+  await runs.complete(quiet.id, working!.leaseToken!, { status: "silent" });
+  assert.ok(await runs.claimById(yes.id, "worker", 60000));
+  await press(quiet.id, true);
+  assert.ok((await stopsOf(yes)).length, "and one after it reaches the yes");
 });
 
 test("a message with no verified sender blocks a merge however it arrived, in one lookup", async (t) => {
