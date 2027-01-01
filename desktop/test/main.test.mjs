@@ -294,9 +294,11 @@ test(
         const request = browser.searchParams.has("returnTo")
           ? new URL(browser.searchParams.get("returnTo"), browser)
           : browser;
-        return `qm-desktop://auth/callback?code=test-code&state=${request.searchParams.get("state")}`;
+        return `qm-desktop://auth/callback?code=test-code&state=${request.searchParams.get("state")}&iss=${request.origin}`;
       };
       const event = { preventDefault() {} };
+      app.emit("open-url", event, callback(0).replace("old.example", "other.example"));
+      assert.equal(requests.length, 0);
       app.emit("open-url", event, callback(0));
       app.emit("open-url", event, callback(0));
       assert.equal(requests.length, 1);

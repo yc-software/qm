@@ -44,8 +44,6 @@ interface AwsSandboxEnv {
   rotateAfterSeconds?: number;
   snapshotIntervalMs?: number;
   defaultTimeoutSec?: number;
-  cpus?: number;
-  diskGb?: number;
 }
 
 function awsSandboxEnv(env: NodeJS.ProcessEnv): AwsSandboxEnv {
@@ -69,8 +67,6 @@ function awsSandboxEnv(env: NodeJS.ProcessEnv): AwsSandboxEnv {
     ...optNum(env, "AWS_SANDBOX_ROTATE_AFTER_SEC", "rotateAfterSeconds"),
     ...optNum(env, "AWS_SANDBOX_SNAPSHOT_INTERVAL_MS", "snapshotIntervalMs"),
     ...optNum(env, "SANDBOX_TIMEOUT_SEC", "defaultTimeoutSec"),
-    ...optNum(env, "AWS_SANDBOX_CPUS", "cpus"),
-    ...optNum(env, "AWS_SANDBOX_DISK_GB", "diskGb"),
   };
 }
 

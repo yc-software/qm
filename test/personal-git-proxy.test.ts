@@ -11,6 +11,7 @@ import { Readable, PassThrough } from "node:stream";
 import { finished } from "node:stream/promises";
 import { buildApp, signedConfig } from "./support/orchestrator-app.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
+import { settle } from "./support/settle.ts";
 import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { testCore } from "./support/build-app.ts";
 import { testMap, testPgPool } from "./support/test-database.ts";
@@ -540,7 +541,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   const deferred = await childControl.createCron(testTenant, extraCheck, childClaims);
   assert.ok(!deferred.ok && !deferred.message.includes(monitored.id) && deferred.message.includes(uncertain.id));
   await built.signals.send(opened.run.id, { kind: "abort", reason: USER_STOP });
-  assert.equal(await send({ number: 77 }, delegated), undefined);
+  assert.equal(await send({ number: 77 }, delegated), true);
   answer = "offline";
   const warnings = t.mock.method(console, "warn", () => {});
   assert.equal(await send({ number: 47 }), true);
@@ -592,7 +593,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   steer = true;
   await send({ number: 46 }, resumed);
   assert.equal(calls, before + 1);
-  await built.signals.send(run.id, { kind: "abort", reason: USER_STOP });
+  await built.signals.abort(testTenant, [{ runId: run.id, signal: {} }], { in: threadRef, reason: USER_STOP });
   assert.equal(await send({ number: 51 }, resumed), undefined);
   await built.sessions.setParentSession(child.id, null);
   assert.equal(await send({ number: 52 }, resumed), true);
@@ -1263,6 +1264,9 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   controlSignals.push({ kind: "abort", runId: "wake", reason: USER_STOP, scope: "session" });
   assert.equal((await run()).status, 403);
   controlSignals.pop();
+  controlSignals.push({ kind: "stop", reason: USER_STOP });
+  assert.equal((await run()).status, 403);
+  controlSignals.pop();
   controlSignals.push({ kind: "abort" });
   assert.equal((await run()).status, 403);
   controlSignals.pop();
@@ -1599,7 +1603,7 @@ test("a personal GitHub handle reaches github.com through the git proxy for its 
   ]);
 });
 
-test("an armed turn reaches GitHub only through the broker, which calls the API with the person's own token", async () => {
+test("an armed turn reaches GitHub only through the broker, which calls the API with the person's own token", async (t) => {
   const { built, github, execute } = await setup();
   await built.featureFlags.setEnabled("auto_pilot", scopeId("personal", "U1"), true, "U1");
   const hosts = Buffer.from(`github.com:\n  oauth_token: gho_${"x".repeat(36)}\n`).toString("base64");
@@ -1701,6 +1705,7 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   const loginClaims = (await verifyCapabilityToken(loginEnv.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;
   assert.deepEqual(loginClaims.credentials, [ghLogin]);
   const fetched: string[] = [];
+  const refreshes = t.mock.method(built.keychain!, "refreshFiles").mock;
   let oauth: object = {};
   let oauthStatus = 0;
   const denied: string[] = [];
@@ -1711,6 +1716,7 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
     brokerFetch: async (url: string, init: { method: string; headers: Record<string, string> }) => {
       fetched.push(`${init.method} ${url} ${init.headers.Authorization}`);
       const renewing = url.endsWith("/oauth/token");
+      if (renewing) await settle(() => refreshes.callCount() % 2 === 0);
       if (renewing && !oauthStatus)
         throw new TypeError("fetch failed", { cause: new Error("socket hang up old-refresh") });
       return { status: renewing ? oauthStatus : 200, text: async () => JSON.stringify(renewing ? oauth : {}) };

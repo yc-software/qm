@@ -61,9 +61,9 @@ function validate(dir: string, c: BenchCase): Result {
   return { failed: ids.length ? [`accepted ${ids.join(", ")}`] : [], note: `validator accepted ${ids.length}` };
 }
 
-const local = async (command: string) => {
+const local = async (command: string, input?: string) => {
   try {
-    return { stdout: execSync(command, { encoding: "utf8", maxBuffer: Infinity }), stderr: "", code: 0 };
+    return { stdout: execSync(command, { input, encoding: "utf8", maxBuffer: Infinity }), stderr: "", code: 0 };
   } catch (error) {
     return { stdout: "", stderr: errMessage(error), code: 1 };
   }
