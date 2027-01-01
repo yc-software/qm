@@ -1063,7 +1063,7 @@ test("an automated wake skips approval only when the run that set it up could", 
   assert.equal((await turn(chat, { origin: { kind: "human" }, text })).status, "ok", "the person's next message");
 });
 
-test("a running turn needs approval once it takes in a message from work that could not skip it", async () => {
+test("a running turn needs approval once it takes in a message from work that could not skip it", async (t) => {
   const built = freshApp(signedConfig());
   const { app, runs, sessions, uiState, featureFlags } = built;
   const own = scopeId("personal", "U1");
@@ -1142,7 +1142,10 @@ test("a running turn needs approval once it takes in a message from work that co
     await uiState.put(fullAutonomyKey("U1"), { value: false, updatedAt: 1 });
     const requestId = (await turn(session.threadRef, typed)).pendingApprovals![0]!.requestId;
     await uiState.put(fullAutonomyKey("U1"), { value: true, updatedAt: 1 });
+    const lineage = t.mock.method(runs, "lineage");
     await turn(session.threadRef, { ...typed, approval: { requestId, approved: true, also: [cards[0]!] } });
+    assert.equal(lineage.mock.callCount(), 2, "one lookup as the turn starts and one for the whole group");
+    lineage.mock.restore();
     const [grouped] = await runs.list({ threadRef: session.threadRef, limit: 1 });
     assert.equal(grouped!.request.requireApprovals, true, "a group of cards that includes one of its own");
     const next = turn(session.threadRef, { text: `!hold next ${name}` });

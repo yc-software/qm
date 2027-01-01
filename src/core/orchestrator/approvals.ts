@@ -532,6 +532,10 @@ export async function applyTurnApprovals(
     (requestId) =>
       !earlier?.decided.has(requestId) && !allowed.has(requestId) && !(declined && earlier?.declined.has(requestId)),
   );
+  const cards = undecided.length ? await deps.approvals.getMany(undecided) : [];
+  await turn.takeInMessages(
+    cards.flatMap((card) => (approvalRefusal(card, session.id, actor.id) ? [] : [card.request?.continuesRunId])),
+  );
   const settled: string[] = [];
   let refusal: TurnResult | undefined;
   for (const requestId of undecided) {
@@ -588,7 +592,6 @@ async function decideApproval(
       reason: "only the person who requested this command can approve or decline it",
     };
   }
-  if (turn.input.approval) await turn.takeInMessages([p.request?.continuesRunId]);
   if (!approval.approved) {
     const messagePrefix = screenReleaseKey("session_message_");
     if (p.approvalKey?.startsWith(messagePrefix))
