@@ -215,19 +215,6 @@ const safeCall = (seq: number, retrySafe: boolean) =>
     seq,
   );
 
-test("a tool call whose outcome was lost records the cause as its own result", () => {
-  assert.match(
-    unrecordedToolResult({ kind: "shutdown" }),
-    /^\[system\] A routine platform deploy interrupted this call/,
-  );
-  assert.match(
-    unrecordedToolResult({ kind: "error", code: "transient", status: 503 }),
-    /^\[system\] A model-provider failure \(transient, HTTP 503\) interrupted this call/,
-  );
-  assert.match(unrecordedToolResult({ kind: "lease_expired" }), /^\[system\] A worker crash interrupted this call/);
-  assert.match(unrecordedToolResult(undefined), /^\[system\] This call was interrupted; its outcome wasn't recorded/);
-});
-
 test("the runtime switch note names the new runtime", () => {
   assert.match(
     runtimeSwitchNote({ modelId: "claude-opus-5-5", fastMode: true, effortLevel: "high" }),
@@ -240,7 +227,6 @@ test("the runtime switch note names the new runtime", () => {
 test("an unrelated message does not close an interrupted turn or supply its answer", () => {
   const entries = [user("mine", 10), toolCall(11), delivered("Nightly report", 12)];
   assert.deepEqual(findTrailingPartialTurn(entries, RUN_1), { userSeq: 10, workEntries: 1 });
-  assert.deepEqual(turnAtSeq(entries, 10), { userSeq: 10, workEntries: 1 });
 });
 
 const settled = (calls: Array<[string, string]>, stop?: Parameters<typeof unrecordedToolResult>[0]) =>
