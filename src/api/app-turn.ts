@@ -409,7 +409,11 @@ export function createTurnMethods(
           : [];
         const runnable = new Set(shown.filter((a) => a.executesOnApprove).map((a) => a.requestId));
         runnable.delete(decision.requestId);
-        const also = [...new Set(asked)].filter((requestId) => runnable.has(requestId));
+        const fromHook = async (id: string) => fromWebhook((await deps.approvals?.get(id))?.request?.origin);
+        const mine = await fromHook(decision.requestId);
+        const also: string[] = [];
+        for (const id of new Set(asked))
+          if (runnable.has(id) && (!decision.approved || (await fromHook(id)) === mine)) also.push(id);
         req = { ...req, approval: also.length ? { ...decision, also } : decision };
       }
       const approvedRequest = req.approval ? (await deps.approvals?.get(req.approval.requestId))?.request : undefined;

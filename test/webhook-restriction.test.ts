@@ -263,4 +263,10 @@ test("webhook work asks for approval under full autonomy, and its approval does 
   const clicked = await send({ kind: "automation" }, { ...at, async: true, approval: { requestId, approved: true } });
   mockHeldTurns.release("typed");
   assert.deepEqual([clicked.steered, (await holding).status], [undefined, "ok"]);
+  await uiState.put(fullAutonomyKey("U1"), { value: false, updatedAt: 2 });
+  const first = (await send({ kind: "human" }, at)).pendingApprovals![0]!.requestId;
+  const noted = { ...at, text: "!declared-noted {}" };
+  const other = (await send(webhookOrigin, noted)).pendingApprovals!.at(-1)!.requestId;
+  await send({ kind: "human" }, { ...at, approval: { requestId: first, approved: true, also: [other] } });
+  assert.ok(await app.getApproval(other, "U1"), "a webhook's card waits for its own click");
 });
