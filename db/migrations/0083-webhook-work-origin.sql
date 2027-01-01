@@ -1,7 +1,9 @@
 SET LOCAL lock_timeout = '5s';
 
 INSERT INTO public.durable_map_versions (tenant_id, tbl, v)
-SELECT DISTINCT tenant_id, 'swarms', 1 FROM public.swarms
+SELECT tenant_id, 'loop_items', 1 FROM public.loop_items WHERE json ->> 'source' = 'webhook'
+ UNION
+SELECT tenant_id, 'swarms', 1 FROM public.swarms
 ON CONFLICT (tenant_id, tbl) DO UPDATE SET v = public.durable_map_versions.v + 1;
 
 WITH RECURSIVE lineage AS (
@@ -20,5 +22,9 @@ UPDATE public.swarms AS swarm
  WHERE swarm.tenant_id = lineage.tenant_id
    AND swarm.id = lineage.swarm_id
    AND lineage.origin = 'webhook';
+
+UPDATE public.loop_items
+   SET json = json || '{"webhookOrigin": true}'
+ WHERE json ->> 'source' = 'webhook';
 
 ALTER TABLE public.cron_fires ADD COLUMN webhook_origin boolean NOT NULL DEFAULT false;

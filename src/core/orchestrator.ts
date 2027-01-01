@@ -603,6 +603,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const storedSession =
         delegatedSession ??
         (webSession === undefined ? await deps.sessions.getByThread(conversation.threadRef) : webSession);
+      const webhookCarried =
+        swarmBinding?.webhookOrigin === true ||
+        fromWebhook(input.origin) ||
+        fromWebhook(delegatedOrigin) ||
+        (automatedTurn && fromWebhook(storedSession?.spawnMeta?.origin));
+      if (webhookCarried && input.origin.kind === "automation")
+        input = { ...input, origin: { ...input.origin, webhookOrigin: true } };
       const botRequest = input.botActor;
       if (doesBotWork(delegatedSession, input) || (await forkOfBotWork(tenant, storedSession, deps)))
         input = { ...input, botActor: true };
@@ -1421,12 +1428,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : threadSession;
       screenSession.id = session.id;
       const origin = await originOf(session);
-      const webhookTurn =
-        origin === "webhook" ||
-        swarmBinding?.webhookOrigin === true ||
-        fromWebhook(input.origin) ||
-        fromWebhook(delegatedOrigin) ||
-        (automatedTurn && fromWebhook(storedSession?.spawnMeta?.origin));
+      const webhookTurn = origin === "webhook" || webhookCarried;
       const fullAutonomy =
         autoPilot === "full" &&
         !webhookTurn &&
@@ -2118,9 +2120,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           consultationScopes,
           request: {
             ...input,
-            ...(webhookTurn && input.origin.kind === "automation"
-              ? { origin: { ...input.origin, webhookOrigin: true } }
-              : {}),
             personaId: persona?.persona.id,
             readOnly: strictReadOnly,
             memoryNotebookOnly: notebookOnly,

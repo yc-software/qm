@@ -121,7 +121,7 @@ for (const kind of ["command", "security-screen"] as const) {
   });
 }
 
-test("migration 0083 marks a swarm an earlier build made under a webhook, so its worker is restricted", async (t) => {
+test("migration 0083 marks swarms and loop items an earlier build made from a webhook, and the worker is restricted", async (t) => {
   const databaseUrl = testDatabaseUrl();
   const built = buildApp(testConfig({ databaseUrl }));
   const pg = createPgPool(databaseUrl);
@@ -129,21 +129,21 @@ test("migration 0083 marks a swarm an earlier build made under a webhook, so its
   const box = await creatorComputer(built, "U1", personalScope("U1"));
   const request = { surface: "web", actor: { externalId: "U1" }, text: "Coordinate work" };
   const root = (await built.app.turn({ ...request, conversation: { kind: "dm", threadRef: "web:U1:t" } })).sessionId!;
-  const [run] = await built.runs.list();
-  const caller = { kind: "human" as const, actorId: "U1", sessionId: root, runId: run!.id };
+  const caller = { kind: "human" as const, actorId: "U1", sessionId: root, runId: (await built.runs.list())[0]!.id };
   await built.app.swarms!.spawn(caller, { requestId: "one", text: "Check" });
   const session = (threadRef: string) => built.sessions.getOrCreateByThread(threadRef, "dm", personalScope("U1"));
   await built.sessions.setParentSession(root, (await session("webhook:w1:d1")).id);
   const { q } = pg.forTenant(testTenant);
-  await q("INSERT INTO swarms(tenant_id, id, json) VALUES ($1, $2, '{}')", [
-    testTenant.id,
-    (await session("web:U1:own")).id,
-  ]);
+  const plain = (await session("web:U1:own")).id;
+  await q("INSERT INTO swarms(tenant_id, id, json) VALUES ($1, $2, '{}')", [testTenant.id, plain]);
+  const items = `INSERT INTO loop_items(tenant_id, id, json) VALUES ($1, 'hook', '{"source":"webhook"}'), ($1, 'mail', '{"source":"gmail"}')`;
+  await q(items, [testTenant.id]);
   await pg.q("DELETE FROM qm_schema_migrations WHERE id = 'migrations/0083-webhook-work-origin'");
   await pg.q("ALTER TABLE cron_fires DROP COLUMN webhook_origin");
   await migrateDatabase(databaseUrl);
-  const marked = "SELECT id FROM swarms WHERE tenant_id = $1 AND json ? 'webhookOrigin'";
-  assert.deepEqual(await q(marked, [testTenant.id]), [{ id: root }]);
+  const marked = (table: string) =>
+    q(`SELECT id FROM ${table} WHERE tenant_id = $1 AND json ? 'webhookOrigin'`, [testTenant.id]);
+  assert.deepEqual([await marked("swarms"), await marked("loop_items")], [[{ id: root }], [{ id: "hook" }]]);
   await built.app.swarms!.sweep();
   let refusal = "";
   exerciseTurn = async ({ tools }) => {

@@ -161,7 +161,7 @@ const JOB_ONLY_REFUSAL =
   "this computer belongs to a background job that uses private credentials; only that job's own controls can reach it";
 
 export const ACTS_AS_CREATOR_REFUSAL =
-  "this kind of computer acts as the person who created it: its creator makes it in a turn they send themselves, and then any of the organization's own members can use it, but only from the conversation it was made in (a direct conversation's stays with its owner), never by webhook work, including a cron, loop or swarm that a webhook or connection watch created, changed or ran (if it only ran it, your own next run can use it; otherwise delete that one and make it again yourself, or start the swarm in another thread of the same channel or direct conversation), and it is never a default, background-job or swarm computer";
+  "this kind of computer acts as the person who created it: its creator makes it in a turn they send themselves, and then any of the organization's own members can use it, but only from the conversation it was made in (a direct conversation's stays with its owner), never by webhook work, including a cron, loop or swarm that a webhook or connection watch created, changed or ran (if it only ran a cron, your own next run can use it; otherwise delete that one and make it again yourself, or start the swarm in another thread of the same channel or direct conversation), and it is never a default, background-job or swarm computer";
 
 const OUTSIDE_AUDIENCE_REFUSAL =
   "this computer is only for conversations whose members are all the organization's own people; this conversation includes someone from outside, so use another computer";

@@ -115,9 +115,7 @@ test("a loop, item or fire that came from a webhook restricts only its own turns
   const fire = createLoopFireService({
     ...services,
     loops,
-    triageEnabledFor: async () => false,
     files: { create: async () => assert.fail("no files here") } as never,
-    inboxPass: async () => ({ discovered: 0, checked: 0, verdicts: 0, failures: [], scanned: false }),
     trigger: { ...triggers(), run },
   });
   const took = () => turns.splice(0).map(restricted);
@@ -133,23 +131,27 @@ test("a loop, item or fire that came from a webhook restricts only its own turns
   assert.deepEqual(took(), [true]);
   await loops.update(loop.id, { triage: { consolidate: { enabled: true } } });
   const { item: lead } = await items.enqueue({ loopId: loop.id, sourceKey: "lead" });
-  const { item: similar } = await items.enqueue({
-    loopId: loop.id,
-    sourceKey: "similar",
-    webhookOrigin: true,
-  });
+  const { item: similar } = await items.enqueue({ loopId: loop.id, sourceKey: "similar", webhookOrigin: true });
   for (const { id } of [lead, similar]) await items.setTriage(id, { groupId: lead.id }, "agent");
   await fire.fire(loop.id, "grouped", undefined, { enumerate: false });
   assert.deepEqual([took(), (await items.get(lead.id))?.webhookOrigin], [[true, true], true]);
 });
 
 const routes = [...loopRoutes, ...loopItemRoutes, ...harnessSessionRoutes, ...keychainRoutes];
-async function callAs(deps: object, origin: string | undefined, method: string, path: string, body?: unknown) {
+async function callAs(
+  deps: object,
+  origin: string | undefined,
+  method: string,
+  path: string,
+  body?: unknown,
+  run?: object,
+) {
   const found = findRoute(routes, method, path)!;
   const { res, out } = fakeRes();
   const claims = { actorId: "U1", scopeId: scope, audienceScopeId: scope, internalAudience: true, actAsActor: true };
+  const capability = { ...claims, origin, ...run };
   const ctx = { req: { headers: {} }, res, method, pathname: path, url: new URL(`http://x${path}`), body };
-  const call = { ...ctx, ...deps, params: found.params, capability: { ...claims, origin }, deps, tenant: testTenant };
+  const call = { ...ctx, ...deps, params: found.params, capability, deps, tenant: testTenant };
   await found.route.handle(call as unknown as ApiCtx);
   return { status: out.status, id: (out.body as { loop?: { id: string } }).loop?.id ?? "" };
 }
@@ -166,6 +168,10 @@ test("a webhook's loops, items, edits, fires and credential requests carry its r
   await callAs(deps, "webhook", "POST", `/v1/loops/${mine}/fire`);
   await callAs(deps, undefined, "POST", `/v1/loops/${mine}/fire`);
   assert.deepEqual(fired, [true, undefined]);
+  const { runId } = await built.app.turn(dm("go", { async: true, origin: { kind: "automation" } }));
+  const ships = { ...LOOP, name: "Ships", shipActions: [{ action: "open_pr", gate: "auto" }] };
+  await callAs(deps, "webhook", "POST", "/v1/loops", ships, { sessionId: "s1", runId });
+  assert.ok(restricted((await built.approvals.entries())[0]![1].request!), "its sign-off resumes as webhook work");
   const keychain = built.keychain!;
   const [github, npm] = ["github", "npm"].map((service) => keychain.save({ ownerId: "U1", service, secret: "s" }));
   const request = async (saved: typeof github, origin?: string) => {
@@ -196,8 +202,10 @@ test("a webhook cannot command a coding session on a creator's computer, and res
   const send = async (sandboxId: string, from?: string) => {
     const session = { ...own, harness: "claude-code" as const, purpose: "fix", threadRef: "t", sandboxId };
     const { id } = await built.harness.create(session);
-    const body = { type: "send", text: "run this" };
-    const { status } = await callAs(built, from, "POST", `/v1/harness-sessions/${id}/commands`, body);
+    const { status } = await callAs(built, from, "POST", `/v1/harness-sessions/${id}/commands`, {
+      type: "send",
+      text: "go",
+    });
     const after = (await built.harness.get(id))!;
     return [status, after.commands.length, after.webhookOrigin];
   };
@@ -244,10 +252,12 @@ test("webhook work asks for approval under full autonomy, and its approval does 
   const send = (origin: TurnRequest["origin"], extra = {}) =>
     app.turn(dm('!declared-noted {"to":"a@example.com"}', { origin, ...extra }));
   assert.equal((await send({ kind: "automation" })).pendingApprovals, undefined);
-  const { requestId } = (await send(webhookOrigin)).pendingApprovals![0]!;
-  const holding = app.turn(dm("!hold typed", { origin: { kind: "human" } }));
+  const at = { conversation: { kind: "dm" as const, threadRef: "dm:U1:hooked" } };
+  await send(webhookOrigin, at);
+  const { requestId } = (await send({ kind: "automation" }, at)).pendingApprovals![0]!;
+  const holding = app.turn(dm("!hold typed", { ...at, origin: { kind: "human" } }));
   await settle(() => mockHeldTurns.get("typed") !== undefined);
-  const clicked = await send(webhookOrigin, { async: true, approval: { requestId, approved: true } });
+  const clicked = await send({ kind: "automation" }, { ...at, async: true, approval: { requestId, approved: true } });
   mockHeldTurns.release("typed");
   assert.deepEqual([clicked.steered, (await holding).status], [undefined, "ok"]);
 });

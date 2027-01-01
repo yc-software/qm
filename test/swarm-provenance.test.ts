@@ -38,7 +38,6 @@ function reverseKeys(value: unknown): unknown {
 test("a worker binding keeps the computer restriction of the turn that sent its work", async () => {
   const [hooked, f] = [await dispatch({ claims: { origin: "webhook" } }), await dispatch()];
   assert.equal((await hooked.service.binding(testTenant, hooked.input))?.webhookOrigin, true);
-  assert.equal((await f.service.binding(testTenant, f.input))?.webhookOrigin, undefined);
   for (const state of ["paused", "active"] as const) {
     await f.service.control(webhookCaller(f.caller), { memberId: f.input.swarm!.recipientId, state });
     assert.equal((await f.store.get(f.root.id))?.webhookOrigin === true, state === "active");

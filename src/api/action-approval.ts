@@ -4,7 +4,7 @@ import { approvedCallRunning } from "../core/orchestrator/earlier-approvals.ts";
 import { approvalCardId, commandApprovalId, toolCallApprovalKey } from "../core/approval-id.ts";
 import { approvalCallText } from "../agent/agent-tools/wrappers.ts";
 import { carriesPersonAuthority } from "./artifact-share.ts";
-import { answersPersonInChat } from "../core/turn-origin.ts";
+import { answersPersonInChat, webhookMark } from "../core/turn-origin.ts";
 import { API_ACTION_TOOL, approvedReplays } from "./contract.ts";
 import { sendJson } from "./http.ts";
 import { screenSignOff, type SignOffStep } from "../tools/sign-off.ts";
@@ -89,6 +89,8 @@ export async function actionApproved(
   const approvalKey = toolCallApprovalKey(API_ACTION_TOOL, action);
   const requestId = commandApprovalId(claims.sessionId, command, approvalKey);
   if (!(await deps.approvals.get(requestId))) {
+    const { origin: asked } = run.request;
+    const origin = asked.kind === "automation" ? { ...asked, ...webhookMark(claims) } : asked;
     const record = newApprovalRecord(
       {
         sessionId: claims.sessionId,
@@ -101,7 +103,7 @@ export async function actionApproved(
         blocksInput: false,
         call: { tool: API_ACTION_TOOL, input: { ...action } },
       },
-      { ...run.request, runId: run.id },
+      { ...run.request, runId: run.id, origin },
       { session: false, always: false },
       carriesPersonAuthority(claims),
       answersPersonInChat(run.request, run.request.conversation.kind) ? run.id : undefined,
