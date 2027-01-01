@@ -51,6 +51,7 @@ export interface ToolContextRef {
   pausedOnApproval?: boolean;
   approvalUnavailable?: string | undefined;
   refreshApprovals?: (() => Promise<string | undefined>) | undefined;
+  takeInMessages?: ((senderRunIds: readonly (string | undefined)[]) => Promise<void>) | undefined;
   emit?: (item: NewItem) => Promise<Item | undefined>;
   scopeLabel?: ScopeId;
   orgScopeId?: ScopeId;

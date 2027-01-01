@@ -31,13 +31,15 @@ export async function autoPilotMode(deps: ModeDeps, actorId: string): Promise<"o
 const carriesOthersWords = (threadRef: string): boolean =>
   meetingIdOf(threadRef) !== undefined || threadRef.startsWith("slack-account:");
 
+type Work = Pick<OrchestratorInput, "origin" | "surface" | "approval" | "continuesRunId" | "requireApprovals">;
+
 interface AutonomyTurn {
   personAuthority: boolean;
   readOnly: boolean;
   posture: string;
   actorId: string;
   session: Session;
-  request: Pick<OrchestratorInput, "origin" | "surface" | "approval" | "continuesRunId">;
+  request: Work;
   delegated?:
     Pick<NonNullable<Awaited<ReturnType<typeof delegatedAuthorization>>>, "request" | "startedBy"> | undefined;
 }
@@ -48,11 +50,11 @@ interface AutonomyDeps {
   crons?: Pick<CronStore, "list">;
 }
 
-const startsWork = ({ origin, surface, approval, continuesRunId }: AutonomyTurn["request"]): boolean =>
+const startsWork = ({ origin, surface, approval, continuesRunId }: Work): boolean =>
   surface === "cron" || (origin.kind === "human" && !approval && !continuesRunId);
 
-async function workHistory(tenant: Tenant, runId: string, deps: AutonomyDeps) {
-  const lineage = await deps.runs.lineage(tenant, runId);
+async function workHistory(tenant: Tenant, runIds: readonly string[], deps: AutonomyDeps) {
+  const lineage = await deps.runs.lineage(tenant, runIds);
   const sessions = await deps.sessions.getMany({
     ids: lineage.flatMap((run) => run.request.sessionSenderId ?? []),
     threadRefs: lineage.map((run) => run.sessionId),
@@ -69,39 +71,50 @@ async function workHistory(tenant: Tenant, runId: string, deps: AutonomyDeps) {
   };
 }
 
-async function startingSessions(
-  tenant: Tenant,
-  turn: AutonomyTurn,
-  deps: AutonomyDeps,
+async function traceWork(
+  actorId: string,
+  work: Work,
+  history: Awaited<ReturnType<typeof workHistory>> | undefined,
 ): Promise<Session[] | undefined> {
-  const chain = [turn.session, ...(turn.delegated?.startedBy ?? [])];
+  const sessions: Session[] = [];
   const seen = new Set<string>();
-  let request = turn.delegated?.request ?? turn.request;
-  let history: Awaited<ReturnType<typeof workHistory>> | undefined;
+  let request = work;
   for (;;) {
+    if (request.requireApprovals) return;
     if (request.origin.kind === "automation" && request.origin.requireCronApprovals) return;
-    if (startsWork(request)) return chain;
-    if (!request.continuesRunId || seen.has(request.continuesRunId)) return;
+    if (startsWork(request)) return sessions;
+    if (!history || !request.continuesRunId || seen.has(request.continuesRunId)) return;
     seen.add(request.continuesRunId);
-    history ??= await workHistory(tenant, request.continuesRunId, deps);
     const run = await history.runs.get(request.continuesRunId);
     const session = run && (await history.sessions.getByThread(run.sessionId));
-    if (!session || !samePerson(run.request.actor.id, turn.actorId)) return;
+    if (!session || !samePerson(run.request.actor.id, actorId)) return;
     if (run.request.readOnly || run.request.botActor) return;
-    chain.push(session);
+    sessions.push(session);
     request = run.request;
     if (!isSessionTurn(run.request)) continue;
     const delegated = await delegatedAuthorization(run.request, history);
     if (!delegated || delegated.readOnly) return;
-    chain.push(...delegated.startedBy);
+    sessions.push(...delegated.startedBy);
     request = delegated.request;
   }
 }
 
-export async function fullAutonomyTurn(tenant: Tenant, turn: AutonomyTurn, deps: AutonomyDeps): Promise<boolean> {
-  if (!turn.personAuthority || turn.readOnly || turn.posture === "strict") return false;
-  const chain = await startingSessions(tenant, turn, deps);
-  if (!chain || chain.some((session) => session.scopeId !== personalScope(turn.actorId))) return false;
+async function ownWork(
+  tenant: Tenant,
+  actorId: string,
+  work: readonly Work[],
+  startedBy: readonly Session[],
+  deps: AutonomyDeps,
+): Promise<boolean> {
+  const continued = work.flatMap(({ continuesRunId }) => continuesRunId ?? []);
+  const history = continued.length ? await workHistory(tenant, continued, deps) : undefined;
+  const chain = [...startedBy];
+  for (const item of work) {
+    const traced = await traceWork(actorId, item, history);
+    if (!traced) return false;
+    chain.push(...traced);
+  }
+  if (chain.some((session) => session.scopeId !== personalScope(actorId))) return false;
   const children = chain.filter((session) => session.parentSessionId).map((session) => session.threadRef);
   const ancestors = children.length ? await deps.sessions.sameScopeAncestors([...new Set(children)]) : [];
   const known = new Map([...chain, ...ancestors].map((session) => [session.id, session]));
@@ -122,16 +135,63 @@ export async function fullAutonomyTurn(tenant: Tenant, turn: AutonomyTurn, deps:
   }
   if (!cronIds.size) return true;
   const marked = (await deps.crons?.list([...cronIds]))?.filter(
-    (cron) => cron.fullAutonomy === true && samePerson(turn.actorId, cron.owner) && ownerCronContext(cron),
+    (cron) => cron.fullAutonomy === true && samePerson(actorId, cron.owner) && ownerCronContext(cron),
   );
   return marked?.length === cronIds.size;
+}
+
+export async function fullAutonomyTurn(tenant: Tenant, turn: AutonomyTurn, deps: AutonomyDeps): Promise<boolean> {
+  if (!turn.personAuthority || turn.readOnly || turn.posture === "strict") return false;
+  const work = turn.delegated?.request ?? turn.request;
+  return ownWork(tenant, turn.actorId, [work], [turn.session, ...(turn.delegated?.startedBy ?? [])], deps);
+}
+
+export function createTurnAutonomy(
+  tenant: Tenant,
+  turn: {
+    on: boolean;
+    actorId: string;
+    scopeId: string;
+    input: Pick<OrchestratorInput, "requireApprovals" | "runId" | "runLeaseToken">;
+    readMode: () => Promise<string>;
+  },
+  deps: AutonomyDeps & { runs: Pick<RunStore, "rehome"> },
+) {
+  const live = { on: turn.on };
+  return {
+    live,
+    async refresh(): Promise<string | undefined> {
+      const mode = await turn.readMode();
+      live.on = mode === "full" && !turn.input.requireApprovals;
+      return live.on ? FULL_AUTONOMY_NOTE : undefined;
+    },
+    async takeIn(senderRunIds: readonly (string | undefined)[]): Promise<void> {
+      if (turn.input.requireApprovals || !senderRunIds.length || turn.scopeId !== personalScope(turn.actorId)) return;
+      const work = senderRunIds.map((continuesRunId): Work => ({ origin: { kind: "automation" }, continuesRunId }));
+      if (await ownWork(tenant, turn.actorId, work, [], deps)) return;
+      const { runId, runLeaseToken } = turn.input;
+      if (runId && !(await deps.runs.rehome(tenant, runId, runLeaseToken ?? "", { requireApprovals: true })))
+        throw new Error("this run no longer holds its lease, so the message was not taken in");
+      turn.input.requireApprovals = true;
+      live.on = false;
+    },
+  };
 }
 
 export const fullAutonomyCall = async (
   deps: ModeDeps & { runs?: Pick<RunStore, "get"> },
   claims: CapabilityClaims | null | undefined,
-): Promise<boolean> =>
-  claims?.fullAutonomy === true &&
-  deps.runs !== undefined &&
-  (await autoPilotMode(deps, claims.actorId)) === "full" &&
-  (await liveBrokerRun(deps.runs, claims)) !== undefined;
+): Promise<boolean> => {
+  if (claims?.fullAutonomy !== true || !deps.runs || (await autoPilotMode(deps, claims.actorId)) !== "full")
+    return false;
+  const run = await liveBrokerRun(deps.runs, claims);
+  return run !== undefined && !run.request.requireApprovals;
+};
+
+export const schedulesFullAutonomy = async (
+  runs: Pick<RunStore, "get">,
+  claims: Pick<CapabilityClaims, "runId">,
+): Promise<boolean> => {
+  const run = claims.runId ? await runs.get(claims.runId) : null;
+  return !!run && !run.request.requireApprovals;
+};

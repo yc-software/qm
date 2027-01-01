@@ -41,6 +41,15 @@ test("durable request provenance is independent of JSON object key order", async
   assert.ok(await f.service.binding(testTenant, reverseKeys(f.input) as OrchestratorInput));
 });
 
+test("a swarm turn that must ask for approval binds again when it is retried", async () => {
+  const { runs, run, service, claimTurn } = await dispatch();
+  assert.ok(await runs.rehome(testTenant, run.id, run.leaseToken!, { requireApprovals: true }));
+  await runs.fail(run.id, run.leaseToken!, "provider overloaded", { retry: true });
+  const { input } = await claimTurn(run.id);
+  assert.deepEqual([input.attempt, input.requireApprovals], [2, true]);
+  assert.ok(await service.binding(testTenant, input));
+});
+
 test("a swarm worker started by a Slack bot's turn keeps the bot marker and binds", async () => {
   const f = await dispatch({ runtime: { botActor: true } });
   assert.equal(f.input.botActor, true);

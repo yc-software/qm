@@ -104,7 +104,12 @@ import { tenantSettings } from "../tenants/settings.ts";
 import { GENERIC_CHAT } from "../surfaces/generic-chat/protocol.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
 import { deriveTurnOutcome } from "./turn-outcome.ts";
-import { autoPilotMode, FULL_AUTONOMY_NOTE, fullAutonomyTurn } from "../auto-pilot/full-autonomy.ts";
+import {
+  autoPilotMode,
+  createTurnAutonomy,
+  FULL_AUTONOMY_NOTE,
+  fullAutonomyTurn,
+} from "../auto-pilot/full-autonomy.ts";
 import { applyPromptVars, loadProtocolFile, type PromptVars } from "../resolution/prompt-vars.ts";
 import { cleanBrandingLabel, resolveBranding } from "../resolution/branding.ts";
 import { resolveTurnContext } from "../resolution/turn-context.ts";
@@ -1557,7 +1562,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       });
 
       let releasedToolOutput: PendingApprovalRecord["screenedOutput"];
-      const liveAutonomy = { on: fullAutonomy };
+      const autonomy = createTurnAutonomy(
+        tenant,
+        { on: fullAutonomy, actorId: actor.id, scopeId, input, readMode: readAutoPilotMode },
+        deps,
+      );
+      const liveAutonomy = autonomy.live;
       const {
         approvedCalls,
         commandUses,
@@ -2518,6 +2528,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           deps.swarms && input.runId && !partial && !input.approval
             ? await openSwarmMailbox({ swarms: deps.swarms, input, screen: screenSwarmMessage })
             : undefined;
+        if (mailbox?.fromAgents) await autonomy.takeIn([undefined]);
         const mcpTools = await turnMcpTools;
         const freshBody = appEdit
           ? appEdit.body(basePrompt)
@@ -3030,6 +3041,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               classifyAs,
               recordScreenRequest,
               takeIn,
+              takeInMessages: autonomy.takeIn,
               fileRegistration,
               ingestDocuments,
               initialDocuments,
@@ -3123,15 +3135,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 }
               : {}),
             ...(botRequester ? { approvalUnavailable: BOT_REQUESTER_APPROVAL_NOTE } : {}),
-            ...(fullAutonomy
-              ? {
-                  approvalUnavailable: FULL_AUTONOMY_NOTE,
-                  refreshApprovals: async () => {
-                    liveAutonomy.on = (await readAutoPilotMode()) === "full";
-                    return liveAutonomy.on ? FULL_AUTONOMY_NOTE : undefined;
-                  },
-                }
-              : {}),
+            ...(fullAutonomy ? { approvalUnavailable: FULL_AUTONOMY_NOTE, refreshApprovals: autonomy.refresh } : {}),
+            takeInMessages: autonomy.takeIn,
             toolApprovalGate: (tool: string, callKey?: string, grant?: ApprovalGrantOffer) => {
               if (callKey) return authorizeGatedCall(tool, callKey, grant);
               return securityPolicy.toolApprovals !== "all" || authorizeToolCall(tool);

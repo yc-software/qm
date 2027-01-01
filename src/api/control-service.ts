@@ -451,6 +451,9 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       if (run.status === "silent" && run.scriptVerdict) return undefined;
       return scriptTrialRefusal(run.reason ?? run.status, audience === "show" ? run.reply : undefined);
     };
+  const instructing = async ({ fullAutonomy, ...claims }: ActionClaims): Promise<ActionClaims> =>
+    fullAutonomy && (await app.schedulesFullAutonomy(claims)) ? { ...claims, fullAutonomy } : claims;
+
   const inInternalRoom = async (capability: CapabilityClaims) =>
     (await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability))) &&
     (await app.roomAudience(capability)).internalRoom;
@@ -659,7 +662,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         ...(typeof req.title === "string" ? { title: req.title } : {}),
         ...(destination ? { destination } : {}),
         ...(script ? { script } : {}),
-        ...(capability.fullAutonomy ? { fullAutonomy: true as const } : {}),
+        ...((await instructing(capability)).fullAutonomy ? { fullAutonomy: true as const } : {}),
       };
       const sessionRef = conversationSessionRef(capability, ownerScopeId);
       if (sessionRef && req.session !== false) input.sessionRef = sessionRef;
@@ -756,7 +759,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         if (typeof script === "string") return { ok: false, code: "bad_request", message: script };
         patch.script = script;
       } else if (before.script && (req.script === null || req.text !== undefined)) patch.script = null;
-      if (changesInstructions) Object.assign(patch, await cronTaskRewrite(app, before, capability));
+      if (changesInstructions) Object.assign(patch, await cronTaskRewrite(app, before, await instructing(capability)));
       if (!cronPatchChanges(before, patch)) return { ok: true, cron: before };
       try {
         const cron = await app.updateCron(id, patch, capability, trialIn(before, capability));

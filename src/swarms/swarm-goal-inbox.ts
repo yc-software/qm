@@ -60,7 +60,7 @@ export async function openSwarmMailbox(deps: {
   swarms: Pick<SwarmService, "queuedMessages" | "handOver">;
   input: OrchestratorInput;
   screen(text: string): Promise<string | null>;
-}): Promise<{ text: string; settle(): Promise<void> }> {
+}): Promise<{ text: string; fromAgents: boolean; settle(): Promise<void> }> {
   const messages = await deps.swarms
     .queuedMessages(deps.input, { mailboxOnly: true })
     .catch(reportFailureAs("swarm: read the mailbox", []));
@@ -72,6 +72,7 @@ export async function openSwarmMailbox(deps: {
     );
   return {
     text: shown.length ? `Swarm messages left in your mailbox since your last turn:\n\n${shown.join("\n\n")}` : "",
+    fromAgents: messages.some((message) => message.author === "agent"),
     async settle() {
       const ids = messages.splice(0).map((message) => message.id);
       if (ids.length) await deps.swarms.handOver(deps.input, ids).catch(reportFailureAs("swarm: mailbox handoff", []));

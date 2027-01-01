@@ -688,6 +688,7 @@ export interface App {
     opts?: { botActor?: boolean; expectedVersion?: number; sessionId?: string },
   ): Promise<number>;
   createCron(input: CreateCronInput, trial?: CronScriptTrial, watchCheck?: WatchCheck): Promise<Cron>;
+  schedulesFullAutonomy(claims: Pick<CapabilityClaims, "runId">): Promise<boolean>;
   delegatedWatchOrigin(claims: CapabilityClaims): Promise<string | undefined | null>;
   getCron(id: string): Promise<Cron | null>;
   listCrons(ids?: readonly string[]): Promise<Cron[]>;

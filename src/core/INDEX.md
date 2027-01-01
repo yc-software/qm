@@ -32,7 +32,7 @@ Turn flags that `handleTurn` computes and passes by name to the helpers in `src/
 - `enforceScreen` (`src/core/orchestrator.ts#const enforceScreen`): the resolved security policy has `screening: "enforce"`. The other modes are `observe` and `off`.
 - `personAuthorityTurn` (`src/core/orchestrator.ts#const personAuthorityTurn`): the audience is all internal and not external, the actor is not a bot, and either a person spoke (or the delegating origin is not automation) or the turn is a person's automation fire (`src/sessions/session-syscalls.ts#isPersonFire`).
 - `reviewGate` (`src/core/orchestrator.ts#const reviewGate`): `src/auto-pilot/full-autonomy.ts#export async function autoPilotMode` is not `off` for the actor's personal scope; false unless `deps.signingSecret`, `deps.apiBaseUrl` and `deps.featureFlags` are all set.
-- `fullAutonomy` (`src/auto-pilot/full-autonomy.ts#export async function fullAutonomyTurn`): what it needs and does is in `src/auto-pilot/INDEX.md` (Can and can't). The turn passes its own request and its delegation result, so a wake is judged by the run that set it up (`src/core/orchestrator.ts#request: input`).
+- `fullAutonomy` (`src/auto-pilot/full-autonomy.ts#export async function fullAutonomyTurn`): what it needs and does is in `src/auto-pilot/INDEX.md` (Can and can't). The turn passes its own request and its delegation result, so a wake is judged by the run that set it up (`src/core/orchestrator.ts#request: input`). Messages that join the running turn can end it (`src/core/orchestrator.ts#createTurnAutonomy(`).
 
 Limits:
 
@@ -74,7 +74,7 @@ Limits:
 - Session items: every agent-emitted item is appended through the `emit` closure, which also records the turn's first user seq on the run (`src/core/orchestrator.ts#noteTurnUserSeq`) and mirrors tool, elicitation, steering, narration and reasoning items to `deps.runActivity` (`src/core/orchestrator.ts#ACTIVITY_KINDS`).
 - Before reading history, a turn appends the messages it has not recorded yet: the surface's overheard messages and the posts other conversations made to this DM (`src/core/orchestrator.ts#const unseen = [`).
 - On a non-retryable error or the final attempt (and no cancel), `handleTurn` appends the not-yet-recorded user message and an `Error` item (`src/core/orchestrator.ts#failureUserItem`, `src/core/turn-error.ts#turnFailureItem`).
-- Run row updates: `deps.runs.rehome` (model account), `markBotLimited`, `setDeliveryState`, `noteTurnUserSeq`.
+- Run row updates: `deps.runs.rehome` (model account, `requireApprovals`), `markBotLimited`, `setDeliveryState`, `noteTurnUserSeq`.
 - Prompt snapshots: `deps.promptSnapshots`, read and written through `src/core/orchestrator.ts#systemPromptSnapshot` and `src/core/orchestrator.ts#recordPromptBody`.
 - Files: inbound and newly registered outbound files go to the `FileArtifactStore` under `artifacts/<id>/<name>` (`src/core/attachments.ts#registerArtifact`); bytes in transit use the `BlobTransferStore`.
 - Audit actions written here: `turn`, `turn.resume`, `turn.silent`, `turn.react`, `cron.script`, `security_posture.steer_block`, `security_posture.steer_failed_open`, `command_approval.unavailable`, `command_approval.expire`.

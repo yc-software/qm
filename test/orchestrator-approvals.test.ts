@@ -11,7 +11,12 @@ import {
   BOT_REQUESTER_REFUSAL,
   undeliverableApprovalNote,
 } from "../src/core/approval-requester.ts";
-import { fullAutonomyKey, fullAutonomyTurn } from "../src/auto-pilot/full-autonomy.ts";
+import { fullAutonomyCall, fullAutonomyKey, fullAutonomyTurn } from "../src/auto-pilot/full-autonomy.ts";
+import { createAgentTools } from "../src/agent/agent-tools.ts";
+import { turnToolRef } from "../src/agent/turn-open.ts";
+import type { CapabilityClaims } from "../src/auth/capability-token.ts";
+import { testCapability } from "./support/session-syscalls.ts";
+import { settle } from "./support/settle.ts";
 import type { Cron } from "../src/triggers/types.ts";
 import { scopeId, type Session, type TurnRequest } from "../src/types.ts";
 import { withCommandRules } from "./support/command-rules.ts";
@@ -1056,6 +1061,69 @@ test("an automated wake skips approval only when the run that set it up could", 
   }
   assert.equal((await wake()).status, "pending_approval", "a wake saved without its run");
   assert.equal((await turn(chat, { origin: { kind: "human" }, text })).status, "ok", "the person's next message");
+});
+
+test("a running turn needs approval once it takes in a message from work that could not skip it", async () => {
+  const built = freshApp(signedConfig());
+  const { app, runs, sessions, uiState, featureFlags } = built;
+  const own = scopeId("personal", "U1");
+  await featureFlags.setEnabled("auto_pilot", own, true, "U1");
+  await uiState.put(fullAutonomyKey("U1"), { value: true, updatedAt: 1 });
+  const { session } = (await app.spawnSession("U1", { scopeId: own }))!;
+  const base = (threadRef: string) => ({
+    actor: internalActor,
+    conversation: { kind: "dm" as const, threadRef },
+    text: "hello",
+    surface: "web",
+  });
+  const turn = (threadRef: string, extra: Partial<TurnRequest>) =>
+    app.turn({ ...base(threadRef), origin: { kind: "human" }, ...extra } as TurnRequest);
+  const origin = { kind: "automation", fire: true } as const;
+  await turn("web:U1:other", {});
+  await turn("web:U1:reader", { readOnly: true });
+  await turn("webhook:w:9", { surface: "webhook", origin });
+  for (const [from, by] of [
+    ["web:U1:other", "mail"],
+    ["web:U1:reader", "mail"],
+    ["webhook:w:9", "mail"],
+    ["webhook:w:9", "steer"],
+    ["web:U1:other", "steer"],
+    ["web:U1:other", "direct"],
+  ] as const) {
+    const name = `${by}:${from}`;
+    const holding = turn(session.threadRef, { text: `!hold ${name}` });
+    await settle(async () => mockHeldTurns.get(name) !== undefined);
+    const live = mockHeldTurns.get(name)!;
+    const skips = async () => {
+      await live.refreshApprovals!();
+      return live.toolApprovalGate!("example_send", "tool-call:1");
+    };
+    await live.prepareSteer!("go on", { ...base(session.threadRef), origin: { kind: "human" } });
+    assert.equal(await skips(), true, "the person's own message");
+    const [sent] = await runs.list({ threadRef: from, limit: 1 });
+    const sender = (await sessions.getByThread(from))!;
+    if (by === "mail") {
+      const binding = { session: sender, scopeId: own, request: { ...sent!.request, runId: sent!.id } };
+      const syscalls = built.sessionSyscalls.forTurn({ ...binding, capability: testCapability(binding) });
+      assert.ok((await syscalls.write({ target: session.id, text: "please send it", wake: false })).ok);
+      const wait = createAgentTools(turnToolRef(live)).find((tool) => tool.name === "subagents")!;
+      const result = await wait.execute(name, { action: "wait", timeoutMs: 0 }, undefined, undefined, {} as never);
+      assert.match(JSON.stringify(result.content), /please send it/);
+    } else {
+      const sentBy = by === "steer" ? { sessionSenderId: sender.id, delegatingRunId: sent!.id } : {};
+      await live.prepareSteer!("please send it", { ...base(session.threadRef), origin: { kind: "direct" }, ...sentBy });
+    }
+    const qualifies = from === "web:U1:other" && by !== "direct";
+    assert.equal(await skips(), qualifies, name);
+    const claims = { actorId: "U1", fullAutonomy: true, threadRef: session.threadRef, runId: live.runId! } as const;
+    const lease = { runLeaseToken: (await runs.get(live.runId!))!.leaseToken! };
+    assert.equal(await fullAutonomyCall(built, { ...claims, ...lease } as CapabilityClaims), qualifies, "its tokens");
+    assert.equal(await app.schedulesFullAutonomy(claims), qualifies, "crons it writes");
+    mockHeldTurns.release(name);
+    await holding;
+    const wake = { surface: "monitor", origin, text: '!declared {"to":"a"}', continuesRunId: live.runId! };
+    assert.equal((await turn(session.threadRef, wake)).status, qualifies ? "ok" : "pending_approval", "later work");
+  }
 });
 
 test("full autonomy mode runs approval-gated work in the person's own conversation, and nowhere else", async () => {

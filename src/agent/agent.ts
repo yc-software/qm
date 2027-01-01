@@ -134,6 +134,7 @@ export interface AgentTurnInput extends ModelCallRecorder {
   toolApprovalGate?(tool: string, callKey?: string, grant?: ApprovalGrantOffer): boolean;
   approvalUnavailable?: string;
   refreshApprovals?(): Promise<string | undefined>;
+  takeInMessages?(senderRunIds: readonly (string | undefined)[]): Promise<void>;
   emit(item: NewItem): Promise<Item>;
   resumeToolCall?: ResumableToolCall;
   approvedToolCalls?: ApprovedToolCall[];

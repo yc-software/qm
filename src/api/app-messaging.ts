@@ -31,6 +31,7 @@ import { hasRevisionEvents, recordMessageRevisions } from "../slack/message-revi
 import { availableRuntimeError, validateRuntimeChoice } from "./runtime-config.ts";
 import { assertWatch, verifiedWatchSession } from "../cron/watch.ts";
 import { delegatedChatRun, liveBrokerRun } from "../auto-pilot/broker-chat-run.ts";
+import { schedulesFullAutonomy } from "../auto-pilot/full-autonomy.ts";
 import { checkPullWatches } from "../auto-pilot/pull-watch.ts";
 import { assertCronRuntime } from "../cron/runtime.ts";
 import type { Cron } from "../triggers/types.ts";
@@ -87,6 +88,7 @@ export function createMessagingMethods(
   App,
   | "createCron"
   | "getCron"
+  | "schedulesFullAutonomy"
   | "delegatedWatchOrigin"
   | "listCrons"
   | "scopedCrons"
@@ -225,6 +227,7 @@ export function createMessagingMethods(
       auditCron("cron_create", cron, { actorId: cron.createdBy, botActor: cron.botActor });
       return cron;
     },
+    schedulesFullAutonomy: (claims) => schedulesFullAutonomy(deps.runs, claims),
     async delegatedWatchOrigin(claims) {
       const live = await liveBrokerRun(deps.runs, claims);
       if (!live) return null;

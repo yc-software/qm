@@ -103,6 +103,7 @@ export async function delegatedAuthorization(
   const seen = new Set<string>();
   const startedBy: Session[] = [];
   let readOnly = false;
+  let requireApprovals = false;
   let fromChild = false;
   let current = request;
   for (;;) {
@@ -138,6 +139,7 @@ export async function delegatedAuthorization(
     startedBy.push(continued ? child : sender);
     const parent = source.request;
     readOnly ||= !!(current.readOnly || parent.readOnly || child.spawnMeta?.readOnly || sender.spawnMeta?.readOnly);
+    requireApprovals ||= !!(current.requireApprovals || parent.requireApprovals);
     const audience = new Set([parent.actor.id, ...parent.conversation.audience.map((person) => person.id)]);
     if (
       parent.actor.id !== request.actor.id ||
@@ -164,7 +166,7 @@ export async function delegatedAuthorization(
     )
       return {
         origin: parent.origin,
-        request: parent,
+        request: requireApprovals ? { ...parent, requireApprovals } : parent,
         startedBy,
         readOnly,
         ...(fromChild ? { fromChild } : {}),
@@ -705,6 +707,7 @@ export async function stopSessionRuns(
         senderId: sender,
         actor: run.request.actor,
         ...(run.request.botActor ? { botActor: true } : {}),
+        ...(run.request.delegatingRunId ? { senderRunId: run.request.delegatingRunId } : {}),
         text: run.request.text,
         createdAt: run.createdAt,
       });
@@ -1357,6 +1360,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                   senderId: binding.session.id,
                   actor: caller.actor,
                   ...(caller.botActor ? { botActor: true } : {}),
+                  ...(binding.request.runId ? { senderRunId: binding.request.runId } : {}),
                   createdAt: Date.now(),
                 });
                 const reason = notWoken ? { notWoken } : {};
