@@ -930,7 +930,7 @@ export function createSlackInstallationStore(
         !isInstallationRecord(rec) ||
         rec.disabled ||
         !rec.oauthState ||
-        rec.oauthState !== input.state ||
+        !constantTimeEqual(rec.oauthState, input.state) ||
         !rec.clientId ||
         !rec.clientSecretEnc
       ) {

@@ -111,6 +111,7 @@ describe("unified slackInstallationStore provisioning", () => {
       const calls: Array<{ url: string; body?: string }> = [];
       let nextAppNum = 1;
       let throttleAuth: string | undefined;
+      let throttleExchange = false;
 
       const fetchImpl: typeof fetch = async (input, init) => {
         const url = String(input);
@@ -162,6 +163,7 @@ describe("unified slackInstallationStore provisioning", () => {
           });
         }
         if (url.endsWith("/oauth.v2.access")) {
+          if (throttleExchange) return new Response("busy", { status: 429, headers: { "retry-after": "7" } });
           return Response.json({
             ok: true,
             access_token: `xoxb-token-${nextAppNum}`,
@@ -188,6 +190,23 @@ describe("unified slackInstallationStore provisioning", () => {
       assert.equal(baseCreated.status.status, "pending_install");
       assert.equal(await store.get(), null);
       const baseState = new URL(baseCreated.oauthAuthorizeUrl).searchParams.get("state")!;
+      const errors = t.mock.method(console, "error", () => {});
+      const landing = async (state: string) => {
+        const callback = mockRes();
+        await slackOAuthCallback({
+          url: new URL(`https://qm.example.com/callback?code=busy&state=${encodeURIComponent(state)}`),
+          res: callback.res,
+          tenant,
+          deps: { slackInstallation: store, publicUrl: "https://qm.example.com" },
+        } as unknown as ApiCtx);
+        const { pathname, searchParams } = new URL(String(callback.res.getHeader("location")));
+        return [pathname, searchParams.get("slack_error")];
+      };
+      throttleExchange = true;
+      assert.deepEqual(await landing(baseState), ["/settings/slack-settings", "ratelimited"]);
+      throttleExchange = false;
+      assert.match((await landing(`${baseState}0`))[1]!, /state mismatch/);
+      assert.equal(errors.mock.callCount(), 1);
       const baseDone = await store.completeOAuth({ code: "code-base", state: baseState });
       assert.equal(baseDone.personaId, undefined);
       assert.equal((await store.get())?.signingSecret, "sign-1");
@@ -238,20 +257,9 @@ describe("unified slackInstallationStore provisioning", () => {
       await map.put(key, unbound);
       await assert.rejects(store.completeOAuth({ code: "unused", state: personaState }), /Re-create/);
       await map.put(key, pending);
-      const errors = t.mock.method(console, "error", () => {});
-      for (throttleAuth of ["busy", '{"ok":false}']) {
-        const callback = mockRes();
-        await slackOAuthCallback({
-          url: new URL(`https://qm.example.com/callback?code=busy&state=${encodeURIComponent(personaState)}`),
-          res: callback.res,
-          tenant,
-          deps: { slackInstallation: store, publicUrl: "https://qm.example.com" },
-        } as unknown as ApiCtx);
-        const landed = new URL(String(callback.res.getHeader("location")));
-        assert.equal(landed.pathname, "/bots/p-1/manage");
-        assert.equal(landed.searchParams.get("slack_error"), "ratelimited");
-      }
-      assert.equal(errors.mock.callCount(), 2);
+      for (throttleAuth of ["busy", '{"ok":false}'])
+        assert.deepEqual(await landing(personaState), ["/bots/p-1/manage", "ratelimited"]);
+      assert.equal(errors.mock.callCount(), 3);
       errors.mock.restore();
       throttleAuth = undefined;
       await assert.rejects(store.completeOAuth({ workspace, code: "wrong-team", state: personaState }), {
