@@ -118,7 +118,7 @@ import {
   resolveApproval,
   unresolvedApprovals,
   type RunPoll,
-  OPENING_TURNS,
+  CURRENT_AND_PREVIOUS_TURNS,
   TAIL_TURNS,
   type ApprovalAnswer,
   type ApprovalSubmission,
@@ -515,7 +515,7 @@ export function createChatSurface(
   async function openListedSession(sourceId: string | undefined): Promise<void> {
     if (!sourceId) return;
     const listed = sessionsState.list.find((session) => session.id === sourceId);
-    const page = await transcriptFetcher(sourceId, { tailTurns: OPENING_TURNS });
+    const page = await transcriptFetcher(sourceId, { tailTurns: CURRENT_AND_PREVIOUS_TURNS });
     const source = listed ?? page.session;
     if (!source) throw new Error("missing session");
     await sessionOpener(source, Promise.resolve(page));
@@ -1662,7 +1662,7 @@ export function createChatSurface(
     if (!filling) transcriptViewport.cancelFollow();
     drawActiveChat(agent);
     try {
-      const tailTurns = filling ? OPENING_TURNS : TAIL_TURNS;
+      const tailTurns = filling ? CURRENT_AND_PREVIOUS_TURNS : TAIL_TURNS;
       const page = await fetchTranscript(sessionId, { beforeSeq: anchor, tailTurns });
       if (agent !== chatState.agent || sessionId !== chatState.sessionId || anchor !== chatState.transcriptAnchorSeq)
         return;

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test, { after, beforeEach } from "node:test";
 import { browserEnv } from "./browser-env.ts";
 import { isUserMessage } from "../src/items.ts";
+import { transcriptChanged } from "../src/transcript-cache.ts";
 import type { TranscriptPage } from "../src/core-bridge.ts";
 
 const entry = (seq: number, text: string) =>
@@ -117,12 +118,12 @@ test("the cache also bounds the characters it holds", () => {
 
 test("a page changes when it brings a new entry, pins, goal or runtime", () => {
   const base = { ...page(1, 2, 3), pins: [pin("p")] } as TranscriptPage;
-  assert.equal(cache.transcriptChanged(base, { ...page(1, 2, 3), pins: [pin("p")] } as TranscriptPage), false);
-  assert.equal(cache.transcriptChanged(base, page(2, 3)), true, "pins dropped");
-  assert.equal(cache.transcriptChanged({ ...page(1, 2, 3) } as TranscriptPage, page(2, 3)), false, "a trimmed tail");
-  assert.equal(cache.transcriptChanged(base, { ...page(2, 3, 4), pins: [pin("p")] } as TranscriptPage), true);
+  assert.equal(transcriptChanged(base, { ...page(1, 2, 3), pins: [pin("p")] } as TranscriptPage), false);
+  assert.equal(transcriptChanged(base, page(2, 3)), true, "pins dropped");
+  assert.equal(transcriptChanged(page(1, 2, 3), page(2, 3)), false, "a trimmed tail");
+  assert.equal(transcriptChanged(base, { ...page(2, 3, 4), pins: [pin("p")] } as TranscriptPage), true);
   assert.equal(
-    cache.transcriptChanged(base, { ...page(1, 2, 3), pins: [pin("p")], goal: { objective: "x" } } as TranscriptPage),
+    transcriptChanged(base, { ...page(1, 2, 3), pins: [pin("p")], goal: { objective: "x" } } as TranscriptPage),
     true,
   );
 });
@@ -189,8 +190,14 @@ test("a short cached view fills from the refreshed tail without losing the newes
   );
   assert.match(mounted(), /message 2.*message 5.*message 6.*message 9/);
   await sessions.openSession(session("other"));
+  transcripts.get("a")!.push(...page(10, 11).items);
+  requests.length = 0;
   await sessions.openSession(session("a"));
   assert.match(mounted(), /message 2.*message 9/, "the next switch reuses the filled viewport");
+  await settle();
+  assert.match(mounted(), /message 4.*message 7.*message 8.*message 11/);
+  assert.doesNotMatch(mounted(), /message 2/);
+  assert.ok(!requests.some((path) => path.includes("beforeSeq=")));
 });
 
 test("revisiting a session mounts from cache at once, then refreshes the tail in the background", async () => {

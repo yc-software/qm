@@ -50,7 +50,7 @@ import {
   regenerateTitle,
   sharedContextLabel,
   slackThreadUrl,
-  OPENING_TURNS,
+  CURRENT_AND_PREVIOUS_TURNS,
   type TranscriptPage,
   updateSession,
   type PendingApproval,
@@ -63,8 +63,8 @@ import {
   cachedTranscript,
   clearTranscriptCache,
   dropTranscript,
+  reconcileCachedTranscript,
   storeTranscript,
-  transcriptChanged,
 } from "./transcript-cache";
 import { reportHandledError } from "./browser-errors";
 import {
@@ -1778,7 +1778,7 @@ export async function clearMainChatById(sessionId: string): Promise<void> {
   try {
     await clearMainChat(s.id);
     dropTranscript(s.id);
-    const page = await fetchTranscript(s.id, { tailTurns: OPENING_TURNS });
+    const page = await fetchTranscript(s.id, { tailTurns: CURRENT_AND_PREVIOUS_TURNS });
     await Promise.all(shown().map((open) => openSessionInto(open, s, Promise.resolve(page))));
     await refreshSessions({ silent: true });
   } catch (error) {
@@ -2490,7 +2490,9 @@ export async function openSessionInto(
   const isCurrent = conv.mountLoadingPane();
 
   const fetchPage = (): Promise<TranscriptPage | null> =>
-    fetchTranscript(s.id, { tailTurns: OPENING_TURNS }).catch(swallowAs("web-ui: load session transcript", null));
+    fetchTranscript(s.id, { tailTurns: CURRENT_AND_PREVIOUS_TURNS }).catch(
+      swallowAs("web-ui: load session transcript", null),
+    );
   const continuable = s.canContinue === true;
   const approvals = continuable ? (approvalsPrefetch ?? fetchSessionApprovals(s.id)) : null;
   let prefetched = false;
@@ -2573,17 +2575,4 @@ function mountTranscript(
   } else {
     conv.mountReadOnlyPage(s, page);
   }
-}
-
-async function reconcileCachedTranscript(id: string, cached: TranscriptPage): Promise<TranscriptPage | null> {
-  let page: TranscriptPage;
-  try {
-    page = await fetchTranscript(id, { tailTurns: OPENING_TURNS });
-  } catch (error) {
-    dropTranscript(id);
-    throw error;
-  }
-  if (!transcriptChanged(cached, page)) return null;
-  storeTranscript(id, page);
-  return page;
 }

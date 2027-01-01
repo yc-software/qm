@@ -1,7 +1,7 @@
 import { swallowAs } from "../../chassis/src/errors";
 import {
   fetchTranscript,
-  OPENING_TURNS,
+  CURRENT_AND_PREVIOUS_TURNS,
   TAIL_TURNS,
   type CoreSession,
   type PendingApproval,
@@ -38,7 +38,7 @@ export function fetchLinkedTranscript(
     async (window) =>
       (window.beforeSeq === undefined && tailPage && (await tailPage)) || fetchTranscript(sessionId, window),
     seq,
-    seq === null ? OPENING_TURNS : TAIL_TURNS,
+    seq === null ? CURRENT_AND_PREVIOUS_TURNS : TAIL_TURNS,
   );
 }
 

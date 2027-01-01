@@ -1,7 +1,8 @@
 import { LRUCache } from "lru-cache";
-import { swallow } from "../../chassis/src/errors";
-import { api } from "./core-fetch";
-import { fetchTranscript, OPENING_TURNS, type TranscriptPage } from "./core-bridge";
+import { swallow } from "../../chassis/src/errors.ts";
+import { api } from "./core-fetch.ts";
+import { fetchTranscript, CURRENT_AND_PREVIOUS_TURNS, type TranscriptPage } from "./core-bridge.ts";
+import { isUserMessage } from "./items.ts";
 
 export type CachedTranscript = TranscriptPage & { hasEarlier?: boolean };
 
@@ -54,22 +55,48 @@ export function clearTranscriptCache(): void {
   cache.clear();
 }
 
+function keepFilledWindow(cached: CachedTranscript, fresh: TranscriptPage): TranscriptPage {
+  const anchor = pageAnchor(fresh);
+  const overlap = (fresh.earlierItems ?? 0) - (cached.earlierItems ?? 0);
+  if (cached.hasEarlier || anchor === null || overlap <= 0 || cached.items[overlap]?.seq !== anchor) return fresh;
+  const keep = cached.items.filter(isUserMessage).length - fresh.items.filter(isUserMessage).length;
+  if (keep <= 0) return fresh;
+  const prefix = cached.items.slice(0, overlap);
+  const first = prefix.filter(isUserMessage).at(-keep);
+  if (!first) return fresh;
+  const start = prefix.indexOf(first);
+  return withEarlierItems(
+    fresh,
+    { items: prefix.slice(start), earlierItems: (cached.earlierItems ?? 0) + start },
+    anchor,
+  );
+}
+
+export async function reconcileCachedTranscript(id: string, cached: CachedTranscript): Promise<TranscriptPage | null> {
+  let fresh: TranscriptPage;
+  try {
+    fresh = await fetchTranscript(id, { tailTurns: CURRENT_AND_PREVIOUS_TURNS });
+  } catch (error) {
+    if (cache.peek(id) === cached) dropTranscript(id);
+    throw error;
+  }
+  if (!transcriptChanged(cached, fresh)) return null;
+  const page = keepFilledWindow(cached, fresh);
+  if (cache.peek(id) === cached) storeTranscript(id, page);
+  return page;
+}
+
 export function refreshCachedTranscript(id: string): void {
   if (!cache.has(id) || pendingRefreshes.has(id)) return;
   pendingRefreshes.set(
     id,
     setTimeout(() => {
       pendingRefreshes.delete(id);
-      if (!cache.has(id)) return;
-      fetchTranscript(id, { tailTurns: OPENING_TURNS }).then(
-        (page) => {
-          if (cache.has(id)) cache.set(id, page);
-        },
-        (error: unknown) => {
-          cache.delete(id);
-          swallow("web-ui: refresh cached transcript", error);
-        },
-      );
+      const cached = cache.peek(id);
+      if (cached)
+        void reconcileCachedTranscript(id, cached).catch((error: unknown) =>
+          swallow("web-ui: refresh cached transcript", error),
+        );
     }, CACHE_REFRESH_DEBOUNCE_MS),
   );
 }

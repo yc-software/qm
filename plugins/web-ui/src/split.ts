@@ -74,7 +74,7 @@ import {
   fetchTranscript,
   fetchUiState,
   putUiState,
-  OPENING_TURNS,
+  CURRENT_AND_PREVIOUS_TURNS,
   type CoreSession,
   type UiStateRecord,
 } from "./core-bridge";
@@ -1038,7 +1038,7 @@ class PaneContent implements IContentRenderer {
       session = sessionsState.list.find((s) => s.id === wanted);
     }
     if (!session) {
-      const page = await fetchTranscript(wanted, { tailTurns: OPENING_TURNS }).catch(
+      const page = await fetchTranscript(wanted, { tailTurns: CURRENT_AND_PREVIOUS_TURNS }).catch(
         swallowAs("web-ui: open pane", null),
       );
       if (this.disposed || !isCurrent()) return;

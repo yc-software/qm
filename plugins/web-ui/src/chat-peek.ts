@@ -1,7 +1,13 @@
 import "./chat-peek.css";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { swallow } from "../../chassis/src/errors";
-import { fetchTranscript, itemsToMessages, messageText, OPENING_TURNS, type TranscriptPage } from "./core-bridge";
+import {
+  fetchTranscript,
+  itemsToMessages,
+  messageText,
+  CURRENT_AND_PREVIOUS_TURNS,
+  type TranscriptPage,
+} from "./core-bridge";
 import { markedNear, plainText } from "./chat-row";
 import { appState } from "./shell-state";
 import { slackWireToPlain, stripSlackDirectives } from "./slack-text";
@@ -82,7 +88,7 @@ function peekLines(subject: PeekSubject, redraw: () => void, rested: boolean): P
   if (load?.status === "failed") return "failed";
   if (load?.status === "loading" || !rested) return "loading";
   const abort = new AbortController();
-  const settled = fetchTranscript(subject.id, { tailTurns: OPENING_TURNS }, abort.signal).then(
+  const settled = fetchTranscript(subject.id, { tailTurns: CURRENT_AND_PREVIOUS_TURNS }, abort.signal).then(
     (fresh) => {
       started.status = "loaded";
       if (!cachedTranscript(subject.id)) storeTranscript(subject.id, fresh);
