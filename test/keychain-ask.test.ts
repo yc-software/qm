@@ -797,7 +797,7 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
     const impersonated = await signed("U_ALICE", { "x-portal-identity": impersonation }, "once");
     assert.deepEqual(
       [impersonated.status, ((await impersonated.json()) as { message?: string }).message],
-      [403, "Sign in as yourself to decide on credential use."],
+      [403, "Unavailable while impersonating."],
       "an admin impersonating the owner cannot decide for them",
     );
     const res = await signed("U_ALICE");

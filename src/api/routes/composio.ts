@@ -15,7 +15,7 @@ import { parseRef } from "../../acl/resource-ref.ts";
 import { orgId } from "../../config.ts";
 import { externalOrgId } from "../../tenants/external-org.ts";
 import { entitledOrgWide, entitledScopes } from "../../resolution/context-filter.ts";
-import { refuseImpersonated, sendJson } from "../http.ts";
+import { sendJson } from "../http.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { createExactSecretValueMasker, MaskedExecutionError } from "../../security/secret-masking.ts";
 import { errMessage, httpFailure, reportFailure, reportFailureAs, swallow } from "../../util/errors.ts";
@@ -466,7 +466,6 @@ async function connections(ctx: ApiCtx): Promise<void> {
 }
 
 async function disconnect(ctx: ApiCtx): Promise<void> {
-  if (ctx.actor?.imp) return refuseImpersonated(ctx.res);
   if (!requirePersonAuthority(ctx)) return;
   const access = await credential(ctx);
   if (!access) return;
@@ -671,8 +670,7 @@ async function slackStatus(ctx: ApiCtx): Promise<void> {
   ctx.res.setHeader("Cache-Control", "no-store");
   const workspaceInstalled = await workspaceSlackConfigured(ctx.deps, ctx.tenant?.id);
   let nativeOAuth = false;
-  const signedIn = ctx.actor && !ctx.actor.imp ? ctx.actor.p : undefined;
-  const principal = ctx.capability ? ctx.capability.actorId : signedIn;
+  const principal = ctx.capability ? ctx.capability.actorId : ctx.actor?.p;
   if (principal) {
     try {
       if (!(await activePrincipal(ctx.deps, principal))) return sendJson(ctx.res, 403, { error: "forbidden" });
@@ -737,7 +735,7 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
   const access = await credential(ctx);
   if (!access) return;
   const { deps, res } = ctx;
-  if (!ctx.signingKeys || ctx.actor?.imp)
+  if (!ctx.signingKeys)
     return sendJson(res, 403, { error: "link_unavailable", message: "Sign in as yourself to connect Slack." });
   const ticket = (ctx.body as { ticket?: unknown } | null)?.ticket;
   const proof =

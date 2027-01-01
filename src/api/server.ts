@@ -329,10 +329,6 @@ async function gate(
         sendJson(res, signedIn.status, { error: signedIn.error, message: signedIn.message });
         return null;
       }
-      if (requiresOwnSession && signedIn.imp) {
-        refuseImpersonated(res);
-        return null;
-      }
       actor = signedIn;
       const release = await deps.web?.shell.release();
       if (release) res.setHeader("x-qm-release", release);
@@ -344,6 +340,10 @@ async function gate(
       }
     }
     if (actor) actor = await verifyActivePortalIdentity(actor, deps.identity);
+    if (requiresOwnSession && actor?.imp) {
+      refuseImpersonated(res);
+      return null;
+    }
     if (!isPublicRoute && (requirePortalIdentity || browser)) {
       const webTurn =
         method === "POST" &&

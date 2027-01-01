@@ -514,16 +514,15 @@ test("people can disconnect only their own connections, and an agent's disconnec
   assert.equal((await g.invoke("/v1/composio/disconnect", { accountId: "ca_mine" })).status, 404);
 });
 
-test("disconnecting refuses tokens without a person's authority, impersonation and malformed accounts before provider calls", async () => {
-  for (const [body, actor, capability, impersonating, status] of [
-    [{ accountId: "ca_mine" }, null, { ...privateCap, personAuthority: false }, false, 403],
-    [{ accountId: "ca_mine" }, "alice", undefined, true, 403],
-    [{ accountId: "../ca_mine" }, "alice", undefined, false, 400],
-    [{ accountId: "ca_mine" }, null, undefined, false, 401],
+test("disconnecting refuses tokens without a person's authority and malformed accounts before provider calls", async () => {
+  for (const [body, actor, capability, status] of [
+    [{ accountId: "ca_mine" }, null, { ...privateCap, personAuthority: false }, 403],
+    [{ accountId: "../ca_mine" }, "alice", undefined, 400],
+    [{ accountId: "ca_mine" }, null, undefined, 401],
   ] as const) {
     const f = fixture();
     await f.own();
-    assert.equal((await f.invoke("/v1/composio/disconnect", body, actor, capability, impersonating)).status, status);
+    assert.equal((await f.invoke("/v1/composio/disconnect", body, actor, capability)).status, status);
     assert.equal(f.calls.length, 0);
   }
 });
@@ -1234,9 +1233,8 @@ test("Slack replies stop when the personal account cannot access the conversatio
   assert.equal(f.calls.length, 3);
 });
 
-test("Slack replies reject impersonation and agent capabilities", async () => {
+test("Slack replies reject agent capabilities", async () => {
   const f = await slackReplyFixture();
-  assert.equal((await f.invoke("/v1/composio/slack/reply", f.message, "alice", undefined, true)).status, 403);
   assert.equal((await f.invoke("/v1/composio/slack/reply", f.message, "alice", {} as CapabilityClaims)).status, 403);
   assert.equal(f.calls.length, 0);
 });

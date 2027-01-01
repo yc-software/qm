@@ -13,7 +13,7 @@ import type { TurnRequest } from "../../types.ts";
 import { desktopInstallationOfTurn } from "../../surfaces/desktop-calls.ts";
 import { cleanDisplayName } from "../../identity/user-store.ts";
 import type { Meeting } from "../../sessions/session-meetings.ts";
-import { refuseImpersonated, sendJson } from "../http.ts";
+import { sendJson } from "../http.ts";
 import { inboxView } from "./inbox.ts";
 import { meetingHeader, meetingIdOf, meetingResource } from "../meeting-header.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
@@ -159,7 +159,7 @@ export async function webTurnBase(
     clientSurface: clientSurfaceOf(ctx.req.headers),
     actor: { externalId: user, ...(displayName ? { displayName } : {}) },
     conversation,
-    origin: ctx.actor?.imp ? { kind: "direct" } : { kind: "human", ...(ctx.actor?.token ? { viaToken: true } : {}) },
+    origin: { kind: "human", ...(ctx.actor?.token ? { viaToken: true } : {}) },
     deliveryTarget: threadRef,
     ...(inbox ? { conversationHeader: inbox } : {}),
     ...(meeting ? { conversationHeader: meetingHeader(Boolean(shared)) } : {}),
@@ -233,7 +233,6 @@ function pickedAccount(raw: unknown) {
 
 async function maySendToLinkedChat(ctx: ApiCtx, user: string, threadRef: string): Promise<boolean> {
   if (
-    ctx.actor?.imp ||
     ctx.capability ||
     !usesBrowserSession(ctx.req, { browser: true }) ||
     !sameOriginRequest(ctx.req, originOf(ctx.deps.portalUrl ?? ""))
@@ -270,7 +269,6 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
   const threadRef = linkedRef ?? webThreadRef(p.threadRef) ?? `web:${user}:default`;
   const attachments = attachmentsOf(p.attachments);
   const approval = approvalOf(p.approval);
-  if (approval && ctx.actor?.imp) return refuseImpersonated(ctx.res);
   const proactiveOpener = p.proactiveOpener === true;
   if (!text.trim() && attachments.length === 0 && !approval && !proactiveOpener)
     return sendJson(ctx.res, 400, { error: "empty message" });
@@ -312,7 +310,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
   if ("error" in resolved) return sendJson(ctx.res, 403, resolved);
   const privateConversation = ownsWebThread(threadRef, user) && resolved.conversation.kind === "dm";
   const ephemeral = p.ephemeral === true;
-  if (ephemeral && (!privateConversation || ctx.actor?.imp))
+  if (ephemeral && !privateConversation)
     return sendJson(ctx.res, 403, { error: "forbidden", message: "ephemeral chats are only available in your own DM" });
   if (ephemeral) {
     const existing = await ctx.deps.sessions.getByThread(threadRef);
@@ -325,7 +323,6 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     (!privateConversation ||
       ephemeral ||
       !freshWebThread(threadRef, user) ||
-      ctx.actor?.imp ||
       (await ctx.deps.sessions
         .getByThread(threadRef)
         .then((s) => s?.ephemeral || s?.sideChat || (s && isSharedChat(s)))))
@@ -333,9 +330,8 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     return sendJson(ctx.res, 403, { error: "forbidden", message: "fire and forget is not available for this chat" });
   const desktopClientId =
     typeof p.desktopClientId === "string" && p.desktopClientId.length === 36 ? p.desktopClientId : undefined;
-  const own = !proactiveOpener && !ctx.actor?.imp;
   const installationId =
-    desktopClientId && own
+    desktopClientId && !proactiveOpener
       ? await desktopInstallationOfTurn(ctx.deps, user, p.desktopInstallationProof, cleanDisplayName(p.desktopName))
       : undefined;
   const typedOn = desktopClientId
@@ -347,11 +343,11 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     {
       ...(await webTurnSaid(ctx, user, resolved.conversation, threadRef, text)),
       ...modelOptions,
-      ...(privateConversation && !ctx.actor?.imp && Array.isArray(p.clientTools) ? { clientTools: p.clientTools } : {}),
+      ...(privateConversation && Array.isArray(p.clientTools) ? { clientTools: p.clientTools } : {}),
       ...(privateConversation && surfaceBriefing ? { surfaceBriefing } : {}),
       ...(attachments.length ? { attachments } : {}),
       ...(approval ? { approval } : {}),
-      ...(p.declinePendingApprovals === true && !approval && !ctx.actor?.imp ? { declinePendingApprovals: true } : {}),
+      ...(p.declinePendingApprovals === true && !approval ? { declinePendingApprovals: true } : {}),
       ...(ephemeral ? { ephemeral: true } : {}),
       ...(fireAndForget ? { fireAndForget: true } : {}),
       ...(proactiveOpener ? { proactiveOpener: true } : {}),
@@ -360,7 +356,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
       ...(idempotencyKey ? { idempotencyKey } : {}),
       ...(p.midTurn ? { midTurn: p.midTurn } : {}),
     } as TurnRequest,
-    own ? { typedOn } : {},
+    proactiveOpener ? {} : { typedOn },
   );
 }
 
@@ -379,7 +375,6 @@ async function webApproval(ctx: ApiCtx): Promise<void> {
   const { res } = ctx;
   const user = ctx.actor?.p;
   if (!user) return sendJson(res, 401, { error: "unauthorized" });
-  if (ctx.actor?.imp) return refuseImpersonated(res);
   const requestId = ctx.params.requestId!;
   if (!requestId || requestId.includes("/")) return sendJson(res, 404, { error: "not_found" });
   const p = isObj(ctx.body) ? ctx.body : {};
@@ -424,7 +419,6 @@ async function webRunSignal(ctx: ApiCtx): Promise<void> {
   if (!user) return sendJson(ctx.res, 401, { error: "unauthorized" });
   const p = isObj(ctx.body) ? ctx.body : {};
   const kind = typeof p.kind === "string" ? p.kind : "";
-  if ((kind === "steer" || kind === "client_result") && ctx.actor?.imp) return refuseImpersonated(ctx.res);
   const text = typeof p.text === "string" ? p.text : undefined;
   const threadRef = webThreadRef(p.threadRef);
   let request: TurnRequest | undefined;
@@ -454,7 +448,6 @@ async function webRunSignal(ctx: ApiCtx): Promise<void> {
 async function webDeleteEphemeral(ctx: ApiCtx): Promise<void> {
   const user = ctx.actor?.p;
   if (!user) return sendJson(ctx.res, 401, { error: "unauthorized" });
-  if (ctx.actor?.imp) return refuseImpersonated(ctx.res);
   const threadRef = webThreadRef(ctx.url.searchParams.get("threadRef"));
   if (!threadRef || !ownsWebThread(threadRef, user)) return sendJson(ctx.res, 403, { error: "forbidden" });
   const result = await ctx.app.deleteEphemeralSession(tenantOf(ctx), threadRef, user);
