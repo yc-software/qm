@@ -1,5 +1,5 @@
 import type { ChangesAt, ReviewedTarget } from "./merge-gate.ts";
-import { liveBrokerRun, brokerChatRun, originalChatReply } from "./broker-chat-run.ts";
+import { liveBrokerRun, brokerChatRun, openingChatRun, originalChatReply } from "./broker-chat-run.ts";
 import { requestEvidence, pullIdentity } from "./merge-context.ts";
 import { upFrontRequest } from "./merge-opened.ts";
 import { pullRef } from "./pull-watch.ts";
@@ -105,14 +105,16 @@ export async function chatMergeConsent(
       deadline,
     );
   const fromOpened = async () => {
-    if (run.sessionId !== replied.sessionId) return;
+    const inChat = async (live: Run) =>
+      live.sessionId === replied.sessionId && !!(await openingChatRun(deps, live, replyId));
+    if (!(await inChat(run))) return;
     const tooLong = (error: unknown) => {
       if (!(error instanceof ReviewTooLarge)) throw error;
-      return { why: "the conversation or change is too long to check against the request", disclosure: undefined };
+      return { why: `this could not be checked against the request: ${error.message}`, disclosure: undefined };
     };
     const opened = await upFrontRequest(tenant, { ...deps, ask }, run, replied, target, deadline).catch(tooLong);
     if (!opened || "why" in opened) return opened;
-    const asked = async (live: Run) => ((await replyFor(live)) ? deps.runs.get(opened.replied.id) : null);
+    const asked = async (live: Run) => ((await inChat(live)) ? deps.runs.get(opened.replied.id) : null);
     return settle({ ...opened, concerns: [], current: () => current(asked) }).catch(tooLong);
   };
   const before = await chatBefore(deps.sessions, replied);

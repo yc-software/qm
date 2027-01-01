@@ -33,7 +33,7 @@ export async function watchChatRun(deps: BrokerChatDeps, live: Run, replyId: str
   return delegationReply(deps, live, replyId);
 }
 
-async function openingChatRun(deps: BrokerChatDeps, live: Run, replyId: string) {
+export async function openingChatRun(deps: BrokerChatDeps, live: Run, replyId: string) {
   const { approval } = live.request;
   if (!approval) return watchChatRun(deps, live, replyId);
   const answered = await originalChatReply(deps.runs, live, replyId);

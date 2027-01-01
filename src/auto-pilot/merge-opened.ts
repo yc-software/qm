@@ -1,6 +1,5 @@
 import { samePerson } from "../directory/person.ts";
 import { DEFAULT_RETENTION_MS } from "../idempotency/idempotency-store.ts";
-import { DEFAULT_CONTEXT_WINDOW } from "../model/custom-providers.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -9,7 +8,7 @@ import { personalRequest } from "./merge-context.ts";
 import type { ReviewedTarget } from "./merge-gate.ts";
 import { chatJudge } from "./merge-judge.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
-import { reviewRoom, type AskReviewer } from "./service.ts";
+import type { AskReviewer } from "./service.ts";
 
 type UpFrontDeps = {
   questions: MergeQuestionStore;
@@ -40,7 +39,8 @@ export async function upFrontRequest(
   if (stopsKeptUntil < deadline) return no("this PR was asked for too long ago to check whether it was stopped since");
   const spent = await deps.questions.spent(tenant, replied.id, recorded);
   if (spent) return no(spent.withdrawn ?? "the request that opened this PR already approved a merge", spent.withdrawn);
-  const room = (await deps.ask.room?.()) ?? reviewRoom(DEFAULT_CONTEXT_WINDOW)!;
+  const room = await deps.ask.room?.();
+  if (room === undefined) return no("the model that reads the request does not report how much it can read");
   const found = await requestChat(deps.sessions, replied, room);
   if (found.why !== undefined) return no(found.why);
   if (!personalRequest(replied, found.reply)) return no("the request that opened this PR is not a plain message");

@@ -45,7 +45,7 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
     if (created) answer = { number, state: "open", draft: true, base: { repo }, head: { repo, sha } };
     return { status: created ? 201 : 200, text: async () => JSON.stringify(answer) };
   };
-  let room: number | undefined;
+  let room: number | undefined = 100_000;
   const judge = async (_: string, prompt: string) => {
     asks++;
     let answer: object = { consent: /<reply>\n.*merge it when green/.test(prompt), requests: [`o/r#${number}`] };
@@ -68,10 +68,10 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
     const past = { kind: "UserMessage" as const, text: "Noted", body: { speakerId } };
     for (let i = 0; i < earlier; i++)
       await built.sessions.append({ sessionId: session.id, turnId: randomUUID() }, past);
-    const start = async (said: string) => {
+    const start = async (said: string, continued: object = {}, replyId?: string) => {
       const conversation = { kind: "dm" as const, threadRef, audience: [actor] };
       const request = { actor, surface: "web", origin: { kind: "human" as const }, conversation, text: said };
-      const { run } = await built.runs.enqueue({ sessionId: threadRef, request });
+      const { run } = await built.runs.enqueue({ sessionId: threadRef, request: { ...request, ...continued } });
       const runLeaseToken = (await built.runs.claimById(run.id, "test", 60_000))!.leaseToken!;
       const item = { kind: "UserMessage" as const, text: said, body: { speakerId: actor.id } };
       const saved = await built.sessions.append({ sessionId: session.id, turnId: run.id }, item);
@@ -79,7 +79,13 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
       const claims = { actorId: actor.id, scopeId: scope, personAuthority: true, autoPilot: true };
       const call = async (sent: object) => {
         const { res, out } = fakeRes();
-        const turn = { threadRef, runId: run.id, chatReplyRunId: run.id, runLeaseToken, exp: Date.now() + 60_000 };
+        const turn = {
+          threadRef,
+          runId: run.id,
+          chatReplyRunId: replyId ?? run.id,
+          runLeaseToken,
+          exp: Date.now() + 60_000,
+        };
         await credentialRoutes[0]!.handle({
           tenant: testTenant,
           body: { credential, ...sent },
@@ -176,7 +182,6 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
     assert.equal((await old.merge()) === "merged", allowed, "a request counts while its Stops are still kept");
   }
   assert.equal(await (await kickoff(ASKED, 60)).merge(), "merged", "history longer than a page is read whole");
-  room = 100_000;
   assert.equal(await (await kickoff(ASKED, 2_001)).merge(), "merged", "however many pages it takes");
   room = 1_000;
   assert.match(
@@ -185,7 +190,21 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
     "until the judge can't read it",
   );
   room = undefined;
+  assert.match(await (await kickoff(ASKED)).merge(), /does not report how much/, "no limit is assumed");
+  room = 100_000;
   assert.match(await (await kickoff(ASKED, 1, "")).merge(), /no verified sender/);
+
+  for (const [turn, allowed] of [
+    [{ approval: { requestId: "card", approved: true } }, true],
+    [{ approval: { requestId: "card", approved: false } }, false],
+    [{ surface: "monitor", origin: { kind: "automation" } }, false],
+    [{ surface: "cron", origin: { kind: "automation" } }, false],
+  ] as const) {
+    const resumed = await kickoff(ASKED);
+    const working = await resumed.start("go on", turn, resumed.run.id);
+    assert.equal((await working.call(resumed.put)).status === 200, allowed, JSON.stringify(turn));
+    await working.finish();
+  }
 
   const unlinked = await kickoff(ASKED);
   await db.q("DELETE FROM idempotency WHERE tenant_id = $1 AND id LIKE 'chat-pr-opened:%'", [testTenant.id]);
