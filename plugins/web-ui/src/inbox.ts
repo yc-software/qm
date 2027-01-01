@@ -172,10 +172,12 @@ function isInboxViewId(value: string | null): value is string {
   return value !== null && [...DEFAULT_VIEWS, ...inboxViews()].some((view) => view.id === value);
 }
 
+const offeredView = (viewId: string): string => (viewId === "sent" && impersonating() ? "all" : viewId);
+
 function inboxViewIdForSegment(segment: string | null): string | null {
   if (segment?.startsWith("loop-")) return segment.slice(5);
   if (segment === "email") return "gmail";
-  return isInboxViewId(segment) ? segment : null;
+  return isInboxViewId(segment) ? offeredView(segment) : null;
 }
 
 function inboxViewSegment(viewId: string): string {
@@ -1171,7 +1173,8 @@ export function slackTextTpl(item: InboxItem, text: string, opts: { links?: bool
 
 function itemImagesTpl(item: InboxItem, urls: string[] | undefined, ctxIndex: number): TemplateResult | typeof nothing {
   if (!urls?.length) return nothing;
-  if (impersonating()) return html`<div class="inbox-source-notice">Images are unavailable while impersonating.</div>`;
+  if (impersonating())
+    return html`<div class="inbox-source-notice">${urls.length === 1 ? "1 image" : `${urls.length} images`}</div>`;
   const base = `${UI_BASE}/api/loops/${encodeURIComponent(item.loopId)}/items/${encodeURIComponent(item.id)}/image`;
   return html`<div class="inbox-images">
     ${urls.map((_u, j) => {
@@ -2127,6 +2130,7 @@ async function loadDeepLink(id: string): Promise<void> {
     upsertItem({ ...toInboxItem(result.item), outputs: result.outputs, detailLoaded: true });
   } catch {
     if (fullSurface?.selectedId === id) fullSurface.selectedId = null;
+    if (impersonating()) return;
     fullViewId = "sent";
     await openSentEmailById(id, drawAll);
   } finally {
@@ -2258,7 +2262,7 @@ export function drawAll(): void {
 
 export function selectInboxView(viewId: string, push = false): void {
   resetActiveInboxItem();
-  if (!isInboxViewId(viewId)) viewId = "all";
+  viewId = isInboxViewId(viewId) ? offeredView(viewId) : "all";
   fullViewId = viewId;
   if (fullSurface) {
     fullSurface.viewId = viewId;
@@ -2281,7 +2285,7 @@ export function mountInboxPane(opts: {
 }): { dispose: () => void } {
   const surface: InboxSurface = {
     host: opts.host,
-    viewId: opts.viewId,
+    viewId: offeredView(opts.viewId),
     pane: true,
     density: opts.density,
     selectedId: null,
@@ -2304,8 +2308,8 @@ export function mountInboxPane(opts: {
 registerPaneKind({
   paramsKey: "inboxView",
   glyph: InboxGlyph,
-  title: (id) => inboxViewName(id),
-  badge: (id) => (can("inbox") ? inboxOpenCount(id) : 0),
+  title: (id) => inboxViewName(offeredView(id)),
+  badge: (id) => (can("inbox") ? inboxOpenCount(offeredView(id)) : 0),
   mount: ({ host, id, density, onDensityChange }) => mountInboxPane({ host, viewId: id, density, onDensityChange }),
   maximize: (id) => {
     exitSplitIfActive();

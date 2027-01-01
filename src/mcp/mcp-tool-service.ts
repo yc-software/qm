@@ -132,7 +132,7 @@ export interface McpToolService {
   ): Promise<boolean>;
   refresh(): Promise<void>;
   probe(server: McpServer, principalId?: string): Promise<McpListing>;
-  appConnections(principalId: string, servers: McpServer[]): Promise<McpAppConnection[]>;
+  appConnections(principalId: string, servers: McpServer[], impersonatedBy?: string): Promise<McpAppConnection[]>;
   close(): void;
 }
 
@@ -338,7 +338,13 @@ export function createMcpToolService(opts: {
   }
   let closed = false;
 
-  function record(action: string, resource: string, status: string, principalId?: string): void {
+  function record(
+    action: string,
+    resource: string,
+    status: string,
+    principalId?: string,
+    impersonatedBy?: string,
+  ): void {
     recordAuditInBinding(opts.audit, {
       at: now(),
       principalId: principalId || "system",
@@ -346,6 +352,7 @@ export function createMcpToolService(opts: {
       resource,
       scopeLabel: "mcp-connectors",
       status,
+      ...(impersonatedBy ? { impersonatedBy } : {}),
     });
   }
 
@@ -722,16 +729,16 @@ export function createMcpToolService(opts: {
         headers: headersFor(server, principalId),
       });
     },
-    async appConnections(principalId, servers) {
+    async appConnections(principalId, servers, impersonatedBy) {
       const perServer = await Promise.all(
         servers.map(async (server) => {
           const apps = connectorApps([server]);
-          if (!apps.length) return [];
+          if (!apps.length || (impersonatedBy && server.credentialScope === "per-user")) return [];
           let listed = new Set<string>();
           try {
             listed = new Set((await catalogTools(server, principalId)).flatMap((tool) => tool.name.split(".", 1)));
           } catch (e) {
-            record("list", server.id, `app status error: ${errMessage(e)}`, principalId);
+            record("list", server.id, `app status error: ${errMessage(e)}`, principalId, impersonatedBy);
           }
           return apps.map((app) => ({ ...app, connected: listed.has(app.toolkit) }));
         }),

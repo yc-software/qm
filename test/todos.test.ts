@@ -89,6 +89,19 @@ test("opening To-dos sets up one nightly job, serves its list, and refreshes onc
   assert.deepEqual((await f.service.get("alice")).todos, todos);
 });
 
+test("looking at someone's to-dos shows the last list without setting up, refreshing or counting as a visit", async () => {
+  const f = fixture();
+  assert.deepEqual(await f.service.peek("alice"), { todos: [], pending: false });
+  assert.deepEqual([await f.crons.list(), await f.deps.store.get("alice")], [[], null]);
+  await f.service.get("alice");
+  await f.settle();
+  await f.service.close("alice", "deck", "done");
+  f.advance(5 * 60 * 60_000);
+  const before = [await f.crons.list(), await f.deps.store.get("alice")];
+  assert.deepEqual(await f.service.peek("alice"), { todos: todos.slice(1), pending: false });
+  assert.deepEqual([await f.crons.list(), await f.deps.store.get("alice")], before);
+});
+
 test("an unedited nightly job picks up the current task when To-dos is opened", async () => {
   const f = fixture();
   await f.service.get("alice");

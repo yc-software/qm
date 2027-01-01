@@ -3,6 +3,7 @@ import { hasSlackAccount } from "./slack-composio.ts";
 import { actionApproved } from "../action-approval.ts";
 import { slackReply } from "./slack-reply.ts";
 import { nativeSlackConfigured, nativeSlackConnection } from "./slack-native.ts";
+import { principalHasProvider } from "./connectors.ts";
 import { linkSlackIdentity, type SlackAuthTest } from "./slack-link.ts";
 import { workspaceSlackConfigured } from "../../slack/web-client.ts";
 import { COMPOSIO_ENV_KEY, isBackendCredential, isUsableComposioKey } from "../../credentials/keychain.ts";
@@ -318,8 +319,9 @@ async function catalog(ctx: ApiCtx): Promise<void> {
       const id = JSON.stringify([createHash("sha256").update(access.key).digest("hex"), path]);
       page = (await catalogPages(ctx.deps).fetch(id, { context: { ctx, key: access.key, path } })) ?? page;
     }
+    const items = withConnectorApps(page.items, only ? apps.filter((app) => app.toolkit === only) : apps, !cursor);
     return sendJson(ctx.res, 200, {
-      items: withConnectorApps(page.items, only ? apps.filter((app) => app.toolkit === only) : apps, !cursor),
+      items: ctx.actor?.imp ? items.map((item) => ({ ...item, connectUrl: undefined })) : items,
       nextCursor: page.nextCursor,
     });
   } catch (error) {
@@ -408,11 +410,12 @@ async function connections(ctx: ApiCtx): Promise<void> {
   try {
     const [data, external] = await Promise.all([
       access.key ? request(ctx, access.key, `/connected_accounts?${query}`) : NO_COMPOSIO,
-      cursor ? [] : ctx.deps.mcpToolService.appConnections(access.principal, servers),
+      cursor ? [] : ctx.deps.mcpToolService.appConnections(access.principal, servers, ctx.actor?.imp),
     ]);
     if (!Array.isArray(data.items)) throw new Error("Invalid accounts");
     const accounts = data.items.filter((item) => usableAccount(item, userIds));
-    await wakeConfirmedLinks(ctx, accounts).catch(reportFailureAs("composio: connection wake", undefined));
+    if (!ctx.actor?.imp)
+      await wakeConfirmedLinks(ctx, accounts).catch(reportFailureAs("composio: connection wake", undefined));
     const configIds = [
       ...new Set(
         accounts
@@ -675,7 +678,10 @@ async function slackStatus(ctx: ApiCtx): Promise<void> {
     try {
       if (!(await activePrincipal(ctx.deps, principal))) return sendJson(ctx.res, 403, { error: "forbidden" });
       if (await capabilityRefused(ctx, principal)) return;
-      const native = await nativeSlackConnection(ctx, principal);
+      const viewOnly = Boolean(ctx.actor?.imp);
+      if (viewOnly && (await principalHasProvider(ctx.deps, "slack", principal)))
+        return sendJson(ctx.res, 200, { connected: true, nativeOAuth: true, workspaceInstalled });
+      const native = viewOnly ? null : await nativeSlackConnection(ctx, principal);
       if (native)
         return sendJson(ctx.res, 200, {
           connected: true,
@@ -831,7 +837,7 @@ export const composioRoutes: ReadonlyArray<Route<ApiCtx>> = [
     auth: "source",
     handle: (ctx) => slackReply(ctx, true),
   },
-  { method: "GET", path: "/v1/composio/slack", browser: "self", actor: "person", auth: "either", handle: slackStatus },
+  { method: "GET", path: "/v1/composio/slack", browser: true, actor: "person", auth: "either", handle: slackStatus },
   {
     method: "POST",
     path: "/v1/composio/slack/complete",
@@ -843,12 +849,12 @@ export const composioRoutes: ReadonlyArray<Route<ApiCtx>> = [
   {
     method: "GET",
     path: "/v1/composio/connections",
-    browser: "self",
+    browser: true,
     actor: "person",
     auth: "either",
     handle: connections,
   },
-  { method: "GET", path: "/v1/composio/toolkits", browser: "self", actor: "person", auth: "either", handle: catalog },
+  { method: "GET", path: "/v1/composio/toolkits", browser: true, actor: "person", auth: "either", handle: catalog },
   {
     method: "POST",
     path: "/v1/composio/disconnect",

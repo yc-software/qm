@@ -563,21 +563,15 @@ function generalPane(): TemplateResult {
       ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()}`)}
       ${can("voice") ? titledSection("Voice", voiceRow()) : nothing}
       ${titledSection("Sidebar", html`${sidebarSurfaceRow()} ${sidebarGroupingRow()}`)}
-      ${can("auto-pilot") ? titledSection("Auto-pilot", fullAutonomyRow()) : nothing}
+      ${can("auto-pilot") && !impersonating() ? titledSection("Auto-pilot", fullAutonomyRow()) : nothing}
       ${titledSection("Approvals", approvalGrantRows(drawSettings), { id: "approvals" })}
       ${titledSection("Account", accountRow())}
-      <qm-personal-tokens></qm-personal-tokens>
+      ${impersonating() ? nothing : html`<qm-personal-tokens></qm-personal-tokens>`}
     </div>
   `;
 }
 
 function connectionsPane(): TemplateResult {
-  if (impersonating())
-    return html`<div class="settings-card">
-      <div class="settings-row">
-        <div class="settings-row-note">Connections are unavailable while impersonating.</div>
-      </div>
-    </div>`;
   return html`
     <div class="settings-general">
       <div class="settings-connections">

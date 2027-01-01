@@ -226,8 +226,8 @@ async function oauthCallback(ctx: ApiCtx): Promise<void> {
   }
 }
 
-async function principalHasProvider(
-  deps: ServerDeps,
+export async function principalHasProvider(
+  deps: Pick<ServerDeps, "connectorTokens">,
   provider: string,
   principalId: string,
   usable = (st: OAuthTokenStatus) => st.connected && !st.needsReconnect,

@@ -2620,7 +2620,7 @@ export function createChatSurface(
   }
 
   function setupCard(card: SetupCard): TemplateResult | typeof nothing {
-    if (impersonating()) return nothing;
+    if (impersonating() && card.kind === "add_to_slack") return nothing;
     return html`<qm-onboarding-welcome
       class="inline-setup"
       .me=${appState.me}
@@ -2955,7 +2955,11 @@ export function createChatSurface(
       }
       <span class="bg-row-meta">started ${relTime(j.startedAt)} · ${status}</span>
     `;
-    if (impersonating()) return html`<div class="bg-row"><div class="bg-row-head static">${head}</div></div>`;
+    if (impersonating())
+      return html`<div class="bg-row">
+        <div class="bg-row-head static">${head}</div>
+        ${j.purpose ? html`<pre class="bg-row-output">${j.command}</pre>` : nothing}
+      </div>`;
     return html`
       <div class="bg-row ${open ? "open" : ""}">
         <button

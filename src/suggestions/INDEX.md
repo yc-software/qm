@@ -7,7 +7,7 @@ Two services build short per-person lists for the web UI: suggested activities (
 ## Entry points
 
 - `src/suggestions/activities.ts#createSuggestedActivityService`, built once in `src/wiring.ts#createSuggestedActivityService`. `get` serves `POST /v1/suggested-activities` (`src/api/routes/suggested-activities.ts#/v1/suggested-activities`); `dismiss` serves `src/api/routes/suggested-activities.ts#/v1/suggested-activities/dismiss`.
-- `src/suggestions/todos.ts#createTodoService`, built in `src/wiring.ts#createTodoService`. `get` serves `GET /v1/todos`; `close` serves `POST /v1/todos/:id` (`src/api/routes/todos.ts#/v1/todos/:id`).
+- `src/suggestions/todos.ts#createTodoService`, built in `src/wiring.ts#createTodoService`. `get` serves `GET /v1/todos`, except in an impersonated session, where `peek` returns the newest stored list and writes nothing; `close` serves `POST /v1/todos/:id` (`src/api/routes/todos.ts#/v1/todos/:id`).
 - `manages` and `skipFire` of both services are called by the scheduler through `src/wiring.ts#managedCronServices`. `skipFire` is asked before a scheduled fire (`src/cron/scheduler.ts#deps.skipFire`). A cron that `manages` claims fires with `modelAccount: "company"` (`src/cron/scheduler.ts#deps.managedByQm`); nothing else reads `manages`, and no code hides the cron from its owner.
 - `src/suggestions/company-seeds.ts#parseActivitySeeds`: validator of the org-only admin resource `activity-seeds` (`src/api/routes/admin-resources.ts#activity-seeds`).
 - `src/suggestions/company-seeds.ts#starterActivities`: called by the activities POST route and by `GET /v1/web/me` (`src/api/routes/web-me.ts#starterActivities`). Returns the org seeds when set, else the caller's `fallback` (the parsed `WEB_UI_SUGGESTED_ACTIVITIES`, `src/api/routes/web-me.ts#WEB_UI_SUGGESTED_ACTIVITIES`).
@@ -53,7 +53,7 @@ Two services build short per-person lists for the web UI: suggested activities (
 
 - Runner and Postgres needs: root `INDEX.md` (Tests). Both service tests run the real scheduler, cron store and session store with an injected clock and a stubbed turn runner that appends a canned reply.
 - `test/suggested-activities.test.ts`: one destination-less personal cron per person, also under concurrent first calls; results read only from the fire's own session and scope; the 4-hour refresh; one refresh per batch of dismissals; `skipFire`; seed fallback; a 3-item reply is served and a 2-item reply is not; prompt sync and kept hand edits.
-- `test/todos.test.ts`: the first `get` creates one nightly cron and starts a fire; stale refresh; closed items stay hidden and reach the next prompt; a hand-edited prompt is left alone; another person cannot close.
+- `test/todos.test.ts`: the first `get` creates one nightly cron and starts a fire; stale refresh; closed items stay hidden and reach the next prompt; a hand-edited prompt is left alone; another person cannot close; `peek` changes nothing.
 - `test/suggested-activities.test.ts` asserts on prompt and reason wording: the phrase `past conversations and unfinished work`, the text `No special deployment context.`, and both `skipFire` reason strings.
 - `test/web-me.test.ts` pins seed validation through the `activity-seeds` resource, including the error path format `seeds.activities.1.icon`.
 - The to-do routes are tested only for the flag refusal (`test/inbox-loops-browser.test.ts`); no test calls them with the flag on.

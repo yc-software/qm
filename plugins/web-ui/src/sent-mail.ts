@@ -3,7 +3,6 @@ import { ArrowUpRight, ChevronRight, Mail } from "lucide";
 import type { LedgerItem } from "./inbox";
 import { api } from "./core-fetch";
 import { listBackLink } from "./list-page";
-import { impersonating } from "./shell-state";
 import { initials, relTime } from "./ui";
 import { icon } from "./icons";
 import { errMessage } from "../../chassis/src/errors";
@@ -50,7 +49,6 @@ let chatError = "";
 let detailGeneration = 0;
 
 export async function openSentEmail(message: SentEmail, draw: () => void): Promise<void> {
-  if (impersonating()) return;
   selected = message;
   chatItemId = null;
   chatError = "";
@@ -151,7 +149,7 @@ export function resetSentMail(): void {
 }
 
 export async function loadSentMail(draw: () => void, more = false): Promise<void> {
-  if (loading || impersonating()) return;
+  if (loading) return;
   loading = true;
   error = "";
   const current = ++generation;
@@ -227,7 +225,6 @@ export function sentMailTpl(
   draw: () => void,
   open: (message: SentEmail) => void = (message) => void openSentEmail(message, draw),
 ): TemplateResult {
-  if (impersonating()) return html`<div class="empty compact">Sent mail is unavailable while impersonating.</div>`;
   return html`
     ${error ? html`<div class="inbox-notice" role="alert">${error} <button class="btn" ?disabled=${loading} @click=${() => void loadSentMail(draw, Boolean(nextPageToken))}>Try again</button></div>` : nothing}
     ${!messages.length && !error ? html`<div class="empty compact">${loading ? "Loading sent mail…" : "No sent emails in this account."}</div>` : nothing}

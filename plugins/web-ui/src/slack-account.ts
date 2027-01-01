@@ -8,6 +8,7 @@ import { withBase } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
 import { returnToHost } from "./host-return";
+import { impersonating } from "./shell-state";
 
 interface SlackAttempt {
   user: string;
@@ -87,6 +88,7 @@ export class SlackAccount extends LitElement {
   protected firstUpdated(): void {
     const url = returnUrl ?? new URL(location.href);
     returnUrl = null;
+    if (impersonating()) return void this.status();
     const state = url.searchParams.get("slackReturn");
     try {
       const saved = JSON.parse(sessionStorage.getItem("qm-slack-account") ?? "null") as SlackAttempt | null;
@@ -234,6 +236,9 @@ export class SlackAccount extends LitElement {
 
   protected render() {
     const waiting = this.pending || !this.checked;
+    const viewOnly = impersonating();
+    let shown = this.label;
+    if (!this.connected) shown = this.checked ? "Not connected" : "Checking…";
     const [title, detail] = this.reply
       ? [
           "Connect your Slack account to reply",
@@ -242,14 +247,14 @@ export class SlackAccount extends LitElement {
       : ["Link your Slack account", "Let QM search Slack and take action on your behalf."];
     return html`<section class="slack-account" aria-label="Your Slack account">
       ${
-        this.connected && !this.reply
+        (this.connected && !this.reply) || viewOnly
           ? html`<ul class="connection-connected" role="status" aria-label="Your Slack account">
               <li>
                 <span class="connector-logo">${slackMark(20)}</span>
                 <span class="connection-connected-name"
-                  ><strong>Slack</strong>${this.label ? html`<small>${this.label}</small>` : nothing}</span
+                  ><strong>Slack</strong>${shown ? html`<small>${shown}</small>` : nothing}</span
                 >
-                <span class="connection-connected-state">${icon(Check, 13)}Connected</span>
+                ${this.connected ? html`<span class="connection-connected-state">${icon(Check, 13)}Connected</span>` : nothing}
               </li>
             </ul>`
           : html`<button
