@@ -107,8 +107,8 @@ test("enforceGoal never waives an active goal, even when the agent does nothing"
   assert.equal(goal.status, "active");
 });
 
-test("enforceGoal sends exactly one wind-down prompt when the token cap is spent", async () => {
-  const goal = createGoalRecord({ objective: "capped", capTokens: 100 });
+test("enforceGoal sends exactly one wind-down prompt when the token cap is spent, even with the floor unmet", async () => {
+  const goal = createGoalRecord({ objective: "capped", floor: { minTurns: 99 }, capTokens: 100 });
   goal.tokensUsed = 150;
   const meter = createGrindMeter();
   const notes: string[] = [];
@@ -227,23 +227,6 @@ test("goalFloorMeter counts the goal's own cumulative tokens, not the turn's", (
 test("createGoalRecord keeps a multi-day time floor as given", () => {
   const goal = createGoalRecord({ objective: "work", floor: { minMs: 48 * 3_600_000 } });
   assert.equal(goal.floor?.minMs, 48 * 3_600_000);
-});
-
-test("enforceGoal enforces the token cap even while the floor is unmet", async () => {
-  const goal = createGoalRecord({ objective: "grind", floor: { minTurns: 99 }, capTokens: 100 });
-  goal.tokensUsed = 150;
-  const notes: string[] = [];
-  await enforceGoal({
-    goal,
-    meter: createGrindMeter(),
-    blocked: () => false,
-    prompt: async (note) => {
-      notes.push(note);
-      return true;
-    },
-  });
-  assert.equal(notes.length, 1);
-  assert.match(notes[0]!, /token cap is exhausted/);
 });
 
 function policyHarness(opts: { goal: GoalRecord | null; capMs?: number; floorStart?: number }) {

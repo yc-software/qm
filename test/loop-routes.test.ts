@@ -268,9 +268,11 @@ test("create and patch reject invalid operational numbers and accept their bound
   assert.equal((created.body as { loop: Loop }).loop.caps?.maxConcurrentItems, 1);
   const patchedCap = await call(deps, "PATCH", `/v1/loops/${id}`, {
     caps: { maxItemsPerFire: 1, maxConcurrentItems: 2 },
+    governor: { staleFireMs: 120_000 },
   });
   assert.equal(patchedCap.status, 200);
   assert.equal((patchedCap.body as { loop: Loop }).loop.caps?.maxConcurrentItems, 2);
+  assert.equal((patchedCap.body as { loop: Loop }).loop.governor?.staleFireMs, 120_000);
   const patched = await call(deps, "PATCH", `/v1/loops/${id}`, {
     caps: { maxItemsPerFire: 1 },
     governor: { maxReturnRate: Number.NEGATIVE_INFINITY },
@@ -313,16 +315,6 @@ test("introducing an auto ship gate raises an approval card and applies once app
     ).status,
     200,
   );
-});
-
-test("create and patch accept the stale-fire governor threshold", async () => {
-  const deps = loopServices();
-  const created = await call(deps, "POST", "/v1/loops", { ...CREATE, governor: { staleFireMs: 60_000 } });
-  assert.equal(created.status, 200);
-  const loop = (created.body as { loop: { id: string; governor: { staleFireMs: number } } }).loop;
-  assert.equal(loop.governor.staleFireMs, 60_000);
-  const patched = await call(deps, "PATCH", `/v1/loops/${loop.id}`, { governor: { staleFireMs: 120_000 } });
-  assert.equal((patched.body as { loop: { governor: { staleFireMs: number } } }).loop.governor.staleFireMs, 120_000);
 });
 
 test("only the owner may read, patch, or delete a personal loop", async () => {
