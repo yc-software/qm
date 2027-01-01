@@ -22,7 +22,7 @@ import {
   type RuntimeDeps,
 } from "./api/runtime-config.ts";
 import { currentModelRequestContext } from "./model/request-context.ts";
-import { slackApprovalCard, slackApprovalCardRoute } from "./slack/approval-cards.ts";
+import { slackApprovalBatches, slackApprovalCard, slackApprovalCardRoute } from "./slack/approval-cards.ts";
 import { createApprovalStore } from "./surfaces/approval-store.ts";
 import { createApprovalContinuation, createExpiredApprovalWake } from "./triggers/approval-continuation.ts";
 import { createRenderDeployProvider, type StoredRenderDeploy } from "./deploy/render-deploy-provider.ts";
@@ -2131,12 +2131,13 @@ export function buildApp(
     deliveries,
     { slack: slackApprovalCardRoute, ...chatCardRoutes },
     sessions,
-    async (request, sessionId) => {
+    slackApprovalBatches,
+    async (request, sessionId, loaded) => {
       const destination = automationDestination(request);
       const generic = destination && chatCardRoutes[destination.type]?.(request);
       if (generic) return generic;
       if (request.origin?.kind === "automation" && request.origin.destination?.type === "web") return undefined;
-      const session = await sessions.get(sessionId);
+      const session = loaded === undefined ? await sessions.get(sessionId) : loaded;
       if (session?.surface === "web" || session?.surface === "swarm") return undefined;
       return slackApprovalCard({ personas, errors }, request, session);
     },

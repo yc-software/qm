@@ -48,7 +48,7 @@ import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 import { slackErrorCode, slackRetryAfterMs } from "./payloads.ts";
 import { SLACK_DELIVERY_CLAIM_MS } from "./delivery-jobs.ts";
-import { slackUserIdFor } from "./delivery.ts";
+import { postApprovalWithVerify, slackUserIdFor } from "./delivery.ts";
 import type { SlackStatusCard } from "./session-status.ts";
 
 const PERMANENT_POST_ERRORS = new Set([
@@ -463,7 +463,8 @@ export function createSlackDeliverer(deps: {
           let reused = false;
           let cardTs: string | undefined;
           if (text.trim() || blocks) {
-            const posted = await postWithVerify(
+            const post = commandApproval ? postApprovalWithVerify : postWithVerify;
+            const posted = await post(
               client,
               {
                 ...slackReplyArgs(channel, text, threadTs, {

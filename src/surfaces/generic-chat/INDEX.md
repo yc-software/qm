@@ -6,6 +6,8 @@ A "chat host" is an external chat product that sends QM normalized events (messa
 
 ## Entry points
 
+- `src/surfaces/generic-chat/approvals.ts#commandApprovalCard` shows the operation and options; incomplete inputs have no affirmative action.
+
 - `POST /v1/surfaces/generic-chat/events` (`src/api/routes/generic-chat-events.ts#/v1/surfaces/generic-chat/events`): public, no tenant; hands the raw body and the timestamp and signature headers to `src/surfaces/generic-chat/inbound.ts#signedGenericChatHandler`.
 - `dispatch`, returned by `src/surfaces/generic-chat/inbound.ts#createGenericChatInbound`: the one inbound entry for every host. Callers: the signed handler (`src/wiring.ts#partner.inbound.dispatch`), the Discord gateway (`src/surfaces/discord/integration.ts#runtime.inbound.dispatch`), and the Ando and Teams inbound adapters (`src/wiring.ts#ando.inbound.dispatch`, `src/wiring.ts#teamsRuntime.inbound.dispatch`). Only the signed handler checks a signature; `dispatch` does no authentication of its own.
 - `src/surfaces/generic-chat/outbound.ts#genericChatSender`: the `Send` function of each host's delivery relay (`src/wiring.ts#genericChatSender`).

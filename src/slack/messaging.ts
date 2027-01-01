@@ -6,6 +6,7 @@ import {
   extractReactions,
   stripReactionDirectives,
 } from "./lib.ts";
+import { slackErrorCode } from "./payloads.ts";
 import { withinReactionBudget } from "../surfaces/reactions.ts";
 
 import type { ConversationKind } from "../types.ts";
@@ -18,14 +19,16 @@ export async function updateSlackMessage(
   blocks?: Array<Record<string, unknown>>,
 ): Promise<boolean> {
   if (!ts) return false;
-  await client.chat.update({
-    channel,
-    ts,
-    text: text.length > SLACK_TEXT_LIMIT ? `${text.slice(0, SLACK_TEXT_LIMIT - 1)}…` : text,
-    unfurl_links: false,
-    unfurl_media: false,
-    blocks: blocks ?? [],
-  });
+  const message = { channel, ts, unfurl_links: false, unfurl_media: false, blocks: blocks ?? [] };
+  try {
+    await client.chat.update({
+      ...message,
+      text: text.length > SLACK_TEXT_LIMIT ? `${text.slice(0, SLACK_TEXT_LIMIT - 1)}…` : text,
+    });
+  } catch (err) {
+    if (!blocks?.length || slackErrorCode(err) !== "msg_too_long") throw err;
+    await client.chat.update(message);
+  }
   return true;
 }
 

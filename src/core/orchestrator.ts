@@ -147,12 +147,12 @@ import type {
 import { compactedSinceLastTurn, forModelContext, forSearchView } from "../agent/context-compaction.ts";
 import { sharingSourcesForTurn } from "../resolution/sharing-access.ts";
 import { securityScreenPayloads, UNSCREENED_REASON, unscreenedNotice } from "../security/security-posture.ts";
+import { reportIncompleteDisclosures } from "./approval-disclosure.ts";
 import { commandApprovalId, flaggedInputGrant, inputApprovalId } from "./approval-id.ts";
 import {
   applyTurnApprovals,
   decisionDelivery,
   approvalGrantsOf,
-  approvalView,
   createApprovalDecisions,
   createApprovalLedger,
   grantSessionId,
@@ -725,8 +725,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ),
           );
         await supersedeEarlierApprovals(pending, records);
-        await pending.putTurn(records);
-        return [...records].map(([id, record]) => approvalView(id, record));
+        const approvals = await pending.putTurn(records);
+        reportIncompleteDisclosures(tenant, deps.errors, scopeId, approvals);
+        return approvals;
       };
       const issueApproval = async (id: string, fields: ApprovalFields) =>
         (await issueApprovals(new Map([[id, fields]])))[0]!;

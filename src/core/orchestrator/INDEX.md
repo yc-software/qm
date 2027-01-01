@@ -8,6 +8,8 @@ Turn flags (`external`, `strictReadOnly`, `enforceScreen`, `personAuthorityTurn`
 
 ## Entry points
 
+- `src/core/orchestrator/approvals.ts#applyTurnApprovals` narrows the stored offers on a refused grant mode before presenting them again.
+
 - `src/core/orchestrator/types.ts#SurfaceContextPuller` accepts an explicit tenant for coalescing channel roster refreshes; it is not part of the surface query payload.
 
 In the order `handleTurn` calls them, unless another caller is named.
