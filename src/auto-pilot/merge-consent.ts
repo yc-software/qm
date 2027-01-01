@@ -1,5 +1,5 @@
 import type { ChangesAt, ReviewedTarget } from "./merge-gate.ts";
-import { liveBrokerRun, brokerChatRun, openingChatRun, originalChatReply } from "./broker-chat-run.ts";
+import { liveBrokerRun, brokerChatRun, originalChatReply } from "./broker-chat-run.ts";
 import { requestEvidence, pullIdentity } from "./merge-context.ts";
 import { upFrontRequest } from "./merge-opened.ts";
 import { pullRef } from "./pull-watch.ts";
@@ -106,7 +106,9 @@ export async function chatMergeConsent(
     );
   const fromOpened = async () => {
     const inChat = async (live: Run) =>
-      live.sessionId === replied.sessionId && !!(await openingChatRun(deps, live, replyId));
+      live.sessionId === replied.sessionId &&
+      (live.id === replyId || !!live.request.approval?.approved) &&
+      !!(await replyFor(live));
     if (!(await inChat(run))) return;
     const tooLong = (error: unknown) => {
       if (!(error instanceof ReviewTooLarge)) throw error;

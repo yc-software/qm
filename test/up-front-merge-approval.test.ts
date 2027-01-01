@@ -7,6 +7,7 @@ import { clearedReview, githubPull } from "./support/reviewed-pull.ts";
 import { buildApp, signedConfig } from "./support/orchestrator-app.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import type { BrokerFetch } from "../src/api/credential-broker.ts";
+import { watchChatRun } from "../src/auto-pilot/broker-chat-run.ts";
 import { credentialRoutes } from "../src/api/routes/credentials.ts";
 import type { ApiCtx } from "../src/api/routes/route.ts";
 import { credentialHandle } from "../src/credentials/keychain.ts";
@@ -224,6 +225,17 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
     assert.equal((await working.call(resumed.put)).status === 200, allowed, JSON.stringify(turn));
     await working.finish();
   }
+
+  const helped = await kickoff(ASKED);
+  const parent = (await built.sessions.getByThread(helped.run.sessionId))!;
+  const child = await built.sessions.getOrCreateByThread(`agent:main:subagent:${randomUUID()}`, "dm", scope);
+  await built.sessions.setParentSession(child.id, parent.id);
+  const sent = { sessionSenderId: child.id, delegatingRunId: helped.run.id };
+  const woken = await helped.start("Helper done", sent, helped.run.id);
+  const live = (await built.runs.get(woken.run.id))!;
+  assert.ok(await watchChatRun(built, live, helped.run.id), "a helper's result wakes the chat for the same request");
+  assert.notEqual((await woken.call(helped.put)).status, 200, "but that turn can't use the approval");
+  await woken.finish();
 
   const unlinked = await kickoff(ASKED);
   await db.q("DELETE FROM idempotency WHERE tenant_id = $1 AND id LIKE 'chat-pr-opened:%'", [testTenant.id]);

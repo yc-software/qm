@@ -89,7 +89,7 @@ Open the pull request (`POST .../pulls`) and read its state (`GET .../pulls/<num
 
 ## 3. Ask the person, or leave it for a maintainer
 
-An instruction given with the work, such as “build X and merge it when green”, already covers a PR you opened here to do that work. In a live chat turn, submit it without asking again. The broker checks that message, every later one, any Stop and the finished change, and returns `merge_consent_required` if the person still needs to decide. This does not apply to scheduled turns.
+An instruction given with the work, such as “build X and merge it when green”, already covers a PR you opened here to do that work. In the turn that answers the person, submit it without asking again. The broker checks that message, every later one, any Stop and the finished change, and returns `merge_consent_required` if the person still needs to decide. This does not apply to scheduled turns or turns woken by a job or a subagent.
 
 A short answer requires a registered merge question. A direct instruction like “merge these” requires the same prior binding to the person, conversation, reviewed head and base, from a broker-verified status list instead of a question. The broker checks the visible references against that registration and the PRs independently identified from the person's instruction. Neither the list nor a bare “yes” grants permission. Without prior evidence, ask even if the person supplied a URL.
 
