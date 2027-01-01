@@ -86,8 +86,7 @@ async function capabilityAdminDenied(
       access.privateRead === "unless-org-scope" ? (params.scope ?? url.searchParams.get("scope") ?? "") : "";
     if (
       parseScopeId(target).kind !== "org" &&
-      (!carriesPersonAuthority(claims) ||
-        (await config.resolveSharingPostureDurable(scopeId("personal", claims.actorId), claims.scopeId)) !== "open")
+      (await config.resolveSharingPostureDurable(scopeId("personal", claims.actorId), claims.scopeId)) !== "open"
     ) {
       return "this admin read returns private content — ask the agent in a DM";
     }
@@ -463,31 +462,21 @@ function baseCtx(req: IncomingMessage, res: ServerResponse, wiring: Wiring, url:
 
 function respondError(req: IncomingMessage, res: ServerResponse, err: unknown): void {
   if (destroyIfRequestFailed(req, res, err)) return;
-  if (
-    err instanceof MemoryDisclosureDenied ||
-    err instanceof MemoryFactsMissing ||
-    err instanceof MemoryForgetRefused
-  ) {
-    const status = err instanceof MemoryFactsMissing ? 404 : 403;
-    if (!res.headersSent)
-      sendJson(res, status, { error: status === 404 ? "not_found" : "forbidden", message: err.message });
-    else res.destroy();
-    return;
+  const [status, body] = errorResponse(req, err);
+  if (!res.headersSent) sendJson(res, status, body);
+  else res.destroy();
+}
+
+function errorResponse(req: IncomingMessage, err: unknown): [number, { error: string; message: string }] {
+  if (err instanceof MemoryFactsMissing) return [404, { error: "not_found", message: err.message }];
+  if (err instanceof MemoryDisclosureDenied || err instanceof MemoryForgetRefused) {
+    return [403, { error: "forbidden", message: err.message }];
   }
-  if (err instanceof KeychainError) {
-    if (!res.headersSent) sendJson(res, err.status, { error: "keychain", message: err.message });
-    else res.destroy();
-    return;
-  }
-  if (err instanceof PayloadTooLargeError) {
-    if (!res.headersSent) sendJson(res, 413, { error: "payload_too_large", message: errMessage(err) });
-    else res.destroy();
-    return;
-  }
+  if (err instanceof KeychainError) return [err.status, { error: "keychain", message: err.message }];
+  if (err instanceof PayloadTooLargeError) return [413, { error: "payload_too_large", message: errMessage(err) }];
   reportBackendError(err);
   console.error("[server] 500 %s %s: %s", req.method ?? "?", loggablePath(req.url), errMessage(err));
-  if (!res.headersSent) sendJson(res, 500, { error: "internal_error", message: "internal server error" });
-  else res.destroy();
+  return [500, { error: "internal_error", message: "internal server error" }];
 }
 
 function paramsSchema(path: string): object {
