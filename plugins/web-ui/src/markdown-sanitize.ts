@@ -15,7 +15,7 @@ export const SHARED_MARKDOWN_SANITIZE_CONFIG: Config = {
   FORBID_ATTR: ["href", "xlink:href", "src", "srcset", "poster", "style", "action"],
 };
 
-const SANDBOX_WORKSPACE_LINK = /\shref=(["'])sandbox:\/home\/sprite\/workspace\/([^"']+)\1/gi;
+const SANDBOX_FILE_LINK = /\shref=(["'])sandbox:(\/[^"']+)\1/gi;
 
 function decodedBasename(path: string): string | null {
   const encoded = path.split("/").at(-1);
@@ -28,7 +28,7 @@ function decodedBasename(path: string): string | null {
 }
 
 export function rewriteSandboxFileLinks(html: string): string {
-  return html.replace(SANDBOX_WORKSPACE_LINK, (match, quote: string, path: string) => {
+  return html.replace(SANDBOX_FILE_LINK, (match, quote: string, path: string) => {
     const name = decodedBasename(path);
     if (!name) return match;
     const href = `/api/files/by-name/content?name=${encodeURIComponent(name)}`;
