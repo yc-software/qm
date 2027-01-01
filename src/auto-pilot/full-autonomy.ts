@@ -31,7 +31,7 @@ export async function autoPilotMode(deps: ModeDeps, actorId: string): Promise<"o
 const carriesOthersWords = (threadRef: string): boolean =>
   meetingIdOf(threadRef) !== undefined || threadRef.startsWith("slack-account:");
 
-type Work = Pick<OrchestratorInput, "origin" | "surface" | "approval" | "continuesRunId" | "requireApprovals">;
+type Work = Pick<OrchestratorInput, "origin" | "surface" | "approval" | "continuesRunId">;
 
 interface AutonomyTurn {
   personAuthority: boolean;
@@ -39,7 +39,7 @@ interface AutonomyTurn {
   posture: string;
   actorId: string;
   session: Session;
-  request: Work;
+  request: Work & Pick<OrchestratorInput, "delegatingRunId" | "requireApprovals">;
   delegated?:
     Pick<NonNullable<Awaited<ReturnType<typeof delegatedAuthorization>>>, "request" | "startedBy"> | undefined;
 }
@@ -63,6 +63,7 @@ async function workHistory(tenant: Tenant, runIds: readonly string[], deps: Auto
   const byId = new Map(sessions.map((session) => [session.id, session]));
   const byThread = new Map(sessions.map((session) => [session.threadRef, session]));
   return {
+    requireApprovals: lineage.some((run) => run.request.requireApprovals),
     runs: { get: async (id: string) => runs.get(id) ?? null },
     sessions: {
       get: async (id: string) => byId.get(id) ?? null,
@@ -80,7 +81,6 @@ async function traceWork(
   const seen = new Set<string>();
   let request = work;
   for (;;) {
-    if (request.requireApprovals) return;
     if (request.origin.kind === "automation" && request.origin.requireCronApprovals) return;
     if (startsWork(request)) return sessions;
     if (!history || !request.continuesRunId || seen.has(request.continuesRunId)) return;
@@ -103,11 +103,13 @@ async function ownWork(
   tenant: Tenant,
   actorId: string,
   work: readonly Work[],
+  cameFrom: readonly (string | undefined)[],
   startedBy: readonly Session[],
   deps: AutonomyDeps,
 ): Promise<boolean> {
-  const continued = work.flatMap(({ continuesRunId }) => continuesRunId ?? []);
-  const history = continued.length ? await workHistory(tenant, continued, deps) : undefined;
+  const runIds = cameFrom.flatMap((runId) => runId ?? []);
+  const history = runIds.length ? await workHistory(tenant, runIds, deps) : undefined;
+  if (history?.requireApprovals) return false;
   const chain = [...startedBy];
   for (const item of work) {
     const traced = await traceWork(actorId, item, history);
@@ -141,9 +143,11 @@ async function ownWork(
 }
 
 export async function fullAutonomyTurn(tenant: Tenant, turn: AutonomyTurn, deps: AutonomyDeps): Promise<boolean> {
-  if (!turn.personAuthority || turn.readOnly || turn.posture === "strict") return false;
-  const work = turn.delegated?.request ?? turn.request;
-  return ownWork(tenant, turn.actorId, [work], [turn.session, ...(turn.delegated?.startedBy ?? [])], deps);
+  const { request, delegated } = turn;
+  if (!turn.personAuthority || turn.readOnly || turn.posture === "strict" || request.requireApprovals) return false;
+  const cameFrom = [request.continuesRunId, request.delegatingRunId];
+  const startedBy = [turn.session, ...(delegated?.startedBy ?? [])];
+  return ownWork(tenant, turn.actorId, [delegated?.request ?? request], cameFrom, startedBy, deps);
 }
 
 export function createTurnAutonomy(
@@ -168,7 +172,7 @@ export function createTurnAutonomy(
     async takeIn(senderRunIds: readonly (string | undefined)[]): Promise<void> {
       if (turn.input.requireApprovals || !senderRunIds.length || turn.scopeId !== personalScope(turn.actorId)) return;
       const work = senderRunIds.map((continuesRunId): Work => ({ origin: { kind: "automation" }, continuesRunId }));
-      if (await ownWork(tenant, turn.actorId, work, [], deps)) return;
+      if (await ownWork(tenant, turn.actorId, work, senderRunIds, [], deps)) return;
       const { runId, runLeaseToken } = turn.input;
       if (runId && !(await deps.runs.rehome(tenant, runId, runLeaseToken ?? "", { requireApprovals: true })))
         throw new Error("this run no longer holds its lease, so the message was not taken in");

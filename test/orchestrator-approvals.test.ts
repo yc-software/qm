@@ -1079,6 +1079,11 @@ test("a running turn needs approval once it takes in a message from work that co
   const turn = (threadRef: string, extra: Partial<TurnRequest>) =>
     app.turn({ ...base(threadRef), origin: { kind: "human" }, ...extra } as TurnRequest);
   const origin = { kind: "automation", fire: true } as const;
+  await turn(session.threadRef, {});
+  const [asked] = await runs.list({ threadRef: session.threadRef, limit: 1 });
+  const child = await sessions.getOrCreateByThread(`agent:main:subagent:${session.id}`, "dm", own);
+  await sessions.setParentSession(child.id, session.id);
+  const returned = { spawned: true, sessionSenderId: child.id, delegatingRunId: asked!.id } as const;
   await turn("web:U1:other", {});
   await turn("web:U1:reader", { readOnly: true });
   await turn("webhook:w:9", { surface: "webhook", origin });
@@ -1121,8 +1126,12 @@ test("a running turn needs approval once it takes in a message from work that co
     assert.equal(await app.schedulesFullAutonomy(claims), qualifies, "crons it writes");
     mockHeldTurns.release(name);
     await holding;
-    const wake = { surface: "monitor", origin, text: '!declared {"to":"a"}', continuesRunId: live.runId! };
-    assert.equal((await turn(session.threadRef, wake)).status, qualifies ? "ok" : "pending_approval", "later work");
+    const later = { origin, text: '!declared {"to":"a"}', continuesRunId: live.runId! };
+    for (const extra of [{ surface: "monitor" }, returned])
+      assert.equal(
+        (await turn(session.threadRef, { ...later, ...extra })).status,
+        qualifies ? "ok" : "pending_approval",
+      );
   }
 });
 
